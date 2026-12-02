@@ -25,8 +25,8 @@ type SessionHistorySource interface {
 	StreamSessionHistory(ctx context.Context, sessionID, afterEpoch string, afterSeq int64, send func(SessionHistoryPage) error) (SessionSubscription, error)
 }
 
-// SessionHistoryReader reads the baseline and the event suffix in one read
-// transaction. It sends the baseline first and returns after the last data page.
+// SessionHistoryReader reads a consistent baseline and event suffix at the same
+// sequence cut. It sends the baseline first and returns after the last data page.
 type SessionHistoryReader interface {
 	ReadSessionHistory(ctx context.Context, sessionID, afterEpoch string, afterSeq int64, send func(SessionHistoryPage) error) error
 }

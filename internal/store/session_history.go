@@ -3,8 +3,11 @@ package store
 import (
 	"context"
 	"database/sql"
+	"encoding/gob"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
 
 	"github.com/kaktusss123/zavod-next/internal/domain"
 	"github.com/kaktusss123/zavod-next/internal/gen/db"
@@ -17,60 +20,161 @@ const (
 
 var _ domain.SessionHistoryReader = (*Store)(nil)
 
-func (s *Store) ReadSessionHistory(ctx context.Context, sessionID, afterEpoch string, afterSeq int64, send func(domain.SessionHistoryPage) error) error {
-	tx, err := s.historyReaders.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+func (s *Store) ReadSessionHistory(ctx context.Context, sessionID, afterEpoch string, afterSeq int64, send func(domain.SessionHistoryPage) error) (err error) {
+	spool := historyBaselineSpool{budget: &s.historySpoolBytes}
+	defer func() { err = errors.Join(err, spool.Close()) }()
+	header, tip, err := s.captureHistoryBaseline(ctx, sessionID, afterEpoch, afterSeq, &spool)
 	if err != nil {
 		return err
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if err := send(header); err != nil {
+		return err
+	}
+	if err := sendHistoryBaseline(ctx, &spool, send); err != nil {
+		return err
+	}
+	if err := spool.Close(); err != nil {
+		return err
+	}
+
+	// Committed events are append-only until the session is deleted. A range
+	// ending at its captured tip can be read one page at a time, independently
+	// of concurrent commits or acknowledgement delays.
+	for next := header.BaseSeq; next < tip; {
+		events, err := s.readHistoryEventPage(ctx, sessionID, next, tip)
+		if err != nil {
+			return err
+		}
+		if len(events) == 0 {
+			// A cascading delete removed the remaining history. Do not mark
+			// the incomplete snapshot as done.
+			return fmt.Errorf("session %q deleted during history read: %w", sessionID, domain.ErrNotFound)
+		}
+		next = events[len(events)-1].Seq
+		if err := send(domain.SessionHistoryPage{Events: events}); err != nil {
+			return err
+		}
+	}
+	return ctx.Err()
+}
+
+func (s *Store) captureHistoryBaseline(ctx context.Context, sessionID, afterEpoch string, afterSeq int64, spool io.Writer) (domain.SessionHistoryPage, int64, error) {
+	var header domain.SessionHistoryPage
+	tx, err := s.historyReaders.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return header, 0, err
 	}
 	defer func() { _ = tx.Rollback() }()
 
 	q := db.New(tx)
 	meta, err := q.GetNodeMeta(ctx)
 	if err != nil {
-		return err
+		return header, 0, err
 	}
 	session, err := getSessionTx(ctx, q, sessionID)
 	if err != nil {
-		return err
+		return header, 0, err
 	}
 	if afterEpoch == "" || afterEpoch != meta.NodeEpoch || afterSeq < 0 || afterSeq > meta.LastSeq {
 		afterSeq = 0
 	}
-	if err := send(domain.SessionHistoryPage{
+	header = domain.SessionHistoryPage{
 		NodeEpoch: meta.NodeEpoch, BaseSeq: afterSeq, Seq: meta.LastSeq, Session: &session,
-	}); err != nil {
-		return err
+	}
+	var tip int64
+	if err := tx.QueryRowContext(ctx, historyEventTipSQL, sessionID, meta.LastSeq).Scan(&tip); err != nil {
+		return header, 0, err
 	}
 
+	encoder := gob.NewEncoder(spool)
 	if err := streamHistoryRows(ctx, tx, historyStreamsSQL, []any{sessionID}, scanHistoryStream, func(items []domain.Stream) error {
-		return send(domain.SessionHistoryPage{Streams: items})
+		return encoder.Encode(domain.SessionHistoryPage{Streams: items})
 	}); err != nil {
-		return err
+		return header, 0, err
 	}
 	if err := streamHistoryRows(ctx, tx, historyQueueSQL, []any{sessionID}, scanHistoryQueue, func(items []domain.QueuedMessage) error {
-		return send(domain.SessionHistoryPage{Queue: items})
+		return encoder.Encode(domain.SessionHistoryPage{Queue: items})
 	}); err != nil {
-		return err
+		return header, 0, err
 	}
 	if err := streamHistoryRows(ctx, tx, historyDialogsSQL, []any{sessionID}, scanHistoryDialog, func(items []domain.Dialog) error {
-		return send(domain.SessionHistoryPage{Dialogs: items})
+		return encoder.Encode(domain.SessionHistoryPage{Dialogs: items})
 	}); err != nil {
-		return err
+		return header, 0, err
 	}
 	if err := streamHistoryRows(ctx, tx, historyProjectsSQL, []any{sessionID}, scanHistoryProject, func(items []domain.ProjectRef) error {
-		return send(domain.SessionHistoryPage{Projects: items})
+		return encoder.Encode(domain.SessionHistoryPage{Projects: items})
 	}); err != nil {
+		return header, 0, err
+	}
+	return header, tip, tx.Commit()
+}
+
+func sendHistoryBaseline(ctx context.Context, spool *historyBaselineSpool, send func(domain.SessionHistoryPage) error) error {
+	reader, err := spool.Reader()
+	if err != nil {
 		return err
 	}
-	return streamHistoryRows(ctx, tx, historyEventsSQL, []any{sessionID, afterSeq, meta.LastSeq}, scanHistoryEvent, func(items []domain.StreamEvent) error {
-		return send(domain.SessionHistoryPage{Events: items})
-	})
+	decoder := gob.NewDecoder(reader)
+	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		var page domain.SessionHistoryPage
+		err := decoder.Decode(&page)
+		if errors.Is(err, io.EOF) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		// Gob omits empty slices. The queue baseline uses an empty
+		// attachment list for rows without attachments.
+		for i := range page.Queue {
+			if page.Queue[i].Attachments == nil {
+				page.Queue[i].Attachments = []domain.AttachmentRef{}
+			}
+		}
+		if err := send(page); err != nil {
+			return err
+		}
+	}
+}
+
+func (s *Store) readHistoryEventPage(ctx context.Context, sessionID string, afterSeq, tip int64) (events []domain.StreamEvent, err error) {
+	rows, err := s.historyReaders.QueryContext(ctx, historyEventsSQL, sessionID, afterSeq, tip, historyPageRows)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { err = errors.Join(err, rows.Close()) }()
+	size := 0
+	for rows.Next() {
+		event, err := scanHistoryEvent(rows)
+		if err != nil {
+			return nil, err
+		}
+		raw, err := json.Marshal(event)
+		if err != nil {
+			return nil, err
+		}
+		if len(events) > 0 && size+len(raw) > historyPageTarget {
+			break
+		}
+		events = append(events, event)
+		size += len(raw)
+		if size >= historyPageTarget {
+			break
+		}
+	}
+	return events, rows.Err()
 }
 
 // Scan SQLite rows incrementally, allowing one large record to occupy a page
-// by itself. Copying neither complete collection keeps the reader and its
-// backpressure independent of the total history size.
-func streamHistoryRows[T any](ctx context.Context, tx *sql.Tx, query string, args []any, scan func(*sql.Rows) (T, error), send func([]T) error) (err error) {
+// by itself. Store each page before scanning the next.
+func streamHistoryRows[T any](ctx context.Context, tx *sql.Tx, query string, args []any, scan func(*sql.Rows) (T, error), write func([]T) error) (err error) {
 	rows, err := tx.QueryContext(ctx, query, args...)
 	if err != nil {
 		return err
@@ -88,7 +192,7 @@ func streamHistoryRows[T any](ctx context.Context, tx *sql.Tx, query string, arg
 			return err
 		}
 		if len(page) > 0 && (size+len(raw) > historyPageTarget || len(page) == historyPageRows) {
-			if err := send(page); err != nil {
+			if err := write(page); err != nil {
 				return err
 			}
 			page = nil
@@ -101,7 +205,7 @@ func streamHistoryRows[T any](ctx context.Context, tx *sql.Tx, query string, arg
 		return err
 	}
 	if len(page) > 0 {
-		return send(page)
+		return write(page)
 	}
 	return nil
 }
@@ -120,8 +224,11 @@ const (
 		WHERE session_id = ? ORDER BY created_at, request_id`
 	historyProjectsSQL = `SELECT name, canonical_path, kind, agent_kit_task_ref, added_at
 		FROM session_projects WHERE session_id = ? ORDER BY added_at, name`
+	historyEventTipSQL = `SELECT COALESCE((
+		SELECT seq FROM stream_events WHERE session_id = ? AND seq <= ? ORDER BY seq DESC LIMIT 1
+	), 0)`
 	historyEventsSQL = `SELECT seq, session_id, stream_id, turn_id, kind, payload_json, created_at
-		FROM stream_events WHERE session_id = ? AND seq > ? AND seq <= ? ORDER BY seq`
+		FROM stream_events WHERE session_id = ? AND seq > ? AND seq <= ? ORDER BY seq LIMIT ?`
 )
 
 func scanHistoryStream(rows *sql.Rows) (domain.Stream, error) {

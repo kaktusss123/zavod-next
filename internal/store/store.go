@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
@@ -82,10 +83,11 @@ func WithClock(fn func() time.Time) Option {
 
 // Store is the SQLite WAL persistence adapter implementing domain.Store and domain.AuthPeerStore.
 type Store struct {
-	writer         *sql.DB
-	readers        *sql.DB
-	historyReaders *sql.DB
-	clock          func() time.Time
+	writer            *sql.DB
+	readers           *sql.DB
+	historyReaders    *sql.DB
+	historySpoolBytes atomic.Int64
+	clock             func() time.Time
 }
 
 // Open opens a SQLite WAL database with separated 1-writer and N-reader pools,
@@ -159,8 +161,8 @@ func Open(ctx context.Context, path string, opts ...Option) (*Store, error) {
 		_ = s.Close()
 		return nil, fmt.Errorf("open history reader db: %w", err)
 	}
-	// History reads can wait for remote acknowledgements while holding a
-	// SQLite snapshot. Reserve ordinary read capacity for unrelated work.
+	// Reserve ordinary read capacity while histories capture their baseline
+	// or read event pages. Acknowledgements never hold these connections.
 	historyReaders.SetMaxOpenConns(2)
 	historyReaders.SetMaxIdleConns(2)
 	s.historyReaders = historyReaders
