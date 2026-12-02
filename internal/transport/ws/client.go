@@ -12,7 +12,26 @@ import (
 	"github.com/kaktusss123/zavod-next/internal/gen/api"
 )
 
-const backpressureNoticeTimeout = 100 * time.Millisecond
+const (
+	backpressureNoticeTimeout = 100 * time.Millisecond
+	maxBufferedShellDeltas    = 4096
+)
+
+type peerShellPhase int
+
+const (
+	_ peerShellPhase = iota
+	peerShellBuffering
+	peerShellLive
+)
+
+type peerShellState struct {
+	phase    peerShellPhase
+	initGen  uint64
+	epoch    string
+	lastSeq  int64
+	buffered []domain.ShellDelta
+}
 
 type resyncHint struct {
 	subID     string
@@ -47,12 +66,16 @@ type client struct {
 	bpMu    sync.Mutex
 	bpFrame []byte
 
-	mu              sync.Mutex
-	closing         bool
-	shellSubscribed bool
-	localShellStop  context.CancelFunc
-	nextGen         uint64
-	sessionSubs     map[string]*activeSessionSub
+	mu             sync.Mutex
+	closing        bool
+	localShellStop context.CancelFunc
+	nextGen        uint64
+	sessionSubs    map[string]*activeSessionSub
+
+	peerShellMu     sync.Mutex
+	peerShellActive bool
+	peerShellGen    uint64
+	peerShells      map[string]*peerShellState
 
 	wg sync.WaitGroup
 }
@@ -70,6 +93,7 @@ func newClient(h *Handler, conn *websocket.Conn) *client {
 		sendCh:      make(chan []byte, h.sendBufferSize),
 		bpCh:        make(chan struct{}),
 		sessionSubs: make(map[string]*activeSessionSub),
+		peerShells:  make(map[string]*peerShellState),
 	}
 }
 
@@ -221,7 +245,6 @@ func (c *client) triggerBackpressure(hint *resyncHint) {
 			}
 		}
 		close(c.bpCh)
-		c.drainCancel()
 	})
 }
 
@@ -238,12 +261,6 @@ func (c *client) firstActiveSessionHint() *resyncHint {
 	return nil
 }
 
-func (c *client) isShellSubscribed() bool {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return c.shellSubscribed
-}
-
 func (c *client) stopAllSubscriptions() {
 	c.mu.Lock()
 	c.closing = true
@@ -258,4 +275,9 @@ func (c *client) stopAllSubscriptions() {
 		delete(c.sessionSubs, id)
 	}
 	c.mu.Unlock()
+
+	c.peerShellMu.Lock()
+	c.peerShellActive = false
+	c.peerShells = nil
+	c.peerShellMu.Unlock()
 }

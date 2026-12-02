@@ -12,17 +12,25 @@ import (
 	"github.com/kaktusss123/zavod-next/internal/domain"
 )
 
+type clientSubEntry struct {
+	cancel context.CancelFunc
+}
+
 type clientSession struct {
 	client  *Client
 	conn    *websocket.Conn
 	writeMu sync.Mutex
 
 	subMu       sync.Mutex
-	shellCancel context.CancelFunc
-	sessionSubs map[string]context.CancelFunc
+	stopped     bool
+	shellSub    *clientSubEntry
+	sessionSubs map[string]*clientSubEntry
 }
 
 func (s *clientSession) writeEnvelope(ctx context.Context, env Envelope) error {
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
 	raw, err := json.Marshal(env)
 	if err != nil {
 		return err
@@ -30,6 +38,9 @@ func (s *clientSession) writeEnvelope(ctx context.Context, env Envelope) error {
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
 
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
 	wCtx, cancel := context.WithTimeout(ctx, s.client.writeTimeout)
 	defer cancel()
 	return s.conn.Write(wCtx, websocket.MessageText, raw)
@@ -181,13 +192,26 @@ func (s *clientSession) dispatchRPC(ctx context.Context, method string, raw json
 
 func (s *clientSession) startShellSub(parentCtx context.Context) {
 	subCtx, cancel := context.WithCancel(parentCtx)
+	entry := &clientSubEntry{cancel: cancel}
 	s.subMu.Lock()
-	if s.shellCancel != nil {
-		s.shellCancel()
+	if s.stopped || parentCtx.Err() != nil {
+		s.subMu.Unlock()
+		cancel()
+		return
 	}
-	s.shellCancel = cancel
+	if s.shellSub != nil {
+		s.shellSub.cancel()
+	}
+	s.shellSub = entry
 	s.subMu.Unlock()
-	defer cancel()
+	defer func() {
+		cancel()
+		s.subMu.Lock()
+		if s.shellSub == entry {
+			s.shellSub = nil
+		}
+		s.subMu.Unlock()
+	}()
 
 	sub, err := s.client.engine.SubscribeShell(subCtx)
 	if err != nil {
@@ -230,9 +254,9 @@ func (s *clientSession) startShellSub(parentCtx context.Context) {
 
 func (s *clientSession) stopShellSub() {
 	s.subMu.Lock()
-	if s.shellCancel != nil {
-		s.shellCancel()
-		s.shellCancel = nil
+	if s.shellSub != nil {
+		s.shellSub.cancel()
+		s.shellSub = nil
 	}
 	s.subMu.Unlock()
 }
@@ -249,22 +273,33 @@ func (s *clientSession) startSessionSub(parentCtx context.Context, env Envelope)
 	}
 
 	subCtx, cancel := context.WithCancel(parentCtx)
+	entry := &clientSubEntry{cancel: cancel}
 	s.subMu.Lock()
-	if prev, ok := s.sessionSubs[env.ID]; ok {
-		prev()
+	if s.stopped || parentCtx.Err() != nil {
+		s.subMu.Unlock()
+		cancel()
+		return
 	}
-	s.sessionSubs[env.ID] = cancel
+	if prev, ok := s.sessionSubs[env.ID]; ok {
+		prev.cancel()
+	}
+	s.sessionSubs[env.ID] = entry
 	s.subMu.Unlock()
 	defer func() {
 		cancel()
 		s.subMu.Lock()
-		delete(s.sessionSubs, env.ID)
+		if s.sessionSubs[env.ID] == entry {
+			delete(s.sessionSubs, env.ID)
+		}
 		s.subMu.Unlock()
 	}()
 
 	sub, err := s.client.engine.SubscribeSession(subCtx, req.SessionID, req.AfterEpoch, req.AfterSeq)
 	if err != nil {
-		_ = s.writeEnvelope(parentCtx, Envelope{
+		if subCtx.Err() != nil {
+			return
+		}
+		_ = s.writeEnvelope(subCtx, Envelope{
 			Type:  FrameSessionError,
 			ID:    env.ID,
 			Error: encodeRPCError(err),
@@ -346,6 +381,9 @@ func (s *clientSession) startSessionSub(parentCtx context.Context, env Envelope)
 			return
 		case ev, ok := <-sub.Events():
 			if !ok {
+				if subCtx.Err() != nil {
+					return
+				}
 				select {
 				case reason, rok := <-sub.Resync():
 					if rok && reason != "" {
@@ -393,8 +431,8 @@ func (s *clientSession) sendSessionResync(ctx context.Context, subID, nodeID, no
 
 func (s *clientSession) stopSessionSub(subID string) {
 	s.subMu.Lock()
-	if cancel, ok := s.sessionSubs[subID]; ok {
-		cancel()
+	if entry, ok := s.sessionSubs[subID]; ok {
+		entry.cancel()
 		delete(s.sessionSubs, subID)
 	}
 	s.subMu.Unlock()
@@ -402,12 +440,13 @@ func (s *clientSession) stopSessionSub(subID string) {
 
 func (s *clientSession) stopAllSubs() {
 	s.subMu.Lock()
-	if s.shellCancel != nil {
-		s.shellCancel()
-		s.shellCancel = nil
+	s.stopped = true
+	if s.shellSub != nil {
+		s.shellSub.cancel()
+		s.shellSub = nil
 	}
-	for id, cancel := range s.sessionSubs {
-		cancel()
+	for id, entry := range s.sessionSubs {
+		entry.cancel()
 		delete(s.sessionSubs, id)
 	}
 	s.subMu.Unlock()

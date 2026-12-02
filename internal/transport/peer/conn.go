@@ -21,6 +21,7 @@ type rpcResult struct {
 type peerConn struct {
 	hub    *Hub
 	peerID string
+	cred   string
 	conn   *websocket.Conn
 	ctx    context.Context
 	cancel context.CancelFunc
@@ -34,11 +35,12 @@ type peerConn struct {
 	sessionSubs map[string]*remoteSessionSub
 }
 
-func newPeerConn(hub *Hub, peerID string, conn *websocket.Conn, info domain.NodeInfo) *peerConn {
+func newPeerConn(hub *Hub, peerID, cred string, conn *websocket.Conn, info domain.NodeInfo) *peerConn {
 	ctx, cancel := context.WithCancel(context.Background())
 	return &peerConn{
 		hub:         hub,
 		peerID:      peerID,
+		cred:        cred,
 		conn:        conn,
 		ctx:         ctx,
 		cancel:      cancel,
@@ -116,6 +118,19 @@ func (pc *peerConn) writeChecked(ctx context.Context, env Envelope) (sent bool, 
 	pc.writeMu.Lock()
 	defer pc.writeMu.Unlock()
 
+	return pc.writeRawLocked(ctx, raw)
+}
+
+func (pc *peerConn) writeEnvelopeLocked(ctx context.Context, env Envelope) error {
+	raw, err := json.Marshal(env)
+	if err != nil {
+		return err
+	}
+	_, err = pc.writeRawLocked(ctx, raw)
+	return err
+}
+
+func (pc *peerConn) writeRawLocked(ctx context.Context, raw []byte) (sent bool, err error) {
 	if pc.isClosed() {
 		return false, domain.ErrNodeOffline
 	}
@@ -142,6 +157,18 @@ func (pc *peerConn) pingLoop() {
 		case <-pc.ctx.Done():
 			return
 		case <-ticker.C:
+			if pc.hub.auth != nil {
+				verifyCtx, vCancel := context.WithTimeout(pc.ctx, pc.hub.writeTimeout)
+				_, verifyErr := pc.hub.auth.VerifyPeerCredential(verifyCtx, pc.cred)
+				vCancel()
+				if verifyErr != nil {
+					if pc.ctx.Err() != nil {
+						return
+					}
+					pc.closeWithReason(websocket.StatusPolicyViolation, "peer revoked", true)
+					return
+				}
+			}
 			pingCtx, cancel := context.WithTimeout(pc.ctx, pc.hub.writeTimeout)
 			err := pc.conn.Ping(pingCtx)
 			cancel()
@@ -149,7 +176,9 @@ func (pc *peerConn) pingLoop() {
 				pc.closeWithReason(websocket.StatusGoingAway, "ping timeout", true)
 				return
 			}
-			_ = pc.hub.auth.TouchPeer(pc.ctx, pc.peerID)
+			if pc.hub.auth != nil {
+				_ = pc.hub.auth.TouchPeer(pc.ctx, pc.peerID)
+			}
 		}
 	}
 }
@@ -316,9 +345,7 @@ func (pc *peerConn) closeWithReason(code websocket.StatusCode, reason string, em
 	pc.sessionSubs = nil
 	pc.mu.Unlock()
 
-	pc.cancel()
-	_ = pc.conn.Close(code, reason)
-
+	// Fail in-flight RPCs, subscriptions, and Hub registration immediately before the WS close handshake.
 	// Every in-flight RPC that was already forwarded becomes 502 peer_outcome_uncertain.
 	for _, ch := range pending {
 		ch <- rpcResult{disconnected: true}
@@ -341,6 +368,11 @@ func (pc *peerConn) closeWithReason(code websocket.StatusCode, reason string, em
 			NodeID: pc.peerID,
 		})
 	}
+
+	// Close the WebSocket BEFORE cancelling pc.ctx so readLoop's context cancellation
+	// does not race and abort the TCP socket before the RFC 6455 Close frame hits the wire.
+	_ = pc.conn.Close(code, reason)
+	pc.cancel()
 }
 
 func normalizeShellSnapshot(nodeID string, snap domain.ShellSnapshot) domain.ShellSnapshot {
