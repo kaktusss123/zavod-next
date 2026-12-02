@@ -4,8 +4,11 @@ package transport
 
 import (
 	"errors"
+	"os/exec"
 	"syscall"
 )
+
+func configureWatchdogChild(*exec.Cmd) {}
 
 func signalProcessGroup(pgid int, sig syscall.Signal) error {
 	if pgid <= 0 {

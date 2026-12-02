@@ -7,9 +7,18 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
+	"runtime"
 	"strings"
 	"syscall"
 )
+
+func configureWatchdogChild(cmd *exec.Cmd) {
+	// Linux delivers Pdeathsig when the OS thread that started the child exits.
+	// Keep the watchdog goroutine on that thread until the watchdog process exits.
+	runtime.LockOSThread()
+	cmd.SysProcAttr = &syscall.SysProcAttr{Pdeathsig: syscall.SIGKILL}
+}
 
 // InspectProcessIdentity returns a PID-reuse-resistant identity string for pid
 // on Linux derived from /proc/<pid>/stat ("linux:<starttime>:<comm>").

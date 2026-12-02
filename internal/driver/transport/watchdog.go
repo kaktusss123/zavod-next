@@ -155,6 +155,7 @@ func MaybeRunWatchdog() {
 	child.Stdout = os.Stdout
 	child.Stderr = os.Stderr
 	child.Env = filterWatchdogEnv(os.Environ())
+	configureWatchdogChild(child)
 
 	mu.Lock()
 	if parentDead {

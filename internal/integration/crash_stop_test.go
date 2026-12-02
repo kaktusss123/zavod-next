@@ -393,8 +393,11 @@ func TestFailedCLIExecReportsCauseAndClearsConfirmedLease(t *testing.T) {
 				Failpoint: func(ctx context.Context, point engine.FailpointPoint, _ string) error {
 					if point == engine.FailpointAfterRecordLease {
 						leases, err := st.ListStaleLeases(ctx)
-						if err != nil || len(leases) != 1 || leases[0].PID <= 0 {
-							return fmt.Errorf("watchdog lease was not recorded: %+v, %v", leases, err)
+						if err != nil {
+							return fmt.Errorf("read watchdog lease: %w", err)
+						}
+						if len(leases) != 1 || leases[0].PID <= 0 {
+							return fmt.Errorf("watchdog lease was not recorded: %+v", leases)
 						}
 						watchdogPID = leases[0].PID
 					}

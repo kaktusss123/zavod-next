@@ -11,8 +11,8 @@
 ## Требования
 
 1. **Общий `JsonRpcStdioTransport` (`internal/driver/transport/`):**
-   - Запуск CLI с очисткой секретов окружения (`scrubEnv`), отдельной process group (`Setpgid: true`), на Linux `Pdeathsig: syscall.SIGKILL`.
-   - **Закрытие окна аварии `spawn → lease` (F1.1):** сразу после `cmd.Start()` (до отправки `initialize` / `session/new` / `thread/resume` в CLI) вызывается `onSpawned(RuntimeLease{PID, PGID, StartedAt})`. Если `onSpawned` вернул ошибку, процесс немедленно убивается (`SIGKILL` по `-pgid`). На платформах без `Pdeathsig` (macOS) до открытия нативной сессии проверяется/удерживается lockfile на `nativeSessionID` (или watchdog-pipe родителя: при закрытии служебного pipe из-за `SIGKILL` родителя wrapper/процесс завершается).
+   - Супервизор запускает CLI с очищенным окружением (`scrubEnv`) в своей группе процессов (`Setpgid: true`). На Linux CLI получает `Pdeathsig: syscall.SIGKILL` при гибели супервизора.
+   - **Закрытие окна аварии `spawn → lease` (F1.1):** сразу после запуска супервизора, до отправки протокольных сообщений в CLI, вызывается `onSpawned(RuntimeLease{PID, PGID, ProcessIdentity, StartedAt})`. На Linux `ProcessIdentity` включает UUID загрузки ядра. При ошибке `onSpawned` транспорт отправляет `SIGKILL` всей группе. При гибели владельца служебный канал закрывается, и супервизор завершает группу на Linux и macOS.
    - **Синхронный `BeforeWrite` (F1.2):** `WriteFrame(frame, guard.BeforeWrite)` захватывает `writeMu`, проверяет живость процесса, вызывает `guard.BeforeWrite()` и **без освобождения мьютекса** пишет байты в `stdin`. Если `BeforeWrite` вернул ошибку — в `stdin` не попадает ни одного байта, возвращается `DeliveryOutcome{State: NotSent}`.
    - Лимит NDJSON-фрейма **4 MiB**; идемпотентный `Close(ctx)` (`sync.Once`: `SIGTERM → 500ms → SIGKILL` по `-pgid`, безопасная обработка `EPERM`/`ESRCH`).
 2. **Драйвер Gate 1 (`internal/driver/codex/` и/или `internal/driver/pi/`):**
