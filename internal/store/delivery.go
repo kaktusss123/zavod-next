@@ -170,6 +170,30 @@ func (s *Store) FinishDelivery(
 		}
 
 		if domain.DeliverySourceKind(attemptRow.SourceKind) == domain.DeliverySourceQueue {
+			streamID := rootStreamID(attemptRow.SessionID)
+			turnID := ""
+			if msgMeta, lookupErr := q.GetMessageEventTurnByAttempt(ctx, db.GetMessageEventTurnByAttemptParams{
+				SessionID: attemptRow.SessionID,
+				AttemptID: attemptID,
+			}); lookupErr == nil {
+				if msgMeta.StreamID != "" {
+					streamID = msgMeta.StreamID
+				}
+				turnID = msgMeta.TurnID
+			} else if !errors.Is(lookupErr, sql.ErrNoRows) {
+				return fmt.Errorf("lookup queued message turn by attempt: %w", lookupErr)
+			}
+
+			if _, err := s.appendEventTx(ctx, q, attemptRow.SessionID, streamID, turnID, domain.StreamEventKindTurn, domain.TurnEventPayload{
+				Kind:              domain.StreamEventKindTurn,
+				Status:            turnStatusForDelivery(state),
+				DeliveryAttemptID: attemptID,
+				DeliveryState:     state,
+				ErrorCode:         errCode,
+			}, now); err != nil {
+				return err
+			}
+
 			ev, err = s.finalizeQueuedDeliveryTx(ctx, q, attemptRow.SessionID, attemptRow.SourceID, state, now)
 			if err != nil {
 				return err

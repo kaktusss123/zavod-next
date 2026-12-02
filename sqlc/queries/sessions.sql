@@ -134,6 +134,11 @@ SELECT queue_paused
 FROM sessions
 WHERE id = ? AND deleted_at IS NULL;
 
+-- name: GetRuntimeLeaseLaunchBySession :one
+SELECT launch_attempt_id
+FROM runtime_leases
+WHERE session_id = ?;
+
 -- name: UpsertRuntimeLease :exec
 INSERT INTO runtime_leases (session_id, launch_attempt_id, pid, pgid, process_identity, started_at)
 VALUES (?, ?, ?, ?, ?, ?)

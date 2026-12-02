@@ -48,3 +48,12 @@ FROM stream_events
 WHERE session_id = ? AND seq > ?
 ORDER BY seq ASC
 LIMIT ?;
+
+-- name: GetMessageEventTurnByAttempt :one
+SELECT stream_id, turn_id
+FROM stream_events
+WHERE session_id = ?
+  AND kind = 'message'
+  AND CAST(json_extract(payload_json, '$.deliveryAttemptId') AS TEXT) = CAST(sqlc.arg(attempt_id) AS TEXT)
+ORDER BY seq DESC
+LIMIT 1;

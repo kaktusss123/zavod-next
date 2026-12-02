@@ -10,6 +10,33 @@ import (
 	"database/sql"
 )
 
+const getMessageEventTurnByAttempt = `-- name: GetMessageEventTurnByAttempt :one
+SELECT stream_id, turn_id
+FROM stream_events
+WHERE session_id = ?
+  AND kind = 'message'
+  AND CAST(json_extract(payload_json, '$.deliveryAttemptId') AS TEXT) = CAST(?2 AS TEXT)
+ORDER BY seq DESC
+LIMIT 1
+`
+
+type GetMessageEventTurnByAttemptParams struct {
+	SessionID string
+	AttemptID string
+}
+
+type GetMessageEventTurnByAttemptRow struct {
+	StreamID string
+	TurnID   string
+}
+
+func (q *Queries) GetMessageEventTurnByAttempt(ctx context.Context, arg GetMessageEventTurnByAttemptParams) (GetMessageEventTurnByAttemptRow, error) {
+	row := q.db.QueryRowContext(ctx, getMessageEventTurnByAttempt, arg.SessionID, arg.AttemptID)
+	var i GetMessageEventTurnByAttemptRow
+	err := row.Scan(&i.StreamID, &i.TurnID)
+	return i, err
+}
+
 const insertStreamEvent = `-- name: InsertStreamEvent :exec
 INSERT INTO stream_events (
     seq, session_id, stream_id, turn_id, kind, payload_json, created_at

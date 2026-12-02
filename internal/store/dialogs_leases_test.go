@@ -165,7 +165,7 @@ func TestLaunchReservationAndRuntimeLeaseInvalidation(t *testing.T) {
 	}
 
 	// RevokeLaunchAndPause invalidates in-flight LaunchReservation,
-	// and on an idle session with NO lease keeps status=idle (F4).
+	// and on an idle session with NO lease keeps status=idle.
 	res2, err := s.ReserveLaunch(ctx, "sess-lease")
 	if err != nil {
 		t.Fatalf("ReserveLaunch #2: %v", err)
@@ -216,7 +216,7 @@ func TestLaunchReservationAndRuntimeLeaseInvalidation(t *testing.T) {
 	}
 }
 
-func TestHardeningF4_RevokeLaunchAndPauseAndCrashRecovery(t *testing.T) {
+func TestRevokeLaunchAndPauseAndCrashRecovery(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	s := openTestStore(t)
@@ -340,13 +340,13 @@ func TestHardeningF4_RevokeLaunchAndPauseAndCrashRecovery(t *testing.T) {
 	}
 }
 
-func TestHardeningF7_BeginDialogAnswerSchemaValidation(t *testing.T) {
+func TestBeginDialogAnswerSchemaValidation(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	s := openTestStore(t)
 
 	if _, err := s.CreateSession(ctx, domain.CreateSessionCmd{
-		SessionID: "sess-f7",
+		SessionID: "sess-dlg-validation",
 		Title:     "Dialog Validation",
 		Harness:   "codex",
 	}); err != nil {
@@ -355,7 +355,7 @@ func TestHardeningF7_BeginDialogAnswerSchemaValidation(t *testing.T) {
 
 	assertDialogPendingAndNoReceipt := func(t *testing.T, reqID, cmdID string) {
 		t.Helper()
-		snap, err := s.ReadSessionSnapshot(ctx, "sess-f7")
+		snap, err := s.ReadSessionSnapshot(ctx, "sess-dlg-validation")
 		if err != nil {
 			t.Fatalf("ReadSessionSnapshot: %v", err)
 		}
@@ -378,7 +378,7 @@ func TestHardeningF7_BeginDialogAnswerSchemaValidation(t *testing.T) {
 	// 1. user_input dialog: rejects {value, text} and incomplete answers, accepts valid answers + replay.
 	if _, err := s.OpenDialog(ctx, domain.Dialog{
 		RequestID:   "dlg-user-input",
-		SessionID:   "sess-f7",
+		SessionID:   "sess-dlg-validation",
 		Kind:        "user_input",
 		SchemaJSON:  json.RawMessage(`{"type":"object","required":["answers"],"properties":{"answers":{"type":"object"}}}`),
 		PayloadJSON: json.RawMessage(`{"questions":[{"id":"q1","question":"Pick one"},{"id":"q2","question":"Why?"}]}`),
@@ -402,7 +402,7 @@ func TestHardeningF7_BeginDialogAnswerSchemaValidation(t *testing.T) {
 		if _, err := s.BeginDialogAnswer(ctx, domain.BeginDialogAnswerReq{
 			CommandID:  cmdID,
 			BodyHash:   "h-" + tc.name,
-			SessionID:  "sess-f7",
+			SessionID:  "sess-dlg-validation",
 			RequestID:  "dlg-user-input",
 			AnswerJSON: json.RawMessage(tc.body),
 		}); !errors.Is(err, domain.ErrBadRequest) {
@@ -415,7 +415,7 @@ func TestHardeningF7_BeginDialogAnswerSchemaValidation(t *testing.T) {
 	uiLease, err := s.BeginDialogAnswer(ctx, domain.BeginDialogAnswerReq{
 		CommandID:  "cmd-ui-ok",
 		BodyHash:   "hash-ui-ok",
-		SessionID:  "sess-f7",
+		SessionID:  "sess-dlg-validation",
 		RequestID:  "dlg-user-input",
 		AnswerJSON: validUI,
 	})
@@ -425,7 +425,7 @@ func TestHardeningF7_BeginDialogAnswerSchemaValidation(t *testing.T) {
 	uiReplay, err := s.BeginDialogAnswer(ctx, domain.BeginDialogAnswerReq{
 		CommandID:  "cmd-ui-ok",
 		BodyHash:   "hash-ui-ok",
-		SessionID:  "sess-f7",
+		SessionID:  "sess-dlg-validation",
 		RequestID:  "dlg-user-input",
 		AnswerJSON: validUI,
 	})
@@ -436,7 +436,7 @@ func TestHardeningF7_BeginDialogAnswerSchemaValidation(t *testing.T) {
 	// 2. permissions dialog: rejects {approved, decision} and bad scope, accepts {} deny + valid scope.
 	if _, err := s.OpenDialog(ctx, domain.Dialog{
 		RequestID:   "dlg-perms",
-		SessionID:   "sess-f7",
+		SessionID:   "sess-dlg-validation",
 		Kind:        "permissions",
 		SchemaJSON:  json.RawMessage(`{"type":"object","properties":{"permissions":{"type":"object"},"scope":{"type":"string","enum":["turn","session"]}}}`),
 		PayloadJSON: json.RawMessage(`{"permissions":{"fileSystem":{"write":["/tmp"]}}}`),
@@ -457,7 +457,7 @@ func TestHardeningF7_BeginDialogAnswerSchemaValidation(t *testing.T) {
 		if _, err := s.BeginDialogAnswer(ctx, domain.BeginDialogAnswerReq{
 			CommandID:  cmdID,
 			BodyHash:   "h-" + tc.name,
-			SessionID:  "sess-f7",
+			SessionID:  "sess-dlg-validation",
 			RequestID:  "dlg-perms",
 			AnswerJSON: json.RawMessage(tc.body),
 		}); !errors.Is(err, domain.ErrBadRequest) {
@@ -470,7 +470,7 @@ func TestHardeningF7_BeginDialogAnswerSchemaValidation(t *testing.T) {
 	permLease, err := s.BeginDialogAnswer(ctx, domain.BeginDialogAnswerReq{
 		CommandID:  "cmd-perm-ok",
 		BodyHash:   "hash-perm-ok",
-		SessionID:  "sess-f7",
+		SessionID:  "sess-dlg-validation",
 		RequestID:  "dlg-perms",
 		AnswerJSON: permDeny,
 	})
@@ -481,7 +481,7 @@ func TestHardeningF7_BeginDialogAnswerSchemaValidation(t *testing.T) {
 	// 3. confirm/approval dialog with availableDecisions (strings + policy object).
 	if _, err := s.OpenDialog(ctx, domain.Dialog{
 		RequestID:   "dlg-confirm",
-		SessionID:   "sess-f7",
+		SessionID:   "sess-dlg-validation",
 		Kind:        "confirm",
 		SchemaJSON:  json.RawMessage(`{"type":"object","properties":{"decision":{"type":"string","enum":["accept","acceptForSession","decline","cancel"]}}}`),
 		PayloadJSON: json.RawMessage(`{"command":"git status","availableDecisions":["accept","decline",{"acceptWithExecpolicyAmendment":{"execpolicy_amendment":["git","status"]}}]}`),
@@ -502,7 +502,7 @@ func TestHardeningF7_BeginDialogAnswerSchemaValidation(t *testing.T) {
 		if _, err := s.BeginDialogAnswer(ctx, domain.BeginDialogAnswerReq{
 			CommandID:  cmdID,
 			BodyHash:   "h-" + tc.name,
-			SessionID:  "sess-f7",
+			SessionID:  "sess-dlg-validation",
 			RequestID:  "dlg-confirm",
 			AnswerJSON: json.RawMessage(tc.body),
 		}); !errors.Is(err, domain.ErrBadRequest) {
@@ -515,7 +515,7 @@ func TestHardeningF7_BeginDialogAnswerSchemaValidation(t *testing.T) {
 	confirmLease, err := s.BeginDialogAnswer(ctx, domain.BeginDialogAnswerReq{
 		CommandID:  "cmd-confirm-ok",
 		BodyHash:   "hash-confirm-ok",
-		SessionID:  "sess-f7",
+		SessionID:  "sess-dlg-validation",
 		RequestID:  "dlg-confirm",
 		AnswerJSON: policyAnswer,
 	})
@@ -526,7 +526,7 @@ func TestHardeningF7_BeginDialogAnswerSchemaValidation(t *testing.T) {
 	// 4. Arbitrary dialog with schema.required enforces required fields.
 	if _, err := s.OpenDialog(ctx, domain.Dialog{
 		RequestID:   "dlg-custom",
-		SessionID:   "sess-f7",
+		SessionID:   "sess-dlg-validation",
 		Kind:        "custom_form",
 		SchemaJSON:  json.RawMessage(`{"type":"object","required":["token","reason"]}`),
 		PayloadJSON: json.RawMessage(`{}`),
@@ -536,7 +536,7 @@ func TestHardeningF7_BeginDialogAnswerSchemaValidation(t *testing.T) {
 	if _, err := s.BeginDialogAnswer(ctx, domain.BeginDialogAnswerReq{
 		CommandID:  "cmd-custom-bad",
 		BodyHash:   "hash-custom-bad",
-		SessionID:  "sess-f7",
+		SessionID:  "sess-dlg-validation",
 		RequestID:  "dlg-custom",
 		AnswerJSON: json.RawMessage(`{"token":"abc"}`),
 	}); !errors.Is(err, domain.ErrBadRequest) {
@@ -546,10 +546,325 @@ func TestHardeningF7_BeginDialogAnswerSchemaValidation(t *testing.T) {
 	if lease, err := s.BeginDialogAnswer(ctx, domain.BeginDialogAnswerReq{
 		CommandID:  "cmd-custom-ok",
 		BodyHash:   "hash-custom-ok",
-		SessionID:  "sess-f7",
+		SessionID:  "sess-dlg-validation",
 		RequestID:  "dlg-custom",
 		AnswerJSON: json.RawMessage(`{"token":"abc","reason":"approved"}`),
 	}); err != nil || lease.Dialog.State != domain.DialogStateAnswering {
 		t.Fatalf("valid custom dialog answer failed: lease=%+v err=%v", lease, err)
+	}
+}
+
+func TestRecordRuntimeLeaseProtectsUnconfirmedLease(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	s := openTestStore(t)
+
+	if _, err := s.CreateSession(ctx, domain.CreateSessionCmd{
+		SessionID: "sess-lease-guard",
+		Title:     "Unconfirmed Lease Guard",
+		Harness:   "codex",
+	}); err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+
+	res1, err := s.ReserveLaunch(ctx, "sess-lease-guard")
+	if err != nil {
+		t.Fatalf("ReserveLaunch #1: %v", err)
+	}
+	valid, err := s.RecordRuntimeLease(ctx, res1, domain.RuntimeLease{
+		SessionID:       "sess-lease-guard",
+		LaunchAttemptID: res1.LaunchAttemptID,
+		PID:             1111,
+		PGID:            1111,
+		ProcessIdentity: "linux:1111:codex",
+	})
+	if err != nil || !valid {
+		t.Fatalf("RecordRuntimeLease #1: valid=%v err=%v", valid, err)
+	}
+
+	// Same launch_attempt_id upsert remains allowed.
+	valid, err = s.RecordRuntimeLease(ctx, res1, domain.RuntimeLease{
+		SessionID:       "sess-lease-guard",
+		LaunchAttemptID: res1.LaunchAttemptID,
+		PID:             1111,
+		PGID:            1111,
+		ProcessIdentity: "linux:1111:codex-updated",
+	})
+	if err != nil || !valid {
+		t.Fatalf("RecordRuntimeLease same launch upsert: valid=%v err=%v", valid, err)
+	}
+
+	// Mark sandbox_restart_required via AttachProject while launch=1 lease is held.
+	if _, _, err := s.AttachProject(ctx, "sess-lease-guard", domain.ProjectRef{
+		Name:          "repo-guard",
+		CanonicalPath: "/tmp/repo-guard",
+		Kind:          domain.ProjectKindRepo,
+	}); err != nil {
+		t.Fatalf("AttachProject: %v", err)
+	}
+
+	// Reserve launch=2 WITHOUT clearing launch=1 lease (simulating failed Close).
+	res2, err := s.ReserveLaunch(ctx, "sess-lease-guard")
+	if err != nil {
+		t.Fatalf("ReserveLaunch #2: %v", err)
+	}
+	if res2.LaunchAttemptID == res1.LaunchAttemptID {
+		t.Fatalf("expected distinct launch attempt IDs: %d vs %d", res1.LaunchAttemptID, res2.LaunchAttemptID)
+	}
+
+	// Recording launch=2 while launch=1 lease exists must return false, ErrConflict and keep launch=1 untouched.
+	valid, err = s.RecordRuntimeLease(ctx, res2, domain.RuntimeLease{
+		SessionID:       "sess-lease-guard",
+		LaunchAttemptID: res2.LaunchAttemptID,
+		PID:             2222,
+		PGID:            2222,
+		ProcessIdentity: "linux:2222:codex",
+	})
+	if valid || !errors.Is(err, domain.ErrConflict) {
+		t.Fatalf("RecordRuntimeLease #2 with existing launch #1: got valid=%v err=%v, want false + ErrConflict", valid, err)
+	}
+
+	leases, err := s.ListStaleLeases(ctx)
+	if err != nil || len(leases) != 1 {
+		t.Fatalf("expected 1 preserved lease, got %+v err=%v", leases, err)
+	}
+	if leases[0].LaunchAttemptID != res1.LaunchAttemptID || leases[0].PID != 1111 || leases[0].ProcessIdentity != "linux:1111:codex-updated" {
+		t.Fatalf("existing launch=1 lease was modified: %+v", leases[0])
+	}
+
+	sess, err := s.GetSession(ctx, "sess-lease-guard")
+	if err != nil || !sess.SandboxRestartRequired {
+		t.Fatalf("expected sandbox_restart_required to remain true on conflicted lease record, got %+v err=%v", sess, err)
+	}
+
+	// Once launch=1 lease is explicitly cleared, launch=2 can record cleanly.
+	if err := s.ClearRuntimeLease(ctx, "sess-lease-guard", res1.LaunchAttemptID); err != nil {
+		t.Fatalf("ClearRuntimeLease #1: %v", err)
+	}
+	valid, err = s.RecordRuntimeLease(ctx, res2, domain.RuntimeLease{
+		SessionID:       "sess-lease-guard",
+		LaunchAttemptID: res2.LaunchAttemptID,
+		PID:             2222,
+		PGID:            2222,
+		ProcessIdentity: "linux:2222:codex",
+	})
+	if err != nil || !valid {
+		t.Fatalf("RecordRuntimeLease #2 after clear: valid=%v err=%v", valid, err)
+	}
+	leases, err = s.ListStaleLeases(ctx)
+	if err != nil || len(leases) != 1 || leases[0].LaunchAttemptID != res2.LaunchAttemptID || leases[0].PID != 2222 {
+		t.Fatalf("expected launch=2 lease after clear, got %+v err=%v", leases, err)
+	}
+}
+
+func TestDialogPermissionsSubsetSecretAndLegacyReviewDecision(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	s := openTestStore(t)
+
+	if _, err := s.CreateSession(ctx, domain.CreateSessionCmd{
+		SessionID: "sess-dlg-rules",
+		Title:     "Dialog Validation Rules",
+		Harness:   "codex",
+	}); err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+
+	assertPendingNoReceipt := func(t *testing.T, reqID, cmdID string) {
+		t.Helper()
+		snap, err := s.ReadSessionSnapshot(ctx, "sess-dlg-rules")
+		if err != nil {
+			t.Fatalf("ReadSessionSnapshot: %v", err)
+		}
+		var found *domain.Dialog
+		for i := range snap.Dialogs {
+			if snap.Dialogs[i].RequestID == reqID {
+				found = &snap.Dialogs[i]
+				break
+			}
+		}
+		if found == nil || found.State != domain.DialogStatePending {
+			t.Fatalf("dialog %q expected pending, got %+v", reqID, found)
+		}
+		rec, err := s.LookupReceipt(ctx, cmdID, opRespondDialog, reqID, "any")
+		if err != nil || rec != nil {
+			t.Fatalf("expected no receipt for rejected cmd %q, got rec=%+v err=%v", cmdID, rec, err)
+		}
+	}
+
+	// 1. user_input with isSecret: true -> ErrForbidden (never stored in SQLite).
+	if _, err := s.OpenDialog(ctx, domain.Dialog{
+		RequestID:   "dlg-secret",
+		SessionID:   "sess-dlg-rules",
+		Kind:        "user_input",
+		SchemaJSON:  json.RawMessage(`{"type":"object","required":["answers"],"properties":{"answers":{"type":"object"}}}`),
+		PayloadJSON: json.RawMessage(`{"questions":[{"id":"q1","question":"User"},{"id":"q2","question":"API token","isSecret":true}]}`),
+	}); err != nil {
+		t.Fatalf("OpenDialog secret: %v", err)
+	}
+	if _, err := s.BeginDialogAnswer(ctx, domain.BeginDialogAnswerReq{
+		CommandID:  "cmd-secret-1",
+		BodyHash:   "hash-secret-1",
+		SessionID:  "sess-dlg-rules",
+		RequestID:  "dlg-secret",
+		AnswerJSON: json.RawMessage(`{"answers":{"q1":{"answers":["alice"]},"q2":{"answers":["sk-secret"]}}}`),
+	}); !errors.Is(err, domain.ErrForbidden) {
+		t.Fatalf("expected ErrForbidden for isSecret user_input dialog, got %v", err)
+	}
+	assertPendingNoReceipt(t, "dlg-secret", "cmd-secret-1")
+
+	// 2. permissions dialog: rejects unknown keys & unrequested network/fileSystem paths, accepts {} and valid subset.
+	if _, err := s.OpenDialog(ctx, domain.Dialog{
+		RequestID:   "dlg-perm-subset",
+		SessionID:   "sess-dlg-rules",
+		Kind:        "permissions",
+		SchemaJSON:  json.RawMessage(`{"type":"object","required":["permissions","scope"],"properties":{"permissions":{"type":"object"},"scope":{"type":"string","enum":["turn","session"]}}}`),
+		PayloadJSON: json.RawMessage(`{"permissions":{"fileSystem":{"read":["/repo/a","/repo/b"],"write":["/tmp/out"]}}}`),
+	}); err != nil {
+		t.Fatalf("OpenDialog perm-subset: %v", err)
+	}
+
+	for _, tc := range []struct {
+		name string
+		body string
+	}{
+		{"unknown_top_level_key", `{"permissions":{"shell":true},"scope":"turn"}`},
+		{"unrequested_network_enabled", `{"permissions":{"network":{"enabled":true}},"scope":"turn"}`},
+		{"unknown_network_key", `{"permissions":{"network":{"hosts":["example.com"]}},"scope":"turn"}`},
+		{"non_bool_network_enabled", `{"permissions":{"network":{"enabled":"yes"}},"scope":"turn"}`},
+		{"unknown_filesystem_key", `{"permissions":{"fileSystem":{"execute":["/tmp/out"]}},"scope":"turn"}`},
+		{"unrequested_write_path", `{"permissions":{"fileSystem":{"write":["/tmp/out","/etc/passwd"]}},"scope":"turn"}`},
+		{"unrequested_read_path", `{"permissions":{"fileSystem":{"read":["/etc/hosts"]}},"scope":"turn"}`},
+		{"write_path_requested_as_read", `{"permissions":{"fileSystem":{"read":["/tmp/out"]}},"scope":"turn"}`},
+		{"non_array_read_paths", `{"permissions":{"fileSystem":{"read":"/repo/a"}},"scope":"turn"}`},
+		{"empty_string_path", `{"permissions":{"fileSystem":{"read":[""]}},"scope":"turn"}`},
+	} {
+		cmdID := "cmd-perm-bad-" + tc.name
+		if _, err := s.BeginDialogAnswer(ctx, domain.BeginDialogAnswerReq{
+			CommandID:  cmdID,
+			BodyHash:   "h-" + tc.name,
+			SessionID:  "sess-dlg-rules",
+			RequestID:  "dlg-perm-subset",
+			AnswerJSON: json.RawMessage(tc.body),
+		}); !errors.Is(err, domain.ErrBadRequest) {
+			t.Fatalf("permissions %s: expected ErrBadRequest, got %v", tc.name, err)
+		}
+		assertPendingNoReceipt(t, "dlg-perm-subset", cmdID)
+	}
+
+	// Valid strict subset succeeds.
+	subsetLease, err := s.BeginDialogAnswer(ctx, domain.BeginDialogAnswerReq{
+		CommandID:  "cmd-perm-subset-ok",
+		BodyHash:   "hash-perm-subset-ok",
+		SessionID:  "sess-dlg-rules",
+		RequestID:  "dlg-perm-subset",
+		AnswerJSON: json.RawMessage(`{"permissions":{"fileSystem":{"read":["/repo/a"]},"network":{"enabled":false}},"scope":"turn"}`),
+	})
+	if err != nil || subsetLease.Dialog.State != domain.DialogStateAnswering {
+		t.Fatalf("valid permissions subset failed: lease=%+v err=%v", subsetLease, err)
+	}
+
+	// Permissions dialog requesting network.enabled=true allows granting network.enabled=true and {} deny.
+	if _, err := s.OpenDialog(ctx, domain.Dialog{
+		RequestID:   "dlg-perm-net",
+		SessionID:   "sess-dlg-rules",
+		Kind:        "permissions",
+		SchemaJSON:  json.RawMessage(`{"type":"object","required":["permissions","scope"],"properties":{"permissions":{"type":"object"},"scope":{"type":"string","enum":["turn","session"]}}}`),
+		PayloadJSON: json.RawMessage(`{"permissions":{"network":{"enabled":true}}}`),
+	}); err != nil {
+		t.Fatalf("OpenDialog perm-net: %v", err)
+	}
+	if lease, err := s.BeginDialogAnswer(ctx, domain.BeginDialogAnswerReq{
+		CommandID:  "cmd-perm-net-ok",
+		BodyHash:   "hash-perm-net-ok",
+		SessionID:  "sess-dlg-rules",
+		RequestID:  "dlg-perm-net",
+		AnswerJSON: json.RawMessage(`{"permissions":{"network":{"enabled":true}},"scope":"session"}`),
+	}); err != nil || lease.Dialog.State != domain.DialogStateAnswering {
+		t.Fatalf("valid requested network.enabled=true failed: lease=%+v err=%v", lease, err)
+	}
+
+	// 3. Legacy ReviewDecision ("approved", "approved_for_session", "abort", {"denied":{"rejection":"..."}}).
+	if _, err := s.OpenDialog(ctx, domain.Dialog{
+		RequestID:   "dlg-legacy-approved",
+		SessionID:   "sess-dlg-rules",
+		Kind:        "confirm",
+		SchemaJSON:  json.RawMessage(`{"type":"object","required":["decision"],"properties":{"decision":{"enum":["approved","approved_for_session","abort",{"denied":{"rejection":""}}]}}}`),
+		PayloadJSON: json.RawMessage(`{"availableDecisions":["approved","approved_for_session","abort",{"denied":{"rejection":""}}]}`),
+	}); err != nil {
+		t.Fatalf("OpenDialog legacy-approved: %v", err)
+	}
+
+	// v2 decision "accept" must be rejected when availableDecisions only has legacy values.
+	if _, err := s.BeginDialogAnswer(ctx, domain.BeginDialogAnswerReq{
+		CommandID:  "cmd-legacy-v2-bad",
+		BodyHash:   "h-v2-bad",
+		SessionID:  "sess-dlg-rules",
+		RequestID:  "dlg-legacy-approved",
+		AnswerJSON: json.RawMessage(`{"decision":"accept"}`),
+	}); !errors.Is(err, domain.ErrBadRequest) {
+		t.Fatalf("expected ErrBadRequest for v2 accept on legacy dialog, got %v", err)
+	}
+	// Malformed legacy denied object must be rejected.
+	if _, err := s.BeginDialogAnswer(ctx, domain.BeginDialogAnswerReq{
+		CommandID:  "cmd-legacy-denied-bad",
+		BodyHash:   "h-denied-bad",
+		SessionID:  "sess-dlg-rules",
+		RequestID:  "dlg-legacy-approved",
+		AnswerJSON: json.RawMessage(`{"decision":{"denied":{"rejection":123}}}`),
+	}); !errors.Is(err, domain.ErrBadRequest) {
+		t.Fatalf("expected ErrBadRequest for malformed legacy denied object, got %v", err)
+	}
+	assertPendingNoReceipt(t, "dlg-legacy-approved", "cmd-legacy-denied-bad")
+
+	// Valid legacy "approved" succeeds.
+	if lease, err := s.BeginDialogAnswer(ctx, domain.BeginDialogAnswerReq{
+		CommandID:  "cmd-legacy-approved-ok",
+		BodyHash:   "h-legacy-approved-ok",
+		SessionID:  "sess-dlg-rules",
+		RequestID:  "dlg-legacy-approved",
+		AnswerJSON: json.RawMessage(`{"decision":"approved"}`),
+	}); err != nil || lease.Dialog.State != domain.DialogStateAnswering {
+		t.Fatalf("valid legacy approved failed: lease=%+v err=%v", lease, err)
+	}
+
+	// Valid legacy {"denied":{"rejection":"no"}} succeeds when template is in availableDecisions.
+	if _, err := s.OpenDialog(ctx, domain.Dialog{
+		RequestID:   "dlg-legacy-denied",
+		SessionID:   "sess-dlg-rules",
+		Kind:        "confirm",
+		SchemaJSON:  json.RawMessage(`{"type":"object","required":["decision"],"properties":{"decision":{"enum":["approved","approved_for_session","abort",{"denied":{"rejection":""}}]}}}`),
+		PayloadJSON: json.RawMessage(`{"availableDecisions":["approved","approved_for_session","abort",{"denied":{"rejection":""}}]}`),
+	}); err != nil {
+		t.Fatalf("OpenDialog legacy-denied: %v", err)
+	}
+	if lease, err := s.BeginDialogAnswer(ctx, domain.BeginDialogAnswerReq{
+		CommandID:  "cmd-legacy-denied-ok",
+		BodyHash:   "h-legacy-denied-ok",
+		SessionID:  "sess-dlg-rules",
+		RequestID:  "dlg-legacy-denied",
+		AnswerJSON: json.RawMessage(`{"decision":{"denied":{"rejection":"no"}}}`),
+	}); err != nil || lease.Dialog.State != domain.DialogStateAnswering {
+		t.Fatalf("valid legacy denied object failed: lease=%+v err=%v", lease, err)
+	}
+
+	// Legacy {"denied":{"rejection":"no"}} via schema_json.properties.decision.enum (without availableDecisions).
+	if _, err := s.OpenDialog(ctx, domain.Dialog{
+		RequestID:   "dlg-legacy-enum",
+		SessionID:   "sess-dlg-rules",
+		Kind:        "confirm",
+		SchemaJSON:  json.RawMessage(`{"type":"object","required":["decision"],"properties":{"decision":{"enum":["approved","abort","denied"]}}}`),
+		PayloadJSON: json.RawMessage(`{}`),
+	}); err != nil {
+		t.Fatalf("OpenDialog legacy-enum: %v", err)
+	}
+	if lease, err := s.BeginDialogAnswer(ctx, domain.BeginDialogAnswerReq{
+		CommandID:  "cmd-legacy-enum-ok",
+		BodyHash:   "h-legacy-enum-ok",
+		SessionID:  "sess-dlg-rules",
+		RequestID:  "dlg-legacy-enum",
+		AnswerJSON: json.RawMessage(`{"decision":{"denied":{"rejection":"nope"}}}`),
+	}); err != nil || lease.Dialog.State != domain.DialogStateAnswering {
+		t.Fatalf("valid legacy denied via schema enum failed: lease=%+v err=%v", lease, err)
 	}
 }

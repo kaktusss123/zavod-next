@@ -436,6 +436,15 @@ func deliveryStateForDialog(state domain.DialogState) domain.DeliveryState {
 }
 
 func validateDialogAnswer(dlg domain.Dialog, rawAnswer json.RawMessage) error {
+	schema := decodeOptionalJSONObject(dlg.SchemaJSON)
+	payload := decodeOptionalJSONObject(dlg.PayloadJSON)
+	requiredFields := stringSliceField(schema, "required")
+	kind := strings.ToLower(strings.TrimSpace(dlg.Kind))
+
+	if (kind == "user_input" || slices.Contains(requiredFields, "answers")) && hasSecretUserInputQuestion(payload) {
+		return fmt.Errorf("user_input dialog with isSecret question cannot be answered in plaintext store: %w", domain.ErrForbidden)
+	}
+
 	trimmed := bytes.TrimSpace(rawAnswer)
 	if len(trimmed) == 0 {
 		return fmt.Errorf("dialog answer must be a JSON object: %w", domain.ErrBadRequest)
@@ -445,10 +454,6 @@ func validateDialogAnswer(dlg domain.Dialog, rawAnswer json.RawMessage) error {
 		return fmt.Errorf("dialog answer must be a JSON object: %w", domain.ErrBadRequest)
 	}
 
-	schema := decodeOptionalJSONObject(dlg.SchemaJSON)
-	payload := decodeOptionalJSONObject(dlg.PayloadJSON)
-	requiredFields := stringSliceField(schema, "required")
-
 	for _, field := range requiredFields {
 		val, exists := answer[field]
 		if !exists || val == nil {
@@ -456,17 +461,39 @@ func validateDialogAnswer(dlg domain.Dialog, rawAnswer json.RawMessage) error {
 		}
 	}
 
-	kind := strings.ToLower(strings.TrimSpace(dlg.Kind))
 	switch {
 	case kind == "user_input" || slices.Contains(requiredFields, "answers"):
 		return validateUserInputAnswer(answer, payload)
 	case kind == "permissions":
-		return validatePermissionsAnswer(answer, schema)
+		return validatePermissionsAnswer(answer, schema, payload)
 	case kind == "confirm" || kind == "approval" || strings.Contains(kind, "approval"):
 		return validateApprovalAnswer(answer, schema, payload)
 	default:
 		return nil
 	}
+}
+
+func hasSecretUserInputQuestion(payload map[string]any) bool {
+	if payload == nil {
+		return false
+	}
+	questions, ok := payload["questions"].([]any)
+	if !ok {
+		return false
+	}
+	for _, qItem := range questions {
+		qObj, ok := qItem.(map[string]any)
+		if !ok || qObj == nil {
+			continue
+		}
+		if isSecret, ok := qObj["isSecret"].(bool); ok && isSecret {
+			return true
+		}
+		if isSecret, ok := qObj["is_secret"].(bool); ok && isSecret {
+			return true
+		}
+	}
+	return false
 }
 
 func validateUserInputAnswer(answer, payload map[string]any) error {
@@ -531,7 +558,7 @@ func validateUserInputAnswerEntry(qID string, entry any) error {
 	return nil
 }
 
-func validatePermissionsAnswer(answer, schema map[string]any) error {
+func validatePermissionsAnswer(answer, schema, payload map[string]any) error {
 	permsRaw, ok := answer["permissions"]
 	if !ok {
 		return fmt.Errorf("permissions dialog answer requires permissions object: %w", domain.ErrBadRequest)
@@ -554,12 +581,135 @@ func validatePermissionsAnswer(answer, schema map[string]any) error {
 		if !matchesAnyJSONValue(scope, allowedScopes) {
 			return fmt.Errorf("permissions dialog answer.scope %q is not allowed: %w", scope, domain.ErrBadRequest)
 		}
-		return nil
-	}
-	if scope != "turn" && scope != "session" {
+	} else if scope != "turn" && scope != "session" {
 		return fmt.Errorf("permissions dialog answer.scope must be \"turn\" or \"session\": %w", domain.ErrBadRequest)
 	}
+
+	return validateGrantedPermissions(permsObj, payload)
+}
+
+func validateGrantedPermissions(granted, payload map[string]any) error {
+	if len(granted) == 0 {
+		return nil
+	}
+
+	var requested map[string]any
+	if payload != nil {
+		requested, _ = payload["permissions"].(map[string]any)
+	}
+
+	for key, val := range granted {
+		switch key {
+		case "network":
+			if err := validateGrantedNetworkPermission(val, requested); err != nil {
+				return err
+			}
+		case "fileSystem":
+			if err := validateGrantedFileSystemPermission(val, requested); err != nil {
+				return err
+			}
+		default:
+			return fmt.Errorf("permissions dialog answer contains unsupported permission key %q: %w", key, domain.ErrBadRequest)
+		}
+	}
 	return nil
+}
+
+func validateGrantedNetworkPermission(val any, requested map[string]any) error {
+	if val == nil {
+		return nil
+	}
+	netObj, ok := val.(map[string]any)
+	if !ok {
+		return fmt.Errorf("permissions dialog answer.permissions.network must be a JSON object: %w", domain.ErrBadRequest)
+	}
+	for k, v := range netObj {
+		if k != "enabled" {
+			return fmt.Errorf("permissions dialog answer.permissions.network contains unsupported key %q: %w", k, domain.ErrBadRequest)
+		}
+		if v == nil {
+			continue
+		}
+		enabled, ok := v.(bool)
+		if !ok {
+			return fmt.Errorf("permissions dialog answer.permissions.network.enabled must be a boolean: %w", domain.ErrBadRequest)
+		}
+		if enabled && !requestedNetworkEnabled(requested) {
+			return fmt.Errorf("permissions dialog answer grants network.enabled=true which was not requested: %w", domain.ErrBadRequest)
+		}
+	}
+	return nil
+}
+
+func requestedNetworkEnabled(requested map[string]any) bool {
+	if requested == nil {
+		return false
+	}
+	reqNet, ok := requested["network"].(map[string]any)
+	if !ok || reqNet == nil {
+		return false
+	}
+	enabled, ok := reqNet["enabled"].(bool)
+	return ok && enabled
+}
+
+func validateGrantedFileSystemPermission(val any, requested map[string]any) error {
+	if val == nil {
+		return nil
+	}
+	fsObj, ok := val.(map[string]any)
+	if !ok {
+		return fmt.Errorf("permissions dialog answer.permissions.fileSystem must be a JSON object: %w", domain.ErrBadRequest)
+	}
+
+	var reqFS map[string]any
+	if requested != nil {
+		reqFS, _ = requested["fileSystem"].(map[string]any)
+	}
+
+	for mode, pathsRaw := range fsObj {
+		if mode != "read" && mode != "write" {
+			return fmt.Errorf("permissions dialog answer.permissions.fileSystem contains unsupported key %q: %w", mode, domain.ErrBadRequest)
+		}
+		if pathsRaw == nil {
+			continue
+		}
+		paths, ok := pathsRaw.([]any)
+		if !ok {
+			return fmt.Errorf("permissions dialog answer.permissions.fileSystem.%s must be an array of strings: %w", mode, domain.ErrBadRequest)
+		}
+		if len(paths) == 0 {
+			continue
+		}
+		allowedPaths := stringSetField(reqFS, mode)
+		for _, item := range paths {
+			p, ok := item.(string)
+			if !ok || strings.TrimSpace(p) == "" {
+				return fmt.Errorf("permissions dialog answer.permissions.fileSystem.%s must contain non-empty strings: %w", mode, domain.ErrBadRequest)
+			}
+			if _, exists := allowedPaths[p]; !exists {
+				return fmt.Errorf("permissions dialog answer grants unrequested fileSystem.%s path %q: %w", mode, p, domain.ErrBadRequest)
+			}
+		}
+	}
+	return nil
+}
+
+func stringSetField(obj map[string]any, key string) map[string]struct{} {
+	if obj == nil {
+		return nil
+	}
+	raw, ok := obj[key].([]any)
+	if !ok || len(raw) == 0 {
+		return nil
+	}
+	out := make(map[string]struct{}, len(raw))
+	for _, item := range raw {
+		if s, ok := item.(string); ok && strings.TrimSpace(s) != "" {
+			out[s] = struct{}{}
+		}
+	}
+	return out
 }
 
 func validateApprovalAnswer(answer, schema, payload map[string]any) error {
@@ -572,14 +722,14 @@ func validateApprovalAnswer(answer, schema, payload map[string]any) error {
 	}
 
 	if avail, ok := payload["availableDecisions"].([]any); ok && len(avail) > 0 {
-		if !matchesAnyJSONValue(decisionVal, avail) {
+		if !matchesApprovalDecision(decisionVal, avail) {
 			return fmt.Errorf("approval dialog decision is not in availableDecisions: %w", domain.ErrBadRequest)
 		}
 		return nil
 	}
 
 	if allowed := schemaPropertyEnum(schema, "decision"); len(allowed) > 0 {
-		if !matchesAnyJSONValue(decisionVal, allowed) {
+		if !matchesApprovalDecision(decisionVal, allowed) {
 			return fmt.Errorf("approval dialog decision is not in schema enum: %w", domain.ErrBadRequest)
 		}
 		return nil
@@ -595,10 +745,61 @@ func validateApprovalAnswer(answer, schema, payload map[string]any) error {
 		if len(v) == 0 {
 			return fmt.Errorf("approval dialog answer.decision object must not be empty: %w", domain.ErrBadRequest)
 		}
+		if _, hasDenied := v["denied"]; hasDenied && !isLegacyDeniedDecision(v) {
+			return fmt.Errorf("approval dialog answer.decision legacy denied object is malformed: %w", domain.ErrBadRequest)
+		}
 		return nil
 	default:
 		return fmt.Errorf("approval dialog answer.decision must be a string or policy object: %w", domain.ErrBadRequest)
 	}
+}
+
+func matchesApprovalDecision(decisionVal any, allowed []any) bool {
+	if m, ok := decisionVal.(map[string]any); ok {
+		if _, hasDenied := m["denied"]; hasDenied {
+			if !isLegacyDeniedDecision(m) {
+				return false
+			}
+			for _, candidate := range allowed {
+				if reflect.DeepEqual(m, candidate) {
+					return true
+				}
+				if cs, ok := candidate.(string); ok && cs == "denied" {
+					return true
+				}
+				if cm, ok := candidate.(map[string]any); ok && isLegacyDeniedDecision(cm) {
+					return true
+				}
+			}
+			return false
+		}
+	}
+	return matchesAnyJSONValue(decisionVal, allowed)
+}
+
+func isLegacyDeniedDecision(m map[string]any) bool {
+	if len(m) != 1 {
+		return false
+	}
+	rawDenied, ok := m["denied"]
+	if !ok || rawDenied == nil {
+		return false
+	}
+	inner, ok := rawDenied.(map[string]any)
+	if !ok || inner == nil {
+		return false
+	}
+	for k, v := range inner {
+		if k != "rejection" {
+			return false
+		}
+		if v != nil {
+			if _, ok := v.(string); !ok {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 func decodeOptionalJSONObject(raw json.RawMessage) map[string]any {

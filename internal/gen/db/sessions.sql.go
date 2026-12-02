@@ -54,6 +54,19 @@ func (q *Queries) DeleteSessionByID(ctx context.Context, id string) (int64, erro
 	return result.RowsAffected()
 }
 
+const getRuntimeLeaseLaunchBySession = `-- name: GetRuntimeLeaseLaunchBySession :one
+SELECT launch_attempt_id
+FROM runtime_leases
+WHERE session_id = ?
+`
+
+func (q *Queries) GetRuntimeLeaseLaunchBySession(ctx context.Context, sessionID string) (int64, error) {
+	row := q.db.QueryRowContext(ctx, getRuntimeLeaseLaunchBySession, sessionID)
+	var launch_attempt_id int64
+	err := row.Scan(&launch_attempt_id)
+	return launch_attempt_id, err
+}
+
 const getSessionActiveLaunch = `-- name: GetSessionActiveLaunch :one
 SELECT active_launch_id
 FROM sessions

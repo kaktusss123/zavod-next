@@ -51,6 +51,16 @@ func (s *Store) RecordRuntimeLease(
 			return nil
 		}
 
+		existingLaunchID, err := q.GetRuntimeLeaseLaunchBySession(ctx, res.SessionID)
+		if err == nil {
+			if existingLaunchID != res.LaunchAttemptID {
+				stillValid = false
+				return fmt.Errorf("%w: unconfirmed runtime lease still exists for session %s (launch=%d)", domain.ErrConflict, res.SessionID, existingLaunchID)
+			}
+		} else if !errors.Is(err, sql.ErrNoRows) {
+			return fmt.Errorf("get existing runtime lease: %w", err)
+		}
+
 		startedAt := lease.StartedAt
 		if startedAt.IsZero() {
 			startedAt = s.now()

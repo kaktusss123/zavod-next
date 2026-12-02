@@ -259,7 +259,7 @@ func TestDeleteSessionCascadesAllDependentTables(t *testing.T) {
 	}
 
 	// Verify 0 rows for sess-a across all cascaded dependent tables,
-	// while runtime_leases is preserved until explicit ClearRuntimeLease (F3).
+	// while runtime_leases is preserved until explicit ClearRuntimeLease.
 	tables := []struct {
 		table string
 		col   string
