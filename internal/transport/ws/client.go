@@ -57,6 +57,7 @@ type activeSessionSub struct {
 	cancel       context.CancelFunc
 	historyPages bool
 	historyAck   history.Ack
+	terminal     bool
 }
 
 type client struct {
@@ -276,6 +277,9 @@ func (c *client) firstActiveSessionHint() *resyncHint {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	for _, sub := range c.sessionSubs {
+		if sub.terminal {
+			continue
+		}
 		return &resyncHint{
 			subID:     sub.subID,
 			nodeID:    sub.clientNodeID,

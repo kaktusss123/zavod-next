@@ -27,6 +27,9 @@ type HubEvent struct {
 	NodeEpoch     string
 	ShellSnapshot *domain.ShellSnapshot
 	ShellDelta    *domain.ShellDelta
+
+	// Effective deletions from the confirmed tunnel's ordered shell stream.
+	RemovedSessionIDs map[string]struct{}
 }
 
 // HubEventListener receives asynchronous peer lifecycle and shell events.

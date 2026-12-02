@@ -204,13 +204,6 @@ export class SessionStore {
     return nextSubId;
   }
 
-  handleShellRemovals(nodeId: string, removedIds: readonly string[]): void {
-    const sessionId = this.activeSessionId;
-    if (nodeId === this.activeNodeId && sessionId && removedIds.includes(sessionId)) {
-      this.markMissing(nodeId, sessionId);
-    }
-  }
-
   handleFrame(frame: WSServerFrame): void {
     if (frame.type === "node.status") {
       if (
@@ -307,10 +300,13 @@ export class SessionStore {
 
       case "session.subscription_error": {
         if (frame.code === "not_found") {
-          this.markMissing(frame.nodeId, frame.sessionId);
-        } else {
-          this.setSubscriptionError(frame.code);
+          this.transport.send({ type: "unsubscribe.session", subId: frame.subId });
+          this.activeSubId = null;
+          this.generation += 1;
+          this.resetActiveView();
+          this.clearCursor(frame.nodeId, frame.sessionId);
         }
+        this.setSubscriptionError(frame.code);
         return;
       }
 
@@ -535,18 +531,6 @@ export class SessionStore {
     this.subscriptionError = code;
     this.loading = false;
     this.resyncing = false;
-  }
-
-  private markMissing(nodeId: string, sessionId: string): void {
-    if (this.subscriptionError === "not_found") return;
-    if (this.activeSubId) {
-      this.transport.send({ type: "unsubscribe.session", subId: this.activeSubId });
-    }
-    this.activeSubId = null;
-    this.generation += 1;
-    this.resetActiveView();
-    this.clearCursor(nodeId, sessionId);
-    this.setSubscriptionError("not_found");
   }
 
   private setCursor(nodeId: string, sessionId: string, cursor: NodeCursor): void {

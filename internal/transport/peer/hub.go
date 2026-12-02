@@ -131,6 +131,10 @@ func (h *Hub) broadcastPeerEvent(pc *peerConn, ev HubEvent) {
 			return
 		}
 		if ev.Type == HubEventShellSnapshot || ev.Type == HubEventShellDelta {
+			if !pc.acceptShellEvent(&ev) {
+				h.mu.Unlock()
+				return
+			}
 			h.lastInfo[pc.peerID] = pc.updateEpoch(ev.NodeEpoch)
 		}
 	}
@@ -469,6 +473,10 @@ func (h *Hub) servePeerConn(ctx context.Context, conn *websocket.Conn, peerRecor
 // Retired is the previous tunnel to close after success, or to report offline
 // after failure if it disconnected while the handshake was in progress.
 func (h *Hub) finishHandshake(pc *peerConn, ackErr error) (published bool, retired *peerConn) {
+	// Deliver any accepted events from the previous tunnel before a new
+	// session subscription can route to this one.
+	h.eventMu.Lock()
+	defer h.eventMu.Unlock()
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if h.peers[pc.peerID] != pc {

@@ -424,6 +424,18 @@ func (c *client) launchSessionSub(subCtx context.Context, entry *activeSessionSu
 
 		sendError := func(err error) {
 			_, response := convert.MapError(err)
+			if response.Code == api.ErrorCodeNotFound {
+				var terminalCtx context.Context
+				c.mu.Lock()
+				if subCtx.Err() == nil && c.sessionSubs[entry.subID] == entry {
+					terminalCtx = c.markSessionMissingLocked(entry)
+				}
+				c.mu.Unlock()
+				if terminalCtx != nil {
+					c.sendSessionMissing(terminalCtx, entry)
+				}
+				return
+			}
 			if raw, encErr := encodeSessionSubscriptionError(hint.subID, hint.nodeID, hint.sessionID, response.Code); encErr == nil {
 				c.enqueueSubscription(subCtx, raw, hint)
 			}
@@ -505,6 +517,46 @@ func (c *client) launchSessionSub(subCtx context.Context, entry *activeSessionSu
 	}()
 }
 
+// Stop the stream, but keep its terminal frame valid until this subscription
+// ID is unsubscribed or reused. The caller holds c.mu.
+func (c *client) markSessionMissingLocked(entry *activeSessionSub) context.Context {
+	if entry.terminal {
+		return nil
+	}
+	entry.terminal = true
+	entry.cancel()
+	terminalCtx, cancel := context.WithCancel(c.ctx)
+	entry.cancel = cancel
+	return terminalCtx
+}
+
+func (c *client) sendSessionMissing(ctx context.Context, entry *activeSessionSub) {
+	hint := &resyncHint{subID: entry.subID, nodeID: entry.clientNodeID, sessionID: entry.sessionID}
+	if raw, err := encodeSessionSubscriptionError(hint.subID, hint.nodeID, hint.sessionID, api.ErrorCodeNotFound); err == nil {
+		c.enqueueSubscription(ctx, raw, hint)
+	}
+}
+
+func (c *client) closeRemovedSessionSubs(nodeID string, removedIDs map[string]struct{}) {
+	type notice struct {
+		ctx context.Context
+		sub *activeSessionSub
+	}
+	var notices []notice
+	c.mu.Lock()
+	for _, sub := range c.sessionSubs {
+		if _, removed := removedIDs[sub.sessionID]; removed && !sub.isLocal && sub.targetNodeID == nodeID {
+			if ctx := c.markSessionMissingLocked(sub); ctx != nil {
+				notices = append(notices, notice{ctx: ctx, sub: sub})
+			}
+		}
+	}
+	c.mu.Unlock()
+	for _, n := range notices {
+		c.sendSessionMissing(n.ctx, n.sub)
+	}
+}
+
 // handleHubEvent handles asynchronous peer node online/offline and shell fan-out events,
 // including automatic recovery of open session subscriptions without browser WS reconnect.
 func (c *client) handleHubEvent(ev peer.HubEvent) {
@@ -517,7 +569,7 @@ func (c *client) handleHubEvent(ev peer.HubEvent) {
 		// Invalidate older session frames before publishing the new node state.
 		c.mu.Lock()
 		for _, sub := range c.sessionSubs {
-			if !sub.isLocal && sub.targetNodeID == ev.NodeID {
+			if !sub.terminal && !sub.isLocal && sub.targetNodeID == ev.NodeID {
 				sub.cancel()
 			}
 		}
@@ -590,6 +642,11 @@ func (c *client) handleHubEvent(ev peer.HubEvent) {
 		if ev.ShellDelta == nil {
 			return
 		}
+		if len(ev.RemovedSessionIDs) != 0 {
+			// Older peers close the feed without a reason. The shell stream
+			// confirms deletion even for clients without a shell subscription.
+			c.closeRemovedSessionSubs(ev.NodeID, ev.RemovedSessionIDs)
+		}
 		delta := *ev.ShellDelta
 		c.peerShellMu.Lock()
 		if c.peerShellCtx == nil {
@@ -649,7 +706,7 @@ func (c *client) reissueRemoteSessionSubs(nodeID string) {
 		return
 	}
 	for subID, entry := range c.sessionSubs {
-		if entry.isLocal || entry.targetNodeID != nodeID {
+		if entry.terminal || entry.isLocal || entry.targetNodeID != nodeID {
 			continue
 		}
 		if entry.cancel != nil {

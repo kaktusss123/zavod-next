@@ -25,10 +25,7 @@ export function createAppStores(options?: {
   const composer = new ComposerStore(api);
 
   const offFrame = ws.onFrame((frame) => {
-    const removedIds = shell.handleFrame(frame);
-    if (removedIds?.length) {
-      session.handleShellRemovals(frame.nodeId, removedIds);
-    }
+    shell.handleFrame(frame);
     session.handleFrame(frame);
   });
 

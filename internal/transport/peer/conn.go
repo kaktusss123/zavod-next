@@ -34,6 +34,11 @@ type peerConn struct {
 	historyPages bool
 	writeMu      sync.Mutex
 
+	// Protected by hub.eventMu. The peer sends the shell baseline before deltas.
+	shellEpoch string
+	shellSeq   int64
+	shellReady bool
+
 	mu          sync.Mutex
 	closed      bool
 	info        domain.NodeInfo
@@ -51,9 +56,43 @@ func newPeerConn(hub *Hub, peerID, cred string, conn *websocket.Conn, info domai
 		ctx:         ctx,
 		cancel:      cancel,
 		info:        info,
+		shellEpoch:  info.NodeEpoch,
 		pendingRPC:  make(map[string]chan rpcResult),
 		sessionSubs: make(map[string]*remoteSessionSub),
 	}
+}
+
+// acceptShellEvent advances the shell cursor for this confirmed tunnel.
+// The caller holds hub.eventMu.
+func (pc *peerConn) acceptShellEvent(ev *HubEvent) bool {
+	if ev.NodeEpoch == "" || (pc.shellEpoch != "" && pc.shellEpoch != ev.NodeEpoch) {
+		return false
+	}
+	switch ev.Type {
+	case HubEventShellSnapshot:
+		if ev.ShellSnapshot.Seq < pc.shellSeq {
+			return false
+		}
+		pc.shellEpoch = ev.NodeEpoch
+		pc.shellSeq = ev.ShellSnapshot.Seq
+		pc.shellReady = true
+	case HubEventShellDelta:
+		delta := ev.ShellDelta
+		if !pc.shellReady || delta.Seq <= pc.shellSeq {
+			return false
+		}
+		pc.shellSeq = delta.Seq
+		if len(delta.RemovedIDs) != 0 {
+			ev.RemovedSessionIDs = make(map[string]struct{}, len(delta.RemovedIDs))
+			for _, id := range delta.RemovedIDs {
+				ev.RemovedSessionIDs[id] = struct{}{}
+			}
+			for _, session := range delta.Upserts {
+				delete(ev.RemovedSessionIDs, session.ID)
+			}
+		}
+	}
+	return true
 }
 
 func (pc *peerConn) isClosed() bool {

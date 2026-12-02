@@ -433,3 +433,57 @@ func TestReplacedTunnelCannotBroadcastOrOverwriteCachedEpoch(t *testing.T) {
 		t.Fatalf("published epochs = %v; cached=%q", published, hub.lastInfo["mac"].NodeEpoch)
 	}
 }
+
+func TestReplacementWaitsForAcceptedShellRemoval(t *testing.T) {
+	hub := NewHub(HubConfig{})
+	old := newPeerConn(hub, "mac", "", nil, domain.NodeInfo{NodeEpoch: "e1"})
+	next := newPeerConn(hub, "mac", "", nil, domain.NodeInfo{NodeEpoch: "e2"})
+	next.handshaking, next.previous = true, old
+	hub.peers["mac"] = next
+	old.handleIncoming(Envelope{Type: FrameShellSnapshot, Payload: json.RawMessage(`{"nodeEpoch":"e1","seq":10}`)})
+
+	entered := make(chan HubEvent, 1)
+	release := make(chan struct{})
+	hub.SubscribeHubEvents(func(event HubEvent) {
+		entered <- event
+		<-release
+	})
+	go old.handleIncoming(Envelope{Type: FrameShellDelta, Payload: json.RawMessage(`{"nodeEpoch":"e1","seq":11,"removedIds":["session"]}`)})
+	select {
+	case event := <-entered:
+		if _, ok := event.RemovedSessionIDs["session"]; !ok {
+			close(release)
+			t.Fatalf("deletion not recognized: %v", event.RemovedSessionIDs)
+		}
+	case <-time.After(time.Second):
+		close(release)
+		t.Fatal("shell removal was not dispatched")
+	}
+
+	started, published := make(chan struct{}), make(chan bool, 1)
+	go func() {
+		close(started)
+		ok, _ := hub.finishHandshake(next, nil)
+		published <- ok
+	}()
+	<-started
+	select {
+	case <-published:
+		close(release)
+		t.Fatal("replacement became visible during the previous tunnel's removal dispatch")
+	case <-time.After(100 * time.Millisecond):
+		close(release)
+	}
+	select {
+	case ok := <-published:
+		if !ok {
+			t.Fatal("replacement not published after dispatch finished")
+		}
+	case <-time.After(time.Second):
+		t.Fatal("replacement blocked after dispatch finished")
+	}
+	old.handleIncoming(Envelope{Type: FrameShellDelta, Payload: json.RawMessage(`{"nodeEpoch":"e1","seq":12,"removedIds":["session"]}`)})
+	if len(entered) != 0 {
+		t.Fatal("replaced tunnel delivered a removal")
+	}
+}

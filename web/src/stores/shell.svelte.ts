@@ -24,7 +24,9 @@ function sortSessions(items: SessionSummary[]): SessionSummary[] {
 }
 
 /**
- * Tracks each node's catalog and shell cursor independently from session feeds.
+ * Per-node shell store (`nodes`, `sessionsByNode`, independent `shellCursor[nodeId]`).
+ * Strictly isolated from `SessionStore`: shell frames never touch any session cursor,
+ * and a `shell.snapshot` for one node never mutates another node's slice.
  */
 export class ShellStore {
   localNodeId = $state<string | null>(null);
@@ -104,8 +106,7 @@ export class ShellStore {
     });
   }
 
-  /** Returns the IDs deleted by an accepted shell delta. */
-  handleFrame(frame: WSServerFrame): string[] | undefined {
+  handleFrame(frame: WSServerFrame): void {
     switch (frame.type) {
       case "shell.snapshot": {
         this.sessionsByNode[frame.nodeId] = sortSessions(frame.items);
@@ -119,13 +120,10 @@ export class ShellStore {
 
       case "shell.delta": {
         const cursor = this.shellCursor[frame.nodeId];
-        const nodeEpoch = this.nodes[frame.nodeId]?.nodeEpoch;
-        if (
-          !cursor ||
-          cursor.nodeEpoch !== frame.nodeEpoch ||
-          (nodeEpoch && nodeEpoch !== frame.nodeEpoch) ||
-          frame.seq <= cursor.seq
-        ) {
+        if (!cursor) {
+          return;
+        }
+        if (cursor.nodeEpoch !== frame.nodeEpoch || frame.seq <= cursor.seq) {
           return;
         }
         const current = this.sessionsByNode[frame.nodeId] ?? [];
@@ -144,7 +142,7 @@ export class ShellStore {
           nodeEpoch: frame.nodeEpoch,
           seq: frame.seq,
         };
-        return frame.removedIds.filter((id) => !Object.hasOwn(byId, id));
+        return;
       }
 
       case "node.status": {
