@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"syscall"
 	"time"
@@ -153,21 +155,78 @@ func mapRootError(err error) error {
 }
 
 func openVerifiedRoot(dir string) (*os.Root, error) {
-	info, err := os.Lstat(dir)
+	root, _, err := openVerifiedRootWithInfo(dir)
+	return root, err
+}
+
+func openVerifiedRootWithInfo(dir string) (*os.Root, os.FileInfo, error) {
+	if strings.TrimSpace(dir) == "" || !filepath.IsAbs(dir) {
+		return nil, nil, fmt.Errorf("%w: root path must be absolute", domain.ErrForbidden)
+	}
+	cleanDir := filepath.Clean(dir)
+
+	lstatInfo, err := os.Lstat(cleanDir)
 	if err != nil {
-		return nil, mapRootError(err)
+		return nil, nil, mapRootError(err)
 	}
-	if info.Mode()&os.ModeSymlink != 0 {
-		return nil, fmt.Errorf("%w: root directory must not be a symlink", domain.ErrForbidden)
+	if lstatInfo.Mode()&os.ModeSymlink != 0 {
+		return nil, nil, fmt.Errorf("%w: root directory must not be a symlink", domain.ErrForbidden)
 	}
-	if !info.IsDir() {
-		return nil, fmt.Errorf("%w: root path is not a directory", domain.ErrBadRequest)
+	if !lstatInfo.IsDir() {
+		return nil, nil, fmt.Errorf("%w: root path is not a directory", domain.ErrBadRequest)
 	}
-	root, err := os.OpenRoot(dir)
+
+	evalPath, err := filepath.EvalSymlinks(cleanDir)
 	if err != nil {
-		return nil, mapRootError(err)
+		return nil, nil, mapRootError(err)
 	}
-	return root, nil
+	if filepath.Clean(evalPath) != cleanDir {
+		return nil, nil, fmt.Errorf("%w: root directory symlink mismatch", domain.ErrForbidden)
+	}
+
+	root, err := os.OpenRoot(cleanDir)
+	if err != nil {
+		return nil, nil, mapRootError(err)
+	}
+
+	rootDotInfo, err := root.Stat(".")
+	if err != nil {
+		_ = root.Close()
+		return nil, nil, mapRootError(err)
+	}
+	if !os.SameFile(lstatInfo, rootDotInfo) {
+		_ = root.Close()
+		return nil, nil, fmt.Errorf("%w: root directory identity changed", domain.ErrForbidden)
+	}
+	if err := verifyOpenRootPath(root, cleanDir); err != nil {
+		_ = root.Close()
+		return nil, nil, err
+	}
+
+	return root, rootDotInfo, nil
+}
+
+// verifyOpenRootPath performs an additional Linux /proc/self/fd check proving that
+// the already-opened root directory descriptor still resolves to expectedPath.
+func verifyOpenRootPath(root *os.Root, expectedPath string) error {
+	if runtime.GOOS != "linux" {
+		return nil
+	}
+	dirFile, err := root.Open(".")
+	if err != nil {
+		return mapRootError(err)
+	}
+	defer func() { _ = dirFile.Close() }()
+
+	resolved, err := os.Readlink(fmt.Sprintf("/proc/self/fd/%d", dirFile.Fd()))
+	if err != nil {
+		// Fall back to Lstat + SameFile checks if /proc is unavailable.
+		return nil
+	}
+	if strings.HasSuffix(resolved, " (deleted)") || filepath.Clean(resolved) != filepath.Clean(expectedPath) {
+		return fmt.Errorf("%w: open root path identity mismatch", domain.ErrForbidden)
+	}
+	return nil
 }
 
 func isRootEscapeOrForbidden(err error) bool {

@@ -288,3 +288,125 @@ func TestSaveUploadSuccessTraversalAndLimit(t *testing.T) {
 		t.Fatalf("symlinked uploads wrote to outsideDir: %v", outsideEntries)
 	}
 }
+
+func TestF16SaveUploadMetadataSidecarAndServerMimeDetection(t *testing.T) {
+	ctx := context.Background()
+	fixedTime := time.Date(2026, 6, 15, 10, 30, 0, 0, time.UTC)
+	ins := workspace.New(t.TempDir(), workspace.WithClock(func() time.Time { return fixedTime }))
+
+	sessionDir, err := ins.EnsureSessionDir("sess-upload-meta")
+	if err != nil {
+		t.Fatalf("EnsureSessionDir: %v", err)
+	}
+
+	// Valid minimal PNG header (magic bytes recognized by http.DetectContentType).
+	pngPayload := append([]byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n'}, make([]byte, 24)...)
+	// Valid JPEG magic header.
+	jpegPayload := []byte{0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 'J', 'F', 'I', 'F', 0x00}
+	textPayload := []byte("plain text pretending to be an image\n")
+	binPayload := []byte{0x00, 0x01, 0x02, 0x03, 0x04, 0x05}
+
+	cases := []struct {
+		name       string
+		filename   string
+		clientMime string
+		payload    []byte
+		wantMime   string
+	}{
+		{
+			name:       "real PNG with empty client mime",
+			filename:   "shot.png",
+			clientMime: "",
+			payload:    pngPayload,
+			wantMime:   "image/png",
+		},
+		{
+			name:       "real PNG with generic octet-stream client mime",
+			filename:   "shot2.bin",
+			clientMime: "application/octet-stream",
+			payload:    pngPayload,
+			wantMime:   "image/png",
+		},
+		{
+			name:       "real PNG with wrong client image mime",
+			filename:   "mismatch.jpg",
+			clientMime: "image/jpeg",
+			payload:    pngPayload,
+			wantMime:   "image/png",
+		},
+		{
+			name:       "real JPEG with empty client mime",
+			filename:   "photo.jpg",
+			clientMime: "",
+			payload:    jpegPayload,
+			wantMime:   "image/jpeg",
+		},
+		{
+			name:       "spoofed image/png for plain text falls back to detected text mime",
+			filename:   "fake.png",
+			clientMime: "image/png",
+			payload:    textPayload,
+			wantMime:   "text/plain; charset=utf-8",
+		},
+		{
+			name:       "spoofed image/jpeg for non-image binary falls back to octet-stream",
+			filename:   "fake.jpg",
+			clientMime: "image/jpeg",
+			payload:    binPayload,
+			wantMime:   "application/octet-stream",
+		},
+		{
+			name:       "non-image client mime preserved for non-image text",
+			filename:   "data.json",
+			clientMime: "application/json",
+			payload:    []byte(`{"ok":true}`),
+			wantMime:   "application/json",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			att, err := ins.SaveUpload(ctx, sessionDir, tc.filename, tc.clientMime, bytes.NewReader(tc.payload))
+			if err != nil {
+				t.Fatalf("SaveUpload: %v", err)
+			}
+			if att.MimeType != tc.wantMime {
+				t.Fatalf("att.MimeType = %q, want %q", att.MimeType, tc.wantMime)
+			}
+			if att.SizeBytes != int64(len(tc.payload)) {
+				t.Fatalf("att.SizeBytes = %d, want %d", att.SizeBytes, len(tc.payload))
+			}
+			if !att.CreatedAt.Equal(fixedTime) {
+				t.Fatalf("att.CreatedAt = %v, want %v", att.CreatedAt, fixedTime)
+			}
+
+			// Verify sidecar uploads/<id>.meta.json exists and is readable via ReadAuthorizedFile(..., projects=nil).
+			metaRelPath := "uploads/" + att.ID + ".meta.json"
+			metaFC, err := ins.ReadAuthorizedFile(ctx, sessionDir, nil, metaRelPath)
+			if err != nil {
+				t.Fatalf("ReadAuthorizedFile(%q): %v", metaRelPath, err)
+			}
+			if metaFC.Binary || metaFC.Truncated {
+				t.Fatalf("unexpected meta file flags: binary=%v truncated=%v", metaFC.Binary, metaFC.Truncated)
+			}
+
+			var decoded domain.AttachmentRef
+			if err := json.Unmarshal([]byte(metaFC.Content), &decoded); err != nil {
+				t.Fatalf("unmarshal %s: %v\nraw=%s", metaRelPath, err, metaFC.Content)
+			}
+			if decoded.ID != att.ID ||
+				decoded.Name != att.Name ||
+				decoded.RelativePath != att.RelativePath ||
+				decoded.MimeType != tc.wantMime ||
+				decoded.SizeBytes != int64(len(tc.payload)) ||
+				!decoded.CreatedAt.Equal(fixedTime) {
+				t.Fatalf("meta.json mismatch:\ngot:  %+v\nwant: %+v", decoded, att)
+			}
+
+			// Verify the uploaded file itself is present and readable via ReadAuthorizedFile.
+			if _, err := ins.ReadAuthorizedFile(ctx, sessionDir, nil, decoded.RelativePath); err != nil {
+				t.Fatalf("ReadAuthorizedFile(%q): %v", decoded.RelativePath, err)
+			}
+		})
+	}
+}
