@@ -268,18 +268,17 @@ func (s *Session) onThreadStarted(ctx context.Context, params json.RawMessage) {
 
 func (s *Session) onTurnStarted(ctx context.Context, params json.RawMessage) {
 	var n turnNotification
-	if err := json.Unmarshal(params, &n); err != nil {
+	if err := json.Unmarshal(params, &n); err != nil || n.Turn.ID == "" {
 		return
 	}
 	streamID := s.streamIDForThread(n.ThreadID)
 	if streamID == "root" && (n.ThreadID != s.NativeSessionID() || !s.observeTurnID(n.Turn.ID, 0)) {
 		return
 	}
-	s.emitEvent(ctx, streamID, n.Turn.ID, domain.StreamEventKindTurn, domain.TurnEventPayload{
+	s.emitTurn(ctx, streamID, n.Turn.ID, domain.TurnEventPayload{
 		Kind:   domain.StreamEventKindTurn,
 		Status: domain.TurnStatusStarted,
 	})
-	s.updateSubagentStatus(ctx, streamID, domain.StreamStatusRunning)
 }
 
 func (s *Session) onTurnCompleted(ctx context.Context, params json.RawMessage) {
@@ -329,15 +328,7 @@ func (s *Session) onTurnCompleted(ctx context.Context, params json.RawMessage) {
 		}
 	}
 
-	s.emitEvent(ctx, streamID, n.Turn.ID, domain.StreamEventKindTurn, payload)
-	switch n.Turn.Status {
-	case "completed":
-		s.updateSubagentStatus(ctx, streamID, domain.StreamStatusCompleted)
-	case "interrupted":
-		s.updateSubagentStatus(ctx, streamID, domain.StreamStatusInterrupted)
-	case "failed":
-		s.updateSubagentStatus(ctx, streamID, domain.StreamStatusFailed)
-	}
+	s.emitTurn(ctx, streamID, n.Turn.ID, payload)
 }
 
 func (s *Session) onAgentMessageDelta(ctx context.Context, params json.RawMessage) {
@@ -510,14 +501,7 @@ func (s *Session) registerSubagentStream(
 	}
 	// A spawn receipt can establish the parent link after a child has finished.
 	// An absent status leaves the last observed status and finish time intact.
-	if status != "" && stream.Status != status {
-		stream.Status = status
-		if status == domain.StreamStatusRunning {
-			stream.FinishedAt = nil
-		} else {
-			stream.FinishedAt = &now
-		}
-	}
+	setSubagentStatus(&stream, status, now)
 	s.subagentStreams[childThreadID] = stream
 	s.eventMu.Unlock()
 
@@ -526,12 +510,27 @@ func (s *Session) registerSubagentStream(
 	}
 }
 
-func (s *Session) updateSubagentStatus(ctx context.Context, streamID string, status domain.StreamStatus) {
+func setSubagentStatus(stream *domain.Stream, status domain.StreamStatus, at time.Time) {
+	if status == "" || stream.Status == status {
+		return
+	}
+	stream.Status = status
+	stream.FinishedAt = &at
+	if status == domain.StreamStatusRunning {
+		stream.FinishedAt = nil
+	}
+}
+
+func (s *Session) emitTurn(ctx context.Context, streamID, turnID string, payload domain.TurnEventPayload) {
+	at := s.emitEvent(ctx, streamID, turnID, domain.StreamEventKindTurn, payload)
+	if streamID == "root" || at.IsZero() {
+		return
+	}
 	s.eventMu.Lock()
-	stream, exists := s.subagentStreams[streamID]
-	s.eventMu.Unlock()
-	if exists && stream.Status != status {
-		s.registerSubagentStream(ctx, streamID, "", "", "", "", status)
+	defer s.eventMu.Unlock()
+	if stream, exists := s.subagentStreams[streamID]; exists {
+		setSubagentStatus(&stream, payload.Status.SubagentStreamStatus(), at)
+		s.subagentStreams[streamID] = stream
 	}
 }
 
@@ -558,21 +557,25 @@ func (s *Session) takeTurnUsage(turnID string) *domain.TokenUsage {
 	return u
 }
 
-func (s *Session) emitEvent(ctx context.Context, streamID, turnID string, kind domain.StreamEventKind, payload any) {
+func (s *Session) emitEvent(ctx context.Context, streamID, turnID string, kind domain.StreamEventKind, payload any) time.Time {
 	if s.sink == nil {
-		return
+		return time.Time{}
 	}
 	raw, err := json.Marshal(payload)
 	if err != nil {
-		return
+		return time.Time{}
 	}
-	_ = s.sink.OnEvent(ctx, domain.NewStreamEvent{
+	at := time.Now().UTC()
+	if err := s.sink.OnEvent(ctx, domain.NewStreamEvent{
 		StreamID:    streamID,
 		TurnID:      s.canonicalTurnID(turnID),
 		Kind:        kind,
 		PayloadJSON: raw,
-		CreatedAt:   time.Now().UTC(),
-	})
+		CreatedAt:   at,
+	}); err != nil {
+		return time.Time{}
+	}
+	return at
 }
 
 const mcpElicitationMethod = "mcpServer/elicitation/request"

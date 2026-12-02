@@ -82,7 +82,9 @@ func TestDriverFinalizationSettlesDialogsAndTurn(t *testing.T) {
 			upsertChild(proc, "active-child", domain.StreamStatusRunning, nil)
 			upsertChild(proc, "finished-child", domain.StreamStatusCompleted, &finishedAt)
 			upsertChild(proc, "completed-turn-child", domain.StreamStatusRunning, nil)
+			upsertChild(proc, "resumed-child", domain.StreamStatusCompleted, &finishedAt)
 			const activeChildTurn, completedChildTurn = "active-child-turn", "completed-child-turn"
+			const resumedChildTurn = "resumed-child-turn"
 			emitChildTurn := func(streamID, turnID string, status domain.TurnStatus) {
 				t.Helper()
 				payload, err := json.Marshal(domain.TurnEventPayload{Kind: domain.StreamEventKindTurn, Status: status})
@@ -96,9 +98,24 @@ func TestDriverFinalizationSettlesDialogsAndTurn(t *testing.T) {
 				}
 			}
 			emitChildTurn("active-child", activeChildTurn, domain.TurnStatusStarted)
-			// The native terminal can commit before the corresponding stream upsert.
 			emitChildTurn("completed-turn-child", completedChildTurn, domain.TurnStatusStarted)
 			emitChildTurn("completed-turn-child", completedChildTurn, domain.TurnStatusCompleted)
+			emitChildTurn("resumed-child", resumedChildTurn, domain.TurnStatusStarted)
+
+			beforeClose, err := st.ReadSessionSnapshot(ctx, id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			completed := assertChildStream(t, beforeClose, "completed-turn-child", domain.StreamStatusCompleted, nil)
+			terminalCompleted := assertChildLifecycleEvent(t, beforeClose, completed)
+			if !slices.ContainsFunc(beforeClose.Events, func(event domain.StreamEvent) bool {
+				return event.StreamID == completed.ID && event.TurnID == completedChildTurn &&
+					event.Seq+1 == terminalCompleted.Seq && event.CreatedAt.Equal(*completed.FinishedAt) &&
+					slices.Equal(terminalStatuses([]domain.StreamEvent{event}, completedChildTurn), []domain.TurnStatus{domain.TurnStatusCompleted})
+			}) {
+				t.Fatal("completed child turn and its stream transition disagree")
+			}
+			assertChildStream(t, beforeClose, "resumed-child", domain.StreamStatusRunning, nil)
 
 			switch tc.name {
 			case "natural_exit":
@@ -156,13 +173,17 @@ func TestDriverFinalizationSettlesDialogsAndTurn(t *testing.T) {
 			}
 			child := assertChildStream(t, snap, "active-child", domain.StreamStatusInterrupted, nil)
 			assertChildStream(t, snap, "finished-child", domain.StreamStatusCompleted, &finishedAt)
-			assertChildStream(t, snap, "completed-turn-child", domain.StreamStatusInterrupted, nil)
+			assertChildStream(t, snap, "completed-turn-child", domain.StreamStatusCompleted, completed.FinishedAt)
+			assertChildStream(t, snap, "resumed-child", domain.StreamStatusInterrupted, nil)
 			terminalChild := assertChildLifecycleEvent(t, snap, child)
 			if got := terminalStatuses(snap.Events, activeChildTurn); !slices.Equal(got, []domain.TurnStatus{domain.TurnStatusInterrupted}) {
 				t.Fatalf("active child turn terminal events = %v, want [interrupted]", got)
 			}
 			if got := terminalStatuses(snap.Events, completedChildTurn); !slices.Equal(got, []domain.TurnStatus{domain.TurnStatusCompleted}) {
 				t.Fatalf("completed child turn terminal events = %v, want [completed]", got)
+			}
+			if got := terminalStatuses(snap.Events, resumedChildTurn); !slices.Equal(got, []domain.TurnStatus{domain.TurnStatusInterrupted}) {
+				t.Fatalf("resumed child turn terminal events = %v, want [interrupted]", got)
 			}
 			if got := countDialogState(snap.Events, "pending", domain.DialogStateCancelled); got != 1 {
 				t.Fatalf("pending cancellation count = %d", got)
@@ -178,8 +199,9 @@ func TestDriverFinalizationSettlesDialogsAndTurn(t *testing.T) {
 
 			deadline := time.After(time.Second)
 			turnDelivered, childDelivered, childTurnDelivered := false, false, false
+			completionDelivered, completedStreamDelivered := false, false
 			var lastSeq int64
-			for !turnDelivered || !childDelivered || !childTurnDelivered {
+			for !turnDelivered || !childDelivered || !childTurnDelivered || !completionDelivered || !completedStreamDelivered {
 				select {
 				case event, ok := <-sub.Events():
 					if !ok {
@@ -195,6 +217,12 @@ func TestDriverFinalizationSettlesDialogsAndTurn(t *testing.T) {
 					}
 					if event.Seq == terminalChild.Seq {
 						childDelivered = slices.Equal(event.PayloadJSON, terminalChild.PayloadJSON)
+					}
+					if event.Seq+1 == terminalCompleted.Seq && event.StreamID == completed.ID && event.TurnID == completedChildTurn {
+						completionDelivered = slices.Equal(terminalStatuses([]domain.StreamEvent{event}, completedChildTurn), []domain.TurnStatus{domain.TurnStatusCompleted})
+					}
+					if event.Seq == terminalCompleted.Seq {
+						completedStreamDelivered = slices.Equal(event.PayloadJSON, terminalCompleted.PayloadJSON)
 					}
 				case <-deadline:
 					t.Fatal("turn or child finalization persisted without live delivery")

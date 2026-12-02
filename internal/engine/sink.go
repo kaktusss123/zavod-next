@@ -47,19 +47,23 @@ func (s *driverSink) OnStreamUpsert(ctx context.Context, stream domain.Stream) e
 		return err
 	}
 	if event != nil {
-		s.rt.mu.Lock()
-		if stream.Status == "" || stream.Status == domain.StreamStatusRunning {
-			if s.rt.runningSubagents == nil {
-				s.rt.runningSubagents = make(map[string]int64)
-			}
-			s.rt.runningSubagents[stream.ID] = s.launchAttemptID
-		} else {
-			delete(s.rt.runningSubagents, stream.ID)
-		}
-		s.rt.mu.Unlock()
+		s.trackSubagentStream(stream)
 		s.engine.broker.PublishSessionEvent(*event)
 	}
 	return nil
+}
+
+func (s *driverSink) trackSubagentStream(stream domain.Stream) {
+	s.rt.mu.Lock()
+	defer s.rt.mu.Unlock()
+	if stream.Status == "" || stream.Status == domain.StreamStatusRunning {
+		if s.rt.runningSubagents == nil {
+			s.rt.runningSubagents = make(map[string]int64)
+		}
+		s.rt.runningSubagents[stream.ID] = s.launchAttemptID
+	} else {
+		delete(s.rt.runningSubagents, stream.ID)
+	}
 }
 
 func (s *driverSink) OnEvent(ctx context.Context, event domain.NewStreamEvent) error {
@@ -78,6 +82,12 @@ func (s *driverSink) OnEvent(ctx context.Context, event domain.NewStreamEvent) e
 		return err
 	}
 	for _, ev := range committed {
+		if ev.Kind == domain.StreamEventKindStream {
+			var lifecycle domain.StreamLifecycleEventPayload
+			if json.Unmarshal(ev.PayloadJSON, &lifecycle) == nil {
+				s.trackSubagentStream(lifecycle.Stream)
+			}
+		}
 		s.engine.broker.PublishSessionEvent(ev)
 	}
 

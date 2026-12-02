@@ -126,6 +126,24 @@ func (q *Queries) GetMessageEventTurnByAttempt(ctx context.Context, arg GetMessa
 	return i, err
 }
 
+const getSubagentStreamStatus = `-- name: GetSubagentStreamStatus :one
+SELECT status
+FROM streams
+WHERE session_id = ? AND id = ? AND role = 'subagent'
+`
+
+type GetSubagentStreamStatusParams struct {
+	SessionID string
+	ID        string
+}
+
+func (q *Queries) GetSubagentStreamStatus(ctx context.Context, arg GetSubagentStreamStatusParams) (string, error) {
+	row := q.db.QueryRowContext(ctx, getSubagentStreamStatus, arg.SessionID, arg.ID)
+	var status string
+	err := row.Scan(&status)
+	return status, err
+}
+
 const insertStreamEvent = `-- name: InsertStreamEvent :exec
 INSERT INTO stream_events (
     seq, session_id, stream_id, turn_id, kind, payload_json, created_at
@@ -398,6 +416,118 @@ func (q *Queries) ListStreamsBySession(ctx context.Context, sessionID string) ([
 		return nil, err
 	}
 	return items, nil
+}
+
+const listSubagentTurnsAheadOfLifecycle = `-- name: ListSubagentTurnsAheadOfLifecycle :many
+SELECT native.seq, native.session_id, native.stream_id, native.turn_id, native.created_at,
+       CAST(json_extract(native.payload_json, '$.status') AS TEXT) AS status
+FROM streams child
+JOIN stream_events native ON native.seq = (
+    SELECT event.seq
+    FROM stream_events event
+    WHERE event.stream_id = child.id
+      AND event.session_id = child.session_id
+      AND event.kind = 'turn'
+      AND event.turn_id <> ''
+      AND CASE WHEN json_valid(event.payload_json) THEN
+          json_extract(event.payload_json, '$.deliveryAttemptId') IS NULL
+          AND json_extract(event.payload_json, '$.status') IN ('started', 'completed', 'interrupted', 'failed')
+      ELSE 0 END
+    ORDER BY event.seq DESC
+    LIMIT 1
+)
+WHERE child.role = 'subagent'
+  AND child.status <> CASE json_extract(native.payload_json, '$.status')
+    WHEN 'started' THEN 'running'
+    ELSE json_extract(native.payload_json, '$.status')
+  END
+  AND native.seq > coalesce((
+    SELECT event.seq
+    FROM stream_events event
+    WHERE event.stream_id = child.id
+      AND event.session_id = child.session_id
+      AND event.kind = 'stream'
+    ORDER BY event.seq DESC
+    LIMIT 1
+  ), 0)
+ORDER BY native.seq
+`
+
+type ListSubagentTurnsAheadOfLifecycleRow struct {
+	Seq       int64
+	SessionID string
+	StreamID  string
+	TurnID    string
+	CreatedAt string
+	Status    string
+}
+
+func (q *Queries) ListSubagentTurnsAheadOfLifecycle(ctx context.Context) ([]ListSubagentTurnsAheadOfLifecycleRow, error) {
+	rows, err := q.db.QueryContext(ctx, listSubagentTurnsAheadOfLifecycle)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListSubagentTurnsAheadOfLifecycleRow{}
+	for rows.Next() {
+		var i ListSubagentTurnsAheadOfLifecycleRow
+		if err := rows.Scan(
+			&i.Seq,
+			&i.SessionID,
+			&i.StreamID,
+			&i.TurnID,
+			&i.CreatedAt,
+			&i.Status,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const updateSubagentStreamStatus = `-- name: UpdateSubagentStreamStatus :one
+UPDATE streams
+SET status = ?, finished_at = ?
+WHERE session_id = ? AND id = ? AND role = 'subagent'
+RETURNING id, session_id, parent_stream_id, parent_tool_call_id, role, title, harness, model_id, status, started_at, finished_at
+`
+
+type UpdateSubagentStreamStatusParams struct {
+	Status     string
+	FinishedAt sql.NullString
+	SessionID  string
+	ID         string
+}
+
+func (q *Queries) UpdateSubagentStreamStatus(ctx context.Context, arg UpdateSubagentStreamStatusParams) (Stream, error) {
+	row := q.db.QueryRowContext(ctx, updateSubagentStreamStatus,
+		arg.Status,
+		arg.FinishedAt,
+		arg.SessionID,
+		arg.ID,
+	)
+	var i Stream
+	err := row.Scan(
+		&i.ID,
+		&i.SessionID,
+		&i.ParentStreamID,
+		&i.ParentToolCallID,
+		&i.Role,
+		&i.Title,
+		&i.Harness,
+		&i.ModelID,
+		&i.Status,
+		&i.StartedAt,
+		&i.FinishedAt,
+	)
+	return i, err
 }
 
 const upsertStream = `-- name: UpsertStream :one

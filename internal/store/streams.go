@@ -92,8 +92,12 @@ func (s *Store) appendSubagentInterruptionTx(ctx context.Context, q *db.Queries,
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return nil, fmt.Errorf("load latest turn for interrupted subagent stream %q: %w", row.ID, err)
 	}
+	return s.appendInterruptedSubagentTx(ctx, q, row, turnID, errorCode, now)
+}
+
+func (s *Store) appendInterruptedSubagentTx(ctx context.Context, q *db.Queries, row db.Stream, turnID, errorCode string, now time.Time) ([]domain.StreamEvent, error) {
 	var events []domain.StreamEvent
-	if err == nil {
+	if turnID != "" {
 		event, err := s.appendEventTx(ctx, q, row.SessionID, row.ID, turnID, domain.StreamEventKindTurn, domain.TurnEventPayload{
 			Kind: domain.StreamEventKindTurn, Status: domain.TurnStatusInterrupted, ErrorCode: errorCode,
 		}, now)
@@ -107,6 +111,81 @@ func (s *Store) appendSubagentInterruptionTx(ctx context.Context, q *db.Queries,
 		return nil, err
 	}
 	return append(events, event), nil
+}
+
+// Older drivers wrote a turn before updating its stream in a second commit.
+// Only repair a mismatch when no newer stream lifecycle supersedes that turn.
+func (s *Store) repairSubagentTurnsTx(ctx context.Context, q *db.Queries, now time.Time) (int, error) {
+	turns, err := q.ListSubagentTurnsAheadOfLifecycle(ctx)
+	if err != nil {
+		return 0, fmt.Errorf("list subagent turns ahead of lifecycle: %w", err)
+	}
+	for _, turn := range turns {
+		status := domain.TurnStatus(turn.Status).SubagentStreamStatus()
+		if status == domain.StreamStatusRunning {
+			row, err := updateSubagentStatusTx(ctx, q, turn.SessionID, turn.StreamID, domain.StreamStatusInterrupted, now)
+			if err != nil {
+				return 0, err
+			}
+			if _, err := s.appendInterruptedSubagentTx(ctx, q, row, turn.TurnID, "process_restarted", now); err != nil {
+				return 0, err
+			}
+			continue
+		}
+		finishedAt, err := parseTime(turn.CreatedAt)
+		if err != nil {
+			return 0, fmt.Errorf("parse subagent turn %d time: %w", turn.Seq, err)
+		}
+		row, err := updateSubagentStatusTx(ctx, q, turn.SessionID, turn.StreamID, status, finishedAt)
+		if err != nil {
+			return 0, err
+		}
+		if _, err := s.appendStreamLifecycleTx(ctx, q, row, now); err != nil {
+			return 0, err
+		}
+	}
+	return len(turns), nil
+}
+
+func updateSubagentStatusTx(ctx context.Context, q *db.Queries, sessionID, streamID string, status domain.StreamStatus, at time.Time) (db.Stream, error) {
+	var finishedAt *time.Time
+	if status != domain.StreamStatusRunning {
+		finishedAt = &at
+	}
+	row, err := q.UpdateSubagentStreamStatus(ctx, db.UpdateSubagentStreamStatusParams{
+		SessionID: sessionID, ID: streamID, Status: string(status), FinishedAt: ptrTimeToNull(finishedAt),
+	})
+	return row, mapSQLiteErr(err, "update subagent status")
+}
+
+func (s *Store) applySubagentTurnTx(ctx context.Context, q *db.Queries, event domain.StreamEvent) (*domain.StreamEvent, error) {
+	if event.Kind != domain.StreamEventKindTurn || event.StreamID == rootStreamID(event.SessionID) || event.TurnID == "" {
+		return nil, nil
+	}
+	var payload domain.TurnEventPayload
+	if err := json.Unmarshal(event.PayloadJSON, &payload); err != nil || payload.DeliveryAttemptID != "" {
+		return nil, nil
+	}
+	status := payload.Status.SubagentStreamStatus()
+	if status == "" {
+		return nil, nil
+	}
+	current, err := q.GetSubagentStreamStatus(ctx, db.GetSubagentStreamStatusParams{SessionID: event.SessionID, ID: event.StreamID})
+	if err != nil {
+		return nil, mapSQLiteErr(err, "get subagent status")
+	}
+	if domain.StreamStatus(current) == status {
+		return nil, nil
+	}
+	row, err := updateSubagentStatusTx(ctx, q, event.SessionID, event.StreamID, status, event.CreatedAt)
+	if err != nil {
+		return nil, err
+	}
+	lifecycle, err := s.appendStreamLifecycleTx(ctx, q, row, event.CreatedAt)
+	if err != nil {
+		return nil, err
+	}
+	return &lifecycle, nil
 }
 
 func (s *Store) AppendEvents(
@@ -135,6 +214,13 @@ func (s *Store) AppendEvents(
 				return err
 			}
 			out = append(out, ev)
+			lifecycle, err := s.applySubagentTurnTx(ctx, q, ev)
+			if err != nil {
+				return err
+			}
+			if lifecycle != nil {
+				out = append(out, *lifecycle)
+			}
 		}
 
 		return mapSQLiteErr(q.TouchSessionUpdatedAt(ctx, db.TouchSessionUpdatedAtParams{
@@ -142,7 +228,10 @@ func (s *Store) AppendEvents(
 			ID:        sessionID,
 		}), "touch session updated_at")
 	})
-	return out, err
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
 }
 
 func (s *Store) ReadSessionSnapshot(ctx context.Context, sessionID string) (domain.SessionSnapshot, error) {

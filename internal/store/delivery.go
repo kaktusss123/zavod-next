@@ -354,6 +354,10 @@ func (s *Store) MarkInflightUncertain(ctx context.Context) (int64, error) {
 		if err != nil {
 			return fmt.Errorf("mark active sessions interrupted: %w", err)
 		}
+		repairedChildren, err := s.repairSubagentTurnsTx(ctx, q, now)
+		if err != nil {
+			return err
+		}
 		subagents, err := q.InterruptRunningSubagents(ctx, nowNull)
 		if err != nil {
 			return fmt.Errorf("mark running subagent streams interrupted: %w", err)
@@ -395,7 +399,7 @@ func (s *Store) MarkInflightUncertain(ctx context.Context) (int64, error) {
 				return err
 			}
 		}
-		total = int64(len(attempts)+len(expired)+len(interrupted)+len(subagents)) + queued + answering
+		total = int64(len(attempts)+len(expired)+len(interrupted)+len(subagents)+repairedChildren) + queued + answering
 		return nil
 	})
 	return total, err

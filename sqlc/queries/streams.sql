@@ -33,6 +33,17 @@ FROM streams
 WHERE session_id = ?
 ORDER BY started_at ASC, id ASC;
 
+-- name: GetSubagentStreamStatus :one
+SELECT status
+FROM streams
+WHERE session_id = ? AND id = ? AND role = 'subagent';
+
+-- name: UpdateSubagentStreamStatus :one
+UPDATE streams
+SET status = ?, finished_at = ?
+WHERE session_id = ? AND id = ? AND role = 'subagent'
+RETURNING *;
+
 -- name: InterruptSubagentStream :one
 UPDATE streams
 SET status = 'interrupted', finished_at = ?
@@ -79,6 +90,40 @@ WHERE session_id = ?
   AND CAST(json_extract(payload_json, '$.deliveryAttemptId') AS TEXT) = CAST(sqlc.arg(attempt_id) AS TEXT)
 ORDER BY seq DESC
 LIMIT 1;
+
+-- name: ListSubagentTurnsAheadOfLifecycle :many
+SELECT native.seq, native.session_id, native.stream_id, native.turn_id, native.created_at,
+       CAST(json_extract(native.payload_json, '$.status') AS TEXT) AS status
+FROM streams child
+JOIN stream_events native ON native.seq = (
+    SELECT event.seq
+    FROM stream_events event
+    WHERE event.stream_id = child.id
+      AND event.session_id = child.session_id
+      AND event.kind = 'turn'
+      AND event.turn_id <> ''
+      AND CASE WHEN json_valid(event.payload_json) THEN
+          json_extract(event.payload_json, '$.deliveryAttemptId') IS NULL
+          AND json_extract(event.payload_json, '$.status') IN ('started', 'completed', 'interrupted', 'failed')
+      ELSE 0 END
+    ORDER BY event.seq DESC
+    LIMIT 1
+)
+WHERE child.role = 'subagent'
+  AND child.status <> CASE json_extract(native.payload_json, '$.status')
+    WHEN 'started' THEN 'running'
+    ELSE json_extract(native.payload_json, '$.status')
+  END
+  AND native.seq > coalesce((
+    SELECT event.seq
+    FROM stream_events event
+    WHERE event.stream_id = child.id
+      AND event.session_id = child.session_id
+      AND event.kind = 'stream'
+    ORDER BY event.seq DESC
+    LIMIT 1
+  ), 0)
+ORDER BY native.seq;
 
 -- name: GetLatestSubagentTurnToInterrupt :one
 WITH last_started AS (
