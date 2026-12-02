@@ -1,0 +1,277 @@
+package workspace
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"strings"
+
+	"github.com/kaktusss123/zavod-next/internal/domain"
+)
+
+type gitRunResult struct {
+	stdout    []byte
+	stderr    string
+	truncated bool
+	exitCode  int
+}
+
+type porcelainCounts struct {
+	staged    int
+	unstaged  int
+	untracked []string
+}
+
+type limitedWriter struct {
+	buf   bytes.Buffer
+	limit int
+}
+
+func (w *limitedWriter) Write(p []byte) (int, error) {
+	remaining := w.limit - w.buf.Len()
+	if remaining > 0 {
+		take := min(remaining, len(p))
+		_, _ = w.buf.Write(p[:take])
+	}
+	return len(p), nil
+}
+
+// InspectWorkspace inspects each attached project strictly read-only.
+// Failures in a single project are reported in WorkspaceProjectStatus.Error
+// without failing the entire inspection unless ctx is canceled.
+func (i *Inspector) InspectWorkspace(ctx context.Context, projects []domain.ProjectRef) (domain.WorkspaceView, error) {
+	if err := ctx.Err(); err != nil {
+		return domain.WorkspaceView{}, err
+	}
+
+	statuses := make([]domain.WorkspaceProjectStatus, 0, len(projects))
+	for _, p := range projects {
+		if err := ctx.Err(); err != nil {
+			return domain.WorkspaceView{}, err
+		}
+		statuses = append(statuses, i.inspectSingleProject(ctx, p))
+	}
+
+	return domain.WorkspaceView{
+		Projects: statuses,
+	}, nil
+}
+
+func (i *Inspector) inspectSingleProject(ctx context.Context, p domain.ProjectRef) domain.WorkspaceProjectStatus {
+	status := domain.WorkspaceProjectStatus{
+		Project:         p,
+		AgentKitTaskRef: p.AgentKitTaskRef,
+	}
+
+	vp, err := verifyProjectDir(p)
+	if err != nil {
+		status.Error = err.Error()
+		return status
+	}
+	defer vp.close()
+
+	status.Project.CanonicalPath = vp.canonicalPath
+	status.Project.Kind = vp.kind
+
+	if vp.kind == domain.ProjectKindDir {
+		if ref := detectAgentKitTaskRef(vp.root, vp.kind, vp.gitDirPath, ""); ref != "" {
+			status.AgentKitTaskRef = ref
+		}
+		return status
+	}
+
+	// Branch name (works for both committed and unborn branches; returns exit 1 on detached HEAD).
+	branchRes, branchErr := i.runGit(ctx, vp.canonicalPath, maxGitFileBytes, "symbolic-ref", "--quiet", "--short", "HEAD")
+	if branchErr == nil {
+		status.Branch = strings.TrimSpace(string(branchRes.stdout))
+	} else if branchRes.exitCode == 0 && ctx.Err() != nil {
+		status.Error = branchErr.Error()
+		return status
+	}
+
+	// HEAD SHA (returns non-zero on unborn repository with no commits yet).
+	shaRes, shaErr := i.runGit(ctx, vp.canonicalPath, maxGitFileBytes, "rev-parse", "--verify", "--quiet", "HEAD")
+	if shaErr == nil {
+		status.HeadSHA = strings.TrimSpace(string(shaRes.stdout))
+	} else if shaRes.exitCode == 0 && ctx.Err() != nil {
+		status.Error = shaErr.Error()
+		return status
+	}
+
+	// Working tree / index status.
+	statusRes, statusErr := i.runGit(ctx, vp.canonicalPath, i.maxDiffBytes, "status", "--porcelain=v1", "-z", "--untracked-files=all")
+	if statusErr != nil {
+		status.Error = formatGitError("git status", statusRes, statusErr)
+		return status
+	}
+
+	counts := parsePorcelainV1Z(statusRes.stdout)
+	status.StagedCount = counts.staged
+	status.UnstagedCount = counts.unstaged
+	status.UntrackedCount = len(counts.untracked)
+	status.Dirty = status.StagedCount > 0 || status.UnstagedCount > 0 || status.UntrackedCount > 0
+
+	if ref := detectAgentKitTaskRef(vp.root, vp.kind, vp.gitDirPath, status.Branch); ref != "" {
+		status.AgentKitTaskRef = ref
+	}
+
+	return status
+}
+
+func (i *Inspector) runGit(ctx context.Context, dir string, maxOutBytes int, args ...string) (gitRunResult, error) {
+	if err := ctx.Err(); err != nil {
+		return gitRunResult{}, err
+	}
+
+	cmdCtx, cancel := context.WithTimeout(ctx, i.gitTimeout)
+	defer cancel()
+
+	fullArgs := make([]string, 0, len(args)+4)
+	fullArgs = append(fullArgs, "-c", "core.quotepath=false", "-c", "color.ui=never")
+	fullArgs = append(fullArgs, args...)
+
+	cmd := exec.CommandContext(cmdCtx, i.gitBin, fullArgs...)
+	cmd.Dir = dir
+	cmd.Env = sanitizedGitEnv()
+
+	stdoutPipe, err := cmd.StdoutPipe()
+	if err != nil {
+		return gitRunResult{}, fmt.Errorf("git stdout pipe: %w", err)
+	}
+	stderrBuf := &limitedWriter{limit: maxGitStderrBytes}
+	cmd.Stderr = stderrBuf
+
+	if err := cmd.Start(); err != nil {
+		return gitRunResult{}, fmt.Errorf("start git: %w", err)
+	}
+
+	stdout, truncated, readErr := readBoundedStdout(stdoutPipe, maxOutBytes)
+	if truncated {
+		_ = stdoutPipe.Close()
+		cancel()
+	}
+
+	waitErr := cmd.Wait()
+	res := gitRunResult{
+		stdout:    stdout,
+		stderr:    strings.TrimSpace(stderrBuf.buf.String()),
+		truncated: truncated,
+	}
+
+	if truncated {
+		return res, nil
+	}
+	if readErr != nil {
+		return res, readErr
+	}
+	if waitErr != nil {
+		if ctx.Err() != nil {
+			return res, ctx.Err()
+		}
+		if errors.Is(cmdCtx.Err(), context.DeadlineExceeded) {
+			return res, fmt.Errorf("git command timed out after %s: %w", i.gitTimeout, context.DeadlineExceeded)
+		}
+		var exitErr *exec.ExitError
+		if errors.As(waitErr, &exitErr) {
+			res.exitCode = exitErr.ExitCode()
+		}
+		return res, waitErr
+	}
+
+	return res, nil
+}
+
+func sanitizedGitEnv() []string {
+	env := []string{
+		"GIT_CONFIG_NOSYSTEM=1",
+		"GIT_CONFIG_GLOBAL=/dev/null",
+		"GIT_TERMINAL_PROMPT=0",
+		"GIT_OPTIONAL_LOCKS=0",
+		"GIT_PAGER=cat",
+		"LC_ALL=C",
+	}
+	if pathEnv := os.Getenv("PATH"); pathEnv != "" {
+		env = append(env, "PATH="+pathEnv)
+	}
+	return env
+}
+
+func readBoundedStdout(r io.Reader, limit int) ([]byte, bool, error) {
+	if limit <= 0 {
+		limit = DefaultMaxDiffBytes
+	}
+	maxRead := limit + 1
+	buf := make([]byte, 0, min(maxRead, 64<<10))
+	chunk := make([]byte, 32<<10)
+
+	for len(buf) < maxRead {
+		remaining := maxRead - len(buf)
+		readSlice := chunk
+		if len(readSlice) > remaining {
+			readSlice = chunk[:remaining]
+		}
+		n, err := r.Read(readSlice)
+		if n > 0 {
+			buf = append(buf, readSlice[:n]...)
+		}
+		if err != nil {
+			if errors.Is(err, io.EOF) {
+				break
+			}
+			return buf, false, err
+		}
+	}
+
+	if len(buf) > limit {
+		return buf[:limit], true, nil
+	}
+	return buf, false, nil
+}
+
+func parsePorcelainV1Z(raw []byte) porcelainCounts {
+	var counts porcelainCounts
+	entries := bytes.Split(raw, []byte{0})
+	for idx := 0; idx < len(entries); idx++ {
+		rec := entries[idx]
+		if len(rec) < 4 || rec[2] != ' ' {
+			continue
+		}
+		x := rec[0]
+		y := rec[1]
+		entryPath := string(rec[3:])
+
+		if x == '?' && y == '?' {
+			if entryPath != "" {
+				counts.untracked = append(counts.untracked, entryPath)
+			}
+			continue
+		}
+		if x == '!' && y == '!' {
+			continue
+		}
+
+		// In porcelain v1 -z, rename/copy records are followed by an extra NUL-terminated original path.
+		if x == 'R' || x == 'C' || y == 'R' || y == 'C' {
+			idx++
+		}
+
+		if x != ' ' && x != '?' {
+			counts.staged++
+		}
+		if y != ' ' && y != '?' {
+			counts.unstaged++
+		}
+	}
+	return counts
+}
+
+func formatGitError(op string, res gitRunResult, err error) string {
+	if res.stderr != "" {
+		return fmt.Sprintf("%s failed: %s", op, res.stderr)
+	}
+	return fmt.Sprintf("%s failed: %v", op, err)
+}
