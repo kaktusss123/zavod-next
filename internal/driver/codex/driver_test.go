@@ -38,6 +38,15 @@ func TestHelperCodexInternal(t *testing.T) {
 	os.Exit(0)
 }
 
+type handshakeExitSink struct {
+	domain.DriverEventSink
+	exited chan int64
+}
+
+func (s handshakeExitSink) OnProcessExit(_ context.Context, launchID int64, _ error) {
+	s.exited <- launchID
+}
+
 func TestStartHandshakeFailureWithCloseFailureWrapsErrCloseFailed(t *testing.T) {
 	d := New(Config{
 		BinaryPath:  os.Args[0],
@@ -55,19 +64,33 @@ func TestStartHandshakeFailureWithCloseFailureWrapsErrCloseFailed(t *testing.T) 
 		return context.DeadlineExceeded
 	}
 
+	exited := make(chan int64, 1)
 	sess, err := d.Start(context.Background(), domain.LaunchSpec{
 		SessionID:       "s-init-close-fail",
 		LaunchAttemptID: 1,
 		WorkspaceDir:    t.TempDir(),
-	}, nil, nil)
-	if sess != nil {
-		t.Fatalf("expected nil session on handshake failure")
+	}, nil, handshakeExitSink{exited: exited})
+	if sess == nil {
+		t.Fatalf("expected a process handle when close failed")
 	}
 	if !errors.Is(err, domain.ErrCloseFailed) {
 		t.Fatalf("expected domain.ErrCloseFailed when tr.Close fails after handshake error, got %v", err)
 	}
 	if !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("expected wrapped close error DeadlineExceeded, got %v", err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	if err := sess.Close(ctx); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case id := <-exited:
+		if id != 1 {
+			t.Fatalf("exit for launch %d", id)
+		}
+	case <-ctx.Done():
+		t.Fatal("late exit was suppressed after handshake failure")
 	}
 }
 

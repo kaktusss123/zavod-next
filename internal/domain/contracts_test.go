@@ -337,3 +337,11 @@ func TestStreamEventPayloadKindsRoundTrip(t *testing.T) {
 		}
 	}
 }
+
+func (*stubStore) CanReplaceMissingNativeSession(context.Context, string, string) (bool, error) {
+	return false, nil
+}
+
+func (*stubStore) RecordOpenedNativeSession(context.Context, string, domain.SessionStatus, string) (domain.Session, domain.StreamEvent, error) {
+	return domain.Session{}, domain.StreamEvent{}, nil
+}

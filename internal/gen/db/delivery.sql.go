@@ -10,6 +10,56 @@ import (
 	"database/sql"
 )
 
+const canReplaceMissingNativeSession = `-- name: CanReplaceMissingNativeSession :one
+WITH args AS (
+    SELECT CAST(?1 AS TEXT) AS session_id,
+           CAST(?2 AS TEXT) AS pre_write_attempt_id
+)
+SELECT
+    (
+        EXISTS (
+            SELECT 1 FROM native_session_origins origin
+            JOIN sessions s ON s.id = origin.session_id AND s.native_session_id = origin.native_session_id
+            WHERE s.id = args.session_id
+        )
+        OR EXISTS (
+            SELECT 1 FROM delivery_attempts
+            WHERE delivery_attempts.session_id = args.session_id
+              AND source_kind IN ('input', 'queue') AND state = 'not_sent'
+        )
+    )
+    AND NOT EXISTS (
+        SELECT 1 FROM delivery_attempts
+        WHERE delivery_attempts.session_id = args.session_id
+          AND state <> 'not_sent'
+          AND NOT (attempt_id = args.pre_write_attempt_id AND source_kind = 'queue' AND state = 'dispatching')
+    )
+    AND NOT EXISTS (
+        SELECT 1 FROM stream_events e
+        WHERE e.session_id = args.session_id
+          AND e.kind NOT IN ('session', 'queue')
+          AND NOT EXISTS (
+              SELECT 1 FROM delivery_attempts a
+              WHERE a.session_id = e.session_id
+                AND a.attempt_id = json_extract(e.payload_json, '$.deliveryAttemptId')
+                AND (a.state = 'not_sent' OR a.attempt_id = args.pre_write_attempt_id)
+          )
+    ) AS can_replace
+FROM args
+`
+
+type CanReplaceMissingNativeSessionParams struct {
+	SessionID         string
+	PreWriteAttemptID string
+}
+
+func (q *Queries) CanReplaceMissingNativeSession(ctx context.Context, arg CanReplaceMissingNativeSessionParams) (sql.NullBool, error) {
+	row := q.db.QueryRowContext(ctx, canReplaceMissingNativeSession, arg.SessionID, arg.PreWriteAttemptID)
+	var can_replace sql.NullBool
+	err := row.Scan(&can_replace)
+	return can_replace, err
+}
+
 const getCommandReceipt = `-- name: GetCommandReceipt :one
 SELECT command_id, session_id, operation, target_id, body_hash, result_json, created_at
 FROM command_receipts
@@ -129,21 +179,47 @@ func (q *Queries) InsertDeliveryAttempt(ctx context.Context, arg InsertDeliveryA
 	return err
 }
 
-const markDispatchingAttemptsUncertain = `-- name: MarkDispatchingAttemptsUncertain :execrows
+const markDispatchingAttemptsUncertain = `-- name: MarkDispatchingAttemptsUncertain :many
 UPDATE delivery_attempts
 SET
     state = 'uncertain',
     error_code = CASE WHEN error_code = '' THEN 'process_restarted' ELSE error_code END,
     finished_at = ?
 WHERE state = 'dispatching'
+RETURNING attempt_id, session_id, source_kind, source_id, source_version, state, error_code, created_at, finished_at
 `
 
-func (q *Queries) MarkDispatchingAttemptsUncertain(ctx context.Context, finishedAt sql.NullString) (int64, error) {
-	result, err := q.db.ExecContext(ctx, markDispatchingAttemptsUncertain, finishedAt)
+func (q *Queries) MarkDispatchingAttemptsUncertain(ctx context.Context, finishedAt sql.NullString) ([]DeliveryAttempt, error) {
+	rows, err := q.db.QueryContext(ctx, markDispatchingAttemptsUncertain, finishedAt)
 	if err != nil {
-		return 0, err
+		return nil, err
 	}
-	return result.RowsAffected()
+	defer rows.Close()
+	items := []DeliveryAttempt{}
+	for rows.Next() {
+		var i DeliveryAttempt
+		if err := rows.Scan(
+			&i.AttemptID,
+			&i.SessionID,
+			&i.SourceKind,
+			&i.SourceID,
+			&i.SourceVersion,
+			&i.State,
+			&i.ErrorCode,
+			&i.CreatedAt,
+			&i.FinishedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const updateDeliveryAttemptState = `-- name: UpdateDeliveryAttemptState :execrows

@@ -115,18 +115,17 @@ func (e *Engine) RespondDialog(ctx context.Context, cmd domain.RespondDialogCmd)
 	resumeRunning := dialogState == domain.DialogStateAnswered &&
 		len(rt.openDialogs) == 0 &&
 		rt.status == domain.SessionStatusWaitingInput &&
-		!rt.stopping && !rt.deleted
+		!rt.stopping && !rt.deleted && rt.activeLaunchID == launchID
 	if resumeRunning {
 		rt.status = domain.SessionStatusRunning
 	}
 	rt.mu.Unlock()
 
 	e.publishSessionAndShell(finCtx, finEv, nil)
-	e.commitPublishMu.Unlock()
-
 	if resumeRunning {
-		_, _, _ = e.updateSessionRuntimeAndPublish(finCtx, cmd.SessionID, domain.SessionStatusRunning, nil)
+		_, _, _ = e.updateSessionRuntimeLocked(finCtx, cmd.SessionID, domain.SessionStatusRunning)
 	}
+	e.commitPublishMu.Unlock()
 
 	return domain.RespondDialogResult{
 		CommandID:         cmd.CommandID,

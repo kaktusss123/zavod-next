@@ -348,18 +348,50 @@ func (q *Queries) ListShellSessions(ctx context.Context) ([]ListShellSessionsRow
 	return items, nil
 }
 
-const markActiveSessionsInterrupted = `-- name: MarkActiveSessionsInterrupted :execrows
+const markActiveSessionsInterrupted = `-- name: MarkActiveSessionsInterrupted :many
 UPDATE sessions
 SET status = 'interrupted', updated_at = ?
 WHERE status IN ('running', 'stopping', 'waiting_input') AND deleted_at IS NULL
+RETURNING id
 `
 
-func (q *Queries) MarkActiveSessionsInterrupted(ctx context.Context, updatedAt string) (int64, error) {
-	result, err := q.db.ExecContext(ctx, markActiveSessionsInterrupted, updatedAt)
+func (q *Queries) MarkActiveSessionsInterrupted(ctx context.Context, updatedAt string) ([]string, error) {
+	rows, err := q.db.QueryContext(ctx, markActiveSessionsInterrupted, updatedAt)
 	if err != nil {
-		return 0, err
+		return nil, err
 	}
-	return result.RowsAffected()
+	defer rows.Close()
+	items := []string{}
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const recordOpenedNativeSession = `-- name: RecordOpenedNativeSession :exec
+INSERT INTO native_session_origins (session_id, native_session_id)
+VALUES (?, ?)
+ON CONFLICT(session_id) DO UPDATE SET native_session_id = excluded.native_session_id
+`
+
+type RecordOpenedNativeSessionParams struct {
+	SessionID       string
+	NativeSessionID string
+}
+
+func (q *Queries) RecordOpenedNativeSession(ctx context.Context, arg RecordOpenedNativeSessionParams) error {
+	_, err := q.db.ExecContext(ctx, recordOpenedNativeSession, arg.SessionID, arg.NativeSessionID)
+	return err
 }
 
 const reserveSessionLaunch = `-- name: ReserveSessionLaunch :one

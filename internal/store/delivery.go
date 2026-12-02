@@ -169,43 +169,12 @@ func (s *Store) FinishDelivery(
 			return mapSQLiteErr(err, "update delivery attempt state")
 		}
 
+		ev, err = s.appendDeliveryEventTx(ctx, q, attemptRow, state, errCode, now)
+		if err != nil {
+			return err
+		}
 		if domain.DeliverySourceKind(attemptRow.SourceKind) == domain.DeliverySourceQueue {
-			streamID := rootStreamID(attemptRow.SessionID)
-			turnID := ""
-			if msgMeta, lookupErr := q.GetMessageEventTurnByAttempt(ctx, db.GetMessageEventTurnByAttemptParams{
-				SessionID: attemptRow.SessionID,
-				AttemptID: attemptID,
-			}); lookupErr == nil {
-				if msgMeta.StreamID != "" {
-					streamID = msgMeta.StreamID
-				}
-				turnID = msgMeta.TurnID
-			} else if !errors.Is(lookupErr, sql.ErrNoRows) {
-				return fmt.Errorf("lookup queued message turn by attempt: %w", lookupErr)
-			}
-
-			if _, err := s.appendEventTx(ctx, q, attemptRow.SessionID, streamID, turnID, domain.StreamEventKindTurn, domain.TurnEventPayload{
-				Kind:              domain.StreamEventKindTurn,
-				Status:            turnStatusForDelivery(state),
-				DeliveryAttemptID: attemptID,
-				DeliveryState:     state,
-				ErrorCode:         errCode,
-			}, now); err != nil {
-				return err
-			}
-
 			ev, err = s.finalizeQueuedDeliveryTx(ctx, q, attemptRow.SessionID, attemptRow.SourceID, state, now)
-			if err != nil {
-				return err
-			}
-		} else {
-			ev, err = s.appendEventTx(ctx, q, attemptRow.SessionID, rootStreamID(attemptRow.SessionID), "", domain.StreamEventKindTurn, domain.TurnEventPayload{
-				Kind:              domain.StreamEventKindTurn,
-				Status:            turnStatusForDelivery(state),
-				DeliveryAttemptID: attemptID,
-				DeliveryState:     state,
-				ErrorCode:         errCode,
-			}, now)
 			if err != nil {
 				return err
 			}
@@ -219,43 +188,138 @@ func (s *Store) FinishDelivery(
 	return ev, err
 }
 
+func (s *Store) appendDeliveryEventTx(
+	ctx context.Context,
+	q *db.Queries,
+	attempt db.DeliveryAttempt,
+	state domain.DeliveryState,
+	errCode string,
+	now time.Time,
+) (domain.StreamEvent, error) {
+	streamID := rootStreamID(attempt.SessionID)
+	turnID := ""
+	msg, err := q.GetMessageEventTurnByAttempt(ctx, db.GetMessageEventTurnByAttemptParams{
+		SessionID: attempt.SessionID,
+		AttemptID: attempt.AttemptID,
+	})
+	if err == nil {
+		streamID, turnID = msg.StreamID, msg.TurnID
+	} else if !errors.Is(err, sql.ErrNoRows) {
+		return domain.StreamEvent{}, fmt.Errorf("lookup message turn by delivery attempt: %w", err)
+	}
+
+	return s.appendEventTx(ctx, q, attempt.SessionID, streamID, turnID, domain.StreamEventKindTurn, domain.TurnEventPayload{
+		Kind:              domain.StreamEventKindTurn,
+		Status:            turnStatusForDelivery(state),
+		DeliveryAttemptID: attempt.AttemptID,
+		DeliveryState:     state,
+		ErrorCode:         errCode,
+	}, now)
+}
+
 func (s *Store) MarkInflightUncertain(ctx context.Context) (int64, error) {
 	var total int64
 
 	err := s.withWriterTx(ctx, func(q *db.Queries) error {
-		nowStr := formatTime(s.now())
+		now := s.now()
+		nowStr := formatTime(now)
 		nowNull := sql.NullString{String: nowStr, Valid: true}
 
-		n1, err := q.MarkDispatchingAttemptsUncertain(ctx, nowNull)
-		if err != nil {
-			return fmt.Errorf("mark dispatching attempts uncertain: %w", err)
-		}
-		n2, err := q.MarkDispatchingQueuedUncertain(ctx, nowStr)
-		if err != nil {
-			return fmt.Errorf("mark dispatching queued uncertain: %w", err)
-		}
-		n3, err := q.MarkAnsweringDialogsUncertain(ctx, nowNull)
+		answering, err := q.MarkAnsweringDialogsUncertain(ctx, nowNull)
 		if err != nil {
 			return fmt.Errorf("mark answering dialogs uncertain: %w", err)
 		}
-		n4, err := q.MarkPendingDialogsExpired(ctx, nowNull)
+		attempts, err := q.MarkDispatchingAttemptsUncertain(ctx, nowNull)
+		if err != nil {
+			return fmt.Errorf("mark dispatching attempts uncertain: %w", err)
+		}
+		queued, err := q.MarkDispatchingQueuedUncertain(ctx, nowStr)
+		if err != nil {
+			return fmt.Errorf("mark dispatching queued uncertain: %w", err)
+		}
+		expired, err := q.MarkPendingDialogsExpired(ctx, nowNull)
 		if err != nil {
 			return fmt.Errorf("mark pending dialogs expired: %w", err)
 		}
-		n5, err := q.MarkActiveSessionsInterrupted(ctx, nowStr)
+		interrupted, err := q.MarkActiveSessionsInterrupted(ctx, nowStr)
 		if err != nil {
 			return fmt.Errorf("mark active sessions interrupted: %w", err)
 		}
 
-		total = n1 + n2 + n3 + n4 + n5
-		if total > 0 {
-			if _, err := q.IncrementLastSeq(ctx); err != nil {
-				return fmt.Errorf("increment seq after mark inflight uncertain: %w", err)
+		for _, attempt := range attempts {
+			if err := s.appendRecoveryEventsTx(ctx, q, attempt, now); err != nil {
+				return err
 			}
 		}
+		for _, row := range expired {
+			if err := s.appendDialogRecoveryEvent(ctx, q, row, now); err != nil {
+				return err
+			}
+		}
+		for _, id := range interrupted {
+			session, err := getSessionTx(ctx, q, id)
+			if err != nil {
+				return err
+			}
+			if _, err := s.appendEventTx(ctx, q, id, rootStreamID(id), "", domain.StreamEventKindSession, domain.SessionEventPayload{
+				Kind: domain.StreamEventKindSession, Action: domain.SessionMutationUpdated, Session: &session,
+			}, now); err != nil {
+				return err
+			}
+		}
+		total = int64(len(attempts)+len(expired)+len(interrupted)) + queued + answering
 		return nil
 	})
 	return total, err
+}
+
+func (s *Store) appendRecoveryEventsTx(ctx context.Context, q *db.Queries, attempt db.DeliveryAttempt, now time.Time) error {
+	if domain.DeliverySourceKind(attempt.SourceKind) == domain.DeliverySourceDialog {
+		row, err := q.GetDialogByRequestID(ctx, attempt.SourceID)
+		if err != nil {
+			return mapSQLiteErr(err, "load dialog for crash recovery")
+		}
+		return s.appendDialogRecoveryEvent(ctx, q, row, now)
+	}
+
+	_, err := s.appendDeliveryEventTx(ctx, q, attempt, domain.DeliveryStateUncertain, attempt.ErrorCode, now)
+	if err != nil || domain.DeliverySourceKind(attempt.SourceKind) != domain.DeliverySourceQueue {
+		return err
+	}
+	msg, err := loadOptionalQueuedMessageTx(ctx, q, attempt.SessionID, attempt.SourceID)
+	if err != nil {
+		return err
+	}
+	paused, err := q.GetSessionQueuePaused(ctx, attempt.SessionID)
+	if err != nil {
+		return mapSQLiteErr(err, "load queue state for crash recovery")
+	}
+	_, err = s.appendEventTx(ctx, q, attempt.SessionID, rootStreamID(attempt.SessionID), "", domain.StreamEventKindQueue, domain.QueueEventPayload{
+		Kind:        domain.StreamEventKindQueue,
+		Action:      domain.QueueActionUncertain,
+		QueuePaused: paused != 0,
+		Message:     msg,
+		MessageID:   attempt.SourceID,
+	}, now)
+	return err
+}
+
+func (s *Store) appendDialogRecoveryEvent(ctx context.Context, q *db.Queries, row db.Dialog, now time.Time) error {
+	dialog, err := dialogFromRow(row)
+	if err != nil {
+		return err
+	}
+	_, err = s.appendEventTx(ctx, q, dialog.SessionID, dialog.StreamID, "", domain.StreamEventKindDialog, domain.DialogEventPayload{
+		Kind: domain.StreamEventKindDialog, Dialog: dialog,
+	}, now)
+	return err
+}
+
+func (s *Store) CanReplaceMissingNativeSession(ctx context.Context, sessionID, preWriteAttemptID string) (bool, error) {
+	allowed, err := db.New(s.readers).CanReplaceMissingNativeSession(ctx, db.CanReplaceMissingNativeSessionParams{
+		SessionID: sessionID, PreWriteAttemptID: preWriteAttemptID,
+	})
+	return allowed.Bool, err
 }
 
 func (s *Store) finalizeQueuedDeliveryTx(

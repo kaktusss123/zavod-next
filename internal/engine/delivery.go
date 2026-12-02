@@ -189,6 +189,8 @@ func (e *Engine) submitDirectSend(ctx context.Context, cmd domain.SubmitInputCmd
 		sess             domain.Session
 		rt               *sessionRuntime
 		wasPausedAtStart bool
+		stopGen          uint64
+		turnID           = newID()
 		err              error
 	)
 	for {
@@ -230,9 +232,9 @@ func (e *Engine) submitDirectSend(ctx context.Context, cmd domain.SubmitInputCmd
 			}
 		}
 		busy := rt.stopping || rt.turnActive || rt.claiming ||
-			sess.Status == domain.SessionStatusRunning ||
-			sess.Status == domain.SessionStatusStopping ||
-			sess.Status == domain.SessionStatusWaitingInput
+			rt.status == domain.SessionStatusRunning ||
+			rt.status == domain.SessionStatusStopping ||
+			rt.status == domain.SessionStatusWaitingInput
 		if busy {
 			rt.mu.Unlock()
 			if replayed, ok, rErr := e.lookupDirectInputReplay(ctx, cmd, bodyHash); rErr != nil {
@@ -243,6 +245,8 @@ func (e *Engine) submitDirectSend(ctx context.Context, cmd domain.SubmitInputCmd
 			return domain.SubmitInputResult{}, fmt.Errorf("%w: session is busy", domain.ErrConflict)
 		}
 		rt.turnActive = true
+		rt.turnID = turnID
+		stopGen = rt.stopGen
 		wasPausedAtStart = rt.queuePaused
 		rt.mu.Unlock()
 		break
@@ -251,20 +255,21 @@ func (e *Engine) submitDirectSend(ctx context.Context, cmd domain.SubmitInputCmd
 	releaseTurn := true
 	defer func() {
 		if releaseTurn {
-			rt.mu.Lock()
-			rt.turnActive = false
-			rt.mu.Unlock()
+			rt.releaseTurn(turnID)
 		}
 	}()
 
-	ds, launchID, err := e.ensureDriverSession(ctx, rt, sess)
+	ds, launchID, err := e.ensureDriverSession(ctx, rt, sess, stopGen, "")
 	if err != nil {
 		return domain.SubmitInputResult{}, err
 	}
 
 	attemptID := newID()
-	turnID := newID()
 	e.commitPublishMu.Lock()
+	if !e.isCurrentTurn(rt, launchID, stopGen, turnID) {
+		e.commitPublishMu.Unlock()
+		return domain.SubmitInputResult{}, domain.ErrLaunchSuperseded
+	}
 	lease, err := e.store.BeginDirectInput(ctx, domain.BeginDirectInputReq{
 		CommandID:   cmd.CommandID,
 		BodyHash:    bodyHash,
@@ -292,7 +297,7 @@ func (e *Engine) submitDirectSend(ctx context.Context, cmd domain.SubmitInputCmd
 	e.commitPublishMu.Unlock()
 
 	runCtx, cancelRun := newFinalizationContext()
-	e.markSessionRunningIfCurrent(runCtx, rt, launchID)
+	e.markSessionRunningIfCurrent(runCtx, rt, launchID, stopGen, turnID)
 	cancelRun()
 
 	if err := e.hitFailpoint(ctx, FailpointBeforeDriverSend, cmd.SessionID); err != nil {
@@ -305,7 +310,7 @@ func (e *Engine) submitDirectSend(ctx context.Context, cmd domain.SubmitInputCmd
 		BeforeWrite: func() error {
 			rt.mu.Lock()
 			defer rt.mu.Unlock()
-			if rt.deleted || rt.stopping || rt.activeLaunchID != launchID {
+			if !rt.isCurrentTurnLocked(launchID, stopGen, turnID) || e.isShuttingDown() {
 				return domain.ErrLaunchSuperseded
 			}
 			if !wasPausedAtStart && rt.queuePaused {
@@ -324,9 +329,7 @@ func (e *Engine) submitDirectSend(ctx context.Context, cmd domain.SubmitInputCmd
 	}, guard)
 
 	if err := e.hitFailpoint(ctx, FailpointAfterDriverSend, cmd.SessionID); err != nil {
-		rt.mu.Lock()
-		rt.turnActive = false
-		rt.mu.Unlock()
+		rt.releaseTurn(turnID)
 		return domain.SubmitInputResult{}, err
 	}
 
@@ -339,9 +342,7 @@ func (e *Engine) submitDirectSend(ctx context.Context, cmd domain.SubmitInputCmd
 	if err != nil {
 		e.commitPublishMu.Unlock()
 		if state != domain.DeliveryStateDelivered {
-			rt.mu.Lock()
-			rt.turnActive = false
-			rt.mu.Unlock()
+			rt.releaseTurn(turnID)
 		}
 		return domain.SubmitInputResult{}, err
 	}
@@ -349,7 +350,7 @@ func (e *Engine) submitDirectSend(ctx context.Context, cmd domain.SubmitInputCmd
 	e.commitPublishMu.Unlock()
 
 	if state != domain.DeliveryStateDelivered {
-		e.handleFailedDeliveryTransition(finCtx, rt, launchID, state)
+		e.handleFailedDeliveryTransition(finCtx, rt, launchID, stopGen, turnID, state)
 	}
 
 	return domain.SubmitInputResult{
@@ -395,10 +396,12 @@ func (e *Engine) submitSteerInput(ctx context.Context, cmd domain.SubmitInputCmd
 	}
 	ds := rt.driverSession
 	launchID := rt.activeLaunchID
+	stopGen := rt.stopGen
+	turnID := rt.turnID
 	stopping := rt.stopping
 	rt.mu.Unlock()
 
-	if stopping || ds == nil || launchID == 0 {
+	if stopping || ds == nil || launchID == 0 || turnID == "" {
 		if replayed, found, rErr := e.lookupDirectInputReplay(ctx, cmd, bodyHash); rErr != nil {
 			return domain.SubmitInputResult{}, rErr
 		} else if found {
@@ -407,8 +410,11 @@ func (e *Engine) submitSteerInput(ctx context.Context, cmd domain.SubmitInputCmd
 		return domain.SubmitInputResult{}, fmt.Errorf("%w: no active session process to steer", domain.ErrConflict)
 	}
 
-	turnID := newID()
 	e.commitPublishMu.Lock()
+	if !e.isCurrentTurn(rt, launchID, stopGen, turnID) {
+		e.commitPublishMu.Unlock()
+		return domain.SubmitInputResult{}, domain.ErrLaunchSuperseded
+	}
 	lease, err := e.store.BeginDirectInput(ctx, domain.BeginDirectInputReq{
 		CommandID:   cmd.CommandID,
 		BodyHash:    bodyHash,
@@ -445,7 +451,7 @@ func (e *Engine) submitSteerInput(ctx context.Context, cmd domain.SubmitInputCmd
 		BeforeWrite: func() error {
 			rt.mu.Lock()
 			defer rt.mu.Unlock()
-			if rt.deleted || rt.stopping || rt.activeLaunchID != launchID {
+			if !rt.isCurrentTurnLocked(launchID, stopGen, turnID) || e.isShuttingDown() {
 				return domain.ErrLaunchSuperseded
 			}
 			return nil
@@ -486,25 +492,52 @@ func (e *Engine) submitSteerInput(ctx context.Context, cmd domain.SubmitInputCmd
 	}, nil
 }
 
-func (e *Engine) markSessionRunningIfCurrent(ctx context.Context, rt *sessionRuntime, launchID int64) {
+func (rt *sessionRuntime) isCurrentTurnLocked(launchID int64, stopGen uint64, turnID string) bool {
+	return !rt.deleted && !rt.stopping && rt.activeLaunchID == launchID &&
+		rt.stopGen == stopGen && rt.turnActive && rt.turnID == turnID
+}
+
+func (rt *sessionRuntime) releaseTurn(turnID string) {
 	rt.mu.Lock()
-	canRun := !rt.deleted && !rt.stopping && rt.activeLaunchID == launchID
+	defer rt.mu.Unlock()
+	if rt.turnID == turnID {
+		rt.turnActive = false
+		rt.turnID = ""
+	}
+}
+
+func (e *Engine) isCurrentTurn(rt *sessionRuntime, launchID int64, stopGen uint64, turnID string) bool {
+	rt.mu.Lock()
+	defer rt.mu.Unlock()
+	return rt.isCurrentTurnLocked(launchID, stopGen, turnID) && !e.isShuttingDown()
+}
+
+func (e *Engine) markSessionRunningIfCurrent(ctx context.Context, rt *sessionRuntime, launchID int64, stopGen uint64, turnID string) {
+	e.commitPublishMu.Lock()
+	defer e.commitPublishMu.Unlock()
+
+	rt.mu.Lock()
+	canRun := rt.isCurrentTurnLocked(launchID, stopGen, turnID) && !e.isShuttingDown()
 	if canRun {
 		rt.status = domain.SessionStatusRunning
 	}
 	rt.mu.Unlock()
 
 	if canRun {
-		_, _, _ = e.updateSessionRuntimeAndPublish(ctx, rt.sessionID, domain.SessionStatusRunning, nil)
+		_, _, _ = e.updateSessionRuntimeLocked(ctx, rt.sessionID, domain.SessionStatusRunning)
 	}
 }
 
-func (e *Engine) handleFailedDeliveryTransition(ctx context.Context, rt *sessionRuntime, launchID int64, state domain.DeliveryState) {
+func (e *Engine) handleFailedDeliveryTransition(ctx context.Context, rt *sessionRuntime, launchID int64, stopGen uint64, turnID string, state domain.DeliveryState) {
+	e.commitPublishMu.Lock()
+	defer e.commitPublishMu.Unlock()
+
 	rt.mu.Lock()
-	rt.turnActive = false
-	shouldUpdate := !rt.deleted && !rt.stopping && rt.activeLaunchID == launchID
+	shouldUpdate := rt.isCurrentTurnLocked(launchID, stopGen, turnID) && !e.isShuttingDown()
 	var nextStatus domain.SessionStatus
 	if shouldUpdate {
+		rt.turnActive = false
+		rt.turnID = ""
 		switch state {
 		case domain.DeliveryStateNotSent:
 			if rt.queuePaused {
@@ -520,7 +553,7 @@ func (e *Engine) handleFailedDeliveryTransition(ctx context.Context, rt *session
 	rt.mu.Unlock()
 
 	if shouldUpdate {
-		_, _, _ = e.updateSessionRuntimeAndPublish(ctx, rt.sessionID, nextStatus, nil)
+		_, _, _ = e.updateSessionRuntimeLocked(ctx, rt.sessionID, nextStatus)
 	}
 }
 

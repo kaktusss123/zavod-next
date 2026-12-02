@@ -124,6 +124,10 @@ func (e *Engine) DeleteSession(ctx context.Context, sessionID string) error {
 	}
 
 	e.commitPublishMu.Lock()
+	if e.isShuttingDown() {
+		e.commitPublishMu.Unlock()
+		return domain.ErrLaunchSuperseded
+	}
 	res, err := e.store.DeleteSession(ctx, sessionID)
 	if err != nil {
 		e.commitPublishMu.Unlock()
@@ -154,6 +158,7 @@ func (e *Engine) DeleteSession(ctx context.Context, sessionID string) error {
 		rt.activeLaunchID = 0
 		rt.driverSession = nil
 		rt.turnActive = false
+		rt.turnID = ""
 		rt.sandboxRestartRequired = false
 		if ds != nil {
 			stopDone = make(chan struct{})
@@ -175,8 +180,6 @@ func (e *Engine) DeleteSession(ctx context.Context, sessionID string) error {
 		}
 		cancelFin()
 	}
-	e.commitPublishMu.Unlock()
-
 	if ds != nil {
 		e.wg.Add(1)
 		go func() {
@@ -185,5 +188,6 @@ func (e *Engine) DeleteSession(ctx context.Context, sessionID string) error {
 		}()
 	}
 
+	e.commitPublishMu.Unlock()
 	return nil
 }

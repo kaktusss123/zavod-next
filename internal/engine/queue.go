@@ -76,10 +76,12 @@ func (e *Engine) triggerQueueDispatch(sessionID string) {
 		rt.mu.Unlock()
 		return
 	}
+	if !e.admitWorker() {
+		rt.mu.Unlock()
+		return
+	}
 	rt.dispatching = true
 	rt.mu.Unlock()
-
-	e.wg.Add(1)
 	go func() {
 		defer e.wg.Done()
 		e.runQueueDispatch(rt)
@@ -115,23 +117,22 @@ func (e *Engine) dispatchOneQueued(rt *sessionRuntime) {
 
 	rt.mu.Lock()
 	rt.syncFromStoreLocked(sess)
-	if sess.QueuePaused {
-		rt.queuePaused = true
-	}
 	if rt.deleted || rt.stopping || rt.unconfirmedExit || rt.queuePaused || rt.turnActive || rt.claiming ||
-		sess.Status == domain.SessionStatusRunning ||
-		sess.Status == domain.SessionStatusStopping ||
-		sess.Status == domain.SessionStatusWaitingInput {
+		rt.status == domain.SessionStatusRunning ||
+		rt.status == domain.SessionStatusStopping ||
+		rt.status == domain.SessionStatusWaitingInput {
 		rt.mu.Unlock()
 		return
 	}
 	claimDone := make(chan struct{})
 	rt.claiming = true
 	rt.claimDone = claimDone
+	stopGen := rt.stopGen
 	rt.mu.Unlock()
 
 	stillClaiming := true
 	releaseTurn := false
+	var turnID string
 	defer func() {
 		if stillClaiming || releaseTurn {
 			rt.mu.Lock()
@@ -142,18 +143,34 @@ func (e *Engine) dispatchOneQueued(rt *sessionRuntime) {
 				}
 				close(claimDone)
 			}
-			if releaseTurn {
+			if releaseTurn && rt.turnID == turnID {
 				rt.turnActive = false
+				rt.turnID = ""
 			}
 			rt.mu.Unlock()
 		}
 	}()
 
 	e.commitPublishMu.Lock()
+	rt.mu.Lock()
+	superseded := rt.stopGen != stopGen || rt.deleted || rt.stopping || rt.queuePaused || e.isShuttingDown()
+	rt.mu.Unlock()
+	if superseded {
+		e.commitPublishMu.Unlock()
+		return
+	}
 	lease, err := e.store.ClaimNextQueuedForDispatch(ctx, rt.sessionID)
 	if err != nil || lease == nil {
 		e.commitPublishMu.Unlock()
 		return
+	}
+
+	turnID = lease.TurnID
+	if turnID == "" {
+		turnID = lease.AttemptID
+	}
+	if turnID == "" {
+		turnID = newID()
 	}
 
 	rt.mu.Lock()
@@ -164,6 +181,7 @@ func (e *Engine) dispatchOneQueued(rt *sessionRuntime) {
 	close(claimDone)
 	stillClaiming = false
 	rt.turnActive = true
+	rt.turnID = turnID
 	releaseTurn = true
 	rt.mu.Unlock()
 	pubCtx, cancelPub := newFinalizationContext()
@@ -197,7 +215,7 @@ func (e *Engine) dispatchOneQueued(rt *sessionRuntime) {
 		}
 	}
 
-	ds, launchID, err := e.ensureDriverSession(ctx, rt, sess)
+	ds, launchID, err := e.ensureDriverSession(ctx, rt, sess, stopGen, lease.AttemptID)
 	if err != nil {
 		finCtx, cancelFin := newFinalizationContext()
 		_ = e.finishAndPublishQueuedDelivery(finCtx, rt.sessionID, lease.AttemptID, domain.DeliveryStateNotSent, "launch_failed", lastPublishedSeq)
@@ -206,7 +224,7 @@ func (e *Engine) dispatchOneQueued(rt *sessionRuntime) {
 	}
 
 	runCtx, cancelRun := newFinalizationContext()
-	e.markSessionRunningIfCurrent(runCtx, rt, launchID)
+	e.markSessionRunningIfCurrent(runCtx, rt, launchID, stopGen, turnID)
 	cancelRun()
 
 	if err := e.hitFailpoint(ctx, FailpointBeforeDriverSend, rt.sessionID); err != nil {
@@ -219,7 +237,7 @@ func (e *Engine) dispatchOneQueued(rt *sessionRuntime) {
 		BeforeWrite: func() error {
 			rt.mu.Lock()
 			defer rt.mu.Unlock()
-			if rt.deleted || rt.stopping || rt.activeLaunchID != launchID {
+			if !rt.isCurrentTurnLocked(launchID, stopGen, turnID) || e.isShuttingDown() {
 				return domain.ErrLaunchSuperseded
 			}
 			if rt.queuePaused {
@@ -227,14 +245,6 @@ func (e *Engine) dispatchOneQueued(rt *sessionRuntime) {
 			}
 			return nil
 		},
-	}
-
-	turnID := lease.TurnID
-	if turnID == "" {
-		turnID = lease.AttemptID
-	}
-	if turnID == "" {
-		turnID = newID()
 	}
 
 	releaseTurn = false
@@ -245,9 +255,7 @@ func (e *Engine) dispatchOneQueued(rt *sessionRuntime) {
 	}, guard)
 
 	if err := e.hitFailpoint(ctx, FailpointAfterDriverSend, rt.sessionID); err != nil {
-		rt.mu.Lock()
-		rt.turnActive = false
-		rt.mu.Unlock()
+		rt.releaseTurn(turnID)
 		return
 	}
 
@@ -257,7 +265,7 @@ func (e *Engine) dispatchOneQueued(rt *sessionRuntime) {
 
 	_ = e.finishAndPublishQueuedDelivery(finCtx, rt.sessionID, lease.AttemptID, state, outcome.ErrorCode, lastPublishedSeq)
 	if state != domain.DeliveryStateDelivered {
-		e.handleFailedDeliveryTransition(finCtx, rt, launchID, state)
+		e.handleFailedDeliveryTransition(finCtx, rt, launchID, stopGen, turnID, state)
 	}
 }
 

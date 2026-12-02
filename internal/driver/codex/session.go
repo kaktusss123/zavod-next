@@ -37,8 +37,7 @@ type Session struct {
 	spec domain.LaunchSpec
 	sink domain.DriverEventSink
 
-	tr      atomic.Pointer[transport.JsonRpcStdioTransport]
-	started atomic.Bool
+	tr atomic.Pointer[transport.JsonRpcStdioTransport]
 
 	metaMu          sync.RWMutex
 	nativeSessionID string
@@ -170,16 +169,26 @@ func (s *Session) SendInput(ctx context.Context, input domain.TurnInput, guard d
 		Effort:              s.spec.ThinkingLevel,
 	}
 
-	seq := s.beginTurnLaunch(input.TurnID)
+	seq, acquired := s.beginTurnLaunch(input.TurnID)
+	if !acquired {
+		return domain.DeliveryOutcome{
+			State:     domain.DeliveryStateNotSent,
+			ErrorCode: "turn_in_flight",
+			Err:       domain.ErrConflict,
+		}
+	}
 	res := tr.Call(ctx, "turn/start", params, guard.BeforeWrite)
 	if res.Err != nil {
-		s.abortTurnLaunch(seq)
-		return classifyCallFailure(res)
+		outcome := classifyCallFailure(res)
+		if outcome.State == domain.DeliveryStateNotSent {
+			s.abortTurnLaunch(seq)
+		}
+		return outcome
 	}
 
 	var resp turnStartResponse
 	if len(res.Result) > 0 && json.Unmarshal(res.Result, &resp) == nil && resp.Turn.ID != "" {
-		s.onTurnIDObserved(resp.Turn.ID)
+		s.observeTurnID(resp.Turn.ID, seq)
 	}
 
 	return domain.DeliveryOutcome{State: domain.DeliveryStateDelivered}
@@ -218,7 +227,7 @@ func (s *Session) Steer(ctx context.Context, input domain.TurnInput, guard domai
 
 	params := turnSteerParams{
 		ThreadID:            s.NativeSessionID(),
-		ClientUserMessageID: input.TurnID,
+		ClientUserMessageID: guard.DeliveryAttemptID,
 		Input:               userInputs,
 		ExpectedTurnID:      expectedTurnID,
 	}
@@ -382,9 +391,12 @@ func (s *Session) Close(ctx context.Context) error {
 	return nil
 }
 
-func (s *Session) beginTurnLaunch(localTurnID string) uint64 {
+func (s *Session) beginTurnLaunch(localTurnID string) (uint64, bool) {
 	s.turnMu.Lock()
 	defer s.turnMu.Unlock()
+	if s.turnInFlight {
+		return 0, false
+	}
 	s.turnSeq++
 	s.turnInFlight = true
 	s.activeTurnID = ""
@@ -394,7 +406,7 @@ func (s *Session) beginTurnLaunch(localTurnID string) uint64 {
 	s.interruptDone = nil
 	s.interruptErr = nil
 	s.notifyTurnStateLocked()
-	return s.turnSeq
+	return s.turnSeq, true
 }
 
 func (s *Session) abortTurnLaunch(seq uint64) {
@@ -412,24 +424,30 @@ func (s *Session) abortTurnLaunch(seq uint64) {
 	s.notifyTurnStateLocked()
 }
 
-func (s *Session) onTurnIDObserved(turnID string) {
-	if turnID == "" {
-		return
-	}
-
+// A nonzero generation binds a response to the turn/start call that produced it.
+// A notification can establish the ID for the one pending start, but cannot reuse
+// an ID that was already bound to another turn.
+func (s *Session) observeTurnID(turnID string, generation uint64) bool {
 	s.turnMu.Lock()
-	s.turnInFlight = true
-	if s.activeTurnID == "" {
-		s.activeTurnID = turnID
+	defer s.turnMu.Unlock()
+	return s.observeTurnIDLocked(turnID, generation)
+}
+
+func (s *Session) observeTurnIDLocked(turnID string, generation uint64) bool {
+	if turnID == "" || !s.turnInFlight || (generation != 0 && generation != s.turnSeq) {
+		return false
 	}
-	if s.pendingLocalTurnID != "" {
-		if _, exists := s.nativeTurnToCanonical[turnID]; !exists {
-			s.nativeTurnToCanonical[turnID] = s.pendingLocalTurnID
-		}
-		s.pendingLocalTurnID = ""
+	if s.activeTurnID != "" {
+		return s.activeTurnID == turnID
 	}
+	if _, seen := s.nativeTurnToCanonical[turnID]; seen {
+		return false
+	}
+	s.activeTurnID = turnID
+	s.nativeTurnToCanonical[turnID] = s.pendingLocalTurnID
+	s.pendingLocalTurnID = ""
 	s.notifyTurnStateLocked()
-	s.turnMu.Unlock()
+	return true
 }
 
 func (s *Session) canonicalTurnID(nativeTurnID string) string {
@@ -444,19 +462,21 @@ func (s *Session) canonicalTurnID(nativeTurnID string) string {
 	return nativeTurnID
 }
 
-func (s *Session) onRootTurnCompleted(turnID string) {
+func (s *Session) onRootTurnCompleted(turnID string) bool {
 	s.turnMu.Lock()
 	defer s.turnMu.Unlock()
-	if s.activeTurnID == "" || s.activeTurnID == turnID {
-		s.turnInFlight = false
-		s.activeTurnID = ""
-		s.pendingLocalTurnID = ""
-		s.interruptRequested = false
-		s.interruptSent = false
-		s.interruptDone = nil
-		s.interruptErr = nil
-		s.notifyTurnStateLocked()
+	if !s.observeTurnIDLocked(turnID, 0) {
+		return false
 	}
+	s.turnInFlight = false
+	s.activeTurnID = ""
+	s.pendingLocalTurnID = ""
+	s.interruptRequested = false
+	s.interruptSent = false
+	s.interruptDone = nil
+	s.interruptErr = nil
+	s.notifyTurnStateLocked()
+	return true
 }
 
 func (s *Session) notifyTurnStateLocked() {

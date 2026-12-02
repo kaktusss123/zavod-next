@@ -394,6 +394,7 @@ func TestBeginDialogAnswerSchemaValidation(t *testing.T) {
 		{"not_an_object", `["q1"]`},
 		{"null_answer", `null`},
 		{"missing_q2", `{"answers":{"q1":{"answers":["a"]}}}`},
+		{"extra_id", `{"answers":{"q1":{"answers":["a"]},"q2":{"answers":["b"]},"extra":{"answers":["c"]}}}`},
 		{"empty_answers_slice", `{"answers":{"q1":{"answers":["a"]},"q2":{"answers":[]}}}`},
 		{"empty_string_entry", `{"answers":{"q1":{"answers":["a"]},"q2":{"answers":["   "]}}}`},
 		{"flat_string_value", `{"answers":{"q1":"a","q2":"b"}}`},
@@ -782,6 +783,27 @@ func TestDialogPermissionsSubsetSecretAndLegacyReviewDecision(t *testing.T) {
 		AnswerJSON: json.RawMessage(`{"permissions":{"network":{"enabled":true}},"scope":"session"}`),
 	}); err != nil || lease.Dialog.State != domain.DialogStateAnswering {
 		t.Fatalf("valid requested network.enabled=true failed: lease=%+v err=%v", lease, err)
+	}
+
+	const requestedRules = `{"fileSystem":{"entries":[{"access":"read","path":{"type":"path","path":"/repo/a"}},{"access":"deny","path":{"type":"glob_pattern","pattern":"/repo/a/**/.env"}}],"globScanMaxDepth":3}}`
+	if _, err := s.OpenDialog(ctx, domain.Dialog{
+		RequestID: "perm-rules", SessionID: "sess-dlg-rules", Kind: "permissions",
+		PayloadJSON: json.RawMessage(`{"permissions":` + requestedRules + `}`),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.BeginDialogAnswer(ctx, domain.BeginDialogAnswerReq{
+		RequestID: "perm-rules", SessionID: "sess-dlg-rules", CommandID: "drops-denial", BodyHash: "any",
+		AnswerJSON: json.RawMessage(`{"permissions":{"fileSystem":{"entries":[{"access":"read","path":{"type":"path","path":"/repo/a"}}],"globScanMaxDepth":3}},"scope":"turn"}`),
+	}); !errors.Is(err, domain.ErrBadRequest) {
+		t.Fatalf("expected dropping a denial to fail: %v", err)
+	}
+	assertPendingNoReceipt(t, "perm-rules", "drops-denial")
+	if lease, err := s.BeginDialogAnswer(ctx, domain.BeginDialogAnswerReq{
+		RequestID: "perm-rules", SessionID: "sess-dlg-rules", CommandID: "file-system-rules",
+		AnswerJSON: json.RawMessage(`{"permissions":` + requestedRules + `,"scope":"turn"}`),
+	}); err != nil || lease.Dialog.State != domain.DialogStateAnswering {
+		t.Fatalf("exact permissions request: %+v %v", lease, err)
 	}
 
 	// 3. Legacy ReviewDecision ("approved", "approved_for_session", "abort", {"denied":{"rejection":"..."}}).

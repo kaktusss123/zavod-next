@@ -455,6 +455,7 @@ func TestPatchRuntimeProjectsEventsAndMarkInflightUncertain(t *testing.T) {
 		BodyHash:  "dh-1",
 		SessionID: "sess-1",
 		Mode:      domain.InputModeSend,
+		TurnID:    "direct-turn",
 		Text:      "hello",
 	})
 	if err != nil || directLease.Replayed {
@@ -480,7 +481,8 @@ func TestPatchRuntimeProjectsEventsAndMarkInflightUncertain(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("EnqueueMessage: %v", err)
 	}
-	if _, err := s.ClaimNextQueuedForDispatch(ctx, "sess-1"); err != nil {
+	queuedLease, err := s.ClaimNextQueuedForDispatch(ctx, "sess-1")
+	if err != nil || queuedLease == nil {
 		t.Fatalf("ClaimNextQueuedForDispatch: %v", err)
 	}
 
@@ -525,6 +527,31 @@ func TestPatchRuntimeProjectsEventsAndMarkInflightUncertain(t *testing.T) {
 		t.Fatalf("expected dialog uncertain, got %+v", snap.Dialogs)
 	}
 
+	wantTurns := map[string]string{
+		directLease.Attempt.AttemptID: "direct-turn",
+		queuedLease.AttemptID:         queuedLease.TurnID,
+	}
+	for _, event := range snap.Events {
+		if event.Kind != domain.StreamEventKindTurn {
+			continue
+		}
+		var payload domain.TurnEventPayload
+		if err := json.Unmarshal(event.PayloadJSON, &payload); err != nil {
+			t.Fatal(err)
+		}
+		want, found := wantTurns[payload.DeliveryAttemptID]
+		if !found {
+			continue
+		}
+		if event.TurnID != want || payload.DeliveryState != domain.DeliveryStateUncertain || payload.ErrorCode != "process_restarted" {
+			t.Fatalf("recovered turn %q: %+v", event.TurnID, payload)
+		}
+		delete(wantTurns, payload.DeliveryAttemptID)
+	}
+	if len(wantTurns) != 0 {
+		t.Fatalf("snapshot lacks delivery events for %v", wantTurns)
+	}
+
 	idleSess, err := s.GetSession(ctx, "sess-idle")
 	if err != nil || idleSess.Status != domain.SessionStatusIdle {
 		t.Fatalf("expected idle session untouched, got %+v err=%v", idleSess, err)
@@ -546,5 +573,86 @@ func TestPatchRuntimeProjectsEventsAndMarkInflightUncertain(t *testing.T) {
 	// FinishDelivery for direct input attempt writes turn StreamEvent.
 	if ev, err := s.FinishDelivery(ctx, directLease.Attempt.AttemptID, domain.DeliveryStateDelivered, ""); err != nil || ev.Kind != domain.StreamEventKindTurn {
 		t.Fatalf("FinishDelivery direct input: ev=%+v err=%v", ev, err)
+	}
+}
+
+func TestCanReplaceMissingNativeSessionOnlyWithKnownEmptyHistory(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		origin  bool
+		attempt domain.DeliveryState
+		legacy  bool
+		want    bool
+	}{
+		{name: "unknown_old_thread"},
+		{name: "legacy_not_sent", attempt: domain.DeliveryStateNotSent, want: true},
+		{name: "legacy_history_with_not_sent", attempt: domain.DeliveryStateNotSent, legacy: true},
+		{name: "new_thread_without_attempt", origin: true, want: true},
+		{name: "new_thread_with_not_sent", origin: true, attempt: domain.DeliveryStateNotSent, want: true},
+		{name: "new_thread_with_uncertain", origin: true, attempt: domain.DeliveryStateUncertain},
+		{name: "new_thread_with_delivered", origin: true, attempt: domain.DeliveryStateDelivered},
+		{name: "new_thread_dispatching", origin: true, attempt: domain.DeliveryStateDispatching},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			s := openTestStore(t)
+			const sessionID = "known-empty"
+			if _, err := s.CreateSession(ctx, domain.CreateSessionCmd{SessionID: sessionID, Harness: "codex"}); err != nil {
+				t.Fatal(err)
+			}
+			native := "old-native"
+			var err error
+			if tc.origin {
+				_, _, err = s.RecordOpenedNativeSession(ctx, sessionID, domain.SessionStatusIdle, native)
+			} else {
+				_, _, err = s.UpdateSessionRuntime(ctx, sessionID, domain.SessionStatusIdle, &native)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.legacy {
+				_, err := s.AppendEvents(ctx, sessionID, []domain.NewStreamEvent{{
+					StreamID: "root", TurnID: "older-turn", Kind: domain.StreamEventKindMessage,
+					PayloadJSON: json.RawMessage(`{"kind":"message","role":"assistant","text":"old history"}`),
+				}})
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tc.attempt != "" {
+				lease, err := s.BeginDirectInput(ctx, domain.BeginDirectInputReq{
+					SessionID: sessionID, Mode: domain.InputModeSend, Text: "input",
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if tc.attempt != domain.DeliveryStateDispatching {
+					if _, err := s.FinishDelivery(ctx, lease.Attempt.AttemptID, tc.attempt, ""); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			assertReplacing := func(pending string, want bool) {
+				t.Helper()
+				if allowed, err := s.CanReplaceMissingNativeSession(ctx, sessionID, pending); err != nil || allowed != want {
+					t.Fatalf("replace missing native (%q) = %t, %v; want %t", pending, allowed, err, want)
+				}
+			}
+			assertReplacing("", tc.want)
+			if tc.want {
+				if _, _, _, err := s.EnqueueMessage(ctx, domain.EnqueueCmd{
+					SessionID: sessionID, MessageID: "queued", CommandID: "enqueue", Text: "queued",
+				}); err != nil {
+					t.Fatal(err)
+				}
+				queued, err := s.ClaimNextQueuedForDispatch(ctx, sessionID)
+				if err != nil || queued == nil {
+					t.Fatalf("claim queue: %+v %v", queued, err)
+				}
+				assertReplacing("", false)
+				assertReplacing(queued.AttemptID, true)
+			}
+		})
 	}
 }

@@ -3,6 +3,7 @@ package integration_test
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -293,6 +294,8 @@ func TestRealSIGKILLBeforeStdinWriteRecoversAsUncertain(t *testing.T) {
 		t.Fatalf("expected Status=interrupted after SIGKILL recovery, got %q", sessAfter.Status)
 	}
 
+	assertUncertainDeliveryInSnapshot(t, st2, sessID)
+
 	// Confirm NO silent auto-retry occurs after restart.
 	time.Sleep(150 * time.Millisecond)
 	if raw, err := os.ReadFile(stdinLog); err == nil && len(raw) != 0 {
@@ -418,6 +421,8 @@ func TestRealSIGKILLAfterStdinWriteRecoversAsUncertain(t *testing.T) {
 		t.Fatalf("expected runtime_leases cleared after confirmed exit, got %+v (err=%v)", postLeases, err)
 	}
 
+	assertUncertainDeliveryInSnapshot(t, st2, sessID)
+
 	// (d) delivery_attempts survived restart as uncertain, HasUncertain == true, no auto-retry.
 	postStates := queryDeliveryAttemptStates(t, dbPath, sessID)
 	if len(postStates) != 1 || postStates[0] != string(domain.DeliveryStateUncertain) {
@@ -448,4 +453,42 @@ func TestRealSIGKILLAfterStdinWriteRecoversAsUncertain(t *testing.T) {
 	if len(statesLater) != 1 || statesLater[0] != string(domain.DeliveryStateUncertain) {
 		t.Fatalf("unexpected delivery_attempts after wait: %v", statesLater)
 	}
+}
+
+func assertUncertainDeliveryInSnapshot(t *testing.T, st *store.Store, sessionID string) {
+	t.Helper()
+	snapshot, err := st.ReadSessionSnapshot(context.Background(), sessionID)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var attemptID, turnID string
+	for _, event := range snapshot.Events {
+		if event.Kind != domain.StreamEventKindMessage {
+			continue
+		}
+		var user domain.MessageEventPayload
+		if err := json.Unmarshal(event.PayloadJSON, &user); err != nil {
+			t.Fatal(err)
+		}
+		if user.Role == "user" && user.DeliveryAttemptID != "" {
+			attemptID, turnID = user.DeliveryAttemptID, event.TurnID
+			break
+		}
+	}
+	for _, event := range snapshot.Events {
+		if event.Kind != domain.StreamEventKindTurn || event.TurnID == "" || event.TurnID != turnID {
+			continue
+		}
+		var turn domain.TurnEventPayload
+		if err := json.Unmarshal(event.PayloadJSON, &turn); err != nil {
+			t.Fatal(err)
+		}
+		if attemptID != "" && turn.DeliveryAttemptID == attemptID &&
+			turn.Status == domain.TurnStatusUncertain && turn.DeliveryState == domain.DeliveryStateUncertain &&
+			turn.ErrorCode == "process_restarted" {
+			return
+		}
+	}
+	t.Fatalf("snapshot lacks recovered delivery for attempt %q (turn %q)", attemptID, turnID)
 }

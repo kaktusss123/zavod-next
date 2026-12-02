@@ -194,9 +194,6 @@ func (s *Session) handleFrameError(err error) {
 }
 
 func (s *Session) handleProcessExit(err error) {
-	if !s.started.Load() {
-		return
-	}
 	s.metaMu.RLock()
 	closeReason := s.closeReasonErr
 	s.metaMu.RUnlock()
@@ -231,8 +228,8 @@ func (s *Session) onTurnStarted(ctx context.Context, params json.RawMessage) {
 		return
 	}
 	streamID := s.streamIDForThread(n.ThreadID)
-	if streamID == "root" && n.Turn.ID != "" {
-		s.onTurnIDObserved(n.Turn.ID)
+	if streamID == "root" && (n.ThreadID != s.NativeSessionID() || !s.observeTurnID(n.Turn.ID, 0)) {
+		return
 	}
 	s.emitEvent(ctx, streamID, n.Turn.ID, domain.StreamEventKindTurn, domain.TurnEventPayload{
 		Kind:   domain.StreamEventKindTurn,
@@ -246,8 +243,8 @@ func (s *Session) onTurnCompleted(ctx context.Context, params json.RawMessage) {
 		return
 	}
 	streamID := s.streamIDForThread(n.ThreadID)
-	if streamID == "root" {
-		s.onRootTurnCompleted(n.Turn.ID)
+	if streamID == "root" && (n.ThreadID != s.NativeSessionID() || !s.onRootTurnCompleted(n.Turn.ID)) {
+		return
 	}
 
 	status := mapTurnStatus(n.Turn.Status)
@@ -652,68 +649,10 @@ func validatePermissionsSubset(reqParams json.RawMessage, granted map[string]any
 	var parsedReq struct {
 		Permissions map[string]any `json:"permissions"`
 	}
-	if err := json.Unmarshal(reqParams, &parsedReq); err != nil || parsedReq.Permissions == nil {
-		return fmt.Errorf("%w: requested permissions missing; only empty deny is allowed", domain.ErrBadRequest)
+	if err := json.Unmarshal(reqParams, &parsedReq); err != nil {
+		return fmt.Errorf("%w: invalid requested permissions: %w", domain.ErrBadRequest, err)
 	}
-	for k, gv := range granted {
-		if k != "network" && k != "fileSystem" {
-			return fmt.Errorf("%w: unsupported permission category %q", domain.ErrBadRequest, k)
-		}
-		rv, exists := parsedReq.Permissions[k]
-		if !exists {
-			return fmt.Errorf("%w: permission category %q was not requested", domain.ErrBadRequest, k)
-		}
-		if !isPermissionValueSubset(gv, rv) {
-			return fmt.Errorf("%w: granted %q permissions exceed requested scope", domain.ErrBadRequest, k)
-		}
-	}
-	return nil
-}
-
-func isPermissionValueSubset(granted, requested any) bool {
-	switch g := granted.(type) {
-	case map[string]any:
-		reqMap, ok := requested.(map[string]any)
-		if !ok || reqMap == nil {
-			return false
-		}
-		for k, gv := range g {
-			rv, exists := reqMap[k]
-			if !exists {
-				return false
-			}
-			if !isPermissionValueSubset(gv, rv) {
-				return false
-			}
-		}
-		return true
-	case []any:
-		reqSlice, ok := requested.([]any)
-		if !ok {
-			return false
-		}
-		for _, ge := range g {
-			found := false
-			for _, re := range reqSlice {
-				if reflect.DeepEqual(ge, re) {
-					found = true
-					break
-				}
-			}
-			if !found {
-				return false
-			}
-		}
-		return true
-	case bool:
-		reqBool, ok := requested.(bool)
-		if !ok {
-			return false
-		}
-		return !g || reqBool
-	default:
-		return reflect.DeepEqual(granted, requested)
-	}
+	return domain.ValidatePermissionGrant(granted, parsedReq.Permissions)
 }
 
 func isAllowedDecisionString(s string) bool {
@@ -770,61 +709,14 @@ func matchApprovalDecision(decision any, available []any) (any, error) {
 }
 
 func buildUserInputResponse(reqParams json.RawMessage, obj map[string]any) (any, error) {
-	rawAnswers, ok := obj["answers"].(map[string]any)
-	if !ok || rawAnswers == nil {
-		return nil, fmt.Errorf("%w: user_input answer requires answers object", domain.ErrBadRequest)
+	var payload map[string]any
+	if err := json.Unmarshal(reqParams, &payload); err != nil {
+		return nil, fmt.Errorf("%w: invalid question payload: %w", domain.ErrBadRequest, err)
 	}
-
-	var parsedReq struct {
-		Questions []struct {
-			ID string `json:"id"`
-		} `json:"questions"`
+	normalized, err := domain.NormalizeQuestionAnswers(payload, obj)
+	if err != nil {
+		return nil, err
 	}
-	_ = json.Unmarshal(reqParams, &parsedReq)
-
-	expectedIDs := make(map[string]struct{}, len(parsedReq.Questions))
-	for _, q := range parsedReq.Questions {
-		if q.ID != "" {
-			expectedIDs[q.ID] = struct{}{}
-		}
-	}
-
-	normalized := make(map[string]map[string][]string, len(rawAnswers))
-	for qID, rawEntry := range rawAnswers {
-		if len(expectedIDs) > 0 {
-			if _, known := expectedIDs[qID]; !known {
-				return nil, fmt.Errorf("%w: unknown question id %q", domain.ErrBadRequest, qID)
-			}
-		}
-		entryObj, ok := rawEntry.(map[string]any)
-		if !ok || entryObj == nil {
-			return nil, fmt.Errorf("%w: answer for question %q must be an object with answers array", domain.ErrBadRequest, qID)
-		}
-		rawList, hasList := entryObj["answers"]
-		if !hasList {
-			return nil, fmt.Errorf("%w: answer for question %q missing answers array", domain.ErrBadRequest, qID)
-		}
-		listSlice, ok := rawList.([]any)
-		if !ok {
-			return nil, fmt.Errorf("%w: answers for question %q must be an array of strings", domain.ErrBadRequest, qID)
-		}
-		vals := make([]string, 0, len(listSlice))
-		for _, elem := range listSlice {
-			s, isStr := elem.(string)
-			if !isStr {
-				return nil, fmt.Errorf("%w: answers for question %q must contain only strings", domain.ErrBadRequest, qID)
-			}
-			vals = append(vals, s)
-		}
-		normalized[qID] = map[string][]string{"answers": vals}
-	}
-
-	for qID := range expectedIDs {
-		if _, present := normalized[qID]; !present {
-			return nil, fmt.Errorf("%w: missing answer for question %q", domain.ErrBadRequest, qID)
-		}
-	}
-
 	return map[string]any{"answers": normalized}, nil
 }
 

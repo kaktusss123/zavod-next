@@ -258,6 +258,28 @@ func (s *Store) UpdateSessionRuntime(
 	status domain.SessionStatus,
 	nativeSessionID *string,
 ) (domain.Session, domain.StreamEvent, error) {
+	return s.updateSessionRuntime(ctx, sessionID, status, nativeSessionID, false)
+}
+
+// RecordOpenedNativeSession saves the new ID and local origin before a turn can
+// write to the harness. A later missing session can be replaced only if no
+// delivery or runtime event gives evidence of native history.
+func (s *Store) RecordOpenedNativeSession(
+	ctx context.Context,
+	sessionID string,
+	status domain.SessionStatus,
+	nativeSessionID string,
+) (domain.Session, domain.StreamEvent, error) {
+	return s.updateSessionRuntime(ctx, sessionID, status, &nativeSessionID, true)
+}
+
+func (s *Store) updateSessionRuntime(
+	ctx context.Context,
+	sessionID string,
+	status domain.SessionStatus,
+	nativeSessionID *string,
+	recordOrigin bool,
+) (domain.Session, domain.StreamEvent, error) {
 	var (
 		sess domain.Session
 		ev   domain.StreamEvent
@@ -286,6 +308,14 @@ func (s *Store) UpdateSessionRuntime(
 		}
 		if affected == 0 {
 			return fmt.Errorf("update session runtime %q: %w", sessionID, domain.ErrNotFound)
+		}
+
+		if recordOrigin {
+			if err := q.RecordOpenedNativeSession(ctx, db.RecordOpenedNativeSessionParams{
+				SessionID: sessionID, NativeSessionID: nativeID,
+			}); err != nil {
+				return mapSQLiteErr(err, "record native session origin")
+			}
 		}
 
 		sess, err = getSessionTx(ctx, q, sessionID)

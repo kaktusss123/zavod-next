@@ -238,7 +238,7 @@ func TestIntegrationSuite1_QueueClaimEditReplayAndFinishOutcomes(t *testing.T) {
 	}
 
 	// Complete initial turn -> dispatcher must claim version 2 ("message B") once and remove it on delivered.
-	if err := ds.emitAssistantMessageAndComplete(ctx, "t0", "done 0"); err != nil {
+	if err := ds.completeLatestTurn(ctx, "done 0"); err != nil {
 		t.Fatalf("emit complete: %v", err)
 	}
 

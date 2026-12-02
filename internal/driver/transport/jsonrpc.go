@@ -79,13 +79,13 @@ func NormalizeIDKey(raw json.RawMessage) (string, bool) {
 	if trimmed[0] == '"' {
 		var s string
 		if err := json.Unmarshal(trimmed, &s); err == nil {
-			return s, true
+			return "string:" + s, true
 		}
 	}
 	if n, err := strconv.ParseInt(string(trimmed), 10, 64); err == nil {
 		return strconv.FormatInt(n, 10), true
 	}
-	return string(trimmed), true
+	return "", false
 }
 
 // ReadNDJSONFrame reads a single newline-delimited frame bounded by maxBytes.

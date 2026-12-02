@@ -150,6 +150,11 @@ const markAnsweringDialogsUncertain = `-- name: MarkAnsweringDialogsUncertain :e
 UPDATE dialogs
 SET state = 'uncertain', resolved_at = ?
 WHERE state = 'answering'
+   OR EXISTS (
+       SELECT 1 FROM delivery_attempts a
+       WHERE a.source_kind = 'dialog' AND a.state = 'dispatching'
+         AND a.session_id = dialogs.session_id AND a.source_id = dialogs.request_id
+   )
 `
 
 func (q *Queries) MarkAnsweringDialogsUncertain(ctx context.Context, resolvedAt sql.NullString) (int64, error) {
@@ -180,18 +185,46 @@ func (q *Queries) MarkDialogAnswering(ctx context.Context, arg MarkDialogAnsweri
 	return result.RowsAffected()
 }
 
-const markPendingDialogsExpired = `-- name: MarkPendingDialogsExpired :execrows
+const markPendingDialogsExpired = `-- name: MarkPendingDialogsExpired :many
 UPDATE dialogs
 SET state = 'expired', resolved_at = ?
 WHERE state = 'pending'
+RETURNING request_id, session_id, stream_id, kind, schema_json, payload_json,
+          state, answer_json, created_at, resolved_at
 `
 
-func (q *Queries) MarkPendingDialogsExpired(ctx context.Context, resolvedAt sql.NullString) (int64, error) {
-	result, err := q.db.ExecContext(ctx, markPendingDialogsExpired, resolvedAt)
+func (q *Queries) MarkPendingDialogsExpired(ctx context.Context, resolvedAt sql.NullString) ([]Dialog, error) {
+	rows, err := q.db.QueryContext(ctx, markPendingDialogsExpired, resolvedAt)
 	if err != nil {
-		return 0, err
+		return nil, err
 	}
-	return result.RowsAffected()
+	defer rows.Close()
+	items := []Dialog{}
+	for rows.Next() {
+		var i Dialog
+		if err := rows.Scan(
+			&i.RequestID,
+			&i.SessionID,
+			&i.StreamID,
+			&i.Kind,
+			&i.SchemaJson,
+			&i.PayloadJson,
+			&i.State,
+			&i.AnswerJson,
+			&i.CreatedAt,
+			&i.ResolvedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const updateDialogResolved = `-- name: UpdateDialogResolved :execrows

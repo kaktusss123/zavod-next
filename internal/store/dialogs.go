@@ -463,7 +463,8 @@ func validateDialogAnswer(dlg domain.Dialog, rawAnswer json.RawMessage) error {
 
 	switch {
 	case kind == "user_input" || slices.Contains(requiredFields, "answers"):
-		return validateUserInputAnswer(answer, payload)
+		_, err := domain.NormalizeQuestionAnswers(payload, answer)
+		return err
 	case kind == "permissions":
 		return validatePermissionsAnswer(answer, schema, payload)
 	case kind == "confirm" || kind == "approval" || strings.Contains(kind, "approval"):
@@ -496,68 +497,6 @@ func hasSecretUserInputQuestion(payload map[string]any) bool {
 	return false
 }
 
-func validateUserInputAnswer(answer, payload map[string]any) error {
-	answersRaw, ok := answer["answers"]
-	if !ok {
-		return fmt.Errorf("user_input dialog answer requires answers object: %w", domain.ErrBadRequest)
-	}
-	answersMap, ok := answersRaw.(map[string]any)
-	if !ok || answersMap == nil {
-		return fmt.Errorf("user_input dialog answer.answers must be a JSON object: %w", domain.ErrBadRequest)
-	}
-
-	for qID, entry := range answersMap {
-		if err := validateUserInputAnswerEntry(qID, entry); err != nil {
-			return err
-		}
-	}
-
-	if questions, ok := payload["questions"].([]any); ok && len(questions) > 0 {
-		sawQuestionID := false
-		for _, qItem := range questions {
-			qID := extractQuestionID(qItem)
-			if qID == "" {
-				continue
-			}
-			sawQuestionID = true
-			entry, exists := answersMap[qID]
-			if !exists {
-				return fmt.Errorf("user_input dialog answer missing answer for question %q: %w", qID, domain.ErrBadRequest)
-			}
-			if err := validateUserInputAnswerEntry(qID, entry); err != nil {
-				return err
-			}
-		}
-		if !sawQuestionID && len(answersMap) == 0 {
-			return fmt.Errorf("user_input dialog answer requires at least one answered question: %w", domain.ErrBadRequest)
-		}
-	}
-
-	return nil
-}
-
-func validateUserInputAnswerEntry(qID string, entry any) error {
-	entryObj, ok := entry.(map[string]any)
-	if !ok || entryObj == nil {
-		return fmt.Errorf("user_input answer for %q must be an object with non-empty answers array: %w", qID, domain.ErrBadRequest)
-	}
-	valsRaw, ok := entryObj["answers"]
-	if !ok {
-		return fmt.Errorf("user_input answer for %q missing answers array: %w", qID, domain.ErrBadRequest)
-	}
-	vals, ok := valsRaw.([]any)
-	if !ok || len(vals) == 0 {
-		return fmt.Errorf("user_input answer for %q must contain at least one non-empty string: %w", qID, domain.ErrBadRequest)
-	}
-	for _, item := range vals {
-		s, ok := item.(string)
-		if !ok || strings.TrimSpace(s) == "" {
-			return fmt.Errorf("user_input answer for %q must contain only non-empty strings: %w", qID, domain.ErrBadRequest)
-		}
-	}
-	return nil
-}
-
 func validatePermissionsAnswer(answer, schema, payload map[string]any) error {
 	permsRaw, ok := answer["permissions"]
 	if !ok {
@@ -585,131 +524,8 @@ func validatePermissionsAnswer(answer, schema, payload map[string]any) error {
 		return fmt.Errorf("permissions dialog answer.scope must be \"turn\" or \"session\": %w", domain.ErrBadRequest)
 	}
 
-	return validateGrantedPermissions(permsObj, payload)
-}
-
-func validateGrantedPermissions(granted, payload map[string]any) error {
-	if len(granted) == 0 {
-		return nil
-	}
-
-	var requested map[string]any
-	if payload != nil {
-		requested, _ = payload["permissions"].(map[string]any)
-	}
-
-	for key, val := range granted {
-		switch key {
-		case "network":
-			if err := validateGrantedNetworkPermission(val, requested); err != nil {
-				return err
-			}
-		case "fileSystem":
-			if err := validateGrantedFileSystemPermission(val, requested); err != nil {
-				return err
-			}
-		default:
-			return fmt.Errorf("permissions dialog answer contains unsupported permission key %q: %w", key, domain.ErrBadRequest)
-		}
-	}
-	return nil
-}
-
-func validateGrantedNetworkPermission(val any, requested map[string]any) error {
-	if val == nil {
-		return nil
-	}
-	netObj, ok := val.(map[string]any)
-	if !ok {
-		return fmt.Errorf("permissions dialog answer.permissions.network must be a JSON object: %w", domain.ErrBadRequest)
-	}
-	for k, v := range netObj {
-		if k != "enabled" {
-			return fmt.Errorf("permissions dialog answer.permissions.network contains unsupported key %q: %w", k, domain.ErrBadRequest)
-		}
-		if v == nil {
-			continue
-		}
-		enabled, ok := v.(bool)
-		if !ok {
-			return fmt.Errorf("permissions dialog answer.permissions.network.enabled must be a boolean: %w", domain.ErrBadRequest)
-		}
-		if enabled && !requestedNetworkEnabled(requested) {
-			return fmt.Errorf("permissions dialog answer grants network.enabled=true which was not requested: %w", domain.ErrBadRequest)
-		}
-	}
-	return nil
-}
-
-func requestedNetworkEnabled(requested map[string]any) bool {
-	if requested == nil {
-		return false
-	}
-	reqNet, ok := requested["network"].(map[string]any)
-	if !ok || reqNet == nil {
-		return false
-	}
-	enabled, ok := reqNet["enabled"].(bool)
-	return ok && enabled
-}
-
-func validateGrantedFileSystemPermission(val any, requested map[string]any) error {
-	if val == nil {
-		return nil
-	}
-	fsObj, ok := val.(map[string]any)
-	if !ok {
-		return fmt.Errorf("permissions dialog answer.permissions.fileSystem must be a JSON object: %w", domain.ErrBadRequest)
-	}
-
-	var reqFS map[string]any
-	if requested != nil {
-		reqFS, _ = requested["fileSystem"].(map[string]any)
-	}
-
-	for mode, pathsRaw := range fsObj {
-		if mode != "read" && mode != "write" {
-			return fmt.Errorf("permissions dialog answer.permissions.fileSystem contains unsupported key %q: %w", mode, domain.ErrBadRequest)
-		}
-		if pathsRaw == nil {
-			continue
-		}
-		paths, ok := pathsRaw.([]any)
-		if !ok {
-			return fmt.Errorf("permissions dialog answer.permissions.fileSystem.%s must be an array of strings: %w", mode, domain.ErrBadRequest)
-		}
-		if len(paths) == 0 {
-			continue
-		}
-		allowedPaths := stringSetField(reqFS, mode)
-		for _, item := range paths {
-			p, ok := item.(string)
-			if !ok || strings.TrimSpace(p) == "" {
-				return fmt.Errorf("permissions dialog answer.permissions.fileSystem.%s must contain non-empty strings: %w", mode, domain.ErrBadRequest)
-			}
-			if _, exists := allowedPaths[p]; !exists {
-				return fmt.Errorf("permissions dialog answer grants unrequested fileSystem.%s path %q: %w", mode, p, domain.ErrBadRequest)
-			}
-		}
-	}
-	return nil
-}
-
-func stringSetField(obj map[string]any, key string) map[string]struct{} {
-	if obj == nil {
-		return nil
-	}
-	raw, ok := obj[key].([]any)
-	if !ok || len(raw) == 0 {
-		return nil
-	}
-	out := make(map[string]struct{}, len(raw))
-	for _, item := range raw {
-		if s, ok := item.(string); ok && strings.TrimSpace(s) != "" {
-			out[s] = struct{}{}
-		}
-	}
-	return out
+	requested, _ := payload["permissions"].(map[string]any)
+	return domain.ValidatePermissionGrant(permsObj, requested)
 }
 
 func validateApprovalAnswer(answer, schema, payload map[string]any) error {
@@ -843,20 +659,6 @@ func schemaPropertyEnum(schema map[string]any, prop string) []any {
 		return nil
 	}
 	return enumVals
-}
-
-func extractQuestionID(qItem any) string {
-	switch v := qItem.(type) {
-	case map[string]any:
-		if id, ok := v["id"].(string); ok {
-			return strings.TrimSpace(id)
-		}
-		return ""
-	case string:
-		return strings.TrimSpace(v)
-	default:
-		return ""
-	}
 }
 
 func matchesAnyJSONValue(val any, allowed []any) bool {

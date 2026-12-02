@@ -167,7 +167,13 @@ SELECT session_id, launch_attempt_id, pid, pgid, process_identity, started_at
 FROM runtime_leases
 ORDER BY started_at ASC, session_id ASC;
 
--- name: MarkActiveSessionsInterrupted :execrows
+-- name: MarkActiveSessionsInterrupted :many
 UPDATE sessions
 SET status = 'interrupted', updated_at = ?
-WHERE status IN ('running', 'stopping', 'waiting_input') AND deleted_at IS NULL;
+WHERE status IN ('running', 'stopping', 'waiting_input') AND deleted_at IS NULL
+RETURNING id;
+
+-- name: RecordOpenedNativeSession :exec
+INSERT INTO native_session_origins (session_id, native_session_id)
+VALUES (?, ?)
+ON CONFLICT(session_id) DO UPDATE SET native_session_id = excluded.native_session_id;

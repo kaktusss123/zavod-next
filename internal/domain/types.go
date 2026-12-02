@@ -381,9 +381,11 @@ type LaunchSpec struct {
 	LaunchAttemptID int64
 	Harness         string
 	NativeSessionID string
-	WorkspaceDir    string
-	ModelID         string
-	ThinkingLevel   string
-	PermissionMode  string
-	Projects        []ProjectRef
+	// AllowMissingNativeSession allows a fresh native session if a stored empty session no longer exists.
+	AllowMissingNativeSession bool
+	WorkspaceDir              string
+	ModelID                   string
+	ThinkingLevel             string
+	PermissionMode            string
+	Projects                  []ProjectRef
 }

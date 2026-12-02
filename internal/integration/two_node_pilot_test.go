@@ -103,7 +103,7 @@ func TestTwoNodeHubReconnectAndRestart(t *testing.T) {
 	if macDS == nil {
 		t.Fatalf("expected active driver session on work-mac")
 	}
-	if err := macDS.emitAssistantMessageAndComplete(ctx, "t1", "reply 1"); err != nil {
+	if err := macDS.completeLatestTurn(ctx, "reply 1"); err != nil {
 		t.Fatalf("complete turn 1: %v", err)
 	}
 	waitUntil(t, 3*time.Second, "mac session idle after turn 1", func() bool {
@@ -186,7 +186,7 @@ func TestTwoNodeHubReconnectAndRestart(t *testing.T) {
 	if status != http.StatusOK {
 		t.Fatalf("localhost turn 2 status=%d body=%s", status, string(rawT2))
 	}
-	if err := macDS.emitAssistantMessageAndComplete(ctx, "t2", "reply 2"); err != nil {
+	if err := macDS.completeLatestTurn(ctx, "reply 2"); err != nil {
 		t.Fatalf("complete turn 2: %v", err)
 	}
 	waitUntil(t, 3*time.Second, "mac idle after turn 2", func() bool {
@@ -270,7 +270,7 @@ func TestTwoNodeHubReconnectAndRestart(t *testing.T) {
 
 	// While home-vm Hub is completely stopped:
 	// Turn 3 finishes on work-mac -> automatically dispatches "office queue edited B" (Turn 4) -> finishes -> Turn 5 finishes!
-	if err := macDS.emitAssistantMessageAndComplete(ctx, "t3", "reply 3"); err != nil {
+	if err := macDS.completeLatestTurn(ctx, "reply 3"); err != nil {
 		t.Fatalf("complete turn 3 while hub down: %v", err)
 	}
 	waitUntil(t, 3*time.Second, "queued 'office queue edited B' auto-dispatched while hub down", func() bool {
@@ -298,7 +298,7 @@ func TestTwoNodeHubReconnectAndRestart(t *testing.T) {
 	if status != http.StatusOK {
 		t.Fatalf("localhost turn 5 while hub down status=%d body=%s", status, string(rawT5))
 	}
-	if err := macDS.emitAssistantMessageAndComplete(ctx, "t5", "reply 5"); err != nil {
+	if err := macDS.completeLatestTurn(ctx, "reply 5"); err != nil {
 		t.Fatalf("complete turn 5 while hub down: %v", err)
 	}
 	waitUntil(t, 3*time.Second, "mac idle after turn 5", func() bool {
@@ -441,7 +441,7 @@ func TestTwoNodeHubReconnectAndRestart(t *testing.T) {
 	if status != http.StatusOK {
 		t.Fatalf("submit turn 6 status=%d", status)
 	}
-	if err := macDS.emitAssistantMessageAndComplete(ctx, "t6", "reply 6"); err != nil {
+	if err := macDS.completeLatestTurn(ctx, "reply 6"); err != nil {
 		t.Fatalf("complete turn 6: %v", err)
 	}
 

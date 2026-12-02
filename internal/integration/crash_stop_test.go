@@ -223,6 +223,7 @@ func TestStopSessionWithStalled1MiBStdinAndKnownTurnID(t *testing.T) {
 	ctx := context.Background()
 	dataDir := t.TempDir()
 	pidFile := filepath.Join(t.TempDir(), "cli.pid")
+	stdinMarker := filepath.Join(t.TempDir(), "partial-stdin")
 
 	st, err := store.Open(ctx, filepath.Join(dataDir, "zavod.sqlite"))
 	if err != nil {
@@ -236,6 +237,7 @@ func TestStopSessionWithStalled1MiBStdinAndKnownTurnID(t *testing.T) {
 		ExtraEnv: map[string]string{
 			"ZAVOD_INTEGRATION_CODEX_SCENARIO": "stall_stdin_after_turn_start",
 			"ZAVOD_INTEGRATION_PID_FILE":       pidFile,
+			"ZAVOD_INTEGRATION_STDIN_MARKER":   stdinMarker,
 		},
 		CloseGrace:       150 * time.Millisecond,
 		InitTimeout:      5 * time.Second,
@@ -301,24 +303,6 @@ func TestStopSessionWithStalled1MiBStdinAndKnownTurnID(t *testing.T) {
 		t.Fatalf("expected 1 runtime lease for pid=%d before stop, got %+v (err=%v)", fakePID, leasesBefore, err)
 	}
 
-	sub, err := eng.SubscribeSession(ctx, sessID, "", 0)
-	if err != nil {
-		t.Fatalf("SubscribeSession: %v", err)
-	}
-	defer sub.Close()
-
-	steerCommitted := make(chan struct{}, 1)
-	go func() {
-		for ev := range sub.Events() {
-			if ev.Kind == domain.StreamEventKindMessage && len(ev.PayloadJSON) > 512*1024 {
-				select {
-				case steerCommitted <- struct{}{}:
-				default:
-				}
-			}
-		}
-	}()
-
 	// Send a 1 MiB Steer frame so the driver wedges inside stdin.Write holding writeSem.
 	steerDone := make(chan struct{})
 	go func() {
@@ -331,13 +315,10 @@ func TestStopSessionWithStalled1MiBStdinAndKnownTurnID(t *testing.T) {
 		})
 	}()
 
-	select {
-	case <-steerCommitted:
-	case <-time.After(5 * time.Second):
-		t.Fatalf("timed out waiting for 1 MiB steer BeginDirectInput to commit")
-	}
-	// Give ds.Steer a moment after commitPublishMu release to enter stdin.Write and fill the OS pipe buffer.
-	time.Sleep(50 * time.Millisecond)
+	waitUntil(t, 5*time.Second, "fake CLI read a partial steer frame before stalling", func() bool {
+		_, err := os.Stat(stdinMarker)
+		return err == nil
+	})
 
 	// Engine.StopSession MUST return in < 50ms even though writeSem is wedged and active turnId is known.
 	stopStart := time.Now()

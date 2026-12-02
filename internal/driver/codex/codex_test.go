@@ -724,7 +724,7 @@ func TestOnDialogOpenFailureSendsNativeRefusalWithoutFalseTurnFailed(t *testing.
 		return strings.Contains(s, `"id":201,"result":{"decision":"decline"}`) &&
 			strings.Contains(s, `"id":202,"result":{"decision":"abort"}`) &&
 			strings.Contains(s, `"id":203,"result":{"permissions":{},"scope":"turn"}`) &&
-			strings.Contains(s, `"id":204,"error":{"code":-32000`)
+			strings.Contains(s, `"id":"204","error":{"code":-32000`)
 	})
 
 	// Must NOT emit a false TurnStatusFailed while the process is still alive.
@@ -740,9 +740,11 @@ func TestOnDialogOpenFailureSendsNativeRefusalWithoutFalseTurnFailed(t *testing.
 
 func TestOnDialogOpenRefusalFailureClosesWedgedSession(t *testing.T) {
 	dir := t.TempDir()
+	stdinMarker := filepath.Join(dir, "partial-stdin")
 	releasePath := filepath.Join(dir, "emit_dialog.go")
 	d := fakeDriver("stall_stdin_after_turn_start", map[string]string{
 		"ZAVOD_CODEX_RELEASE_FILE": releasePath,
+		"ZAVOD_CODEX_MARKER_FILE":  stdinMarker,
 	})
 	sink := newRecordingSink()
 	sink.dialogOpenErr = errors.New("sqlite locked")
@@ -764,7 +766,10 @@ func TestOnDialogOpenRefusalFailureClosesWedgedSession(t *testing.T) {
 	go func() {
 		steerDone <- sess.Steer(context.Background(), domain.TurnInput{Text: strings.Repeat("s", 1024*1024)}, domain.DeliveryGuard{})
 	}()
-	time.Sleep(50 * time.Millisecond)
+	waitUntil(t, 3*time.Second, func() bool {
+		_, err := os.Stat(stdinMarker)
+		return err == nil
+	})
 
 	// Trigger the fake server to emit an approval request while stdin is wedged.
 	if err := os.WriteFile(releasePath, []byte("go"), 0o600); err != nil {
@@ -823,11 +828,11 @@ func TestLegacyReviewDecisionsPermissionsSubsetAndSecretBlocking(t *testing.T) {
 		t.Fatalf("SendInput failed: %+v", out)
 	}
 
-	// 5 non-secret dialogs should open; the 6th (isSecret:true) must be rejected natively without OnDialogOpen.
+	// 6 non-secret dialogs should open; the 7th (isSecret:true) must be rejected natively without OnDialogOpen.
 	waitUntil(t, 3*time.Second, func() bool {
 		sink.mu.Lock()
 		defer sink.mu.Unlock()
-		if len(sink.dialogs) < 5 {
+		if len(sink.dialogs) < 6 {
 			return false
 		}
 		for _, ev := range sink.events {
@@ -842,8 +847,8 @@ func TestLegacyReviewDecisionsPermissionsSubsetAndSecretBlocking(t *testing.T) {
 	dlgs := append([]domain.Dialog(nil), sink.dialogs...)
 	sink.mu.Unlock()
 
-	if len(dlgs) != 5 {
-		t.Fatalf("expected exactly 5 dialogs (isSecret must not call OnDialogOpen), got %d", len(dlgs))
+	if len(dlgs) != 6 {
+		t.Fatalf("expected exactly 6 dialogs (isSecret must not call OnDialogOpen), got %d", len(dlgs))
 	}
 
 	dlgExec1 := dlgs[0]
@@ -900,6 +905,19 @@ func TestLegacyReviewDecisionsPermissionsSubsetAndSecretBlocking(t *testing.T) {
 		t.Fatalf("expected empty permissions deny Delivered, got %+v", res)
 	}
 
+	for _, bad := range []string{
+		`{"permissions":{"fileSystem":{"globScanMaxDepth":2,"entries":[{"access":"read","path":{"type":"path","path":"/repo/a"}},{"access":"deny","path":{"type":"glob_pattern","pattern":"/repo/a/**/.env"}}]}},"scope":"turn"}`,
+		`{"permissions":{"fileSystem":{"globScanMaxDepth":3,"entries":[{"access":"read","path":{"type":"path","path":"/repo/a"}}]}},"scope":"turn"}`,
+	} {
+		if out := sess.RespondDialog(context.Background(), dlgs[5].RequestID, []byte(bad), domain.DeliveryGuard{}); out.State != domain.DeliveryStateNotSent || !errors.Is(out.Err, domain.ErrBadRequest) {
+			t.Fatalf("expanded permissions reached the wire: %+v", out)
+		}
+	}
+	grant := []byte(`{"permissions":{"fileSystem":{"globScanMaxDepth":3,"entries":[{"access":"read","path":{"type":"path","path":"/repo/a"}},{"access":"deny","path":{"type":"glob_pattern","pattern":"/repo/a/**/.env"}}]}},"scope":"turn"}`)
+	if out := sess.RespondDialog(context.Background(), dlgs[5].RequestID, grant, domain.DeliveryGuard{}); out.State != domain.DeliveryStateDelivered {
+		t.Fatalf("exact file system rules rejected: %+v", out)
+	}
+
 	// Verify exact wire frames including native -32000 error for secret requestUserInput (id 106).
 	waitUntil(t, 2*time.Second, func() bool {
 		raw, _ := os.ReadFile(logPath)
@@ -909,13 +927,16 @@ func TestLegacyReviewDecisionsPermissionsSubsetAndSecretBlocking(t *testing.T) {
 			strings.Contains(s, `"id":103,"result":{"decision":"abort"}`) &&
 			strings.Contains(s, `"id":104,"result":{"permissions":{"fileSystem":{"read":["/repo/a"]}},"scope":"turn"}`) &&
 			strings.Contains(s, `"id":105,"result":{"permissions":{},"scope":"turn"}`) &&
+			strings.Contains(s, `"id":107,"result":{"permissions":{"fileSystem":{"entries":`) &&
+			strings.Contains(s, `"globScanMaxDepth":3}}`) &&
 			strings.Contains(s, `"id":106,"error":{"code":-32000,"message":"secret Codex questions require a protected input surface"}`)
 	})
 }
 
 func TestStopTurnDoesNotHangOnStalled1MiBWriteWithKnownTurnID(t *testing.T) {
 	dir := t.TempDir()
-	d := fakeDriver("stall_stdin_after_turn_start", nil)
+	stdinMarker := filepath.Join(dir, "partial-stdin")
+	d := fakeDriver("stall_stdin_after_turn_start", map[string]string{"ZAVOD_CODEX_MARKER_FILE": stdinMarker})
 	sink := newRecordingSink()
 
 	sess, err := d.Start(context.Background(), domain.LaunchSpec{
@@ -938,7 +959,10 @@ func TestStopTurnDoesNotHangOnStalled1MiBWriteWithKnownTurnID(t *testing.T) {
 			Text: strings.Repeat("a", 1024*1024),
 		}, domain.DeliveryGuard{})
 	}()
-	time.Sleep(50 * time.Millisecond)
+	waitUntil(t, 3*time.Second, func() bool {
+		_, err := os.Stat(stdinMarker)
+		return err == nil
+	})
 
 	// StopTurn(100ms) attempts turn/interrupt for turn-known-1; it must exit at ~100ms
 	// rather than blocking forever on writeSem.
@@ -1170,4 +1194,78 @@ func waitUntil(t *testing.T, timeout time.Duration, pred func() bool) {
 		time.Sleep(15 * time.Millisecond)
 	}
 	t.Fatalf("condition not satisfied within %v", timeout)
+}
+
+func TestMissingNativeThreadRequiresStoreAuthorization(t *testing.T) {
+	driver := fakeDriver("missing_native_thread", nil)
+	spec := domain.LaunchSpec{
+		SessionID: "s-no-rollout", LaunchAttemptID: 1, WorkspaceDir: t.TempDir(), NativeSessionID: "missing-native-id",
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	if sess, err := driver.Start(ctx, spec, nil, nil); sess != nil || err == nil || !strings.Contains(err.Error(), "no rollout found") {
+		t.Fatalf("resume without history evidence: session=%v err=%v", sess, err)
+	}
+
+	spec.AllowMissingNativeSession = true
+	sess, err := driver.Start(ctx, spec, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = sess.Close(ctx) }()
+	if got := sess.NativeSessionID(); got != "thread-fake-1" {
+		t.Fatalf("replacement native ID = %q", got)
+	}
+}
+
+func TestLateStartAckAndNotificationsDoNotRetargetSteer(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	dir := t.TempDir()
+	logFile := filepath.Join(dir, "stdin.log")
+	driver := fakeDriver("complete_before_start_ack", map[string]string{"ZAVOD_CODEX_LOG_FILE": logFile})
+	sink := newRecordingSink()
+	sess, err := driver.Start(ctx, domain.LaunchSpec{SessionID: "s-turn-gen", LaunchAttemptID: 1, WorkspaceDir: dir}, nil, sink)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = sess.Close(ctx) }()
+
+	oldAck := make(chan domain.DeliveryOutcome, 1)
+	go func() {
+		oldAck <- sess.SendInput(ctx, domain.TurnInput{TurnID: "local-old", Text: "first"}, domain.DeliveryGuard{})
+	}()
+	waitUntil(t, time.Second, func() bool {
+		sink.mu.Lock()
+		defer sink.mu.Unlock()
+		for _, event := range sink.events {
+			if event.TurnID == "local-old" && strings.Contains(string(event.PayloadJSON), `"status":"completed"`) {
+				return true
+			}
+		}
+		return false
+	})
+
+	if out := sess.SendInput(ctx, domain.TurnInput{TurnID: "local-new", Text: "second"}, domain.DeliveryGuard{}); out.State != domain.DeliveryStateDelivered {
+		t.Fatalf("second send: %+v", out)
+	}
+	if out := <-oldAck; out.State != domain.DeliveryStateDelivered {
+		t.Fatalf("delayed first acknowledgement: %+v", out)
+	}
+	if out := sess.Steer(ctx, domain.TurnInput{TurnID: "local-new", Text: "steer"}, domain.DeliveryGuard{DeliveryAttemptID: "steer-attempt"}); out.State != domain.DeliveryStateDelivered {
+		t.Fatalf("steer: %+v", out)
+	}
+	raw, err := os.ReadFile(logFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, frame := range strings.Split(string(raw), "\n") {
+		if strings.Contains(frame, `"method":"turn/steer"`) {
+			if !strings.Contains(frame, `"expectedTurnId":"turn-new"`) || !strings.Contains(frame, `"clientUserMessageId":"steer-attempt"`) {
+				t.Fatalf("steer misrouted: %s", frame)
+			}
+			return
+		}
+	}
+	t.Fatal("no turn/steer was written")
 }

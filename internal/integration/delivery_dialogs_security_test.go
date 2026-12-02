@@ -50,6 +50,7 @@ func runIntegrationFakeCodex(scenario string) {
 	logDir := os.Getenv("ZAVOD_INTEGRATION_CODEX_LOG_DIR")
 	releaseFile := os.Getenv("ZAVOD_INTEGRATION_RELEASE_FILE")
 	pidFile := os.Getenv("ZAVOD_INTEGRATION_PID_FILE")
+	stdinMarker := os.Getenv("ZAVOD_INTEGRATION_STDIN_MARKER")
 	turnStdinLogPath := os.Getenv("ZAVOD_INTEGRATION_STDIN_LOG")
 
 	var logFile *os.File
@@ -413,7 +414,13 @@ func runIntegrationFakeCodex(scenario string) {
 							"turn":     map[string]any{"id": nativeTurnID, "status": "inProgress"},
 						},
 					})
-					// Stop reading stdin completely so a subsequent 1 MiB Steer fills the pipe buffer and stalls writeSem.
+					// Consume one byte to acknowledge the steer frame, then leave the rest blocked in the pipe.
+					if _, err := reader.ReadByte(); err != nil {
+						return
+					}
+					if stdinMarker != "" {
+						_ = os.WriteFile(stdinMarker, []byte("partial"), 0o600)
+					}
 					select {}
 				}
 			}
@@ -460,7 +467,7 @@ func TestIntegrationHardening_QueueDispatchEmptyDoesNotCauseFalse409(t *testing.
 			t.Fatalf("iteration %d deliveryState = %q, want delivered", i, res.DeliveryState)
 		}
 		ds := drv.latestSession(sessID)
-		if err := ds.emitAssistantMessageAndComplete(ctx, fmt.Sprintf("t-%d", i), fmt.Sprintf("reply %d", i)); err != nil {
+		if err := ds.completeLatestTurn(ctx, fmt.Sprintf("reply %d", i)); err != nil {
 			t.Fatalf("iteration %d complete turn: %v", i, err)
 		}
 		waitUntil(t, 3*time.Second, fmt.Sprintf("idle after iteration %d", i), func() bool {

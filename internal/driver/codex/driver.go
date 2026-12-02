@@ -99,12 +99,11 @@ func (d *Driver) Start(
 		closeErr := d.closeTr(closeCtx, tr)
 		closeCancel()
 		if closeErr != nil {
-			return nil, fmt.Errorf("codex handshake (%w); %w: %w", err, domain.ErrCloseFailed, closeErr)
+			return sess, fmt.Errorf("codex handshake (%w); %w: %w", err, domain.ErrCloseFailed, closeErr)
 		}
 		return nil, err
 	}
 
-	sess.started.Store(true)
 	return sess, nil
 }
 
@@ -150,10 +149,12 @@ func (d *Driver) handshake(
 			Sandbox:        sandboxMode,
 			ExcludeTurns:   true,
 		}, nil)
-		if openRes.Err != nil {
+		if openRes.Err != nil && !canStartMissingThread(spec, openRes.RPCError) {
 			return fmt.Errorf("codex thread/resume: %w", openRes.Err)
 		}
-	} else {
+	}
+	resuming := spec.NativeSessionID != "" && openRes.Err == nil
+	if !resuming {
 		openRes = tr.Call(ctx, "thread/start", threadStartParams{
 			Model:          spec.ModelID,
 			Cwd:            spec.WorkspaceDir,
@@ -170,11 +171,14 @@ func (d *Driver) handshake(
 		return fmt.Errorf("decode codex thread open response: %w", err)
 	}
 	threadID := opened.Thread.ID
-	if threadID == "" {
+	if threadID == "" && resuming {
 		threadID = spec.NativeSessionID
 	}
 	if threadID == "" {
 		return fmt.Errorf("codex thread open response missing thread.id")
+	}
+	if resuming && threadID != spec.NativeSessionID {
+		return fmt.Errorf("codex thread/resume returned thread %q, want %q", threadID, spec.NativeSessionID)
 	}
 
 	modelID := opened.Model
@@ -185,4 +189,9 @@ func (d *Driver) handshake(
 	sess.setNativeThread(threadID, modelID)
 	sess.emitRootStream(ctx, modelID)
 	return nil
+}
+
+func canStartMissingThread(spec domain.LaunchSpec, rpcErr *transport.RPCError) bool {
+	return spec.AllowMissingNativeSession && rpcErr != nil && rpcErr.Code == -32600 &&
+		rpcErr.Message == "no rollout found for thread id "+spec.NativeSessionID
 }

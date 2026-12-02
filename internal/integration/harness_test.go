@@ -3,6 +3,7 @@ package integration_test
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -240,6 +241,14 @@ func (s *scriptedSession) inputs() []domain.TurnInput {
 	out := make([]domain.TurnInput, len(s.sentInputs))
 	copy(out, s.sentInputs)
 	return out
+}
+
+func (s *scriptedSession) completeLatestTurn(ctx context.Context, text string) error {
+	inputs := s.inputs()
+	if len(inputs) == 0 {
+		return fmt.Errorf("cannot complete a turn before receiving input")
+	}
+	return s.emitAssistantMessageAndComplete(ctx, inputs[len(inputs)-1].TurnID, text)
 }
 
 func (s *scriptedSession) emitAssistantMessageAndComplete(ctx context.Context, turnID, text string) error {

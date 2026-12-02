@@ -64,6 +64,7 @@ func runFakeCodexServer(scenario string) {
 
 	reader := bufio.NewReaderSize(os.Stdin, 256*1024)
 	threadID := "thread-fake-1"
+	var firstTurnStartID json.RawMessage
 
 	for {
 		line, err := reader.ReadBytes('\n')
@@ -109,6 +110,16 @@ func runFakeCodexServer(scenario string) {
 					ThreadID string `json:"threadId"`
 				}
 				_ = json.Unmarshal(req.Params, &p)
+				if scenario == "missing_native_thread" {
+					writeFrame(map[string]any{
+						"id": req.ID,
+						"error": map[string]any{
+							"code":    -32600,
+							"message": "no rollout found for thread id " + p.ThreadID,
+						},
+					})
+					continue
+				}
 				if p.ThreadID != "" {
 					threadID = p.ThreadID
 				}
@@ -121,7 +132,20 @@ func runFakeCodexServer(scenario string) {
 				})
 
 			case "turn/start":
-				handleFakeTurnStart(scenario, req, threadID, markerPath, releasePath, writeFrame)
+				if scenario == "complete_before_start_ack" {
+					if firstTurnStartID == nil {
+						firstTurnStartID = req.ID
+						writeFakeTurnNotification(writeFrame, "turn/started", threadID, "turn-old", "inProgress")
+						writeFakeTurnNotification(writeFrame, "turn/completed", threadID, "turn-old", "completed")
+					} else {
+						writeFakeTurnStartResult(writeFrame, firstTurnStartID, "turn-old")
+						writeFakeTurnNotification(writeFrame, "turn/started", threadID, "turn-old", "inProgress")
+						writeFakeTurnNotification(writeFrame, "turn/completed", threadID, "turn-old", "completed")
+						writeFakeTurnStartResult(writeFrame, req.ID, "turn-new")
+					}
+					continue
+				}
+				handleFakeTurnStart(scenario, req, threadID, markerPath, releasePath, reader, writeFrame)
 
 			case "turn/steer":
 				if scenario == "reject_steer" {
@@ -162,12 +186,30 @@ func runFakeCodexServer(scenario string) {
 	}
 }
 
+func writeFakeTurnNotification(writeFrame func(any), method, threadID, turnID, status string) {
+	writeFrame(map[string]any{
+		"method": method,
+		"params": map[string]any{
+			"threadId": threadID,
+			"turn":     map[string]any{"id": turnID, "status": status},
+		},
+	})
+}
+
+func writeFakeTurnStartResult(writeFrame func(any), id json.RawMessage, turnID string) {
+	writeFrame(map[string]any{
+		"id":     id,
+		"result": map[string]any{"turn": map[string]any{"id": turnID, "status": "inProgress"}},
+	})
+}
+
 func handleFakeTurnStart(
 	scenario string,
 	req fakeReq,
 	threadID string,
 	markerPath string,
 	releasePath string,
+	reader *bufio.Reader,
 	writeFrame func(any),
 ) {
 	switch scenario {
@@ -351,6 +393,16 @@ func handleFakeTurnStart(
 			},
 		})
 		writeFrame(map[string]any{
+			"id":     107,
+			"method": "item/permissions/requestApproval",
+			"params": map[string]any{
+				"threadId":    threadID,
+				"turnId":      turnID,
+				"itemId":      "perm-rules",
+				"permissions": json.RawMessage(`{"fileSystem":{"globScanMaxDepth":3,"entries":[{"access":"read","path":{"type":"path","path":"/repo/a"}},{"access":"deny","path":{"type":"glob_pattern","pattern":"/repo/a/**/.env"}}]}}`),
+			},
+		})
+		writeFrame(map[string]any{
 			"id":     106,
 			"method": "item/tool/requestUserInput",
 			"params": map[string]any{
@@ -390,7 +442,7 @@ func handleFakeTurnStart(
 			},
 		})
 		writeFrame(map[string]any{
-			"id":     204,
+			"id":     "204",
 			"method": "item/tool/requestUserInput",
 			"params": map[string]any{
 				"threadId":  threadID,
@@ -412,8 +464,14 @@ func handleFakeTurnStart(
 				"turn":     map[string]any{"id": "turn-known-1", "status": "inProgress"},
 			},
 		})
-		// Stop reading stdin completely so a 1 MiB Steer fills the pipe and stalls holding writeSem.
 		signal.Ignore(syscall.SIGTERM)
+		// Consume one byte to acknowledge the steer, then leave the rest blocked in the pipe.
+		if _, err := reader.ReadByte(); err != nil {
+			return
+		}
+		if markerPath != "" {
+			_ = os.WriteFile(markerPath, []byte("partial"), 0o600)
+		}
 		if releasePath != "" {
 			// When releasePath is configured, wait for release signal before emitting a server request
 			// so the test can confirm OnDialogOpen refusal failure closes the wedged session.

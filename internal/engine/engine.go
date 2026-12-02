@@ -25,6 +25,7 @@ type sessionRuntime struct {
 	stopDone       chan struct{}
 	stopGen        uint64
 
+	exitedLaunchID      int64
 	unconfirmedExit     bool
 	unconfirmedLaunchID int64
 	unconfirmedDS       domain.DriverSession
@@ -35,6 +36,7 @@ type sessionRuntime struct {
 	deleted     bool
 
 	turnActive   bool
+	turnID       string
 	claiming     bool
 	claimDone    chan struct{}
 	dispatching  bool
@@ -159,14 +161,16 @@ func (e *Engine) Start(ctx context.Context) error {
 // Shutdown gracefully stops all active driver processes, marks running turns interrupted,
 // waits for background workers, and closes all broker subscriptions.
 func (e *Engine) Shutdown(ctx context.Context) error {
+	e.commitPublishMu.Lock()
 	e.stateMu.Lock()
 	e.shuttingDown = true
 	e.stateMu.Unlock()
+	e.commitPublishMu.Unlock()
 
 	e.baseCancel()
 
 	type activeProc struct {
-		sessionID string
+		rt        *sessionRuntime
 		launchID  int64
 		ds        domain.DriverSession
 		wasActive bool
@@ -184,19 +188,21 @@ func (e *Engine) Shutdown(ctx context.Context) error {
 		rt.mu.Lock()
 		if rt.driverSession != nil {
 			procs = append(procs, activeProc{
-				sessionID: rt.sessionID,
-				launchID:  rt.activeLaunchID,
-				ds:        rt.driverSession,
-				wasActive: rt.turnActive || rt.status == domain.SessionStatusRunning || rt.status == domain.SessionStatusStopping,
+				rt:       rt,
+				launchID: rt.activeLaunchID,
+				ds:       rt.driverSession,
+				wasActive: rt.turnActive || rt.status == domain.SessionStatusRunning || rt.status == domain.SessionStatusStopping ||
+					rt.status == domain.SessionStatusWaitingInput,
 			})
 			rt.driverSession = nil
 			rt.activeLaunchID = 0
 			rt.turnActive = false
+			rt.turnID = ""
 			rt.stopping = true
 			rt.sandboxRestartRequired = false
 		} else if rt.unconfirmedExit && rt.unconfirmedDS != nil {
 			procs = append(procs, activeProc{
-				sessionID: rt.sessionID,
+				rt:        rt,
 				launchID:  rt.unconfirmedLaunchID,
 				ds:        rt.unconfirmedDS,
 				wasActive: false,
@@ -215,17 +221,34 @@ func (e *Engine) Shutdown(ctx context.Context) error {
 		go func(proc activeProc) {
 			defer closeWG.Done()
 			closeErr := proc.ds.Close(ctx)
-			if closeErr != nil {
+
+			e.commitPublishMu.Lock()
+			proc.rt.mu.Lock()
+			confirmed := closeErr == nil || proc.rt.exitedLaunchID == proc.launchID
+			proc.rt.stopping = false
+			if confirmed {
+				proc.rt.unconfirmedExit = false
+				proc.rt.unconfirmedLaunchID = 0
+			} else {
+				proc.rt.unconfirmedExit = true
+				proc.rt.unconfirmedLaunchID = proc.launchID
+				proc.rt.unconfirmedDS = proc.ds
+			}
+			proc.rt.mu.Unlock()
+			if confirmed && proc.launchID > 0 {
+				_ = e.store.ClearRuntimeLease(ctx, proc.rt.sessionID, proc.launchID)
+			}
+			if proc.wasActive {
+				_, _, _ = e.updateSessionRuntimeLocked(ctx, proc.rt.sessionID, domain.SessionStatusInterrupted)
+			}
+			e.commitPublishMu.Unlock()
+
+			if !confirmed {
 				errMu.Lock()
 				if firstErr == nil {
 					firstErr = closeErr
 				}
 				errMu.Unlock()
-			} else if proc.launchID > 0 {
-				_ = e.store.ClearRuntimeLease(ctx, proc.sessionID, proc.launchID)
-			}
-			if proc.wasActive {
-				_, _, _ = e.store.UpdateSessionRuntime(ctx, proc.sessionID, domain.SessionStatusInterrupted, nil)
 			}
 		}(p)
 	}
@@ -239,6 +262,17 @@ func (e *Engine) Shutdown(ctx context.Context) error {
 
 	select {
 	case <-done:
+		if firstErr == nil {
+			for _, rt := range runtimes {
+				rt.mu.Lock()
+				unconfirmed, launchID := rt.unconfirmedExit, rt.unconfirmedLaunchID
+				rt.mu.Unlock()
+				if unconfirmed {
+					firstErr = fmt.Errorf("%w: session %s launch %d exit unconfirmed", domain.ErrCloseFailed, rt.sessionID, launchID)
+					break
+				}
+			}
+		}
 	case <-ctx.Done():
 		if firstErr == nil {
 			firstErr = ctx.Err()
@@ -292,6 +326,17 @@ func (e *Engine) isShuttingDown() bool {
 	e.stateMu.RLock()
 	defer e.stateMu.RUnlock()
 	return e.shuttingDown
+}
+
+// admitWorker serializes WaitGroup registration with admission shutdown.
+func (e *Engine) admitWorker() bool {
+	e.stateMu.RLock()
+	defer e.stateMu.RUnlock()
+	if e.shuttingDown {
+		return false
+	}
+	e.wg.Add(1)
+	return true
 }
 
 func (e *Engine) hitFailpoint(ctx context.Context, point FailpointPoint, sessionID string) error {
@@ -349,16 +394,13 @@ func newFinalizationContext() (context.Context, context.CancelFunc) {
 	return context.WithTimeout(context.Background(), finalizationTimeout)
 }
 
-func (e *Engine) updateSessionRuntimeAndPublish(
+func (e *Engine) updateSessionRuntimeLocked(
 	ctx context.Context,
 	sessionID string,
 	status domain.SessionStatus,
-	nativeSessionID *string,
-) (domain.Session, domain.StreamEvent, error) {
-	e.commitPublishMu.Lock()
-	defer e.commitPublishMu.Unlock()
 
-	updated, ev, err := e.store.UpdateSessionRuntime(ctx, sessionID, status, nativeSessionID)
+) (domain.Session, domain.StreamEvent, error) {
+	updated, ev, err := e.store.UpdateSessionRuntime(ctx, sessionID, status, nil)
 	if err != nil {
 		return domain.Session{}, domain.StreamEvent{}, err
 	}

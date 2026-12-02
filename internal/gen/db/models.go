@@ -52,6 +52,11 @@ type Dialog struct {
 	ResolvedAt  sql.NullString
 }
 
+type NativeSessionOrigin struct {
+	SessionID       string
+	NativeSessionID string
+}
+
 type NodeMetum struct {
 	ID        int64
 	NodeID    string

@@ -1099,3 +1099,11 @@ func (k *mockKiller) KillProcessGroup(_ context.Context, lease domain.RuntimeLea
 }
 
 var errInjectedCrash = errors.New("injected failpoint crash")
+
+func (*mockStore) CanReplaceMissingNativeSession(context.Context, string, string) (bool, error) {
+	return false, nil
+}
+
+func (s *mockStore) RecordOpenedNativeSession(ctx context.Context, sessionID string, status domain.SessionStatus, nativeID string) (domain.Session, domain.StreamEvent, error) {
+	return s.UpdateSessionRuntime(ctx, sessionID, status, &nativeID)
+}

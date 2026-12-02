@@ -16,6 +16,7 @@ type Store interface {
 	ListShellSnapshot(ctx context.Context) (ShellSnapshot, error) // 1 read-tx: items + maxSeq + nodeEpoch
 	PatchSession(ctx context.Context, cmd PatchSessionCmd) (Session, StreamEvent, error)
 	UpdateSessionRuntime(ctx context.Context, sessionID string, status SessionStatus, nativeSessionID *string) (Session, StreamEvent, error)
+	RecordOpenedNativeSession(ctx context.Context, sessionID string, status SessionStatus, nativeSessionID string) (Session, StreamEvent, error)
 	DeleteSession(ctx context.Context, sessionID string) (DeleteResult, error) // 1 tx, ON DELETE CASCADE
 
 	// launchAttemptId + runtime_leases (guards Resume vs Stop/Delete and crashes between spawn & native open)
@@ -30,6 +31,8 @@ type Store interface {
 	BeginDirectInput(ctx context.Context, req BeginDirectInputReq) (DirectInputLease, error) // 1 tx: receipt lookup/insert + attempt(dispatching) + event
 	FinishDelivery(ctx context.Context, attemptID string, state DeliveryState, errCode string) (StreamEvent, error)
 	MarkInflightUncertain(ctx context.Context) (int64, error)
+	// CanReplaceMissingNativeSession requires affirmative evidence of empty delivery history.
+	CanReplaceMissingNativeSession(ctx context.Context, sessionID, preWriteAttemptID string) (bool, error)
 
 	// Input queue (atomic versioned claim + pause check in 1 tx)
 	EnqueueMessage(ctx context.Context, cmd EnqueueCmd) (QueuedMessage, *CommandReceipt, *StreamEvent, error)
