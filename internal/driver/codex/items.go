@@ -275,6 +275,11 @@ func (s *Session) emitCollabAgentToolCall(ctx context.Context, streamID, turnID 
 			if status == "" && mapToolStatus(item.Status, completed) == domain.ToolCallStatusFailed {
 				continue
 			}
+			// A spawn receipt can arrive after the child has finished.
+			// New streams already default to running.
+			if status == domain.StreamStatusRunning {
+				status = ""
+			}
 			s.registerSubagentStream(ctx, receiverID, streamID, item.ID, title, derefStr(item.Model), status)
 		} else if status != "" {
 			s.registerSubagentStream(ctx, receiverID, streamID, "", "", "", status)

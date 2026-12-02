@@ -48,7 +48,9 @@ func writeNativeFormsAndChildren(writeFrame func(any), threadID string, requestI
 			"turn":     map[string]any{"id": "child-c-turn", "status": "completed"},
 		},
 	})
-	item("item/completed", "spawn-c", "spawnAgent", "completed", []string{"child-c"}, map[string]map[string]string{})
+	item("item/completed", "spawn-c", "spawnAgent", "completed", []string{"child-c"}, map[string]map[string]string{
+		"child-c": {"status": "pendingInit"},
+	})
 	item("item/completed", "resume-c", "resumeAgent", "completed", []string{"child-c"}, map[string]map[string]string{
 		"child-c": {"status": "running"},
 	})
