@@ -203,7 +203,7 @@ func serve(
 		Store:         st,
 		Workspace:     wsInspector,
 		Drivers:       drivers,
-		ProcessKiller: &engine.UnixProcessKiller{IdentityFunc: drivertransport.ProcessIdentity},
+		ProcessKiller: &engine.UnixProcessKiller{IdentityFunc: drivertransport.InspectProcessIdentity},
 		Logger:        logger,
 	})
 	if err != nil {

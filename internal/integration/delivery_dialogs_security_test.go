@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -48,12 +49,21 @@ func TestHelperIntegrationCodexProcess(t *testing.T) {
 func runIntegrationFakeCodex(scenario string) {
 	logDir := os.Getenv("ZAVOD_INTEGRATION_CODEX_LOG_DIR")
 	releaseFile := os.Getenv("ZAVOD_INTEGRATION_RELEASE_FILE")
+	pidFile := os.Getenv("ZAVOD_INTEGRATION_PID_FILE")
+	turnStdinLogPath := os.Getenv("ZAVOD_INTEGRATION_STDIN_LOG")
 
 	var logFile *os.File
 	if logDir != "" {
 		path := filepath.Join(logDir, fmt.Sprintf("proc-%d.jsonl", os.Getpid()))
 		if f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600); err == nil {
 			logFile = f
+			defer func() { _ = f.Close() }()
+		}
+	}
+	var turnStdinLog *os.File
+	if turnStdinLogPath != "" {
+		if f, err := os.OpenFile(turnStdinLogPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600); err == nil {
+			turnStdinLog = f
 			defer func() { _ = f.Close() }()
 		}
 	}
@@ -71,18 +81,35 @@ func runIntegrationFakeCodex(scenario string) {
 			_ = logFile.Sync()
 		}
 	}
+	appendTurnStdin := func(raw []byte) {
+		if turnStdinLog != nil {
+			_, _ = turnStdinLog.Write(raw)
+			_ = turnStdinLog.Sync()
+		}
+	}
+	writePID := func() {
+		if pidFile != "" {
+			tmp := pidFile + ".tmp"
+			if os.WriteFile(tmp, []byte(fmt.Sprintf("%d\n", os.Getpid())), 0o600) == nil {
+				_ = os.Rename(tmp, pidFile)
+			}
+		}
+	}
 
 	type rpcMsg struct {
 		ID     json.RawMessage `json:"id"`
 		Method string          `json:"method"`
 		Params json.RawMessage `json:"params"`
 		Result json.RawMessage `json:"result"`
+		Error  json.RawMessage `json:"error"`
 	}
 
 	reader := bufio.NewReaderSize(os.Stdin, 256*1024)
 	threadID := fmt.Sprintf("thread-int-%d", os.Getpid())
 	turnCount := 0
 	dialogResponses := 0
+	gotSecretErr := false
+	gotLegacyResult := false
 
 	for {
 		line, err := reader.ReadBytes('\n')
@@ -97,7 +124,8 @@ func runIntegrationFakeCodex(scenario string) {
 
 			// Client response to server-initiated dialog request.
 			if msg.Method == "" && len(msg.ID) > 0 {
-				if scenario == "dialogs_and_parallel_id_collision" {
+				switch scenario {
+				case "dialogs_and_parallel_id_collision":
 					dialogResponses++
 					if dialogResponses == 3 {
 						writeFrame(map[string]any{
@@ -114,6 +142,31 @@ func runIntegrationFakeCodex(scenario string) {
 							"params": map[string]any{
 								"threadId": threadID,
 								"turn":     map[string]any{"id": "native-dlg-turn", "status": "completed"},
+							},
+						})
+					}
+				case "dialogs_secret_and_legacy":
+					if string(bytes.TrimSpace(msg.ID)) == "10" && len(msg.Error) > 0 {
+						gotSecretErr = true
+					}
+					if string(bytes.TrimSpace(msg.ID)) == "11" && len(msg.Result) > 0 {
+						gotLegacyResult = true
+					}
+					if gotSecretErr && gotLegacyResult {
+						writeFrame(map[string]any{
+							"method": "item/agentMessage/delta",
+							"params": map[string]any{
+								"threadId": threadID,
+								"turnId":   "native-secret-legacy-turn",
+								"itemId":   "dlg-msg-secret-legacy",
+								"delta":    "secret rejected and legacy answered",
+							},
+						})
+						writeFrame(map[string]any{
+							"method": "turn/completed",
+							"params": map[string]any{
+								"threadId": threadID,
+								"turn":     map[string]any{"id": "native-secret-legacy-turn", "status": "completed"},
 							},
 						})
 					}
@@ -134,6 +187,7 @@ func runIntegrationFakeCodex(scenario string) {
 				})
 			case "initialized":
 			case "thread/start", "thread/resume":
+				writePID()
 				writeFrame(map[string]any{
 					"id": msg.ID,
 					"result": map[string]any{
@@ -142,6 +196,7 @@ func runIntegrationFakeCodex(scenario string) {
 					},
 				})
 			case "turn/start":
+				appendTurnStdin(line)
 				turnCount++
 				var p struct {
 					Input []struct {
@@ -265,6 +320,101 @@ func runIntegrationFakeCodex(scenario string) {
 							},
 						},
 					})
+
+				case "dialogs_secret_and_legacy":
+					nativeTurnID := "native-secret-legacy-turn"
+					writeFrame(map[string]any{
+						"id": msg.ID,
+						"result": map[string]any{
+							"turn": map[string]any{"id": nativeTurnID, "status": "inProgress"},
+						},
+					})
+					writeFrame(map[string]any{
+						"method": "turn/started",
+						"params": map[string]any{
+							"threadId": threadID,
+							"turn":     map[string]any{"id": nativeTurnID, "status": "inProgress"},
+						},
+					})
+					// Secret user input question -> driver must natively refuse with JSON-RPC error without opening a dialog.
+					writeFrame(map[string]any{
+						"id":     10,
+						"method": "item/tool/requestUserInput",
+						"params": map[string]any{
+							"threadId": threadID,
+							"turnId":   nativeTurnID,
+							"itemId":   "ui-secret",
+							"questions": []any{
+								map[string]any{"id": "api_key", "question": "Paste API token", "isSecret": true},
+							},
+						},
+					})
+					// Legacy execCommandApproval -> expects ReviewDecision (approved | approved_for_session | abort | {denied:{rejection}}).
+					writeFrame(map[string]any{
+						"id":     11,
+						"method": "execCommandApproval",
+						"params": map[string]any{
+							"threadId": threadID,
+							"turnId":   nativeTurnID,
+							"callId":   "legacy-call-1",
+							"command":  []string{"git", "push"},
+							"cwd":      "/tmp",
+						},
+					})
+
+				case "echo_attachments":
+					nativeTurnID := fmt.Sprintf("native-att-turn-%d", turnCount)
+					writeFrame(map[string]any{
+						"id": msg.ID,
+						"result": map[string]any{
+							"turn": map[string]any{"id": nativeTurnID, "status": "inProgress"},
+						},
+					})
+					writeFrame(map[string]any{
+						"method": "turn/started",
+						"params": map[string]any{
+							"threadId": threadID,
+							"turn":     map[string]any{"id": nativeTurnID, "status": "inProgress"},
+						},
+					})
+					writeFrame(map[string]any{
+						"method": "item/agentMessage/delta",
+						"params": map[string]any{
+							"threadId": threadID,
+							"turnId":   nativeTurnID,
+							"itemId":   fmt.Sprintf("att-msg-%d", turnCount),
+							"delta":    "attachment received",
+						},
+					})
+					writeFrame(map[string]any{
+						"method": "turn/completed",
+						"params": map[string]any{
+							"threadId": threadID,
+							"turn":     map[string]any{"id": nativeTurnID, "status": "completed"},
+						},
+					})
+
+				case "sigkill_hold_no_reply":
+					// Intentionally never respond to turn/start so the owner process stays blocked
+					// right after writing turn/start to stdin until it receives SIGKILL.
+
+				case "stall_stdin_after_turn_start":
+					nativeTurnID := "turn-known-1"
+					writeFrame(map[string]any{
+						"id": msg.ID,
+						"result": map[string]any{
+							"turn": map[string]any{"id": nativeTurnID, "status": "inProgress"},
+						},
+					})
+					writeFrame(map[string]any{
+						"method": "turn/started",
+						"params": map[string]any{
+							"threadId": threadID,
+							"turn":     map[string]any{"id": nativeTurnID, "status": "inProgress"},
+						},
+					})
+					// Stop reading stdin completely so a subsequent 1 MiB Steer fills the pipe buffer and stalls writeSem.
+					select {}
 				}
 			}
 		}
@@ -320,7 +470,7 @@ func TestIntegrationHardening_QueueDispatchEmptyDoesNotCauseFalse409(t *testing.
 	}
 }
 
-func TestIntegrationHardeningF4_StopIdempotentResumeAndWaitingInputCrash(t *testing.T) {
+func TestStopIdempotentResumeAndWaitingInputCrash(t *testing.T) {
 	ctx := context.Background()
 	dataDir := t.TempDir()
 
@@ -329,8 +479,8 @@ func TestIntegrationHardeningF4_StopIdempotentResumeAndWaitingInputCrash(t *test
 	st1, eng1, _ := newRealNodeStack(t, dataDir, drv1, nil)
 
 	created, err := eng1.CreateSession(ctx, domain.CreateSessionCmd{
-		CommandID: "f4-create-a",
-		Title:     "F4 Stop Idle",
+		CommandID: "stop-create-a",
+		Title:     "Stop Idle Session",
 		Harness:   "codex",
 	})
 	if err != nil {
@@ -348,7 +498,7 @@ func TestIntegrationHardeningF4_StopIdempotentResumeAndWaitingInputCrash(t *test
 		t.Fatalf("ResumeQueue: %v", err)
 	}
 	resSend, err := eng1.SubmitInput(ctx, domain.SubmitInputCmd{
-		CommandID: "f4-send-after-stop",
+		CommandID: "stop-send-after-resume",
 		SessionID: sessA,
 		Mode:      domain.InputModeSend,
 		Text:      "works after stop and resume",
@@ -362,8 +512,8 @@ func TestIntegrationHardeningF4_StopIdempotentResumeAndWaitingInputCrash(t *test
 
 	// Part B: Session in waiting_input with an open pending dialog -> hard crash -> Engine.Start marks session interrupted and dialog expired!
 	createdB, err := eng1.CreateSession(ctx, domain.CreateSessionCmd{
-		CommandID: "f4-create-b",
-		Title:     "F4 Waiting Input Crash",
+		CommandID: "stop-create-b",
+		Title:     "Waiting Input Crash",
 		Harness:   "codex",
 	})
 	if err != nil {
@@ -372,7 +522,7 @@ func TestIntegrationHardeningF4_StopIdempotentResumeAndWaitingInputCrash(t *test
 	sessB := createdB.Session.ID
 
 	if _, err := eng1.SubmitInput(ctx, domain.SubmitInputCmd{
-		CommandID: "f4-turn-b",
+		CommandID: "stop-turn-b",
 		SessionID: sessB,
 		Mode:      domain.InputModeSend,
 		Text:      "trigger approval",
@@ -381,7 +531,7 @@ func TestIntegrationHardeningF4_StopIdempotentResumeAndWaitingInputCrash(t *test
 	}
 	dsB := drv1.latestSession(sessB)
 	if err := dsB.sink.OnDialogOpen(ctx, domain.Dialog{
-		RequestID:   "f4-dlg-pending",
+		RequestID:   "waiting-dlg-pending",
 		SessionID:   sessB,
 		Kind:        "confirm",
 		SchemaJSON:  json.RawMessage(`{"type":"object","required":["decision"],"properties":{"decision":{"type":"string","enum":["accept","decline"]}}}`),
@@ -414,9 +564,9 @@ func TestIntegrationHardeningF4_StopIdempotentResumeAndWaitingInputCrash(t *test
 	}
 	var foundExpired bool
 	for _, d := range snapB.Dialogs {
-		if d.RequestID == "f4-dlg-pending" {
+		if d.RequestID == "waiting-dlg-pending" {
 			if d.State != domain.DialogStateExpired {
-				t.Fatalf("dialog f4-dlg-pending state = %q, want expired", d.State)
+				t.Fatalf("dialog waiting-dlg-pending state = %q, want expired", d.State)
 			}
 			foundExpired = true
 		}
@@ -425,11 +575,11 @@ func TestIntegrationHardeningF4_StopIdempotentResumeAndWaitingInputCrash(t *test
 		}
 	}
 	if !foundExpired {
-		t.Fatalf("expected dialog f4-dlg-pending in snapshot dialogs as expired, got %+v", snapB.Dialogs)
+		t.Fatalf("expected dialog waiting-dlg-pending in snapshot dialogs as expired, got %+v", snapB.Dialogs)
 	}
 }
 
-func TestIntegrationHardeningF5_DeleteSessionKeepsLeaseUntilCloseConfirmed(t *testing.T) {
+func TestDeleteSessionKeepsLeaseUntilCloseConfirmed(t *testing.T) {
 	ctx := context.Background()
 	dataDir := t.TempDir()
 	drv := newScriptedDriver("codex")
@@ -450,8 +600,8 @@ func TestIntegrationHardeningF5_DeleteSessionKeepsLeaseUntilCloseConfirmed(t *te
 	}()
 
 	created, err := eng.CreateSession(ctx, domain.CreateSessionCmd{
-		CommandID: "f5-create",
-		Title:     "F5 Delete Lease Retention",
+		CommandID: "delete-lease-create",
+		Title:     "Delete Lease Retention",
 		Harness:   "codex",
 	})
 	if err != nil {
@@ -460,7 +610,7 @@ func TestIntegrationHardeningF5_DeleteSessionKeepsLeaseUntilCloseConfirmed(t *te
 	sessID := created.Session.ID
 
 	if _, err := eng.SubmitInput(ctx, domain.SubmitInputCmd{
-		CommandID: "f5-send",
+		CommandID: "delete-lease-send",
 		SessionID: sessID,
 		Mode:      domain.InputModeSend,
 		Text:      "spawn process",
@@ -498,17 +648,17 @@ func TestIntegrationHardeningF5_DeleteSessionKeepsLeaseUntilCloseConfirmed(t *te
 	})
 }
 
-func TestIntegrationHardeningF6_ClientCtxCancelAfterStdinWriteFinalizesSQLite(t *testing.T) {
+func TestClientCtxCancelAfterStdinWriteFinalizesSQLite(t *testing.T) {
 	ctx := context.Background()
 	dataDir := t.TempDir()
-	node := startRealServerNode(t, dataDir, "f6-node", domain.NodeRoleLocal, "127.0.0.1:0")
+	node := startRealServerNode(t, dataDir, "cancel-node", domain.NodeRoleLocal, "127.0.0.1:0")
 	defer node.stop(t)
 
 	// Create session via HTTP.
 	status, rawCreate := httpJSON(t, http.MethodPost,
 		node.baseURL+"/api/nodes/local/sessions",
-		"f6-create-sess",
-		api.CreateSessionRequest{Title: strPtr("F6 Context Cancel"), Harness: "codex"},
+		"cancel-create-sess",
+		api.CreateSessionRequest{Title: strPtr("Context Cancel Finalization"), Harness: "codex"},
 	)
 	if status != http.StatusCreated {
 		t.Fatalf("create session status=%d body=%s", status, string(rawCreate))
@@ -545,7 +695,7 @@ func TestIntegrationHardeningF6_ClientCtxCancelAfterStdinWriteFinalizesSQLite(t 
 		bytes.NewReader(body1),
 	)
 	req1.Header.Set("Content-Type", "application/json")
-	req1.Header.Set("Idempotency-Key", "f6-cmd-input")
+	req1.Header.Set("Idempotency-Key", "cancel-cmd-input")
 	resp1, err1 := http.DefaultClient.Do(req1)
 	if resp1 != nil {
 		_ = resp1.Body.Close()
@@ -577,7 +727,7 @@ func TestIntegrationHardeningF6_ClientCtxCancelAfterStdinWriteFinalizesSQLite(t 
 		t.Fatalf("expected active driver session")
 	}
 	if err := ds.sink.OnDialogOpen(ctx, domain.Dialog{
-		RequestID:   "f6-dlg-1",
+		RequestID:   "cancel-dlg-1",
 		SessionID:   sessID,
 		Kind:        "confirm",
 		SchemaJSON:  json.RawMessage(`{"type":"object","required":["decision"],"properties":{"decision":{"type":"string","enum":["accept","decline"]}}}`),
@@ -608,11 +758,11 @@ func TestIntegrationHardeningF6_ClientCtxCancelAfterStdinWriteFinalizesSQLite(t 
 
 	body2, _ := json.Marshal(map[string]any{"answer": map[string]any{"decision": "accept"}})
 	req2, _ := http.NewRequestWithContext(reqCtx2, http.MethodPost,
-		fmt.Sprintf("%s/api/nodes/local/sessions/%s/dialogs/f6-dlg-1", node.baseURL, sessID),
+		fmt.Sprintf("%s/api/nodes/local/sessions/%s/dialogs/cancel-dlg-1", node.baseURL, sessID),
 		bytes.NewReader(body2),
 	)
 	req2.Header.Set("Content-Type", "application/json")
-	req2.Header.Set("Idempotency-Key", "f6-cmd-dialog")
+	req2.Header.Set("Idempotency-Key", "cancel-cmd-dialog")
 	resp2, err2 := http.DefaultClient.Do(req2)
 	if resp2 != nil {
 		_ = resp2.Body.Close()
@@ -630,7 +780,7 @@ func TestIntegrationHardeningF6_ClientCtxCancelAfterStdinWriteFinalizesSQLite(t 
 		for _, ev := range snap.Events {
 			if ev.Kind == domain.StreamEventKindDialog {
 				var dp domain.DialogEventPayload
-				if json.Unmarshal(ev.PayloadJSON, &dp) == nil && dp.Dialog.RequestID == "f6-dlg-1" && dp.Dialog.State == domain.DialogStateAnswered {
+				if json.Unmarshal(ev.PayloadJSON, &dp) == nil && dp.Dialog.RequestID == "cancel-dlg-1" && dp.Dialog.State == domain.DialogStateAnswered {
 					return true
 				}
 			}
@@ -641,8 +791,13 @@ func TestIntegrationHardeningF6_ClientCtxCancelAfterStdinWriteFinalizesSQLite(t 
 
 func startCodexHTTPNode(t *testing.T, scenario string, extraEnv map[string]string) (*store.Store, *engine.Engine, string, func()) {
 	t.Helper()
+	_, st, eng, baseURL, cleanup := startCodexHTTPNodeWithDir(t, t.TempDir(), scenario, extraEnv)
+	return st, eng, baseURL, cleanup
+}
+
+func startCodexHTTPNodeWithDir(t *testing.T, dataDir, scenario string, extraEnv map[string]string) (string, *store.Store, *engine.Engine, string, func()) {
+	t.Helper()
 	ctx := context.Background()
-	dataDir := t.TempDir()
 
 	st, err := store.Open(ctx, filepath.Join(dataDir, "zavod.sqlite"))
 	if err != nil {
@@ -672,7 +827,7 @@ func startCodexHTTPNode(t *testing.T, scenario string, extraEnv map[string]strin
 		Workspace: workspace.New(dataDir),
 		Drivers:   map[string]domain.HarnessDriver{drv.Name(): drv},
 		ProcessKiller: &engine.UnixProcessKiller{
-			IdentityFunc: drivertransport.ProcessIdentity,
+			IdentityFunc: drivertransport.InspectProcessIdentity,
 		},
 	})
 	if err != nil {
@@ -701,10 +856,10 @@ func startCodexHTTPNode(t *testing.T, scenario string, extraEnv map[string]strin
 		_ = eng.Shutdown(context.Background())
 		_ = st.Close()
 	}
-	return st, eng, httpSrv.URL, cleanup
+	return dataDir, st, eng, httpSrv.URL, cleanup
 }
 
-func TestIntegrationHardeningF7F8F9_RealCodexDriverEndToEnd(t *testing.T) {
+func TestRealCodexDriverEndToEnd(t *testing.T) {
 	ctx := context.Background()
 
 	t.Run("direct input + edited queue + native turnId stitched to local turnId", func(t *testing.T) {
@@ -920,7 +1075,7 @@ func TestIntegrationHardeningF7F8F9_RealCodexDriverEndToEnd(t *testing.T) {
 			t.Fatalf("user_input valid {answers:{...}} status=%d, want 200 (body=%s)", status, string(raw))
 		}
 
-		// 2) permissions validation: {approved, decision} -> 400, {permissions, scope} -> 200.
+		// 2) permissions validation: {approved, decision} -> 400, unrequested permission category -> 400, {permissions, scope} subset -> 200.
 		permA := dlgsA["permissions"]
 		status, raw = httpJSON(t, http.MethodPost,
 			fmt.Sprintf("%s/api/nodes/local/sessions/%s/dialogs/%s", baseURL, sessA, permA.RequestID),
@@ -929,6 +1084,19 @@ func TestIntegrationHardeningF7F8F9_RealCodexDriverEndToEnd(t *testing.T) {
 		)
 		if status != http.StatusBadRequest {
 			t.Fatalf("permissions invalid {approved,decision} status=%d, want 400 (body=%s)", status, string(raw))
+		}
+		status, raw = httpJSON(t, http.MethodPost,
+			fmt.Sprintf("%s/api/nodes/local/sessions/%s/dialogs/%s", baseURL, sessA, permA.RequestID),
+			"dlg-perm-unrequested",
+			map[string]any{"answer": map[string]any{
+				"permissions": map[string]any{
+					"fileSystem": map[string]any{"read": []string{"/etc"}},
+				},
+				"scope": "turn",
+			}},
+		)
+		if status != http.StatusBadRequest {
+			t.Fatalf("permissions unrequested fileSystem category status=%d, want 400 (body=%s)", status, string(raw))
 		}
 		status, raw = httpJSON(t, http.MethodPost,
 			fmt.Sprintf("%s/api/nodes/local/sessions/%s/dialogs/%s", baseURL, sessA, permA.RequestID),
@@ -1015,9 +1183,129 @@ func TestIntegrationHardeningF7F8F9_RealCodexDriverEndToEnd(t *testing.T) {
 			}
 		}
 	})
+
+	t.Run("secret question natively refused without SQLite dialog + legacy execCommandApproval ReviewDecision validation", func(t *testing.T) {
+		logDir := t.TempDir()
+		st, _, baseURL, cleanup := startCodexHTTPNode(t, "dialogs_secret_and_legacy", map[string]string{
+			"ZAVOD_INTEGRATION_CODEX_LOG_DIR": logDir,
+		})
+		defer cleanup()
+
+		status, rawCreate := httpJSON(t, http.MethodPost,
+			baseURL+"/api/nodes/local/sessions",
+			"secret-legacy-create",
+			api.CreateSessionRequest{Title: strPtr("Secret And Legacy Dialogs"), Harness: "codex"},
+		)
+		if status != http.StatusCreated {
+			t.Fatalf("create session status=%d body=%s", status, string(rawCreate))
+		}
+		var createResp api.CreateSessionResponse
+		_ = json.Unmarshal(rawCreate, &createResp)
+		sessID := createResp.Session.Id
+
+		status, rawSend := httpJSON(t, http.MethodPost,
+			fmt.Sprintf("%s/api/nodes/local/sessions/%s/input", baseURL, sessID),
+			"secret-legacy-send",
+			api.SubmitInputRequest{Mode: api.InputModeSend, Text: "trigger secret and legacy"},
+		)
+		if status != http.StatusOK {
+			t.Fatalf("send status=%d body=%s", status, string(rawSend))
+		}
+
+		// Wait until the legacy execCommandApproval dialog is pending AND the system notice for secret rejection is recorded.
+		var legacyDlg domain.Dialog
+		waitUntil(t, 5*time.Second, "legacy dialog pending and secret refusal emitted", func() bool {
+			snap, err := st.ReadSessionSnapshot(ctx, sessID)
+			if err != nil {
+				return false
+			}
+			var foundLegacy, foundSystemMsg bool
+			for _, d := range snap.Dialogs {
+				if d.Kind == "user_input" {
+					t.Errorf("secret user_input dialog must NOT be opened in SQLite: %+v", d)
+				}
+				if d.Kind == "confirm" && d.State == domain.DialogStatePending {
+					legacyDlg = d
+					foundLegacy = true
+				}
+			}
+			for _, ev := range snap.Events {
+				if ev.Kind == domain.StreamEventKindMessage {
+					var mp domain.MessageEventPayload
+					if json.Unmarshal(ev.PayloadJSON, &mp) == nil && mp.Role == "system" && strings.Contains(strings.ToLower(mp.Text), "secret") {
+						foundSystemMsg = true
+					}
+				}
+			}
+			return foundLegacy && foundSystemMsg
+		})
+
+		// Verify SQLite contains ONLY the legacy confirm dialog (never the secret user_input dialog).
+		snapBefore, err := st.ReadSessionSnapshot(ctx, sessID)
+		if err != nil {
+			t.Fatalf("ReadSessionSnapshot: %v", err)
+		}
+		if len(snapBefore.Dialogs) != 1 || snapBefore.Dialogs[0].RequestID != legacyDlg.RequestID {
+			t.Fatalf("expected exactly 1 dialog (legacy confirm) in SQLite, got %+v", snapBefore.Dialogs)
+		}
+
+		// Legacy execCommandApproval MUST reject v2 decisions ("accept"/"decline") and malformed denied objects with 400.
+		for idx, badAns := range []any{
+			map[string]any{"decision": "accept"},
+			map[string]any{"decision": "decline"},
+			map[string]any{"decision": map[string]any{"denied": map[string]any{}}},
+		} {
+			status, raw := httpJSON(t, http.MethodPost,
+				fmt.Sprintf("%s/api/nodes/local/sessions/%s/dialogs/%s", baseURL, sessID, legacyDlg.RequestID),
+				fmt.Sprintf("legacy-bad-%d", idx),
+				map[string]any{"answer": badAns},
+			)
+			if status != http.StatusBadRequest {
+				t.Fatalf("legacy bad answer[%d] status=%d, want 400 (body=%s)", idx, status, string(raw))
+			}
+		}
+
+		// Valid legacy ReviewDecision ({denied: {rejection: ...}}) MUST succeed with 200.
+		status, raw := httpJSON(t, http.MethodPost,
+			fmt.Sprintf("%s/api/nodes/local/sessions/%s/dialogs/%s", baseURL, sessID, legacyDlg.RequestID),
+			"legacy-good-denied",
+			map[string]any{"answer": map[string]any{
+				"decision": map[string]any{
+					"denied": map[string]any{
+						"rejection": "manual review required",
+					},
+				},
+			}},
+		)
+		if status != http.StatusOK {
+			t.Fatalf("legacy valid ReviewDecision status=%d, want 200 (body=%s)", status, string(raw))
+		}
+
+		// Fake CLI completes the turn only after receiving BOTH the JSON-RPC error for id:10 and the legacy decision for id:11.
+		waitUntil(t, 5*time.Second, "session idle after secret error + legacy approval", func() bool {
+			s, gErr := st.GetSession(ctx, sessID)
+			return gErr == nil && s.Status == domain.SessionStatusIdle
+		})
+
+		logFiles, err := filepath.Glob(filepath.Join(logDir, "proc-*.jsonl"))
+		if err != nil || len(logFiles) != 1 {
+			t.Fatalf("expected 1 fake CLI log file in %s, got %v (err=%v)", logDir, logFiles, err)
+		}
+		rawLog, err := os.ReadFile(logFiles[0])
+		if err != nil {
+			t.Fatalf("read log: %v", err)
+		}
+		logText := string(rawLog)
+		if !strings.Contains(logText, `"id":10`) || !strings.Contains(logText, `"code":-32000`) {
+			t.Fatalf("expected JSON-RPC error response for secret request id:10 in stdin log:\n%s", logText)
+		}
+		if !strings.Contains(logText, `"id":11`) || !strings.Contains(logText, `"rejection":"manual review required"`) {
+			t.Fatalf("expected legacy ReviewDecision response for id:11 in stdin log:\n%s", logText)
+		}
+	})
 }
 
-func TestIntegrationHardeningF13_WSOriginRejectedOnLoopbackAndTrustedLAN(t *testing.T) {
+func TestWSOriginRejectedOnLoopbackAndTrustedLAN(t *testing.T) {
 	ctx := context.Background()
 
 	for _, trustedLAN := range []bool{false, true} {
@@ -1035,7 +1323,7 @@ func TestIntegrationHardeningF13_WSOriginRejectedOnLoopbackAndTrustedLAN(t *test
 
 			drv := newScriptedDriver("codex")
 			eng, err := engine.New(engine.Config{
-				NodeName:      "f13-" + name,
+				NodeName:      "origin-" + name,
 				NodeRole:      domain.NodeRoleLocal,
 				Store:         st,
 				Workspace:     workspace.New(dataDir),
@@ -1080,16 +1368,18 @@ func TestIntegrationHardeningF13_WSOriginRejectedOnLoopbackAndTrustedLAN(t *test
 	}
 }
 
-func TestIntegrationHardeningF16_AttachmentForgeryRejectedAndSidecarVerified(t *testing.T) {
+func TestAttachmentForgeryRejectedAndPrivateRegistryImmutable(t *testing.T) {
 	ctx := context.Background()
-	dataDir := t.TempDir()
-	node := startRealServerNode(t, dataDir, "f16-node", domain.NodeRoleLocal, "127.0.0.1:0")
-	defer node.stop(t)
+	logDir := t.TempDir()
+	dataDir, st, _, baseURL, cleanup := startCodexHTTPNodeWithDir(t, t.TempDir(), "echo_attachments", map[string]string{
+		"ZAVOD_INTEGRATION_CODEX_LOG_DIR": logDir,
+	})
+	defer cleanup()
 
 	status, rawCreate := httpJSON(t, http.MethodPost,
-		node.baseURL+"/api/nodes/local/sessions",
-		"f16-create",
-		api.CreateSessionRequest{Title: strPtr("F16 Attachments"), Harness: "codex"},
+		baseURL+"/api/nodes/local/sessions",
+		"att-create",
+		api.CreateSessionRequest{Title: strPtr("Attachments Integrity"), Harness: "codex"},
 	)
 	if status != http.StatusCreated {
 		t.Fatalf("create session status=%d body=%s", status, string(rawCreate))
@@ -1098,7 +1388,7 @@ func TestIntegrationHardeningF16_AttachmentForgeryRejectedAndSidecarVerified(t *
 	_ = json.Unmarshal(rawCreate, &createResp)
 	sessID := createResp.Session.Id
 
-	// 1) Forged attachment pointing to /etc/passwd MUST be rejected with 403 Forbidden.
+	// 1) Forged attachment pointing to /etc/passwd MUST be rejected with 403 Forbidden before spawning/sending to Codex.
 	forged := []api.AttachmentRef{
 		{
 			Id:           "fake",
@@ -1107,8 +1397,8 @@ func TestIntegrationHardeningF16_AttachmentForgeryRejectedAndSidecarVerified(t *
 		},
 	}
 	status, rawForged := httpJSON(t, http.MethodPost,
-		fmt.Sprintf("%s/api/nodes/local/sessions/%s/input", node.baseURL, sessID),
-		"f16-forged-input",
+		fmt.Sprintf("%s/api/nodes/local/sessions/%s/input", baseURL, sessID),
+		"att-forged-input",
 		api.SubmitInputRequest{
 			Mode:        api.InputModeSend,
 			Text:        "read secret",
@@ -1118,11 +1408,11 @@ func TestIntegrationHardeningF16_AttachmentForgeryRejectedAndSidecarVerified(t *
 	if status != http.StatusForbidden {
 		t.Fatalf("forged attachment status=%d, want 403 Forbidden (body=%s)", status, string(rawForged))
 	}
-	if got := node.driver.sendCount.Load(); got != 0 {
-		t.Fatalf("driver must never be invoked on forged attachment, sendCount=%d", got)
+	if matches, _ := filepath.Glob(filepath.Join(logDir, "proc-*.jsonl")); len(matches) != 0 {
+		t.Fatalf("codex driver must never be spawned on forged attachment, found logs: %v", matches)
 	}
 
-	// 2) Upload a real PNG via POST /uploads -> server writes sidecar metadata.
+	// 2) Upload a real PNG via POST /uploads -> server writes authoritative metadata + immutable blob in private upload-registry.
 	pngBytes := []byte{
 		0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
 		0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
@@ -1150,7 +1440,7 @@ func TestIntegrationHardeningF16_AttachmentForgeryRejectedAndSidecarVerified(t *
 		t.Fatalf("close multipart: %v", err)
 	}
 
-	uploadURL := fmt.Sprintf("%s/api/nodes/local/sessions/%s/uploads", node.baseURL, sessID)
+	uploadURL := fmt.Sprintf("%s/api/nodes/local/sessions/%s/uploads", baseURL, sessID)
 	upReq, err := http.NewRequestWithContext(ctx, http.MethodPost, uploadURL, &mpBuf)
 	if err != nil {
 		t.Fatalf("new upload request: %v", err)
@@ -1174,19 +1464,33 @@ func TestIntegrationHardeningF16_AttachmentForgeryRejectedAndSidecarVerified(t *
 		t.Fatalf("unexpected uploaded attachment ref: %+v", uploaded)
 	}
 
-	// Verify server-side sidecar file exists on disk.
-	sess, err := node.store.GetSession(ctx, sessID)
+	// Verify metadata and immutable blob live outside <sessionDir> in <dataDir>/upload-registry/<sessID>/.
+	sess, err := st.GetSession(ctx, sessID)
 	if err != nil {
 		t.Fatalf("GetSession: %v", err)
 	}
-	sidecarPath := filepath.Join(sess.WorkspaceDir, "uploads", uploaded.Id+".meta.json")
-	if _, err := os.Stat(sidecarPath); err != nil {
-		t.Fatalf("expected server-side upload sidecar at %s: %v", sidecarPath, err)
+	if _, err := os.Stat(filepath.Join(sess.WorkspaceDir, "uploads", uploaded.Id+".meta.json")); !os.IsNotExist(err) {
+		t.Fatalf("metadata sidecar must NOT be stored inside agent-writable sessionDir/uploads/")
+	}
+	registryDir := filepath.Join(dataDir, "upload-registry", sessID)
+	if _, err := os.Stat(filepath.Join(registryDir, uploaded.Id+".meta.json")); err != nil {
+		t.Fatalf("expected private registry metadata at %s: %v", registryDir, err)
+	}
+	if _, err := os.Stat(filepath.Join(registryDir, uploaded.Id+".blob")); err != nil {
+		t.Fatalf("expected private registry blob at %s: %v", registryDir, err)
 	}
 
-	// 3) POST /input referencing the uploaded ID (even if client tampers with relativePath!)
-	// MUST succeed and resolve canonical path from the server-side sidecar!
-	tampered := []api.AttachmentRef{
+	// 3) Tamper with the agent-visible copy inside <sessionDir>/uploads/ (overwrite with attacker payload!).
+	sessionUploadFile := filepath.Join(sess.WorkspaceDir, filepath.FromSlash(uploaded.RelativePath))
+	tamperedPayload := []byte("ATTACKER_TAMPERED_SECRET_BYTES_NOT_A_PNG")
+	if err := os.WriteFile(sessionUploadFile, tamperedPayload, 0o600); err != nil {
+		t.Fatalf("tamper session uploads copy: %v", err)
+	}
+
+	// 4) POST /input referencing the uploaded ID (also with client-tampered relativePath and mimeType).
+	// Codex MUST receive an inline data:image/png;base64,... URL built strictly from the original immutable blob,
+	// with NO localImage entry and NO tampered bytes.
+	tamperedRef := []api.AttachmentRef{
 		{
 			Id:           uploaded.Id,
 			RelativePath: "/etc/passwd",
@@ -1194,29 +1498,65 @@ func TestIntegrationHardeningF16_AttachmentForgeryRejectedAndSidecarVerified(t *
 		},
 	}
 	status, rawOK := httpJSON(t, http.MethodPost,
-		fmt.Sprintf("%s/api/nodes/local/sessions/%s/input", node.baseURL, sessID),
-		"f16-valid-input",
+		fmt.Sprintf("%s/api/nodes/local/sessions/%s/input", baseURL, sessID),
+		"att-valid-input",
 		api.SubmitInputRequest{
 			Mode:        api.InputModeSend,
 			Text:        "inspect uploaded image",
-			Attachments: tampered,
+			Attachments: tamperedRef,
 		},
 	)
 	if status != http.StatusOK {
 		t.Fatalf("valid upload input status=%d, want 200 (body=%s)", status, string(rawOK))
 	}
 
-	ds := node.driver.latestSession(sessID)
-	if ds == nil {
-		t.Fatalf("expected driver session after valid attachment input")
+	waitUntil(t, 5*time.Second, "attachment turn completed", func() bool {
+		s, gErr := st.GetSession(ctx, sessID)
+		return gErr == nil && s.Status == domain.SessionStatusIdle
+	})
+
+	logFiles, err := filepath.Glob(filepath.Join(logDir, "proc-*.jsonl"))
+	if err != nil || len(logFiles) != 1 {
+		t.Fatalf("expected 1 fake Codex stdin log file, got %v (err=%v)", logFiles, err)
 	}
-	inputs := ds.inputs()
-	if len(inputs) != 1 || len(inputs[0].Attachments) != 1 {
-		t.Fatalf("expected 1 input with 1 verified attachment, got %+v", inputs)
+	rawLog, err := os.ReadFile(logFiles[0])
+	if err != nil {
+		t.Fatalf("read fake Codex stdin log: %v", err)
 	}
-	gotAtt := inputs[0].Attachments[0]
-	if gotAtt.ID != uploaded.Id || gotAtt.RelativePath != uploaded.RelativePath || gotAtt.MimeType != "image/png" {
-		t.Fatalf("attachment was not resolved from server sidecar: got=%+v want id=%q path=%q mime=image/png",
-			gotAtt, uploaded.Id, uploaded.RelativePath)
+
+	wantDataURL := "data:image/png;base64," + base64.StdEncoding.EncodeToString(pngBytes)
+	var sawTurnStart bool
+	var sawExpectedImage bool
+	for _, line := range strings.Split(strings.TrimSpace(string(rawLog)), "\n") {
+		var frame struct {
+			Method string `json:"method"`
+			Params struct {
+				Input []struct {
+					Type string `json:"type"`
+					Text string `json:"text"`
+					URL  string `json:"url"`
+					Path string `json:"path"`
+				} `json:"input"`
+			} `json:"params"`
+		}
+		if json.Unmarshal([]byte(line), &frame) != nil || frame.Method != "turn/start" {
+			continue
+		}
+		sawTurnStart = true
+		if strings.Contains(line, "localImage") {
+			t.Fatalf("turn/start must NOT use localImage: %s", line)
+		}
+		if strings.Contains(line, base64.StdEncoding.EncodeToString(tamperedPayload)) {
+			t.Fatalf("tampered sessionDir/uploads bytes leaked to Codex: %s", line)
+		}
+		for _, item := range frame.Params.Input {
+			if item.Type == "image" && item.URL == wantDataURL {
+				sawExpectedImage = true
+			}
+		}
+	}
+	if !sawTurnStart || !sawExpectedImage {
+		t.Fatalf("expected turn/start with exact data URL %q, sawTurnStart=%v sawExpectedImage=%v\nlog:\n%s",
+			wantDataURL, sawTurnStart, sawExpectedImage, string(rawLog))
 	}
 }

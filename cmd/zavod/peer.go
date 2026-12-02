@@ -301,7 +301,10 @@ func runPeerRevoke(ctx context.Context, args []string, stdout, stderr io.Writer)
 	if err != nil {
 		return err
 	}
-	if rt, rtErr := loadRuntimeInfo(dir); rtErr == nil && rt != nil && strings.TrimSpace(rt.BaseURL) != "" {
+	var runtimeErr error
+	if rt, rtErr := loadRuntimeInfo(dir); rtErr != nil {
+		runtimeErr = rtErr
+	} else if rt != nil && strings.TrimSpace(rt.BaseURL) != "" {
 		if httpErr := revokePeerViaHTTP(ctx, rt.BaseURL, targetID, strings.TrimSpace(*authToken)); httpErr == nil {
 			_, _ = fmt.Fprintf(stdout, "Revoked peer %s via %s\n", targetID, rt.BaseURL)
 			return nil
@@ -310,6 +313,7 @@ func runPeerRevoke(ctx context.Context, args []string, stdout, stderr io.Writer)
 			if errors.As(httpErr, &statusErr) {
 				return httpErr
 			}
+			runtimeErr = httpErr
 		}
 	}
 
@@ -322,6 +326,18 @@ func runPeerRevoke(ctx context.Context, args []string, stdout, stderr io.Writer)
 	if err := st.RevokePeer(ctx, targetID); err != nil {
 		return err
 	}
+
+	locked, lockErr := isDataDirLocked(dir)
+	if lockErr != nil {
+		return fmt.Errorf("revoked peer %s in SQLite, but could not verify whether a live Hub is running: %w (pass --hub <url> or restart the Hub to terminate any active tunnel)", targetID, lockErr)
+	}
+	if locked {
+		if runtimeErr != nil {
+			return fmt.Errorf("revoked peer %s in SQLite, but could not reach the running Hub to immediately drop any live tunnel (%w); pass --hub <url> or restart the Hub", targetID, runtimeErr)
+		}
+		return fmt.Errorf("revoked peer %s in SQLite, but could not reach the running Hub (missing %s) to immediately drop any live tunnel; pass --hub <url> or restart the Hub", targetID, runtimeInfoFile)
+	}
+
 	_, _ = fmt.Fprintf(stdout, "Revoked peer %s\n", targetID)
 	return nil
 }

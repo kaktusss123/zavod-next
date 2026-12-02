@@ -250,7 +250,7 @@ func TestRuntimeBaseURLAndAllowedOriginFlag(t *testing.T) {
 	}
 }
 
-func TestCLIServeDataDirExclusiveLockF3(t *testing.T) {
+func TestCLIServeDataDirExclusiveLock(t *testing.T) {
 	ctx := context.Background()
 	dataDir := t.TempDir()
 
@@ -297,8 +297,8 @@ func TestCLIServeDataDirExclusiveLockF3(t *testing.T) {
 		t.Fatalf("openStore: %v", err)
 	}
 	created, err := st.CreateSession(ctx, domain.CreateSessionCmd{
-		CommandID: "cmd-f3-sess",
-		SessionID: "sess-f3-lock",
+		CommandID: "cmd-lock-sess",
+		SessionID: "sess-lock",
 		Title:     "Active Session",
 		Harness:   "codex",
 	})
@@ -324,12 +324,12 @@ func TestCLIServeDataDirExclusiveLockF3(t *testing.T) {
 		t.Fatalf("RecordRuntimeLease: ok=%v err=%v", ok, err)
 	}
 	if _, err := st.BeginDirectInput(ctx, domain.BeginDirectInputReq{
-		CommandID: "cmd-f3-inflight",
-		BodyHash:  "hash-f3",
+		CommandID: "cmd-lock-inflight",
+		BodyHash:  "hash-lock",
 		SessionID: created.Session.ID,
 		StreamID:  created.Session.ID + ":root",
-		TurnID:    "turn-f3",
-		AttemptID: "att-f3",
+		TurnID:    "turn-lock",
+		AttemptID: "att-lock",
 		Mode:      domain.InputModeSend,
 		Text:      "active work",
 	}); err != nil {
@@ -397,7 +397,7 @@ func TestCLIServeDataDirExclusiveLockF3(t *testing.T) {
 	}
 }
 
-func TestCLIServeAllowedOriginAndWSOriginCheckF13(t *testing.T) {
+func TestCLIServeAllowedOriginAndWSOriginCheck(t *testing.T) {
 	ctx := context.Background()
 	dataDir := t.TempDir()
 
@@ -468,7 +468,7 @@ func TestCLIServeAllowedOriginAndWSOriginCheckF13(t *testing.T) {
 	}
 }
 
-func TestCLIPeerRevokeWithoutHubFlagDropsLiveTunnelF14(t *testing.T) {
+func TestCLIPeerRevokeWithoutHubFlagDropsLiveTunnel(t *testing.T) {
 	ctx := context.Background()
 	hubDir := t.TempDir()
 	nodeDir := t.TempDir()
@@ -647,5 +647,147 @@ func TestCLIPeerRevokeWithoutHubFlagDropsLiveTunnelF14(t *testing.T) {
 	errBuf.Reset()
 	if err := run(ctx, []string{"peer", "revoke", peerID, "--data-dir", hubDir}, &out, &errBuf); err != nil {
 		t.Fatalf("peer revoke offline fallback: %v (stderr=%s)", err, errBuf.String())
+	}
+}
+
+func TestCLIPeerRevokeLocalErrorsWhenHubRunningWithoutReachableRuntimeInfo(t *testing.T) {
+	ctx := context.Background()
+	hubDir := t.TempDir()
+	nodeDir1 := t.TempDir()
+	nodeDir2 := t.TempDir()
+
+	hubCtx, cancelHub := context.WithCancel(ctx)
+	defer cancelHub()
+
+	hubReady := make(chan string, 1)
+	hubDone := make(chan error, 1)
+	var hubOut, hubErr bytes.Buffer
+	go func() {
+		hubDone <- serve(hubCtx, serveOptions{
+			listen:  "127.0.0.1:0",
+			dataDir: hubDir,
+			name:    "home-hub",
+			role:    domain.NodeRoleHub,
+		}, &hubOut, &hubErr, func(addr string) {
+			hubReady <- addr
+		})
+	}()
+
+	var hubAddr string
+	select {
+	case hubAddr = <-hubReady:
+	case err := <-hubDone:
+		t.Fatalf("hub exited early: %v (stderr=%s)", err, hubErr.String())
+	case <-time.After(5 * time.Second):
+		t.Fatalf("timed out waiting for hub")
+	}
+	hubURL := "http://" + hubAddr
+
+	pairPeer := func(name, nodeDir string) (peerID, cred string) {
+		var out, errBuf bytes.Buffer
+		if err := run(ctx, []string{"peer", "invite", "--name", name, "--data-dir", hubDir, "--hub-url", hubURL}, &out, &errBuf); err != nil {
+			t.Fatalf("peer invite %s: %v", name, err)
+		}
+		tok := extractField(out.String(), "Token:")
+		out.Reset()
+		errBuf.Reset()
+		if err := run(ctx, []string{"peer", "join", "--hub", hubURL, "--token", tok, "--name", name, "--data-dir", nodeDir}, &out, &errBuf); err != nil {
+			t.Fatalf("peer join %s: %v (stderr=%s)", name, err, errBuf.String())
+		}
+		id := extractField(out.String(), "Peer ID:")
+		cfg, err := loadPeerConfig(nodeDir)
+		if err != nil || cfg == nil {
+			t.Fatalf("loadPeerConfig %s: %+v err=%v", name, cfg, err)
+		}
+		return id, cfg.Credential
+	}
+
+	peer1ID, _ := pairPeer("work-mac-1", nodeDir1)
+	peer2ID, _ := pairPeer("work-mac-2", nodeDir2)
+
+	rtPath := filepath.Join(hubDir, runtimeInfoFile)
+
+	// 1) Missing runtime.json while Hub is running -> revokes in SQLite AND returns clear error.
+	if err := os.Remove(rtPath); err != nil {
+		t.Fatalf("remove runtime.json: %v", err)
+	}
+	var out, errBuf bytes.Buffer
+	err := run(ctx, []string{"peer", "revoke", peer1ID, "--data-dir", hubDir}, &out, &errBuf)
+	if err == nil {
+		t.Fatalf("expected error when revoking peer1 with running Hub and missing runtime.json")
+	}
+	if !strings.Contains(err.Error(), "SQLite") || !strings.Contains(err.Error(), "--hub") {
+		t.Fatalf("expected error explaining SQLite revoke and --hub/restart, got: %v", err)
+	}
+
+	// Verify peer1 IS revoked in SQLite despite the non-zero error.
+	stCheck, err := openStore(ctx, hubDir)
+	if err != nil {
+		t.Fatalf("openStore check: %v", err)
+	}
+	peers, err := stCheck.ListPeers(ctx)
+	_ = stCheck.Close()
+	if err != nil {
+		t.Fatalf("ListPeers: %v", err)
+	}
+	var peer1Revoked bool
+	for _, p := range peers {
+		if p.PeerID == peer1ID && p.RevokedAt != nil {
+			peer1Revoked = true
+		}
+	}
+	if !peer1Revoked {
+		t.Fatalf("expected peer1 %s to be revoked in SQLite, peers=%+v", peer1ID, peers)
+	}
+
+	// 2) Corrupt runtime.json while Hub is running -> revokes peer2 in SQLite AND returns clear error.
+	if err := os.WriteFile(rtPath, []byte("{corrupt json"), 0o600); err != nil {
+		t.Fatalf("write corrupt runtime.json: %v", err)
+	}
+	out.Reset()
+	errBuf.Reset()
+	err = run(ctx, []string{"peer", "revoke", peer2ID, "--data-dir", hubDir}, &out, &errBuf)
+	if err == nil {
+		t.Fatalf("expected error when revoking peer2 with running Hub and corrupt runtime.json")
+	}
+	if !strings.Contains(err.Error(), "SQLite") || !strings.Contains(err.Error(), "--hub") {
+		t.Fatalf("expected error explaining SQLite revoke and --hub/restart, got: %v", err)
+	}
+
+	stCheck, err = openStore(ctx, hubDir)
+	if err != nil {
+		t.Fatalf("openStore check 2: %v", err)
+	}
+	peers, err = stCheck.ListPeers(ctx)
+	_ = stCheck.Close()
+	if err != nil {
+		t.Fatalf("ListPeers 2: %v", err)
+	}
+	var peer2Revoked bool
+	for _, p := range peers {
+		if p.PeerID == peer2ID && p.RevokedAt != nil {
+			peer2Revoked = true
+		}
+	}
+	if !peer2Revoked {
+		t.Fatalf("expected peer2 %s to be revoked in SQLite, peers=%+v", peer2ID, peers)
+	}
+
+	// 3) Stop Hub -> local revoke with missing runtime.json succeeds with exit 0.
+	cancelHub()
+	select {
+	case err := <-hubDone:
+		if err != nil {
+			t.Fatalf("hub shutdown: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatalf("timed out waiting for hub shutdown")
+	}
+
+	_ = os.Remove(rtPath)
+	out.Reset()
+	errBuf.Reset()
+	if err := run(ctx, []string{"peer", "revoke", peer1ID, "--data-dir", hubDir}, &out, &errBuf); err != nil {
+		t.Fatalf("expected local peer revoke to succeed when Hub is stopped, got: %v", err)
 	}
 }

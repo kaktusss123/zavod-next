@@ -13,7 +13,7 @@ import (
 	"github.com/kaktusss123/zavod-next/internal/transport/auth"
 )
 
-func TestIntegrationSuite2_TwoNodeGate1Pilot(t *testing.T) {
+func TestTwoNodeHubReconnectAndRestart(t *testing.T) {
 	ctx := context.Background()
 	hubDir := t.TempDir()
 	macDir := t.TempDir()

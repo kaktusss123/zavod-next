@@ -11,7 +11,7 @@ import (
 	"github.com/kaktusss123/zavod-next/internal/domain"
 )
 
-// Compile-time smoke check for the store consumer (Wave 1: internal/store).
+// Compile-time smoke check for the store consumer (internal/store).
 type stubStore struct{}
 
 var (

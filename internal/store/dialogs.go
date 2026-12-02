@@ -786,20 +786,15 @@ func isLegacyDeniedDecision(m map[string]any) bool {
 		return false
 	}
 	inner, ok := rawDenied.(map[string]any)
-	if !ok || inner == nil {
+	if !ok || len(inner) != 1 {
 		return false
 	}
-	for k, v := range inner {
-		if k != "rejection" {
-			return false
-		}
-		if v != nil {
-			if _, ok := v.(string); !ok {
-				return false
-			}
-		}
+	rej, ok := inner["rejection"]
+	if !ok {
+		return false
 	}
-	return true
+	_, ok = rej.(string)
+	return ok
 }
 
 func decodeOptionalJSONObject(raw json.RawMessage) map[string]any {

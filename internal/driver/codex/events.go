@@ -482,7 +482,12 @@ func buildDialogSpec(method string, rawParams json.RawMessage) (string, json.Raw
 		if err := json.Unmarshal(payload, &payloadObj); err != nil || payloadObj == nil {
 			payloadObj = map[string]any{}
 		}
-		payloadObj["availableDecisions"] = []any{"approved", "approved_for_session", "abort"}
+		payloadObj["availableDecisions"] = []any{
+			"approved",
+			"approved_for_session",
+			map[string]any{"denied": map[string]any{"rejection": ""}},
+			"abort",
+		}
 		if normalizedPayload, err := json.Marshal(payloadObj); err == nil {
 			payload = normalizedPayload
 		}

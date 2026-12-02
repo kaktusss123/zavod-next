@@ -809,6 +809,14 @@ func TestRespondErrorWritesJSONRPCErrorFrame(t *testing.T) {
 		t.Fatalf("RespondError failed: written=%v err=%v", written, err)
 	}
 
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if raw, rErr := os.ReadFile(stdinLog); rErr == nil && strings.Contains(string(raw), `"id":42`) {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
 	closeCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
 	if err := tr.Close(closeCtx); err != nil {
