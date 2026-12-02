@@ -48,6 +48,7 @@ type Hub struct {
 	maxUploadBytes int64
 	logger         *slog.Logger
 
+	revokeMu  sync.Mutex
 	mu        sync.RWMutex
 	peers     map[string]*peerConn
 	lastInfo  map[string]domain.NodeInfo
@@ -205,9 +206,11 @@ func (h *Hub) ListPeerNodes(ctx context.Context) ([]domain.NodeInfo, error) {
 
 // DisconnectPeer immediately terminates any active tunnel for peerID (e.g. on RevokePeer).
 func (h *Hub) DisconnectPeer(peerID string) {
+	h.revokeMu.Lock()
 	h.mu.RLock()
 	pc := h.peers[peerID]
 	h.mu.RUnlock()
+	h.revokeMu.Unlock()
 	if pc != nil {
 		pc.closeWithReason(websocket.StatusPolicyViolation, "peer revoked", true)
 	}
@@ -255,10 +258,10 @@ func (h *Hub) HandlePeerConnect(w http.ResponseWriter, r *http.Request) {
 	}
 	conn.SetReadLimit(defaultTunnelReadLimit)
 
-	h.servePeerConn(r.Context(), conn, *peerRecord)
+	h.servePeerConn(r.Context(), conn, *peerRecord, cred)
 }
 
-func (h *Hub) servePeerConn(ctx context.Context, conn *websocket.Conn, peerRecord domain.Peer) {
+func (h *Hub) servePeerConn(ctx context.Context, conn *websocket.Conn, peerRecord domain.Peer, cred string) {
 	helloCtx, cancelHello := context.WithTimeout(ctx, defaultHelloTimeout)
 	_, raw, err := conn.Read(helloCtx)
 	cancelHello()
@@ -296,13 +299,38 @@ func (h *Hub) servePeerConn(ctx context.Context, conn *websocket.Conn, peerRecor
 		info.Capabilities = []domain.Capabilities{}
 	}
 
-	_ = h.auth.TouchPeer(ctx, peerRecord.PeerID)
+	var hubNodeID string
+	if h.localNodeIDFn != nil {
+		if id, idErr := h.localNodeIDFn(ctx); idErr == nil {
+			hubNodeID = id
+		}
+	}
+	ackPayload, _ := marshalPayload(helloAckPayload{
+		PeerID:    peerRecord.PeerID,
+		HubNodeID: hubNodeID,
+	})
 
-	pc := newPeerConn(h, peerRecord.PeerID, conn, info)
+	pc := newPeerConn(h, peerRecord.PeerID, cred, conn, info)
 
+	// Hold pc.writeMu across atomic registration and FrameHelloAck write so:
+	// 1. FrameHelloAck is guaranteed to be the very first frame written to the tunnel
+	//    (any concurrent RPC or subscription write waits on pc.writeMu until hello.ack finishes).
+	// 2. Once the peer receives FrameHelloAck (WaitConnected), pc is already published in h.peers.
+	// 3. Registration is serialized with DisconnectPeer via h.revokeMu after re-verifying cred.
+	pc.writeMu.Lock()
+
+	h.revokeMu.Lock()
+	if _, err := h.auth.VerifyPeerCredential(ctx, cred); err != nil {
+		h.revokeMu.Unlock()
+		pc.writeMu.Unlock()
+		_ = conn.Close(websocket.StatusPolicyViolation, "peer revoked")
+		return
+	}
 	h.mu.Lock()
 	if h.closed {
 		h.mu.Unlock()
+		h.revokeMu.Unlock()
+		pc.writeMu.Unlock()
 		_ = conn.Close(websocket.StatusGoingAway, "hub closed")
 		return
 	}
@@ -310,24 +338,26 @@ func (h *Hub) servePeerConn(ctx context.Context, conn *websocket.Conn, peerRecor
 	h.peers[peerRecord.PeerID] = pc
 	h.lastInfo[peerRecord.PeerID] = info
 	h.mu.Unlock()
+	h.revokeMu.Unlock()
+
+	if pc.isClosed() {
+		pc.writeMu.Unlock()
+		return
+	}
+	if err := pc.writeEnvelopeLocked(ctx, Envelope{Type: FrameHelloAck, Payload: ackPayload}); err != nil {
+		pc.closeWithReason(websocket.StatusInternalError, "hello ack write failed", false)
+		pc.writeMu.Unlock()
+		return
+	}
+	pc.writeMu.Unlock()
 
 	if prev != nil {
 		prev.closeWithReason(websocket.StatusNormalClosure, "replaced by new tunnel", false)
 	}
 
-	var hubNodeID string
-	if h.localNodeIDFn != nil {
-		if id, idErr := h.localNodeIDFn(ctx); idErr == nil {
-			hubNodeID = id
-		}
-	}
+	_ = h.auth.TouchPeer(ctx, peerRecord.PeerID)
 
-	ackPayload, _ := marshalPayload(helloAckPayload{
-		PeerID:    peerRecord.PeerID,
-		HubNodeID: hubNodeID,
-	})
-	if err := pc.writeEnvelope(ctx, Envelope{Type: FrameHelloAck, Payload: ackPayload}); err != nil {
-		pc.closeWithReason(websocket.StatusInternalError, "hello ack write failed", true)
+	if pc.isClosed() {
 		return
 	}
 

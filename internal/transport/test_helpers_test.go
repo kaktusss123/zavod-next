@@ -3,6 +3,8 @@ package transport_test
 import (
 	"context"
 	"encoding/json"
+	"net"
+	"net/http"
 	"net/http/httptest"
 	"path/filepath"
 	"sync"
@@ -15,6 +17,7 @@ import (
 	"github.com/kaktusss123/zavod-next/internal/engine"
 	"github.com/kaktusss123/zavod-next/internal/gen/api"
 	"github.com/kaktusss123/zavod-next/internal/store"
+	"github.com/kaktusss123/zavod-next/internal/transport/peer"
 )
 
 type fakeDriver struct {
@@ -212,6 +215,125 @@ func dialBrowserWS(t *testing.T, httpServer *httptest.Server) *websocket.Conn {
 	conn.SetReadLimit(16 << 20)
 	t.Cleanup(func() { _ = conn.Close(websocket.StatusNormalClosure, "test done") })
 	return conn
+}
+
+type smallWriteBufListener struct {
+	net.Listener
+	writeBufBytes int
+}
+
+func (l *smallWriteBufListener) Accept() (net.Conn, error) {
+	conn, err := l.Listener.Accept()
+	if err != nil {
+		return nil, err
+	}
+	if tc, ok := conn.(*net.TCPConn); ok {
+		_ = tc.SetWriteBuffer(l.writeBufBytes)
+	}
+	return conn, nil
+}
+
+func newSmallWriteBufHTTPServer(t *testing.T, handler http.Handler, writeBufBytes int) *httptest.Server {
+	t.Helper()
+	srv := httptest.NewUnstartedServer(handler)
+	srv.Listener = &smallWriteBufListener{
+		Listener:      srv.Listener,
+		writeBufBytes: writeBufBytes,
+	}
+	srv.Start()
+	t.Cleanup(srv.Close)
+	return srv
+}
+
+func dialSlowBrowserWS(t *testing.T, httpServer *httptest.Server) *websocket.Conn {
+	t.Helper()
+	wsURL := "ws" + httpServer.URL[len("http"):] + "/api/ws"
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	dialer := &net.Dialer{Timeout: 5 * time.Second}
+	tr := &http.Transport{
+		DialContext: func(dCtx context.Context, network, addr string) (net.Conn, error) {
+			nc, err := dialer.DialContext(dCtx, network, addr)
+			if err != nil {
+				return nil, err
+			}
+			if tc, ok := nc.(*net.TCPConn); ok {
+				_ = tc.SetReadBuffer(8 * 1024)
+			}
+			return nc, nil
+		},
+	}
+	t.Cleanup(tr.CloseIdleConnections)
+
+	conn, _, err := websocket.Dial(ctx, wsURL, &websocket.DialOptions{
+		HTTPClient: &http.Client{Transport: tr},
+	})
+	if err != nil {
+		t.Fatalf("dial slow browser ws: %v", err)
+	}
+	conn.SetReadLimit(16 << 20)
+	t.Cleanup(func() { _ = conn.Close(websocket.StatusNormalClosure, "test done") })
+	return conn
+}
+
+func waitHubPeerOnline(t *testing.T, hub *peer.Hub, nodeID string) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		for _, info := range hub.OnlineNodeIDs() {
+			if info.NodeID == nodeID {
+				return
+			}
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatalf("timed out waiting for peer %q to be published online in hub", nodeID)
+}
+
+// delayedShellSnapshotEngine pauses the Nth SubscribeShell call AFTER reading its snapshot,
+// allowing tests to inject live shell deltas while FetchShellSnapshot is in flight.
+type delayedShellSnapshotEngine struct {
+	domain.EngineService
+	mu           sync.Mutex
+	subCalls     int
+	pauseOnCall  int
+	enteredCh    chan struct{}
+	releaseCh    chan struct{}
+	capturedSnap domain.ShellSnapshot
+}
+
+func (d *delayedShellSnapshotEngine) SubscribeShell(ctx context.Context) (domain.ShellSubscription, error) {
+	sub, err := d.EngineService.SubscribeShell(ctx)
+	if err != nil {
+		return nil, err
+	}
+	d.mu.Lock()
+	d.subCalls++
+	callNum := d.subCalls
+	shouldPause := callNum == d.pauseOnCall
+	if shouldPause {
+		d.capturedSnap = sub.Snapshot()
+	}
+	d.mu.Unlock()
+
+	if shouldPause {
+		if d.enteredCh != nil {
+			select {
+			case d.enteredCh <- struct{}{}:
+			default:
+			}
+		}
+		if d.releaseCh != nil {
+			select {
+			case <-d.releaseCh:
+			case <-ctx.Done():
+				sub.Close()
+				return nil, ctx.Err()
+			}
+		}
+	}
+	return sub, nil
 }
 
 func writeWSClientFrame(t *testing.T, conn *websocket.Conn, frame api.WSClientFrame) {

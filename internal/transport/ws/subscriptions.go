@@ -1,8 +1,10 @@
 package ws
 
 import (
+	"cmp"
 	"context"
 	"errors"
+	"slices"
 
 	"github.com/kaktusss123/zavod-next/internal/domain"
 	"github.com/kaktusss123/zavod-next/internal/gen/api"
@@ -18,7 +20,6 @@ func (c *client) handleSubscribeShell() {
 		cancel()
 		return
 	}
-	c.shellSubscribed = true
 	if c.localShellStop != nil {
 		c.localShellStop()
 	}
@@ -31,6 +32,18 @@ func (c *client) handleSubscribeShell() {
 	}
 	c.mu.Unlock()
 
+	var peerGen uint64
+	if c.h.peers != nil {
+		c.peerShellMu.Lock()
+		if subCtx.Err() == nil {
+			c.peerShellActive = true
+			c.peerShellGen++
+			peerGen = c.peerShellGen
+			c.peerShells = make(map[string]*peerShellState)
+		}
+		c.peerShellMu.Unlock()
+	}
+
 	if c.h.engine != nil {
 		go func() {
 			defer c.wg.Done()
@@ -42,7 +55,7 @@ func (c *client) handleSubscribeShell() {
 	if c.h.peers != nil {
 		go func() {
 			defer c.wg.Done()
-			c.sendInitialPeerShells(subCtx)
+			c.sendInitialPeerShells(subCtx, peerGen)
 		}()
 	}
 }
@@ -79,7 +92,7 @@ func (c *client) runLocalShellSub(ctx context.Context) {
 	}
 }
 
-func (c *client) sendInitialPeerShells(ctx context.Context) {
+func (c *client) sendInitialPeerShells(ctx context.Context, gen uint64) {
 	nodes, err := c.h.peers.ListPeerNodes(ctx)
 	if err != nil {
 		return
@@ -88,23 +101,136 @@ func (c *client) sendInitialPeerShells(ctx context.Context) {
 		if ctx.Err() != nil {
 			return
 		}
-		if raw, err := encodeNodeStatus(node.NodeID, node.State, node.NodeEpoch); err == nil {
-			if !c.enqueue(raw, nil) {
-				return
-			}
-		}
-		if node.State == domain.NodeStateOnline {
-			snap, err := c.h.peers.FetchShellSnapshot(ctx, node.NodeID)
-			if err != nil {
+		if node.State != domain.NodeStateOnline {
+			rawStatus, encErr := encodeNodeStatus(node.NodeID, node.State, node.NodeEpoch)
+			if encErr != nil {
 				continue
 			}
-			if raw, err := encodeShellSnapshot(snap); err == nil {
-				if !c.enqueue(raw, nil) {
-					return
+			c.peerShellMu.Lock()
+			if !c.peerShellActive || c.peerShellGen != gen {
+				c.peerShellMu.Unlock()
+				return
+			}
+			if st := c.peerShells[node.NodeID]; st != nil && st.phase == peerShellLive {
+				c.peerShellMu.Unlock()
+				continue
+			}
+			ok := c.enqueue(rawStatus, nil)
+			c.peerShellMu.Unlock()
+			if !ok {
+				return
+			}
+			continue
+		}
+
+		// Phase 1: buffer incoming live shell.delta frames for nodeID before FetchShellSnapshot
+		// so no delta can overtake the snapshot or be dropped in the fetch window.
+		c.peerShellMu.Lock()
+		if !c.peerShellActive || c.peerShellGen != gen {
+			c.peerShellMu.Unlock()
+			return
+		}
+		st := c.peerShells[node.NodeID]
+		if st == nil {
+			st = &peerShellState{}
+			c.peerShells[node.NodeID] = st
+		}
+		st.initGen++
+		initGen := st.initGen
+		st.phase = peerShellBuffering
+		st.buffered = nil
+		c.peerShellMu.Unlock()
+
+		snap, err := c.h.peers.FetchShellSnapshot(ctx, node.NodeID)
+		if err != nil {
+			c.peerShellMu.Lock()
+			if c.peerShellGen == gen {
+				if cur := c.peerShells[node.NodeID]; cur != nil && cur.phase == peerShellBuffering && cur.initGen == initGen {
+					delete(c.peerShells, node.NodeID)
 				}
 			}
+			c.peerShellMu.Unlock()
+			continue
+		}
+
+		epoch := snap.NodeEpoch
+		if epoch == "" {
+			epoch = node.NodeEpoch
+		}
+		rawStatus, statusErr := encodeNodeStatus(node.NodeID, domain.NodeStateOnline, epoch)
+		rawSnap, snapErr := encodeShellSnapshot(snap)
+		if statusErr != nil || snapErr != nil {
+			c.peerShellMu.Lock()
+			if c.peerShellGen == gen {
+				if cur := c.peerShells[node.NodeID]; cur != nil && cur.phase == peerShellBuffering && cur.initGen == initGen {
+					delete(c.peerShells, node.NodeID)
+				}
+			}
+			c.peerShellMu.Unlock()
+			continue
+		}
+
+		// Phase 2: emit node.status + shell.snapshot, flush buffered deltas with
+		// epoch == snap.NodeEpoch && seq > snap.Seq in ascending seq order, then go live.
+		c.peerShellMu.Lock()
+		if !c.peerShellActive || c.peerShellGen != gen || ctx.Err() != nil {
+			c.peerShellMu.Unlock()
+			return
+		}
+		cur := c.peerShells[node.NodeID]
+		if cur == nil || cur.phase != peerShellBuffering || cur.initGen != initGen {
+			c.peerShellMu.Unlock()
+			continue
+		}
+		if !c.enqueue(rawStatus, nil) {
+			c.peerShellMu.Unlock()
+			return
+		}
+		if !c.enqueue(rawSnap, nil) {
+			c.peerShellMu.Unlock()
+			return
+		}
+		lastSeq, ok := c.flushBufferedShellDeltasLocked(snap, cur.buffered)
+		if !ok {
+			c.peerShellMu.Unlock()
+			return
+		}
+		cur.phase = peerShellLive
+		cur.epoch = snap.NodeEpoch
+		cur.lastSeq = lastSeq
+		cur.buffered = nil
+		c.peerShellMu.Unlock()
+	}
+}
+
+func (c *client) flushBufferedShellDeltasLocked(snap domain.ShellSnapshot, buffered []domain.ShellDelta) (int64, bool) {
+	lastSeq := snap.Seq
+	if len(buffered) == 0 {
+		return lastSeq, true
+	}
+	filtered := make([]domain.ShellDelta, 0, len(buffered))
+	for _, d := range buffered {
+		if d.NodeEpoch == snap.NodeEpoch && d.Seq > snap.Seq {
+			filtered = append(filtered, d)
 		}
 	}
+	slices.SortFunc(filtered, func(a, b domain.ShellDelta) int {
+		return cmp.Compare(a.Seq, b.Seq)
+	})
+	for _, d := range filtered {
+		if d.Seq <= lastSeq {
+			continue
+		}
+		raw, err := encodeShellDelta(d)
+		if err != nil {
+			continue
+		}
+		if !c.enqueue(raw, nil) {
+			return lastSeq, false
+		}
+		lastSeq = d.Seq
+	}
+	return lastSeq, true
 }
 
 func (c *client) handleSubscribeSession(req api.SubscribeSessionFrame) {
@@ -274,32 +400,112 @@ func (c *client) handleHubEvent(ev peer.HubEvent) {
 
 	switch ev.Type {
 	case peer.HubEventPeerOffline:
-		if raw, err := encodeNodeStatus(ev.NodeID, domain.NodeStateOffline, ""); err == nil {
+		raw, err := encodeNodeStatus(ev.NodeID, domain.NodeStateOffline, "")
+		c.peerShellMu.Lock()
+		delete(c.peerShells, ev.NodeID)
+		if err == nil {
 			c.enqueue(raw, nil)
 		}
+		c.peerShellMu.Unlock()
 
 	case peer.HubEventPeerOnline:
-		if raw, err := encodeNodeStatus(ev.NodeID, domain.NodeStateOnline, ev.NodeEpoch); err == nil {
-			if !c.enqueue(raw, nil) {
-				return
-			}
+		raw, err := encodeNodeStatus(ev.NodeID, domain.NodeStateOnline, ev.NodeEpoch)
+		c.peerShellMu.Lock()
+		delete(c.peerShells, ev.NodeID)
+		ok := true
+		if err == nil {
+			ok = c.enqueue(raw, nil)
+		}
+		c.peerShellMu.Unlock()
+		if !ok {
+			return
 		}
 		c.reissueRemoteSessionSubs(ev.NodeID)
 
 	case peer.HubEventShellSnapshot:
-		if ev.ShellSnapshot == nil || !c.isShellSubscribed() {
+		if ev.ShellSnapshot == nil {
 			return
 		}
-		if raw, err := encodeShellSnapshot(*ev.ShellSnapshot); err == nil {
-			c.enqueue(raw, nil)
+		snap := *ev.ShellSnapshot
+		raw, err := encodeShellSnapshot(snap)
+		if err != nil {
+			return
 		}
+		c.peerShellMu.Lock()
+		if !c.peerShellActive {
+			c.peerShellMu.Unlock()
+			return
+		}
+		st := c.peerShells[ev.NodeID]
+		var buffered []domain.ShellDelta
+		if st == nil {
+			st = &peerShellState{}
+			c.peerShells[ev.NodeID] = st
+		} else if st.phase == peerShellBuffering {
+			buffered = st.buffered
+		}
+		if !c.enqueue(raw, nil) {
+			c.peerShellMu.Unlock()
+			return
+		}
+		lastSeq, ok := c.flushBufferedShellDeltasLocked(snap, buffered)
+		if !ok {
+			c.peerShellMu.Unlock()
+			return
+		}
+		st.initGen++
+		st.phase = peerShellLive
+		st.epoch = snap.NodeEpoch
+		st.lastSeq = lastSeq
+		st.buffered = nil
+		c.peerShellMu.Unlock()
 
 	case peer.HubEventShellDelta:
-		if ev.ShellDelta == nil || !c.isShellSubscribed() {
+		if ev.ShellDelta == nil {
 			return
 		}
-		if raw, err := encodeShellDelta(*ev.ShellDelta); err == nil {
-			c.enqueue(raw, nil)
+		delta := *ev.ShellDelta
+		c.peerShellMu.Lock()
+		if !c.peerShellActive {
+			c.peerShellMu.Unlock()
+			return
+		}
+		st := c.peerShells[ev.NodeID]
+		if st == nil {
+			c.peerShellMu.Unlock()
+			return
+		}
+		switch st.phase {
+		case peerShellBuffering:
+			if len(st.buffered) >= maxBufferedShellDeltas {
+				st.buffered = nil
+				c.peerShellMu.Unlock()
+				c.triggerBackpressure(nil)
+				return
+			}
+			st.buffered = append(st.buffered, delta)
+			c.peerShellMu.Unlock()
+		case peerShellLive:
+			if st.epoch != "" && delta.NodeEpoch == st.epoch && delta.Seq <= st.lastSeq {
+				c.peerShellMu.Unlock()
+				return
+			}
+			raw, err := encodeShellDelta(delta)
+			if err != nil {
+				c.peerShellMu.Unlock()
+				return
+			}
+			if !c.enqueue(raw, nil) {
+				c.peerShellMu.Unlock()
+				return
+			}
+			if delta.NodeEpoch != "" {
+				st.epoch = delta.NodeEpoch
+			}
+			st.lastSeq = delta.Seq
+			c.peerShellMu.Unlock()
+		default:
+			c.peerShellMu.Unlock()
 		}
 	}
 }

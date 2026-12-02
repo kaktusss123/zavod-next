@@ -23,6 +23,7 @@ type Config struct {
 	AuthStore        domain.AuthPeerStore
 	StaticFS         fs.FS
 	TrustedLAN       bool
+	AllowedOrigins   []string
 	CookieName       string
 	CookieMaxAge     time.Duration
 	CookieSecure     bool
@@ -85,6 +86,7 @@ func NewServer(cfg Config) (*Server, error) {
 	wsHandler := ws.NewHandler(ws.Config{
 		Engine:         cfg.Engine,
 		Peers:          peerHub,
+		AllowedOrigins: cfg.AllowedOrigins,
 		SendBufferSize: cfg.WSSendBufferSize,
 		WriteTimeout:   cfg.WSWriteTimeout,
 		Logger:         logger,

@@ -217,7 +217,7 @@ func (c *Client) connectAndServe(ctx context.Context) error {
 	sess := &clientSession{
 		client:      c,
 		conn:        conn,
-		sessionSubs: make(map[string]context.CancelFunc),
+		sessionSubs: make(map[string]*clientSubEntry),
 	}
 
 	info, err := c.engine.NodeInfo(ctx)
@@ -246,13 +246,13 @@ func (c *Client) connectAndServe(ctx context.Context) error {
 	c.setConnected(conn, true)
 
 	connCtx, connCancel := context.WithCancel(ctx)
+	var wg sync.WaitGroup
+	defer wg.Wait()
 	defer func() {
 		connCancel()
 		sess.stopAllSubs()
+		_ = conn.CloseNow()
 	}()
-
-	var wg sync.WaitGroup
-	defer wg.Wait()
 
 	for {
 		_, raw, err := conn.Read(connCtx)

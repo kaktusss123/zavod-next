@@ -31,6 +31,7 @@ type PeerRouter interface {
 type Config struct {
 	Engine         domain.EngineService
 	Peers          PeerRouter
+	AllowedOrigins []string
 	SendBufferSize int
 	WriteTimeout   time.Duration
 	Logger         *slog.Logger
@@ -40,6 +41,7 @@ type Config struct {
 type Handler struct {
 	engine         domain.EngineService
 	peers          PeerRouter
+	allowedOrigins []string
 	sendBufferSize int
 	writeTimeout   time.Duration
 	logger         *slog.Logger
@@ -63,9 +65,14 @@ func NewHandler(cfg Config) *Handler {
 	if logger == nil {
 		logger = slog.Default()
 	}
+	var allowedOrigins []string
+	if len(cfg.AllowedOrigins) > 0 {
+		allowedOrigins = append([]string(nil), cfg.AllowedOrigins...)
+	}
 	return &Handler{
 		engine:         cfg.Engine,
 		peers:          cfg.Peers,
+		allowedOrigins: allowedOrigins,
 		sendBufferSize: bufSize,
 		writeTimeout:   writeTimeout,
 		logger:         logger,
@@ -76,7 +83,7 @@ func NewHandler(cfg Config) *Handler {
 // ServeHTTP upgrades an HTTP request to a multiplexed browser WebSocket connection.
 func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{
-		InsecureSkipVerify: true,
+		OriginPatterns: h.allowedOrigins,
 	})
 	if err != nil {
 		return
