@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { Session, StreamEvent, WSServerFrame } from "../../gen/client.js";
+import type { Session, ShellDeltaFrame, ShellSnapshotFrame, StreamEvent, WSServerFrame } from "../../gen/client.js";
 import { projectStreamTurns } from "../../lib/xray.js";
 import { createAppStores } from "../app.svelte.js";
 import { WSStore } from "../ws.svelte.js";
@@ -125,6 +125,83 @@ describe("WSStore reconnect & stale socket isolation", () => {
 
     ws.disconnect();
     expect(ws.status).toBe("disconnected");
+  });
+
+  it("ends partial history only for an accepted removal of the active session", () => {
+    const app = createAppStores({
+      wsOptions: { WebSocketImpl: FakeWebSocket as unknown as typeof WebSocket },
+    });
+    app.ws.connect();
+    const socket = FakeWebSocket.instances[0];
+    socket.emitOpen();
+
+    const nodeId = "office";
+    const sessionId = "shared-id";
+    const nodeEpoch = "current";
+    const seq = 10;
+    const subId = app.session.open(nodeId, sessionId);
+    const address = { nodeId, sessionId, subId };
+    const session: Session = {
+      id: sessionId, title: "Test", harness: "pi", workspaceDir: "/tmp/test",
+      status: "idle", queuePaused: false, hasUncertain: false,
+      sandboxRestartRequired: false, createdAt: "2026-01-01T00:00:00Z",
+      updatedAt: "2026-01-01T00:00:00Z",
+    };
+    const snapshot: ShellSnapshotFrame = { type: "shell.snapshot", nodeId, nodeEpoch, seq, items: [] };
+    const summary = { ...session, nodeId, queuedCount: 0, pendingDialogsCount: 0 };
+    const removal: ShellDeltaFrame = {
+      type: "shell.delta", nodeId, nodeEpoch, seq: seq + 1,
+      upserts: [], removedIds: [sessionId],
+    };
+    const page = {
+      type: "session.history", ...address, nodeEpoch, seq, baseSeq: 0,
+    } as const;
+    socket.emitMessage({ ...page, index: 0, done: false, session });
+
+    app.composer.setDraftText("home", sessionId, "Keep this draft");
+    const generation = app.session.openGeneration;
+    // A delta needs a baseline for its own node and epoch.
+    socket.emitMessage(removal);
+    socket.emitMessage({ ...snapshot, nodeId: "home", items: [{ ...summary, nodeId: "home" }] });
+    socket.emitMessage({ ...removal, nodeId: "home" });
+    expect(app.shell.sessionsByNode.home).toEqual([]);
+    socket.emitMessage(snapshot);
+    socket.emitMessage({ ...removal, seq });
+    socket.emitMessage({ ...removal, nodeEpoch: "old" });
+    socket.emitMessage({ ...removal, upserts: [summary] });
+    expect(app.shell.sessionsByNode.office).toEqual([summary]);
+    socket.emitMessage({ type: "node.status", nodeId, state: "online", nodeEpoch: "next" });
+    socket.emitMessage({ ...removal, seq: seq + 2 });
+    expect(app.session.activeSubId).toBe(subId);
+    expect(app.session.subscriptionError).toBeNull();
+    expect(app.session.loading).toBe(true);
+
+    socket.emitMessage({ ...snapshot, nodeEpoch: "next" });
+    socket.emitMessage({ ...removal, nodeEpoch: "next" });
+    const sentAfterRemoval = socket.sent.slice();
+    expect(sentAfterRemoval.map((message) => JSON.parse(message))).toContainEqual({
+      type: "unsubscribe.session", subId,
+    });
+    expect(app.session.subscriptionError).toBe("not_found");
+    expect(app.session.loading).toBe(false);
+    expect(app.session.activeSubId).toBeNull();
+
+    socket.emitMessage({ ...page, index: 1, done: true });
+    socket.emitMessage({ ...address, type: "session.subscription_error", code: "not_found" });
+    socket.emitMessage({ ...removal, nodeEpoch: "next", seq: seq + 2 });
+    expect(app.session.session).toBeNull();
+    expect(app.session.getCursor(nodeId, sessionId)).toBeUndefined();
+    expect(app.session.openGeneration).toBe(generation + 1);
+    expect(app.composer.getDraft("home", sessionId).text).toBe("Keep this draft");
+    expect(socket.sent).toEqual(sentAfterRemoval);
+
+    socket.emitClose();
+    vi.runOnlyPendingTimers();
+    const nextSocket = FakeWebSocket.instances[1];
+    nextSocket.emitOpen();
+    expect(nextSocket.sent.map((message) => JSON.parse(message).type)).toEqual(["subscribe.shell"]);
+    expect(app.session.subscriptionError).toBe("not_found");
+    app.destroy();
   });
 
   it("uses engine session status when Send and Steer receipts arrive after a turn completes", () => {
