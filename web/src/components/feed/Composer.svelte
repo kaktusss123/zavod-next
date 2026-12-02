@@ -54,6 +54,27 @@
       (draft.text.trim().length > 0 || draft.attachments.length > 0),
   );
 
+  let pending = $derived(draft.pendingSubmission);
+
+  let draftDiffersFromPending = $derived.by(() => {
+    if (!pending) return false;
+    if (effectiveMode !== pending.mode || draft.text !== pending.text) {
+      return true;
+    }
+    if (draft.attachments.length !== pending.attachments.length) {
+      return true;
+    }
+    return draft.attachments.some(
+      (att, idx) => att.id !== pending.attachments[idx]?.id,
+    );
+  });
+
+  function summarizePendingText(text: string): string {
+    const collapsed = text.replace(/\s+/g, " ").trim();
+    if (collapsed.length <= 72) return collapsed;
+    return `${collapsed.slice(0, 69)}...`;
+  }
+
   async function handleSubmit(overrideMode?: InputMode): Promise<void> {
     if (!canSubmit) return;
     const mode = overrideMode ?? effectiveMode;
@@ -90,27 +111,56 @@
 
 <footer class="border-t border-border-subtle bg-bg-panel px-4 py-3">
   <div class="mx-auto max-w-4xl space-y-2">
-    {#if draft.error}
+    {#if draft.error || pending}
       <div
         role="alert"
-        class="flex flex-wrap items-center justify-between gap-2 rounded-md border px-3 py-2 text-xs {draft.outcomeUncertain
+        class="flex flex-wrap items-start justify-between gap-2 rounded-md border px-3 py-2 text-xs {draft.outcomeUncertain
           ? 'border-status-uncertain/40 bg-status-uncertain-soft text-status-uncertain'
           : 'border-status-danger/35 bg-status-danger-soft text-status-danger'}"
       >
-        <div class="flex items-center gap-2">
-          <AlertTriangle class="h-3.5 w-3.5 shrink-0" />
-          <span>
-            {draft.error}
-            {#if draft.pendingCommandId}
-              <code class="ml-1 text-[10px] opacity-85">
-                cmd={draft.pendingCommandId}
-              </code>
-            {/if}
-          </span>
+        <div class="min-w-0 flex-1 space-y-1">
+          <div class="flex items-center gap-2">
+            <AlertTriangle class="h-3.5 w-3.5 shrink-0" />
+            <span>
+              {draft.error ?? "Pending submission requires confirmation"}
+              {#if pending}
+                <code class="ml-1 text-[10px] opacity-85">
+                  cmd={pending.commandId}
+                </code>
+              {/if}
+            </span>
+          </div>
+
+          {#if pending}
+            <div class="pl-5 text-[11px] opacity-90">
+              <span class="font-mono uppercase">{pending.mode}</span>
+              {#if pending.text.trim()}
+                <span class="mx-1">·</span>
+                <span>"{summarizePendingText(pending.text)}"</span>
+              {/if}
+              {#if pending.attachments.length > 0}
+                <span class="mx-1">·</span>
+                <span>
+                  {pending.attachments.length}
+                  {pending.attachments.length === 1 ? "attachment" : "attachments"}
+                </span>
+              {/if}
+            </div>
+          {/if}
+
+          {#if draft.outcomeUncertain && pending}
+            <p class="pl-5 text-[11px] opacity-90">
+              {#if draftDiffersFromPending}
+                Outcome of the previous submission is uncertain. "Retry (same ID)" resends the original pending payload above, not your edited draft. Dismiss it if you want to abandon the retry.
+              {:else}
+                Outcome is uncertain — retry with the same command ID to avoid duplicates, or Dismiss to abandon this attempt.
+              {/if}
+            </p>
+          {/if}
         </div>
 
-        <div class="flex items-center gap-1.5">
-          {#if draft.pendingCommandId}
+        <div class="flex shrink-0 items-center gap-1.5">
+          {#if pending}
             <Button
               variant="warning"
               size="xs"
@@ -124,7 +174,8 @@
           <Button
             variant="ghost"
             size="xs"
-            onclick={() => composer.discardPendingInput(nodeId, session.id)}
+            disabled={draft.submitting}
+            onclick={() => composer.discardPendingSubmission(nodeId, session.id)}
           >
             Dismiss
           </Button>

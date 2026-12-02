@@ -440,7 +440,7 @@ describe("ComposerStore idempotency & dialog addressing", () => {
     const failedDraft = composer.getDraft("work-mac", "sess-1");
     expect(failedDraft.outcomeUncertain).toBe(true);
     expect(failedDraft.errorCode).toBe("peer_outcome_uncertain");
-    expect(failedDraft.pendingCommandId).toBe(
+    expect(failedDraft.pendingSubmission?.commandId).toBe(
       "01960000-0000-7000-8000-000000000001",
     );
 
@@ -454,11 +454,173 @@ describe("ComposerStore idempotency & dialog addressing", () => {
     ]);
     expect(generatedCount).toBe(1);
 
-    // After confirmed acceptance, draft and pendingCommandId are cleared
+    // After confirmed acceptance, draft and pendingSubmission are cleared
     const clearedDraft = composer.getDraft("work-mac", "sess-1");
     expect(clearedDraft.text).toBe("");
-    expect(clearedDraft.pendingCommandId).toBeNull();
+    expect(clearedDraft.pendingSubmission).toBeNull();
     expect(clearedDraft.outcomeUncertain).toBe(false);
+  });
+
+  it("retryInput resends EXACT original commandId, mode, text, and attachments even after editing the draft (F12)", async () => {
+    const sentCalls: Array<{
+      commandId: string;
+      mode: string;
+      text: string;
+      attachmentIds: string[];
+    }> = [];
+    let attempt = 0;
+
+    const submitInputMock = vi.fn<ZavodApi["submitInput"]>(
+      async (_nodeId, _sessionId, idempotencyKey, body) => {
+        sentCalls.push({
+          commandId: idempotencyKey,
+          mode: body.mode,
+          text: body.text,
+          attachmentIds: (body.attachments ?? []).map((a) => a.id),
+        });
+        attempt += 1;
+        if (attempt === 1) {
+          throw new ApiError(
+            502,
+            "peer_outcome_uncertain",
+            "Peer tunnel dropped after forwarding command",
+          );
+        }
+        return {
+          commandId: idempotencyKey,
+          mode: body.mode,
+          accepted: true,
+          replayed: true,
+          deliveryState: "delivered",
+          seq: 25,
+        };
+      },
+    );
+
+    let generatedCount = 0;
+    const composer = new ComposerStore(
+      createMockApi({ submitInput: submitInputMock }),
+      () => `01960000-0000-7000-8000-00000000000${++generatedCount}`,
+    );
+
+    const attOriginal = {
+      id: "att-1",
+      name: "plan.md",
+      relativePath: "uploads/plan.md",
+      mimeType: "text/markdown",
+      sizeBytes: 120,
+      createdAt: "2026-01-01T00:00:00Z",
+    };
+    const attEdited = {
+      id: "att-2",
+      name: "other.txt",
+      relativePath: "uploads/other.txt",
+      mimeType: "text/plain",
+      sizeBytes: 42,
+      createdAt: "2026-01-01T00:00:01Z",
+    };
+
+    composer.setDraftText("work-mac", "sess-1", "Original prompt");
+    composer.setDraftMode("work-mac", "sess-1", "send");
+    composer.addAttachment("work-mac", "sess-1", attOriginal);
+
+    const firstResult = await composer.submitInput("work-mac", "sess-1");
+    expect(firstResult).toBeNull();
+
+    // User edits text, changes mode (send -> queue), and swaps attachments before clicking Retry (same ID)
+    composer.setDraftText("work-mac", "sess-1", "Edited follow-up prompt");
+    composer.setDraftMode("work-mac", "sess-1", "queue");
+    composer.removeAttachment("work-mac", "sess-1", "att-1");
+    composer.addAttachment("work-mac", "sess-1", attEdited);
+
+    const pendingBeforeRetry = composer.getDraft("work-mac", "sess-1").pendingSubmission;
+    expect(pendingBeforeRetry).toEqual({
+      commandId: "01960000-0000-7000-8000-000000000001",
+      mode: "send",
+      text: "Original prompt",
+      attachments: [attOriginal],
+    });
+
+    const retryResult = await composer.retryInput("work-mac", "sess-1");
+    expect(retryResult).not.toBeNull();
+    expect(generatedCount).toBe(1);
+    expect(sentCalls).toEqual([
+      {
+        commandId: "01960000-0000-7000-8000-000000000001",
+        mode: "send",
+        text: "Original prompt",
+        attachmentIds: ["att-1"],
+      },
+      {
+        commandId: "01960000-0000-7000-8000-000000000001",
+        mode: "send",
+        text: "Original prompt",
+        attachmentIds: ["att-1"],
+      },
+    ]);
+
+    // Pending submission cleared, while the user's edited draft remains ready to send
+    const afterRetry = composer.getDraft("work-mac", "sess-1");
+    expect(afterRetry.pendingSubmission).toBeNull();
+    expect(afterRetry.outcomeUncertain).toBe(false);
+    expect(afterRetry.text).toBe("Edited follow-up prompt");
+    expect(afterRetry.mode).toBe("queue");
+    expect(afterRetry.attachments.map((a) => a.id)).toEqual(["att-2"]);
+  });
+
+  it("discardPendingSubmission clears uncertain retry state and submitting a new draft never mixes commandIds (F12)", async () => {
+    const calls: Array<{ commandId: string; text: string; mode: string }> = [];
+    let attempt = 0;
+
+    const submitInputMock = vi.fn<ZavodApi["submitInput"]>(
+      async (_nodeId, _sessionId, idempotencyKey, body) => {
+        calls.push({ commandId: idempotencyKey, text: body.text, mode: body.mode });
+        attempt += 1;
+        if (attempt === 1) {
+          throw new Error("socket hang up");
+        }
+        return {
+          commandId: idempotencyKey,
+          mode: body.mode,
+          accepted: true,
+          replayed: false,
+          deliveryState: "delivered",
+          seq: 30,
+        };
+      },
+    );
+
+    let generatedCount = 0;
+    const composer = new ComposerStore(
+      createMockApi({ submitInput: submitInputMock }),
+      () => `cmd-${++generatedCount}`,
+    );
+
+    composer.setDraftText("work-mac", "sess-2", "First attempt");
+    await composer.submitInput("work-mac", "sess-2", "send");
+
+    expect(composer.getDraft("work-mac", "sess-2").outcomeUncertain).toBe(true);
+    expect(composer.getDraft("work-mac", "sess-2").pendingSubmission?.commandId).toBe("cmd-1");
+
+    // Submitting a different edited draft without retryInput MUST use a brand-new commandId
+    // and preserve the un-dismissed uncertain pendingSubmission.
+    composer.setDraftText("work-mac", "sess-2", "Separate second draft");
+    composer.setDraftMode("work-mac", "sess-2", "queue");
+    const secondRes = await composer.submitInput("work-mac", "sess-2");
+    expect(secondRes?.commandId).toBe("cmd-2");
+    expect(calls).toEqual([
+      { commandId: "cmd-1", text: "First attempt", mode: "send" },
+      { commandId: "cmd-2", text: "Separate second draft", mode: "queue" },
+    ]);
+    expect(composer.getDraft("work-mac", "sess-2").pendingSubmission?.commandId).toBe("cmd-1");
+    expect(composer.getDraft("work-mac", "sess-2").outcomeUncertain).toBe(true);
+
+    // Operator explicitly dismisses the pending submission
+    composer.discardPendingSubmission("work-mac", "sess-2");
+    const afterDismiss = composer.getDraft("work-mac", "sess-2");
+    expect(afterDismiss.pendingSubmission).toBeNull();
+    expect(afterDismiss.outcomeUncertain).toBe(false);
+    expect(afterDismiss.error).toBeNull();
   });
 
   it("answering dialog requestId-A does NOT touch simultaneously open requestId-B", async () => {
