@@ -2,15 +2,18 @@ package store
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 
 	"github.com/kaktusss123/zavod-next/internal/domain"
 	"github.com/kaktusss123/zavod-next/internal/gen/db"
 )
 
-func (s *Store) UpsertStream(ctx context.Context, st domain.Stream) error {
-	return s.withWriterTx(ctx, func(q *db.Queries) error {
+func (s *Store) UpsertStream(ctx context.Context, st domain.Stream) (*domain.StreamEvent, error) {
+	var event *domain.StreamEvent
+	err := s.withWriterTx(ctx, func(q *db.Queries) error {
 		if _, err := q.GetSessionActiveLaunch(ctx, st.SessionID); err != nil {
 			return mapSQLiteErr(err, "upsert stream session lookup")
 		}
@@ -33,10 +36,14 @@ func (s *Store) UpsertStream(ctx context.Context, st domain.Stream) error {
 			startedAt = s.now()
 		}
 
-		return mapSQLiteErr(q.UpsertStream(ctx, db.UpsertStreamParams{
+		parentID := st.ParentStreamID
+		if parentID != "" {
+			parentID = resolveStreamID(st.SessionID, parentID)
+		}
+		row, err := q.UpsertStream(ctx, db.UpsertStreamParams{
 			ID:               streamID,
 			SessionID:        st.SessionID,
-			ParentStreamID:   st.ParentStreamID,
+			ParentStreamID:   parentID,
 			ParentToolCallID: st.ParentToolCallID,
 			Role:             string(role),
 			Title:            st.Title,
@@ -45,8 +52,32 @@ func (s *Store) UpsertStream(ctx context.Context, st domain.Stream) error {
 			Status:           string(status),
 			StartedAt:        formatTime(startedAt),
 			FinishedAt:       ptrTimeToNull(st.FinishedAt),
-		}), "upsert stream")
+		})
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return mapSQLiteErr(err, "upsert stream")
+		}
+		if role != domain.StreamRoleSubagent {
+			return nil
+		}
+		stream, err := streamFromRow(row)
+		if err != nil {
+			return err
+		}
+		payload := domain.StreamLifecycleEventPayload{Kind: domain.StreamEventKindStream, Stream: stream}
+		storedEvent, err := s.appendEventTx(ctx, q, st.SessionID, streamID, "", domain.StreamEventKindStream, payload, s.now())
+		if err != nil {
+			return err
+		}
+		event = &storedEvent
+		return nil
 	})
+	if err != nil {
+		return nil, err
+	}
+	return event, nil
 }
 
 func (s *Store) AppendEvents(

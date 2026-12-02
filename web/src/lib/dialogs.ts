@@ -1,6 +1,7 @@
 import type { Dialog } from "../gen/client.js";
+import { isMCPElicitation } from "./mcp-elicitation.js";
 
-export type DialogFormKind = "user_input" | "permissions" | "confirm" | "raw";
+export type DialogFormKind = "user_input" | "permissions" | "confirm" | "mcp_elicitation" | "raw";
 
 export interface UserInputOption {
   label: string;
@@ -79,7 +80,7 @@ function getSchemaDecisionEnum(schema: Record<string, unknown>): unknown[] | nul
   const decision = props["decision"];
   if (!isRecord(decision)) return null;
   const enumVal = decision["enum"];
-  if (Array.isArray(enumVal) && enumVal.length > 0) {
+  if (Array.isArray(enumVal)) {
     return enumVal;
   }
   const variants = Array.isArray(decision["oneOf"])
@@ -111,6 +112,7 @@ function hasSchemaDecisionProperty(schema: Record<string, unknown>): boolean {
 
 export function classifyDialog(dialog: Dialog): DialogFormKind {
   const kind = dialog.kind.trim().toLowerCase();
+  if (isMCPElicitation(dialog)) return "mcp_elicitation";
   if (kind === "user_input") {
     return "user_input";
   }
@@ -456,7 +458,7 @@ export function extractConfirmDecisions(dialog: Dialog): ConfirmDecisionOption[]
   const payloadDecisions = dialog.payloadJson["availableDecisions"];
   let rawDecisions: unknown[];
 
-  if (Array.isArray(payloadDecisions) && payloadDecisions.length > 0) {
+  if (Array.isArray(payloadDecisions)) {
     rawDecisions = payloadDecisions;
   } else {
     const schemaEnum = getSchemaDecisionEnum(dialog.schemaJson);
@@ -473,12 +475,6 @@ export function extractConfirmDecisions(dialog: Dialog): ConfirmDecisionOption[]
     }
   }
 
-  if (options.length === 0) {
-    return [
-      formatStringDecision("accept", 0),
-      formatStringDecision("decline", 1),
-    ];
-  }
   return options;
 }
 
@@ -518,8 +514,10 @@ export function buildDefaultRawDialogAnswer(dialog: Dialog): Record<string, unkn
     }
     case "confirm": {
       const decisions = extractConfirmDecisions(dialog);
-      return buildConfirmAnswer(decisions[0]?.value ?? "accept") as unknown as Record<string, unknown>;
+      return decisions[0] ? buildConfirmAnswer(decisions[0].value) as unknown as Record<string, unknown> : {};
     }
+    case "mcp_elicitation":
+      return { action: "decline" };
     case "raw":
       return {};
   }

@@ -29,10 +29,12 @@
     type UserInputDraftValue,
     type UserInputQuestion,
   } from "../../lib/dialogs.js";
+  import { inspectMCPElicitation } from "../../lib/mcp-elicitation.js";
   import { formatJsonSafe } from "../../lib/xray.js";
   import type { ComposerStore } from "../../stores/composer.svelte.js";
   import Badge from "../ui/Badge.svelte";
   import Button from "../ui/Button.svelte";
+  import MCPElicitationForm from "./MCPElicitationForm.svelte";
 
   interface Props {
     nodeId: string;
@@ -216,6 +218,7 @@
         {@const questions = userInputSpec ? userInputSpec.questions : []}
         {@const secretBlocked = Boolean(userInputSpec?.secretBlocked)}
         {@const permissionsReq = formKind === "permissions" ? extractPermissionsRequest(dialog) : null}
+        {@const mcpElicitation = formKind === "mcp_elicitation" ? inspectMCPElicitation(dialog) : null}
         {@const confirmDecisions = formKind === "confirm" ? extractConfirmDecisions(dialog) : []}
         {@const effectiveRawMode =
           !secretBlocked &&
@@ -246,7 +249,7 @@
               <p class="text-xs text-text-primary">{extractDialogPrompt(dialog)}</p>
             </div>
 
-            {#if !secretBlocked && formKind !== "raw" && !(formKind === "user_input" && questions.length === 0)}
+            {#if !secretBlocked && formKind !== "raw" && formKind !== "mcp_elicitation" && !(formKind === "user_input" && questions.length === 0)}
               <button
                 type="button"
                 onclick={() => toggleRawMode(dialog)}
@@ -297,6 +300,12 @@
                   Submit JSON answer
                 </Button>
               </div>
+            {:else if mcpElicitation}
+              <MCPElicitationForm
+                elicitation={mcpElicitation}
+                disabled={!nodeOnline || draft.submitting}
+                onAnswer={(answer) => void composer.submitDialogAnswer(nodeId, sessionId, dialog.requestId, answer)}
+              />
             {:else if formKind === "user_input" && secretBlocked}
               <div
                 role="alert"

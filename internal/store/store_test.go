@@ -186,7 +186,7 @@ func TestDeleteSessionCascadesAllDependentTables(t *testing.T) {
 			t.Fatalf("AttachProject %s: %v", id, err)
 		}
 
-		if err := s.UpsertStream(ctx, domain.Stream{
+		if _, err := s.UpsertStream(ctx, domain.Stream{
 			ID:             id + ":sub-1",
 			SessionID:      id,
 			ParentStreamID: id + ":root",

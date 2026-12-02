@@ -53,7 +53,8 @@ type Store interface {
 	CancelDialog(ctx context.Context, requestID string) (StreamEvent, error)
 
 	// Streams and events (X-Ray tree: root + subagents)
-	UpsertStream(ctx context.Context, s Stream) error
+	// UpsertStream returns the committed lifecycle event when a subagent stream changes.
+	UpsertStream(ctx context.Context, s Stream) (*StreamEvent, error)
 	AppendEvents(ctx context.Context, sessionID string, events []NewStreamEvent) ([]StreamEvent, error)
 	ReadSessionSnapshot(ctx context.Context, sessionID string) (SessionSnapshot, error) // 1 read-tx: session+streams+events+queue+dialogs+projects+seq
 	ReadEventsAfter(ctx context.Context, sessionID string, afterSeq int64, limit int) ([]StreamEvent, bool, error)

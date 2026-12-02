@@ -369,9 +369,10 @@ func handleFakeTurnStart(
 			"id":     1,
 			"method": "item/fileChange/requestApproval",
 			"params": map[string]any{
-				"threadId": threadID,
-				"turnId":   turnID,
-				"itemId":   "fc-default",
+				"threadId":    threadID,
+				"turnId":      turnID,
+				"itemId":      "fc-default",
+				"startedAtMs": 1,
 			},
 		})
 		// Permissions approval dialog.
@@ -401,6 +402,35 @@ func handleFakeTurnStart(
 				},
 			},
 		})
+
+	case "native_dialogs":
+		turnID := "native-dialog-turn"
+		writeFrame(map[string]any{
+			"id":     req.ID,
+			"result": map[string]any{"turn": map[string]any{"id": turnID, "status": "inProgress"}},
+		})
+		for _, fixture := range []struct {
+			id, method, params string
+		}{
+			{"command-default", "item/commandExecution/requestApproval", `{"itemId":"command-default","startedAtMs":1,"command":"git status","availableDecisions":null}`},
+			{"command-restricted", "item/commandExecution/requestApproval", `{"itemId":"command-restricted","startedAtMs":1,"command":"git status","availableDecisions":["cancel","accept"]}`},
+			{"command-empty", "item/commandExecution/requestApproval", `{"itemId":"command-empty","startedAtMs":1,"command":"git status","availableDecisions":[]}`},
+			{"form", "mcpServer/elicitation/request", `{"mode":"form","serverName":"tracker","message":"Select project","requestedSchema":{"type":"object","properties":{"name":{"type":"string","minLength":1}},"required":["name"]}}`},
+			{"decline", "mcpServer/elicitation/request", `{"mode":"form","serverName":"tracker","message":"Select project","requestedSchema":{"type":"object","properties":{}}}`},
+			{"cancel", "mcpServer/elicitation/request", `{"mode":"form","serverName":"tracker","message":"Select project","requestedSchema":{"type":"object","properties":{}}}`},
+			{"url", "mcpServer/elicitation/request", `{"mode":"url","serverName":"tracker","message":"Sign in","elicitationId":"sign-in","url":"https://tracker.example/sign-in"}`},
+			{"unsupported-form", "mcpServer/elicitation/request", `{"mode":"form","serverName":"tracker","message":"Select project","requestedSchema":{"type":"object","properties":{"nested":{"type":"object"}}}}`},
+			{"unsupported-url", "mcpServer/elicitation/request", `{"mode":"url","serverName":"tracker","message":"Read file","elicitationId":"file","url":"file:///tmp/report"}`},
+			{"dynamic-tool", "item/tool/call", `{}`},
+			{"auth-refresh", "account/chatgptAuthTokens/refresh", `{}`},
+			{"attestation", "attestation/generate", `{}`},
+			{"current-time", "currentTime/read", `{}`},
+		} {
+			var params map[string]any
+			_ = json.Unmarshal([]byte(fixture.params), &params)
+			params["threadId"], params["turnId"] = threadID, turnID
+			writeFrame(map[string]any{"id": fixture.id, "method": fixture.method, "params": params})
+		}
 
 	case "legacy_and_secret_dialogs":
 		turnID := "turn-legacy-1"
@@ -517,6 +547,16 @@ func handleFakeTurnStart(
 				"turnId":    turnID,
 				"itemId":    "ui-r",
 				"questions": []any{map[string]any{"id": "q1", "question": "Name?"}},
+			},
+		})
+
+		writeFrame(map[string]any{
+			"id":     "205",
+			"method": "mcpServer/elicitation/request",
+			"params": map[string]any{
+				"threadId": threadID, "turnId": turnID, "serverName": "tracker",
+				"mode": "form", "message": "Enter name",
+				"requestedSchema": json.RawMessage(`{"type":"object","properties":{"name":{"type":"string"}}}`),
 			},
 		})
 

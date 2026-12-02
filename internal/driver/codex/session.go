@@ -58,12 +58,13 @@ type Session struct {
 	interruptErr          error
 
 	// eventMu protects stream routing, dialogs, tool call accumulators, and token usage.
-	eventMu        sync.Mutex
-	streamByThread map[string]string
-	pendingDialogs map[string]pendingDialog
-	pendingByRPCID map[string]string
-	toolCalls      map[string]*toolCallSnapshot
-	turnUsage      map[string]*domain.TokenUsage
+	eventMu         sync.Mutex
+	streamByThread  map[string]string
+	subagentStreams map[string]domain.Stream
+	pendingDialogs  map[string]pendingDialog
+	pendingByRPCID  map[string]string
+	toolCalls       map[string]*toolCallSnapshot
+	turnUsage       map[string]*domain.TokenUsage
 
 	closeOnce sync.Once
 	closeCh   chan struct{}
@@ -77,6 +78,7 @@ func newSession(cfg Config, spec domain.LaunchSpec, sink domain.DriverEventSink)
 		nativeTurnToCanonical: make(map[string]string),
 		turnStateCh:           make(chan struct{}),
 		streamByThread:        make(map[string]string),
+		subagentStreams:       make(map[string]domain.Stream),
 		pendingDialogs:        make(map[string]pendingDialog),
 		pendingByRPCID:        make(map[string]string),
 		toolCalls:             make(map[string]*toolCallSnapshot),

@@ -68,8 +68,24 @@ func (s *Session) handleServerRequest(req transport.IncomingRequest) {
 		return
 	}
 
-	dialogID := uuid.NewString()
 	kind, schema, payload := buildDialogSpec(req.Method, req.Params)
+	if kind == "" {
+		if err := s.sendMethodNotFound(req); err != nil {
+			s.triggerBackgroundClose(fmt.Errorf("reject unsupported server request %s: %w", req.Method, err))
+		}
+		return
+	}
+	if req.Method == mcpElicitationMethod {
+		var params map[string]any
+		_ = json.Unmarshal(payload, &params)
+		if err := domain.ValidateMCPElicitationRequest(params); err != nil {
+			if refusalErr := s.sendNativeDialogRefusal(req, err); refusalErr != nil {
+				s.triggerBackgroundClose(fmt.Errorf("reject unsupported MCP elicitation: %w", refusalErr))
+			}
+			return
+		}
+	}
+	dialogID := uuid.NewString()
 
 	s.eventMu.Lock()
 	s.pendingDialogs[dialogID] = pendingDialog{
@@ -124,6 +140,17 @@ func (s *Session) sendSecretInputRejection(rawID json.RawMessage) error {
 	return err
 }
 
+func (s *Session) sendMethodNotFound(req transport.IncomingRequest) error {
+	tr := s.tr.Load()
+	if tr == nil {
+		return transport.ErrTransportClosed
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), s.dialogResponseTimeout())
+	defer cancel()
+	_, err := tr.RespondError(ctx, req.RawID, -32601, "Method not found", nil)
+	return err
+}
+
 func (s *Session) sendNativeDialogRefusal(req transport.IncomingRequest, openErr error) error {
 	tr := s.tr.Load()
 	if tr == nil {
@@ -134,7 +161,20 @@ func (s *Session) sendNativeDialogRefusal(req transport.IncomingRequest, openErr
 
 	var err error
 	switch req.Method {
-	case "item/commandExecution/requestApproval", "item/fileChange/requestApproval":
+	case mcpElicitationMethod:
+		_, err = tr.Respond(respCtx, req.RawID, map[string]any{"action": "decline"}, nil)
+	case "item/commandExecution/requestApproval":
+		var params map[string]any
+		_ = json.Unmarshal(req.Params, &params)
+		allowed := approvalDecisions(req.Method, params)
+		for _, decision := range []string{"decline", "cancel"} {
+			if _, matchErr := matchApprovalDecision(decision, allowed); matchErr == nil {
+				_, err := tr.Respond(respCtx, req.RawID, map[string]any{"decision": decision}, nil)
+				return err
+			}
+		}
+		_, err = tr.RespondError(respCtx, req.RawID, -32000, "Unable to open command approval dialog", nil)
+	case "item/fileChange/requestApproval":
 		_, err = tr.Respond(respCtx, req.RawID, map[string]any{"decision": "decline"}, nil)
 	case "execCommandApproval", "applyPatchApproval":
 		_, err = tr.Respond(respCtx, req.RawID, map[string]any{"decision": "abort"}, nil)
@@ -231,6 +271,7 @@ func (s *Session) onTurnStarted(ctx context.Context, params json.RawMessage) {
 		Kind:   domain.StreamEventKindTurn,
 		Status: domain.TurnStatusStarted,
 	})
+	s.updateSubagentStatus(ctx, streamID, domain.StreamStatusRunning)
 }
 
 func (s *Session) onTurnCompleted(ctx context.Context, params json.RawMessage) {
@@ -255,6 +296,14 @@ func (s *Session) onTurnCompleted(ctx context.Context, params json.RawMessage) {
 	}
 
 	s.emitEvent(ctx, streamID, n.Turn.ID, domain.StreamEventKindTurn, payload)
+	switch n.Turn.Status {
+	case "completed":
+		s.updateSubagentStatus(ctx, streamID, domain.StreamStatusCompleted)
+	case "interrupted":
+		s.updateSubagentStatus(ctx, streamID, domain.StreamStatusInterrupted)
+	case "failed":
+		s.updateSubagentStatus(ctx, streamID, domain.StreamStatusFailed)
+	}
 }
 
 func (s *Session) onAgentMessageDelta(ctx context.Context, params json.RawMessage) {
@@ -366,12 +415,14 @@ func (s *Session) onErrorNotification(ctx context.Context, params json.RawMessag
 	if err := json.Unmarshal(params, &n); err != nil || n.WillRetry {
 		return
 	}
-	s.emitEvent(ctx, s.streamIDForThread(n.ThreadID), n.TurnID, domain.StreamEventKindTurn, domain.TurnEventPayload{
+	streamID := s.streamIDForThread(n.ThreadID)
+	s.emitEvent(ctx, streamID, n.TurnID, domain.StreamEventKindTurn, domain.TurnEventPayload{
 		Kind:         domain.StreamEventKindTurn,
 		Status:       domain.TurnStatusFailed,
 		ErrorCode:    extractCodexErrorCode(n.Error.CodexErrorInfo),
 		ErrorMessage: n.Error.Message,
 	})
+	s.updateSubagentStatus(ctx, streamID, domain.StreamStatusFailed)
 }
 
 func (s *Session) registerSubagentStream(
@@ -383,34 +434,60 @@ func (s *Session) registerSubagentStream(
 	modelID string,
 	status domain.StreamStatus,
 ) {
+	now := time.Now().UTC()
 	s.eventMu.Lock()
 	s.streamByThread[childThreadID] = childThreadID
+	stream, exists := s.subagentStreams[childThreadID]
+	if !exists {
+		if title == "" {
+			title = "Subagent"
+		}
+		stream = domain.Stream{
+			ID:             childThreadID,
+			SessionID:      s.spec.SessionID,
+			ParentStreamID: parentStreamID,
+			Role:           domain.StreamRoleSubagent,
+			Title:          title,
+			Harness:        HarnessName,
+			ModelID:        modelID,
+			StartedAt:      now,
+		}
+	}
+	// The first spawning item establishes the X-Ray parent link. Wait,
+	// close and subsequent calls can report status without relinking it.
+	if stream.ParentToolCallID == "" && parentToolCallID != "" {
+		stream.ParentToolCallID = parentToolCallID
+		stream.ParentStreamID = parentStreamID
+		if title != "" {
+			stream.Title = title
+		}
+	}
+	if stream.ModelID == "" {
+		stream.ModelID = modelID
+	}
+	if stream.Status != status {
+		stream.Status = status
+		if status == domain.StreamStatusRunning {
+			stream.FinishedAt = nil
+		} else {
+			stream.FinishedAt = &now
+		}
+	}
+	s.subagentStreams[childThreadID] = stream
 	s.eventMu.Unlock()
 
-	if s.sink == nil {
-		return
+	if s.sink != nil {
+		_ = s.sink.OnStreamUpsert(ctx, stream)
 	}
-	now := time.Now().UTC()
-	var finishedAt *time.Time
-	if status != domain.StreamStatusRunning {
-		finishedAt = &now
+}
+
+func (s *Session) updateSubagentStatus(ctx context.Context, streamID string, status domain.StreamStatus) {
+	s.eventMu.Lock()
+	stream, exists := s.subagentStreams[streamID]
+	s.eventMu.Unlock()
+	if exists && stream.Status != status {
+		s.registerSubagentStream(ctx, streamID, "", "", "", "", status)
 	}
-	if title == "" {
-		title = "Subagent"
-	}
-	_ = s.sink.OnStreamUpsert(ctx, domain.Stream{
-		ID:               childThreadID,
-		SessionID:        s.spec.SessionID,
-		ParentStreamID:   parentStreamID,
-		ParentToolCallID: parentToolCallID,
-		Role:             domain.StreamRoleSubagent,
-		Title:            title,
-		Harness:          HarnessName,
-		ModelID:          modelID,
-		Status:           status,
-		StartedAt:        now,
-		FinishedAt:       finishedAt,
-	})
 }
 
 func (s *Session) streamIDForThread(threadID string) string {
@@ -453,6 +530,8 @@ func (s *Session) emitEvent(ctx context.Context, streamID, turnID string, kind d
 	})
 }
 
+const mcpElicitationMethod = "mcpServer/elicitation/request"
+
 func buildDialogSpec(method string, rawParams json.RawMessage) (string, json.RawMessage, json.RawMessage) {
 	payload := rawParams
 	if len(payload) == 0 {
@@ -463,6 +542,11 @@ func buildDialogSpec(method string, rawParams json.RawMessage) (string, json.Raw
 	case "item/tool/requestUserInput":
 		return "user_input",
 			json.RawMessage(`{"type":"object","required":["answers"],"properties":{"answers":{"type":"object","additionalProperties":{"type":"object","required":["answers"],"properties":{"answers":{"type":"array","items":{"type":"string"}}}}}}}`),
+			payload
+
+	case mcpElicitationMethod:
+		return domain.DialogKindMCPElicitation,
+			json.RawMessage(`{"type":"object","required":["action"],"properties":{"action":{"enum":["accept","decline","cancel"]},"content":{"type":"object"}}}`),
 			payload
 
 	case "item/permissions/requestApproval":
@@ -487,12 +571,12 @@ func buildDialogSpec(method string, rawParams json.RawMessage) (string, json.Raw
 		schemaBytes := json.RawMessage(`{"type":"object","required":["decision"],"properties":{"decision":{"oneOf":[{"type":"string","enum":["approved","approved_for_session","abort"]},{"type":"object","required":["denied"],"additionalProperties":false,"properties":{"denied":{"type":"object","required":["rejection"],"additionalProperties":false,"properties":{"rejection":{"type":"string"}}}}}]}}}`)
 		return "confirm", schemaBytes, payload
 
-	default:
+	case "item/commandExecution/requestApproval", "item/fileChange/requestApproval":
 		var payloadObj map[string]any
 		if err := json.Unmarshal(payload, &payloadObj); err != nil || payloadObj == nil {
 			payloadObj = map[string]any{}
 		}
-		avail := extractAvailableDecisions(payloadObj)
+		avail := approvalDecisions(method, payloadObj)
 		payloadObj["availableDecisions"] = avail
 		if normalizedPayload, err := json.Marshal(payloadObj); err == nil {
 			payload = normalizedPayload
@@ -518,31 +602,20 @@ func buildDialogSpec(method string, rawParams json.RawMessage) (string, json.Raw
 				"decision": decisionProp,
 			},
 		}
-		schemaBytes, err := json.Marshal(schemaObj)
-		if err != nil {
-			schemaBytes = json.RawMessage(`{"type":"object","required":["decision"],"properties":{"decision":{"type":"string","enum":["accept","decline"]}}}`)
-		}
+		schemaBytes, _ := json.Marshal(schemaObj)
 		return "confirm", schemaBytes, payload
+	default:
+		return "", nil, nil
 	}
 }
 
-func extractAvailableDecisions(payloadObj map[string]any) []any {
-	if raw, ok := payloadObj["availableDecisions"]; ok {
-		if list, ok := raw.([]any); ok && len(list) > 0 {
-			out := make([]any, len(list))
-			copy(out, list)
-			return out
+func approvalDecisions(method string, payload map[string]any) []any {
+	if method == "item/commandExecution/requestApproval" {
+		if choices, ok := payload["availableDecisions"].([]any); ok {
+			return choices
 		}
 	}
-	return []any{"accept", "decline"}
-}
-
-func extractAvailableDecisionsFromRaw(rawParams json.RawMessage) []any {
-	var payloadObj map[string]any
-	if err := json.Unmarshal(rawParams, &payloadObj); err != nil || payloadObj == nil {
-		return []any{"accept", "decline"}
-	}
-	return extractAvailableDecisions(payloadObj)
+	return []any{"accept", "acceptForSession", "decline", "cancel"}
 }
 
 func buildDialogResponse(dlg pendingDialog, answer []byte) (any, error) {
@@ -560,7 +633,9 @@ func buildDialogResponse(dlg pendingDialog, answer []byte) (any, error) {
 		if !ok {
 			return nil, fmt.Errorf("%w: approval answer requires decision field", domain.ErrBadRequest)
 		}
-		avail := extractAvailableDecisionsFromRaw(dlg.params)
+		var params map[string]any
+		_ = json.Unmarshal(dlg.params, &params)
+		avail := approvalDecisions(dlg.method, params)
 		matched, err := matchApprovalDecision(decision, avail)
 		if err != nil {
 			return nil, err
@@ -598,8 +673,16 @@ func buildDialogResponse(dlg pendingDialog, answer []byte) (any, error) {
 	case "item/tool/requestUserInput":
 		return buildUserInputResponse(dlg.params, obj)
 
-	default:
+	case mcpElicitationMethod:
+		var params map[string]any
+		_ = json.Unmarshal(dlg.params, &params)
+		if err := domain.ValidateMCPElicitationAnswer(params, obj); err != nil {
+			return nil, err
+		}
 		return obj, nil
+
+	default:
+		return nil, fmt.Errorf("%w: unsupported dialog method %q", domain.ErrBadRequest, dlg.method)
 	}
 }
 

@@ -41,7 +41,14 @@ func (s *driverSink) OnStreamUpsert(ctx context.Context, stream domain.Stream) e
 	}
 	stream.SessionID = s.sessionID
 	stream.ID = normalizeStreamID(s.sessionID, stream.ID)
-	return s.engine.store.UpsertStream(ctx, stream)
+	event, err := s.engine.store.UpsertStream(ctx, stream)
+	if err != nil {
+		return err
+	}
+	if event != nil {
+		s.engine.broker.PublishSessionEvent(*event)
+	}
+	return nil
 }
 
 func (s *driverSink) OnEvent(ctx context.Context, event domain.NewStreamEvent) error {

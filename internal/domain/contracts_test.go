@@ -100,7 +100,9 @@ func (*stubStore) FinishDialogAnswer(context.Context, string, string, domain.Dia
 func (*stubStore) CancelDialog(context.Context, string) (domain.StreamEvent, error) {
 	return domain.StreamEvent{}, nil
 }
-func (*stubStore) UpsertStream(context.Context, domain.Stream) error { return nil }
+func (*stubStore) UpsertStream(context.Context, domain.Stream) (*domain.StreamEvent, error) {
+	return nil, nil
+}
 func (*stubStore) AppendEvents(context.Context, string, []domain.NewStreamEvent) ([]domain.StreamEvent, error) {
 	return nil, nil
 }

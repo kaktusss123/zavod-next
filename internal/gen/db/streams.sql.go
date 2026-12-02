@@ -287,7 +287,7 @@ func (q *Queries) ListStreamsBySession(ctx context.Context, sessionID string) ([
 	return items, nil
 }
 
-const upsertStream = `-- name: UpsertStream :exec
+const upsertStream = `-- name: UpsertStream :one
 INSERT INTO streams (
     id, session_id, parent_stream_id, parent_tool_call_id, role,
     title, harness, model_id, status, started_at, finished_at
@@ -304,6 +304,16 @@ ON CONFLICT(id) DO UPDATE SET
     model_id = excluded.model_id,
     status = excluded.status,
     finished_at = excluded.finished_at
+WHERE streams.session_id = excluded.session_id
+  AND (streams.parent_stream_id IS NOT excluded.parent_stream_id
+    OR streams.parent_tool_call_id IS NOT excluded.parent_tool_call_id
+    OR streams.role IS NOT excluded.role
+    OR streams.title IS NOT excluded.title
+    OR streams.harness IS NOT excluded.harness
+    OR streams.model_id IS NOT excluded.model_id
+    OR streams.status IS NOT excluded.status
+    OR streams.finished_at IS NOT excluded.finished_at)
+RETURNING id, session_id, parent_stream_id, parent_tool_call_id, role, title, harness, model_id, status, started_at, finished_at
 `
 
 type UpsertStreamParams struct {
@@ -320,8 +330,8 @@ type UpsertStreamParams struct {
 	FinishedAt       sql.NullString
 }
 
-func (q *Queries) UpsertStream(ctx context.Context, arg UpsertStreamParams) error {
-	_, err := q.db.ExecContext(ctx, upsertStream,
+func (q *Queries) UpsertStream(ctx context.Context, arg UpsertStreamParams) (Stream, error) {
+	row := q.db.QueryRowContext(ctx, upsertStream,
 		arg.ID,
 		arg.SessionID,
 		arg.ParentStreamID,
@@ -334,5 +344,19 @@ func (q *Queries) UpsertStream(ctx context.Context, arg UpsertStreamParams) erro
 		arg.StartedAt,
 		arg.FinishedAt,
 	)
-	return err
+	var i Stream
+	err := row.Scan(
+		&i.ID,
+		&i.SessionID,
+		&i.ParentStreamID,
+		&i.ParentToolCallID,
+		&i.Role,
+		&i.Title,
+		&i.Harness,
+		&i.ModelID,
+		&i.Status,
+		&i.StartedAt,
+		&i.FinishedAt,
+	)
+	return i, err
 }

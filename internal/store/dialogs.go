@@ -474,6 +474,11 @@ func validateDialogAnswer(dlg domain.Dialog, rawAnswer json.RawMessage) error {
 		return fmt.Errorf("dialog answer must be a JSON object: %w", domain.ErrBadRequest)
 	}
 
+	// Older Codex sessions stored these requests as confirm dialogs.
+	if kind == domain.DialogKindMCPElicitation || (kind == "confirm" && payload["serverName"] != nil && payload["mode"] != nil) {
+		return domain.ValidateMCPElicitationAnswer(payload, answer)
+	}
+
 	for _, field := range requiredFields {
 		val, exists := answer[field]
 		if !exists || val == nil {
@@ -557,7 +562,7 @@ func validateApprovalAnswer(answer, schema, payload map[string]any) error {
 		return fmt.Errorf("approval dialog answer.decision must not be empty: %w", domain.ErrBadRequest)
 	}
 
-	if avail, ok := payload["availableDecisions"].([]any); ok && len(avail) > 0 {
+	if avail, ok := payload["availableDecisions"].([]any); ok {
 		if !matchesApprovalDecision(decisionVal, avail) {
 			return fmt.Errorf("approval dialog decision is not in availableDecisions: %w", domain.ErrBadRequest)
 		}

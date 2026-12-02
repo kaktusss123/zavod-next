@@ -1,4 +1,4 @@
--- name: UpsertStream :exec
+-- name: UpsertStream :one
 INSERT INTO streams (
     id, session_id, parent_stream_id, parent_tool_call_id, role,
     title, harness, model_id, status, started_at, finished_at
@@ -14,7 +14,17 @@ ON CONFLICT(id) DO UPDATE SET
     harness = excluded.harness,
     model_id = excluded.model_id,
     status = excluded.status,
-    finished_at = excluded.finished_at;
+    finished_at = excluded.finished_at
+WHERE streams.session_id = excluded.session_id
+  AND (streams.parent_stream_id IS NOT excluded.parent_stream_id
+    OR streams.parent_tool_call_id IS NOT excluded.parent_tool_call_id
+    OR streams.role IS NOT excluded.role
+    OR streams.title IS NOT excluded.title
+    OR streams.harness IS NOT excluded.harness
+    OR streams.model_id IS NOT excluded.model_id
+    OR streams.status IS NOT excluded.status
+    OR streams.finished_at IS NOT excluded.finished_at)
+RETURNING *;
 
 -- name: ListStreamsBySession :many
 SELECT id, session_id, parent_stream_id, parent_tool_call_id, role,

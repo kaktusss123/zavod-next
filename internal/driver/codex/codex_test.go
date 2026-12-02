@@ -648,7 +648,7 @@ func TestDialogsUUIDUniquenessAndStrictCodexProtocolValidation(t *testing.T) {
 	}
 
 	// Verify default availableDecisions injected on dlgFile when omitted.
-	if !strings.Contains(string(dlgFile.PayloadJSON), `"availableDecisions":["accept","decline"]`) {
+	if !strings.Contains(string(dlgFile.PayloadJSON), `"availableDecisions":["accept","acceptForSession","decline","cancel"]`) {
 		t.Fatalf("expected default availableDecisions in payload_json, got %s", string(dlgFile.PayloadJSON))
 	}
 	if !strings.Contains(string(dlgFile.SchemaJSON), `"required":["decision"]`) {
@@ -675,13 +675,9 @@ func TestDialogsUUIDUniquenessAndStrictCodexProtocolValidation(t *testing.T) {
 		t.Fatalf("expected policy amendment decision Delivered, got %+v", res)
 	}
 
-	// 3. File approval with default availableDecisions ["accept","decline"]:
-	// "acceptForSession" is not in availableDecisions -> must be rejected.
-	if res := sess.RespondDialog(context.Background(), dlgFile.RequestID, []byte(`{"decision":"acceptForSession"}`), domain.DeliveryGuard{}); res.State != domain.DeliveryStateNotSent {
-		t.Fatalf("expected acceptForSession rejected when not in availableDecisions, got %+v", res)
-	}
-	if res := sess.RespondDialog(context.Background(), dlgFile.RequestID, []byte(`{"decision":"decline"}`), domain.DeliveryGuard{}); res.State != domain.DeliveryStateDelivered {
-		t.Fatalf("expected decline Delivered, got %+v", res)
+	// File approval has four native decisions even though the request has no list.
+	if res := sess.RespondDialog(context.Background(), dlgFile.RequestID, []byte(`{"decision":"cancel"}`), domain.DeliveryGuard{}); res.State != domain.DeliveryStateDelivered {
+		t.Fatalf("expected cancel Delivered, got %+v", res)
 	}
 
 	// 4. Permissions approval: kind="permissions", requires permissions object and scope in ["turn","session"].
@@ -730,7 +726,7 @@ func TestDialogsUUIDUniquenessAndStrictCodexProtocolValidation(t *testing.T) {
 		raw, _ := os.ReadFile(logPath)
 		s := string(raw)
 		return strings.Contains(s, `"result":{"decision":{"acceptWithExecpolicyAmendment":{"execpolicy_amendment":["git","status"]}}}`) &&
-			strings.Contains(s, `"result":{"decision":"decline"}`) &&
+			strings.Contains(s, `"result":{"decision":"cancel"}`) &&
 			strings.Contains(s, `"result":{"permissions":{"network":{"enabled":true}},"scope":"session"}`) &&
 			strings.Contains(s, `"result":{"answers":{"q1":{"answers":["fast"]},"q2":{"answers":["ship it"]}}}`)
 	})
@@ -758,14 +754,15 @@ func TestOnDialogOpenFailureSendsNativeRefusalWithoutFalseTurnFailed(t *testing.
 		t.Fatalf("SendInput failed: %+v", out)
 	}
 
-	// All four server requests must receive safe native refusals on stdin without hanging Codex.
+	// All server requests must receive safe native refusals on stdin without hanging Codex.
 	waitUntil(t, 2*time.Second, func() bool {
 		raw, _ := os.ReadFile(logPath)
 		s := string(raw)
 		return strings.Contains(s, `"id":201,"result":{"decision":"decline"}`) &&
 			strings.Contains(s, `"id":202,"result":{"decision":"abort"}`) &&
 			strings.Contains(s, `"id":203,"result":{"permissions":{},"scope":"turn"}`) &&
-			strings.Contains(s, `"id":"204","error":{"code":-32000`)
+			strings.Contains(s, `"id":"204","error":{"code":-32000`) &&
+			strings.Contains(s, `"id":"205","result":{"action":"decline"}`)
 	})
 
 	// Must NOT emit a false TurnStatusFailed while the process is still alive.

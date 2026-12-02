@@ -53,7 +53,7 @@ func (s *Store) CreateSession(ctx context.Context, cmd domain.CreateSessionCmd) 
 		}
 
 		// Seam 1: create initial root stream in the same transaction.
-		if err := q.UpsertStream(ctx, db.UpsertStreamParams{
+		if _, err := q.UpsertStream(ctx, db.UpsertStreamParams{
 			ID:               rootStreamID(sessionID),
 			SessionID:        sessionID,
 			ParentStreamID:   "",

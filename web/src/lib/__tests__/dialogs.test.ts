@@ -15,6 +15,7 @@ import {
   SECRET_INPUT_BLOCKED_MESSAGE,
   validateUserInputAnswers,
 } from "../dialogs.js";
+import { inspectMCPElicitation, readMCPElicitationForm } from "../mcp-elicitation.js";
 
 function makeDialog(overrides: Partial<Dialog>): Dialog {
   return {
@@ -402,6 +403,84 @@ describe("dialogs helpers", () => {
 
       const options = extractConfirmDecisions(dialog);
       expect(options.map((o) => o.value)).toEqual(["accept", "decline"]);
+    });
+  });
+
+  it("shows all native file decisions and preserves a command's explicit allowlist", () => {
+    const file = makeDialog({
+      payloadJson: { itemId: "patch", availableDecisions: ["accept", "acceptForSession", "decline", "cancel"] },
+    });
+    expect(extractConfirmDecisions(file).map((option) => option.label)).toEqual([
+      "Accept", "Accept for session", "Decline", "Cancel",
+    ]);
+    const limited = makeDialog({
+      payloadJson: { itemId: "command", availableDecisions: ["cancel", "accept"] },
+    });
+    expect(extractConfirmDecisions(limited).map((option) => option.value)).toEqual(["cancel", "accept"]);
+    const empty = makeDialog({
+      payloadJson: { itemId: "command", availableDecisions: [] },
+      schemaJson: { properties: { decision: { enum: ["accept"] } } },
+    });
+    expect(extractConfirmDecisions(empty)).toEqual([]);
+    expect(buildDefaultRawDialogAnswer(empty)).toEqual({});
+  });
+
+  it("builds typed form content from controls, preserving choice values and false", () => {
+    const dialog = makeDialog({
+      kind: "mcp_elicitation",
+      payloadJson: {
+        serverName: "tracker",
+        mode: "form",
+        requestedSchema: {
+          type: "object",
+          properties: {
+            name: { type: "string", title: "Project name", minLength: 2 },
+            count: { type: "integer", minimum: 1 },
+            notify: { type: "boolean" },
+            color: { type: "string", oneOf: [{ const: "#00f", title: "Blue" }] },
+            labels: { type: "array", items: { type: "string", enum: ["one", "two"] }, minItems: 1 },
+            optional: { type: "string" },
+          },
+          required: ["name", "count", "labels"],
+        },
+      },
+    });
+    expect(classifyDialog(dialog)).toBe("mcp_elicitation");
+    const flow = inspectMCPElicitation(dialog);
+    expect(flow.mode).toBe("form");
+    if (flow.mode !== "form") throw new Error("expected form");
+    expect(flow.serverName).toBe("tracker");
+    expect(flow.fields.find((field) => field.name === "color")?.options).toEqual([
+      { label: "Blue", value: "#00f" },
+    ]);
+
+    const data = new FormData();
+    expect(readMCPElicitationForm(flow.fields, data)).toEqual({ error: "Project name is required." });
+    data.set("name", "Docs");
+    data.set("count", "1.5");
+    expect(readMCPElicitationForm(flow.fields, data)).toHaveProperty("error");
+    data.set("count", "2");
+    data.set("notify", "false");
+    data.set("color", "0");
+    data.append("labels", "1");
+    data.append("optional", "");
+    expect(readMCPElicitationForm(flow.fields, data)).toEqual({
+      content: { name: "Docs", count: 2, notify: false, color: "#00f", labels: ["two"] },
+    });
+  });
+
+  it("recognizes legacy MCP dialogs and exposes a checked URL and host without fields", () => {
+    const payloadJson = {
+      mode: "url", serverName: "tracker", url: "https://tracker.example/sign-in",
+    };
+    const dialog = makeDialog({ kind: "confirm", payloadJson });
+    expect(classifyDialog(dialog)).toBe("mcp_elicitation");
+    expect(inspectMCPElicitation(dialog)).toEqual({
+      mode: "url", serverName: "tracker", host: "tracker.example", href: payloadJson.url,
+    });
+    expect(buildDefaultRawDialogAnswer(dialog)).toEqual({ action: "decline" });
+    expect(inspectMCPElicitation(makeDialog({ payloadJson: { ...payloadJson, url: "file:///tmp/report" } }))).toEqual({
+      mode: "unsupported", serverName: "tracker",
     });
   });
 

@@ -269,8 +269,19 @@ func (s *Session) emitCollabAgentToolCall(ctx context.Context, streamID, turnID 
 		if receiverID == "" {
 			continue
 		}
-		st := mapSubagentStatus(item.Status, item.AgentsStates[receiverID].Status, completed)
-		s.registerSubagentStream(ctx, receiverID, streamID, item.ID, title, derefStr(item.Model), st)
+		status := mapSubagentStatus(item.AgentsStates[receiverID].Status)
+		if item.Tool == "spawnAgent" {
+			if status == "" {
+				// Failed spawn calls may name a target they did not create.
+				if mapToolStatus(item.Status, completed) == domain.ToolCallStatusFailed {
+					continue
+				}
+				status = domain.StreamStatusRunning
+			}
+			s.registerSubagentStream(ctx, receiverID, streamID, item.ID, title, derefStr(item.Model), status)
+		} else if status != "" {
+			s.registerSubagentStream(ctx, receiverID, streamID, "", "", "", status)
+		}
 	}
 
 	rawArgs := marshalCompact(map[string]any{
@@ -338,27 +349,18 @@ func mapToolStatus(status string, completed bool) domain.ToolCallStatus {
 	}
 }
 
-func mapSubagentStatus(itemStatus, agentStatus string, completed bool) domain.StreamStatus {
-	switch agentStatus {
-	case "completed":
-		return domain.StreamStatusCompleted
-	case "interrupted":
-		return domain.StreamStatusInterrupted
-	case "errored", "failed":
-		return domain.StreamStatusFailed
-	}
-	switch itemStatus {
-	case "failed":
-		return domain.StreamStatusFailed
-	case "interrupted":
-		return domain.StreamStatusInterrupted
-	case "completed":
-		return domain.StreamStatusCompleted
-	default:
-		if completed {
-			return domain.StreamStatusCompleted
-		}
+func mapSubagentStatus(status string) domain.StreamStatus {
+	switch status {
+	case "pendingInit", "running":
 		return domain.StreamStatusRunning
+	case "completed":
+		return domain.StreamStatusCompleted
+	case "interrupted", "shutdown":
+		return domain.StreamStatusInterrupted
+	case "errored", "failed", "notFound":
+		return domain.StreamStatusFailed
+	default:
+		return ""
 	}
 }
 

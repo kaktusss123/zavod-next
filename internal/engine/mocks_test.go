@@ -854,11 +854,17 @@ func (s *mockStore) cancelDialogLocked(requestID string) (domain.StreamEvent, er
 	return ev, nil
 }
 
-func (s *mockStore) UpsertStream(_ context.Context, st domain.Stream) error {
+func (s *mockStore) UpsertStream(_ context.Context, st domain.Stream) (*domain.StreamEvent, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.streams[st.ID] = st
-	return nil
+	if st.Role == domain.StreamRoleSubagent {
+		event := s.appendEventLocked(st.SessionID, st.ID, "", domain.StreamEventKindStream, domain.StreamLifecycleEventPayload{
+			Kind: domain.StreamEventKindStream, Stream: st,
+		})
+		return &event, nil
+	}
+	return nil, nil
 }
 
 func (s *mockStore) AppendEvents(_ context.Context, sessionID string, events []domain.NewStreamEvent) ([]domain.StreamEvent, error) {

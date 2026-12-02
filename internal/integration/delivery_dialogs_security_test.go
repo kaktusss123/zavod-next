@@ -148,6 +148,13 @@ func runIntegrationFakeCodex(scenario string) {
 			// Client response to server-initiated dialog request.
 			if msg.Method == "" && len(msg.ID) > 0 {
 				switch scenario {
+				case "native_forms_and_children":
+					if string(msg.ID) == `"form"` {
+						writeFrame(map[string]any{
+							"method": "turn/completed",
+							"params": json.RawMessage(`{"threadId":"child-a","turn":{"id":"child-turn","status":"completed","items":[],"error":null}}`),
+						})
+					}
 				case "dialogs_and_parallel_id_collision":
 					dialogResponses++
 					if dialogResponses == 3 {
@@ -247,6 +254,8 @@ func runIntegrationFakeCodex(scenario string) {
 				}
 
 				switch scenario {
+				case "native_forms_and_children":
+					writeNativeFormsAndChildren(writeFrame, threadID, msg.ID)
 				case "queue_and_native_turn_id":
 					nativeTurnID := fmt.Sprintf("native-turn-%d", turnCount)
 					writeFrame(map[string]any{
