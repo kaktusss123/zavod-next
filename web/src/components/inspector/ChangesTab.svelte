@@ -1,6 +1,6 @@
 <script lang="ts">
   import { ChevronDown, ChevronRight, FileText, RefreshCw } from "lucide-svelte";
-  import type { FileContent, Schemas } from "../../gen/client.js";
+  import type { FileContent, Schemas, WorkspaceDiff } from "../../gen/client.js";
   import type { SessionStore } from "../../stores/session.svelte.js";
   import Badge from "../ui/Badge.svelte";
   import Button from "../ui/Button.svelte";
@@ -14,13 +14,19 @@
 
   let { session }: Props = $props();
 
-  let files = $state<DiffFile[]>([]);
-  let truncated = $state(false);
-  let nextCursor = $state<string | undefined>(undefined);
   let projectFilter = $state<string>("");
+  let diffScope = $derived({
+    nodeId: session.activeNodeId,
+    sessionId: session.activeSessionId,
+    project: projectFilter,
+  });
+  let loadedDiff = $state.raw<{ scope: typeof diffScope; data: WorkspaceDiff } | null>(null);
+  let currentDiff = $derived(loadedDiff?.scope === diffScope ? loadedDiff.data : null);
+  let files = $derived(currentDiff?.files ?? []);
   let loading = $state(false);
   let error = $state<string | null>(null);
   let expandedPaths = $state<Record<string, boolean>>({});
+  let diffRequest = 0;
 
   // File viewer state
   let viewerOpen = $state(false);
@@ -28,36 +34,43 @@
   let viewerError = $state<string | null>(null);
   let viewerFile = $state<FileContent | null>(null);
   let viewerRequestedPath = $state("");
+  let viewerRequest = 0;
 
   async function loadDiff(append = false): Promise<void> {
-    if (!session.activeNodeId || !session.activeSessionId) {
-      files = [];
+    const scope = diffScope;
+    const previous = append ? currentDiff : null;
+    if (append && (loading || !previous?.nextCursor)) return;
+    const request = ++diffRequest;
+    const isCurrent = () => request === diffRequest && scope === diffScope;
+    error = null;
+    if (!scope.nodeId || !scope.sessionId) {
+      loadedDiff = null;
+      loading = false;
       return;
     }
     loading = true;
-    error = null;
     try {
       const res = await session.getLocalDiff({
-        ...(projectFilter ? { project: projectFilter } : {}),
-        ...(append && nextCursor ? { cursor: nextCursor } : {}),
+        ...(scope.project ? { project: scope.project } : {}),
+        ...(previous?.nextCursor ? { cursor: previous.nextCursor } : {}),
         limit: 50,
       });
-      if (!res) return;
-      files = append ? [...files, ...res.files] : res.files;
-      truncated = res.truncated;
-      nextCursor = res.nextCursor;
+      if (!res || !isCurrent()) return;
+      loadedDiff = {
+        scope,
+        data: previous ? { ...res, files: [...previous.files, ...res.files] } : res,
+      };
     } catch (err) {
-      error = err instanceof Error ? err.message : "Failed to load git diff";
+      if (isCurrent()) {
+        error = err instanceof Error ? err.message : "Failed to load git diff";
+      }
     } finally {
-      loading = false;
+      if (isCurrent()) loading = false;
     }
   }
 
   $effect(() => {
-    const key = `${session.activeNodeId ?? ""}:${session.activeSessionId ?? ""}:${projectFilter}`;
-    if (key) {
-      void loadDiff(false);
-    }
+    void loadDiff();
   });
 
   function fileKey(file: DiffFile): string {
@@ -73,6 +86,7 @@
   }
 
   async function openFile(file: DiffFile): Promise<void> {
+    const request = ++viewerRequest;
     const project = session.projects.find((p) => p.name === file.projectName);
     const reqPath = project
       ? `${project.canonicalPath.replace(/\/$/, "")}/${file.path}`
@@ -84,12 +98,21 @@
     viewerOpen = true;
     viewerLoading = true;
     try {
-      viewerFile = await session.readFile(reqPath);
+      const result = await session.readFile(reqPath);
+      if (request === viewerRequest) viewerFile = result;
     } catch (err) {
-      viewerError = err instanceof Error ? err.message : "Failed to read file";
+      if (request === viewerRequest) {
+        viewerError = err instanceof Error ? err.message : "Failed to read file";
+      }
     } finally {
-      viewerLoading = false;
+      if (request === viewerRequest) viewerLoading = false;
     }
+  }
+
+  function closeFile(): void {
+    viewerRequest += 1;
+    viewerOpen = false;
+    viewerLoading = false;
   }
 
   function statusTone(status: DiffFile["status"]): "online" | "warning" | "danger" | "accent" | "neutral" {
@@ -207,9 +230,9 @@
         </div>
       {/each}
 
-      {#if nextCursor || truncated}
+      {#if currentDiff?.nextCursor || currentDiff?.truncated}
         <div class="pt-1 text-center">
-          {#if nextCursor}
+          {#if currentDiff.nextCursor}
             <Button variant="secondary" size="xs" onclick={() => loadDiff(true)} disabled={loading}>
               Load more changes
             </Button>
@@ -228,5 +251,5 @@
   error={viewerError}
   file={viewerFile}
   requestedPath={viewerRequestedPath}
-  onClose={() => (viewerOpen = false)}
+  onClose={closeFile}
 />

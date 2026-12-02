@@ -24,20 +24,26 @@
   let error = $state<string | null>(null);
   let attachPath = $state("");
   let mutating = $state(false);
+  let refreshRequest = 0;
 
   async function refresh(): Promise<void> {
+    const request = ++refreshRequest;
+    error = null;
     if (!session.activeNodeId || !session.activeSessionId) {
       workspace = null;
+      loading = false;
       return;
     }
     loading = true;
-    error = null;
     try {
-      workspace = await session.inspectWorkspace();
+      const result = await session.inspectWorkspace();
+      if (request === refreshRequest) workspace = result;
     } catch (err) {
-      error = err instanceof Error ? err.message : "Failed to inspect workspace";
+      if (request === refreshRequest) {
+        error = err instanceof Error ? err.message : "Failed to inspect workspace";
+      }
     } finally {
-      loading = false;
+      if (request === refreshRequest) loading = false;
     }
   }
 
