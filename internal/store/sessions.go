@@ -1,0 +1,429 @@
+package store
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+
+	"github.com/google/uuid"
+
+	"github.com/kaktusss123/zavod-next/internal/domain"
+	"github.com/kaktusss123/zavod-next/internal/gen/db"
+)
+
+func (s *Store) CreateSession(ctx context.Context, cmd domain.CreateSessionCmd) (domain.CreateSessionResult, error) {
+	var res domain.CreateSessionResult
+
+	err := s.withWriterTx(ctx, func(q *db.Queries) error {
+		if cmd.CommandID != "" {
+			receipt, err := lookupReceiptTx(ctx, q, cmd.CommandID, opCreateSession, "", cmd.BodyHash)
+			if err != nil {
+				return err
+			}
+			if receipt != nil {
+				sess, err := s.sessionFromCreateReceiptTx(ctx, q, receipt)
+				if err != nil {
+					return err
+				}
+				res = domain.CreateSessionResult{
+					CommandID: cmd.CommandID,
+					Created:   false,
+					Session:   sess,
+					Event:     nil,
+				}
+				return nil
+			}
+		}
+
+		now := s.now()
+		nowStr := formatTime(now)
+		sessionID := cmd.SessionID
+		if sessionID == "" {
+			sessionID = uuid.NewString()
+		}
+
+		if err := q.InsertSession(ctx, db.InsertSessionParams{
+			ID:                     sessionID,
+			Title:                  cmd.Title,
+			Harness:                cmd.Harness,
+			NativeSessionID:        "",
+			WorkspaceDir:           cmd.WorkspaceDir,
+			ModelID:                cmd.ModelID,
+			ThinkingLevel:          cmd.ThinkingLevel,
+			PermissionMode:         cmd.PermissionMode,
+			Status:                 string(domain.SessionStatusIdle),
+			QueuePaused:            0,
+			ActiveLaunchID:         0,
+			SandboxRestartRequired: 0,
+			CreatedAt:              nowStr,
+			UpdatedAt:              nowStr,
+		}); err != nil {
+			return mapSQLiteErr(err, "insert session")
+		}
+
+		// Seam 1: create initial root stream in the same transaction.
+		if err := q.UpsertStream(ctx, db.UpsertStreamParams{
+			ID:               rootStreamID(sessionID),
+			SessionID:        sessionID,
+			ParentStreamID:   "",
+			ParentToolCallID: "",
+			Role:             string(domain.StreamRoleRoot),
+			Title:            cmd.Title,
+			Harness:          cmd.Harness,
+			ModelID:          cmd.ModelID,
+			Status:           string(domain.StreamStatusRunning),
+			StartedAt:        nowStr,
+		}); err != nil {
+			return mapSQLiteErr(err, "insert root stream")
+		}
+
+		for _, p := range cmd.Projects {
+			addedAt := p.AddedAt
+			if addedAt.IsZero() {
+				addedAt = now
+			}
+			kind := p.Kind
+			if kind == "" {
+				kind = domain.ProjectKindDir
+			}
+			if err := q.InsertSessionProject(ctx, db.InsertSessionProjectParams{
+				SessionID:       sessionID,
+				Name:            p.Name,
+				CanonicalPath:   p.CanonicalPath,
+				Kind:            string(kind),
+				AgentKitTaskRef: p.AgentKitTaskRef,
+				AddedAt:         formatTime(addedAt),
+			}); err != nil {
+				return mapSQLiteErr(err, "insert initial session project")
+			}
+		}
+
+		sess, err := getSessionTx(ctx, q, sessionID)
+		if err != nil {
+			return err
+		}
+
+		ev, err := s.appendEventTx(ctx, q, sessionID, rootStreamID(sessionID), "", domain.StreamEventKindSession, domain.SessionEventPayload{
+			Kind:    domain.StreamEventKindSession,
+			Action:  domain.SessionMutationUpdated,
+			Session: &sess,
+		}, now)
+		if err != nil {
+			return err
+		}
+
+		if cmd.CommandID != "" {
+			rawSess, err := json.Marshal(sess)
+			if err != nil {
+				return fmt.Errorf("marshal create session receipt: %w", err)
+			}
+			if err := q.InsertCommandReceipt(ctx, db.InsertCommandReceiptParams{
+				CommandID:  cmd.CommandID,
+				SessionID:  sessionID,
+				Operation:  opCreateSession,
+				TargetID:   "",
+				BodyHash:   cmd.BodyHash,
+				ResultJson: string(rawSess),
+				CreatedAt:  nowStr,
+			}); err != nil {
+				return mapSQLiteErr(err, "insert create session receipt")
+			}
+		}
+
+		res = domain.CreateSessionResult{
+			CommandID: cmd.CommandID,
+			Created:   true,
+			Session:   sess,
+			Event:     &ev,
+		}
+		return nil
+	})
+	return res, err
+}
+
+func (s *Store) GetSession(ctx context.Context, sessionID string) (domain.Session, error) {
+	return getSessionTx(ctx, db.New(s.readers), sessionID)
+}
+
+func (s *Store) ListShellSnapshot(ctx context.Context) (domain.ShellSnapshot, error) {
+	var snap domain.ShellSnapshot
+
+	err := s.withReaderTx(ctx, func(q *db.Queries) error {
+		meta, err := q.GetNodeMeta(ctx)
+		if err != nil {
+			return fmt.Errorf("get node meta: %w", err)
+		}
+		maxEventSeq, err := q.GetMaxStreamEventSeq(ctx)
+		if err != nil {
+			return fmt.Errorf("get max stream event seq: %w", err)
+		}
+		seq := max(meta.LastSeq, maxEventSeq)
+
+		rows, err := q.ListShellSessions(ctx)
+		if err != nil {
+			return fmt.Errorf("list shell sessions: %w", err)
+		}
+
+		items := make([]domain.SessionSummary, 0, len(rows))
+		for _, r := range rows {
+			summary, err := shellSummaryFromRow(meta.NodeID, r)
+			if err != nil {
+				return err
+			}
+			items = append(items, summary)
+		}
+
+		snap = domain.ShellSnapshot{
+			NodeID:    meta.NodeID,
+			NodeEpoch: meta.NodeEpoch,
+			Seq:       seq,
+			Items:     items,
+		}
+		return nil
+	})
+	return snap, err
+}
+
+func (s *Store) PatchSession(ctx context.Context, cmd domain.PatchSessionCmd) (domain.Session, domain.StreamEvent, error) {
+	var (
+		sess domain.Session
+		ev   domain.StreamEvent
+	)
+
+	err := s.withWriterTx(ctx, func(q *db.Queries) error {
+		current, err := getSessionTx(ctx, q, cmd.SessionID)
+		if err != nil {
+			return err
+		}
+
+		now := s.now()
+		if cmd.Title != nil {
+			current.Title = *cmd.Title
+		}
+		if cmd.ModelID != nil {
+			current.ModelID = *cmd.ModelID
+		}
+		if cmd.ThinkingLevel != nil {
+			current.ThinkingLevel = *cmd.ThinkingLevel
+		}
+		if cmd.PermissionMode != nil {
+			current.PermissionMode = *cmd.PermissionMode
+		}
+		if cmd.Archived != nil {
+			if *cmd.Archived {
+				if current.ArchivedAt == nil {
+					t := now
+					current.ArchivedAt = &t
+				}
+			} else {
+				current.ArchivedAt = nil
+			}
+		}
+
+		affected, err := q.UpdateSessionMeta(ctx, db.UpdateSessionMetaParams{
+			Title:          current.Title,
+			ModelID:        current.ModelID,
+			ThinkingLevel:  current.ThinkingLevel,
+			PermissionMode: current.PermissionMode,
+			ArchivedAt:     ptrTimeToNull(current.ArchivedAt),
+			UpdatedAt:      formatTime(now),
+			ID:             cmd.SessionID,
+		})
+		if err != nil {
+			return mapSQLiteErr(err, "update session meta")
+		}
+		if affected == 0 {
+			return fmt.Errorf("patch session %q: %w", cmd.SessionID, domain.ErrNotFound)
+		}
+
+		sess, err = getSessionTx(ctx, q, cmd.SessionID)
+		if err != nil {
+			return err
+		}
+
+		ev, err = s.appendEventTx(ctx, q, cmd.SessionID, rootStreamID(cmd.SessionID), "", domain.StreamEventKindSession, domain.SessionEventPayload{
+			Kind:    domain.StreamEventKindSession,
+			Action:  domain.SessionMutationUpdated,
+			Session: &sess,
+		}, now)
+		return err
+	})
+	return sess, ev, err
+}
+
+func (s *Store) UpdateSessionRuntime(
+	ctx context.Context,
+	sessionID string,
+	status domain.SessionStatus,
+	nativeSessionID *string,
+) (domain.Session, domain.StreamEvent, error) {
+	var (
+		sess domain.Session
+		ev   domain.StreamEvent
+	)
+
+	err := s.withWriterTx(ctx, func(q *db.Queries) error {
+		current, err := getSessionTx(ctx, q, sessionID)
+		if err != nil {
+			return err
+		}
+
+		nativeID := current.NativeSessionID
+		if nativeSessionID != nil {
+			nativeID = *nativeSessionID
+		}
+
+		now := s.now()
+		affected, err := q.UpdateSessionRuntime(ctx, db.UpdateSessionRuntimeParams{
+			Status:          string(status),
+			NativeSessionID: nativeID,
+			UpdatedAt:       formatTime(now),
+			ID:              sessionID,
+		})
+		if err != nil {
+			return mapSQLiteErr(err, "update session runtime")
+		}
+		if affected == 0 {
+			return fmt.Errorf("update session runtime %q: %w", sessionID, domain.ErrNotFound)
+		}
+
+		sess, err = getSessionTx(ctx, q, sessionID)
+		if err != nil {
+			return err
+		}
+
+		ev, err = s.appendEventTx(ctx, q, sessionID, rootStreamID(sessionID), "", domain.StreamEventKindSession, domain.SessionEventPayload{
+			Kind:    domain.StreamEventKindSession,
+			Action:  domain.SessionMutationUpdated,
+			Session: &sess,
+		}, now)
+		return err
+	})
+	return sess, ev, err
+}
+
+func (s *Store) DeleteSession(ctx context.Context, sessionID string) (domain.DeleteResult, error) {
+	var res domain.DeleteResult
+
+	err := s.withWriterTx(ctx, func(q *db.Queries) error {
+		affected, err := q.DeleteSessionByID(ctx, sessionID)
+		if err != nil {
+			return mapSQLiteErr(err, "delete session")
+		}
+		if affected == 0 {
+			return fmt.Errorf("delete session %q: %w", sessionID, domain.ErrNotFound)
+		}
+
+		seq, err := q.IncrementLastSeq(ctx)
+		if err != nil {
+			return fmt.Errorf("increment seq after delete: %w", err)
+		}
+
+		res = domain.DeleteResult{
+			SessionID: sessionID,
+			Deleted:   true,
+			Seq:       seq,
+		}
+		return nil
+	})
+	return res, err
+}
+
+func (s *Store) sessionFromCreateReceiptTx(
+	ctx context.Context,
+	q *db.Queries,
+	receipt *domain.CommandReceipt,
+) (domain.Session, error) {
+	if receipt.SessionID != "" {
+		sess, err := getSessionTx(ctx, q, receipt.SessionID)
+		if err == nil {
+			return sess, nil
+		}
+		if !errors.Is(err, domain.ErrNotFound) {
+			return domain.Session{}, err
+		}
+	}
+	var sess domain.Session
+	if err := json.Unmarshal(receipt.ResultJSON, &sess); err != nil {
+		return domain.Session{}, fmt.Errorf("unmarshal create session receipt: %w", err)
+	}
+	return sess, nil
+}
+
+func getSessionTx(ctx context.Context, q *db.Queries, sessionID string) (domain.Session, error) {
+	row, err := q.GetSessionByID(ctx, sessionID)
+	if err != nil {
+		return domain.Session{}, mapSQLiteErr(err, "get session")
+	}
+	return sessionFromRow(row)
+}
+
+func sessionFromRow(r db.GetSessionByIDRow) (domain.Session, error) {
+	createdAt, err := parseTime(r.CreatedAt)
+	if err != nil {
+		return domain.Session{}, fmt.Errorf("parse session created_at: %w", err)
+	}
+	updatedAt, err := parseTime(r.UpdatedAt)
+	if err != nil {
+		return domain.Session{}, fmt.Errorf("parse session updated_at: %w", err)
+	}
+	archivedAt, err := nullTimeToPtr(r.ArchivedAt)
+	if err != nil {
+		return domain.Session{}, fmt.Errorf("parse session archived_at: %w", err)
+	}
+	deletedAt, err := nullTimeToPtr(r.DeletedAt)
+	if err != nil {
+		return domain.Session{}, fmt.Errorf("parse session deleted_at: %w", err)
+	}
+
+	return domain.Session{
+		ID:                     r.ID,
+		Title:                  r.Title,
+		Harness:                r.Harness,
+		NativeSessionID:        r.NativeSessionID,
+		WorkspaceDir:           r.WorkspaceDir,
+		ModelID:                r.ModelID,
+		ThinkingLevel:          r.ThinkingLevel,
+		PermissionMode:         r.PermissionMode,
+		Status:                 domain.SessionStatus(r.Status),
+		QueuePaused:            r.QueuePaused != 0,
+		ActiveLaunchID:         r.ActiveLaunchID,
+		HasUncertain:           r.HasUncertain != 0,
+		SandboxRestartRequired: r.SandboxRestartRequired != 0,
+		ArchivedAt:             archivedAt,
+		DeletedAt:              deletedAt,
+		CreatedAt:              createdAt,
+		UpdatedAt:              updatedAt,
+	}, nil
+}
+
+func shellSummaryFromRow(nodeID string, r db.ListShellSessionsRow) (domain.SessionSummary, error) {
+	createdAt, err := parseTime(r.CreatedAt)
+	if err != nil {
+		return domain.SessionSummary{}, fmt.Errorf("parse summary created_at: %w", err)
+	}
+	updatedAt, err := parseTime(r.UpdatedAt)
+	if err != nil {
+		return domain.SessionSummary{}, fmt.Errorf("parse summary updated_at: %w", err)
+	}
+	archivedAt, err := nullTimeToPtr(r.ArchivedAt)
+	if err != nil {
+		return domain.SessionSummary{}, fmt.Errorf("parse summary archived_at: %w", err)
+	}
+
+	return domain.SessionSummary{
+		ID:                  r.ID,
+		NodeID:              nodeID,
+		Title:               r.Title,
+		Harness:             r.Harness,
+		Status:              domain.SessionStatus(r.Status),
+		QueuePaused:         r.QueuePaused != 0,
+		HasUncertain:        r.HasUncertain != 0,
+		PendingDialogsCount: int(r.PendingDialogsCount),
+		QueuedCount:         int(r.QueuedCount),
+		ArchivedAt:          archivedAt,
+		CreatedAt:           createdAt,
+		UpdatedAt:           updatedAt,
+	}, nil
+}

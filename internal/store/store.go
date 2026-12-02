@@ -1,0 +1,453 @@
+package store
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/url"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/pressly/goose/v3"
+	sqlite "modernc.org/sqlite"
+
+	"github.com/kaktusss123/zavod-next/internal/domain"
+	"github.com/kaktusss123/zavod-next/internal/gen/db"
+	"github.com/kaktusss123/zavod-next/migrations"
+)
+
+const (
+	sqliteConstraintUnique     = 2067
+	sqliteConstraintPrimaryKey = 1555
+	sqliteConstraintForeignKey = 787
+
+	opCreateSession  = "create_session"
+	opSubmitInput    = "submit_input"
+	opEnqueueMessage = "enqueue_message"
+	opRespondDialog  = "respond_dialog"
+)
+
+var (
+	_ domain.Store         = (*Store)(nil)
+	_ domain.AuthPeerStore = (*Store)(nil)
+)
+
+// Option configures Store creation in Open.
+type Option func(*openConfig)
+
+type openConfig struct {
+	nodeID     string
+	nodeEpoch  string
+	maxReaders int
+	clock      func() time.Time
+}
+
+// WithNodeID sets the initial node_id used when initializing a fresh database.
+func WithNodeID(id string) Option {
+	return func(c *openConfig) {
+		c.nodeID = id
+	}
+}
+
+// WithNodeEpoch sets the initial node_epoch used when initializing a fresh database.
+func WithNodeEpoch(epoch string) Option {
+	return func(c *openConfig) {
+		c.nodeEpoch = epoch
+	}
+}
+
+// WithMaxReaders overrides the reader pool size (default max(4, NumCPU)).
+func WithMaxReaders(n int) Option {
+	return func(c *openConfig) {
+		if n > 0 {
+			c.maxReaders = n
+		}
+	}
+}
+
+// WithClock overrides the clock used for timestamps (primarily for tests).
+func WithClock(fn func() time.Time) Option {
+	return func(c *openConfig) {
+		if fn != nil {
+			c.clock = fn
+		}
+	}
+}
+
+// Store is the SQLite WAL persistence adapter implementing domain.Store and domain.AuthPeerStore.
+type Store struct {
+	writer  *sql.DB
+	readers *sql.DB
+	clock   func() time.Time
+}
+
+// Open opens a SQLite WAL database with separated 1-writer and N-reader pools,
+// runs embedded Goose migrations, and ensures node_meta is initialized.
+func Open(ctx context.Context, path string, opts ...Option) (*Store, error) {
+	if strings.TrimSpace(path) == "" {
+		return nil, fmt.Errorf("%w: empty database path", domain.ErrBadRequest)
+	}
+
+	cfg := openConfig{
+		maxReaders: max(4, runtime.NumCPU()),
+		clock:      func() time.Time { return time.Now().UTC() },
+	}
+	for _, opt := range opts {
+		if opt != nil {
+			opt(&cfg)
+		}
+	}
+
+	writerDSN, readerDSN, err := buildDSNs(path)
+	if err != nil {
+		return nil, err
+	}
+
+	writerDB, err := sql.Open("sqlite", writerDSN)
+	if err != nil {
+		return nil, fmt.Errorf("open writer db: %w", err)
+	}
+	writerDB.SetMaxOpenConns(1)
+	writerDB.SetMaxIdleConns(1)
+	writerDB.SetConnMaxLifetime(0)
+
+	if err := writerDB.PingContext(ctx); err != nil {
+		_ = writerDB.Close()
+		return nil, fmt.Errorf("ping writer db: %w", err)
+	}
+
+	if err := runMigrations(ctx, writerDB); err != nil {
+		_ = writerDB.Close()
+		return nil, fmt.Errorf("run migrations: %w", err)
+	}
+
+	s := &Store{
+		writer: writerDB,
+		clock:  cfg.clock,
+	}
+
+	if err := s.initNodeMeta(ctx, cfg.nodeID, cfg.nodeEpoch); err != nil {
+		_ = writerDB.Close()
+		return nil, fmt.Errorf("init node meta: %w", err)
+	}
+
+	readerDB, err := sql.Open("sqlite", readerDSN)
+	if err != nil {
+		_ = writerDB.Close()
+		return nil, fmt.Errorf("open reader db: %w", err)
+	}
+	readerDB.SetMaxOpenConns(cfg.maxReaders)
+	readerDB.SetMaxIdleConns(cfg.maxReaders)
+	readerDB.SetConnMaxLifetime(0)
+
+	if err := readerDB.PingContext(ctx); err != nil {
+		_ = readerDB.Close()
+		_ = writerDB.Close()
+		return nil, fmt.Errorf("ping reader db: %w", err)
+	}
+
+	s.readers = readerDB
+	return s, nil
+}
+
+// Close closes both reader and writer connection pools.
+func (s *Store) Close() error {
+	var errs []error
+	if s.readers != nil {
+		if err := s.readers.Close(); err != nil {
+			errs = append(errs, fmt.Errorf("close readers: %w", err))
+		}
+	}
+	if s.writer != nil {
+		if err := s.writer.Close(); err != nil {
+			errs = append(errs, fmt.Errorf("close writer: %w", err))
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// NodeMeta returns the persistent node identity and epoch metadata.
+func (s *Store) NodeMeta(ctx context.Context) (domain.NodeMeta, error) {
+	q := db.New(s.readers)
+	row, err := q.GetNodeMeta(ctx)
+	if err != nil {
+		return domain.NodeMeta{}, fmt.Errorf("get node meta: %w", err)
+	}
+	createdAt, err := parseTime(row.CreatedAt)
+	if err != nil {
+		return domain.NodeMeta{}, fmt.Errorf("parse node_meta created_at: %w", err)
+	}
+	return domain.NodeMeta{
+		NodeID:    row.NodeID,
+		NodeEpoch: row.NodeEpoch,
+		CreatedAt: createdAt,
+	}, nil
+}
+
+func (s *Store) initNodeMeta(ctx context.Context, nodeID, nodeEpoch string) error {
+	if nodeID == "" {
+		nodeID = uuid.NewString()
+	}
+	if nodeEpoch == "" {
+		nodeEpoch = uuid.NewString()
+	}
+	return s.withWriterTx(ctx, func(q *db.Queries) error {
+		return q.InitNodeMeta(ctx, db.InitNodeMetaParams{
+			NodeID:    nodeID,
+			NodeEpoch: nodeEpoch,
+			CreatedAt: formatTime(s.now()),
+		})
+	})
+}
+
+func (s *Store) now() time.Time {
+	return s.clock().UTC()
+}
+
+func (s *Store) withWriterTx(ctx context.Context, fn func(q *db.Queries) error) error {
+	tx, err := s.writer.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin write tx: %w", err)
+	}
+	defer func() {
+		_ = tx.Rollback()
+	}()
+
+	if err := fn(db.New(tx)); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit write tx: %w", err)
+	}
+	return nil
+}
+
+func (s *Store) withReaderTx(ctx context.Context, fn func(q *db.Queries) error) error {
+	tx, err := s.readers.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return fmt.Errorf("begin read tx: %w", err)
+	}
+	defer func() {
+		_ = tx.Rollback()
+	}()
+
+	return fn(db.New(tx))
+}
+
+func (s *Store) appendEventTx(
+	ctx context.Context,
+	q *db.Queries,
+	sessionID, streamID, turnID string,
+	kind domain.StreamEventKind,
+	payload any,
+	createdAt time.Time,
+) (domain.StreamEvent, error) {
+	seq, err := q.IncrementLastSeq(ctx)
+	if err != nil {
+		return domain.StreamEvent{}, fmt.Errorf("increment last seq: %w", err)
+	}
+	raw, err := marshalPayload(payload)
+	if err != nil {
+		return domain.StreamEvent{}, fmt.Errorf("marshal event payload: %w", err)
+	}
+	resolvedStream := resolveStreamID(sessionID, streamID)
+	if createdAt.IsZero() {
+		createdAt = s.now()
+	}
+	if err := q.InsertStreamEvent(ctx, db.InsertStreamEventParams{
+		Seq:         seq,
+		SessionID:   sessionID,
+		StreamID:    resolvedStream,
+		TurnID:      turnID,
+		Kind:        string(kind),
+		PayloadJson: string(raw),
+		CreatedAt:   formatTime(createdAt),
+	}); err != nil {
+		return domain.StreamEvent{}, mapSQLiteErr(err, "insert stream event")
+	}
+
+	return domain.StreamEvent{
+		Seq:         seq,
+		SessionID:   sessionID,
+		StreamID:    resolvedStream,
+		TurnID:      turnID,
+		Kind:        kind,
+		PayloadJSON: raw,
+		CreatedAt:   createdAt.UTC(),
+	}, nil
+}
+
+func buildDSNs(path string) (writerDSN, readerDSN string, err error) {
+	commonPragmas := "_pragma=busy_timeout(5000)&_pragma=foreign_keys(ON)&_pragma=synchronous(NORMAL)"
+	if path == ":memory:" {
+		name := "zavod-mem-" + uuid.NewString()
+		base := "file:" + name + "?mode=memory&cache=shared&" + commonPragmas
+		return base + "&_txlock=immediate", base + "&_pragma=query_only(ON)", nil
+	}
+
+	if !strings.HasPrefix(path, "file:") {
+		dir := filepath.Dir(path)
+		if dir != "" && dir != "." {
+			if mkErr := os.MkdirAll(dir, 0o755); mkErr != nil {
+				return "", "", fmt.Errorf("create db directory %q: %w", dir, mkErr)
+			}
+		}
+		u := &url.URL{
+			Scheme: "file",
+			Path:   filepath.ToSlash(path),
+		}
+		base := u.String() + "?" + commonPragmas + "&_pragma=journal_mode(WAL)"
+		return base + "&_txlock=immediate", base + "&_pragma=query_only(ON)", nil
+	}
+
+	sep := "?"
+	if strings.Contains(path, "?") {
+		sep = "&"
+	}
+	base := path + sep + commonPragmas + "&_pragma=journal_mode(WAL)"
+	return base + "&_txlock=immediate", base + "&_pragma=query_only(ON)", nil
+}
+
+func runMigrations(ctx context.Context, writerDB *sql.DB) error {
+	provider, err := goose.NewProvider(goose.DialectSQLite3, writerDB, migrations.FS)
+	if err != nil {
+		return fmt.Errorf("create goose provider: %w", err)
+	}
+	if _, err := provider.Up(ctx); err != nil {
+		return fmt.Errorf("apply goose migrations: %w", err)
+	}
+	return nil
+}
+
+func rootStreamID(sessionID string) string {
+	return sessionID + ":root"
+}
+
+func resolveStreamID(sessionID, streamID string) string {
+	if streamID == "" || streamID == "root" {
+		return rootStreamID(sessionID)
+	}
+	return streamID
+}
+
+func formatTime(t time.Time) string {
+	return t.UTC().Format(time.RFC3339Nano)
+}
+
+func parseTime(raw string) (time.Time, error) {
+	t, err := time.Parse(time.RFC3339Nano, raw)
+	if err != nil {
+		return time.Time{}, err
+	}
+	return t.UTC(), nil
+}
+
+func nullTimeToPtr(ns sql.NullString) (*time.Time, error) {
+	if !ns.Valid || ns.String == "" {
+		return nil, nil
+	}
+	t, err := parseTime(ns.String)
+	if err != nil {
+		return nil, err
+	}
+	return &t, nil
+}
+
+func ptrTimeToNull(t *time.Time) sql.NullString {
+	if t == nil {
+		return sql.NullString{}
+	}
+	return sql.NullString{String: formatTime(*t), Valid: true}
+}
+
+func boolToInt64(v bool) int64 {
+	if v {
+		return 1
+	}
+	return 0
+}
+
+func marshalPayload(payload any) (json.RawMessage, error) {
+	if raw, ok := payload.(json.RawMessage); ok {
+		if len(raw) == 0 {
+			return json.RawMessage(`{}`), nil
+		}
+		return raw, nil
+	}
+	b, err := json.Marshal(payload)
+	if err != nil {
+		return nil, err
+	}
+	return json.RawMessage(b), nil
+}
+
+func normalizeJSONObject(raw json.RawMessage) string {
+	if len(raw) == 0 {
+		return "{}"
+	}
+	return string(raw)
+}
+
+func marshalAttachments(items []domain.AttachmentRef) (string, error) {
+	if len(items) == 0 {
+		return "[]", nil
+	}
+	b, err := json.Marshal(items)
+	if err != nil {
+		return "", err
+	}
+	return string(b), nil
+}
+
+func unmarshalAttachments(raw string) ([]domain.AttachmentRef, error) {
+	if raw == "" || raw == "[]" || raw == "null" {
+		return []domain.AttachmentRef{}, nil
+	}
+	var out []domain.AttachmentRef
+	if err := json.Unmarshal([]byte(raw), &out); err != nil {
+		return nil, err
+	}
+	if out == nil {
+		out = []domain.AttachmentRef{}
+	}
+	return out, nil
+}
+
+func isUniqueConstraintErr(err error) bool {
+	var se *sqlite.Error
+	if errors.As(err, &se) {
+		code := se.Code()
+		return code == sqliteConstraintUnique || code == sqliteConstraintPrimaryKey
+	}
+	return false
+}
+
+func isForeignKeyErr(err error) bool {
+	var se *sqlite.Error
+	if errors.As(err, &se) {
+		return se.Code() == sqliteConstraintForeignKey
+	}
+	return false
+}
+
+func mapSQLiteErr(err error, op string) error {
+	if err == nil {
+		return nil
+	}
+	if errors.Is(err, sql.ErrNoRows) {
+		return fmt.Errorf("%s: %w", op, domain.ErrNotFound)
+	}
+	if isUniqueConstraintErr(err) {
+		return fmt.Errorf("%s: %w", op, domain.ErrConflict)
+	}
+	if isForeignKeyErr(err) {
+		return fmt.Errorf("%s: %w", op, domain.ErrNotFound)
+	}
+	return fmt.Errorf("%s: %w", op, err)
+}

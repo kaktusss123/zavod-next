@@ -1,0 +1,517 @@
+package store
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/kaktusss123/zavod-next/internal/domain"
+)
+
+func openTestStore(t *testing.T, opts ...Option) *Store {
+	t.Helper()
+	dbPath := filepath.Join(t.TempDir(), "zavod.sqlite")
+	s, err := Open(context.Background(), dbPath, opts...)
+	if err != nil {
+		t.Fatalf("Open(%q): %v", dbPath, err)
+	}
+	t.Cleanup(func() {
+		if err := s.Close(); err != nil {
+			t.Errorf("Close(): %v", err)
+		}
+	})
+	return s
+}
+
+func TestOpenPragmasAndNodeMeta(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	s := openTestStore(t, WithNodeID("node-local-1"), WithNodeEpoch("epoch-1"))
+
+	meta, err := s.NodeMeta(ctx)
+	if err != nil {
+		t.Fatalf("NodeMeta: %v", err)
+	}
+	if meta.NodeID != "node-local-1" || meta.NodeEpoch != "epoch-1" {
+		t.Fatalf("unexpected node meta: %+v", meta)
+	}
+
+	var journalMode string
+	if err := s.writer.QueryRowContext(ctx, "PRAGMA journal_mode").Scan(&journalMode); err != nil {
+		t.Fatalf("PRAGMA journal_mode: %v", err)
+	}
+	if journalMode != "wal" {
+		t.Fatalf("expected journal_mode=wal, got %q", journalMode)
+	}
+
+	var fk int
+	if err := s.writer.QueryRowContext(ctx, "PRAGMA foreign_keys").Scan(&fk); err != nil {
+		t.Fatalf("PRAGMA foreign_keys: %v", err)
+	}
+	if fk != 1 {
+		t.Fatalf("expected foreign_keys=1, got %d", fk)
+	}
+
+	var busyTimeout int
+	if err := s.writer.QueryRowContext(ctx, "PRAGMA busy_timeout").Scan(&busyTimeout); err != nil {
+		t.Fatalf("PRAGMA busy_timeout: %v", err)
+	}
+	if busyTimeout != 5000 {
+		t.Fatalf("expected busy_timeout=5000, got %d", busyTimeout)
+	}
+
+	var syncMode int
+	if err := s.writer.QueryRowContext(ctx, "PRAGMA synchronous").Scan(&syncMode); err != nil {
+		t.Fatalf("PRAGMA synchronous: %v", err)
+	}
+	if syncMode != 1 { // NORMAL = 1
+		t.Fatalf("expected synchronous=1 (NORMAL), got %d", syncMode)
+	}
+}
+
+func TestCreateSessionIdempotencyRootStreamAndProjects(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	s := openTestStore(t)
+
+	cmd := domain.CreateSessionCmd{
+		CommandID:      "cmd-create-1",
+		BodyHash:       "hash-create-1",
+		SessionID:      "sess-1",
+		Title:          "Pilot Task",
+		Harness:        "pi",
+		WorkspaceDir:   "/tmp/sess-1",
+		ModelID:        "sonnet",
+		ThinkingLevel:  "high",
+		PermissionMode: "default",
+		Projects: []domain.ProjectRef{
+			{
+				Name:            "zavod-next",
+				CanonicalPath:   "/repos/zavod-next",
+				Kind:            domain.ProjectKindRepo,
+				AgentKitTaskRef: "TASK-1",
+			},
+		},
+	}
+
+	res1, err := s.CreateSession(ctx, cmd)
+	if err != nil {
+		t.Fatalf("CreateSession #1: %v", err)
+	}
+	if !res1.Created || res1.Event == nil || res1.Session.ID != "sess-1" {
+		t.Fatalf("unexpected CreateSession #1 result: %+v", res1)
+	}
+	if res1.Event.StreamID != "sess-1:root" {
+		t.Fatalf("expected root stream id sess-1:root, got %q", res1.Event.StreamID)
+	}
+
+	// Idempotent replay with same CommandID + BodyHash (even with different SessionID).
+	replayCmd := cmd
+	replayCmd.SessionID = "sess-other"
+	res2, err := s.CreateSession(ctx, replayCmd)
+	if err != nil {
+		t.Fatalf("CreateSession replay: %v", err)
+	}
+	if res2.Created || res2.Event != nil || res2.Session.ID != "sess-1" {
+		t.Fatalf("unexpected replay result: %+v", res2)
+	}
+
+	// Conflict with same CommandID + different BodyHash.
+	conflictCmd := cmd
+	conflictCmd.BodyHash = "hash-different"
+	if _, err := s.CreateSession(ctx, conflictCmd); !errors.Is(err, domain.ErrConflict) {
+		t.Fatalf("expected ErrConflict on body_hash mismatch, got %v", err)
+	}
+
+	// Snapshot must include root stream, initial event, and initial project.
+	snap, err := s.ReadSessionSnapshot(ctx, "sess-1")
+	if err != nil {
+		t.Fatalf("ReadSessionSnapshot: %v", err)
+	}
+	if len(snap.Streams) != 1 || snap.Streams[0].ID != "sess-1:root" || snap.Streams[0].Role != domain.StreamRoleRoot {
+		t.Fatalf("unexpected streams in snapshot: %+v", snap.Streams)
+	}
+	if len(snap.Events) != 1 || snap.Events[0].Seq != res1.Event.Seq {
+		t.Fatalf("unexpected events in snapshot: %+v", snap.Events)
+	}
+	if len(snap.Projects) != 1 || snap.Projects[0].Name != "zavod-next" {
+		t.Fatalf("unexpected projects in snapshot: %+v", snap.Projects)
+	}
+	if snap.Seq != res1.Event.Seq {
+		t.Fatalf("expected snapshot seq=%d, got %d", res1.Event.Seq, snap.Seq)
+	}
+}
+
+func TestDeleteSessionCascadesAllDependentTables(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	s := openTestStore(t)
+
+	// Create session A (to be deleted) and session B (must survive untouched).
+	for _, id := range []string{"sess-a", "sess-b"} {
+		_, err := s.CreateSession(ctx, domain.CreateSessionCmd{
+			CommandID: "cmd-create-" + id,
+			BodyHash:  "hash-" + id,
+			SessionID: id,
+			Title:     "Session " + id,
+			Harness:   "codex",
+		})
+		if err != nil {
+			t.Fatalf("CreateSession %s: %v", id, err)
+		}
+
+		res, err := s.ReserveLaunch(ctx, id)
+		if err != nil {
+			t.Fatalf("ReserveLaunch %s: %v", id, err)
+		}
+		valid, err := s.RecordRuntimeLease(ctx, res, domain.RuntimeLease{
+			SessionID:       id,
+			LaunchAttemptID: res.LaunchAttemptID,
+			PID:             1234,
+			PGID:            1234,
+		})
+		if err != nil || !valid {
+			t.Fatalf("RecordRuntimeLease %s: valid=%v err=%v", id, valid, err)
+		}
+
+		if _, _, err := s.AttachProject(ctx, id, domain.ProjectRef{
+			Name:          "proj-" + id,
+			CanonicalPath: "/repos/" + id,
+			Kind:          domain.ProjectKindRepo,
+		}); err != nil {
+			t.Fatalf("AttachProject %s: %v", id, err)
+		}
+
+		if err := s.UpsertStream(ctx, domain.Stream{
+			ID:             id + ":sub-1",
+			SessionID:      id,
+			ParentStreamID: id + ":root",
+			Role:           domain.StreamRoleSubagent,
+			Title:          "Subagent",
+			Harness:        "codex",
+			Status:         domain.StreamStatusRunning,
+		}); err != nil {
+			t.Fatalf("UpsertStream %s: %v", id, err)
+		}
+
+		if _, err := s.AppendEvents(ctx, id, []domain.NewStreamEvent{
+			{
+				StreamID:    "root",
+				TurnID:      "turn-1",
+				Kind:        domain.StreamEventKindThinking,
+				PayloadJSON: json.RawMessage(`{"kind":"thinking","text":"hmm"}`),
+			},
+		}); err != nil {
+			t.Fatalf("AppendEvents %s: %v", id, err)
+		}
+
+		if _, _, _, err := s.EnqueueMessage(ctx, domain.EnqueueCmd{
+			CommandID: "cmd-enq-" + id,
+			BodyHash:  "hash-enq-" + id,
+			SessionID: id,
+			Text:      "queued " + id,
+		}); err != nil {
+			t.Fatalf("EnqueueMessage %s: %v", id, err)
+		}
+
+		if _, err := s.BeginDirectInput(ctx, domain.BeginDirectInputReq{
+			CommandID: "cmd-inp-" + id,
+			BodyHash:  "hash-inp-" + id,
+			SessionID: id,
+			StreamID:  "",
+			TurnID:    "turn-1",
+			Mode:      domain.InputModeSend,
+			Text:      "direct " + id,
+		}); err != nil {
+			t.Fatalf("BeginDirectInput %s: %v", id, err)
+		}
+
+		if _, err := s.OpenDialog(ctx, domain.Dialog{
+			RequestID:   "dlg-" + id,
+			SessionID:   id,
+			StreamID:    "root",
+			Kind:        "confirm",
+			SchemaJSON:  json.RawMessage(`{}`),
+			PayloadJSON: json.RawMessage(`{"prompt":"ok?"}`),
+		}); err != nil {
+			t.Fatalf("OpenDialog %s: %v", id, err)
+		}
+	}
+
+	shellBefore, err := s.ListShellSnapshot(ctx)
+	if err != nil {
+		t.Fatalf("ListShellSnapshot before delete: %v", err)
+	}
+	if len(shellBefore.Items) != 2 {
+		t.Fatalf("expected 2 sessions before delete, got %d", len(shellBefore.Items))
+	}
+
+	delRes, err := s.DeleteSession(ctx, "sess-a")
+	if err != nil {
+		t.Fatalf("DeleteSession: %v", err)
+	}
+	if !delRes.Deleted || delRes.SessionID != "sess-a" || delRes.Seq <= shellBefore.Seq {
+		t.Fatalf("unexpected DeleteResult: %+v (before seq=%d)", delRes, shellBefore.Seq)
+	}
+
+	// Verify 0 rows for sess-a across all dependent tables.
+	tables := []struct {
+		table string
+		col   string
+	}{
+		{"sessions", "id"},
+		{"runtime_leases", "session_id"},
+		{"session_projects", "session_id"},
+		{"streams", "session_id"},
+		{"stream_events", "session_id"},
+		{"queued_messages", "session_id"},
+		{"dialogs", "session_id"},
+		{"delivery_attempts", "session_id"},
+		{"command_receipts", "session_id"},
+	}
+	for _, tc := range tables {
+		var count int
+		q := "SELECT COUNT(*) FROM " + tc.table + " WHERE " + tc.col + " = ?"
+		if err := s.readers.QueryRowContext(ctx, q, "sess-a").Scan(&count); err != nil {
+			t.Fatalf("count %s for sess-a: %v", tc.table, err)
+		}
+		if count != 0 {
+			t.Fatalf("expected 0 rows in %s for deleted sess-a, got %d", tc.table, count)
+		}
+
+		var countB int
+		if err := s.readers.QueryRowContext(ctx, q, "sess-b").Scan(&countB); err != nil {
+			t.Fatalf("count %s for sess-b: %v", tc.table, err)
+		}
+		if countB == 0 {
+			t.Fatalf("expected surviving rows in %s for sess-b, got 0", tc.table)
+		}
+	}
+
+	shellAfter, err := s.ListShellSnapshot(ctx)
+	if err != nil {
+		t.Fatalf("ListShellSnapshot after delete: %v", err)
+	}
+	if len(shellAfter.Items) != 1 || shellAfter.Items[0].ID != "sess-b" || shellAfter.Seq < delRes.Seq {
+		t.Fatalf("unexpected shell snapshot after delete: %+v", shellAfter)
+	}
+
+	if _, err := s.DeleteSession(ctx, "sess-a"); !errors.Is(err, domain.ErrNotFound) {
+		t.Fatalf("expected ErrNotFound deleting already-deleted session, got %v", err)
+	}
+}
+
+func TestPatchRuntimeProjectsEventsAndMarkInflightUncertain(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	s := openTestStore(t)
+
+	_, err := s.CreateSession(ctx, domain.CreateSessionCmd{
+		SessionID: "sess-1",
+		Title:     "Original",
+		Harness:   "agy",
+	})
+	if err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+	_, err = s.CreateSession(ctx, domain.CreateSessionCmd{
+		SessionID: "sess-idle",
+		Title:     "Idle",
+		Harness:   "pi",
+	})
+	if err != nil {
+		t.Fatalf("CreateSession idle: %v", err)
+	}
+
+	newTitle := "Renamed"
+	archived := true
+	patched, patchEv, err := s.PatchSession(ctx, domain.PatchSessionCmd{
+		SessionID: "sess-1",
+		Title:     &newTitle,
+		Archived:  &archived,
+	})
+	if err != nil {
+		t.Fatalf("PatchSession: %v", err)
+	}
+	if patched.Title != "Renamed" || patched.ArchivedAt == nil || patchEv.Kind != domain.StreamEventKindSession {
+		t.Fatalf("unexpected patch result: sess=%+v ev=%+v", patched, patchEv)
+	}
+
+	nativeID := "native-xyz"
+	updated, rtEv, err := s.UpdateSessionRuntime(ctx, "sess-1", domain.SessionStatusRunning, &nativeID)
+	if err != nil {
+		t.Fatalf("UpdateSessionRuntime: %v", err)
+	}
+	if updated.Status != domain.SessionStatusRunning || updated.NativeSessionID != "native-xyz" || rtEv.Seq <= patchEv.Seq {
+		t.Fatalf("unexpected runtime update: sess=%+v ev=%+v", updated, rtEv)
+	}
+
+	// Active lease -> AttachProject/DetachProject sets sandboxRestartRequired=true.
+	res, err := s.ReserveLaunch(ctx, "sess-1")
+	if err != nil {
+		t.Fatalf("ReserveLaunch: %v", err)
+	}
+	if valid, err := s.RecordRuntimeLease(ctx, res, domain.RuntimeLease{
+		SessionID:       "sess-1",
+		LaunchAttemptID: res.LaunchAttemptID,
+		PID:             9001,
+		PGID:            9001,
+	}); err != nil || !valid {
+		t.Fatalf("RecordRuntimeLease: valid=%v err=%v", valid, err)
+	}
+
+	_, attEv, err := s.AttachProject(ctx, "sess-1", domain.ProjectRef{
+		Name:          "repo-a",
+		CanonicalPath: "/tmp/repo-a",
+		Kind:          domain.ProjectKindRepo,
+	})
+	if err != nil {
+		t.Fatalf("AttachProject: %v", err)
+	}
+	if attEv.Kind != domain.StreamEventKindSession {
+		t.Fatalf("expected session event on attach, got %+v", attEv)
+	}
+	gotSess, err := s.GetSession(ctx, "sess-1")
+	if err != nil || !gotSess.SandboxRestartRequired {
+		t.Fatalf("expected SandboxRestartRequired=true after attach with live lease: sess=%+v err=%v", gotSess, err)
+	}
+
+	projs, err := s.ListProjects(ctx, "sess-1")
+	if err != nil || len(projs) != 1 || projs[0].Name != "repo-a" {
+		t.Fatalf("unexpected projects: %+v err=%v", projs, err)
+	}
+
+	if _, err := s.DetachProject(ctx, "sess-1", "repo-a"); err != nil {
+		t.Fatalf("DetachProject: %v", err)
+	}
+	projs, err = s.ListProjects(ctx, "sess-1")
+	if err != nil || len(projs) != 0 {
+		t.Fatalf("expected 0 projects after detach, got %+v err=%v", projs, err)
+	}
+
+	// AppendEvents + ReadEventsAfter pagination.
+	appended, err := s.AppendEvents(ctx, "sess-1", []domain.NewStreamEvent{
+		{StreamID: "", TurnID: "t1", Kind: domain.StreamEventKindThinking, PayloadJSON: json.RawMessage(`{"kind":"thinking","text":"1"}`)},
+		{StreamID: "root", TurnID: "t1", Kind: domain.StreamEventKindThinking, PayloadJSON: json.RawMessage(`{"kind":"thinking","text":"2"}`)},
+		{StreamID: "sess-1:root", TurnID: "t1", Kind: domain.StreamEventKindThinking, PayloadJSON: json.RawMessage(`{"kind":"thinking","text":"3"}`)},
+	})
+	if err != nil || len(appended) != 3 {
+		t.Fatalf("AppendEvents: len=%d err=%v", len(appended), err)
+	}
+	for _, ev := range appended {
+		if ev.StreamID != "sess-1:root" {
+			t.Fatalf("expected normalized root stream id, got %q", ev.StreamID)
+		}
+	}
+
+	page1, hasMore, err := s.ReadEventsAfter(ctx, "sess-1", appended[0].Seq-1, 2)
+	if err != nil || len(page1) != 2 || !hasMore {
+		t.Fatalf("ReadEventsAfter page1: len=%d hasMore=%v err=%v", len(page1), hasMore, err)
+	}
+	page2, hasMore, err := s.ReadEventsAfter(ctx, "sess-1", page1[1].Seq, 2)
+	if err != nil || len(page2) != 1 || hasMore {
+		t.Fatalf("ReadEventsAfter page2: len=%d hasMore=%v err=%v", len(page2), hasMore, err)
+	}
+
+	// Direct input + queue dispatching + dialog answering -> MarkInflightUncertain.
+	directLease, err := s.BeginDirectInput(ctx, domain.BeginDirectInputReq{
+		CommandID: "direct-1",
+		BodyHash:  "dh-1",
+		SessionID: "sess-1",
+		Mode:      domain.InputModeSend,
+		Text:      "hello",
+	})
+	if err != nil || directLease.Replayed {
+		t.Fatalf("BeginDirectInput: %+v err=%v", directLease, err)
+	}
+	// Replay direct input returns saved receipt.
+	directReplay, err := s.BeginDirectInput(ctx, domain.BeginDirectInputReq{
+		CommandID: "direct-1",
+		BodyHash:  "dh-1",
+		SessionID: "sess-1",
+		Mode:      domain.InputModeSend,
+		Text:      "hello",
+	})
+	if err != nil || !directReplay.Replayed || directReplay.Event != nil {
+		t.Fatalf("BeginDirectInput replay: %+v err=%v", directReplay, err)
+	}
+
+	if _, _, _, err := s.EnqueueMessage(ctx, domain.EnqueueCmd{
+		CommandID: "q-1",
+		BodyHash:  "qh-1",
+		SessionID: "sess-1",
+		Text:      "queued msg",
+	}); err != nil {
+		t.Fatalf("EnqueueMessage: %v", err)
+	}
+	if _, err := s.ClaimNextQueuedForDispatch(ctx, "sess-1"); err != nil {
+		t.Fatalf("ClaimNextQueuedForDispatch: %v", err)
+	}
+
+	if _, err := s.OpenDialog(ctx, domain.Dialog{
+		RequestID: "dlg-inflight",
+		SessionID: "sess-1",
+		Kind:      "confirm",
+		CreatedAt: time.Now().UTC(),
+	}); err != nil {
+		t.Fatalf("OpenDialog: %v", err)
+	}
+	if _, err := s.BeginDialogAnswer(ctx, domain.BeginDialogAnswerReq{
+		CommandID:  "ans-1",
+		BodyHash:   "ah-1",
+		SessionID:  "sess-1",
+		RequestID:  "dlg-inflight",
+		AnswerJSON: json.RawMessage(`{"ok":true}`),
+	}); err != nil {
+		t.Fatalf("BeginDialogAnswer: %v", err)
+	}
+
+	affected, err := s.MarkInflightUncertain(ctx)
+	if err != nil {
+		t.Fatalf("MarkInflightUncertain: %v", err)
+	}
+	// 3 delivery_attempts (direct, queue, dialog) + 1 queued_message + 1 dialog + 1 running session = 6
+	if affected != 6 {
+		t.Fatalf("expected 6 affected rows from MarkInflightUncertain, got %d", affected)
+	}
+
+	snap, err := s.ReadSessionSnapshot(ctx, "sess-1")
+	if err != nil {
+		t.Fatalf("ReadSessionSnapshot: %v", err)
+	}
+	if snap.Session.Status != domain.SessionStatusInterrupted || !snap.Session.HasUncertain {
+		t.Fatalf("expected interrupted + HasUncertain=true, got %+v", snap.Session)
+	}
+	if len(snap.Queue) != 1 || snap.Queue[0].State != domain.QueuedMessageStateUncertain {
+		t.Fatalf("expected queued message uncertain, got %+v", snap.Queue)
+	}
+	if len(snap.Dialogs) != 1 || snap.Dialogs[0].State != domain.DialogStateUncertain {
+		t.Fatalf("expected dialog uncertain, got %+v", snap.Dialogs)
+	}
+
+	idleSess, err := s.GetSession(ctx, "sess-idle")
+	if err != nil || idleSess.Status != domain.SessionStatusIdle {
+		t.Fatalf("expected idle session untouched, got %+v err=%v", idleSess, err)
+	}
+
+	// LookupReceipt direct verification: miss, hit, conflict.
+	missingRec, err := s.LookupReceipt(ctx, "unknown-cmd", opSubmitInput, "sess-1", "dh-1")
+	if err != nil || missingRec != nil {
+		t.Fatalf("expected nil receipt for miss, got %+v err=%v", missingRec, err)
+	}
+	hitRec, err := s.LookupReceipt(ctx, "direct-1", opSubmitInput, "sess-1", "dh-1")
+	if err != nil || hitRec == nil || hitRec.CommandID != "direct-1" {
+		t.Fatalf("expected hit receipt, got %+v err=%v", hitRec, err)
+	}
+	if _, err := s.LookupReceipt(ctx, "direct-1", opSubmitInput, "sess-1", "wrong-hash"); !errors.Is(err, domain.ErrConflict) {
+		t.Fatalf("expected ErrConflict from LookupReceipt, got %v", err)
+	}
+
+	// FinishDelivery for direct input attempt writes turn StreamEvent.
+	if ev, err := s.FinishDelivery(ctx, directLease.Attempt.AttemptID, domain.DeliveryStateDelivered, ""); err != nil || ev.Kind != domain.StreamEventKindTurn {
+		t.Fatalf("FinishDelivery direct input: ev=%+v err=%v", ev, err)
+	}
+}

@@ -1,0 +1,281 @@
+package store
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+
+	"github.com/kaktusss123/zavod-next/internal/domain"
+	"github.com/kaktusss123/zavod-next/internal/gen/db"
+)
+
+func (s *Store) UpsertStream(ctx context.Context, st domain.Stream) error {
+	return s.withWriterTx(ctx, func(q *db.Queries) error {
+		if _, err := q.GetSessionActiveLaunch(ctx, st.SessionID); err != nil {
+			return mapSQLiteErr(err, "upsert stream session lookup")
+		}
+
+		streamID := resolveStreamID(st.SessionID, st.ID)
+		role := st.Role
+		if role == "" {
+			if streamID == rootStreamID(st.SessionID) {
+				role = domain.StreamRoleRoot
+			} else {
+				role = domain.StreamRoleSubagent
+			}
+		}
+		status := st.Status
+		if status == "" {
+			status = domain.StreamStatusRunning
+		}
+		startedAt := st.StartedAt
+		if startedAt.IsZero() {
+			startedAt = s.now()
+		}
+
+		return mapSQLiteErr(q.UpsertStream(ctx, db.UpsertStreamParams{
+			ID:               streamID,
+			SessionID:        st.SessionID,
+			ParentStreamID:   st.ParentStreamID,
+			ParentToolCallID: st.ParentToolCallID,
+			Role:             string(role),
+			Title:            st.Title,
+			Harness:          st.Harness,
+			ModelID:          st.ModelID,
+			Status:           string(status),
+			StartedAt:        formatTime(startedAt),
+			FinishedAt:       ptrTimeToNull(st.FinishedAt),
+		}), "upsert stream")
+	})
+}
+
+func (s *Store) AppendEvents(
+	ctx context.Context,
+	sessionID string,
+	events []domain.NewStreamEvent,
+) ([]domain.StreamEvent, error) {
+	if len(events) == 0 {
+		return []domain.StreamEvent{}, nil
+	}
+
+	out := make([]domain.StreamEvent, 0, len(events))
+	err := s.withWriterTx(ctx, func(q *db.Queries) error {
+		if _, err := q.GetSessionActiveLaunch(ctx, sessionID); err != nil {
+			return mapSQLiteErr(err, "append events session lookup")
+		}
+
+		now := s.now()
+		for _, ne := range events {
+			createdAt := ne.CreatedAt
+			if createdAt.IsZero() {
+				createdAt = now
+			}
+			ev, err := s.appendEventTx(ctx, q, sessionID, ne.StreamID, ne.TurnID, ne.Kind, ne.PayloadJSON, createdAt)
+			if err != nil {
+				return err
+			}
+			out = append(out, ev)
+		}
+
+		return mapSQLiteErr(q.TouchSessionUpdatedAt(ctx, db.TouchSessionUpdatedAtParams{
+			UpdatedAt: formatTime(now),
+			ID:        sessionID,
+		}), "touch session updated_at")
+	})
+	return out, err
+}
+
+func (s *Store) ReadSessionSnapshot(ctx context.Context, sessionID string) (domain.SessionSnapshot, error) {
+	var snap domain.SessionSnapshot
+
+	err := s.withReaderTx(ctx, func(q *db.Queries) error {
+		meta, err := q.GetNodeMeta(ctx)
+		if err != nil {
+			return fmt.Errorf("get node meta: %w", err)
+		}
+
+		sess, err := getSessionTx(ctx, q, sessionID)
+		if err != nil {
+			return err
+		}
+
+		streamRows, err := q.ListStreamsBySession(ctx, sessionID)
+		if err != nil {
+			return fmt.Errorf("list streams: %w", err)
+		}
+		streams := make([]domain.Stream, 0, len(streamRows))
+		for _, r := range streamRows {
+			st, err := streamFromRow(r)
+			if err != nil {
+				return err
+			}
+			streams = append(streams, st)
+		}
+
+		eventRows, err := q.ListStreamEventsBySession(ctx, sessionID)
+		if err != nil {
+			return fmt.Errorf("list stream events: %w", err)
+		}
+		events := make([]domain.StreamEvent, 0, len(eventRows))
+		for _, r := range eventRows {
+			ev, err := streamEventFromRow(r)
+			if err != nil {
+				return err
+			}
+			events = append(events, ev)
+		}
+
+		queueRows, err := q.ListQueuedMessagesBySession(ctx, sessionID)
+		if err != nil {
+			return fmt.Errorf("list queued messages: %w", err)
+		}
+		queue := make([]domain.QueuedMessage, 0, len(queueRows))
+		for _, r := range queueRows {
+			qm, err := queuedMessageFromRow(r)
+			if err != nil {
+				return err
+			}
+			queue = append(queue, qm)
+		}
+
+		dialogRows, err := q.ListDialogsBySession(ctx, sessionID)
+		if err != nil {
+			return fmt.Errorf("list dialogs: %w", err)
+		}
+		dialogs := make([]domain.Dialog, 0, len(dialogRows))
+		for _, r := range dialogRows {
+			dlg, err := dialogFromRow(r)
+			if err != nil {
+				return err
+			}
+			dialogs = append(dialogs, dlg)
+		}
+
+		projectRows, err := q.ListSessionProjects(ctx, sessionID)
+		if err != nil {
+			return fmt.Errorf("list session projects: %w", err)
+		}
+		projects := make([]domain.ProjectRef, 0, len(projectRows))
+		for _, r := range projectRows {
+			p, err := projectFromRow(r)
+			if err != nil {
+				return err
+			}
+			projects = append(projects, p)
+		}
+
+		seq := meta.LastSeq
+		if len(events) > 0 && events[len(events)-1].Seq > seq {
+			seq = events[len(events)-1].Seq
+		}
+
+		snap = domain.SessionSnapshot{
+			NodeID:                 meta.NodeID,
+			NodeEpoch:              meta.NodeEpoch,
+			Seq:                    seq,
+			Session:                sess,
+			Streams:                streams,
+			Events:                 events,
+			Queue:                  queue,
+			Dialogs:                dialogs,
+			Projects:               projects,
+			SandboxRestartRequired: sess.SandboxRestartRequired,
+		}
+		return nil
+	})
+	return snap, err
+}
+
+func (s *Store) ReadEventsAfter(
+	ctx context.Context,
+	sessionID string,
+	afterSeq int64,
+	limit int,
+) ([]domain.StreamEvent, bool, error) {
+	var (
+		events  []domain.StreamEvent
+		hasMore bool
+	)
+
+	err := s.withReaderTx(ctx, func(q *db.Queries) error {
+		if _, err := q.GetSessionActiveLaunch(ctx, sessionID); err != nil {
+			return mapSQLiteErr(err, "read events after session lookup")
+		}
+
+		var (
+			rows []db.StreamEvent
+			err  error
+		)
+		if limit > 0 {
+			rows, err = q.ListStreamEventsAfterLimit(ctx, db.ListStreamEventsAfterLimitParams{
+				SessionID: sessionID,
+				Seq:       afterSeq,
+				Limit:     int64(limit) + 1,
+			})
+		} else {
+			rows, err = q.ListStreamEventsAfter(ctx, db.ListStreamEventsAfterParams{
+				SessionID: sessionID,
+				Seq:       afterSeq,
+			})
+		}
+		if err != nil {
+			return fmt.Errorf("list stream events after %d: %w", afterSeq, err)
+		}
+
+		if limit > 0 && len(rows) > limit {
+			hasMore = true
+			rows = rows[:limit]
+		}
+
+		events = make([]domain.StreamEvent, 0, len(rows))
+		for _, r := range rows {
+			ev, err := streamEventFromRow(r)
+			if err != nil {
+				return err
+			}
+			events = append(events, ev)
+		}
+		return nil
+	})
+	return events, hasMore, err
+}
+
+func streamFromRow(r db.Stream) (domain.Stream, error) {
+	startedAt, err := parseTime(r.StartedAt)
+	if err != nil {
+		return domain.Stream{}, fmt.Errorf("parse stream started_at: %w", err)
+	}
+	finishedAt, err := nullTimeToPtr(r.FinishedAt)
+	if err != nil {
+		return domain.Stream{}, fmt.Errorf("parse stream finished_at: %w", err)
+	}
+	return domain.Stream{
+		ID:               r.ID,
+		SessionID:        r.SessionID,
+		ParentStreamID:   r.ParentStreamID,
+		ParentToolCallID: r.ParentToolCallID,
+		Role:             domain.StreamRole(r.Role),
+		Title:            r.Title,
+		Harness:          r.Harness,
+		ModelID:          r.ModelID,
+		Status:           domain.StreamStatus(r.Status),
+		StartedAt:        startedAt,
+		FinishedAt:       finishedAt,
+	}, nil
+}
+
+func streamEventFromRow(r db.StreamEvent) (domain.StreamEvent, error) {
+	createdAt, err := parseTime(r.CreatedAt)
+	if err != nil {
+		return domain.StreamEvent{}, fmt.Errorf("parse stream_event created_at: %w", err)
+	}
+	return domain.StreamEvent{
+		Seq:         r.Seq,
+		SessionID:   r.SessionID,
+		StreamID:    r.StreamID,
+		TurnID:      r.TurnID,
+		Kind:        domain.StreamEventKind(r.Kind),
+		PayloadJSON: json.RawMessage(r.PayloadJson),
+		CreatedAt:   createdAt,
+	}, nil
+}

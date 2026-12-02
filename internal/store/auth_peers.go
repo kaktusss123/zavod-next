@@ -1,0 +1,297 @@
+package store
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/kaktusss123/zavod-next/internal/domain"
+	"github.com/kaktusss123/zavod-next/internal/gen/db"
+)
+
+func (s *Store) CreatePeerInvite(
+	ctx context.Context,
+	name, tokenHash string,
+	expiresAt time.Time,
+) (domain.PeerInvite, error) {
+	now := s.now()
+	inv := domain.PeerInvite{
+		ID:        uuid.NewString(),
+		Name:      name,
+		TokenHash: tokenHash,
+		ExpiresAt: expiresAt.UTC(),
+		CreatedAt: now,
+	}
+
+	err := s.withWriterTx(ctx, func(q *db.Queries) error {
+		return mapSQLiteErr(q.InsertPeerInvite(ctx, db.InsertPeerInviteParams{
+			ID:        inv.ID,
+			Name:      inv.Name,
+			TokenHash: inv.TokenHash,
+			ExpiresAt: formatTime(inv.ExpiresAt),
+			CreatedAt: formatTime(inv.CreatedAt),
+		}), "insert peer invite")
+	})
+	return inv, err
+}
+
+func (s *Store) ConsumePeerInvite(
+	ctx context.Context,
+	tokenHash string,
+	peer domain.Peer,
+) (domain.Peer, error) {
+	var created domain.Peer
+
+	err := s.withWriterTx(ctx, func(q *db.Queries) error {
+		inv, err := q.GetPeerInviteByTokenHash(ctx, tokenHash)
+		if err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return fmt.Errorf("peer invite not found: %w", domain.ErrUnauthorized)
+			}
+			return fmt.Errorf("get peer invite: %w", err)
+		}
+		if inv.ConsumedAt.Valid {
+			return fmt.Errorf("peer invite already consumed: %w", domain.ErrUnauthorized)
+		}
+
+		expiresAt, err := parseTime(inv.ExpiresAt)
+		if err != nil {
+			return fmt.Errorf("parse invite expires_at: %w", err)
+		}
+		now := s.now()
+		if !now.Before(expiresAt) {
+			return fmt.Errorf("peer invite expired: %w", domain.ErrUnauthorized)
+		}
+
+		affected, err := q.ConsumePeerInviteByID(ctx, db.ConsumePeerInviteByIDParams{
+			ConsumedAt: sql.NullString{String: formatTime(now), Valid: true},
+			ID:         inv.ID,
+		})
+		if err != nil {
+			return fmt.Errorf("consume peer invite: %w", err)
+		}
+		if affected == 0 {
+			return fmt.Errorf("peer invite already consumed: %w", domain.ErrUnauthorized)
+		}
+
+		if peer.PeerID == "" {
+			peer.PeerID = uuid.NewString()
+		}
+		if peer.Name == "" {
+			peer.Name = inv.Name
+		}
+		if peer.Role == "" {
+			peer.Role = domain.PeerRoleNode
+		}
+
+		if err := q.InsertPeer(ctx, db.InsertPeerParams{
+			PeerID:         peer.PeerID,
+			Name:           peer.Name,
+			Role:           string(peer.Role),
+			CredentialHash: peer.CredentialHash,
+			LastSeenAt:     ptrTimeToNull(peer.LastSeenAt),
+			RevokedAt:      ptrTimeToNull(peer.RevokedAt),
+		}); err != nil {
+			return mapSQLiteErr(err, "insert peer")
+		}
+
+		created = peer
+		return nil
+	})
+	return created, err
+}
+
+func (s *Store) VerifyPeerCredential(ctx context.Context, credentialHash string) (*domain.Peer, error) {
+	row, err := db.New(s.readers).GetActivePeerByCredentialHash(ctx, credentialHash)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, fmt.Errorf("verify peer credential: %w", domain.ErrUnauthorized)
+		}
+		return nil, fmt.Errorf("verify peer credential: %w", err)
+	}
+	peer, err := peerFromRow(row)
+	if err != nil {
+		return nil, err
+	}
+	return &peer, nil
+}
+
+func (s *Store) TouchPeer(ctx context.Context, peerID string, at time.Time) error {
+	if at.IsZero() {
+		at = s.now()
+	}
+	return s.withWriterTx(ctx, func(q *db.Queries) error {
+		affected, err := q.TouchPeerByID(ctx, db.TouchPeerByIDParams{
+			LastSeenAt: sql.NullString{String: formatTime(at), Valid: true},
+			PeerID:     peerID,
+		})
+		if err != nil {
+			return fmt.Errorf("touch peer: %w", err)
+		}
+		if affected == 0 {
+			return fmt.Errorf("touch peer %q: %w", peerID, domain.ErrNotFound)
+		}
+		return nil
+	})
+}
+
+func (s *Store) ListPeers(ctx context.Context) ([]domain.Peer, error) {
+	rows, err := db.New(s.readers).ListPeers(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("list peers: %w", err)
+	}
+	out := make([]domain.Peer, 0, len(rows))
+	for _, r := range rows {
+		p, err := peerFromRow(r)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, p)
+	}
+	return out, nil
+}
+
+func (s *Store) RevokePeer(ctx context.Context, peerID string) error {
+	return s.withWriterTx(ctx, func(q *db.Queries) error {
+		affected, err := q.RevokePeerByID(ctx, db.RevokePeerByIDParams{
+			RevokedAt: sql.NullString{String: formatTime(s.now()), Valid: true},
+			PeerID:    peerID,
+		})
+		if err != nil {
+			return fmt.Errorf("revoke peer: %w", err)
+		}
+		if affected > 0 {
+			return nil
+		}
+		exists, err := q.PeerExists(ctx, peerID)
+		if err != nil {
+			return fmt.Errorf("check peer exists: %w", err)
+		}
+		if exists == 0 {
+			return fmt.Errorf("revoke peer %q: %w", peerID, domain.ErrNotFound)
+		}
+		return nil
+	})
+}
+
+func (s *Store) CreateAuthSession(ctx context.Context, label, tokenHash string) (domain.AuthSession, error) {
+	now := s.now()
+	sess := domain.AuthSession{
+		ID:         uuid.NewString(),
+		Label:      label,
+		TokenHash:  tokenHash,
+		CreatedAt:  now,
+		LastUsedAt: now,
+	}
+
+	err := s.withWriterTx(ctx, func(q *db.Queries) error {
+		return mapSQLiteErr(q.InsertAuthSession(ctx, db.InsertAuthSessionParams{
+			ID:         sess.ID,
+			Label:      sess.Label,
+			TokenHash:  sess.TokenHash,
+			CreatedAt:  formatTime(sess.CreatedAt),
+			LastUsedAt: formatTime(sess.LastUsedAt),
+		}), "insert auth session")
+	})
+	return sess, err
+}
+
+func (s *Store) TouchAuthSession(
+	ctx context.Context,
+	tokenHash string,
+	at time.Time,
+) (*domain.AuthSession, error) {
+	if at.IsZero() {
+		at = s.now()
+	}
+
+	var out *domain.AuthSession
+	err := s.withWriterTx(ctx, func(q *db.Queries) error {
+		row, err := q.TouchAuthSessionByTokenHash(ctx, db.TouchAuthSessionByTokenHashParams{
+			LastUsedAt: formatTime(at),
+			TokenHash:  tokenHash,
+		})
+		if err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return fmt.Errorf("touch auth session: %w", domain.ErrUnauthorized)
+			}
+			return fmt.Errorf("touch auth session: %w", err)
+		}
+		sess, err := authSessionFromRow(row)
+		if err != nil {
+			return err
+		}
+		out = &sess
+		return nil
+	})
+	return out, err
+}
+
+func (s *Store) RevokeAuthSession(ctx context.Context, sessionID string) error {
+	return s.withWriterTx(ctx, func(q *db.Queries) error {
+		affected, err := q.RevokeAuthSessionByID(ctx, db.RevokeAuthSessionByIDParams{
+			RevokedAt: sql.NullString{String: formatTime(s.now()), Valid: true},
+			ID:        sessionID,
+		})
+		if err != nil {
+			return fmt.Errorf("revoke auth session: %w", err)
+		}
+		if affected > 0 {
+			return nil
+		}
+		exists, err := q.AuthSessionExists(ctx, sessionID)
+		if err != nil {
+			return fmt.Errorf("check auth session exists: %w", err)
+		}
+		if exists == 0 {
+			return fmt.Errorf("revoke auth session %q: %w", sessionID, domain.ErrNotFound)
+		}
+		return nil
+	})
+}
+
+func peerFromRow(r db.Peer) (domain.Peer, error) {
+	lastSeen, err := nullTimeToPtr(r.LastSeenAt)
+	if err != nil {
+		return domain.Peer{}, fmt.Errorf("parse peer last_seen_at: %w", err)
+	}
+	revokedAt, err := nullTimeToPtr(r.RevokedAt)
+	if err != nil {
+		return domain.Peer{}, fmt.Errorf("parse peer revoked_at: %w", err)
+	}
+	return domain.Peer{
+		PeerID:         r.PeerID,
+		Name:           r.Name,
+		Role:           domain.PeerRole(r.Role),
+		CredentialHash: r.CredentialHash,
+		LastSeenAt:     lastSeen,
+		RevokedAt:      revokedAt,
+	}, nil
+}
+
+func authSessionFromRow(r db.AuthSession) (domain.AuthSession, error) {
+	createdAt, err := parseTime(r.CreatedAt)
+	if err != nil {
+		return domain.AuthSession{}, fmt.Errorf("parse auth_session created_at: %w", err)
+	}
+	lastUsedAt, err := parseTime(r.LastUsedAt)
+	if err != nil {
+		return domain.AuthSession{}, fmt.Errorf("parse auth_session last_used_at: %w", err)
+	}
+	revokedAt, err := nullTimeToPtr(r.RevokedAt)
+	if err != nil {
+		return domain.AuthSession{}, fmt.Errorf("parse auth_session revoked_at: %w", err)
+	}
+	return domain.AuthSession{
+		ID:         r.ID,
+		Label:      r.Label,
+		TokenHash:  r.TokenHash,
+		CreatedAt:  createdAt,
+		LastUsedAt: lastUsedAt,
+		RevokedAt:  revokedAt,
+	}, nil
+}

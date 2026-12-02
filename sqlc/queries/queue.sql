@@ -1,0 +1,63 @@
+-- name: GetNextQueuePosition :one
+SELECT CAST(COALESCE(MAX(position), 0) + 1 AS INTEGER) AS next_pos
+FROM queued_messages
+WHERE session_id = ?;
+
+-- name: InsertQueuedMessage :exec
+INSERT INTO queued_messages (
+    id, session_id, position, intake_command_id, version,
+    text, attachments_json, state, created_at, updated_at
+) VALUES (
+    ?, ?, ?, ?, ?,
+    ?, ?, ?, ?, ?
+);
+
+-- name: GetQueuedMessage :one
+SELECT id, session_id, position, intake_command_id, version,
+       text, attachments_json, state, created_at, updated_at
+FROM queued_messages
+WHERE id = ? AND session_id = ?;
+
+-- name: ListQueuedMessagesBySession :many
+SELECT id, session_id, position, intake_command_id, version,
+       text, attachments_json, state, created_at, updated_at
+FROM queued_messages
+WHERE session_id = ?
+ORDER BY position ASC, created_at ASC;
+
+-- name: UpdateQueuedMessageText :execrows
+UPDATE queued_messages
+SET text = ?, version = version + 1, updated_at = ?
+WHERE id = ? AND session_id = ?;
+
+-- name: UpdateQueuedMessageState :execrows
+UPDATE queued_messages
+SET state = ?, updated_at = ?
+WHERE id = ? AND session_id = ?;
+
+-- name: DeleteQueuedMessageByID :execrows
+DELETE FROM queued_messages
+WHERE id = ? AND session_id = ?;
+
+-- name: ResumePausedQueuedMessages :execrows
+UPDATE queued_messages
+SET state = 'queued', updated_at = ?
+WHERE session_id = ? AND state = 'paused';
+
+-- name: GetFirstQueuedForDispatch :one
+SELECT id, session_id, position, intake_command_id, version,
+       text, attachments_json, state, created_at, updated_at
+FROM queued_messages
+WHERE session_id = ? AND state = 'queued'
+ORDER BY position ASC, created_at ASC
+LIMIT 1;
+
+-- name: ClaimQueuedMessageByID :execrows
+UPDATE queued_messages
+SET state = 'dispatching', updated_at = ?
+WHERE id = ? AND state = 'queued';
+
+-- name: MarkDispatchingQueuedUncertain :execrows
+UPDATE queued_messages
+SET state = 'uncertain', updated_at = ?
+WHERE state = 'dispatching';

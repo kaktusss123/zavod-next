@@ -1,0 +1,418 @@
+package store
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+
+	"github.com/google/uuid"
+
+	"github.com/kaktusss123/zavod-next/internal/domain"
+	"github.com/kaktusss123/zavod-next/internal/gen/db"
+)
+
+type dialogAnswerReceiptPayload struct {
+	Dialog  domain.Dialog          `json:"dialog"`
+	Attempt domain.DeliveryAttempt `json:"attempt"`
+}
+
+func (s *Store) OpenDialog(ctx context.Context, d domain.Dialog) (domain.StreamEvent, error) {
+	var ev domain.StreamEvent
+
+	err := s.withWriterTx(ctx, func(q *db.Queries) error {
+		if _, err := q.GetSessionActiveLaunch(ctx, d.SessionID); err != nil {
+			return mapSQLiteErr(err, "open dialog session lookup")
+		}
+
+		now := s.now()
+		if d.RequestID == "" {
+			d.RequestID = uuid.NewString()
+		}
+		d.StreamID = resolveStreamID(d.SessionID, d.StreamID)
+		if d.State == "" {
+			d.State = domain.DialogStatePending
+		}
+		if d.CreatedAt.IsZero() {
+			d.CreatedAt = now
+		} else {
+			d.CreatedAt = d.CreatedAt.UTC()
+		}
+		schemaStr := normalizeJSONObject(d.SchemaJSON)
+		payloadStr := normalizeJSONObject(d.PayloadJSON)
+		d.SchemaJSON = json.RawMessage(schemaStr)
+		d.PayloadJSON = json.RawMessage(payloadStr)
+
+		var answerNull sql.NullString
+		if len(d.AnswerJSON) > 0 {
+			answerNull = sql.NullString{String: string(d.AnswerJSON), Valid: true}
+		}
+
+		if err := q.InsertDialog(ctx, db.InsertDialogParams{
+			RequestID:   d.RequestID,
+			SessionID:   d.SessionID,
+			StreamID:    d.StreamID,
+			Kind:        d.Kind,
+			SchemaJson:  schemaStr,
+			PayloadJson: payloadStr,
+			State:       string(d.State),
+			AnswerJson:  answerNull,
+			CreatedAt:   formatTime(d.CreatedAt),
+			ResolvedAt:  ptrTimeToNull(d.ResolvedAt),
+		}); err != nil {
+			return mapSQLiteErr(err, "insert dialog")
+		}
+
+		var evErr error
+		ev, evErr = s.appendEventTx(ctx, q, d.SessionID, d.StreamID, "", domain.StreamEventKindDialog, domain.DialogEventPayload{
+			Kind:   domain.StreamEventKindDialog,
+			Dialog: d,
+		}, now)
+		if evErr != nil {
+			return evErr
+		}
+
+		return mapSQLiteErr(q.TouchSessionUpdatedAt(ctx, db.TouchSessionUpdatedAtParams{
+			UpdatedAt: formatTime(now),
+			ID:        d.SessionID,
+		}), "touch session updated_at")
+	})
+	return ev, err
+}
+
+func (s *Store) BeginDialogAnswer(
+	ctx context.Context,
+	req domain.BeginDialogAnswerReq,
+) (domain.DialogAnswerLease, error) {
+	var lease domain.DialogAnswerLease
+
+	err := s.withWriterTx(ctx, func(q *db.Queries) error {
+		// Step 1: Always check command_receipts FIRST so retries never fail with false 409.
+		if req.CommandID != "" {
+			receipt, err := lookupReceiptTx(ctx, q, req.CommandID, opRespondDialog, req.RequestID, req.BodyHash)
+			if err != nil {
+				return err
+			}
+			if receipt != nil {
+				dlg, att, err := s.dialogReceiptStateTx(ctx, q, receipt)
+				if err != nil {
+					return err
+				}
+				lease = domain.DialogAnswerLease{
+					Replayed: true,
+					Receipt:  *receipt,
+					Dialog:   dlg,
+					Attempt:  att,
+					Event:    nil,
+				}
+				return nil
+			}
+		}
+
+		// Step 2: Atomic pending -> answering transition.
+		answerStr := normalizeJSONObject(req.AnswerJSON)
+		affected, err := q.MarkDialogAnswering(ctx, db.MarkDialogAnsweringParams{
+			AnswerJson: sql.NullString{String: answerStr, Valid: true},
+			RequestID:  req.RequestID,
+			SessionID:  req.SessionID,
+		})
+		if err != nil {
+			return mapSQLiteErr(err, "mark dialog answering")
+		}
+		if affected == 0 {
+			if _, lookupErr := q.GetDialogByRequestAndSession(ctx, db.GetDialogByRequestAndSessionParams{
+				RequestID: req.RequestID,
+				SessionID: req.SessionID,
+			}); lookupErr != nil {
+				return mapSQLiteErr(lookupErr, "dialog lookup after failed transition")
+			}
+			return fmt.Errorf("dialog %q is not pending: %w", req.RequestID, domain.ErrConflict)
+		}
+
+		dlgRow, err := q.GetDialogByRequestAndSession(ctx, db.GetDialogByRequestAndSessionParams{
+			RequestID: req.RequestID,
+			SessionID: req.SessionID,
+		})
+		if err != nil {
+			return mapSQLiteErr(err, "reload answering dialog")
+		}
+		dlg, err := dialogFromRow(dlgRow)
+		if err != nil {
+			return err
+		}
+
+		now := s.now()
+		nowStr := formatTime(now)
+		attemptID := req.AttemptID
+		if attemptID == "" {
+			attemptID = uuid.NewString()
+		}
+
+		if err := q.InsertDeliveryAttempt(ctx, db.InsertDeliveryAttemptParams{
+			AttemptID:     attemptID,
+			SessionID:     req.SessionID,
+			SourceKind:    string(domain.DeliverySourceDialog),
+			SourceID:      req.RequestID,
+			SourceVersion: 1,
+			State:         string(domain.DeliveryStateDispatching),
+			ErrorCode:     "",
+			CreatedAt:     nowStr,
+		}); err != nil {
+			return mapSQLiteErr(err, "insert dialog delivery attempt")
+		}
+
+		att := domain.DeliveryAttempt{
+			AttemptID:     attemptID,
+			SessionID:     req.SessionID,
+			SourceKind:    domain.DeliverySourceDialog,
+			SourceID:      req.RequestID,
+			SourceVersion: 1,
+			State:         domain.DeliveryStateDispatching,
+			CreatedAt:     now,
+		}
+
+		ev, err := s.appendEventTx(ctx, q, req.SessionID, dlg.StreamID, "", domain.StreamEventKindDialog, domain.DialogEventPayload{
+			Kind:   domain.StreamEventKindDialog,
+			Dialog: dlg,
+		}, now)
+		if err != nil {
+			return err
+		}
+
+		var receipt domain.CommandReceipt
+		if req.CommandID != "" {
+			rawReceipt, err := json.Marshal(dialogAnswerReceiptPayload{
+				Dialog:  dlg,
+				Attempt: att,
+			})
+			if err != nil {
+				return fmt.Errorf("marshal dialog answer receipt: %w", err)
+			}
+			if err := q.InsertCommandReceipt(ctx, db.InsertCommandReceiptParams{
+				CommandID:  req.CommandID,
+				SessionID:  req.SessionID,
+				Operation:  opRespondDialog,
+				TargetID:   req.RequestID,
+				BodyHash:   req.BodyHash,
+				ResultJson: string(rawReceipt),
+				CreatedAt:  nowStr,
+			}); err != nil {
+				return mapSQLiteErr(err, "insert dialog answer receipt")
+			}
+			receipt = domain.CommandReceipt{
+				CommandID:  req.CommandID,
+				SessionID:  req.SessionID,
+				Operation:  opRespondDialog,
+				TargetID:   req.RequestID,
+				BodyHash:   req.BodyHash,
+				ResultJSON: json.RawMessage(rawReceipt),
+				CreatedAt:  now,
+			}
+		}
+
+		if err := q.TouchSessionUpdatedAt(ctx, db.TouchSessionUpdatedAtParams{
+			UpdatedAt: nowStr,
+			ID:        req.SessionID,
+		}); err != nil {
+			return mapSQLiteErr(err, "touch session updated_at")
+		}
+
+		lease = domain.DialogAnswerLease{
+			Replayed: false,
+			Receipt:  receipt,
+			Dialog:   dlg,
+			Attempt:  att,
+			Event:    &ev,
+		}
+		return nil
+	})
+	return lease, err
+}
+
+func (s *Store) FinishDialogAnswer(
+	ctx context.Context,
+	requestID, attemptID string,
+	state domain.DialogState,
+	errCode string,
+) (domain.StreamEvent, error) {
+	var ev domain.StreamEvent
+
+	err := s.withWriterTx(ctx, func(q *db.Queries) error {
+		dlgRow, err := q.GetDialogByRequestID(ctx, requestID)
+		if err != nil {
+			return mapSQLiteErr(err, "get dialog for finish")
+		}
+
+		now := s.now()
+		nowStr := formatTime(now)
+		nowNull := sql.NullString{String: nowStr, Valid: true}
+
+		if _, err := q.UpdateDialogResolved(ctx, db.UpdateDialogResolvedParams{
+			State:      string(state),
+			ResolvedAt: nowNull,
+			RequestID:  requestID,
+		}); err != nil {
+			return mapSQLiteErr(err, "update dialog resolved")
+		}
+
+		if attemptID != "" {
+			if _, err := q.UpdateDeliveryAttemptState(ctx, db.UpdateDeliveryAttemptStateParams{
+				State:      string(deliveryStateForDialog(state)),
+				ErrorCode:  errCode,
+				FinishedAt: nowNull,
+				AttemptID:  attemptID,
+			}); err != nil {
+				return mapSQLiteErr(err, "update dialog delivery attempt")
+			}
+		}
+
+		updatedRow, err := q.GetDialogByRequestID(ctx, requestID)
+		if err != nil {
+			return mapSQLiteErr(err, "reload finished dialog")
+		}
+		dlg, err := dialogFromRow(updatedRow)
+		if err != nil {
+			return err
+		}
+
+		ev, err = s.appendEventTx(ctx, q, dlgRow.SessionID, dlg.StreamID, "", domain.StreamEventKindDialog, domain.DialogEventPayload{
+			Kind:   domain.StreamEventKindDialog,
+			Dialog: dlg,
+		}, now)
+		if err != nil {
+			return err
+		}
+
+		return mapSQLiteErr(q.TouchSessionUpdatedAt(ctx, db.TouchSessionUpdatedAtParams{
+			UpdatedAt: nowStr,
+			ID:        dlgRow.SessionID,
+		}), "touch session updated_at")
+	})
+	return ev, err
+}
+
+func (s *Store) CancelDialog(ctx context.Context, requestID string) (domain.StreamEvent, error) {
+	var ev domain.StreamEvent
+
+	err := s.withWriterTx(ctx, func(q *db.Queries) error {
+		dlgRow, err := q.GetDialogByRequestID(ctx, requestID)
+		if err != nil {
+			return mapSQLiteErr(err, "get dialog for cancel")
+		}
+
+		now := s.now()
+		nowStr := formatTime(now)
+		if _, err := q.UpdateDialogResolved(ctx, db.UpdateDialogResolvedParams{
+			State:      string(domain.DialogStateCancelled),
+			ResolvedAt: sql.NullString{String: nowStr, Valid: true},
+			RequestID:  requestID,
+		}); err != nil {
+			return mapSQLiteErr(err, "cancel dialog")
+		}
+
+		updatedRow, err := q.GetDialogByRequestID(ctx, requestID)
+		if err != nil {
+			return mapSQLiteErr(err, "reload cancelled dialog")
+		}
+		dlg, err := dialogFromRow(updatedRow)
+		if err != nil {
+			return err
+		}
+
+		ev, err = s.appendEventTx(ctx, q, dlgRow.SessionID, dlg.StreamID, "", domain.StreamEventKindDialog, domain.DialogEventPayload{
+			Kind:   domain.StreamEventKindDialog,
+			Dialog: dlg,
+		}, now)
+		if err != nil {
+			return err
+		}
+
+		return mapSQLiteErr(q.TouchSessionUpdatedAt(ctx, db.TouchSessionUpdatedAtParams{
+			UpdatedAt: nowStr,
+			ID:        dlgRow.SessionID,
+		}), "touch session updated_at")
+	})
+	return ev, err
+}
+
+func (s *Store) dialogReceiptStateTx(
+	ctx context.Context,
+	q *db.Queries,
+	receipt *domain.CommandReceipt,
+) (domain.Dialog, domain.DeliveryAttempt, error) {
+	var saved dialogAnswerReceiptPayload
+	if err := json.Unmarshal(receipt.ResultJSON, &saved); err != nil {
+		return domain.Dialog{}, domain.DeliveryAttempt{}, fmt.Errorf("unmarshal dialog answer receipt: %w", err)
+	}
+
+	dlg := saved.Dialog
+	if dlg.RequestID != "" {
+		row, err := q.GetDialogByRequestID(ctx, dlg.RequestID)
+		if err == nil {
+			reloaded, convErr := dialogFromRow(row)
+			if convErr != nil {
+				return domain.Dialog{}, domain.DeliveryAttempt{}, convErr
+			}
+			dlg = reloaded
+		} else if !errors.Is(err, sql.ErrNoRows) {
+			return domain.Dialog{}, domain.DeliveryAttempt{}, fmt.Errorf("reload dialog for receipt: %w", err)
+		}
+	}
+
+	att := saved.Attempt
+	if att.AttemptID != "" {
+		row, err := q.GetDeliveryAttempt(ctx, att.AttemptID)
+		if err == nil {
+			reloaded, convErr := deliveryAttemptFromRow(row)
+			if convErr != nil {
+				return domain.Dialog{}, domain.DeliveryAttempt{}, convErr
+			}
+			att = reloaded
+		} else if !errors.Is(err, sql.ErrNoRows) {
+			return domain.Dialog{}, domain.DeliveryAttempt{}, fmt.Errorf("reload attempt for dialog receipt: %w", err)
+		}
+	}
+
+	return dlg, att, nil
+}
+
+func dialogFromRow(r db.Dialog) (domain.Dialog, error) {
+	createdAt, err := parseTime(r.CreatedAt)
+	if err != nil {
+		return domain.Dialog{}, fmt.Errorf("parse dialog created_at: %w", err)
+	}
+	resolvedAt, err := nullTimeToPtr(r.ResolvedAt)
+	if err != nil {
+		return domain.Dialog{}, fmt.Errorf("parse dialog resolved_at: %w", err)
+	}
+	var answer json.RawMessage
+	if r.AnswerJson.Valid && r.AnswerJson.String != "" {
+		answer = json.RawMessage(r.AnswerJson.String)
+	}
+	return domain.Dialog{
+		RequestID:   r.RequestID,
+		SessionID:   r.SessionID,
+		StreamID:    r.StreamID,
+		Kind:        r.Kind,
+		SchemaJSON:  json.RawMessage(r.SchemaJson),
+		PayloadJSON: json.RawMessage(r.PayloadJson),
+		State:       domain.DialogState(r.State),
+		AnswerJSON:  answer,
+		CreatedAt:   createdAt,
+		ResolvedAt:  resolvedAt,
+	}, nil
+}
+
+func deliveryStateForDialog(state domain.DialogState) domain.DeliveryState {
+	switch state {
+	case domain.DialogStateAnswered:
+		return domain.DeliveryStateDelivered
+	case domain.DialogStateUncertain:
+		return domain.DeliveryStateUncertain
+	case domain.DialogStateFailed, domain.DialogStateCancelled, domain.DialogStateExpired:
+		return domain.DeliveryStateNotSent
+	default:
+		return domain.DeliveryStateUncertain
+	}
+}

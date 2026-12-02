@@ -1,0 +1,250 @@
+package store
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"testing"
+
+	"github.com/kaktusss123/zavod-next/internal/domain"
+)
+
+func TestUpdateQueuedMessageFiresExactlyOneAfterUpdateTriggerAmong500Rows(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	s := openTestStore(t)
+
+	_, err := s.CreateSession(ctx, domain.CreateSessionCmd{
+		SessionID: "sess-500",
+		Title:     "Trigger Test",
+		Harness:   "pi",
+	})
+	if err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+
+	const totalRows = 500
+	var targetID string
+	for i := range totalRows {
+		msg, receipt, ev, err := s.EnqueueMessage(ctx, domain.EnqueueCmd{
+			CommandID: fmt.Sprintf("cmd-%03d", i),
+			BodyHash:  fmt.Sprintf("hash-%03d", i),
+			SessionID: "sess-500",
+			Text:      fmt.Sprintf("message-%03d", i),
+		})
+		if err != nil {
+			t.Fatalf("EnqueueMessage %d: %v", i, err)
+		}
+		if receipt != nil || ev == nil {
+			t.Fatalf("expected fresh enqueue result for %d: receipt=%v ev=%v", i, receipt, ev)
+		}
+		if i == 250 {
+			targetID = msg.ID
+		}
+	}
+
+	// Install SQLite AFTER UPDATE trigger on queued_messages.
+	if _, err := s.writer.ExecContext(ctx, `
+		CREATE TABLE _test_queue_update_audit (
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			msg_id TEXT NOT NULL
+		);
+		CREATE TRIGGER _trg_queued_messages_after_update
+		AFTER UPDATE ON queued_messages
+		BEGIN
+			INSERT INTO _test_queue_update_audit(msg_id) VALUES (NEW.id);
+		END;
+	`); err != nil {
+		t.Fatalf("create audit trigger: %v", err)
+	}
+
+	updated, ev, err := s.UpdateQueuedMessage(ctx, "sess-500", targetID, "edited-250")
+	if err != nil {
+		t.Fatalf("UpdateQueuedMessage: %v", err)
+	}
+	if updated.Text != "edited-250" || updated.Version != 2 || updated.IntakeCommandID != "cmd-250" {
+		t.Fatalf("unexpected updated queued message: %+v", updated)
+	}
+	if ev.Kind != domain.StreamEventKindQueue {
+		t.Fatalf("expected queue StreamEvent, got %+v", ev)
+	}
+
+	var triggerCount int
+	if err := s.readers.QueryRowContext(ctx, "SELECT COUNT(*) FROM _test_queue_update_audit").Scan(&triggerCount); err != nil {
+		t.Fatalf("query trigger audit count: %v", err)
+	}
+	if triggerCount != 1 {
+		t.Fatalf("expected EXACTLY 1 AFTER UPDATE trigger firing among %d rows, got %d", totalRows, triggerCount)
+	}
+
+	var updatedRowID string
+	if err := s.readers.QueryRowContext(ctx, "SELECT msg_id FROM _test_queue_update_audit LIMIT 1").Scan(&updatedRowID); err != nil {
+		t.Fatalf("query audited msg_id: %v", err)
+	}
+	if updatedRowID != targetID {
+		t.Fatalf("expected audited msg_id=%q, got %q", targetID, updatedRowID)
+	}
+}
+
+func TestQueueEditReplayClaimAndAllFinishDeliveryBranches(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	s := openTestStore(t)
+
+	_, err := s.CreateSession(ctx, domain.CreateSessionCmd{
+		SessionID: "sess-q",
+		Title:     "Queue Lifecycle",
+		Harness:   "codex",
+	})
+	if err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+
+	// 1. Enqueue A, edit A -> B, replay original Enqueue A -> returns acceptance receipt for A.
+	msgA, receipt, ev, err := s.EnqueueMessage(ctx, domain.EnqueueCmd{
+		CommandID: "intake-A",
+		BodyHash:  "hash-A",
+		SessionID: "sess-q",
+		Text:      "A",
+	})
+	if err != nil || receipt != nil || ev == nil {
+		t.Fatalf("Enqueue A: msg=%+v receipt=%v ev=%v err=%v", msgA, receipt, ev, err)
+	}
+
+	msgB, _, err := s.UpdateQueuedMessage(ctx, "sess-q", msgA.ID, "B")
+	if err != nil {
+		t.Fatalf("UpdateQueuedMessage A->B: %v", err)
+	}
+	if msgB.Version != 2 || msgB.IntakeCommandID != "intake-A" || msgB.Text != "B" {
+		t.Fatalf("unexpected msgB: %+v", msgB)
+	}
+
+	replayedMsg, replayedReceipt, replayedEv, err := s.EnqueueMessage(ctx, domain.EnqueueCmd{
+		CommandID: "intake-A",
+		BodyHash:  "hash-A",
+		SessionID: "sess-q",
+		Text:      "A",
+	})
+	if err != nil {
+		t.Fatalf("Enqueue A replay: %v", err)
+	}
+	if replayedReceipt == nil || replayedEv != nil || replayedMsg.Text != "A" || replayedMsg.Version != 1 {
+		t.Fatalf("expected original A acceptance receipt on replay, got msg=%+v receipt=%+v ev=%+v", replayedMsg, replayedReceipt, replayedEv)
+	}
+
+	if _, _, _, err := s.EnqueueMessage(ctx, domain.EnqueueCmd{
+		CommandID: "intake-A",
+		BodyHash:  "hash-other",
+		SessionID: "sess-q",
+		Text:      "X",
+	}); !errors.Is(err, domain.ErrConflict) {
+		t.Fatalf("expected ErrConflict on intake body_hash mismatch, got %v", err)
+	}
+
+	// 2. Paused queue returns nil from ClaimNextQueuedForDispatch.
+	if _, err := s.SetQueuePaused(ctx, "sess-q", true); err != nil {
+		t.Fatalf("SetQueuePaused(true): %v", err)
+	}
+	lease, err := s.ClaimNextQueuedForDispatch(ctx, "sess-q")
+	if err != nil || lease != nil {
+		t.Fatalf("expected nil lease when paused, got lease=%+v err=%v", lease, err)
+	}
+
+	// 3. Unpause -> claims version B, cannot claim same row twice.
+	if _, err := s.SetQueuePaused(ctx, "sess-q", false); err != nil {
+		t.Fatalf("SetQueuePaused(false): %v", err)
+	}
+	lease, err = s.ClaimNextQueuedForDispatch(ctx, "sess-q")
+	if err != nil || lease == nil {
+		t.Fatalf("ClaimNextQueuedForDispatch: lease=%+v err=%v", lease, err)
+	}
+	if lease.Message.ID != msgA.ID || lease.Message.Text != "B" || lease.Message.Version != 2 || lease.Message.State != domain.QueuedMessageStateDispatching {
+		t.Fatalf("unexpected claimed lease: %+v", lease)
+	}
+
+	secondClaim, err := s.ClaimNextQueuedForDispatch(ctx, "sess-q")
+	if err != nil || secondClaim != nil {
+		t.Fatalf("expected nil on second claim of same dispatching row, got %+v err=%v", secondClaim, err)
+	}
+
+	// Updating or deleting a dispatching row must return ErrConflict.
+	if _, _, err := s.UpdateQueuedMessage(ctx, "sess-q", msgA.ID, "C"); !errors.Is(err, domain.ErrConflict) {
+		t.Fatalf("expected ErrConflict updating dispatching row, got %v", err)
+	}
+	if _, err := s.DeleteQueuedMessage(ctx, "sess-q", msgA.ID); !errors.Is(err, domain.ErrConflict) {
+		t.Fatalf("expected ErrConflict deleting dispatching row, got %v", err)
+	}
+
+	// 4a. FinishDelivery(not_sent) while unpaused -> returns to 'queued'.
+	if _, err := s.FinishDelivery(ctx, lease.AttemptID, domain.DeliveryStateNotSent, "aborted"); err != nil {
+		t.Fatalf("FinishDelivery(not_sent unpaused): %v", err)
+	}
+	snap, err := s.ReadSessionSnapshot(ctx, "sess-q")
+	if err != nil || len(snap.Queue) != 1 || snap.Queue[0].State != domain.QueuedMessageStateQueued {
+		t.Fatalf("expected queued after not_sent while unpaused, got %+v err=%v", snap.Queue, err)
+	}
+
+	// 4b. Claim again, pause session, then FinishDelivery(not_sent) -> returns to 'paused'.
+	lease2, err := s.ClaimNextQueuedForDispatch(ctx, "sess-q")
+	if err != nil || lease2 == nil {
+		t.Fatalf("Claim #2: lease=%+v err=%v", lease2, err)
+	}
+	if _, err := s.SetQueuePaused(ctx, "sess-q", true); err != nil {
+		t.Fatalf("SetQueuePaused(true): %v", err)
+	}
+	if _, err := s.FinishDelivery(ctx, lease2.AttemptID, domain.DeliveryStateNotSent, "stopped"); err != nil {
+		t.Fatalf("FinishDelivery(not_sent paused): %v", err)
+	}
+	snap, err = s.ReadSessionSnapshot(ctx, "sess-q")
+	if err != nil || len(snap.Queue) != 1 || snap.Queue[0].State != domain.QueuedMessageStatePaused {
+		t.Fatalf("expected paused after not_sent while paused, got %+v err=%v", snap.Queue, err)
+	}
+
+	// Resume queue transitions paused -> queued so Claim succeeds again.
+	if _, err := s.SetQueuePaused(ctx, "sess-q", false); err != nil {
+		t.Fatalf("SetQueuePaused(false): %v", err)
+	}
+	lease3, err := s.ClaimNextQueuedForDispatch(ctx, "sess-q")
+	if err != nil || lease3 == nil {
+		t.Fatalf("Claim #3 after resume: lease=%+v err=%v", lease3, err)
+	}
+
+	// 4c. FinishDelivery(delivered) -> deletes row from queued_messages.
+	if _, err := s.FinishDelivery(ctx, lease3.AttemptID, domain.DeliveryStateDelivered, ""); err != nil {
+		t.Fatalf("FinishDelivery(delivered): %v", err)
+	}
+	snap, err = s.ReadSessionSnapshot(ctx, "sess-q")
+	if err != nil || len(snap.Queue) != 0 {
+		t.Fatalf("expected empty queue after delivered, got %+v err=%v", snap.Queue, err)
+	}
+
+	// 4d. FinishDelivery(uncertain) -> transitions queued message to 'uncertain' and sets HasUncertain.
+	msgU, _, _, err := s.EnqueueMessage(ctx, domain.EnqueueCmd{
+		CommandID: "intake-U",
+		BodyHash:  "hash-U",
+		SessionID: "sess-q",
+		Text:      "uncertain-msg",
+	})
+	if err != nil {
+		t.Fatalf("Enqueue U: %v", err)
+	}
+	leaseU, err := s.ClaimNextQueuedForDispatch(ctx, "sess-q")
+	if err != nil || leaseU == nil || leaseU.Message.ID != msgU.ID {
+		t.Fatalf("Claim U: lease=%+v err=%v", leaseU, err)
+	}
+	if _, err := s.FinishDelivery(ctx, leaseU.AttemptID, domain.DeliveryStateUncertain, "eof"); err != nil {
+		t.Fatalf("FinishDelivery(uncertain): %v", err)
+	}
+	snap, err = s.ReadSessionSnapshot(ctx, "sess-q")
+	if err != nil || len(snap.Queue) != 1 || snap.Queue[0].State != domain.QueuedMessageStateUncertain || !snap.Session.HasUncertain {
+		t.Fatalf("expected uncertain queue row and HasUncertain=true, got queue=%+v sess=%+v err=%v", snap.Queue, snap.Session, err)
+	}
+	// Uncertain row must NOT be auto-claimed.
+	if noLease, err := s.ClaimNextQueuedForDispatch(ctx, "sess-q"); err != nil || noLease != nil {
+		t.Fatalf("uncertain row must never be auto-claimed: lease=%+v err=%v", noLease, err)
+	}
+	// Operator can explicitly delete an uncertain row.
+	if _, err := s.DeleteQueuedMessage(ctx, "sess-q", msgU.ID); err != nil {
+		t.Fatalf("DeleteQueuedMessage uncertain: %v", err)
+	}
+}
