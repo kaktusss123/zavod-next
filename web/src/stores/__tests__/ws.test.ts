@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { WSServerFrame } from "../../gen/client.js";
+import type { Session, StreamEvent, WSServerFrame } from "../../gen/client.js";
+import { projectStreamTurns } from "../../lib/xray.js";
+import { createAppStores } from "../app.svelte.js";
 import { WSStore } from "../ws.svelte.js";
 
 class FakeWebSocket {
@@ -123,5 +125,101 @@ describe("WSStore reconnect & stale socket isolation", () => {
 
     ws.disconnect();
     expect(ws.status).toBe("disconnected");
+  });
+
+  it("uses engine session status when Send and Steer receipts arrive after a turn completes", () => {
+    const app = createAppStores({
+      wsOptions: { WebSocketImpl: FakeWebSocket as unknown as typeof WebSocket },
+    });
+    app.ws.connect();
+    const socket = FakeWebSocket.instances[0];
+    socket.emitOpen();
+
+    const nodeId = "work-mac";
+    const sessionId = "session-1";
+    const nodeEpoch = "epoch-1";
+    const root = `${sessionId}:root`;
+    const createdAt = "2026-01-01T00:00:00Z";
+    const subId = app.session.open(nodeId, sessionId);
+    const initial: Session = {
+      id: sessionId, title: "Test", harness: "pi", workspaceDir: "/tmp/test",
+      status: "idle", queuePaused: false, hasUncertain: false,
+      sandboxRestartRequired: false, createdAt, updatedAt: createdAt,
+    };
+    const summary = (status: Session["status"]) => ({
+      ...initial, status, nodeId, queuedCount: 0, pendingDialogsCount: 0,
+    });
+    socket.emitMessage({
+      type: "shell.snapshot", nodeId, nodeEpoch, seq: 10, items: [summary("idle")],
+    });
+    socket.emitMessage({
+      type: "session.snapshot", nodeId, nodeEpoch, subId, sessionId, seq: 10,
+      state: {
+        session: initial, streams: [], events: [], queue: [], dialogs: [],
+        projects: [], sandboxRestartRequired: false,
+      },
+    });
+
+    let seq = 10;
+    const emit = (payload: StreamEvent["payload"], turnId?: string, streamId = root) => {
+      socket.emitMessage({
+        type: "session.events", nodeId, nodeEpoch, subId, sessionId,
+        events: [{ seq: ++seq, sessionId, streamId, turnId, createdAt, payload }],
+      });
+    };
+    const updateShell = (status: Session["status"], hasUncertain = false) => {
+      socket.emitMessage({
+        type: "shell.delta", nodeId, nodeEpoch, seq,
+        upserts: [{ ...summary(status), hasUncertain }], removedIds: [],
+      });
+    };
+    const updateStatus = (status: Session["status"]) => {
+      emit({ kind: "session", action: "updated", session: { ...initial, status } }, undefined, "");
+      updateShell(status);
+    };
+    const send = (text: string, deliveryAttemptId: string, turnId: string) => {
+      emit({ kind: "message", role: "user", text, deliveryAttemptId, deliveryState: "dispatching" }, turnId);
+    };
+
+    send("Start", "send", "turn-1");
+    updateStatus("running");
+    send("Steer once", "steer-1", "turn-1");
+    send("Steer again", "steer-2", "turn-1");
+    emit({ kind: "message", role: "assistant", text: "Done" }, "turn-1");
+    emit({ kind: "turn", status: "completed" }, "turn-1");
+    const statusBeforeEngineUpdate = app.session.session?.status;
+    updateStatus("idle");
+    emit({ kind: "turn", status: "started", deliveryAttemptId: "send", deliveryState: "delivered" }, "turn-1");
+    updateShell("idle");
+    expect(app.shell.sessionsByNode[nodeId][0].status).toBe("idle");
+    expect(app.session.session?.status).toBe("idle");
+    expect(statusBeforeEngineUpdate).toBe("running");
+
+    send("Next", "next", "turn-2");
+    updateStatus("running");
+    emit({ kind: "turn", status: "started" }, "turn-2");
+    emit({ kind: "turn", status: "completed" }, "child-turn", "child-stream");
+    emit({ kind: "turn", status: "started", deliveryAttemptId: "steer-1", deliveryState: "delivered" }, "turn-1");
+    updateShell("running");
+    emit({ kind: "turn", status: "uncertain", deliveryAttemptId: "steer-2", deliveryState: "uncertain" }, "turn-1");
+    updateShell("running", true);
+    expect(app.shell.sessionsByNode[nodeId][0]).toMatchObject({ status: "running", hasUncertain: true });
+    expect(app.session.session?.status).toBe("running");
+    expect(app.session.hasUncertain).toBe(true);
+
+    const turns = projectStreamTurns(app.session.events, root);
+    expect(turns).toHaveLength(2);
+    expect(turns[0]).toMatchObject({
+      turnId: "turn-1",
+      status: "completed",
+      deliveryState: "delivered",
+      userMessages: [
+        { deliveryState: "delivered" },
+        { deliveryState: "delivered" },
+        { deliveryState: "uncertain" },
+      ],
+    });
+    expect(turns[1]).toMatchObject({ turnId: "turn-2", status: "started" });
+    app.destroy();
   });
 });

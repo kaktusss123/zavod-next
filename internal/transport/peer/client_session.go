@@ -247,6 +247,11 @@ func (s *clientSession) runShellSub(subCtx context.Context, entry *clientSubEntr
 			return
 		case delta, ok := <-sub.Events():
 			if !ok {
+				if subCtx.Err() == nil {
+					// The broker may have dropped shell deltas for this subscription.
+					// Reconnect so the hub gets a fresh snapshot and reissues its feeds.
+					_ = s.conn.CloseNow()
+				}
 				return
 			}
 			raw, err := marshalPayload(delta)

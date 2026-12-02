@@ -389,6 +389,9 @@ export function projectStreamTurns(
         if (payload.deliveryState !== undefined) {
           turn.deliveryState = payload.deliveryState;
         }
+        if (payload.deliveryAttemptId) {
+          break;
+        }
         if (
           !(payload.status === "started" && isTerminalTurnStatus(turn.status))
         ) {

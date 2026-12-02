@@ -139,14 +139,20 @@ type testNode struct {
 
 func newTestNode(t *testing.T, nodeID, name string, role domain.NodeRole) *testNode {
 	t.Helper()
+	return newTestNodeWithShellBuffer(t, nodeID, name, role, 0)
+}
+
+func newTestNodeWithShellBuffer(t *testing.T, nodeID, name string, role domain.NodeRole, shellBuffer int) *testNode {
+	t.Helper()
 	st, err := store.Open(context.Background(), filepath.Join(t.TempDir(), nodeID+".db"), store.WithNodeID(nodeID))
 	if err != nil {
 		t.Fatalf("open store %s: %v", nodeID, err)
 	}
 	eng, err := engine.New(engine.Config{
-		Store:    st,
-		NodeName: name,
-		NodeRole: role,
+		Store:                 st,
+		NodeName:              name,
+		NodeRole:              role,
+		ShellSubscriberBuffer: shellBuffer,
 		Drivers: map[string]domain.HarnessDriver{
 			"codex": &fakeDriver{name: "codex"},
 		},

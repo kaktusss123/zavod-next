@@ -234,7 +234,7 @@ export class SessionStore {
         let highestSeq = minSeq;
         for (const ev of incoming) {
           nextEvents.push(ev);
-          this.applyEventPayload(ev, nextEvents);
+          this.applyEventPayload(ev);
           if (ev.seq > highestSeq) {
             highestSeq = ev.seq;
           }
@@ -409,7 +409,7 @@ export class SessionStore {
     this.selectedSubagentStreamId = null;
   }
 
-  private applyEventPayload(ev: StreamEvent, events: readonly StreamEvent[]): void {
+  private applyEventPayload(ev: StreamEvent): void {
     const payload = ev.payload;
     switch (payload.kind) {
       case "stream": {
@@ -484,35 +484,11 @@ export class SessionStore {
       }
 
       case "turn": {
-        if (!this.session) return;
-        const firstAttempt = payload.deliveryAttemptId && ev.turnId
-          ? events.find((event) =>
-              event.turnId === ev.turnId &&
-              event.payload.kind === "message" &&
-              event.payload.role === "user" &&
-              event.payload.deliveryAttemptId,
-            )?.payload
-          : undefined;
-        const isSteerDelivery = firstAttempt?.kind === "message" &&
-          firstAttempt.deliveryAttemptId !== payload.deliveryAttemptId;
-        const nextStatus =
-          isSteerDelivery
-            ? this.session.status
-            : payload.status === "started"
-            ? "running"
-            : payload.status === "completed"
-              ? "idle"
-              : payload.status === "interrupted"
-                ? "interrupted"
-                : payload.status === "failed"
-                  ? "error"
-                  : this.session.status;
-        this.session = {
-          ...this.session,
-          status: nextStatus,
-          hasUncertain:
-            this.session.hasUncertain || payload.status === "uncertain",
-        };
+        // Session updates carry the engine's status for the current root turn.
+        // Turn events also include delivery receipts and child turns.
+        if (this.session && payload.status === "uncertain") {
+          this.session = { ...this.session, hasUncertain: true };
+        }
         return;
       }
 

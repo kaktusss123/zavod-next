@@ -39,6 +39,30 @@ describe("projectStreamTurns (Inline X-Ray)", () => {
     expect(turns[0].errorCode).toBeUndefined();
   });
 
+  it("keeps a native completion when the initial send receipt is uncertain", () => {
+    const events = ([
+      { kind: "message", role: "user", text: "Start", deliveryAttemptId: "send", deliveryState: "dispatching" },
+      { kind: "turn", status: "completed", usage: { inputTokens: 10, outputTokens: 20 } },
+      { kind: "turn", status: "uncertain", deliveryAttemptId: "send", deliveryState: "uncertain", errorCode: "process_restarted" },
+    ] satisfies StreamEvent["payload"][]).map((payload, index): StreamEvent => ({
+      seq: index + 1,
+      sessionId: "s1",
+      streamId: "root",
+      turnId: "t1",
+      createdAt: "2026-01-01T00:00:00Z",
+      payload,
+    }));
+
+    const [turn] = projectStreamTurns(events, "root");
+    expect(turn).toMatchObject({
+      status: "completed",
+      usage: { inputTokens: 10, outputTokens: 20 },
+      deliveryState: "uncertain",
+      userMessages: [{ deliveryState: "uncertain" }],
+    });
+    expect(turn.errorCode).toBeUndefined();
+  });
+
   it("groups thinking, merged tool calls, deltas, and subagent links into compact turns", () => {
     const events: StreamEvent[] = [
       {
@@ -466,7 +490,8 @@ describe("projectStreamTurns (Inline X-Ray)", () => {
     expect(turns[0].turnId).toBe("t-active");
     expect(turns[0].userMessages.map((m) => m.text)).toEqual(["Start refactor"]);
     expect(turns[1].turnId).toBe("t-uncertain");
-    expect(turns[1].status).toBe("uncertain");
+    expect(turns[1].status).toBeUndefined();
+    expect(turns[1].deliveryState).toBe("uncertain");
     expect(turns[1].userMessages[0].deliveryState).toBe("uncertain");
   });
 
