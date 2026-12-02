@@ -1,0 +1,177 @@
+package codex
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"time"
+
+	"github.com/kaktusss123/zavod-next/internal/domain"
+	"github.com/kaktusss123/zavod-next/internal/driver/transport"
+)
+
+var _ domain.HarnessDriver = (*Driver)(nil)
+
+// Driver implements domain.HarnessDriver for the Codex CLI app-server protocol.
+type Driver struct {
+	cfg Config
+}
+
+// New constructs a Codex HarnessDriver with the provided configuration.
+func New(cfg Config) *Driver {
+	return &Driver{cfg: cfg.withDefaults()}
+}
+
+// Name returns the canonical harness identifier ("codex").
+func (*Driver) Name() string {
+	return HarnessName
+}
+
+// Capabilities reports the real capabilities of the Codex app-server driver.
+func (d *Driver) Capabilities(_ context.Context) (domain.Capabilities, error) {
+	models := d.cfg.Models
+	if len(models) == 0 {
+		models = DefaultModels()
+	} else {
+		copied := make([]domain.ModelInfo, len(models))
+		copy(copied, models)
+		models = copied
+	}
+
+	return domain.Capabilities{
+		Harness:              HarnessName,
+		SupportsSteer:        true,
+		SupportsThinking:     true,
+		SupportsNativeResume: true,
+		SupportsSubagents:    true,
+		DialogAnswerMode:     domain.DialogAckModeWrittenToStdin,
+		Models:               models,
+		PermissionModes:      DefaultPermissionModes(),
+	}, nil
+}
+
+// Start spawns codex app-server, calls onSpawned before any protocol frames,
+// performs initialize + thread/start (or thread/resume), and returns a live Session.
+func (d *Driver) Start(
+	ctx context.Context,
+	spec domain.LaunchSpec,
+	onSpawned func(domain.RuntimeLease) error,
+	sink domain.DriverEventSink,
+) (domain.DriverSession, error) {
+	sess := newSession(d.cfg, spec, sink)
+
+	trCfg := transport.Config{
+		Binary:             d.cfg.BinaryPath,
+		Args:               d.cfg.commandArgs(),
+		Dir:                spec.WorkspaceDir,
+		AllowedEnvPrefixes: []string{"CODEX_", "OPENAI_"},
+		ExtraEnv:           d.cfg.ExtraEnv,
+		MaxFrameBytes:      d.cfg.MaxFrameBytes,
+		CloseGrace:         d.cfg.CloseGrace,
+		SessionID:          spec.SessionID,
+		LaunchAttemptID:    spec.LaunchAttemptID,
+		OnSpawned:          onSpawned,
+		OnNotification:     sess.handleNotification,
+		OnServerRequest:    sess.handleServerRequest,
+		OnFrameError:       sess.handleFrameError,
+		OnExit:             sess.handleProcessExit,
+	}
+
+	tr, err := transport.Start(ctx, trCfg)
+	if err != nil {
+		return nil, err
+	}
+	sess.tr.Store(tr)
+
+	initCtx, cancel := context.WithTimeout(ctx, d.cfg.InitTimeout)
+	defer cancel()
+
+	if err := d.handshake(initCtx, tr, sess, spec); err != nil {
+		closeCtx, closeCancel := context.WithTimeout(context.Background(), d.cfg.CloseGrace+time.Second)
+		_ = tr.Close(closeCtx)
+		closeCancel()
+		return nil, err
+	}
+
+	sess.started.Store(true)
+	return sess, nil
+}
+
+func (d *Driver) handshake(
+	ctx context.Context,
+	tr *transport.JsonRpcStdioTransport,
+	sess *Session,
+	spec domain.LaunchSpec,
+) error {
+	initRes := tr.Call(ctx, "initialize", initializeParams{
+		ClientInfo: clientInfo{
+			Name:    d.cfg.ClientName,
+			Title:   d.cfg.ClientTitle,
+			Version: d.cfg.ClientVersion,
+		},
+		Capabilities: initializeCapabilities{
+			ExperimentalAPI:    true,
+			RequestAttestation: false,
+		},
+	}, nil)
+	if initRes.Err != nil {
+		return fmt.Errorf("codex initialize: %w", initRes.Err)
+	}
+
+	var initResp initializeResponse
+	if len(initRes.Result) > 0 {
+		_ = json.Unmarshal(initRes.Result, &initResp)
+	}
+
+	if _, err := tr.Notify(ctx, "initialized", nil, nil); err != nil {
+		return fmt.Errorf("codex initialized notification: %w", err)
+	}
+
+	approvalPolicy, sandboxMode, _ := resolveApprovalAndSandbox(spec.PermissionMode, spec.WorkspaceDir, spec.Projects)
+
+	var openRes transport.CallResult
+	if spec.NativeSessionID != "" {
+		openRes = tr.Call(ctx, "thread/resume", threadResumeParams{
+			ThreadID:       spec.NativeSessionID,
+			Model:          spec.ModelID,
+			Cwd:            spec.WorkspaceDir,
+			ApprovalPolicy: approvalPolicy,
+			Sandbox:        sandboxMode,
+			ExcludeTurns:   true,
+		}, nil)
+		if openRes.Err != nil {
+			return fmt.Errorf("codex thread/resume: %w", openRes.Err)
+		}
+	} else {
+		openRes = tr.Call(ctx, "thread/start", threadStartParams{
+			Model:          spec.ModelID,
+			Cwd:            spec.WorkspaceDir,
+			ApprovalPolicy: approvalPolicy,
+			Sandbox:        sandboxMode,
+		}, nil)
+		if openRes.Err != nil {
+			return fmt.Errorf("codex thread/start: %w", openRes.Err)
+		}
+	}
+
+	var opened threadOpenResponse
+	if err := json.Unmarshal(openRes.Result, &opened); err != nil {
+		return fmt.Errorf("decode codex thread open response: %w", err)
+	}
+	threadID := opened.Thread.ID
+	if threadID == "" {
+		threadID = spec.NativeSessionID
+	}
+	if threadID == "" {
+		return fmt.Errorf("codex thread open response missing thread.id")
+	}
+
+	modelID := opened.Model
+	if modelID == "" {
+		modelID = spec.ModelID
+	}
+
+	sess.setNativeThread(threadID, modelID)
+	sess.emitRootStream(ctx, modelID)
+	return nil
+}

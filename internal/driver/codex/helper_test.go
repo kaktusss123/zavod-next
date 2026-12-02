@@ -1,0 +1,453 @@
+package codex_test
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"os"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/kaktusss123/zavod-next/internal/domain"
+	"github.com/kaktusss123/zavod-next/internal/driver/codex"
+)
+
+// TestHelperCodexProcess simulates codex app-server over NDJSON stdio for deterministic tests.
+func TestHelperCodexProcess(t *testing.T) {
+	scenario := os.Getenv("ZAVOD_CODEX_HELPER_SCENARIO")
+	if scenario == "" {
+		return
+	}
+	runFakeCodexServer(scenario)
+	os.Exit(0)
+}
+
+type fakeReq struct {
+	ID     json.RawMessage `json:"id"`
+	Method string          `json:"method"`
+	Params json.RawMessage `json:"params"`
+}
+
+func runFakeCodexServer(scenario string) {
+	logPath := os.Getenv("ZAVOD_CODEX_LOG_FILE")
+	markerPath := os.Getenv("ZAVOD_CODEX_MARKER_FILE")
+	releasePath := os.Getenv("ZAVOD_CODEX_RELEASE_FILE")
+
+	var logFile *os.File
+	if logPath != "" {
+		f, err := os.OpenFile(logPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+		if err == nil {
+			logFile = f
+			defer func() { _ = f.Close() }()
+		}
+	}
+
+	writeFrame := func(v any) {
+		raw, _ := json.Marshal(v)
+		_, _ = os.Stdout.Write(append(raw, '\n'))
+	}
+	appendLog := func(line string) {
+		if logFile != nil {
+			_, _ = logFile.WriteString(line + "\n")
+			_ = logFile.Sync()
+		}
+	}
+
+	reader := bufio.NewReaderSize(os.Stdin, 256*1024)
+	threadID := "thread-fake-1"
+
+	for {
+		line, err := reader.ReadBytes('\n')
+		if len(line) > 0 {
+			appendLog(string(line[:len(line)-1]))
+
+			var req fakeReq
+			if json.Unmarshal(line, &req) != nil {
+				continue
+			}
+
+			// Handle client response to our server-initiated approval request.
+			if req.Method == "" && len(req.ID) > 0 {
+				continue
+			}
+
+			switch req.Method {
+			case "initialize":
+				writeFrame(map[string]any{
+					"id": req.ID,
+					"result": map[string]any{
+						"userAgent":      "codex-fake/0.166.0",
+						"codexHome":      "/tmp/codex",
+						"platformFamily": "unix",
+						"platformOs":     "linux",
+					},
+				})
+
+			case "initialized":
+				// Client notification; no response.
+
+			case "thread/start":
+				writeFrame(map[string]any{
+					"id": req.ID,
+					"result": map[string]any{
+						"thread": map[string]any{"id": threadID},
+						"model":  "gpt-5.3-codex",
+					},
+				})
+
+			case "thread/resume":
+				var p struct {
+					ThreadID string `json:"threadId"`
+				}
+				_ = json.Unmarshal(req.Params, &p)
+				if p.ThreadID != "" {
+					threadID = p.ThreadID
+				}
+				writeFrame(map[string]any{
+					"id": req.ID,
+					"result": map[string]any{
+						"thread": map[string]any{"id": threadID},
+						"model":  "gpt-5.3-codex",
+					},
+				})
+
+			case "turn/start":
+				handleFakeTurnStart(scenario, req, threadID, markerPath, releasePath, writeFrame)
+
+			case "turn/steer":
+				if scenario == "reject_steer" {
+					writeFrame(map[string]any{
+						"id": req.ID,
+						"error": map[string]any{
+							"code":    -32602,
+							"message": "expectedTurnId mismatch",
+						},
+					})
+				} else {
+					writeFrame(map[string]any{
+						"id":     req.ID,
+						"result": map[string]any{"turnId": "turn-1"},
+					})
+				}
+
+			case "turn/interrupt":
+				writeFrame(map[string]any{
+					"id":     req.ID,
+					"result": map[string]any{},
+				})
+				writeFrame(map[string]any{
+					"method": "turn/completed",
+					"params": map[string]any{
+						"threadId": threadID,
+						"turn": map[string]any{
+							"id":     "turn-delayed-1",
+							"status": "interrupted",
+						},
+					},
+				})
+			}
+		}
+		if err != nil {
+			return
+		}
+	}
+}
+
+func handleFakeTurnStart(
+	scenario string,
+	req fakeReq,
+	threadID string,
+	markerPath string,
+	releasePath string,
+	writeFrame func(any),
+) {
+	switch scenario {
+	case "crash_after_turn_start":
+		if markerPath != "" {
+			_ = os.WriteFile(markerPath, []byte("received"), 0o600)
+		}
+		os.Exit(1)
+
+	case "hang_turn_start":
+		if markerPath != "" {
+			_ = os.WriteFile(markerPath, []byte("hanging"), 0o600)
+		}
+		// Never respond to turn/start.
+		return
+
+	case "delayed_turn_id":
+		if markerPath != "" {
+			_ = os.WriteFile(markerPath, []byte("waiting_release"), 0o600)
+		}
+		if releasePath != "" {
+			deadline := time.Now().Add(5 * time.Second)
+			for time.Now().Before(deadline) {
+				if _, err := os.Stat(releasePath); err == nil {
+					break
+				}
+				time.Sleep(10 * time.Millisecond)
+			}
+		}
+		writeFrame(map[string]any{
+			"method": "turn/started",
+			"params": map[string]any{
+				"threadId": threadID,
+				"turn":     map[string]any{"id": "turn-delayed-1", "status": "inProgress"},
+			},
+		})
+		writeFrame(map[string]any{
+			"id": req.ID,
+			"result": map[string]any{
+				"turn": map[string]any{"id": "turn-delayed-1", "status": "inProgress"},
+			},
+		})
+
+	case "rich_events":
+		turnID := "turn-1"
+		writeFrame(map[string]any{
+			"id":     req.ID,
+			"result": map[string]any{"turn": map[string]any{"id": turnID, "status": "inProgress"}},
+		})
+		emitRichEventSequence(threadID, turnID, writeFrame)
+
+	default:
+		writeFrame(map[string]any{
+			"id":     req.ID,
+			"result": map[string]any{"turn": map[string]any{"id": "turn-1", "status": "inProgress"}},
+		})
+		writeFrame(map[string]any{
+			"method": "turn/started",
+			"params": map[string]any{
+				"threadId": threadID,
+				"turn":     map[string]any{"id": "turn-1", "status": "inProgress"},
+			},
+		})
+	}
+}
+
+func emitRichEventSequence(threadID, turnID string, writeFrame func(any)) {
+	writeFrame(map[string]any{
+		"method": "turn/started",
+		"params": map[string]any{"threadId": threadID, "turn": map[string]any{"id": turnID, "status": "inProgress"}},
+	})
+	writeFrame(map[string]any{
+		"method": "item/reasoning/summaryTextDelta",
+		"params": map[string]any{"threadId": threadID, "turnId": turnID, "itemId": "rs-1", "delta": "Checking files..."},
+	})
+	writeFrame(map[string]any{
+		"method": "item/completed",
+		"params": map[string]any{
+			"threadId": threadID,
+			"turnId":   turnID,
+			"item": map[string]any{
+				"type":    "reasoning",
+				"id":      "rs-1",
+				"summary": []string{"Checking files..."},
+				"content": []string{},
+			},
+		},
+	})
+	writeFrame(map[string]any{
+		"method": "item/started",
+		"params": map[string]any{
+			"threadId": threadID,
+			"turnId":   turnID,
+			"item": map[string]any{
+				"type":    "commandExecution",
+				"id":      "cmd-1",
+				"command": "ls -la",
+				"cwd":     "/repo",
+				"status":  "inProgress",
+			},
+		},
+	})
+	writeFrame(map[string]any{
+		"method": "item/commandExecution/outputDelta",
+		"params": map[string]any{"threadId": threadID, "turnId": turnID, "itemId": "cmd-1", "delta": "README.md\n"},
+	})
+	writeFrame(map[string]any{
+		"method": "item/completed",
+		"params": map[string]any{
+			"threadId": threadID,
+			"turnId":   turnID,
+			"item": map[string]any{
+				"type":             "commandExecution",
+				"id":               "cmd-1",
+				"command":          "ls -la",
+				"cwd":              "/repo",
+				"status":           "completed",
+				"aggregatedOutput": "README.md\nmain.go\n",
+				"exitCode":         0,
+			},
+		},
+	})
+	// Subagent spawn + child message routed to child stream.
+	writeFrame(map[string]any{
+		"method": "item/started",
+		"params": map[string]any{
+			"threadId": threadID,
+			"turnId":   turnID,
+			"item": map[string]any{
+				"type":              "collabAgentToolCall",
+				"id":                "collab-1",
+				"tool":              "spawnAgent",
+				"status":            "inProgress",
+				"senderThreadId":    threadID,
+				"receiverThreadIds": []string{"sub-thread-1"},
+				"prompt":            "Inspect tests",
+				"model":             "gpt-5.3-codex",
+			},
+		},
+	})
+	writeFrame(map[string]any{
+		"method": "thread/started",
+		"params": map[string]any{
+			"thread": map[string]any{
+				"id":             "sub-thread-1",
+				"parentThreadId": threadID,
+				"agentNickname":  "tester",
+				"model":          "gpt-5.3-codex",
+			},
+		},
+	})
+	writeFrame(map[string]any{
+		"method": "item/agentMessage/delta",
+		"params": map[string]any{"threadId": "sub-thread-1", "turnId": "sub-turn-1", "itemId": "sm-1", "delta": "subagent output"},
+	})
+	// Server-initiated approval dialogs (one answered, one server-resolved/cancelled).
+	writeFrame(map[string]any{
+		"id":     901,
+		"method": "item/commandExecution/requestApproval",
+		"params": map[string]any{
+			"threadId": threadID,
+			"turnId":   turnID,
+			"itemId":   "cmd-2",
+			"command":  "rm -rf build",
+			"cwd":      "/repo",
+		},
+	})
+	writeFrame(map[string]any{
+		"id":     "dlg-cancel-1",
+		"method": "item/fileChange/requestApproval",
+		"params": map[string]any{
+			"threadId": threadID,
+			"turnId":   turnID,
+			"itemId":   "fc-1",
+		},
+	})
+	writeFrame(map[string]any{
+		"method": "serverRequest/resolved",
+		"params": map[string]any{
+			"threadId":  threadID,
+			"requestId": "dlg-cancel-1",
+		},
+	})
+	writeFrame(map[string]any{
+		"method": "item/agentMessage/delta",
+		"params": map[string]any{"threadId": threadID, "turnId": turnID, "itemId": "msg-1", "delta": "Done!"},
+	})
+	writeFrame(map[string]any{
+		"method": "thread/tokenUsage/updated",
+		"params": map[string]any{
+			"threadId": threadID,
+			"turnId":   turnID,
+			"tokenUsage": map[string]any{
+				"last": map[string]any{
+					"inputTokens":           120,
+					"cachedInputTokens":     40,
+					"cacheWriteInputTokens": 10,
+					"outputTokens":          55,
+				},
+			},
+		},
+	})
+	writeFrame(map[string]any{
+		"method": "turn/completed",
+		"params": map[string]any{
+			"threadId": threadID,
+			"turn":     map[string]any{"id": turnID, "status": "completed"},
+		},
+	})
+}
+
+type recordingSink struct {
+	mu              sync.Mutex
+	events          []domain.NewStreamEvent
+	streams         []domain.Stream
+	dialogs         []domain.Dialog
+	canceledDialogs []string
+	exitCalled      bool
+	exitLaunchID    int64
+	exitErr         error
+	notifyCh        chan struct{}
+}
+
+func newRecordingSink() *recordingSink {
+	return &recordingSink{notifyCh: make(chan struct{}, 64)}
+}
+
+func (s *recordingSink) signal() {
+	select {
+	case s.notifyCh <- struct{}{}:
+	default:
+	}
+}
+
+func (s *recordingSink) OnEvent(_ context.Context, event domain.NewStreamEvent) error {
+	s.mu.Lock()
+	s.events = append(s.events, event)
+	s.mu.Unlock()
+	s.signal()
+	return nil
+}
+
+func (s *recordingSink) OnStreamUpsert(_ context.Context, stream domain.Stream) error {
+	s.mu.Lock()
+	s.streams = append(s.streams, stream)
+	s.mu.Unlock()
+	s.signal()
+	return nil
+}
+
+func (s *recordingSink) OnDialogOpen(_ context.Context, dialog domain.Dialog) error {
+	s.mu.Lock()
+	s.dialogs = append(s.dialogs, dialog)
+	s.mu.Unlock()
+	s.signal()
+	return nil
+}
+
+func (s *recordingSink) OnDialogCancel(_ context.Context, requestID string) error {
+	s.mu.Lock()
+	s.canceledDialogs = append(s.canceledDialogs, requestID)
+	s.mu.Unlock()
+	s.signal()
+	return nil
+}
+
+func (s *recordingSink) OnProcessExit(_ context.Context, launchAttemptID int64, err error) {
+	s.mu.Lock()
+	s.exitCalled = true
+	s.exitLaunchID = launchAttemptID
+	s.exitErr = err
+	s.mu.Unlock()
+	s.signal()
+}
+
+func fakeDriver(scenario string, extraEnv map[string]string) *codex.Driver {
+	env := map[string]string{
+		"ZAVOD_CODEX_HELPER_SCENARIO": scenario,
+	}
+	for k, v := range extraEnv {
+		env[k] = v
+	}
+	return codex.New(codex.Config{
+		BinaryPath:       os.Args[0],
+		BaseArgs:         []string{"-test.run=^TestHelperCodexProcess$"},
+		ExtraEnv:         env,
+		CloseGrace:       100 * time.Millisecond,
+		InitTimeout:      5 * time.Second,
+		InterruptTimeout: 250 * time.Millisecond,
+	})
+}
