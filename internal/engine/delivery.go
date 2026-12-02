@@ -372,6 +372,9 @@ func (e *Engine) submitDirectSend(ctx context.Context, cmd domain.SubmitInputCmd
 		e.commitPublishMu.Unlock()
 		return decodeDirectInputReplay(cmd.CommandID, domain.InputModeSend, lease), nil
 	}
+	rt.mu.Lock()
+	rt.recordedTurnID = turnID
+	rt.mu.Unlock()
 	if lease.Event != nil {
 		pubCtx, cancelPub := newFinalizationContext()
 		e.publishSessionAndShell(pubCtx, *lease.Event, nil)

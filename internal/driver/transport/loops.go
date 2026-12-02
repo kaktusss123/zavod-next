@@ -40,7 +40,9 @@ func (t *JsonRpcStdioTransport) readLoop() {
 
 func (t *JsonRpcStdioTransport) reportFrameError(err error) bool {
 	if t.closeOnFrameError {
-		t.frameErr = err
+		// Treat unreadable input as a transport failure, even when the
+		// incoming frame exceeded a size limit.
+		t.frameErr = fmt.Errorf("%w: unreadable JSON-RPC response: %s", ErrTransportClosed, err.Error())
 		t.closing.Store(true)
 		t.startClose(true, false)
 	}

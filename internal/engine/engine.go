@@ -35,12 +35,13 @@ type sessionRuntime struct {
 	stopping    bool
 	deleted     bool
 
-	turnActive   bool
-	turnID       string
-	claiming     bool
-	claimDone    chan struct{}
-	dispatching  bool
-	queuePending bool
+	turnActive     bool
+	turnID         string
+	recordedTurnID string // Most recently persisted turn, distinct from a reservation.
+	claiming       bool
+	claimDone      chan struct{}
+	dispatching    bool
+	queuePending   bool
 
 	sandboxRestartRequired bool
 	openDialogs            map[string]struct{}

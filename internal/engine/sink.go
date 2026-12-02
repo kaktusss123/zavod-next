@@ -226,6 +226,7 @@ func (s *driverSink) OnProcessExit(_ context.Context, launchAttemptID int64, exi
 	s.rt.exitedLaunchID = launchAttemptID
 	isUnconfirmed := !s.rt.stopping && s.rt.unconfirmedExit && s.rt.unconfirmedLaunchID == launchAttemptID
 	isCurrent := !s.rt.deleted && !s.rt.stopping && s.rt.activeLaunchID == launchAttemptID
+	var exitedTurnID string
 	var nextStatus domain.SessionStatus
 	shouldUpdate := false
 	shouldDispatch := false
@@ -246,6 +247,9 @@ func (s *driverSink) OnProcessExit(_ context.Context, launchAttemptID int64, exi
 		s.rt.activeLaunchID = 0
 		s.rt.sandboxRestartRequired = false
 		if wasAttached {
+			if wasTurnActive && s.rt.turnID == s.rt.recordedTurnID {
+				exitedTurnID = s.rt.turnID
+			}
 			s.rt.turnActive = false
 			s.rt.turnID = ""
 		}
@@ -269,12 +273,45 @@ func (s *driverSink) OnProcessExit(_ context.Context, launchAttemptID int64, exi
 		return
 	}
 
-	_ = s.engine.store.ClearRuntimeLease(finCtx, s.sessionID, launchAttemptID)
+	leaseErr := s.engine.store.ClearRuntimeLease(finCtx, s.sessionID, launchAttemptID)
+	if leaseErr == nil && exitedTurnID != "" {
+		s.recordExitedTurn(finCtx, exitedTurnID, nextStatus, exitErr)
+	}
 
 	if shouldUpdate {
 		_, _, _ = s.engine.updateSessionRuntimeLocked(finCtx, s.sessionID, nextStatus)
 	}
 	if shouldDispatch && !s.engine.isShuttingDown() {
 		s.engine.triggerQueueDispatch(s.sessionID)
+	}
+}
+
+// recordExitedTurn persists a known active turn after its process and lease
+// are gone. It publishes the event without requesting queue dispatch.
+func (s *driverSink) recordExitedTurn(ctx context.Context, turnID string, status domain.SessionStatus, exitErr error) {
+	payload := domain.TurnEventPayload{
+		Kind:   domain.StreamEventKindTurn,
+		Status: domain.TurnStatusInterrupted,
+	}
+	if status == domain.SessionStatusError {
+		payload.Status = domain.TurnStatusFailed
+		payload.ErrorCode = "process_exited"
+		payload.ErrorMessage = exitErr.Error()
+	}
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		return
+	}
+	events, err := s.engine.store.AppendEvents(ctx, s.sessionID, []domain.NewStreamEvent{{
+		StreamID:    rootStreamID(s.sessionID),
+		TurnID:      turnID,
+		Kind:        domain.StreamEventKindTurn,
+		PayloadJSON: raw,
+		CreatedAt:   time.Now().UTC(),
+	}})
+	if err == nil {
+		for _, event := range events {
+			s.engine.broker.PublishSessionEvent(event)
+		}
 	}
 }

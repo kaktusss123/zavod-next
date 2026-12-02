@@ -196,6 +196,7 @@ func (e *Engine) dispatchOneQueued(rt *sessionRuntime) {
 	stillClaiming = false
 	rt.turnActive = true
 	rt.turnID = turnID
+	rt.recordedTurnID = turnID
 	releaseTurn = true
 	rt.mu.Unlock()
 	pubCtx, cancelPub := newFinalizationContext()

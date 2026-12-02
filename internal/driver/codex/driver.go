@@ -122,7 +122,6 @@ func (d *Driver) Start(
 		OnSpawned:          onSpawned,
 		OnNotification:     sess.handleNotification,
 		OnServerRequest:    sess.handleServerRequest,
-		OnFrameError:       sess.handleFrameError,
 		OnExit:             sess.handleProcessExit,
 	}
 

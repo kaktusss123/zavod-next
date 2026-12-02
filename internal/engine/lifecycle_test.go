@@ -2,7 +2,9 @@ package engine_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"maps"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -232,5 +234,103 @@ func TestLateDirectSendCannotClearReplacementTurnAfterStop(t *testing.T) {
 	}
 	if _, err := submit("while-busy"); !errors.Is(err, domain.ErrConflict) {
 		t.Fatalf("late delivery released replacement turn: %v", err)
+	}
+}
+
+func TestProcessExitSettlesOnlyTheCurrentUnfinishedTurn(t *testing.T) {
+	ctx := context.Background()
+	st := newMockStore("node", "epoch")
+	type launch struct {
+		id   int64
+		sink domain.DriverEventSink
+	}
+	var launches []launch
+	var turnIDs []string
+	driver := &mockDriver{
+		name: "codex",
+		onStart: func(_ context.Context, spec domain.LaunchSpec, onSpawned func(domain.RuntimeLease) error, sink domain.DriverEventSink) (domain.DriverSession, error) {
+			ds := newMockDriverSession(3210+int(spec.LaunchAttemptID), "native", sink)
+			if err := onSpawned(domain.RuntimeLease{PID: ds.PID(), PGID: ds.PGID()}); err != nil {
+				return nil, err
+			}
+			launches = append(launches, launch{id: spec.LaunchAttemptID, sink: sink})
+			ds.sendHook = func(_ context.Context, input domain.TurnInput, guard domain.DeliveryGuard) domain.DeliveryOutcome {
+				if err := guard.BeforeWrite(); err != nil {
+					return domain.DeliveryOutcome{State: domain.DeliveryStateNotSent, Err: err}
+				}
+				turnIDs = append(turnIDs, input.TurnID)
+				return domain.DeliveryOutcome{State: domain.DeliveryStateDelivered}
+			}
+			return ds, nil
+		},
+	}
+	eng, err := engine.New(engine.Config{Store: st, Drivers: map[string]domain.HarnessDriver{"codex": driver}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := eng.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = eng.Shutdown(ctx) }()
+	session := createTestSession(t, eng, "codex")
+	submit := func(id string) {
+		t.Helper()
+		out, err := eng.SubmitInput(ctx, domain.SubmitInputCmd{
+			SessionID: session.ID, CommandID: id, Text: id, Mode: domain.InputModeSend,
+		})
+		if err != nil || out.DeliveryState != domain.DeliveryStateDelivered {
+			t.Fatalf("submit %s: %+v, %v", id, out, err)
+		}
+	}
+	submit("complete-first")
+	first := launches[0]
+	raw, err := json.Marshal(domain.TurnEventPayload{Kind: domain.StreamEventKindTurn, Status: domain.TurnStatusCompleted})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := first.sink.OnEvent(ctx, domain.NewStreamEvent{
+		StreamID: "root", TurnID: turnIDs[0], Kind: domain.StreamEventKindTurn, PayloadJSON: raw,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	first.sink.OnProcessExit(ctx, first.id, errors.New("process exited after completion"))
+
+	submit("interrupt-second")
+	second := launches[1]
+	first.sink.OnProcessExit(ctx, first.id, errors.New("duplicate exit from previous launch"))
+	if saved, err := st.GetSession(ctx, session.ID); err != nil || saved.Status != domain.SessionStatusRunning {
+		t.Fatalf("duplicate exit settled a replacement launch: %+v, %v", saved, err)
+	}
+	second.sink.OnProcessExit(ctx, second.id, nil)
+	second.sink.OnProcessExit(ctx, second.id, nil)
+
+	snapshot, err := st.ReadSessionSnapshot(ctx, session.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if snapshot.Session.Status != domain.SessionStatusInterrupted {
+		t.Fatalf("unexpected status after clean exit with active turn: %s", snapshot.Session.Status)
+	}
+	var terminals int
+	statuses := make(map[string]domain.TurnStatus)
+	for _, event := range snapshot.Events {
+		if event.Kind != domain.StreamEventKindTurn {
+			continue
+		}
+		var payload domain.TurnEventPayload
+		if err := json.Unmarshal(event.PayloadJSON, &payload); err != nil {
+			t.Fatal(err)
+		}
+		if payload.DeliveryAttemptID == "" {
+			statuses[event.TurnID] = payload.Status
+			terminals++
+		}
+	}
+	want := map[string]domain.TurnStatus{
+		turnIDs[0]: domain.TurnStatusCompleted,
+		turnIDs[1]: domain.TurnStatusInterrupted,
+	}
+	if terminals != 2 || !maps.Equal(statuses, want) {
+		t.Fatalf("terminal events after two launches: %+v (%d), want %+v", statuses, terminals, want)
 	}
 }

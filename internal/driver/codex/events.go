@@ -181,19 +181,6 @@ func hasSecretUserInputQuestion(rawParams json.RawMessage) bool {
 	return false
 }
 
-func (s *Session) handleFrameError(err error) {
-	if s.sink == nil || err == nil {
-		return
-	}
-	// A discarded frame may carry the only turn completion or response. The
-	// transport closes the process, and OnProcessExit settles the active turn.
-	s.emitEvent(context.Background(), "root", "", domain.StreamEventKindMessage, domain.MessageEventPayload{
-		Kind: domain.StreamEventKindMessage,
-		Role: "system",
-		Text: "Unreadable Codex response: " + err.Error(),
-	})
-}
-
 func (s *Session) handleProcessExit(err error) {
 	s.metaMu.RLock()
 	closeReason := s.closeReasonErr

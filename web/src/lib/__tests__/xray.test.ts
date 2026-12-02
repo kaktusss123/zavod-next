@@ -63,6 +63,43 @@ describe("projectStreamTurns (Inline X-Ray)", () => {
     expect(turn.errorCode).toBeUndefined();
   });
 
+  it("keeps a failed turn and the completed turn after resume separate", () => {
+    const events = ([
+      { kind: "message", role: "user", text: "Original", deliveryAttemptId: "send", deliveryState: "dispatching" },
+      { kind: "turn", status: "started" },
+      { kind: "message", role: "assistant", text: "Partial response", delta: true },
+      { kind: "turn", status: "started", deliveryAttemptId: "send", deliveryState: "delivered" },
+      { kind: "turn", status: "failed", errorCode: "process_exited" },
+      { kind: "message", role: "user", text: "From the queue", deliveryAttemptId: "queued", deliveryState: "dispatching" },
+      { kind: "turn", status: "started" },
+      { kind: "turn", status: "completed" },
+      { kind: "turn", status: "started", deliveryAttemptId: "queued", deliveryState: "delivered" },
+    ] satisfies StreamEvent["payload"][]).map((payload, index): StreamEvent => ({
+      seq: index + 1,
+      sessionId: "session",
+      streamId: index === 3 || index === 8 ? "" : "root",
+      turnId: index < 5 ? "original" : "resumed",
+      createdAt: "2026-01-01T00:00:00Z",
+      payload,
+    }));
+
+    expect(projectStreamTurns(events, "root")).toMatchObject([
+      {
+        turnId: "original",
+        status: "failed",
+        errorCode: "process_exited",
+        userMessages: [{ text: "Original", deliveryState: "delivered" }],
+        assistantMessages: [{ text: "Partial response", streaming: false }],
+      },
+      {
+        turnId: "resumed",
+        status: "completed",
+        userMessages: [{ text: "From the queue", deliveryState: "delivered" }],
+        assistantMessages: [],
+      },
+    ]);
+  });
+
   it("groups thinking, merged tool calls, deltas, and subagent links into compact turns", () => {
     const events: StreamEvent[] = [
       {
