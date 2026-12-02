@@ -1,0 +1,195 @@
+<script lang="ts">
+  import { Layers, Plus } from "lucide-svelte";
+  import { onDestroy, onMount } from "svelte";
+  import Composer from "./components/feed/Composer.svelte";
+  import DialogsPanel from "./components/feed/DialogsPanel.svelte";
+  import QueuePanel from "./components/feed/QueuePanel.svelte";
+  import SessionHeader from "./components/feed/SessionHeader.svelte";
+  import StatusBanners from "./components/feed/StatusBanners.svelte";
+  import StreamFeed from "./components/feed/StreamFeed.svelte";
+  import RightInspector, {
+    type InspectorTab,
+  } from "./components/inspector/RightInspector.svelte";
+  import CreateSessionModal from "./components/sidebar/CreateSessionModal.svelte";
+  import Sidebar from "./components/sidebar/Sidebar.svelte";
+  import Button from "./components/ui/Button.svelte";
+  import { createAppStores } from "./stores/app.svelte.js";
+
+  const app = createAppStores();
+
+  let createModalOpen = $state(false);
+  let inspectorOpen = $state(true);
+  let inspectorExpanded = $state(false);
+  let inspectorTab = $state<InspectorTab>("workspace");
+
+  onMount(() => {
+    app.start();
+  });
+
+  onDestroy(() => {
+    app.destroy();
+  });
+
+  let activeNode = $derived(
+    app.session.activeNodeId
+      ? app.shell.getNode(app.session.activeNodeId)
+      : undefined,
+  );
+
+  let activeNodeOnline = $derived(
+    app.session.activeNodeId
+      ? app.shell.isNodeOnline(app.session.activeNodeId)
+      : false,
+  );
+
+  let activeCapabilities = $derived(
+    app.session.activeNodeId && app.session.session
+      ? app.shell.getHarnessCapabilities(
+          app.session.activeNodeId,
+          app.session.session.harness,
+        )
+      : undefined,
+  );
+
+  function handleSelectSession(nodeId: string, sessionId: string): void {
+    app.session.open(nodeId, sessionId);
+  }
+
+  function handleInspectSubagent(streamId: string): void {
+    app.session.selectSubagent(streamId);
+    inspectorTab = "subagent";
+    inspectorOpen = true;
+  }
+
+  function handleOpenWorkspace(): void {
+    inspectorTab = "workspace";
+    inspectorOpen = true;
+  }
+</script>
+
+<div class="flex h-screen w-screen overflow-hidden bg-bg-canvas text-text-primary">
+  <!-- Left pane: Nodes & Sessions -->
+  <Sidebar
+    ws={app.ws}
+    shell={app.shell}
+    session={app.session}
+    onOpenCreate={() => (createModalOpen = true)}
+    onSelectSession={handleSelectSession}
+  />
+
+  <!-- Center pane: Inline X-Ray Feed + Dialogs + Queue + Composer -->
+  <main class="flex min-w-0 flex-1 flex-col overflow-hidden">
+    {#if app.session.activeNodeId && app.session.activeSessionId}
+      {#if app.session.session}
+        <SessionHeader
+          session={app.session.session}
+          sessionStore={app.session}
+          node={activeNode}
+          capabilities={activeCapabilities}
+          {inspectorOpen}
+          onToggleInspector={() => (inspectorOpen = !inspectorOpen)}
+        />
+
+        <StatusBanners
+          nodeName={activeNode?.name ?? app.session.activeNodeId}
+          nodeOnline={activeNodeOnline}
+          hasUncertain={app.session.hasUncertain}
+          resyncing={app.session.resyncing}
+          lastResyncReason={app.session.lastResyncReason}
+          sandboxRestartRequired={app.session.sandboxRestartRequired}
+          onResync={() => app.session.resubscribe(true)}
+          onOpenWorkspace={handleOpenWorkspace}
+        />
+
+        <div class="min-h-0 flex-1 overflow-hidden">
+          {#if app.session.rootStream}
+            <StreamFeed
+              streamId={app.session.rootStream.id}
+              events={app.session.events}
+              streams={app.session.streams}
+              onInspectSubagent={handleInspectSubagent}
+            />
+          {:else}
+            <div class="flex h-full items-center justify-center text-xs text-text-muted">
+              Session is ready. Send a message below to begin.
+            </div>
+          {/if}
+        </div>
+
+        <DialogsPanel
+          nodeId={app.session.activeNodeId}
+          sessionId={app.session.session.id}
+          dialogs={app.session.openDialogs}
+          composer={app.composer}
+          nodeOnline={activeNodeOnline}
+        />
+
+        <QueuePanel
+          session={app.session.session}
+          queue={app.session.queue}
+          sessionStore={app.session}
+          nodeOnline={activeNodeOnline}
+        />
+
+        <Composer
+          nodeId={app.session.activeNodeId}
+          session={app.session.session}
+          sessionStore={app.session}
+          composer={app.composer}
+          capabilities={activeCapabilities}
+          nodeOnline={activeNodeOnline}
+        />
+      {:else}
+        <div class="flex flex-1 flex-col items-center justify-center gap-2 text-xs text-text-muted">
+          {#if app.session.loading}
+            <span>Loading session snapshot...</span>
+          {:else if app.session.error}
+            <span class="text-status-danger">{app.session.error}</span>
+          {:else}
+            <span>Waiting for session state...</span>
+          {/if}
+        </div>
+      {/if}
+    {:else}
+      <!-- Empty state -->
+      <div class="flex flex-1 flex-col items-center justify-center gap-4 px-6 text-center">
+        <div class="flex h-11 w-11 items-center justify-center rounded-xl border border-border-default bg-bg-surface text-accent">
+          <Layers class="h-5 w-5" />
+        </div>
+        <div class="max-w-sm space-y-1">
+          <h2 class="text-sm font-semibold text-text-primary">
+            Select a task session
+          </h2>
+          <p class="text-xs leading-relaxed text-text-muted">
+            Pick an existing session from any connected node on the left, or start a new task session.
+          </p>
+        </div>
+        <Button variant="primary" size="md" onclick={() => (createModalOpen = true)}>
+          <Plus class="h-3.5 w-3.5" />
+          New task session
+        </Button>
+      </div>
+    {/if}
+  </main>
+
+  <!-- Right pane: Collapsible / Expandable Inspector -->
+  {#if inspectorOpen && app.session.activeNodeId && app.session.session}
+    <RightInspector
+      session={app.session}
+      nodeOnline={activeNodeOnline}
+      activeTab={inspectorTab}
+      expanded={inspectorExpanded}
+      onTabChange={(tab) => (inspectorTab = tab)}
+      onToggleExpand={() => (inspectorExpanded = !inspectorExpanded)}
+      onClose={() => (inspectorOpen = false)}
+    />
+  {/if}
+</div>
+
+<CreateSessionModal
+  bind:open={createModalOpen}
+  shell={app.shell}
+  composer={app.composer}
+  onClose={() => (createModalOpen = false)}
+  onCreated={(nodeId, sessionId) => handleSelectSession(nodeId, sessionId)}
+/>
