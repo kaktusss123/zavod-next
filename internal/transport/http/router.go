@@ -13,16 +13,20 @@ import (
 
 // MountOpenAPI registers all generated OpenAPI REST routes onto router using structured JSON errors.
 func MountOpenAPI(router chi.Router, srv api.StrictServerInterface) {
-	strict := api.NewStrictHandlerWithOptions(srv, nil, api.StrictHTTPServerOptions{
+	mountOpenAPI(router, srv, maxInputBodyBytes)
+}
+
+func mountOpenAPI(router chi.Router, srv api.StrictServerInterface, inputBodyLimit int64) {
+	strict := api.NewStrictHandlerWithOptions(srv, []api.StrictMiddlewareFunc{finishInputBody}, api.StrictHTTPServerOptions{
 		RequestErrorHandlerFunc: func(w http.ResponseWriter, _ *http.Request, err error) {
-			convert.WriteError(w, fmt.Errorf("%w: %w", domain.ErrBadRequest, err))
+			convert.WriteError(w, inputBodyError(err))
 		},
 		ResponseErrorHandlerFunc: func(w http.ResponseWriter, _ *http.Request, err error) {
 			convert.WriteError(w, err)
 		},
 	})
 
-	api.HandlerWithOptions(strict, api.ChiServerOptions{
+	api.HandlerWithOptions(inputBodyLimiter{ServerInterface: strict, maxBytes: inputBodyLimit}, api.ChiServerOptions{
 		BaseRouter: router,
 		ErrorHandlerFunc: func(w http.ResponseWriter, _ *http.Request, err error) {
 			convert.WriteError(w, fmt.Errorf("%w: %w", domain.ErrBadRequest, err))

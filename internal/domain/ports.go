@@ -46,6 +46,7 @@ type Store interface {
 	OpenDialog(ctx context.Context, d Dialog) (StreamEvent, error)
 	BeginDialogAnswer(ctx context.Context, req BeginDialogAnswerReq) (DialogAnswerLease, error)
 	FinishDialogAnswer(ctx context.Context, requestID, attemptID string, state DialogState, errCode string) (StreamEvent, error)
+	// CancelDialog resolves a pending dialog and returns a zero event if its state already changed.
 	CancelDialog(ctx context.Context, requestID string) (StreamEvent, error)
 
 	// Streams and events (X-Ray tree: root + subagents)

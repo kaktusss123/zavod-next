@@ -280,12 +280,29 @@ func (s *Session) RespondDialog(ctx context.Context, requestID string, answer []
 		}
 	}
 
-	written, err := tr.Respond(ctx, dlg.rawID, resultPayload, guard.BeforeWrite)
+	written, err := tr.Respond(ctx, dlg.rawID, resultPayload, func() error {
+		if guard.BeforeWrite != nil {
+			if err := guard.BeforeWrite(); err != nil {
+				return err
+			}
+		}
+		// A native resolution may arrive while the response waits to write.
+		s.eventMu.Lock()
+		defer s.eventMu.Unlock()
+		if _, ok := s.pendingDialogs[requestID]; !ok {
+			return domain.ErrNotFound
+		}
+		return nil
+	})
 	if err != nil {
 		if !written {
+			code := classifyWriteErrCode(err)
+			if errors.Is(err, domain.ErrNotFound) {
+				code = "dialog_not_found"
+			}
 			return domain.DeliveryOutcome{
 				State:     domain.DeliveryStateNotSent,
-				ErrorCode: classifyWriteErrCode(err),
+				ErrorCode: code,
 				Err:       err,
 			}
 		}

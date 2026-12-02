@@ -318,6 +318,10 @@ func (s *Store) CancelDialog(ctx context.Context, requestID string) (domain.Stre
 		if err != nil {
 			return mapSQLiteErr(err, "get dialog for cancel")
 		}
+		// Once an answer has started, the delivery result owns the dialog outcome.
+		if dlgRow.State != string(domain.DialogStatePending) {
+			return nil
+		}
 
 		now := s.now()
 		nowStr := formatTime(now)

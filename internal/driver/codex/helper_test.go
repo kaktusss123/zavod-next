@@ -305,6 +305,18 @@ func handleFakeTurnStart(
 			"result": map[string]any{"turn": map[string]any{"id": turnID, "status": "inProgress"}},
 		})
 		emitRichEventSequence(threadID, turnID, writeFrame)
+		if releasePath != "" {
+			for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); {
+				if _, err := os.Stat(releasePath); err == nil {
+					writeFrame(map[string]any{
+						"method": "serverRequest/resolved",
+						"params": map[string]any{"threadId": threadID, "requestId": 901},
+					})
+					break
+				}
+				time.Sleep(10 * time.Millisecond)
+			}
+		}
 
 	case "native_turn_mapping":
 		turnID := "native-99"

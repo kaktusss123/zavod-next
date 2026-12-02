@@ -761,6 +761,9 @@ func (s *mockStore) CancelDialog(_ context.Context, requestID string) (domain.St
 	if !ok {
 		return domain.StreamEvent{}, domain.ErrNotFound
 	}
+	if d.State != domain.DialogStatePending {
+		return domain.StreamEvent{}, nil
+	}
 	now := time.Now().UTC()
 	d.State = domain.DialogStateCancelled
 	d.ResolvedAt = &now

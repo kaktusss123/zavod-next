@@ -557,6 +557,47 @@ func TestTripleConcurrentSessionClose(t *testing.T) {
 	wg.Wait()
 }
 
+func TestDialogResolvedDuringBeforeWriteIsNotSent(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	releasePath := filepath.Join(dir, "resolve-dialog")
+	d := fakeDriver("rich_events", map[string]string{"ZAVOD_CODEX_RELEASE_FILE": releasePath})
+	sink := newRecordingSink()
+	sess, err := d.Start(ctx, domain.LaunchSpec{SessionID: "s-resolved", WorkspaceDir: dir}, nil, sink)
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	defer func() { _ = sess.Close(ctx) }()
+	if out := sess.SendInput(ctx, domain.TurnInput{Text: "open dialog"}, domain.DeliveryGuard{}); out.State != domain.DeliveryStateDelivered {
+		t.Fatalf("SendInput: %+v", out)
+	}
+	waitUntil(t, 3*time.Second, func() bool {
+		sink.mu.Lock()
+		defer sink.mu.Unlock()
+		return len(sink.dialogs) == 2
+	})
+	sink.mu.Lock()
+	requestID := sink.dialogs[0].RequestID
+	sink.mu.Unlock()
+
+	out := sess.RespondDialog(ctx, requestID, []byte(`{"decision":"accept"}`), domain.DeliveryGuard{
+		BeforeWrite: func() error {
+			if err := os.WriteFile(releasePath, []byte("resolve"), 0o600); err != nil {
+				t.Fatalf("signal resolution: %v", err)
+			}
+			waitUntil(t, 3*time.Second, func() bool {
+				sink.mu.Lock()
+				defer sink.mu.Unlock()
+				return len(sink.canceledDialogs) == 2 && sink.canceledDialogs[1] == requestID
+			})
+			return nil
+		},
+	})
+	if out.State != domain.DeliveryStateNotSent || out.ErrorCode != "dialog_not_found" {
+		t.Fatalf("expected the resolved request to reject the write, got %+v", out)
+	}
+}
+
 func TestDialogsUUIDUniquenessAndStrictCodexProtocolValidation(t *testing.T) {
 	dir := t.TempDir()
 	logPath := filepath.Join(dir, "dialogs.log")
