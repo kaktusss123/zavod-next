@@ -42,7 +42,7 @@ type gitSnapshot struct {
 	globalAttrs    bool
 	autoCRLF       bool
 	cleanTracked   map[string]bool
-	largeTracked   map[string]bool
+	largeTracked   map[string]bool // Binary classification of changed files whose bytes were omitted.
 	objectsReady   bool
 	trackedReady   bool
 	untrackedReady bool

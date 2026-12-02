@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import type {
+  Schemas,
   Session,
   SessionSnapshotState,
   SessionSummary,
@@ -9,6 +10,7 @@ import type {
 } from "../../gen/client.js";
 import { createApiClient } from "../../gen/client.js";
 import { ApiError, createZavodApi, type ZavodApi } from "../../lib/api.js";
+import { createAppStores } from "../app.svelte.js";
 import { ComposerStore } from "../composer.svelte.js";
 import { SessionStore } from "../session.svelte.js";
 import { ShellStore } from "../shell.svelte.js";
@@ -110,6 +112,123 @@ function createMockApi(overrides: Partial<ZavodApi> = {}): ZavodApi {
     ...overrides,
   };
 }
+
+describe("Session HTTP responses during navigation", () => {
+  it.each([false, true])(
+    "keeps the active view and input target when a PATCH finishes (reopened A: %s)",
+    async (reopenA) => {
+      let finishPatch!: (response: Response) => void;
+      const patchResponse = new Promise<Response>((resolve) => {
+        finishPatch = resolve;
+      });
+      const fetch = vi.fn(async (request: Request): Promise<Response> => {
+        if (request.method === "PATCH") return patchResponse;
+        return Response.json({
+          commandId: request.headers.get("Idempotency-Key"),
+          mode: "send",
+          accepted: true,
+          replayed: false,
+          deliveryState: "delivered",
+          seq: 30,
+        });
+      });
+      const app = createAppStores({
+        api: createZavodApi(createApiClient({ baseUrl: "https://hub.example", fetch })),
+      });
+      const { session, composer } = app;
+      const nodeId = "work-mac";
+      const open = (sessionId: string, title: string, seq: number): void => {
+        const subId = session.open(nodeId, sessionId);
+        session.handleFrame({
+          type: "session.snapshot", subId, nodeId, sessionId, nodeEpoch: "e1", seq,
+          state: { ...makeSnapshotState(sessionId), session: makeSession(sessionId, title) },
+        });
+      };
+
+      try {
+        open("sess-A", "Original A", 10);
+        composer.setDraftText(nodeId, "sess-A", "Keep draft A");
+        const patch = session.patchSession({ title: "Delayed A" });
+        open("sess-B", "Current B", 20);
+        composer.setDraftText(nodeId, "sess-B", "Send from B");
+
+        if (reopenA) {
+          open("sess-A", "Newer A", 25);
+        }
+        finishPatch(Response.json(makeSession("sess-A", "Delayed A")));
+        await patch;
+
+        if (reopenA) {
+          expect(session.session?.title).toBe("Newer A");
+          open("sess-B", "Current B", 26);
+        }
+
+        // Use the same node and session data that App supplies to Composer.
+        expect(session.activeNodeId).toBe(nodeId);
+        expect(session.session).not.toBeNull();
+        await composer.submitInput(session.activeNodeId!, session.session!.id);
+
+        const [patchRequest, inputRequest] = fetch.mock.calls.map(([request]) => request);
+        expect(patchRequest.method).toBe("PATCH");
+        expect(new URL(patchRequest.url).pathname).toBe("/api/nodes/work-mac/sessions/sess-A");
+        expect(await patchRequest.json()).toEqual({ title: "Delayed A" });
+        expect(inputRequest.method).toBe("POST");
+        expect(new URL(inputRequest.url).pathname).toBe("/api/nodes/work-mac/sessions/sess-B/input");
+        expect(await inputRequest.json()).toEqual({ mode: "send", text: "Send from B" });
+        expect(session.session?.title).toBe("Current B");
+        expect(composer.getDraft(nodeId, "sess-A").text).toBe("Keep draft A");
+        expect(composer.getDraft(nodeId, "sess-B").text).toBe("");
+      } finally {
+        app.destroy();
+      }
+    },
+  );
+
+  it("isolates pending deletion and read errors when the same session ID is open on another node", async () => {
+    let finishDelete!: (result: Schemas["DeleteSessionResponse"]) => void;
+    let failDiff!: (error: Error) => void;
+    const readError = new Error("Cannot read diff");
+    const deleted = { sessionId: "shared-id", deleted: true };
+    const deleteSession = vi.fn<ZavodApi["deleteSession"]>()
+      .mockImplementationOnce(() => new Promise((resolve) => {
+        finishDelete = resolve;
+      }))
+      .mockResolvedValueOnce(deleted);
+    const getLocalDiff = vi.fn<ZavodApi["getLocalDiff"]>()
+      .mockImplementationOnce(() => new Promise((_resolve, reject) => {
+        failDiff = reject;
+      }))
+      .mockRejectedValueOnce(readError);
+    const session = new SessionStore(
+      createFakeTransport(),
+      createMockApi({ deleteSession, getLocalDiff }),
+    );
+
+    session.open("node-A", "shared-id");
+    const pendingDelete = session.deleteActiveSession();
+    const pendingDiff = session.getLocalDiff();
+    const pendingResults = Promise.allSettled([pendingDelete, pendingDiff]);
+    session.open("node-B", "shared-id");
+
+    finishDelete(deleted);
+    failDiff(readError);
+    expect(await pendingResults).toEqual([
+      { status: "fulfilled", value: false },
+      { status: "fulfilled", value: null },
+    ]);
+    expect(session.activeNodeId).toBe("node-B");
+    expect(session.activeSessionId).toBe("shared-id");
+    expect(deleteSession).toHaveBeenCalledWith("node-A", "shared-id");
+
+    // Both endpoints still deliver their results for the current view.
+    const currentDiff = session.getLocalDiff();
+    session.resubscribe(true);
+    await expect(currentDiff).rejects.toBe(readError);
+    await expect(session.deleteActiveSession()).resolves.toBe(true);
+    expect(session.activeNodeId).toBeNull();
+    expect(deleteSession).toHaveBeenLastCalledWith("node-B", "shared-id");
+  });
+});
 
 describe("ShellStore & SessionStore cursor isolation and WS lifecycle", () => {
   it("shell.delta(seq=105) does NOT block session.events(seq=104) on the same node", () => {

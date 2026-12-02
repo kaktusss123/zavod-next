@@ -23,20 +23,20 @@ import (
 
 // Only use a raw size or hash if Git's effective attributes cannot change
 // blob bytes. Git may buffer the entire file when a conversion is enabled.
-func (s *gitSnapshot) largeTrackedUsesRawBytes(gitBin, name string) (bool, error) {
+func (s *gitSnapshot) largeTrackedAttributes(gitBin, name string) (raw bool, diff string, err error) {
 	ctx := s.copier.ctx
 	cmd := s.command(ctx, gitBin, []string{"check-attr", "--all", "-z", "--stdin"})
 	cmd.Stdin = strings.NewReader(name + "\x00")
 	out, err := snapshotGitOutput(cmd, false)
 	if err != nil {
-		return false, errors.Join(ctx.Err(), err)
+		return false, "", errors.Join(ctx.Err(), err)
 	}
 	for len(out) > 0 {
 		p, rest, pathOK := bytes.Cut(out, []byte{0})
 		attr, rest, attrOK := bytes.Cut(rest, []byte{0})
 		value, rest, valueOK := bytes.Cut(rest, []byte{0})
 		if !pathOK || !attrOK || !valueOK || string(p) != name {
-			return false, fmt.Errorf("invalid Git attributes for %q", name)
+			return false, "", fmt.Errorf("invalid Git attributes for %q", name)
 		}
 		out = rest
 		switch string(attr) {
@@ -45,16 +45,18 @@ func (s *gitSnapshot) largeTrackedUsesRawBytes(gitBin, name string) (bool, error
 			// input bytes unchanged. The literal value "unset" also
 			// leaves them unchanged when autocrlf is disabled.
 			if string(value) != "unset" {
-				return false, nil
+				return false, "", nil
 			}
 		case "eol", "ident", "filter", "working-tree-encoding":
-			return false, nil
+			return false, "", nil
+		case "diff":
+			diff = string(value)
 		}
 	}
-	return true, nil
+	return true, diff, nil
 }
 
-func (s *gitSnapshot) classifyLargeTracked(gitBin string, file *os.File, before *unix.Stat_t, dst string, entry snapshotIndexEntry) error {
+func (s *gitSnapshot) classifyLargeTracked(gitBin string, file *os.File, before *unix.Stat_t, dst string, entry snapshotIndexEntry, diffAttr string) error {
 	ctx := s.copier.ctx
 	oldSize, delta, err := s.indexedBlobInfo(gitBin, entry)
 	if err != nil {
@@ -85,6 +87,14 @@ func (s *gitSnapshot) classifyLargeTracked(gitBin string, file *os.File, before 
 		}
 		changed = strings.TrimSpace(string(out)) != "false"
 	}
+	binary := diffAttr == "unset"
+	if changed && diffAttr != "set" && diffAttr != "unset" {
+		sample, cut, err := readBoundedWithContext(ctx, io.NewSectionReader(file, 0, before.Size), binarySniffLimit)
+		if err != nil {
+			return err
+		}
+		binary = isBinarySample(sample, binarySniffLimit, cut)
+	}
 	var after unix.Stat_t
 	if err := unix.Fstat(int(file.Fd()), &after); err != nil {
 		return err
@@ -113,7 +123,7 @@ func (s *gitSnapshot) classifyLargeTracked(gitBin string, file *os.File, before 
 	if err := errors.Join(err, placeholder.Close()); err != nil {
 		return err
 	}
-	s.largeTracked[entry.name] = true
+	s.largeTracked[entry.name] = binary
 	return nil
 }
 

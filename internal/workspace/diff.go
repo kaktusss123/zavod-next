@@ -3,6 +3,7 @@ package workspace
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -20,6 +21,17 @@ type diffNameStatusEntry struct {
 	oldPath string
 	path    string
 }
+
+type largeTrackedPatchError struct {
+	path   string
+	binary bool
+}
+
+func (e *largeTrackedPatchError) Error() string {
+	return fmt.Sprintf("%s: Git patch for %q exceeds the snapshot copy budget", e.Unwrap(), e.path)
+}
+
+func (*largeTrackedPatchError) Unwrap() error { return domain.ErrPayloadTooLarge }
 
 type diffPaginator struct {
 	offset        int
@@ -389,6 +401,16 @@ func (i *Inspector) fetchSingleFileDiff(
 
 	res, err := i.runGit(ctx, vp, gitOutLimit, args...)
 	if err != nil {
+		var large *largeTrackedPatchError
+		if !staged && entry.status == 'M' && errors.As(err, &large) && large.path == entry.path {
+			return domain.DiffFile{
+				ProjectName: projectName,
+				Path:        entry.path,
+				Status:      domain.DiffFileStatusModified,
+				Binary:      large.binary,
+				Truncated:   true,
+			}, true, nil
+		}
 		return domain.DiffFile{}, false, wrapGitError(op, res, err)
 	}
 

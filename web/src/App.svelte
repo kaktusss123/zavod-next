@@ -81,64 +81,66 @@
   <main class="flex min-w-0 flex-1 flex-col overflow-hidden">
     {#if app.session.activeNodeId && app.session.activeSessionId}
       {#if app.session.session}
-        <SessionHeader
-          session={app.session.session}
-          sessionStore={app.session}
-          node={activeNode}
-          capabilities={activeCapabilities}
-          {inspectorOpen}
-          onToggleInspector={() => (inspectorOpen = !inspectorOpen)}
-        />
+        {#key app.session.openGeneration}
+          <SessionHeader
+            session={app.session.session}
+            sessionStore={app.session}
+            node={activeNode}
+            capabilities={activeCapabilities}
+            {inspectorOpen}
+            onToggleInspector={() => (inspectorOpen = !inspectorOpen)}
+          />
 
-        <StatusBanners
-          nodeName={activeNode?.name ?? app.session.activeNodeId}
-          nodeOnline={activeNodeOnline}
-          hasUncertain={app.session.hasUncertain}
-          resyncing={app.session.resyncing}
-          lastResyncReason={app.session.lastResyncReason}
-          sandboxRestartRequired={app.session.sandboxRestartRequired}
-          onResync={() => app.session.resubscribe(true)}
-          onOpenWorkspace={handleOpenWorkspace}
-        />
+          <StatusBanners
+            nodeName={activeNode?.name ?? app.session.activeNodeId}
+            nodeOnline={activeNodeOnline}
+            hasUncertain={app.session.hasUncertain}
+            resyncing={app.session.resyncing}
+            lastResyncReason={app.session.lastResyncReason}
+            sandboxRestartRequired={app.session.sandboxRestartRequired}
+            onResync={() => app.session.resubscribe(true)}
+            onOpenWorkspace={handleOpenWorkspace}
+          />
 
-        <div class="min-h-0 flex-1 overflow-hidden">
-          {#if app.session.rootStream}
-            <StreamFeed
-              streamId={app.session.rootStream.id}
-              events={app.session.events}
-              streams={app.session.streams}
-              onInspectSubagent={handleInspectSubagent}
-            />
-          {:else}
-            <div class="flex h-full items-center justify-center text-xs text-text-muted">
-              Session is ready. Send a message below to begin.
-            </div>
-          {/if}
-        </div>
+          <div class="min-h-0 flex-1 overflow-hidden">
+            {#if app.session.rootStream}
+              <StreamFeed
+                streamId={app.session.rootStream.id}
+                events={app.session.events}
+                streams={app.session.streams}
+                onInspectSubagent={handleInspectSubagent}
+              />
+            {:else}
+              <div class="flex h-full items-center justify-center text-xs text-text-muted">
+                Session is ready. Send a message below to begin.
+              </div>
+            {/if}
+          </div>
 
-        <DialogsPanel
-          nodeId={app.session.activeNodeId}
-          sessionId={app.session.session.id}
-          dialogs={app.session.openDialogs}
-          composer={app.composer}
-          nodeOnline={activeNodeOnline}
-        />
+          <DialogsPanel
+            nodeId={app.session.activeNodeId}
+            sessionId={app.session.session.id}
+            dialogs={app.session.openDialogs}
+            composer={app.composer}
+            nodeOnline={activeNodeOnline}
+          />
 
-        <QueuePanel
-          session={app.session.session}
-          queue={app.session.queue}
-          sessionStore={app.session}
-          nodeOnline={activeNodeOnline}
-        />
+          <QueuePanel
+            session={app.session.session}
+            queue={app.session.queue}
+            sessionStore={app.session}
+            nodeOnline={activeNodeOnline}
+          />
 
-        <Composer
-          nodeId={app.session.activeNodeId}
-          session={app.session.session}
-          sessionStore={app.session}
-          composer={app.composer}
-          capabilities={activeCapabilities}
-          nodeOnline={activeNodeOnline}
-        />
+          <Composer
+            nodeId={app.session.activeNodeId}
+            session={app.session.session}
+            sessionStore={app.session}
+            composer={app.composer}
+            capabilities={activeCapabilities}
+            nodeOnline={activeNodeOnline}
+          />
+        {/key}
       {:else}
         <div class="flex flex-1 flex-col items-center justify-center gap-2 text-xs text-text-muted">
           {#if app.session.loading}
@@ -174,15 +176,17 @@
 
   <!-- Right pane: Collapsible / Expandable Inspector -->
   {#if inspectorOpen && app.session.activeNodeId && app.session.session}
-    <RightInspector
-      session={app.session}
-      nodeOnline={activeNodeOnline}
-      activeTab={inspectorTab}
-      expanded={inspectorExpanded}
-      onTabChange={(tab) => (inspectorTab = tab)}
-      onToggleExpand={() => (inspectorExpanded = !inspectorExpanded)}
-      onClose={() => (inspectorOpen = false)}
-    />
+    {#key app.session.openGeneration}
+      <RightInspector
+        session={app.session}
+        nodeOnline={activeNodeOnline}
+        activeTab={inspectorTab}
+        expanded={inspectorExpanded}
+        onTabChange={(tab) => (inspectorTab = tab)}
+        onToggleExpand={() => (inspectorExpanded = !inspectorExpanded)}
+        onClose={() => (inspectorOpen = false)}
+      />
+    {/key}
   {/if}
 </div>
 

@@ -83,6 +83,11 @@ func (s *gitSnapshot) requireMaterializedPatch(args []string) error {
 	if separator < 0 || separator == len(args)-1 {
 		return fmt.Errorf("%w: Git patch includes a file exceeding the snapshot copy budget", domain.ErrPayloadTooLarge)
 	}
+	if names := args[separator+1:]; len(names) == 1 {
+		if binary, ok := s.largeTracked[names[0]]; ok {
+			return &largeTrackedPatchError{path: names[0], binary: binary}
+		}
+	}
 	for _, name := range args[separator+1:] {
 		for large := range s.largeTracked {
 			dir := strings.TrimSuffix(name, "/")
@@ -203,11 +208,13 @@ func (s *gitSnapshot) prepareRegularTracked(gitBin string, dir *os.File, dst str
 	if st.Size <= s.copier.bytesLeft || s.autoCRLF {
 		return false, nil
 	}
+	var diffAttr string
 	if attrsPossible {
-		raw, err := s.largeTrackedUsesRawBytes(gitBin, entry.name)
+		raw, attr, err := s.largeTrackedAttributes(gitBin, entry.name)
 		if err != nil || !raw {
 			return false, err
 		}
+		diffAttr = attr
 		if entry.matches(&st, s.copier.indexTime) {
 			s.cleanTracked[entry.name] = true
 			return true, nil
@@ -221,7 +228,7 @@ func (s *gitSnapshot) prepareRegularTracked(gitBin string, dir *os.File, dst str
 	if cloned, err := s.copier.cloneRegular(file, fullPath, info); cloned || err != nil {
 		return cloned, err
 	}
-	return true, s.classifyLargeTracked(gitBin, file, &st, fullPath, entry)
+	return true, s.classifyLargeTracked(gitBin, file, &st, fullPath, entry, diffAttr)
 }
 
 func (s *gitSnapshot) copyAttributes(dir *os.File, dst string) (bool, error) {

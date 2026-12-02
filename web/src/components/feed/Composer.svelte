@@ -94,12 +94,14 @@
     const input = event.currentTarget as HTMLInputElement;
     const files = input.files;
     if (!files || files.length === 0) return;
+    const targetNodeId = nodeId;
+    const sessionId = session.id;
 
     uploading = true;
     uploadError = null;
     try {
       for (const file of Array.from(files)) {
-        await composer.uploadAttachment(nodeId, session.id, file);
+        await composer.uploadAttachment(targetNodeId, sessionId, file);
       }
     } catch (err) {
       uploadError = err instanceof Error ? err.message : "Upload failed";

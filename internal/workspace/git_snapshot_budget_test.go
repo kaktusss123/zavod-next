@@ -75,6 +75,10 @@ func testSnapshotDiffBudget(t *testing.T, scenario string) {
 		write(".gitattributes", "*.md text eol=lf\n")
 	case "binary attributes":
 		write(".gitattributes", "z-large binary\n")
+		write("z-large", strings.Repeat("x", binarySniffLimit))
+		if err := os.Truncate(large, 4<<20); err != nil {
+			t.Fatal(err)
+		}
 	case "eol attributes":
 		write(".gitattributes", "z-large text eol=lf\n")
 	}
@@ -171,9 +175,12 @@ func testSnapshotDiffBudget(t *testing.T, scenario string) {
 		t.Fatalf("want unstaged paths in status, got %q (%v)", status.stdout, err)
 	}
 	if largeChanged {
-		largePatch, err := i.runGit(ctx, project, 1<<20, "diff", "--", "z-large")
-		if !errors.Is(err, domain.ErrPayloadTooLarge) || len(largePatch.stdout) != 0 {
-			t.Fatalf("want a budget error for the selected large path, got %q (%v)", largePatch.stdout, err)
+		largePatch, ok, err := i.fetchSingleFileDiff(ctx, project, report.Name, false, diffNameStatusEntry{status: 'M', path: "z-large"}, 1<<20)
+		want := domain.DiffFile{
+			ProjectName: report.Name, Path: "z-large", Status: domain.DiffFileStatusModified, Binary: true, Truncated: true,
+		}
+		if err != nil || !ok || largePatch != want {
+			t.Fatalf("want truncated binary file %+v, got %+v (ok=%t, err=%v)", want, largePatch, ok, err)
 		}
 	}
 	currentIndex, err := os.ReadFile(indexPath)

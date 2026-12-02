@@ -54,10 +54,12 @@
     event.preventDefault();
     const raw = attachPath.trim();
     if (!raw || mutating || !nodeOnline) return;
+    const generation = session.openGeneration;
     mutating = true;
     error = null;
     try {
-      await session.attachProject(raw);
+      const attached = await session.attachProject(raw);
+      if (!attached || generation !== session.openGeneration) return;
       attachPath = "";
       await refresh();
     } catch (err) {
@@ -69,10 +71,12 @@
 
   async function handleDetach(name: string): Promise<void> {
     if (mutating || !nodeOnline) return;
+    const generation = session.openGeneration;
     mutating = true;
     error = null;
     try {
-      await session.detachProject(name);
+      const detached = await session.detachProject(name);
+      if (!detached || generation !== session.openGeneration) return;
       await refresh();
     } catch (err) {
       error = err instanceof Error ? err.message : "Failed to detach project";

@@ -35,6 +35,7 @@ export class SessionStore {
   activeNodeId = $state<string | null>(null);
   activeSessionId = $state<string | null>(null);
   activeSubId = $state<string | null>(null);
+  private generation = $state(0);
 
   sessionCursor = $state<Record<string, Record<string, NodeCursor>>>({});
 
@@ -98,7 +99,12 @@ export class SessionStore {
     return this.sessionCursor[nodeId]?.[sessionId];
   }
 
+  get openGeneration(): number {
+    return this.generation;
+  }
+
   open(nodeId: string, sessionId: string): string {
+    this.generation += 1;
     const isSameSession =
       this.activeNodeId === nodeId && this.activeSessionId === sessionId;
 
@@ -132,6 +138,7 @@ export class SessionStore {
   }
 
   close(): void {
+    this.generation += 1;
     if (this.activeSubId) {
       this.transport.send({
         type: "unsubscribe.session",
@@ -263,102 +270,112 @@ export class SessionStore {
   }
 
   async stop(): Promise<void> {
-    if (!this.api || !this.activeNodeId || !this.activeSessionId) return;
-    await this.api.stopSession(this.activeNodeId, this.activeSessionId);
+    await this.runActiveRequest((api, nodeId, sessionId) => api.stopSession(nodeId, sessionId));
   }
 
   async resumeQueue(): Promise<void> {
-    if (!this.api || !this.activeNodeId || !this.activeSessionId) return;
-    await this.api.resumeQueue(this.activeNodeId, this.activeSessionId);
+    await this.runActiveRequest((api, nodeId, sessionId) => api.resumeQueue(nodeId, sessionId));
   }
 
-  async updateQueuedMessage(msgId: string, text: string): Promise<QueuedMessage | null> {
-    if (!this.api || !this.activeNodeId || !this.activeSessionId) return null;
-    const updated = await this.api.updateQueuedMessage(
-      this.activeNodeId,
-      this.activeSessionId,
-      msgId,
-      text,
+  updateQueuedMessage(msgId: string, text: string): Promise<QueuedMessage | null> {
+    return this.runActiveRequest(
+      (api, nodeId, sessionId) => api.updateQueuedMessage(nodeId, sessionId, msgId, text),
+      (updated) => this.upsertQueueItem(updated),
     );
-    this.upsertQueueItem(updated);
-    return updated;
   }
 
   async deleteQueuedMessage(msgId: string): Promise<void> {
-    if (!this.api || !this.activeNodeId || !this.activeSessionId) return;
-    await this.api.deleteQueuedMessage(
-      this.activeNodeId,
-      this.activeSessionId,
-      msgId,
+    await this.runActiveRequest(
+      (api, nodeId, sessionId) => api.deleteQueuedMessage(nodeId, sessionId, msgId),
+      () => {
+        this.queue = this.queue.filter((m) => m.id !== msgId);
+      },
     );
-    this.queue = this.queue.filter((m) => m.id !== msgId);
   }
 
-  async patchSession(patch: Schemas["PatchSessionRequest"]): Promise<Session | null> {
-    if (!this.api || !this.activeNodeId || !this.activeSessionId) return null;
-    const updated = await this.api.patchSession(
-      this.activeNodeId,
-      this.activeSessionId,
-      patch,
+  patchSession(patch: Schemas["PatchSessionRequest"]): Promise<Session | null> {
+    return this.runActiveRequest(
+      (api, nodeId, sessionId) => api.patchSession(nodeId, sessionId, patch),
+      (updated) => {
+        this.session = updated;
+        this.sandboxRestartRequired = updated.sandboxRestartRequired;
+      },
     );
-    this.session = updated;
-    this.sandboxRestartRequired = updated.sandboxRestartRequired;
-    return updated;
   }
 
   async deleteActiveSession(): Promise<boolean> {
-    if (!this.api || !this.activeNodeId || !this.activeSessionId) return false;
-    await this.api.deleteSession(this.activeNodeId, this.activeSessionId);
-    this.close();
-    return true;
-  }
-
-  async attachProject(path: string): Promise<Schemas["ProjectMutationResponse"] | null> {
-    if (!this.api || !this.activeNodeId || !this.activeSessionId) return null;
-    const res = await this.api.attachProject(
-      this.activeNodeId,
-      this.activeSessionId,
-      path,
+    const deleted = await this.runActiveRequest(
+      (api, nodeId, sessionId) => api.deleteSession(nodeId, sessionId),
+      () => this.close(),
     );
-    this.upsertProject(res.project);
-    this.sandboxRestartRequired = res.sandboxRestartRequired;
-    return res;
+    return deleted !== null;
   }
 
-  async detachProject(name: string): Promise<Schemas["DetachProjectResponse"] | null> {
-    if (!this.api || !this.activeNodeId || !this.activeSessionId) return null;
-    const res = await this.api.detachProject(
-      this.activeNodeId,
-      this.activeSessionId,
-      name,
+  attachProject(path: string): Promise<Schemas["ProjectMutationResponse"] | null> {
+    return this.runActiveRequest(
+      (api, nodeId, sessionId) => api.attachProject(nodeId, sessionId, path),
+      (res) => {
+        this.upsertProject(res.project);
+        this.sandboxRestartRequired = res.sandboxRestartRequired;
+      },
     );
-    this.projects = this.projects.filter((p) => p.name !== res.projectName);
-    this.sandboxRestartRequired = res.sandboxRestartRequired;
-    return res;
   }
 
-  async inspectWorkspace(): Promise<WorkspaceView | null> {
-    if (!this.api || !this.activeNodeId || !this.activeSessionId) return null;
-    const view = await this.api.inspectWorkspace(
-      this.activeNodeId,
-      this.activeSessionId,
+  detachProject(name: string): Promise<Schemas["DetachProjectResponse"] | null> {
+    return this.runActiveRequest(
+      (api, nodeId, sessionId) => api.detachProject(nodeId, sessionId, name),
+      (res) => {
+        this.projects = this.projects.filter((p) => p.name !== res.projectName);
+        this.sandboxRestartRequired = res.sandboxRestartRequired;
+      },
     );
-    this.sandboxRestartRequired = view.sandboxRestartRequired;
-    return view;
   }
 
-  async getLocalDiff(opts?: {
+  inspectWorkspace(): Promise<WorkspaceView | null> {
+    return this.runActiveRequest(
+      (api, nodeId, sessionId) => api.inspectWorkspace(nodeId, sessionId),
+      (view) => {
+        this.sandboxRestartRequired = view.sandboxRestartRequired;
+      },
+    );
+  }
+
+  getLocalDiff(opts?: {
     project?: string;
     cursor?: string;
     limit?: number;
   }): Promise<WorkspaceDiff | null> {
-    if (!this.api || !this.activeNodeId || !this.activeSessionId) return null;
-    return this.api.getLocalDiff(this.activeNodeId, this.activeSessionId, opts);
+    return this.runActiveRequest((api, nodeId, sessionId) => api.getLocalDiff(nodeId, sessionId, opts));
   }
 
-  async readFile(path: string): Promise<FileContent | null> {
-    if (!this.api || !this.activeNodeId || !this.activeSessionId) return null;
-    return this.api.readSessionFile(this.activeNodeId, this.activeSessionId, path);
+  readFile(path: string): Promise<FileContent | null> {
+    return this.runActiveRequest((api, nodeId, sessionId) => api.readSessionFile(nodeId, sessionId, path));
+  }
+
+  private async runActiveRequest<T>(
+    request: (api: ZavodApi, nodeId: string, sessionId: string) => Promise<T>,
+    apply?: (result: T) => void,
+  ): Promise<T | null> {
+    const { api, activeNodeId: nodeId, activeSessionId: sessionId, generation } = this;
+    if (!api || !nodeId || !sessionId) return null;
+
+    // Reopening the same session starts a new view. WebSocket resubscription
+    // alone does not change the view that initiated the HTTP request.
+    const isCurrent = () =>
+      generation === this.generation &&
+      nodeId === this.activeNodeId &&
+      sessionId === this.activeSessionId;
+    let result: T;
+    try {
+      result = await request(api, nodeId, sessionId);
+    } catch (error) {
+      if (!isCurrent()) return null;
+      throw error;
+    }
+
+    if (!isCurrent()) return null;
+    apply?.(result);
+    return result;
   }
 
   private sendSubscribe(
