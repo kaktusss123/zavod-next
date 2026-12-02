@@ -536,13 +536,18 @@ func (e *Engine) submitSteerInput(ctx context.Context, cmd domain.SubmitInputCmd
 }
 
 func (e *Engine) deliveryGuard(rt *sessionRuntime, launchID int64, attemptID string, validateLocked func() error) domain.DeliveryGuard {
-	withWriteAttempt := func(write func()) error {
+	validate := func() error {
 		rt.mu.Lock()
 		defer rt.mu.Unlock()
 		if e.isShuttingDown() {
 			return domain.ErrLaunchSuperseded
 		}
-		if err := validateLocked(); err != nil {
+		return validateLocked()
+	}
+	withWriteAttempt := func(write func()) error {
+		rt.writeMu.Lock()
+		defer rt.writeMu.Unlock()
+		if err := validate(); err != nil {
 			return err
 		}
 		write()
@@ -551,7 +556,7 @@ func (e *Engine) deliveryGuard(rt *sessionRuntime, launchID int64, attemptID str
 	return domain.DeliveryGuard{
 		LaunchAttemptID:   launchID,
 		DeliveryAttemptID: attemptID,
-		BeforeWrite:       func() error { return withWriteAttempt(func() {}) },
+		BeforeWrite:       validate,
 		WithWriteAttempt:  withWriteAttempt,
 	}
 }
@@ -562,8 +567,8 @@ func (rt *sessionRuntime) isCurrentTurnLocked(launchID int64, stopGen uint64, tu
 }
 
 func (rt *sessionRuntime) releaseTurn(turnID string) {
-	rt.mu.Lock()
-	defer rt.mu.Unlock()
+	rt.lockWriteState()
+	defer rt.unlockWriteState()
 	if rt.turnID == turnID {
 		rt.turnActive = false
 		rt.turnID = ""
@@ -596,7 +601,7 @@ func (e *Engine) handleUnsentTurn(ctx context.Context, rt *sessionRuntime, launc
 	e.commitPublishMu.Lock()
 	defer e.commitPublishMu.Unlock()
 
-	rt.mu.Lock()
+	rt.lockWriteState()
 	shouldUpdate := rt.isCurrentTurnLocked(launchID, stopGen, turnID) && !e.isShuttingDown()
 	var nextStatus domain.SessionStatus
 	if shouldUpdate {
@@ -608,7 +613,7 @@ func (e *Engine) handleUnsentTurn(ctx context.Context, rt *sessionRuntime, launc
 		}
 		rt.status = nextStatus
 	}
-	rt.mu.Unlock()
+	rt.unlockWriteState()
 
 	if shouldUpdate {
 		_, _, _ = e.updateSessionRuntimeLocked(ctx, rt.sessionID, nextStatus)

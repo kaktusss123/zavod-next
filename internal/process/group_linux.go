@@ -29,7 +29,8 @@ func groupAlive(pgid, excludePID int) (bool, error) {
 			return false, err
 		}
 		raw, err := os.ReadFile("/proc/" + entry.Name() + "/stat")
-		if errors.Is(err, os.ErrNotExist) {
+		// A group member can exit after Getpgid and during the stat read.
+		if errors.Is(err, os.ErrNotExist) || errors.Is(err, unix.ESRCH) {
 			continue
 		}
 		if err != nil {

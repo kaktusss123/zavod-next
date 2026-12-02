@@ -160,7 +160,7 @@ func (s *driverSink) handleRootTurnEvent(ctx context.Context, turnID string, raw
 			nextStatus = domain.SessionStatusError
 		}
 
-		s.rt.mu.Lock()
+		s.rt.lockWriteState()
 		applicable := !s.rt.deleted && !s.rt.stopping && s.rt.activeLaunchID == s.launchAttemptID &&
 			(turnID == "" || s.rt.turnID == turnID)
 		var shouldDispatch bool
@@ -170,7 +170,7 @@ func (s *driverSink) handleRootTurnEvent(ctx context.Context, turnID string, raw
 			s.rt.status = nextStatus
 			shouldDispatch = !s.rt.queuePaused
 		}
-		s.rt.mu.Unlock()
+		s.rt.unlockWriteState()
 
 		if applicable {
 			_, _, _ = s.engine.updateSessionRuntimeLocked(ctx, s.sessionID, nextStatus)
@@ -317,7 +317,7 @@ func (s *driverSink) OnProcessExit(_ context.Context, launchAttemptID int64, exi
 		return
 	}
 
-	rt.mu.Lock()
+	rt.lockWriteState()
 	rt.clearClosingLocked(launchAttemptID, req)
 	if isUnconfirmed {
 		rt.unconfirmedExit = false
@@ -332,7 +332,7 @@ func (s *driverSink) OnProcessExit(_ context.Context, launchAttemptID int64, exi
 			rt.turnID = ""
 		}
 	}
-	rt.mu.Unlock()
+	rt.unlockWriteState()
 
 	s.engine.forgetDeletedRuntime(rt)
 	if shouldDispatch && !s.engine.isShuttingDown() {

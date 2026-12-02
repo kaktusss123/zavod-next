@@ -150,20 +150,17 @@ func (e *Engine) dispatchOneQueued(rt *sessionRuntime) {
 	releaseTurn := false
 	var turnID string
 	defer func() {
-		if stillClaiming || releaseTurn {
+		if stillClaiming {
 			rt.mu.Lock()
-			if stillClaiming {
-				rt.claiming = false
-				if rt.claimDone == claimDone {
-					rt.claimDone = nil
-				}
-				close(claimDone)
+			rt.claiming = false
+			if rt.claimDone == claimDone {
+				rt.claimDone = nil
 			}
-			if releaseTurn && rt.turnID == turnID {
-				rt.turnActive = false
-				rt.turnID = ""
-			}
+			close(claimDone)
 			rt.mu.Unlock()
+		}
+		if releaseTurn {
+			rt.releaseTurn(turnID)
 		}
 	}()
 

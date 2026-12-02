@@ -52,7 +52,6 @@ type Session struct {
 	pendingLocalTurnID    string
 	nativeTurnToCanonical map[string]string
 	turnStateCh           chan struct{}
-	interruptRequested    bool
 	interruptSent         bool
 	interruptDone         chan struct{}
 	interruptErr          error
@@ -333,11 +332,9 @@ func (s *Session) RespondDialog(ctx context.Context, requestID string, answer []
 	return domain.DeliveryOutcome{State: domain.DeliveryStateDelivered}
 }
 
-// StopTurn interrupts the active turn without blocking on SendInput.
-// If turn/start has not yielded a turnId yet, StopTurn records interruptRequested
-// and waits for turnId arrival, turn completion, session close, ctx.Done(), or
-// InterruptTimeout; once turnId arrives it sends turn/interrupt and returns its
-// outcome, or returns the timeout/cancellation error so the engine escalates to Close().
+// StopTurn waits for a pending turn ID and then sends turn/interrupt.
+// It stops waiting when the turn ends, the session closes, or the interrupt
+// context expires. The engine can close the process if the interrupt fails.
 func (s *Session) StopTurn(ctx context.Context) error {
 	tr := s.tr.Load()
 	if tr == nil {
@@ -359,7 +356,6 @@ func (s *Session) StopTurn(ctx context.Context) error {
 		doneCh := s.interruptDone
 
 		if turnID != "" {
-			s.interruptRequested = true
 			if alreadySent {
 				s.turnMu.Unlock()
 				if doneCh == nil {
@@ -400,7 +396,6 @@ func (s *Session) StopTurn(ctx context.Context) error {
 			return nil
 		}
 
-		s.interruptRequested = true
 		stateCh := s.turnStateCh
 		s.turnMu.Unlock()
 
@@ -445,7 +440,6 @@ func (s *Session) beginTurnLaunch(localTurnID string) (uint64, error) {
 	s.turnInFlight = true
 	s.activeTurnID = ""
 	s.pendingLocalTurnID = localTurnID
-	s.interruptRequested = false
 	s.interruptSent = false
 	s.interruptDone = nil
 	s.interruptErr = nil
@@ -461,7 +455,6 @@ func (s *Session) abortTurnLaunch(seq uint64) {
 	}
 	s.turnInFlight = false
 	s.pendingLocalTurnID = ""
-	s.interruptRequested = false
 	s.interruptSent = false
 	s.interruptDone = nil
 	s.interruptErr = nil
@@ -515,7 +508,6 @@ func (s *Session) onRootTurnCompleted(turnID string) bool {
 	s.turnInFlight = false
 	s.activeTurnID = ""
 	s.pendingLocalTurnID = ""
-	s.interruptRequested = false
 	s.interruptSent = false
 	s.interruptDone = nil
 	s.interruptErr = nil

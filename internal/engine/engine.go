@@ -14,6 +14,9 @@ var _ domain.EngineService = (*Engine)(nil)
 
 type sessionRuntime struct {
 	mu sync.Mutex
+	// writeMu serializes a nonblocking stdin write with changes that revoke its
+	// authorization. Acquire it before mu, and release mu before writing.
+	writeMu sync.Mutex
 
 	sessionID   string
 	initialized bool
@@ -49,6 +52,16 @@ type sessionRuntime struct {
 	sandboxRestartRequired bool
 	openDialogs            map[string]int64
 	runningSubagents       map[string]int64
+}
+
+func (rt *sessionRuntime) lockWriteState() {
+	rt.writeMu.Lock()
+	rt.mu.Lock()
+}
+
+func (rt *sessionRuntime) unlockWriteState() {
+	rt.mu.Unlock()
+	rt.writeMu.Unlock()
 }
 
 func newSessionRuntime(sessionID string) *sessionRuntime {
@@ -88,7 +101,7 @@ type Engine struct {
 	// commitPublishMu serializes fast local Store writes with their immediate non-blocking
 	// broker fan-out so ShellDelta and StreamEvent arrive strictly in committed seq order.
 	// It is NEVER held across driver, network, or workspace filesystem I/O.
-	// Lock hierarchy: commitPublishMu -> sessionsMu -> rt.mu -> metaMu -> stateMu -> broker.mu.
+	// Lock hierarchy: commitPublishMu -> sessionsMu -> rt.writeMu -> rt.mu -> metaMu -> stateMu -> broker.mu.
 	commitPublishMu sync.Mutex
 
 	sessionsMu      sync.Mutex
@@ -245,7 +258,7 @@ func (e *Engine) closeShutdownProcesses(ctx context.Context, runtimes []*session
 	var procs []activeProc
 	e.commitPublishMu.Lock()
 	for _, rt := range runtimes {
-		rt.mu.Lock()
+		rt.lockWriteState()
 		if rt.driverSession != nil {
 			var status domain.SessionStatus
 			switch {
@@ -273,7 +286,7 @@ func (e *Engine) closeShutdownProcesses(ctx context.Context, runtimes []*session
 			rt.unconfirmedDS = nil
 			rt.stopping = true
 		}
-		rt.mu.Unlock()
+		rt.unlockWriteState()
 	}
 	e.commitPublishMu.Unlock()
 

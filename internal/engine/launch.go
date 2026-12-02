@@ -124,9 +124,9 @@ func (e *Engine) launchDriverSession(ctx context.Context, rt *sessionRuntime, se
 		return nil, 0, err
 	}
 	if freshSess.DeletedAt != nil {
-		rt.mu.Lock()
+		rt.lockWriteState()
 		rt.deleted = true
-		rt.mu.Unlock()
+		rt.unlockWriteState()
 		return nil, 0, domain.ErrNotFound
 	}
 
@@ -159,9 +159,9 @@ func (e *Engine) launchDriverSession(ctx context.Context, rt *sessionRuntime, se
 		e.commitPublishMu.Unlock()
 		return nil, 0, err
 	}
-	rt.mu.Lock()
+	rt.lockWriteState()
 	rt.activeLaunchID = res.LaunchAttemptID
-	rt.mu.Unlock()
+	rt.unlockWriteState()
 	e.commitPublishMu.Unlock()
 
 	if err := e.hitFailpoint(ctx, FailpointAfterReserveLaunch, sess.ID); err != nil {
@@ -264,7 +264,7 @@ func (e *Engine) cleanupFailedLaunch(rt *sessionRuntime, launchID int64, ds doma
 	e.commitPublishMu.Lock()
 	defer e.commitPublishMu.Unlock()
 
-	rt.mu.Lock()
+	rt.lockWriteState()
 	confirmed := closeErr == nil || rt.exitedLaunchID == launchID
 	req := rt.closingFinalizationLocked(launchID, "", confirmed)
 	if !confirmed {
@@ -278,8 +278,6 @@ func (e *Engine) cleanupFailedLaunch(rt *sessionRuntime, launchID int64, ds doma
 		if !rt.deleted && !e.isShuttingDown() {
 			req.Status = domain.SessionStatusError
 		}
-		e.cfg.Logger.Warn("driver close failed after launch error; keeping runtime lease until exit",
-			"sessionId", rt.sessionID, "launchId", launchID, "err", closeErr)
 	} else if !rt.deleted {
 		if rt.status == domain.SessionStatusWaitingInput {
 			req.Status = domain.SessionStatusInterrupted
@@ -287,16 +285,20 @@ func (e *Engine) cleanupFailedLaunch(rt *sessionRuntime, launchID int64, ds doma
 			req.Status = rt.status
 		}
 	}
-	rt.mu.Unlock()
+	rt.unlockWriteState()
+	if !confirmed {
+		e.cfg.Logger.Warn("driver close failed after launch error; keeping runtime lease until exit",
+			"sessionId", rt.sessionID, "launchId", launchID, "err", closeErr)
+	}
 	if err := e.finalizeRuntimeLocked(finCtx, req); err != nil {
 		return
 	}
-	rt.mu.Lock()
+	rt.lockWriteState()
 	if rt.activeLaunchID == launchID {
 		rt.activeLaunchID = 0
 	}
 	rt.clearClosingLocked(launchID, req)
-	rt.mu.Unlock()
+	rt.unlockWriteState()
 }
 
 func nonBlockingStopStatus(prev domain.SessionStatus) domain.SessionStatus {
@@ -308,9 +310,9 @@ func nonBlockingStopStatus(prev domain.SessionStatus) domain.SessionStatus {
 	}
 }
 
-// StopSession immediately pauses the queue, revokes activeLaunchID in SQLite and memory,
-// publishes the committed event, and asynchronously interrupts/closes the driver process
-// without ever blocking on an in-flight SendInput.
+// StopSession pauses the queue and revokes the active launch before returning.
+// Revocation synchronizes with individual nonblocking writes. Interrupting and
+// closing the driver process happens asynchronously.
 func (e *Engine) StopSession(ctx context.Context, sessionID string) error {
 	_, _, err := e.retireSessionProcess(ctx, sessionID, false)
 	return err
@@ -332,11 +334,11 @@ func (e *Engine) retireSessionProcess(ctx context.Context, sessionID string, res
 	}
 
 	rt := e.getOrCreateRuntime(sessionID)
-	rt.mu.Lock()
+	rt.lockWriteState()
 	rt.syncFromStoreLocked(prevSess)
 	// Close the write guard before writing the revocation to SQLite.
 	if restart && rt.restarting {
-		rt.mu.Unlock()
+		rt.unlockWriteState()
 		return nil, 0, fmt.Errorf("%w: session restart in progress", domain.ErrConflict)
 	}
 	wasStopping, wasRestarting := rt.stopping, rt.restarting
@@ -346,15 +348,15 @@ func (e *Engine) retireSessionProcess(ctx context.Context, sessionID string, res
 	stopGen := rt.stopGen
 	revokedLaunchID := rt.activeLaunchID
 	dialogIDs := rt.dialogIDsLocked(revokedLaunchID)
-	rt.mu.Unlock()
+	rt.unlockWriteState()
 
 	events, err := e.store.RevokeLaunch(ctx, sessionID, dialogIDs, !restart)
 	if err != nil {
-		rt.mu.Lock()
+		rt.lockWriteState()
 		rt.stopping = wasStopping
 		rt.restarting = wasRestarting
 		rt.stopGen--
-		rt.mu.Unlock()
+		rt.unlockWriteState()
 		return nil, 0, err
 	}
 

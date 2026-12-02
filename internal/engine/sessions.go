@@ -152,7 +152,7 @@ func (e *Engine) DeleteSession(ctx context.Context, sessionID string) error {
 	e.sessionsMu.Lock()
 	rt := e.sessions[sessionID]
 	if rt != nil {
-		rt.mu.Lock()
+		rt.lockWriteState()
 		oldLaunchID = rt.activeLaunchID
 		ds = rt.driverSession
 		if ds == nil && rt.unconfirmedExit && rt.unconfirmedDS != nil {
@@ -178,7 +178,7 @@ func (e *Engine) DeleteSession(ctx context.Context, sessionID string) error {
 			e.deletedRuntimes[rt] = struct{}{}
 		}
 		delete(e.sessions, sessionID)
-		rt.mu.Unlock()
+		rt.unlockWriteState()
 	}
 	e.sessionsMu.Unlock()
 
