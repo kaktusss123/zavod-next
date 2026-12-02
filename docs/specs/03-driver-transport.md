@@ -6,27 +6,25 @@
 
 ## Цель
 
-Построить один надёжный переиспользуемый stdio-транспорт процессов (без дублирования между `codex`/`agy`/`pi`) и реализовать **первый реальный драйвер для Gate 1 пилота** (`codex` или `pi`, затем по тому же шаблону подключаются остальные на Gate 2).
+Построить единый переиспользуемый stdio-транспорт с защитой окна `spawn → lease` и синхронным `BeforeWrite` прямо под write-локом stdin, плюс реализовать **первый реальный драйвер для Gate 1 пилота** (`codex` или `pi`).
 
 ## Требования
 
-1. **Общий `ProcessTransport` / `JsonRpcStdioTransport` (`internal/driver/transport/`):**
+1. **Общий `JsonRpcStdioTransport` (`internal/driver/transport/`):**
    - Запуск CLI с очисткой секретов окружения (`scrubEnv`), отдельной process group (`Setpgid: true`), на Linux `Pdeathsig: syscall.SIGKILL`.
-   - Построчное чтение NDJSON с жёстким лимитом фрейма **4 MiB** (переполнение переводит транспорт в `failed`, не вызывает OOM).
-   - Идемпотентный `Close(ctx)` с `sync.Once`: `SIGTERM` по `-pgid` → grace (500ms) → `SIGKILL` по `-pgid` (с безопасным fallback при `EPERM`/`ESRCH` — закрывает баг двойного `SIGTERM` из v1).
-   - Конкурентная безопасность записи в `stdin` и таблицы `pending` RPC-запросов (с таймаутами и немедленным отказом всех `pending` при выходе процесса).
+   - **Закрытие окна аварии `spawn → lease` (F1.1):** сразу после `cmd.Start()` (до отправки `initialize` / `session/new` / `thread/resume` в CLI) вызывается `onSpawned(RuntimeLease{PID, PGID, StartedAt})`. Если `onSpawned` вернул ошибку, процесс немедленно убивается (`SIGKILL` по `-pgid`). На платформах без `Pdeathsig` (macOS) до открытия нативной сессии проверяется/удерживается lockfile на `nativeSessionID` (или watchdog-pipe родителя: при закрытии служебного pipe из-за `SIGKILL` родителя wrapper/процесс завершается).
+   - **Синхронный `BeforeWrite` (F1.2):** `WriteFrame(frame, guard.BeforeWrite)` захватывает `writeMu`, проверяет живость процесса, вызывает `guard.BeforeWrite()` и **без освобождения мьютекса** пишет байты в `stdin`. Если `BeforeWrite` вернул ошибку — в `stdin` не попадает ни одного байта, возвращается `DeliveryOutcome{State: NotSent}`.
+   - Лимит NDJSON-фрейма **4 MiB**; идемпотентный `Close(ctx)` (`sync.Once`: `SIGTERM → 500ms → SIGKILL` по `-pgid`, безопасная обработка `EPERM`/`ESRCH`).
 2. **Драйвер Gate 1 (`internal/driver/codex/` и/или `internal/driver/pi/`):**
-   - Полный маппинг событий CLI в канонические `domain.NewStreamEvent` (thinking, text delta, tool_started/updated/finished с raw args/output для X-Ray, dialog_opened/resolved, turn_finished, нативные субагенты).
+   - Полный маппинг событий CLI в канонические `domain.NewStreamEvent` (thinking, text delta, tool calls с raw args/output для X-Ray, dialogs, turn_finished, нативные субагенты).
    - Точная классификация `DeliveryOutcome` (`Delivered | NotSent | Uncertain`) самим драйвером.
-   - Корректная обработка окна `StopTurn` у Codex до получения `turnId` (отправка `turn/interrupt` сразу при появлении `turnId` или эскалация по таймауту).
-   - Реализация `Capabilities()` с честными флагами (`DialogAnswerMode`, `SupportsSteer`, `SandboxHotExpand`, `SandboxHotRevoke`).
-   - Справочник реальных квирков CLI можно сверять по `/srv/workspace/repos/zavod/src/codex-runtime.mjs` и `src/pi.mjs` (read-only), но код писать чисто с нуля по Go-идиомам.
+   - Корректное `StopTurn` у Codex в окне до получения `turnId` (отправка `turn/interrupt` сразу при приходе `turnId` или эскалация по таймауту).
+   - Честные `Capabilities()` (`DialogAnswerMode`: `written_to_stdin` для Pi/Codex `respond`). Изменение корней песочницы в пилоте применяется перезапуском процесса.
 
 ## Обязательные тесты (`go test -race ./internal/driver/...`)
 
-- На fake-CLI helper-процессе (Go test binary pattern `TestHelperProcess`):
-  - нормальный ход: thinking + tool calls + text + turn_finished;
-  - фрейм > 4 MiB корректно завершает транспорт с ошибкой;
-  - `Close()` вызывается 3 раза параллельно → ровно один цикл `SIGTERM → SIGKILL`, дочерняя process group мертва, нет утечек горутин;
-  - классификация `NotSent` (закрытый stdin до записи) vs `Uncertain` (процесс упал после записи до ack);
-  - `StopTurn` в окне до получения `turnId` и во время активного хода.
+- На fake-CLI (`TestHelperProcess`):
+  - **Тест `BeforeWrite`:** возврат ошибки из `BeforeWrite` гарантирует **0 байт** в stdin fake-CLI и `DeliveryOutcome{State: NotSent}`;
+  - **Тест `onSpawned`:** возврат ошибки из `onSpawned` немедленно завершает процесс до отправки `initialize`;
+  - **Тест `SIGKILL` владельца между `spawn` и записью lease (F1.1):** дочерний процесс гарантированно завершается (через `Pdeathsig` / закрытый pipe) и не остаётся висеть;
+  - фрейм > 4 MiB, тройной параллельный `Close()`, классификация `NotSent` vs `Uncertain`, `StopTurn` до получения `turnId`.

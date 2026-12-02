@@ -2,34 +2,29 @@
 
 **Волна:** Wave 1 (параллельно с 02, 03, 05)  
 **Зона владения:** `migrations/`, `sqlc.yaml`, `sqlc/`, `internal/gen/db/`, `internal/store/`  
-**Контракт:** реализует `domain.Store` из `internal/domain`
+**Контракты:** реализует `domain.Store` и `domain.AuthPeerStore` из `internal/domain`
 
 ## Цель
 
-Построить надёжное, точечное, транзакционное хранилище на SQLite (WAL) с нулевым усилением записи и строгими гарантиями для 2-фазной доставки, очереди, диалогов, `launchAttemptId` и `runtime_leases`.
+Построить точечное транзакционное хранилище на SQLite (WAL) с нулевым усилением записи и атомарными границами для квитанций, диалогов, очереди, `launchAttemptId`, `runtime_leases` и `peers`/`auth_sessions`.
 
 ## Требования
 
-1. **Конфигурация пулов:**
-   - Драйвер `modernc.org/sqlite` (без CGO).
-   - Прагмы на каждом соединении: `journal_mode=WAL`, `busy_timeout=5000`, `foreign_keys=ON`, `synchronous=NORMAL`.
-   - Раздельные пулы: **writer (`MaxOpenConns(1)`)** для всех мутаций и **reader (`MaxOpenConns(4..8)`)** для чтений и снимков.
-2. **Миграции (`goose`) и запросы (`sqlc`):**
-   - Все таблицы из §6 [SPEC.md](../SPEC.md): `node_meta`, `sessions`, `runtime_leases`, `session_projects`, `streams`, `stream_events`, `queued_messages`, `dialogs`, `command_receipts`, `delivery_attempts`, `peers`, `auth_sessions`.
-   - Внешние ключи с `ON DELETE CASCADE` на `session_id` (никаких «воскресших» записей очереди после удаления сессии).
-   - Индексы по `(session_id, seq)`, `(stream_id, seq)`, `(session_id, position)` в `queued_messages`, `(command_id, operation, target_id)`.
-3. **Ключевые транзакционные методы:**
-   - `ListShellSnapshot` и `ReadSessionSnapshot` читают данные и `maxSeq` + `nodeEpoch` в **одной read-транзакции**.
-   - `LookupReceipt` проверяет `(command_id, operation, target_id)` и сравнивает `body_hash` (при несовпадении возвращает `domain.ErrConflict`).
-   - `BeginDialogAnswer`: **сначала** `LookupReceipt`, затем условный `UPDATE dialogs SET state='answering', answer_json=? WHERE request_id=? AND state='pending'` (0 строк → `domain.ErrConflict`) + вставка `delivery_attempts(state='dispatching')`.
-   - `ReserveLaunch` / `CommitLaunchStarted`: атомарно инкрементируют `active_launch_id` и проверяют, что запись не отозвана `Stop`/`Delete`.
-   - `MarkInflightUncertain`: при старте сервера переводит все висящие `dispatching` и `answering` в `uncertain`, а `running`/`stopping` сессии — в `interrupted`.
+1. **Конфигурация пулов:** `modernc.org/sqlite`, прагмы `WAL`, `busy_timeout=5000`, `foreign_keys=ON`, `synchronous=NORMAL`; раздельные пулы **1 writer** + **N readers**.
+2. **Миграции (`goose`) и запросы (`sqlc`):** все таблицы §6 [SPEC.md](../SPEC.md) с `ON DELETE CASCADE` по `session_id` и индексами `(session_id, seq)`, `(stream_id, seq)`, `(session_id, position)`, `(command_id, operation, target_id)`.
+3. **Ключевые атомарные транзакции (закрытие F1.3 и F2):**
+   - `BeginDialogAnswer` в **одной** SQLite-транзакции: либо возвращает существующую квитанцию по `(command_id, op, target_id)` (при другом `body_hash` → `ErrConflict`), либо атомарно вставляет `command_receipts` + `delivery_attempts(dispatching)` + `UPDATE dialogs SET state='answering', answer_json=? WHERE request_id=? AND state='pending'` (0 строк → `ErrConflict`).
+   - `ClaimNextQueuedForDispatch` в **одной** SQLite-транзакции: проверяет `sessions.queue_paused == 0`, выбирает первую `queued` запись с её `(id, version, text)`, переводит её в `dispatching` и вставляет `delivery_attempts(dispatching)`.
+   - Каждая видимая мутация (`PatchSession`, `EnqueueMessage`, `UpdateQueuedMessage`, `DeleteQueuedMessage`, `SetQueuePaused`, `AttachProject`, `DetachProject`, `OpenDialog`, `FinishDialogAnswer`, `FinishDelivery`) пишет событие в `stream_events` в той же транзакции, продвигая `session.seq`.
+   - `ListShellSnapshot` и `ReadSessionSnapshot` читают данные и `maxSeq` + `nodeEpoch` в одной read-транзакции.
+   - `ReserveLaunch` / `RecordRuntimeLease` атомарно проверяют `active_launch_id` и `deleted_at IS NULL`.
+   - Полная реализация `domain.AuthPeerStore` (`peers`, `peer_invites`, `auth_sessions`).
 
 ## Обязательные тесты (`go test -race ./internal/store/...`)
 
-- **Триггер-тест на точечную запись:** в таблице `queued_messages` 500 записей; редактирование одной вызывает ровно **1 `AFTER UPDATE`** (а не 500).
-- **Тест `DeleteSession`:** каскадно удаляет `queued_messages`, `streams`, `stream_events`, `dialogs`, `delivery_attempts`, `session_projects` в одной транзакции.
-- **Тест `LookupReceipt` + `body_hash`:** совпадение возвращает квитанцию, изменение тела → `ErrConflict`.
-- **Тест диалога:** повтор с тем же `command_id` после выхода из `pending` возвращает квитанцию; новый `command_id` после `CancelDialog` → `ErrConflict`.
-- **Тест `ReserveLaunch` vs `DeleteSession`:** `CommitLaunchStarted` возвращает `stillValid=false`, если между резервом и коммитом прошёл `Delete` или `Stop`.
-- **Конкурентный стресс-тест под `-race`:** параллельные чтения и записи не дают `SQLITE_BUSY`.
+- Триггер-тест: изменение 1 элемента очереди из 500 вызывает ровно **1 `AFTER UPDATE`**.
+- `DeleteSession` каскадно удаляет все зависимые таблицы в 1 транзакции.
+- `BeginDialogAnswer`: повтор с тем же `command_id` после сбоя возвращает вставленную квитанцию (не `409`); новый `command_id` после `CancelDialog` → `ErrConflict`.
+- `ClaimNextQueuedForDispatch`: при `queue_paused=1` возвращает `nil`; при правке `A→B` выдаёт версию `B` и не даёт забрать ту же запись повторно.
+- `RecordRuntimeLease` возвращает `stillValid=false`, если между `ReserveLaunch` и записью lease прошёл `Delete`/`Stop`.
+- Конкурентный стресс-тест чтения/записи под `-race` без `SQLITE_BUSY`.

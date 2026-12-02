@@ -1,6 +1,6 @@
 # Архитектура и контракты модулей `zavod-next`
 
-Этот документ фиксирует **границы пакетов, направление зависимостей и межмодульные контракты** для параллельной разработки в Swarm. Любой агент Swarm работает строго внутри своего пакета и обязан соблюдать контракты из этого документа без самовольного изменения чужих интерфейсов.
+Этот документ фиксирует **границы пакетов, направление зависимостей, матрицу операций и межмодульные Go-контракты** для параллельной разработки в Swarm. Агенты Swarm работают строго внутри своего пакета и соблюдают контракты без самовольного изменения чужих интерфейсов.
 
 ---
 
@@ -12,23 +12,24 @@ zavod-next/
 │   └── openapi.yaml              # ЕДИНЫЙ контракт REST + WS-схем (Contract 0)
 ├── migrations/                   # Goose SQL-миграции (SQLite WAL)
 ├── sqlc/                         # SQL-запросы для sqlc
-├── cmd/zavod/                    # Точка входа CLI + сборка зависимостей (Wiring)
+├── cmd/zavod/                    # Точка входа CLI + composition root (Wiring)
 ├── internal/
-│   ├── domain/                   # Слой 1: чистые типы, инварианты, порты (0 внешних I/O)
+│   ├── domain/                   # Слой 1: чистые типы, ошибки, порты (0 внешних I/O)
 │   ├── engine/                   # Слой 2: SessionEngine, брокер, 2-фазная доставка, очередь
 │   ├── store/                    # Адаптер: SQLite WAL (modernc) + sqlc (1 writer / N readers)
 │   ├── driver/                   # Адаптер: JsonRpcStdioTransport + pi / codex / agy
-│   ├── workspace/                # Адаптер: папка сессии, agent-kit projection, local git diff
+│   ├── workspace/                # Адаптер: папка сессии, os.OpenRoot, agent-kit, git diff
 │   ├── transport/                # Адаптер: HTTP (chi), WS /api/ws, Peer Hub/Node Tunnel, Auth
 │   └── gen/                      # Сгенерированные Go-типы из api/openapi.yaml и sqlc
 └── web/                          # Vite + Svelte 5 + Tailwind v4 + Bits UI + TanStack Virtual
+    ├── embed.go                  # go:embed dist (владелец: Wave 3 интегратор)
     └── src/
         ├── gen/                  # Сгенерированные TS-типы из api/openapi.yaml
         ├── stores/               # Тонкие WS-сторы на рунах Svelte 5 (shell, session, nodes)
         └── components/           # Sidebar, Inline X-Ray Feed, Right Inspector (Workspace/Diff)
 ```
 
-### Граф зависимостей (проверяется на ревью и линтером)
+### Граф зависимостей (проверяется `golangci-lint` `depguard`)
 
 ```text
               ┌─────────────────────────────────────────┐
@@ -44,170 +45,219 @@ zavod-next/
                domain   (НОЛЬ импортов из store/driver/transport/workspace/gen)
 ```
 
-**Жёсткие запреты:**
-- `internal/domain` не импортирует ничего, кроме стандартной библиотеки Go.
-- `internal/engine` не импортирует `net/http`, `database/sql`, `os/exec`, `chi`, `websocket` и конкретные драйверы (`pi`/`codex`/`agy`).
-- `internal/transport` не содержит бизнес-логики переходов состояния — только валидация HTTP/WS, авторизация, маршрутизация `(nodeId)` в локальный `engine` или `PeerRouter`, и сериализация ответов.
-- `internal/driver` не знает про SQLite, HTTP, WS и Hub — работает только через колбэки/каналы `DriverEventSink`.
-- `web/src/components` не работают с `WebSocket`/`fetch` напрямую — только через типизированные сторы `web/src/stores`.
+---
+
+## 2. Матрица операций пилота (`api/openapi.yaml`)
+
+Все сессионные маршруты адресуются через `{nodeId}` (локальная нода принимает собственный `nodeId` и алиас `local`).
+
+| Операция | Метод и путь | Ключевые статусы и семантика |
+|---|---|---|
+| Список нод | `GET /api/nodes` | `200` (локальная нода + подключённые peer-ноды, `online\|offline`, `nodeEpoch`, `capabilities`) |
+| Создать сессию | `POST /api/nodes/{nodeId}/sessions` | `Idempotency-Key`; `201`/`200` (повтор), `409` (другой `body_hash`), `503 node_offline`, `502 peer_outcome_uncertain` |
+| Изменить сессию | `PATCH /api/nodes/{nodeId}/sessions/{id}` | Переименование, модель, thinking, permissionMode; пишет событие в `stream_events` → продвигает `seq` |
+| Удалить / архивировать | `DELETE /api/nodes/{nodeId}/sessions/{id}` | `200` (1 tx `ON DELETE CASCADE`, отзывает `active_launch_id`) |
+| Отправить ввод | `POST /api/nodes/{nodeId}/sessions/{id}/input` | `Idempotency-Key`; `mode: send \| queue \| steer`; `409`, `503 node_offline`, `502 peer_outcome_uncertain` |
+| Правка / удаление очереди | `PATCH\|DELETE /api/nodes/{nodeId}/sessions/{id}/queue/{msgId}` | `PATCH` инкрементит `version` (не трогает `intake_command_id`) и пишет событие в `stream_events` |
+| Снять очередь с паузы | `POST /api/nodes/{nodeId}/sessions/{id}/queue/resume` | `queue_paused = false`, пишет событие в `stream_events` и запускает диспетчер |
+| Остановить ход | `POST /api/nodes/{nodeId}/sessions/{id}/stop` | Немедленно ставит `queue_paused = true`, отзывает `active_launch_id`, прерывает CLI вне лока |
+| Ответить на диалог | `POST /api/nodes/{nodeId}/sessions/{id}/dialogs/{requestId}` | `Idempotency-Key`; сначала проверка квитанции, затем `pending → answering` в 1 tx; `409`, `502 peer_outcome_uncertain` |
+| Прикрепить / открепить проект | `POST\|DELETE /api/nodes/{nodeId}/sessions/{id}/projects` | Обновляет `session_projects`, переписывает `workspace.json` в одну сторону, пишет событие в `stream_events` |
+| Просмотр воркспейса | `GET /api/nodes/{nodeId}/sessions/{id}/workspace` | Проекты, ветки, статус `agent-kit`, флаг `sandbox_restart_required` |
+| Локальный diff | `GET /api/nodes/{nodeId}/sessions/{id}/diff` | Локальный `git diff` по прикреплённым проектам (лимит размера + постранично) |
+| Чтение файла | `GET /api/nodes/{nodeId}/sessions/{id}/file?path=...` | Чтение через `os.OpenRoot` строго в пределах `sessionDir` и `session_projects` |
+| Загрузка вложения | `POST /api/nodes/{nodeId}/sessions/{id}/uploads` | Сохранение в `<sessionDir>/uploads/` |
+| Realtime стрим | `GET /api/ws` | Один мультиплексированный WS (`shell` + `session`) |
+| Peer туннель | `GET /api/peer/connect` | Исходящий WSS от удалённой ноды к Hub (авторизация peer-ключом) |
+
+**Различение ошибок на границе Hub → Peer (критично для идемпотентности):**
+- **`503 node_offline`:** Hub отказал **до** пересылки команды в туннель (операция гарантированно не отправлена).
+- **`502 peer_outcome_uncertain`:** Hub **уже отправил** команду в туннель, но связь оборвалась до получения ответа от ноды. Клиент обязан трактовать исход как неопределённый и повторять запрос с тем же `Idempotency-Key` после возврата ноды (а не генерировать новый UUID).
 
 ---
 
-## 2. Ключевые межмодульные контракты (Go-порты в `internal/domain`)
+## 3. Межмодульные Go-порты (`internal/domain`)
 
-### 2.1. Порт хранилища (`domain.Store` → реализует `internal/store`)
-
-Все критические инварианты (идемпотентность, 2-фазная доставка, `launchAttemptId`, каскадное удаление, транзакционный снимок + `seq`) гарантируются узким транзакционным интерфейсом:
+### 3.1. Порт хранилища сессий (`domain.Store` → реализует `internal/store`)
 
 ```go
 type Store interface {
     NodeMeta(ctx context.Context) (NodeMeta, error)
 
-    // Сессии и запуск
+    // Сессии, снимки и запуск
     CreateSession(ctx context.Context, cmd CreateSessionCmd) (CreateSessionResult, error)
     GetSession(ctx context.Context, sessionID string) (Session, error)
-    ListShellSnapshot(ctx context.Context) (ShellSnapshot, error) // одна read-tx: items + maxSeq + nodeEpoch
-    PatchSession(ctx context.Context, cmd PatchSessionCmd) (Session, error)
+    ListShellSnapshot(ctx context.Context) (ShellSnapshot, error) // 1 read-tx: items + maxSeq + nodeEpoch
+    PatchSession(ctx context.Context, cmd PatchSessionCmd) (Session, StreamEvent, error)
     DeleteSession(ctx context.Context, sessionID string) (DeleteResult, error) // 1 tx, ON DELETE CASCADE
 
-    // Инкремент/проверка launchAttemptId и runtime_leases (защита Resume vs Stop/Delete и SIGKILL)
+    // launchAttemptId + runtime_leases (защита Resume vs Stop/Delete и аварии между spawn и native open)
     ReserveLaunch(ctx context.Context, sessionID string) (LaunchReservation, error)
-    CommitLaunchStarted(ctx context.Context, res LaunchReservation, lease RuntimeLease) (stillValid bool, err error)
+    RecordRuntimeLease(ctx context.Context, res LaunchReservation, lease RuntimeLease) (stillValid bool, err error)
     ClearRuntimeLease(ctx context.Context, sessionID string, launchID int64) error
     ListStaleLeases(ctx context.Context) ([]RuntimeLease, error)
 
     // Двухфазная доставка + квитанции
-    LookupReceipt(ctx context.Context, commandID, op, targetID, bodyHash string) (*CommandReceipt, error) // ErrConflict если bodyHash другой
-    BeginDelivery(ctx context.Context, req BeginDeliveryReq) (DeliveryAttempt, error)
-    FinishDelivery(ctx context.Context, attemptID string, state DeliveryState, errCode string) error
-    MarkInflightUncertain(ctx context.Context) (int64, error) // восстановление после краша
+    LookupReceipt(ctx context.Context, commandID, op, targetID, bodyHash string) (*CommandReceipt, error)
+    BeginDirectInput(ctx context.Context, req BeginDirectInputReq) (DirectInputLease, error) // 1 tx: receipt lookup/insert + attempt(dispatching) + event
+    FinishDelivery(ctx context.Context, attemptID string, state DeliveryState, errCode string) (StreamEvent, error)
+    MarkInflightUncertain(ctx context.Context) (int64, error)
 
-    // Очередь (intakeCommandId отделён от version/deliveryAttemptId)
-    EnqueueMessage(ctx context.Context, cmd EnqueueCmd) (QueuedMessage, *CommandReceipt, error)
-    UpdateQueuedMessage(ctx context.Context, sessionID, msgID, text string) (QueuedMessage, error) // bumps version
-    DeleteQueuedMessage(ctx context.Context, sessionID, msgID string) error
-    SetQueuePaused(ctx context.Context, sessionID string, paused bool) error
-    NextQueuedForDispatch(ctx context.Context, sessionID string) (*QueuedMessage, error)
+    // Очередь (атомарное взятие конкретной версии + проверка паузы в 1 tx)
+    EnqueueMessage(ctx context.Context, cmd EnqueueCmd) (QueuedMessage, *CommandReceipt, *StreamEvent, error)
+    UpdateQueuedMessage(ctx context.Context, sessionID, msgID, text string) (QueuedMessage, StreamEvent, error)
+    DeleteQueuedMessage(ctx context.Context, sessionID, msgID string) (StreamEvent, error)
+    SetQueuePaused(ctx context.Context, sessionID string, paused bool) (StreamEvent, error)
+    ClaimNextQueuedForDispatch(ctx context.Context, sessionID string) (*QueuedDispatchLease, error) // 1 tx: check !paused + lock(id,version,text) + attempt(dispatching)
 
-    // Диалоги (сначала LookupReceipt, затем условный UPDATE WHERE state='pending')
-    OpenDialog(ctx context.Context, d Dialog) (int64, error)
+    // Диалоги (1 tx: вернуть квитанцию ИЛИ вставить квитанцию + попытку + pending -> answering)
+    OpenDialog(ctx context.Context, d Dialog) (StreamEvent, error)
     BeginDialogAnswer(ctx context.Context, req BeginDialogAnswerReq) (DialogAnswerLease, error)
-    FinishDialogAnswer(ctx context.Context, requestID, attemptID string, state DialogState, errCode string) error
-    CancelDialog(ctx context.Context, requestID string) error
+    FinishDialogAnswer(ctx context.Context, requestID, attemptID string, state DialogState, errCode string) (StreamEvent, error)
+    CancelDialog(ctx context.Context, requestID string) (StreamEvent, error)
 
     // Стримы и события (X-Ray дерево: root + subagent)
     UpsertStream(ctx context.Context, s Stream) error
     AppendEvents(ctx context.Context, sessionID string, events []NewStreamEvent) ([]StreamEvent, error)
-    ReadSessionSnapshot(ctx context.Context, sessionID string) (SessionSnapshot, error) // 1 read-tx: session+streams+events+queue+dialogs+seq
+    ReadSessionSnapshot(ctx context.Context, sessionID string) (SessionSnapshot, error) // 1 read-tx: session+streams+events+queue+dialogs+projects+seq
     ReadEventsAfter(ctx context.Context, sessionID string, afterSeq int64, limit int) ([]StreamEvent, bool, error)
 
-    // Проекты (единственный источник прав)
-    AttachProject(ctx context.Context, sessionID string, p ProjectRef) (ProjectRef, error)
-    DetachProject(ctx context.Context, sessionID, projectName string) error
+    // Проекты (единственный источник прав; все мутации пишут событие и двигают seq)
+    AttachProject(ctx context.Context, sessionID string, p ProjectRef) (ProjectRef, StreamEvent, error)
+    DetachProject(ctx context.Context, sessionID, projectName string) (StreamEvent, error)
     ListProjects(ctx context.Context, sessionID string) ([]ProjectRef, error)
 }
 ```
 
-### 2.2. Порт харнеса (`domain.HarnessDriver` → реализует `internal/driver`)
+### 3.2. Порт пиров и авторизации (`domain.AuthPeerStore` → реализует `internal/store`, вызывает `internal/transport`)
+
+```go
+type AuthPeerStore interface {
+    CreatePeerInvite(ctx context.Context, name, tokenHash string, expiresAt time.Time) (PeerInvite, error)
+    ConsumePeerInvite(ctx context.Context, tokenHash string, peer Peer) (Peer, error) // 1 tx
+    VerifyPeerCredential(ctx context.Context, credentialHash string) (*Peer, error)
+    TouchPeer(ctx context.Context, peerID string, at time.Time) error
+    ListPeers(ctx context.Context) ([]Peer, error)
+    RevokePeer(ctx context.Context, peerID string) error
+
+    CreateAuthSession(ctx context.Context, label, tokenHash string) (AuthSession, error)
+    TouchAuthSession(ctx context.Context, tokenHash string, at time.Time) (*AuthSession, error)
+    RevokeAuthSession(ctx context.Context, sessionID string) error
+}
+```
+
+### 3.3. Порт движка и подписок (`domain.EngineService` → реализует `internal/engine`, вызывает `internal/transport`)
+
+```go
+type ShellSubscription interface {
+    Snapshot() ShellSnapshot
+    Events() <-chan ShellDelta
+    Close()
+}
+
+type SessionSubscription interface {
+    Initial() SessionSyncInit // либо Snapshot, либо Events после afterSeq, либо ResyncRequired
+    Events() <-chan StreamEvent
+    Resync() <-chan ResyncReason
+    Close()
+}
+
+type EngineService interface {
+    NodeInfo(ctx context.Context) (NodeInfo, error)
+    CreateSession(ctx context.Context, cmd CreateSessionCmd) (CreateSessionResult, error)
+    PatchSession(ctx context.Context, cmd PatchSessionCmd) (Session, error)
+    DeleteSession(ctx context.Context, sessionID string) error
+    SubmitInput(ctx context.Context, cmd SubmitInputCmd) (SubmitInputResult, error)
+    UpdateQueuedMessage(ctx context.Context, sessionID, msgID, text string) (QueuedMessage, error)
+    DeleteQueuedMessage(ctx context.Context, sessionID, msgID string) error
+    ResumeQueue(ctx context.Context, sessionID string) error
+    StopSession(ctx context.Context, sessionID string) error
+    RespondDialog(ctx context.Context, cmd RespondDialogCmd) (RespondDialogResult, error)
+    AttachProject(ctx context.Context, sessionID, rawPath string) (ProjectRef, error)
+    DetachProject(ctx context.Context, sessionID, projectName string) error
+    InspectWorkspace(ctx context.Context, sessionID string) (WorkspaceView, error)
+    LocalDiff(ctx context.Context, sessionID string, opts DiffOpts) (WorkspaceDiff, error)
+    ReadFile(ctx context.Context, sessionID, reqPath string) (FileContent, error)
+
+    SubscribeShell(ctx context.Context) (ShellSubscription, error)
+    SubscribeSession(ctx context.Context, sessionID string, afterEpoch string, afterSeq int64) (SessionSubscription, error)
+}
+```
+
+### 3.4. Порт харнеса (`domain.HarnessDriver` → реализует `internal/driver`)
+
+Ключевые усиления против F1.1, F1.2 и F3:
+- `onSpawned func(lease RuntimeLease) error` вызывается **сразу после `exec.Cmd.Start()` и ДО открытия нативной сессии в CLI** — если `RecordRuntimeLease` вернул `stillValid == false`, драйвер немедленно убивает процесс и возвращает `ErrLaunchSuperseded`.
+- `beforeWrite func() error` передаётся в `SendInput` / `Steer` / `RespondDialog` и вызывается **под тем же write-локом, что и запись в stdin** — если `Stop` уже отозвал поколение или поставил очередь на паузу, запись отменяется с `DeliveryOutcome{State: NotSent}` до отправки первого байта.
+- В пилоте изменение корней песочницы **всегда** применяется при перезапуске процесса (никаких спекулятивных флагов `SandboxHotExpand`/`SandboxHotRevoke` без метода).
 
 ```go
 type Capabilities struct {
-    Harness               string
-    SupportsSteer         bool
-    SupportsThinking      bool
-    SupportsNativeResume  bool
-    SupportsSubagents     bool
-    DialogAnswerMode      DialogAckMode // "written_to_stdin" | "protocol_acked"
-    SandboxHotExpand      bool          // может ли расширять корни без рестарта
-    SandboxHotRevoke      bool          // может ли отзывать корни без рестарта
-    Models                []ModelInfo
-    PermissionModes       []string
+    Harness              string
+    SupportsSteer        bool
+    SupportsThinking     bool
+    SupportsNativeResume bool
+    SupportsSubagents    bool
+    DialogAnswerMode     DialogAckMode // "written_to_stdin" | "protocol_acked"
+    Models               []ModelInfo
+    PermissionModes      []string
 }
 
-type DeliveryOutcome struct {
-    State   DeliveryState // Delivered | NotSent | Uncertain
-    ErrCode string
-    Message string
+type DeliveryGuard struct {
+    LaunchAttemptID   int64
+    DeliveryAttemptID string
+    BeforeWrite       func() error // вызывается синхронно прямо перед stdin.Write под write-локом
 }
 
 type DriverSession interface {
     PID() int
     PGID() int
     NativeSessionID() string
-    SendInput(ctx context.Context, input TurnInput) DeliveryOutcome
-    Steer(ctx context.Context, input TurnInput) DeliveryOutcome
-    RespondDialog(ctx context.Context, requestID string, answer []byte) DeliveryOutcome
-    StopTurn(ctx context.Context) error  // обязана не блокироваться на SendInput
-    Close(ctx context.Context) error     // SIGTERM -> grace -> SIGKILL по PGID, идемпотентна
+    SendInput(ctx context.Context, input TurnInput, guard DeliveryGuard) DeliveryOutcome
+    Steer(ctx context.Context, input TurnInput, guard DeliveryGuard) DeliveryOutcome
+    RespondDialog(ctx context.Context, requestID string, answer []byte, guard DeliveryGuard) DeliveryOutcome
+    StopTurn(ctx context.Context) error // не блокируется на SendInput
+    Close(ctx context.Context) error    // SIGTERM -> grace -> SIGKILL по PGID, идемпотентна
 }
 
 type HarnessDriver interface {
     Name() string
     Capabilities(ctx context.Context) (Capabilities, error)
-    Start(ctx context.Context, spec LaunchSpec, sink DriverEventSink) (DriverSession, error)
+    // onSpawned вызывается после exec.Cmd.Start() ДО открытия нативной сессии CLI.
+    Start(ctx context.Context, spec LaunchSpec, onSpawned func(RuntimeLease) error, sink DriverEventSink) (DriverSession, error)
 }
 ```
 
-### 2.3. Порт воркспейса и diff (`domain.WorkspaceInspector` → реализует `internal/workspace`)
+### 3.5. Порт воркспейса (`domain.WorkspaceInspector` → реализует `internal/workspace`)
 
 ```go
 type WorkspaceInspector interface {
     EnsureSessionDir(sessionID string) (string, error)
-    SyncAgentManifest(sessionDir string, projects []ProjectRef) error // строго ONE-WAY запись workspace.json + AGENTS.md
-    CanonicalizeProject(rawPath string) (ProjectRef, error)           // realpath + проверки
-    InspectWorkspace(ctx context.Context, projects []ProjectRef) (WorkspaceView, error) // ветки, статусы, agent-kit projection
+    SyncAgentManifest(sessionDir string, projects []ProjectRef) error // строго ONE-WAY
+    CanonicalizeProject(rawPath string) (ProjectRef, error)
+    InspectWorkspace(ctx context.Context, projects []ProjectRef) (WorkspaceView, error)
     LocalDiff(ctx context.Context, projects []ProjectRef, opts DiffOpts) (WorkspaceDiff, error)
-    ReadAuthorizedFile(ctx context.Context, sessionDir string, projects []ProjectRef, reqPath string) (FileContent, error)
+    ReadAuthorizedFile(ctx context.Context, sessionDir string, projects []ProjectRef, reqPath string) (FileContent, error) // через os.OpenRoot (Go 1.24+)
 }
 ```
 
-### 2.4. Порт маршрутизации нод (`domain.NodeRouter` → реализует `internal/transport`)
-
-- Единый интерфейс для HTTP и WS хендлеров:
-  - Если `nodeId == localNodeID || nodeId == "local"` → вызов локального `engine.Service` напрямую.
-  - Если `nodeId` принадлежит подключённому peer → проксирование RPC/подписки через мультиплексированный WSS-туннель (при `offline` — немедленный `503 node_offline`).
-
 ---
 
-## 3. Контракт WebSocket-фреймов (единый `/api/ws`)
+## 4. Контракт WebSocket-фреймов и восстановление открытой ленты
 
-Все схемы описываются в `api/openapi.yaml` под `components.schemas` и генерируются в Go и TypeScript:
+- **Любая видимая мутация сессии** (событие харнеса, переименование, правка/пауза очереди, ответ на диалог, `attach`/`detach` проекта) пишет событие в `stream_events` в той же SQLite-транзакции и публикуется в брокер **строго после коммита**. Поэтому `session.seq` растёт монотонно на любое видимое изменение.
+- **Возврат удалённой ноды при открытом браузерном WS:** когда peer-туннель `work-mac` переподключается к Hub, Hub:
+  1. обновляет `shell` браузерам свежим `shell.snapshot(nodeId, nodeEpoch, seq, items)` и `node.status(online)`;
+  2. для каждой активной браузерной подписки `session(subId, nodeId=work-mac, sessionId)` **автоматически перевыпускает подписку** на `work-mac` и отправляет клиенту свежий `session.snapshot` (либо `session.resync_required(reason="node_reconnected")`), чтобы офисные ходы появились в открытой ленте **без перезагрузки страницы**.
 
-| Направление | Тип фрейма | Ключевые поля | Правило курсора |
+| Направление | Тип фрейма | Поля | Правило курсора |
 |---|---|---|---|
-| Client → Server | `subscribe.shell` | `cursors: map[nodeId]{nodeEpoch, seq}` | Отдельный поток списка; в Gate 1 на реконнект приходит полный `shell.snapshot` по ноде. |
-| Client → Server | `subscribe.session` | `subId, nodeId, sessionId, afterEpoch?, afterSeq?` | Независимый курсор `sessionCursor[nodeId][sessionId]`. |
-| Client → Server | `unsubscribe.session` | `subId` | Останавливает доставку кадров этой подписки. |
-| Server → Client | `shell.snapshot` | `nodeId, nodeEpoch, seq, items[]` | Полностью заменяет срез `nodeId`, сбрасывает `shellCursor[nodeId] = {nodeEpoch, seq}`. |
-| Server → Client | `shell.delta` | `nodeId, nodeEpoch, seq, upserts[], removedIds[]` | Применяется только если `epoch == shellCursor[nodeId].epoch && seq > shellCursor[nodeId].seq`. |
-| Server → Client | `node.status` | `nodeId, state (online\|offline), nodeEpoch?` | При `offline` UI блокирует запись для этой ноды, сохраняя локальные ноды живыми. |
-| Server → Client | `session.snapshot` | `subId, nodeId, sessionId, nodeEpoch, seq, state` | Игнорируется, если `subId` устарел; выставляет `sessionCursor[nodeId][sessionId]`. |
-| Server → Client | `session.events` | `subId, nodeId, sessionId, nodeEpoch, events[]` | Игнорируется, если `subId` устарел или `e.seq <= sessionCursor[nodeId][sessionId]`. |
-| Server → Client | `session.resync_required` | `subId, nodeId, sessionId, reason` | Клиент переподписывается без `afterSeq` для получения свежего снимка. |
-
----
-
-## 4. План параллельного выполнения в Swarm
-
-Подробные мини-спеки лежат в [docs/specs/](specs/README.md).
-
-```text
-Wave 0 (последовательно, 1 агент — Gate 0):
-  [00-gate0-codegen]  api/openapi.yaml + Go/TS codegen + internal/domain порты
-         │
-         ▼  (мэйн-агент проверяет и замораживает контракты)
-Wave 1 (параллельно, 4 Swarm-агента — непересекающиеся каталоги):
-  ├── [01-sqlite-store]     migrations/, sqlc/, internal/store/
-  ├── [02-session-engine]   internal/engine/ (тесты на моках Store + Driver)
-  ├── [03-driver-transport] internal/driver/ (JsonRpcStdioTransport + 1-й драйвер для Gate 1)
-  └── [05-web-pilot-ui]     web/ (Vite + Svelte 5 + WS store + 3-pane UI + inline X-Ray)
-         │
-         ▼
-Wave 2 (параллельно, 2 Swarm-агента):
-  ├── [04-http-ws-peer]     internal/transport/ (HTTP, WS, Peer Hub/Node Tunnel, Auth)
-  └── [06-workspace-diff]   internal/workspace/ (session_projects, one-way manifest, git diff)
-         │
-         ▼
-Wave 3 (мэйн-агент — интеграция и Gate 1 пилот):
-  └── cmd/zavod wiring + go test -race ./... + сквозной 2-нодовый пилот + краш-инъекция
-```
+| C → S | `subscribe.shell` | `cursors: map[nodeId]{nodeEpoch, seq}` | Независим от `session` |
+| C → S | `subscribe.session` | `subId, nodeId, sessionId, afterEpoch?, afterSeq?` | Независим от `shell` |
+| C → S | `unsubscribe.session` | `subId` | Прекращает доставку для `subId` |
+| S → C | `shell.snapshot` | `nodeId, nodeEpoch, seq, items[]` | Заменяет только срез `nodeId`, сбрасывает `shellCursor[nodeId]` |
+| S → C | `shell.delta` | `nodeId, nodeEpoch, seq, upserts[], removedIds[]` | Только если `epoch == shellCursor[nodeId].epoch && seq > shellCursor[nodeId].seq` |
+| S → C | `node.status` | `nodeId, state (online\|offline), nodeEpoch?` | При `offline` блокирует запись на эту ноду |
+| S → C | `session.snapshot` | `subId, nodeId, sessionId, nodeEpoch, seq, state` | Отбрасывается, если `subId != activeSubId`; ставит `sessionCursor[nodeId][sessionId]` |
+| S → C | `session.events` | `subId, nodeId, sessionId, nodeEpoch, events[]` | Отбрасывается при несовпадении `subId` или `e.seq <= sessionCursor[nodeId][sessionId]` |
+| S → C | `session.resync_required` | `subId, nodeId, sessionId, reason` | Клиент переподписывается без `afterSeq` |

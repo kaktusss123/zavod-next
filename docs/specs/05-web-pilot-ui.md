@@ -13,8 +13,8 @@
 1. **Тонкие сторы на рунах Svelte 5 (`web/src/stores/`):**
    - `ws.svelte.ts` — единственный владелец WebSocket `/api/ws`, реконнект с backoff, строгий сброс устаревших обработчиков при смене соединения (никаких «призрачных» колбэков после `reconnect`).
    - `shell.svelte.ts` — понодовая карта `nodes`, `sessionsByNode`, независимый курсор `shellCursor[nodeId] = { nodeEpoch, seq }`. Кадр `shell` никогда не трогает курсор открытой сессии.
-   - `session.svelte.ts` — открытая сессия, независимый курсор `sessionCursor[nodeId][sessionId]` + `activeSubId` (кадры старого `subId` или другой сессии отбрасываются немедленно), список `streams` (root + subagents), очередь, открытые диалоги, `uncertain` баннеры.
-   - `composer.svelte.ts` — генерация и сохранение `intakeCommandId` (UUIDv7) до подтверждения отправки, чтобы кнопка Retry всегда повторяла исходный `commandId`; черновики диалогов привязаны строго к `(nodeId, sessionId, requestId)`.
+   - `session.svelte.ts` — открытая сессия, независимый курсор `sessionCursor[nodeId][sessionId]` + `activeSubId` (кадры старого `subId` или другой сессии отбрасываются немедленно), обработка `session.resync_required` (в т.ч. `reason="node_reconnected"` без перезагрузки страницы), список `streams` (root + subagents), очередь, открытые диалоги, `uncertain` баннеры.
+   - `composer.svelte.ts` — генерация и сохранение `intakeCommandId` (UUIDv7) до подтверждения отправки, чтобы при `502 peer_outcome_uncertain` или обрыве сети кнопка Retry всегда повторяла исходный `commandId` (и не создавала новый UUID); черновики диалогов привязаны строго к `(nodeId, sessionId, requestId)`.
 2. **Композиция и UI (`web/src/components/`):**
    - Tailwind CSS v4 + Bits UI / shadcn-svelte + Lucide + TanStack Virtual (виртуализация длинных лент и списков файлов). Никакого глобального монолитного CSS.
    - **Левый сайдбар:** список нод с индикатором `online / offline` и список задач/сессий с фильтрацией и статусами (`running`, `waiting_input`, `interrupted`, `uncertain`).
