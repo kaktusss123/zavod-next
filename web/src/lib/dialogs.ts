@@ -16,6 +16,15 @@ export interface UserInputQuestion {
   isSecret: boolean;
 }
 
+export const SECRET_INPUT_BLOCKED_MESSAGE =
+  "Secret questions require a protected input surface";
+
+export interface UserInputDialogSpec {
+  questions: UserInputQuestion[];
+  secretBlocked: boolean;
+  blockedReason?: string;
+}
+
 export interface UserInputDraftValue {
   selected?: string;
   otherText?: string;
@@ -70,7 +79,29 @@ function getSchemaDecisionEnum(schema: Record<string, unknown>): unknown[] | nul
   const decision = props["decision"];
   if (!isRecord(decision)) return null;
   const enumVal = decision["enum"];
-  return Array.isArray(enumVal) && enumVal.length > 0 ? enumVal : null;
+  if (Array.isArray(enumVal) && enumVal.length > 0) {
+    return enumVal;
+  }
+  const variants = Array.isArray(decision["oneOf"])
+    ? decision["oneOf"]
+    : Array.isArray(decision["anyOf"])
+      ? decision["anyOf"]
+      : null;
+  if (variants) {
+    const collected: unknown[] = [];
+    for (const branch of variants) {
+      if (!isRecord(branch)) continue;
+      if ("const" in branch && branch["const"] !== undefined) {
+        collected.push(branch["const"]);
+      } else if (Array.isArray(branch["enum"])) {
+        collected.push(...branch["enum"]);
+      }
+    }
+    if (collected.length > 0) {
+      return collected;
+    }
+  }
+  return null;
 }
 
 function hasSchemaDecisionProperty(schema: Record<string, unknown>): boolean {
@@ -175,6 +206,29 @@ export function extractUserInputQuestions(dialog: Dialog): UserInputQuestion[] {
   return questions;
 }
 
+export function hasSecretUserInputQuestion(
+  questions: readonly UserInputQuestion[],
+): boolean {
+  return questions.some((q) => q.isSecret);
+}
+
+export function inspectUserInputDialog(dialog: Dialog): UserInputDialogSpec {
+  const questions = extractUserInputQuestions(dialog);
+  const secretBlocked = hasSecretUserInputQuestion(questions);
+  return {
+    questions,
+    secretBlocked,
+    ...(secretBlocked ? { blockedReason: SECRET_INPUT_BLOCKED_MESSAGE } : {}),
+  };
+}
+
+export function isUserInputSecretBlocked(dialog: Dialog): boolean {
+  return (
+    classifyDialog(dialog) === "user_input" &&
+    hasSecretUserInputQuestion(extractUserInputQuestions(dialog))
+  );
+}
+
 export function resolveUserInputQuestionValue(
   question: UserInputQuestion,
   draft: string | UserInputDraftValue | undefined,
@@ -198,6 +252,9 @@ export function validateUserInputAnswers(
   questions: readonly UserInputQuestion[],
   values: Record<string, string | UserInputDraftValue | undefined>,
 ): string | null {
+  if (hasSecretUserInputQuestion(questions)) {
+    return SECRET_INPUT_BLOCKED_MESSAGE;
+  }
   if (questions.length === 0) {
     return "No questions found in dialog payload. Switch to JSON mode to respond.";
   }
@@ -214,6 +271,9 @@ export function buildUserInputAnswer(
   questions: readonly UserInputQuestion[],
   values: Record<string, string | UserInputDraftValue | undefined>,
 ): UserInputAnswer {
+  if (hasSecretUserInputQuestion(questions)) {
+    throw new Error(SECRET_INPUT_BLOCKED_MESSAGE);
+  }
   const answers: Record<string, { answers: string[] }> = {};
   for (const q of questions) {
     const value = resolveUserInputQuestionValue(q, values[q.id]);
@@ -313,6 +373,51 @@ function formatPolicyDecision(
     };
   }
 
+  if ("denied" in obj) {
+    const inner = obj["denied"];
+    let rejection: string | undefined;
+    if (
+      isRecord(inner) &&
+      typeof inner["rejection"] === "string" &&
+      inner["rejection"].trim().length > 0
+    ) {
+      rejection = inner["rejection"].trim();
+    }
+    return {
+      key,
+      label: "Deny",
+      description: rejection,
+      tone: "danger",
+      value: cloned,
+    };
+  }
+
+  if ("approved_execpolicy_amendment" in obj) {
+    const inner = obj["approved_execpolicy_amendment"];
+    let commandPreview: string | undefined;
+    if (isRecord(inner)) {
+      const amendment =
+        inner["proposed_execpolicy_amendment"] ??
+        inner["execpolicy_amendment"] ??
+        inner["execpolicyAmendment"];
+      if (Array.isArray(amendment)) {
+        const parts = amendment.filter((p): p is string => typeof p === "string");
+        if (parts.length > 0) {
+          commandPreview = parts.join(" ");
+        }
+      }
+    }
+    return {
+      key,
+      label: commandPreview
+        ? `Allow & save rule: ${commandPreview}`
+        : "Allow with exec policy",
+      description: commandPreview ? `Exec policy amendment: ${commandPreview}` : undefined,
+      tone: "secondary",
+      value: cloned,
+    };
+  }
+
   const firstKey = Object.keys(obj)[0] ?? "Apply policy";
   return {
     key,
@@ -334,6 +439,14 @@ function formatStringDecision(decision: string, index: number): ConfirmDecisionO
       return { key, label: "Decline", tone: "danger", value: decision };
     case "cancel":
       return { key, label: "Cancel", tone: "ghost", value: decision };
+    case "approved":
+      return { key, label: "Allow once", tone: "primary", value: decision };
+    case "approved_for_session":
+      return { key, label: "Allow for session", tone: "secondary", value: decision };
+    case "denied":
+      return { key, label: "Deny", tone: "danger", value: decision };
+    case "abort":
+      return { key, label: "Abort", tone: "ghost", value: decision };
     default:
       return { key, label: decision, tone: "secondary", value: decision };
   }
@@ -393,8 +506,11 @@ export function buildDefaultRawDialogAnswer(dialog: Dialog): Record<string, unkn
   const kind = classifyDialog(dialog);
   switch (kind) {
     case "user_input": {
-      const questions = extractUserInputQuestions(dialog);
-      return buildUserInputAnswer(questions, {}) as unknown as Record<string, unknown>;
+      const spec = inspectUserInputDialog(dialog);
+      if (spec.secretBlocked) {
+        return {};
+      }
+      return buildUserInputAnswer(spec.questions, {}) as unknown as Record<string, unknown>;
     }
     case "permissions": {
       const req = extractPermissionsRequest(dialog);

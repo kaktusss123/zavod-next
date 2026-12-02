@@ -461,7 +461,7 @@ describe("ComposerStore idempotency & dialog addressing", () => {
     expect(clearedDraft.outcomeUncertain).toBe(false);
   });
 
-  it("retryInput resends EXACT original commandId, mode, text, and attachments even after editing the draft (F12)", async () => {
+  it("retryInput resends EXACT original commandId, mode, text, and attachments even after editing the draft", async () => {
     const sentCalls: Array<{
       commandId: string;
       mode: string;
@@ -568,7 +568,7 @@ describe("ComposerStore idempotency & dialog addressing", () => {
     expect(afterRetry.attachments.map((a) => a.id)).toEqual(["att-2"]);
   });
 
-  it("discardPendingSubmission clears uncertain retry state and submitting a new draft never mixes commandIds (F12)", async () => {
+  it("discardPendingSubmission clears uncertain retry state and submitting a new draft never mixes commandIds", async () => {
     const calls: Array<{ commandId: string; text: string; mode: string }> = [];
     let attempt = 0;
 
@@ -621,6 +621,145 @@ describe("ComposerStore idempotency & dialog addressing", () => {
     expect(afterDismiss.pendingSubmission).toBeNull();
     expect(afterDismiss.outcomeUncertain).toBe(false);
     expect(afterDismiss.error).toBeNull();
+  });
+
+  it("preserves uncertain pendingSubmission A when submitting edited draft B fails with 503 node_offline", async () => {
+    const calls: Array<{ commandId: string; mode: string; text: string }> = [];
+    let attempt = 0;
+
+    const submitInputMock = vi.fn<ZavodApi["submitInput"]>(
+      async (_nodeId, _sessionId, idempotencyKey, body) => {
+        calls.push({
+          commandId: idempotencyKey,
+          mode: body.mode,
+          text: body.text,
+        });
+        attempt += 1;
+        if (attempt === 1) {
+          throw new ApiError(
+            502,
+            "peer_outcome_uncertain",
+            "Peer tunnel dropped after forwarding command A",
+          );
+        }
+        if (attempt === 2) {
+          throw new ApiError(
+            503,
+            "node_offline",
+            "Target node is offline",
+          );
+        }
+        return {
+          commandId: idempotencyKey,
+          mode: body.mode,
+          accepted: true,
+          replayed: true,
+          deliveryState: "delivered",
+          seq: 42,
+        };
+      },
+    );
+
+    let generatedCount = 0;
+    const composer = new ComposerStore(
+      createMockApi({ submitInput: submitInputMock }),
+      () => `cmd-${++generatedCount}`,
+    );
+
+    // 1. Command A fails with 502 peer_outcome_uncertain
+    composer.setDraftText("work-mac", "sess-3", "Command A payload");
+    composer.setDraftMode("work-mac", "sess-3", "send");
+    const resA = await composer.submitInput("work-mac", "sess-3");
+    expect(resA).toBeNull();
+
+    const afterA = composer.getDraft("work-mac", "sess-3");
+    expect(afterA.outcomeUncertain).toBe(true);
+    expect(afterA.pendingSubmission).toEqual({
+      commandId: "cmd-1",
+      mode: "send",
+      text: "Command A payload",
+      attachments: [],
+    });
+
+    // 2. Operator edits draft to B and submits; B fails with 503 node_offline
+    composer.setDraftText("work-mac", "sess-3", "Draft B payload");
+    composer.setDraftMode("work-mac", "sess-3", "queue");
+    const resB = await composer.submitInput("work-mac", "sess-3");
+    expect(resB).toBeNull();
+
+    // pendingSubmission MUST still hold A (original commandId and body) with outcomeUncertain === true
+    const afterB = composer.getDraft("work-mac", "sess-3");
+    expect(afterB.outcomeUncertain).toBe(true);
+    expect(afterB.errorCode).toBe("node_offline");
+    expect(afterB.pendingSubmission).toEqual({
+      commandId: "cmd-1",
+      mode: "send",
+      text: "Command A payload",
+      attachments: [],
+    });
+    expect(afterB.text).toBe("Draft B payload");
+
+    // 3. Subsequent retryInput MUST send A with its original commandId and body
+    const retryRes = await composer.retryInput("work-mac", "sess-3");
+    expect(retryRes).not.toBeNull();
+    expect(retryRes?.commandId).toBe("cmd-1");
+    expect(calls).toEqual([
+      { commandId: "cmd-1", mode: "send", text: "Command A payload" },
+      { commandId: "cmd-2", mode: "queue", text: "Draft B payload" },
+      { commandId: "cmd-1", mode: "send", text: "Command A payload" },
+    ]);
+
+    const afterRetry = composer.getDraft("work-mac", "sess-3");
+    expect(afterRetry.pendingSubmission).toBeNull();
+    expect(afterRetry.outcomeUncertain).toBe(false);
+    expect(afterRetry.text).toBe("Draft B payload");
+  });
+
+  it("keeps uncertain pendingSubmission A pinned across arbitrary new-draft errors until retry or discard", async () => {
+    let attempt = 0;
+    const submitInputMock = vi.fn<ZavodApi["submitInput"]>(async () => {
+      attempt += 1;
+      if (attempt === 1) {
+        throw new ApiError(502, "peer_outcome_uncertain", "Tunnel dropped");
+      }
+      if (attempt === 2) {
+        throw new ApiError(502, "peer_outcome_uncertain", "Second draft also uncertain");
+      }
+      throw new ApiError(400, "bad_request", "Invalid draft");
+    });
+
+    let generatedCount = 0;
+    const composer = new ComposerStore(
+      createMockApi({ submitInput: submitInputMock }),
+      () => `cmd-${++generatedCount}`,
+    );
+
+    composer.setDraftText("work-mac", "sess-4", "Original A");
+    await composer.submitInput("work-mac", "sess-4", "send");
+
+    // New draft B fails with 502 peer_outcome_uncertain -> A must NOT be overwritten
+    composer.setDraftText("work-mac", "sess-4", "Draft B");
+    await composer.submitInput("work-mac", "sess-4", "queue");
+    expect(composer.getDraft("work-mac", "sess-4").pendingSubmission).toEqual({
+      commandId: "cmd-1",
+      mode: "send",
+      text: "Original A",
+      attachments: [],
+    });
+    expect(composer.getDraft("work-mac", "sess-4").outcomeUncertain).toBe(true);
+
+    // New draft C fails with 400 bad_request -> A still pinned
+    composer.setDraftText("work-mac", "sess-4", "Draft C");
+    await composer.submitInput("work-mac", "sess-4", "send");
+    expect(composer.getDraft("work-mac", "sess-4").pendingSubmission?.commandId).toBe(
+      "cmd-1",
+    );
+    expect(composer.getDraft("work-mac", "sess-4").outcomeUncertain).toBe(true);
+
+    // Only explicit discard releases A
+    composer.discardPendingSubmission("work-mac", "sess-4");
+    expect(composer.getDraft("work-mac", "sess-4").pendingSubmission).toBeNull();
+    expect(composer.getDraft("work-mac", "sess-4").outcomeUncertain).toBe(false);
   });
 
   it("answering dialog requestId-A does NOT touch simultaneously open requestId-B", async () => {

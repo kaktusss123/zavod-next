@@ -434,6 +434,150 @@ describe("projectStreamTurns (Inline X-Ray)", () => {
     expect(turns[1].status).toBe("uncertain");
     expect(turns[1].userMessages[0].deliveryState).toBe("uncertain");
   });
+
+  it("projects exactly one confirmed turn for a queued not_sent -> retry -> delivered sequence", () => {
+    const events: StreamEvent[] = [
+      {
+        seq: 1,
+        sessionId: "s1",
+        streamId: "root",
+        turnId: "t-1",
+        createdAt: "2026-01-01T00:00:01Z",
+        payload: {
+          kind: "message",
+          role: "user",
+          text: "queued B",
+          deliveryAttemptId: "att-1",
+          deliveryState: "dispatching",
+        },
+      },
+      {
+        seq: 2,
+        sessionId: "s1",
+        streamId: "root",
+        createdAt: "2026-01-01T00:00:02Z",
+        payload: {
+          kind: "queue",
+          action: "dispatched",
+          queuePaused: false,
+          messageId: "q-b",
+        },
+      },
+      {
+        seq: 3,
+        sessionId: "s1",
+        streamId: "root",
+        turnId: "t-1",
+        createdAt: "2026-01-01T00:00:03Z",
+        payload: {
+          kind: "turn",
+          status: "interrupted",
+          deliveryAttemptId: "att-1",
+          deliveryState: "not_sent",
+        },
+      },
+      {
+        seq: 4,
+        sessionId: "s1",
+        streamId: "root",
+        createdAt: "2026-01-01T00:00:04Z",
+        payload: {
+          kind: "queue",
+          action: "updated",
+          queuePaused: false,
+          messageId: "q-b",
+        },
+      },
+      {
+        seq: 5,
+        sessionId: "s1",
+        streamId: "root",
+        turnId: "t-2",
+        createdAt: "2026-01-01T00:00:05Z",
+        payload: {
+          kind: "message",
+          role: "user",
+          text: "queued B",
+          deliveryAttemptId: "att-2",
+          deliveryState: "dispatching",
+        },
+      },
+      {
+        seq: 6,
+        sessionId: "s1",
+        streamId: "root",
+        createdAt: "2026-01-01T00:00:06Z",
+        payload: {
+          kind: "queue",
+          action: "dispatched",
+          queuePaused: false,
+          messageId: "q-b",
+        },
+      },
+      {
+        seq: 7,
+        sessionId: "s1",
+        streamId: "root",
+        turnId: "t-2",
+        createdAt: "2026-01-01T00:00:07Z",
+        payload: {
+          kind: "turn",
+          status: "started",
+          deliveryAttemptId: "att-2",
+          deliveryState: "delivered",
+        },
+      },
+      {
+        seq: 8,
+        sessionId: "s1",
+        streamId: "root",
+        createdAt: "2026-01-01T00:00:08Z",
+        payload: {
+          kind: "queue",
+          action: "deleted",
+          queuePaused: false,
+          messageId: "q-b",
+        },
+      },
+      {
+        seq: 9,
+        sessionId: "s1",
+        streamId: "root",
+        turnId: "t-2",
+        createdAt: "2026-01-01T00:00:09Z",
+        payload: {
+          kind: "message",
+          role: "assistant",
+          text: "reply B",
+        },
+      },
+      {
+        seq: 10,
+        sessionId: "s1",
+        streamId: "root",
+        turnId: "t-2",
+        createdAt: "2026-01-01T00:00:10Z",
+        payload: {
+          kind: "turn",
+          status: "completed",
+        },
+      },
+    ];
+
+    const turns = projectStreamTurns(events, "root");
+    expect(turns).toHaveLength(1);
+    const turn = turns[0];
+    expect(turn.turnId).toBe("t-2");
+    expect(turn.status).toBe("completed");
+    expect(turn.deliveryAttemptId).toBe("att-2");
+    expect(turn.deliveryState).toBe("delivered");
+    expect(turn.userMessages).toHaveLength(1);
+    expect(turn.userMessages[0].text).toBe("queued B");
+    expect(turn.userMessages[0].deliveryAttemptId).toBe("att-2");
+    expect(turn.userMessages[0].deliveryState).toBe("delivered");
+    expect(turn.assistantMessages).toHaveLength(1);
+    expect(turn.assistantMessages[0].text).toBe("reply B");
+  });
 });
 
 describe("uuidv7", () => {
