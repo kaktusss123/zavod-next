@@ -158,7 +158,7 @@ func seedLegacyCreate(t *testing.T, ctx context.Context, st *Store, id string) d
 		}); err != nil {
 			return err
 		}
-		if err := q.UpsertStream(ctx, db.UpsertStreamParams{
+		if _, err := q.UpsertStream(ctx, db.UpsertStreamParams{
 			ID: rootStreamID(id), SessionID: id, Role: string(domain.StreamRoleRoot), Harness: "codex",
 			Status: string(domain.StreamStatusRunning), StartedAt: stamp,
 		}); err != nil {
