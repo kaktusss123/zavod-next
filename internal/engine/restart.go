@@ -15,18 +15,20 @@ func (e *Engine) RestartSession(ctx context.Context, sessionID string) (err erro
 		return err
 	}
 	defer func() {
+		e.commitPublishMu.Lock()
 		rt.mu.Lock()
 		current := rt.stopGen == stopGen
 		if current {
 			rt.restarting = false
 		}
 		rt.mu.Unlock()
+		e.commitPublishMu.Unlock()
 		if current && err == nil {
 			e.triggerQueueDispatch(sessionID)
 		}
 	}()
 
-	if err = waitForRetiredProcess(ctx, rt, stopGen); err != nil {
+	if err = e.waitForRetiredProcess(ctx, rt, stopGen); err != nil {
 		return err
 	}
 	sess, err := e.store.GetSession(ctx, sessionID)
@@ -62,8 +64,9 @@ func (e *Engine) RestartSession(ctx context.Context, sessionID string) (err erro
 	return nil
 }
 
-func waitForRetiredProcess(ctx context.Context, rt *sessionRuntime, stopGen uint64) error {
+func (e *Engine) waitForRetiredProcess(ctx context.Context, rt *sessionRuntime, stopGen uint64) error {
 	for {
+		e.commitPublishMu.Lock()
 		rt.mu.Lock()
 		deleted := rt.deleted
 		superseded := rt.stopGen != stopGen
@@ -72,6 +75,7 @@ func waitForRetiredProcess(ctx context.Context, rt *sessionRuntime, stopGen uint
 			done = rt.launchDone
 		}
 		rt.mu.Unlock()
+		e.commitPublishMu.Unlock()
 		switch {
 		case deleted:
 			return domain.ErrNotFound

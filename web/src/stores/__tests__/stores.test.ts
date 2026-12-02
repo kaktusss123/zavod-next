@@ -229,6 +229,39 @@ describe("Session HTTP responses during navigation", () => {
     expect(session.activeNodeId).toBeNull();
     expect(deleteSession).toHaveBeenLastCalledWith("node-B", "shared-id");
   });
+  it("isolates pending restart controls and errors by active node and session", async () => {
+    let rejectOldRestart!: (error: Error) => void;
+    let finishNewRestart!: (response: Schemas["AckResponse"]) => void;
+    const restartSession = vi.fn<ZavodApi["restartSession"]>()
+      .mockImplementationOnce(() => new Promise((_resolve, reject) => {
+        rejectOldRestart = reject;
+      }))
+      .mockImplementationOnce(() => new Promise((resolve) => {
+        finishNewRestart = resolve;
+      }));
+    const session = new SessionStore(createFakeTransport(), createMockApi({ restartSession }));
+    session.open("node-A", "shared-id");
+    const oldRestart = session.restart();
+    expect(session.restarting).toBe(true);
+    await session.restart();
+    expect(restartSession).toHaveBeenCalledTimes(1);
+
+    session.open("node-B", "shared-id");
+    const newRestart = session.restart();
+    rejectOldRestart(new Error("old restart failed"));
+    await oldRestart;
+    expect(session.restarting).toBe(true);
+    expect(session.restartError).toBeNull();
+
+    finishNewRestart({ ok: true });
+    await newRestart;
+    expect(session.restarting).toBe(false);
+    expect(restartSession.mock.calls).toEqual([
+      ["node-A", "shared-id"],
+      ["node-B", "shared-id"],
+    ]);
+  });
+
 });
 
 describe("ShellStore & SessionStore cursor isolation and WS lifecycle", () => {

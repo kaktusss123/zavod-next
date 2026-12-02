@@ -138,7 +138,7 @@ func TestTwoNodePeerLargeSessionHistory(t *testing.T) {
 	otherID := createPeerPayloadSession(t, node, "independent session")
 	if _, _, err := node.store.AttachProject(ctx, sessionID, domain.ProjectRef{
 		Name: "project", CanonicalPath: t.TempDir(),
-	}); err != nil {
+	}, false); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := node.store.OpenDialog(ctx, domain.Dialog{

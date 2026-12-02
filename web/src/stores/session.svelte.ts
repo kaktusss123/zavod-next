@@ -341,7 +341,6 @@ export class SessionStore {
       (api, nodeId, sessionId) => api.patchSession(nodeId, sessionId, patch),
       (updated) => {
         this.session = updated;
-        this.sandboxRestartRequired = updated.sandboxRestartRequired;
       },
     );
   }
