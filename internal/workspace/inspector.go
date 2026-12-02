@@ -218,8 +218,27 @@ func verifyOpenRootPath(root *os.Root, expectedPath string) error {
 	}
 	defer func() { _ = dirFile.Close() }()
 
-	resolved, err := os.Readlink(fmt.Sprintf("/proc/self/fd/%d", dirFile.Fd()))
+	return verifyOpenDirFilePath(dirFile, expectedPath)
+}
+
+func verifyOpenDirFilePath(dirFile *os.File, expectedPath string) error {
+	if runtime.GOOS != "linux" || dirFile == nil {
+		return nil
+	}
+	rawConn, err := dirFile.SyscallConn()
 	if err != nil {
+		return fmt.Errorf("%w: inspect open directory descriptor: %w", domain.ErrForbidden, err)
+	}
+	var (
+		resolved string
+		readErr  error
+	)
+	if ctrlErr := rawConn.Control(func(fd uintptr) {
+		resolved, readErr = os.Readlink(fmt.Sprintf("/proc/self/fd/%d", fd))
+	}); ctrlErr != nil {
+		return fmt.Errorf("%w: control open directory descriptor: %w", domain.ErrForbidden, ctrlErr)
+	}
+	if readErr != nil {
 		// Fall back to Lstat + SameFile checks if /proc is unavailable.
 		return nil
 	}

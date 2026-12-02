@@ -98,6 +98,9 @@ func (i *Inspector) inspectSingleProject(ctx context.Context, p domain.ProjectRe
 	if shaErr == nil {
 		status.HeadSHA = strings.TrimSpace(string(shaRes.stdout))
 	} else if errors.Is(shaErr, domain.ErrForbidden) || (shaRes.exitCode == 0 && ctx.Err() != nil) {
+		if errors.Is(shaErr, domain.ErrForbidden) {
+			status.Branch = ""
+		}
 		status.Error = shaErr.Error()
 		return status
 	}
@@ -105,6 +108,12 @@ func (i *Inspector) inspectSingleProject(ctx context.Context, p domain.ProjectRe
 	// Working tree / index status.
 	statusRes, statusErr := i.runGit(ctx, vp, i.maxDiffBytes, "status", "--porcelain=v1", "-z", "--untracked-files=all")
 	if statusErr != nil {
+		if errors.Is(statusErr, domain.ErrForbidden) {
+			status.Branch = ""
+			status.HeadSHA = ""
+			status.Error = statusErr.Error()
+			return status
+		}
 		status.Error = formatGitError("git status", statusRes, statusErr)
 		return status
 	}
@@ -133,19 +142,11 @@ func (i *Inspector) runGit(ctx context.Context, vp *verifiedProject, maxOutBytes
 	cmdCtx, cancel := context.WithTimeout(ctx, i.gitTimeout)
 	defer cancel()
 
-	fullArgs := make([]string, 0, len(args)+7)
-	fullArgs = append(fullArgs,
-		"--literal-pathspecs",
-		"--git-dir="+vp.gitDirPath,
-		"--work-tree="+vp.canonicalPath,
-		"-c", "core.quotepath=false",
-		"-c", "color.ui=never",
-	)
-	fullArgs = append(fullArgs, args...)
-
-	cmd := exec.CommandContext(cmdCtx, i.gitBin, fullArgs...)
-	cmd.Dir = vp.canonicalPath
-	cmd.Env = sanitizedGitEnv()
+	cmd, closeExtra, err := i.prepareGitCommand(cmdCtx, vp, args)
+	if err != nil {
+		return gitRunResult{}, err
+	}
+	defer closeExtra()
 
 	stdoutPipe, err := cmd.StdoutPipe()
 	if err != nil {
@@ -155,8 +156,11 @@ func (i *Inspector) runGit(ctx context.Context, vp *verifiedProject, maxOutBytes
 	cmd.Stderr = stderrBuf
 
 	if err := cmd.Start(); err != nil {
+		closeExtra()
 		return gitRunResult{}, fmt.Errorf("start git: %w", err)
 	}
+	// Release parent-side duplicated ExtraFiles immediately after the child starts.
+	closeExtra()
 
 	stdout, truncated, readErr := readBoundedStdout(stdoutPipe, maxOutBytes)
 	if truncated {
@@ -165,6 +169,10 @@ func (i *Inspector) runGit(ctx context.Context, vp *verifiedProject, maxOutBytes
 	}
 
 	waitErr := cmd.Wait()
+	if postErr := vp.verifyUnchanged(); postErr != nil {
+		return gitRunResult{}, postErr
+	}
+
 	res := gitRunResult{
 		stdout:    stdout,
 		stderr:    strings.TrimSpace(stderrBuf.buf.String()),
