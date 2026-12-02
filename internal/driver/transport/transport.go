@@ -168,7 +168,7 @@ func Start(_ context.Context, cfg Config) (*JsonRpcStdioTransport, error) {
 	if err != nil {
 		return nil, fmt.Errorf("create stdin pipe: %w", err)
 	}
-	defer stdinRead.Close()
+	defer func() { _ = stdinRead.Close() }()
 	cmd.Stdin = stdinRead
 	stdinRaw, err := pollableStdin(stdin)
 	if err != nil {

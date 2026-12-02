@@ -64,8 +64,8 @@ func TestStopRevokesSteerAfterSuccessfulBeforeWrite(t *testing.T) {
 		resume:   resume,
 	}
 	st, eng, _ := newRealNodeStack(t, dataDir, driver, nil)
-	defer st.Close()
-	defer eng.Shutdown(context.Background())
+	defer func() { _ = st.Close() }()
+	defer func() { _ = eng.Shutdown(context.Background()) }()
 	defer release()
 
 	created, err := eng.CreateSession(ctx, domain.CreateSessionCmd{
