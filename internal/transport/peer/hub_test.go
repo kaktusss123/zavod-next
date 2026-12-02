@@ -23,6 +23,7 @@ type trackingListener struct {
 	net.Listener
 	mu    sync.Mutex
 	conns []net.Conn
+	wrap  func(net.Conn) net.Conn
 }
 
 func (l *trackingListener) Accept() (net.Conn, error) {
@@ -30,10 +31,160 @@ func (l *trackingListener) Accept() (net.Conn, error) {
 	if err != nil {
 		return nil, err
 	}
+	if l.wrap != nil {
+		c = l.wrap(c)
+	}
 	l.mu.Lock()
 	l.conns = append(l.conns, c)
 	l.mu.Unlock()
 	return c, nil
+}
+
+type helloAckGate struct {
+	net.Conn
+	ctx     context.Context
+	armed   atomic.Bool
+	started chan struct{}
+	release chan error
+}
+
+func (g *helloAckGate) Write(p []byte) (int, error) {
+	if g.armed.Swap(false) {
+		close(g.started)
+		select {
+		case err := <-g.release:
+			if err != nil {
+				_ = g.Conn.Close()
+				return 0, err
+			}
+		case <-g.ctx.Done():
+			return 0, g.ctx.Err()
+		}
+	}
+	return g.Conn.Write(p)
+}
+
+func TestPeerVisibilityWaitsForHelloAck(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	st, err := store.Open(ctx, filepath.Join(t.TempDir(), "hub.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	authSvc := auth.NewService(auth.Config{Store: st})
+	_, token, err := authSvc.CreatePeerInvite(ctx, "Work Mac", 5*time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const peerID = "work-mac"
+	_, cred, err := authSvc.JoinPeer(ctx, token, peerID, "Work Mac")
+	if err != nil {
+		t.Fatal(err)
+	}
+	hub := NewHub(HubConfig{Auth: authSvc})
+	t.Cleanup(func() { _ = hub.Close() })
+	var offlineEvents atomic.Int32
+	t.Cleanup(hub.SubscribeHubEvents(func(event HubEvent) {
+		if event.Type == HubEventPeerOffline && event.NodeID == peerID {
+			offlineEvents.Add(1)
+		}
+	}))
+	finished := make(chan struct{}, 4)
+	accepted := make(chan *helloAckGate, 4)
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		defer func() { finished <- struct{}{} }()
+		hub.HandlePeerConnect(w, r)
+	}))
+	srv.Listener = &trackingListener{Listener: srv.Listener, wrap: func(conn net.Conn) net.Conn {
+		gate := &helloAckGate{Conn: conn, ctx: ctx, started: make(chan struct{}), release: make(chan error, 1)}
+		accepted <- gate
+		return gate
+	}}
+	srv.Start()
+	t.Cleanup(srv.Close)
+
+	requireVisible := func(want domain.NodeState, epoch string) {
+		t.Helper()
+		online := hub.OnlineNodeIDs()
+		if want == domain.NodeStateOffline {
+			if len(online) != 0 {
+				t.Errorf("provisional peer appeared online: %+v", online)
+			}
+		} else if len(online) != 1 || online[0].NodeID != peerID || online[0].State != want || online[0].NodeEpoch != epoch {
+			t.Errorf("online peers = %+v, want %s at epoch %q", online, peerID, epoch)
+		}
+		peers, err := hub.ListPeerNodes(ctx)
+		if err != nil || len(peers) != 1 || peers[0].NodeID != peerID || peers[0].State != want || peers[0].NodeEpoch != epoch {
+			t.Errorf("all peers = %+v (%v), want %s at epoch %q in state %s", peers, err, peerID, epoch, want)
+		}
+	}
+	connect := func(epoch string) (*websocket.Conn, *helloAckGate) {
+		t.Helper()
+		wsURL := "ws" + srv.URL[len("http"):]
+		headers := http.Header{"Authorization": {"Bearer " + cred}}
+		conn, _, err := websocket.Dial(ctx, wsURL, &websocket.DialOptions{HTTPHeader: headers})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = conn.CloseNow() })
+		gate := <-accepted
+		gate.armed.Store(true)
+		payload, _ := marshalPayload(helloPayload{NodeInfo: domain.NodeInfo{NodeEpoch: epoch}})
+		raw, _ := json.Marshal(Envelope{Type: FrameHello, Payload: payload})
+		if err := conn.Write(ctx, websocket.MessageText, raw); err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case <-gate.started:
+		case <-ctx.Done():
+			t.Fatalf("wait for hello.ack write at epoch %q: %v", epoch, ctx.Err())
+		}
+		return conn, gate
+	}
+	failAck := func(gate *helloAckGate) {
+		t.Helper()
+		gate.release <- net.ErrClosed
+		select {
+		case <-finished:
+		case <-ctx.Done():
+			t.Fatalf("wait for failed handshake: %v", ctx.Err())
+		}
+		if got := offlineEvents.Load(); got != 0 {
+			t.Fatalf("failed handshake published %d offline events", got)
+		}
+	}
+	finishAck := func(conn *websocket.Conn, gate *helloAckGate) {
+		t.Helper()
+		gate.release <- nil
+		for _, want := range []FrameType{FrameHelloAck, FrameSubShellStart} {
+			_, raw, err := conn.Read(ctx)
+			var frame Envelope
+			if err != nil || json.Unmarshal(raw, &frame) != nil || frame.Type != want {
+				t.Fatalf("read %q: %s (%v)", want, raw, err)
+			}
+		}
+	}
+
+	_, first := connect("e1")
+	requireVisible(domain.NodeStateOffline, "")
+	failAck(first)
+	requireVisible(domain.NodeStateOffline, "")
+
+	prev, live := connect("e2")
+	requireVisible(domain.NodeStateOffline, "")
+	finishAck(prev, live)
+	requireVisible(domain.NodeStateOnline, "e2")
+
+	_, failedReplacement := connect("e3")
+	requireVisible(domain.NodeStateOnline, "e2")
+	failAck(failedReplacement)
+	requireVisible(domain.NodeStateOnline, "e2")
+
+	next, replacement := connect("e4")
+	requireVisible(domain.NodeStateOnline, "e2")
+	finishAck(next, replacement)
+	requireVisible(domain.NodeStateOnline, "e4")
 }
 
 func (l *trackingListener) connAt(idx int) net.Conn {

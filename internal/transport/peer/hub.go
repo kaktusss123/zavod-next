@@ -123,10 +123,7 @@ func (h *Hub) broadcastPeerEvent(pc *peerConn, ev HubEvent) {
 			return
 		}
 	} else {
-		if current != nil && current.handshaking {
-			current = current.previous
-		}
-		if current != pc || pc.isClosed() {
+		if confirmedPeerLocked(current) != pc {
 			h.mu.Unlock()
 			return
 		}
@@ -145,13 +142,28 @@ func (h *Hub) broadcastPeerEvent(pc *peerConn, ev HubEvent) {
 	}
 }
 
+// The routing slot can contain a peer that is still writing hello.ack. Until
+// that write succeeds, only its previous live tunnel is publicly visible.
+// The caller holds h.mu.
+func confirmedPeerLocked(pc *peerConn) *peerConn {
+	if pc != nil && pc.handshaking {
+		pc = pc.previous
+	}
+	if pc == nil || pc.isClosed() {
+		return nil
+	}
+	return pc
+}
+
 // OnlineNodeIDs returns the currently connected peer node IDs with their latest epochs.
 func (h *Hub) OnlineNodeIDs() []domain.NodeInfo {
 	h.mu.RLock()
 	defer h.mu.RUnlock()
 	out := make([]domain.NodeInfo, 0, len(h.peers))
 	for _, pc := range h.peers {
-		out = append(out, pc.nodeInfoSnapshot())
+		if visible := confirmedPeerLocked(pc); visible != nil {
+			out = append(out, visible.nodeInfoSnapshot())
+		}
 	}
 	return out
 }
@@ -170,7 +182,9 @@ func (h *Hub) ListPeerNodes(ctx context.Context) ([]domain.NodeInfo, error) {
 	h.mu.RLock()
 	live := make(map[string]domain.NodeInfo, len(h.peers))
 	for id, pc := range h.peers {
-		live[id] = pc.nodeInfoSnapshot()
+		if visible := confirmedPeerLocked(pc); visible != nil {
+			live[id] = visible.nodeInfoSnapshot()
+		}
 	}
 	cached := make(map[string]domain.NodeInfo, len(h.lastInfo))
 	for id, info := range h.lastInfo {
