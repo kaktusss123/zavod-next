@@ -1,0 +1,1720 @@
+openapi: 3.0.3
+info:
+  title: ZAVOD v2 API
+  version: 0.1.0
+  description: |
+    Unified REST and WebSocket schema contract for ZAVOD v2 (`zavod-next`).
+    All session routes address `{nodeId}` (local node accepts its own `nodeId` and alias `local`).
+    WebSocket upgrade endpoints (`GET /api/ws` and `GET /api/peer/connect`) are mounted directly on the
+    HTTP router and exchange JSON frames defined in `components.schemas` (`WSClientFrame` / `WSServerFrame`).
+
+x-websocket-endpoints:
+  realtime:
+    method: GET
+    path: /api/ws
+    clientFrame: '#/components/schemas/WSClientFrame'
+    serverFrame: '#/components/schemas/WSServerFrame'
+  peerTunnel:
+    method: GET
+    path: /api/peer/connect
+
+paths:
+  /api/nodes:
+    get:
+      operationId: listNodes
+      summary: List local node and known peer nodes
+      responses:
+        '200':
+          description: Node list with online/offline status, epoch, and harness capabilities
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ListNodesResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+  /api/nodes/{nodeId}/sessions:
+    post:
+      operationId: createSession
+      summary: Create a new task session (idempotent)
+      parameters:
+        - $ref: '#/components/parameters/NodeId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateSessionRequest'
+      responses:
+        '201':
+          description: Session created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CreateSessionResponse'
+        '200':
+          description: Idempotent replay of an already-accepted creation command
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CreateSessionResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '502':
+          $ref: '#/components/responses/PeerOutcomeUncertain'
+        '503':
+          $ref: '#/components/responses/NodeOffline'
+
+  /api/nodes/{nodeId}/sessions/{id}:
+    patch:
+      operationId: patchSession
+      summary: Update session metadata (title, model, thinking level, permission mode, archive)
+      parameters:
+        - $ref: '#/components/parameters/NodeId'
+        - $ref: '#/components/parameters/SessionId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PatchSessionRequest'
+      responses:
+        '200':
+          description: Updated session
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Session'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '502':
+          $ref: '#/components/responses/PeerOutcomeUncertain'
+        '503':
+          $ref: '#/components/responses/NodeOffline'
+
+    delete:
+      operationId: deleteSession
+      summary: Delete a session and cascade-delete dependent records in one transaction
+      parameters:
+        - $ref: '#/components/parameters/NodeId'
+        - $ref: '#/components/parameters/SessionId'
+      responses:
+        '200':
+          description: Session deleted
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DeleteSessionResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '502':
+          $ref: '#/components/responses/PeerOutcomeUncertain'
+        '503':
+          $ref: '#/components/responses/NodeOffline'
+
+  /api/nodes/{nodeId}/sessions/{id}/input:
+    post:
+      operationId: submitInput
+      summary: Submit user input to a session (send, queue, or steer)
+      parameters:
+        - $ref: '#/components/parameters/NodeId'
+        - $ref: '#/components/parameters/SessionId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SubmitInputRequest'
+      responses:
+        '200':
+          description: Input accepted (or idempotent replay)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SubmitInputResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '502':
+          $ref: '#/components/responses/PeerOutcomeUncertain'
+        '503':
+          $ref: '#/components/responses/NodeOffline'
+
+  /api/nodes/{nodeId}/sessions/{id}/queue/{msgId}:
+    patch:
+      operationId: updateQueuedMessage
+      summary: Edit a queued message text (increments version without altering intakeCommandId)
+      parameters:
+        - $ref: '#/components/parameters/NodeId'
+        - $ref: '#/components/parameters/SessionId'
+        - $ref: '#/components/parameters/MessageId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateQueuedMessageRequest'
+      responses:
+        '200':
+          description: Updated queued message
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/QueuedMessage'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '502':
+          $ref: '#/components/responses/PeerOutcomeUncertain'
+        '503':
+          $ref: '#/components/responses/NodeOffline'
+
+    delete:
+      operationId: deleteQueuedMessage
+      summary: Remove a queued message before dispatch
+      parameters:
+        - $ref: '#/components/parameters/NodeId'
+        - $ref: '#/components/parameters/SessionId'
+        - $ref: '#/components/parameters/MessageId'
+      responses:
+        '200':
+          description: Queued message deleted
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AckResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '502':
+          $ref: '#/components/responses/PeerOutcomeUncertain'
+        '503':
+          $ref: '#/components/responses/NodeOffline'
+
+  /api/nodes/{nodeId}/sessions/{id}/queue/resume:
+    post:
+      operationId: resumeQueue
+      summary: Unpause the session input queue and trigger dispatch
+      parameters:
+        - $ref: '#/components/parameters/NodeId'
+        - $ref: '#/components/parameters/SessionId'
+      responses:
+        '200':
+          description: Queue resumed
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AckResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '502':
+          $ref: '#/components/responses/PeerOutcomeUncertain'
+        '503':
+          $ref: '#/components/responses/NodeOffline'
+
+  /api/nodes/{nodeId}/sessions/{id}/stop:
+    post:
+      operationId: stopSession
+      summary: Immediately pause queue, revoke active launch, and interrupt active turn
+      parameters:
+        - $ref: '#/components/parameters/NodeId'
+        - $ref: '#/components/parameters/SessionId'
+      responses:
+        '200':
+          description: Stop initiated
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AckResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '502':
+          $ref: '#/components/responses/PeerOutcomeUncertain'
+        '503':
+          $ref: '#/components/responses/NodeOffline'
+
+  /api/nodes/{nodeId}/sessions/{id}/dialogs/{requestId}:
+    post:
+      operationId: respondDialog
+      summary: Submit an answer to a pending dialog (receipt-checked before state transition)
+      parameters:
+        - $ref: '#/components/parameters/NodeId'
+        - $ref: '#/components/parameters/SessionId'
+        - $ref: '#/components/parameters/RequestId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RespondDialogRequest'
+      responses:
+        '200':
+          description: Dialog answer accepted (or idempotent replay)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RespondDialogResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '502':
+          $ref: '#/components/responses/PeerOutcomeUncertain'
+        '503':
+          $ref: '#/components/responses/NodeOffline'
+
+  /api/nodes/{nodeId}/sessions/{id}/projects:
+    post:
+      operationId: attachProject
+      summary: Attach a canonicalized project directory to the session
+      parameters:
+        - $ref: '#/components/parameters/NodeId'
+        - $ref: '#/components/parameters/SessionId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AttachProjectRequest'
+      responses:
+        '200':
+          description: Project attached
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProjectMutationResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '502':
+          $ref: '#/components/responses/PeerOutcomeUncertain'
+        '503':
+          $ref: '#/components/responses/NodeOffline'
+
+    delete:
+      operationId: detachProject
+      summary: Detach a project from the session immediately in SQLite
+      parameters:
+        - $ref: '#/components/parameters/NodeId'
+        - $ref: '#/components/parameters/SessionId'
+        - name: name
+          in: query
+          required: true
+          description: Attached project name to detach
+          schema:
+            type: string
+            minLength: 1
+      responses:
+        '200':
+          description: Project detached
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DetachProjectResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '502':
+          $ref: '#/components/responses/PeerOutcomeUncertain'
+        '503':
+          $ref: '#/components/responses/NodeOffline'
+
+  /api/nodes/{nodeId}/sessions/{id}/workspace:
+    get:
+      operationId: inspectWorkspace
+      summary: Inspect attached projects, branches, agent-kit state, and sandbox restart flag
+      parameters:
+        - $ref: '#/components/parameters/NodeId'
+        - $ref: '#/components/parameters/SessionId'
+      responses:
+        '200':
+          description: Workspace overview
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WorkspaceView'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '502':
+          $ref: '#/components/responses/PeerOutcomeUncertain'
+        '503':
+          $ref: '#/components/responses/NodeOffline'
+
+  /api/nodes/{nodeId}/sessions/{id}/diff:
+    get:
+      operationId: getLocalDiff
+      summary: Read local git diff across attached projects (paginated and size-bounded)
+      parameters:
+        - $ref: '#/components/parameters/NodeId'
+        - $ref: '#/components/parameters/SessionId'
+        - name: project
+          in: query
+          required: false
+          description: Optional project name filter
+          schema:
+            type: string
+        - name: cursor
+          in: query
+          required: false
+          description: Pagination cursor from previous response
+          schema:
+            type: string
+        - name: limit
+          in: query
+          required: false
+          description: Maximum number of diff files to return
+          schema:
+            type: integer
+            format: int32
+            minimum: 1
+            maximum: 200
+      responses:
+        '200':
+          description: Local git diff
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WorkspaceDiff'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '502':
+          $ref: '#/components/responses/PeerOutcomeUncertain'
+        '503':
+          $ref: '#/components/responses/NodeOffline'
+
+  /api/nodes/{nodeId}/sessions/{id}/file:
+    get:
+      operationId: readSessionFile
+      summary: Read an authorized file strictly within sessionDir or session_projects
+      parameters:
+        - $ref: '#/components/parameters/NodeId'
+        - $ref: '#/components/parameters/SessionId'
+        - name: path
+          in: query
+          required: true
+          description: Relative or canonical path authorized by session_projects or sessionDir
+          schema:
+            type: string
+            minLength: 1
+      responses:
+        '200':
+          description: File content
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FileContent'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '502':
+          $ref: '#/components/responses/PeerOutcomeUncertain'
+        '503':
+          $ref: '#/components/responses/NodeOffline'
+
+  /api/nodes/{nodeId}/sessions/{id}/uploads:
+    post:
+      operationId: uploadSessionFile
+      summary: Upload an attachment into <sessionDir>/uploads/
+      parameters:
+        - $ref: '#/components/parameters/NodeId'
+        - $ref: '#/components/parameters/SessionId'
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [file]
+              properties:
+                file:
+                  type: string
+                  format: binary
+      responses:
+        '201':
+          description: Attachment saved
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AttachmentRef'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '502':
+          $ref: '#/components/responses/PeerOutcomeUncertain'
+        '503':
+          $ref: '#/components/responses/NodeOffline'
+
+components:
+  parameters:
+    NodeId:
+      name: nodeId
+      in: path
+      required: true
+      description: Target node ID or alias `local`
+      schema:
+        type: string
+        minLength: 1
+    SessionId:
+      name: id
+      in: path
+      required: true
+      description: Session ID
+      schema:
+        type: string
+        minLength: 1
+    MessageId:
+      name: msgId
+      in: path
+      required: true
+      description: Queued message ID
+      schema:
+        type: string
+        minLength: 1
+    RequestId:
+      name: requestId
+      in: path
+      required: true
+      description: Dialog request ID
+      schema:
+        type: string
+        minLength: 1
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: true
+      description: Client-generated intake command ID (e.g. UUIDv7) reused on retry
+      schema:
+        type: string
+        minLength: 1
+
+  responses:
+    BadRequest:
+      description: Invalid request parameters or payload
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    Unauthorized:
+      description: Authentication required or credential revoked
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    Forbidden:
+      description: Path or action outside authorized trust boundary
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    NotFound:
+      description: Resource not found
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    Conflict:
+      description: Idempotency key body_hash mismatch or invalid state transition (e.g. dialog no longer pending)
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    PayloadTooLarge:
+      description: Upload exceeds configured size limit
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    PeerOutcomeUncertain:
+      description: Hub forwarded the command into the peer tunnel, but the tunnel dropped before a response arrived; client must retry with the same Idempotency-Key
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    NodeOffline:
+      description: Hub rejected the command before forwarding into the peer tunnel because the target node is offline
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+
+  schemas:
+    # -------------------------------------------------------------------------
+    # Common enums & error contract
+    # -------------------------------------------------------------------------
+    ErrorCode:
+      type: string
+      enum:
+        - bad_request
+        - unauthorized
+        - forbidden
+        - not_found
+        - conflict
+        - payload_too_large
+        - node_offline
+        - peer_outcome_uncertain
+        - launch_superseded
+        - internal_error
+
+    ErrorResponse:
+      type: object
+      required: [code, message]
+      properties:
+        code:
+          $ref: '#/components/schemas/ErrorCode'
+        message:
+          type: string
+        details:
+          type: object
+          additionalProperties: true
+
+    AckResponse:
+      type: object
+      required: [ok]
+      properties:
+        ok:
+          type: boolean
+        seq:
+          type: integer
+          format: int64
+
+    NodeRole:
+      type: string
+      enum: [local, hub, node]
+
+    NodeState:
+      type: string
+      enum: [online, offline]
+
+    SessionStatus:
+      type: string
+      enum: [idle, running, stopping, waiting_input, interrupted, error]
+
+    InputMode:
+      type: string
+      enum: [send, queue, steer]
+
+    DeliveryState:
+      type: string
+      enum: [dispatching, delivered, not_sent, uncertain]
+
+    QueuedMessageState:
+      type: string
+      enum: [queued, paused, dispatching, uncertain]
+
+    DialogState:
+      type: string
+      enum: [pending, answering, answered, failed, uncertain, cancelled, expired]
+
+    DialogAckMode:
+      type: string
+      enum: [written_to_stdin, protocol_acked]
+
+    ProjectKind:
+      type: string
+      enum: [repo, worktree, dir]
+
+    StreamRole:
+      type: string
+      enum: [root, subagent]
+
+    StreamStatus:
+      type: string
+      enum: [running, completed, interrupted, failed]
+
+    ResyncReason:
+      type: string
+      enum: [epoch_changed, seq_gap, backpressure, node_reconnected]
+
+    # -------------------------------------------------------------------------
+    # Nodes & capabilities
+    # -------------------------------------------------------------------------
+    ModelInfo:
+      type: object
+      required: [id, displayName]
+      properties:
+        id:
+          type: string
+        displayName:
+          type: string
+        thinkingLevels:
+          type: array
+          items:
+            type: string
+
+    Capabilities:
+      type: object
+      required:
+        - harness
+        - supportsSteer
+        - supportsThinking
+        - supportsNativeResume
+        - supportsSubagents
+        - dialogAnswerMode
+        - models
+        - permissionModes
+      properties:
+        harness:
+          type: string
+        supportsSteer:
+          type: boolean
+        supportsThinking:
+          type: boolean
+        supportsNativeResume:
+          type: boolean
+        supportsSubagents:
+          type: boolean
+        dialogAnswerMode:
+          $ref: '#/components/schemas/DialogAckMode'
+        models:
+          type: array
+          items:
+            $ref: '#/components/schemas/ModelInfo'
+        permissionModes:
+          type: array
+          items:
+            type: string
+
+    NodeInfo:
+      type: object
+      required: [nodeId, name, role, state, capabilities]
+      properties:
+        nodeId:
+          type: string
+        name:
+          type: string
+        role:
+          $ref: '#/components/schemas/NodeRole'
+        state:
+          $ref: '#/components/schemas/NodeState'
+        nodeEpoch:
+          type: string
+        lastSeenAt:
+          type: string
+          format: date-time
+        capabilities:
+          type: array
+          items:
+            $ref: '#/components/schemas/Capabilities'
+
+    ListNodesResponse:
+      type: object
+      required: [localNodeId, nodes]
+      properties:
+        localNodeId:
+          type: string
+        nodes:
+          type: array
+          items:
+            $ref: '#/components/schemas/NodeInfo'
+
+    # -------------------------------------------------------------------------
+    # Core domain models (wire representation)
+    # -------------------------------------------------------------------------
+    Session:
+      type: object
+      required:
+        - id
+        - title
+        - harness
+        - workspaceDir
+        - status
+        - queuePaused
+        - hasUncertain
+        - sandboxRestartRequired
+        - createdAt
+        - updatedAt
+      properties:
+        id:
+          type: string
+        title:
+          type: string
+        harness:
+          type: string
+        nativeSessionId:
+          type: string
+        workspaceDir:
+          type: string
+        modelId:
+          type: string
+        thinkingLevel:
+          type: string
+        permissionMode:
+          type: string
+        status:
+          $ref: '#/components/schemas/SessionStatus'
+        queuePaused:
+          type: boolean
+        hasUncertain:
+          type: boolean
+        sandboxRestartRequired:
+          type: boolean
+        archivedAt:
+          type: string
+          format: date-time
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+
+    SessionSummary:
+      type: object
+      required:
+        - id
+        - nodeId
+        - title
+        - harness
+        - status
+        - queuePaused
+        - hasUncertain
+        - pendingDialogsCount
+        - queuedCount
+        - createdAt
+        - updatedAt
+      properties:
+        id:
+          type: string
+        nodeId:
+          type: string
+        title:
+          type: string
+        harness:
+          type: string
+        status:
+          $ref: '#/components/schemas/SessionStatus'
+        queuePaused:
+          type: boolean
+        hasUncertain:
+          type: boolean
+        pendingDialogsCount:
+          type: integer
+          format: int32
+        queuedCount:
+          type: integer
+          format: int32
+        archivedAt:
+          type: string
+          format: date-time
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+
+    Stream:
+      type: object
+      required: [id, sessionId, role, title, harness, status, startedAt]
+      properties:
+        id:
+          type: string
+        sessionId:
+          type: string
+        parentStreamId:
+          type: string
+        parentToolCallId:
+          type: string
+        role:
+          $ref: '#/components/schemas/StreamRole'
+        title:
+          type: string
+        harness:
+          type: string
+        modelId:
+          type: string
+        status:
+          $ref: '#/components/schemas/StreamStatus'
+        startedAt:
+          type: string
+          format: date-time
+        finishedAt:
+          type: string
+          format: date-time
+
+    AttachmentRef:
+      type: object
+      required: [id, name, relativePath, mimeType, sizeBytes, createdAt]
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+        relativePath:
+          type: string
+        mimeType:
+          type: string
+        sizeBytes:
+          type: integer
+          format: int64
+        createdAt:
+          type: string
+          format: date-time
+
+    QueuedMessage:
+      type: object
+      required:
+        - id
+        - sessionId
+        - position
+        - intakeCommandId
+        - version
+        - text
+        - state
+        - createdAt
+        - updatedAt
+      properties:
+        id:
+          type: string
+        sessionId:
+          type: string
+        position:
+          type: integer
+          format: int64
+        intakeCommandId:
+          type: string
+        version:
+          type: integer
+          format: int64
+        text:
+          type: string
+        attachments:
+          type: array
+          items:
+            $ref: '#/components/schemas/AttachmentRef'
+        state:
+          $ref: '#/components/schemas/QueuedMessageState'
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+
+    Dialog:
+      type: object
+      required:
+        - requestId
+        - sessionId
+        - streamId
+        - kind
+        - schemaJson
+        - payloadJson
+        - state
+        - createdAt
+      properties:
+        requestId:
+          type: string
+        sessionId:
+          type: string
+        streamId:
+          type: string
+        kind:
+          type: string
+        schemaJson:
+          type: object
+          additionalProperties: true
+        payloadJson:
+          type: object
+          additionalProperties: true
+        state:
+          $ref: '#/components/schemas/DialogState'
+        answerJson:
+          type: object
+          additionalProperties: true
+        createdAt:
+          type: string
+          format: date-time
+        resolvedAt:
+          type: string
+          format: date-time
+
+    ProjectRef:
+      type: object
+      required: [name, canonicalPath, kind, addedAt]
+      properties:
+        name:
+          type: string
+        canonicalPath:
+          type: string
+        kind:
+          $ref: '#/components/schemas/ProjectKind'
+        agentKitTaskRef:
+          type: string
+        addedAt:
+          type: string
+          format: date-time
+
+    # -------------------------------------------------------------------------
+    # REST request / response payloads
+    # -------------------------------------------------------------------------
+    CreateSessionRequest:
+      type: object
+      required: [harness]
+      properties:
+        title:
+          type: string
+        harness:
+          type: string
+        modelId:
+          type: string
+        thinkingLevel:
+          type: string
+        permissionMode:
+          type: string
+        projectPaths:
+          type: array
+          items:
+            type: string
+
+    CreateSessionResponse:
+      type: object
+      required: [commandId, created, session]
+      properties:
+        commandId:
+          type: string
+        created:
+          type: boolean
+        session:
+          $ref: '#/components/schemas/Session'
+
+    PatchSessionRequest:
+      type: object
+      properties:
+        title:
+          type: string
+        modelId:
+          type: string
+        thinkingLevel:
+          type: string
+        permissionMode:
+          type: string
+        archived:
+          type: boolean
+
+    DeleteSessionResponse:
+      type: object
+      required: [sessionId, deleted]
+      properties:
+        sessionId:
+          type: string
+        deleted:
+          type: boolean
+        seq:
+          type: integer
+          format: int64
+
+    SubmitInputRequest:
+      type: object
+      required: [mode, text]
+      properties:
+        mode:
+          $ref: '#/components/schemas/InputMode'
+        text:
+          type: string
+        attachments:
+          type: array
+          items:
+            $ref: '#/components/schemas/AttachmentRef'
+
+    SubmitInputResponse:
+      type: object
+      required: [commandId, mode, accepted, replayed]
+      properties:
+        commandId:
+          type: string
+        mode:
+          $ref: '#/components/schemas/InputMode'
+        accepted:
+          type: boolean
+        replayed:
+          type: boolean
+        deliveryAttemptId:
+          type: string
+        deliveryState:
+          $ref: '#/components/schemas/DeliveryState'
+        queuedMessage:
+          $ref: '#/components/schemas/QueuedMessage'
+        seq:
+          type: integer
+          format: int64
+
+    UpdateQueuedMessageRequest:
+      type: object
+      required: [text]
+      properties:
+        text:
+          type: string
+
+    RespondDialogRequest:
+      type: object
+      required: [answer]
+      properties:
+        answer:
+          type: object
+          additionalProperties: true
+
+    RespondDialogResponse:
+      type: object
+      required: [commandId, requestId, replayed, state]
+      properties:
+        commandId:
+          type: string
+        requestId:
+          type: string
+        replayed:
+          type: boolean
+        state:
+          $ref: '#/components/schemas/DialogState'
+        deliveryAttemptId:
+          type: string
+        deliveryState:
+          $ref: '#/components/schemas/DeliveryState'
+
+    AttachProjectRequest:
+      type: object
+      required: [path]
+      properties:
+        path:
+          type: string
+          minLength: 1
+
+    ProjectMutationResponse:
+      type: object
+      required: [project, sandboxRestartRequired]
+      properties:
+        project:
+          $ref: '#/components/schemas/ProjectRef'
+        sandboxRestartRequired:
+          type: boolean
+
+    DetachProjectResponse:
+      type: object
+      required: [projectName, sandboxRestartRequired]
+      properties:
+        projectName:
+          type: string
+        sandboxRestartRequired:
+          type: boolean
+
+    WorkspaceProjectStatus:
+      type: object
+      required: [project, dirty, stagedCount, unstagedCount, untrackedCount]
+      properties:
+        project:
+          $ref: '#/components/schemas/ProjectRef'
+        branch:
+          type: string
+        headSha:
+          type: string
+        dirty:
+          type: boolean
+        stagedCount:
+          type: integer
+          format: int32
+        unstagedCount:
+          type: integer
+          format: int32
+        untrackedCount:
+          type: integer
+          format: int32
+        agentKitTaskRef:
+          type: string
+        error:
+          type: string
+
+    WorkspaceView:
+      type: object
+      required: [sessionDir, projects, sandboxRestartRequired]
+      properties:
+        sessionDir:
+          type: string
+        projects:
+          type: array
+          items:
+            $ref: '#/components/schemas/WorkspaceProjectStatus'
+        sandboxRestartRequired:
+          type: boolean
+
+    DiffFileStatus:
+      type: string
+      enum: [added, modified, deleted, renamed, untracked]
+
+    DiffFile:
+      type: object
+      required: [projectName, path, status, staged, binary, additions, deletions, truncated]
+      properties:
+        projectName:
+          type: string
+        path:
+          type: string
+        oldPath:
+          type: string
+        status:
+          $ref: '#/components/schemas/DiffFileStatus'
+        staged:
+          type: boolean
+        binary:
+          type: boolean
+        additions:
+          type: integer
+          format: int32
+        deletions:
+          type: integer
+          format: int32
+        patch:
+          type: string
+        truncated:
+          type: boolean
+
+    WorkspaceDiff:
+      type: object
+      required: [files, truncated]
+      properties:
+        files:
+          type: array
+          items:
+            $ref: '#/components/schemas/DiffFile'
+        truncated:
+          type: boolean
+        nextCursor:
+          type: string
+
+    FileContent:
+      type: object
+      required: [path, sizeBytes, binary, truncated]
+      properties:
+        path:
+          type: string
+        sizeBytes:
+          type: integer
+          format: int64
+        binary:
+          type: boolean
+        truncated:
+          type: boolean
+        content:
+          type: string
+
+    # -------------------------------------------------------------------------
+    # StreamEvent & 8-variant discriminated union (Inline X-Ray + session log)
+    # -------------------------------------------------------------------------
+    TokenUsage:
+      type: object
+      required: [inputTokens, outputTokens]
+      properties:
+        inputTokens:
+          type: integer
+          format: int64
+        outputTokens:
+          type: integer
+          format: int64
+        cacheReadTokens:
+          type: integer
+          format: int64
+        cacheWriteTokens:
+          type: integer
+          format: int64
+
+    StreamEvent:
+      type: object
+      required: [seq, sessionId, streamId, createdAt, payload]
+      properties:
+        seq:
+          type: integer
+          format: int64
+        sessionId:
+          type: string
+        streamId:
+          type: string
+        turnId:
+          type: string
+        createdAt:
+          type: string
+          format: date-time
+        payload:
+          $ref: '#/components/schemas/StreamEventPayload'
+
+    StreamEventPayload:
+      oneOf:
+        - $ref: '#/components/schemas/MessageEventPayload'
+        - $ref: '#/components/schemas/ThinkingEventPayload'
+        - $ref: '#/components/schemas/ToolCallEventPayload'
+        - $ref: '#/components/schemas/TurnEventPayload'
+        - $ref: '#/components/schemas/StreamLifecycleEventPayload'
+        - $ref: '#/components/schemas/DialogEventPayload'
+        - $ref: '#/components/schemas/QueueEventPayload'
+        - $ref: '#/components/schemas/SessionEventPayload'
+      discriminator:
+        propertyName: kind
+        mapping:
+          message: '#/components/schemas/MessageEventPayload'
+          thinking: '#/components/schemas/ThinkingEventPayload'
+          tool_call: '#/components/schemas/ToolCallEventPayload'
+          turn: '#/components/schemas/TurnEventPayload'
+          stream: '#/components/schemas/StreamLifecycleEventPayload'
+          dialog: '#/components/schemas/DialogEventPayload'
+          queue: '#/components/schemas/QueueEventPayload'
+          session: '#/components/schemas/SessionEventPayload'
+
+    MessageEventPayload:
+      type: object
+      required: [kind, role, text]
+      properties:
+        kind:
+          type: string
+          enum: [message]
+        role:
+          type: string
+          enum: [user, assistant]
+        text:
+          type: string
+        delta:
+          type: boolean
+        attachments:
+          type: array
+          items:
+            $ref: '#/components/schemas/AttachmentRef'
+        deliveryAttemptId:
+          type: string
+        deliveryState:
+          $ref: '#/components/schemas/DeliveryState'
+
+    ThinkingEventPayload:
+      type: object
+      required: [kind, text]
+      properties:
+        kind:
+          type: string
+          enum: [thinking]
+        text:
+          type: string
+        delta:
+          type: boolean
+        finished:
+          type: boolean
+
+    ToolCallCategory:
+      type: string
+      enum: [read, write, edit, bash, web, search, subagent, other]
+
+    ToolCallStatus:
+      type: string
+      enum: [running, completed, failed]
+
+    ToolCallEventPayload:
+      type: object
+      required: [kind, toolCallId, name, status]
+      properties:
+        kind:
+          type: string
+          enum: [tool_call]
+        toolCallId:
+          type: string
+        name:
+          type: string
+        category:
+          $ref: '#/components/schemas/ToolCallCategory'
+        status:
+          $ref: '#/components/schemas/ToolCallStatus'
+        cwd:
+          type: string
+        exitCode:
+          type: integer
+          format: int32
+        lineCount:
+          type: integer
+          format: int32
+        summary:
+          type: string
+        rawArguments:
+          type: string
+        output:
+          type: string
+        outputTruncated:
+          type: boolean
+        error:
+          type: string
+        childStreamId:
+          type: string
+
+    TurnStatus:
+      type: string
+      enum: [started, completed, interrupted, failed, uncertain]
+
+    TurnEventPayload:
+      type: object
+      required: [kind, status]
+      properties:
+        kind:
+          type: string
+          enum: [turn]
+        status:
+          $ref: '#/components/schemas/TurnStatus'
+        deliveryAttemptId:
+          type: string
+        deliveryState:
+          $ref: '#/components/schemas/DeliveryState'
+        errorCode:
+          type: string
+        errorMessage:
+          type: string
+        usage:
+          $ref: '#/components/schemas/TokenUsage'
+
+    StreamLifecycleEventPayload:
+      type: object
+      required: [kind, stream]
+      properties:
+        kind:
+          type: string
+          enum: [stream]
+        stream:
+          $ref: '#/components/schemas/Stream'
+
+    DialogEventPayload:
+      type: object
+      required: [kind, dialog]
+      properties:
+        kind:
+          type: string
+          enum: [dialog]
+        dialog:
+          $ref: '#/components/schemas/Dialog'
+
+    QueueAction:
+      type: string
+      enum: [enqueued, updated, deleted, dispatched, paused, resumed, uncertain]
+
+    QueueEventPayload:
+      type: object
+      required: [kind, action, queuePaused]
+      properties:
+        kind:
+          type: string
+          enum: [queue]
+        action:
+          $ref: '#/components/schemas/QueueAction'
+        queuePaused:
+          type: boolean
+        message:
+          $ref: '#/components/schemas/QueuedMessage'
+        messageId:
+          type: string
+
+    SessionMutationAction:
+      type: string
+      enum: [updated, project_attached, project_detached]
+
+    SessionEventPayload:
+      type: object
+      required: [kind, action]
+      properties:
+        kind:
+          type: string
+          enum: [session]
+        action:
+          $ref: '#/components/schemas/SessionMutationAction'
+        session:
+          $ref: '#/components/schemas/Session'
+        project:
+          $ref: '#/components/schemas/ProjectRef'
+        projectName:
+          type: string
+        sandboxRestartRequired:
+          type: boolean
+
+    # -------------------------------------------------------------------------
+    # WebSocket protocol frames (ARCHITECTURE.md §4)
+    # -------------------------------------------------------------------------
+    NodeCursor:
+      type: object
+      required: [nodeEpoch, seq]
+      properties:
+        nodeEpoch:
+          type: string
+        seq:
+          type: integer
+          format: int64
+
+    SessionSnapshotState:
+      type: object
+      required:
+        - session
+        - streams
+        - events
+        - queue
+        - dialogs
+        - projects
+        - sandboxRestartRequired
+      properties:
+        session:
+          $ref: '#/components/schemas/Session'
+        streams:
+          type: array
+          items:
+            $ref: '#/components/schemas/Stream'
+        events:
+          type: array
+          items:
+            $ref: '#/components/schemas/StreamEvent'
+        queue:
+          type: array
+          items:
+            $ref: '#/components/schemas/QueuedMessage'
+        dialogs:
+          type: array
+          items:
+            $ref: '#/components/schemas/Dialog'
+        projects:
+          type: array
+          items:
+            $ref: '#/components/schemas/ProjectRef'
+        sandboxRestartRequired:
+          type: boolean
+
+    WSClientFrame:
+      oneOf:
+        - $ref: '#/components/schemas/SubscribeShellFrame'
+        - $ref: '#/components/schemas/SubscribeSessionFrame'
+        - $ref: '#/components/schemas/UnsubscribeSessionFrame'
+      discriminator:
+        propertyName: type
+        mapping:
+          subscribe.shell: '#/components/schemas/SubscribeShellFrame'
+          subscribe.session: '#/components/schemas/SubscribeSessionFrame'
+          unsubscribe.session: '#/components/schemas/UnsubscribeSessionFrame'
+
+    SubscribeShellFrame:
+      type: object
+      required: [type, cursors]
+      properties:
+        type:
+          type: string
+          enum: [subscribe.shell]
+        cursors:
+          type: object
+          additionalProperties:
+            $ref: '#/components/schemas/NodeCursor'
+
+    SubscribeSessionFrame:
+      type: object
+      required: [type, subId, nodeId, sessionId]
+      properties:
+        type:
+          type: string
+          enum: [subscribe.session]
+        subId:
+          type: string
+        nodeId:
+          type: string
+        sessionId:
+          type: string
+        afterEpoch:
+          type: string
+        afterSeq:
+          type: integer
+          format: int64
+
+    UnsubscribeSessionFrame:
+      type: object
+      required: [type, subId]
+      properties:
+        type:
+          type: string
+          enum: [unsubscribe.session]
+        subId:
+          type: string
+
+    WSServerFrame:
+      oneOf:
+        - $ref: '#/components/schemas/ShellSnapshotFrame'
+        - $ref: '#/components/schemas/ShellDeltaFrame'
+        - $ref: '#/components/schemas/NodeStatusFrame'
+        - $ref: '#/components/schemas/SessionSnapshotFrame'
+        - $ref: '#/components/schemas/SessionEventsFrame'
+        - $ref: '#/components/schemas/SessionResyncRequiredFrame'
+      discriminator:
+        propertyName: type
+        mapping:
+          shell.snapshot: '#/components/schemas/ShellSnapshotFrame'
+          shell.delta: '#/components/schemas/ShellDeltaFrame'
+          node.status: '#/components/schemas/NodeStatusFrame'
+          session.snapshot: '#/components/schemas/SessionSnapshotFrame'
+          session.events: '#/components/schemas/SessionEventsFrame'
+          session.resync_required: '#/components/schemas/SessionResyncRequiredFrame'
+
+    ShellSnapshotFrame:
+      type: object
+      required: [type, nodeId, nodeEpoch, seq, items]
+      properties:
+        type:
+          type: string
+          enum: [shell.snapshot]
+        nodeId:
+          type: string
+        nodeEpoch:
+          type: string
+        seq:
+          type: integer
+          format: int64
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/SessionSummary'
+
+    ShellDeltaFrame:
+      type: object
+      required: [type, nodeId, nodeEpoch, seq, upserts, removedIds]
+      properties:
+        type:
+          type: string
+          enum: [shell.delta]
+        nodeId:
+          type: string
+        nodeEpoch:
+          type: string
+        seq:
+          type: integer
+          format: int64
+        upserts:
+          type: array
+          items:
+            $ref: '#/components/schemas/SessionSummary'
+        removedIds:
+          type: array
+          items:
+            type: string
+
+    NodeStatusFrame:
+      type: object
+      required: [type, nodeId, state]
+      properties:
+        type:
+          type: string
+          enum: [node.status]
+        nodeId:
+          type: string
+        state:
+          $ref: '#/components/schemas/NodeState'
+        nodeEpoch:
+          type: string
+
+    SessionSnapshotFrame:
+      type: object
+      required: [type, subId, nodeId, sessionId, nodeEpoch, seq, state]
+      properties:
+        type:
+          type: string
+          enum: [session.snapshot]
+        subId:
+          type: string
+        nodeId:
+          type: string
+        sessionId:
+          type: string
+        nodeEpoch:
+          type: string
+        seq:
+          type: integer
+          format: int64
+        state:
+          $ref: '#/components/schemas/SessionSnapshotState'
+
+    SessionEventsFrame:
+      type: object
+      required: [type, subId, nodeId, sessionId, nodeEpoch, events]
+      properties:
+        type:
+          type: string
+          enum: [session.events]
+        subId:
+          type: string
+        nodeId:
+          type: string
+        sessionId:
+          type: string
+        nodeEpoch:
+          type: string
+        events:
+          type: array
+          items:
+            $ref: '#/components/schemas/StreamEvent'
+
+    SessionResyncRequiredFrame:
+      type: object
+      required: [type, subId, nodeId, sessionId, reason]
+      properties:
+        type:
+          type: string
+          enum: [session.resync_required]
+        subId:
+          type: string
+        nodeId:
+          type: string
+        sessionId:
+          type: string
+        reason:
+          $ref: '#/components/schemas/ResyncReason'

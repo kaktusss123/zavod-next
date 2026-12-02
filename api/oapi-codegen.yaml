@@ -1,0 +1,11 @@
+package: api
+output: internal/gen/api/api.gen.go
+generate:
+  chi-server: true
+  strict-server: true
+  models: true
+compatibility:
+  always-prefix-enum-values: true
+output-options:
+  skip-prune: true
+  prefer-skip-optional-pointer-on-container-types: true

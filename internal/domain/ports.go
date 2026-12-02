@@ -1,0 +1,159 @@
+package domain
+
+import (
+	"context"
+	"io"
+	"time"
+)
+
+// Store is the persistence port implemented by internal/store (SQLite WAL).
+type Store interface {
+	NodeMeta(ctx context.Context) (NodeMeta, error)
+
+	// Sessions, snapshots, and runtime transitions
+	CreateSession(ctx context.Context, cmd CreateSessionCmd) (CreateSessionResult, error)
+	GetSession(ctx context.Context, sessionID string) (Session, error)
+	ListShellSnapshot(ctx context.Context) (ShellSnapshot, error) // 1 read-tx: items + maxSeq + nodeEpoch
+	PatchSession(ctx context.Context, cmd PatchSessionCmd) (Session, StreamEvent, error)
+	UpdateSessionRuntime(ctx context.Context, sessionID string, status SessionStatus, nativeSessionID *string) (Session, StreamEvent, error)
+	DeleteSession(ctx context.Context, sessionID string) (DeleteResult, error) // 1 tx, ON DELETE CASCADE
+
+	// launchAttemptId + runtime_leases (guards Resume vs Stop/Delete and crashes between spawn & native open)
+	ReserveLaunch(ctx context.Context, sessionID string) (LaunchReservation, error)
+	RecordRuntimeLease(ctx context.Context, res LaunchReservation, lease RuntimeLease) (stillValid bool, err error)
+	RevokeLaunchAndPause(ctx context.Context, sessionID string) (StreamEvent, error) // 1 tx: queue_paused=true + revoke active_launch_id + stopping + event
+	ClearRuntimeLease(ctx context.Context, sessionID string, launchID int64) error
+	ListStaleLeases(ctx context.Context) ([]RuntimeLease, error)
+
+	// Two-phase delivery and idempotency receipts
+	LookupReceipt(ctx context.Context, commandID, op, targetID, bodyHash string) (*CommandReceipt, error)
+	BeginDirectInput(ctx context.Context, req BeginDirectInputReq) (DirectInputLease, error) // 1 tx: receipt lookup/insert + attempt(dispatching) + event
+	FinishDelivery(ctx context.Context, attemptID string, state DeliveryState, errCode string) (StreamEvent, error)
+	MarkInflightUncertain(ctx context.Context) (int64, error)
+
+	// Input queue (atomic versioned claim + pause check in 1 tx)
+	EnqueueMessage(ctx context.Context, cmd EnqueueCmd) (QueuedMessage, *CommandReceipt, *StreamEvent, error)
+	UpdateQueuedMessage(ctx context.Context, sessionID, msgID, text string) (QueuedMessage, StreamEvent, error)
+	DeleteQueuedMessage(ctx context.Context, sessionID, msgID string) (StreamEvent, error)
+	SetQueuePaused(ctx context.Context, sessionID string, paused bool) (StreamEvent, error)
+	ClaimNextQueuedForDispatch(ctx context.Context, sessionID string) (*QueuedDispatchLease, error) // 1 tx: check !paused + lock(id,version,text) + attempt(dispatching)
+
+	// Dialogs (1 tx: replay receipt OR insert receipt + attempt + pending -> answering)
+	OpenDialog(ctx context.Context, d Dialog) (StreamEvent, error)
+	BeginDialogAnswer(ctx context.Context, req BeginDialogAnswerReq) (DialogAnswerLease, error)
+	FinishDialogAnswer(ctx context.Context, requestID, attemptID string, state DialogState, errCode string) (StreamEvent, error)
+	CancelDialog(ctx context.Context, requestID string) (StreamEvent, error)
+
+	// Streams and events (X-Ray tree: root + subagents)
+	UpsertStream(ctx context.Context, s Stream) error
+	AppendEvents(ctx context.Context, sessionID string, events []NewStreamEvent) ([]StreamEvent, error)
+	ReadSessionSnapshot(ctx context.Context, sessionID string) (SessionSnapshot, error) // 1 read-tx: session+streams+events+queue+dialogs+projects+seq
+	ReadEventsAfter(ctx context.Context, sessionID string, afterSeq int64, limit int) ([]StreamEvent, bool, error)
+
+	// Projects (sole trust boundary; every mutation appends a StreamEvent and advances seq)
+	AttachProject(ctx context.Context, sessionID string, p ProjectRef) (ProjectRef, StreamEvent, error)
+	DetachProject(ctx context.Context, sessionID, projectName string) (StreamEvent, error)
+	ListProjects(ctx context.Context, sessionID string) ([]ProjectRef, error)
+}
+
+// AuthPeerStore is the persistence port for peer pairing and operator auth sessions.
+type AuthPeerStore interface {
+	CreatePeerInvite(ctx context.Context, name, tokenHash string, expiresAt time.Time) (PeerInvite, error)
+	ConsumePeerInvite(ctx context.Context, tokenHash string, peer Peer) (Peer, error) // 1 tx
+	VerifyPeerCredential(ctx context.Context, credentialHash string) (*Peer, error)
+	TouchPeer(ctx context.Context, peerID string, at time.Time) error
+	ListPeers(ctx context.Context) ([]Peer, error)
+	RevokePeer(ctx context.Context, peerID string) error
+
+	CreateAuthSession(ctx context.Context, label, tokenHash string) (AuthSession, error)
+	TouchAuthSession(ctx context.Context, tokenHash string, at time.Time) (*AuthSession, error)
+	RevokeAuthSession(ctx context.Context, sessionID string) error
+}
+
+// ShellSubscription streams shell snapshots and deltas for the local node.
+type ShellSubscription interface {
+	Snapshot() ShellSnapshot
+	Events() <-chan ShellDelta
+	Close()
+}
+
+// SessionSubscription streams events or resync signals for a single session.
+type SessionSubscription interface {
+	Initial() SessionSyncInit
+	Events() <-chan StreamEvent
+	Resync() <-chan ResyncReason
+	Close()
+}
+
+// EngineService is the primary application port implemented by internal/engine and called by internal/transport.
+type EngineService interface {
+	NodeInfo(ctx context.Context) (NodeInfo, error)
+	CreateSession(ctx context.Context, cmd CreateSessionCmd) (CreateSessionResult, error)
+	PatchSession(ctx context.Context, cmd PatchSessionCmd) (Session, error)
+	DeleteSession(ctx context.Context, sessionID string) error
+	SubmitInput(ctx context.Context, cmd SubmitInputCmd) (SubmitInputResult, error)
+	UpdateQueuedMessage(ctx context.Context, sessionID, msgID, text string) (QueuedMessage, error)
+	DeleteQueuedMessage(ctx context.Context, sessionID, msgID string) error
+	ResumeQueue(ctx context.Context, sessionID string) error
+	StopSession(ctx context.Context, sessionID string) error
+	RespondDialog(ctx context.Context, cmd RespondDialogCmd) (RespondDialogResult, error)
+	AttachProject(ctx context.Context, sessionID, rawPath string) (ProjectRef, error)
+	DetachProject(ctx context.Context, sessionID, projectName string) error
+	InspectWorkspace(ctx context.Context, sessionID string) (WorkspaceView, error)
+	LocalDiff(ctx context.Context, sessionID string, opts DiffOpts) (WorkspaceDiff, error)
+	ReadFile(ctx context.Context, sessionID, reqPath string) (FileContent, error)
+	SaveUpload(ctx context.Context, sessionID, filename, mimeType string, content io.Reader) (AttachmentRef, error)
+
+	SubscribeShell(ctx context.Context) (ShellSubscription, error)
+	SubscribeSession(ctx context.Context, sessionID string, afterEpoch string, afterSeq int64) (SessionSubscription, error)
+}
+
+// DeliveryGuard protects CLI stdin writes against races with Stop or Delete.
+type DeliveryGuard struct {
+	LaunchAttemptID   int64
+	DeliveryAttemptID string
+	// BeforeWrite is invoked synchronously under the driver's stdin write lock immediately before writing bytes.
+	BeforeWrite func() error
+}
+
+// DriverEventSink receives canonical runtime events emitted by a DriverSession.
+type DriverEventSink interface {
+	OnEvent(ctx context.Context, event NewStreamEvent) error
+	OnStreamUpsert(ctx context.Context, stream Stream) error
+	OnDialogOpen(ctx context.Context, dialog Dialog) error
+	OnDialogCancel(ctx context.Context, requestID string) error
+	OnProcessExit(ctx context.Context, launchAttemptID int64, err error)
+}
+
+// DriverSession represents a running CLI harness process.
+type DriverSession interface {
+	PID() int
+	PGID() int
+	NativeSessionID() string
+	SendInput(ctx context.Context, input TurnInput, guard DeliveryGuard) DeliveryOutcome
+	Steer(ctx context.Context, input TurnInput, guard DeliveryGuard) DeliveryOutcome
+	RespondDialog(ctx context.Context, requestID string, answer []byte, guard DeliveryGuard) DeliveryOutcome
+	StopTurn(ctx context.Context) error // must never block on SendInput
+	Close(ctx context.Context) error    // SIGTERM -> grace -> SIGKILL by PGID, idempotent
+}
+
+// HarnessDriver is the deep harness adapter port implemented by internal/driver.
+type HarnessDriver interface {
+	Name() string
+	Capabilities(ctx context.Context) (Capabilities, error)
+	// Start spawns the CLI process and invokes onSpawned immediately after exec.Cmd.Start()
+	// BEFORE opening any native CLI session. If onSpawned returns an error, the driver kills
+	// the process immediately and returns ErrLaunchSuperseded (or the callback error).
+	Start(ctx context.Context, spec LaunchSpec, onSpawned func(RuntimeLease) error, sink DriverEventSink) (DriverSession, error)
+}
+
+// WorkspaceInspector is the trusted filesystem and local git diff port implemented by internal/workspace.
+type WorkspaceInspector interface {
+	EnsureSessionDir(sessionID string) (string, error)
+	SyncAgentManifest(sessionDir string, projects []ProjectRef) error // strictly ONE-WAY
+	CanonicalizeProject(rawPath string) (ProjectRef, error)
+	InspectWorkspace(ctx context.Context, projects []ProjectRef) (WorkspaceView, error)
+	LocalDiff(ctx context.Context, projects []ProjectRef, opts DiffOpts) (WorkspaceDiff, error)
+	ReadAuthorizedFile(ctx context.Context, sessionDir string, projects []ProjectRef, reqPath string) (FileContent, error) // via os.OpenRoot (Go 1.24+)
+	SaveUpload(ctx context.Context, sessionDir, filename, mimeType string, content io.Reader) (AttachmentRef, error)
+}

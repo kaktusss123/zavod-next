@@ -1,0 +1,387 @@
+package domain
+
+import (
+	"encoding/json"
+	"time"
+)
+
+type NodeRole string
+
+const (
+	NodeRoleLocal NodeRole = "local"
+	NodeRoleHub   NodeRole = "hub"
+	NodeRoleNode  NodeRole = "node"
+)
+
+type NodeState string
+
+const (
+	NodeStateOnline  NodeState = "online"
+	NodeStateOffline NodeState = "offline"
+)
+
+type SessionStatus string
+
+const (
+	SessionStatusIdle         SessionStatus = "idle"
+	SessionStatusRunning      SessionStatus = "running"
+	SessionStatusStopping     SessionStatus = "stopping"
+	SessionStatusWaitingInput SessionStatus = "waiting_input"
+	SessionStatusInterrupted  SessionStatus = "interrupted"
+	SessionStatusError        SessionStatus = "error"
+)
+
+type InputMode string
+
+const (
+	InputModeSend  InputMode = "send"
+	InputModeQueue InputMode = "queue"
+	InputModeSteer InputMode = "steer"
+)
+
+type DeliveryState string
+
+const (
+	DeliveryStateDispatching DeliveryState = "dispatching"
+	DeliveryStateDelivered   DeliveryState = "delivered"
+	DeliveryStateNotSent     DeliveryState = "not_sent"
+	DeliveryStateUncertain   DeliveryState = "uncertain"
+)
+
+type DeliverySourceKind string
+
+const (
+	DeliverySourceInput  DeliverySourceKind = "input"
+	DeliverySourceQueue  DeliverySourceKind = "queue"
+	DeliverySourceDialog DeliverySourceKind = "dialog"
+)
+
+type QueuedMessageState string
+
+const (
+	QueuedMessageStateQueued      QueuedMessageState = "queued"
+	QueuedMessageStatePaused      QueuedMessageState = "paused"
+	QueuedMessageStateDispatching QueuedMessageState = "dispatching"
+	QueuedMessageStateUncertain   QueuedMessageState = "uncertain"
+)
+
+type DialogState string
+
+const (
+	DialogStatePending   DialogState = "pending"
+	DialogStateAnswering DialogState = "answering"
+	DialogStateAnswered  DialogState = "answered"
+	DialogStateFailed    DialogState = "failed"
+	DialogStateUncertain DialogState = "uncertain"
+	DialogStateCancelled DialogState = "cancelled"
+	DialogStateExpired   DialogState = "expired"
+)
+
+type DialogAckMode string
+
+const (
+	DialogAckModeWrittenToStdin DialogAckMode = "written_to_stdin"
+	DialogAckModeProtocolAcked  DialogAckMode = "protocol_acked"
+)
+
+type ProjectKind string
+
+const (
+	ProjectKindRepo     ProjectKind = "repo"
+	ProjectKindWorktree ProjectKind = "worktree"
+	ProjectKindDir      ProjectKind = "dir"
+)
+
+type StreamRole string
+
+const (
+	StreamRoleRoot     StreamRole = "root"
+	StreamRoleSubagent StreamRole = "subagent"
+)
+
+type StreamStatus string
+
+const (
+	StreamStatusRunning     StreamStatus = "running"
+	StreamStatusCompleted   StreamStatus = "completed"
+	StreamStatusInterrupted StreamStatus = "interrupted"
+	StreamStatusFailed      StreamStatus = "failed"
+)
+
+type PeerRole string
+
+const (
+	PeerRoleHub  PeerRole = "hub"
+	PeerRoleNode PeerRole = "node"
+)
+
+type DiffFileStatus string
+
+const (
+	DiffFileStatusAdded     DiffFileStatus = "added"
+	DiffFileStatusModified  DiffFileStatus = "modified"
+	DiffFileStatusDeleted   DiffFileStatus = "deleted"
+	DiffFileStatusRenamed   DiffFileStatus = "renamed"
+	DiffFileStatusUntracked DiffFileStatus = "untracked"
+)
+
+type NodeMeta struct {
+	NodeID    string
+	NodeEpoch string
+	CreatedAt time.Time
+}
+
+type ModelInfo struct {
+	ID             string
+	DisplayName    string
+	ThinkingLevels []string
+}
+
+type Capabilities struct {
+	Harness              string
+	SupportsSteer        bool
+	SupportsThinking     bool
+	SupportsNativeResume bool
+	SupportsSubagents    bool
+	DialogAnswerMode     DialogAckMode
+	Models               []ModelInfo
+	PermissionModes      []string
+}
+
+type NodeInfo struct {
+	NodeID       string
+	Name         string
+	Role         NodeRole
+	State        NodeState
+	NodeEpoch    string
+	LastSeenAt   *time.Time
+	Capabilities []Capabilities
+}
+
+type Session struct {
+	ID                     string
+	Title                  string
+	Harness                string
+	NativeSessionID        string
+	WorkspaceDir           string
+	ModelID                string
+	ThinkingLevel          string
+	PermissionMode         string
+	Status                 SessionStatus
+	QueuePaused            bool
+	ActiveLaunchID         int64
+	HasUncertain           bool
+	SandboxRestartRequired bool
+	ArchivedAt             *time.Time
+	DeletedAt              *time.Time
+	CreatedAt              time.Time
+	UpdatedAt              time.Time
+}
+
+type SessionSummary struct {
+	ID                  string
+	NodeID              string
+	Title               string
+	Harness             string
+	Status              SessionStatus
+	QueuePaused         bool
+	HasUncertain        bool
+	PendingDialogsCount int
+	QueuedCount         int
+	ArchivedAt          *time.Time
+	CreatedAt           time.Time
+	UpdatedAt           time.Time
+}
+
+type LaunchReservation struct {
+	SessionID       string
+	LaunchAttemptID int64
+}
+
+type RuntimeLease struct {
+	SessionID       string
+	LaunchAttemptID int64
+	PID             int
+	PGID            int
+	StartedAt       time.Time
+}
+
+type Stream struct {
+	ID               string
+	SessionID        string
+	ParentStreamID   string
+	ParentToolCallID string
+	Role             StreamRole
+	Title            string
+	Harness          string
+	ModelID          string
+	Status           StreamStatus
+	StartedAt        time.Time
+	FinishedAt       *time.Time
+}
+
+type AttachmentRef struct {
+	ID           string
+	Name         string
+	RelativePath string
+	MimeType     string
+	SizeBytes    int64
+	CreatedAt    time.Time
+}
+
+type QueuedMessage struct {
+	ID              string
+	SessionID       string
+	Position        int64
+	IntakeCommandID string
+	Version         int64
+	Text            string
+	Attachments     []AttachmentRef
+	State           QueuedMessageState
+	CreatedAt       time.Time
+	UpdatedAt       time.Time
+}
+
+type Dialog struct {
+	RequestID   string
+	SessionID   string
+	StreamID    string
+	Kind        string
+	SchemaJSON  json.RawMessage
+	PayloadJSON json.RawMessage
+	State       DialogState
+	AnswerJSON  json.RawMessage
+	CreatedAt   time.Time
+	ResolvedAt  *time.Time
+}
+
+type CommandReceipt struct {
+	CommandID  string
+	SessionID  string
+	Operation  string
+	TargetID   string
+	BodyHash   string
+	ResultJSON json.RawMessage
+	CreatedAt  time.Time
+}
+
+type DeliveryAttempt struct {
+	AttemptID     string
+	SessionID     string
+	SourceKind    DeliverySourceKind
+	SourceID      string
+	SourceVersion int64
+	State         DeliveryState
+	ErrorCode     string
+	CreatedAt     time.Time
+	FinishedAt    *time.Time
+}
+
+type ProjectRef struct {
+	Name            string
+	CanonicalPath   string
+	Kind            ProjectKind
+	AgentKitTaskRef string
+	AddedAt         time.Time
+}
+
+type Peer struct {
+	PeerID         string
+	Name           string
+	Role           PeerRole
+	CredentialHash string
+	LastSeenAt     *time.Time
+	RevokedAt      *time.Time
+}
+
+type PeerInvite struct {
+	ID        string
+	Name      string
+	TokenHash string
+	ExpiresAt time.Time
+	CreatedAt time.Time
+}
+
+type AuthSession struct {
+	ID         string
+	Label      string
+	TokenHash  string
+	CreatedAt  time.Time
+	LastUsedAt time.Time
+	RevokedAt  *time.Time
+}
+
+type WorkspaceProjectStatus struct {
+	Project         ProjectRef
+	Branch          string
+	HeadSHA         string
+	Dirty           bool
+	StagedCount     int
+	UnstagedCount   int
+	UntrackedCount  int
+	AgentKitTaskRef string
+	Error           string
+}
+
+type WorkspaceView struct {
+	SessionDir             string
+	Projects               []WorkspaceProjectStatus
+	SandboxRestartRequired bool
+}
+
+type DiffOpts struct {
+	Project string
+	Cursor  string
+	Limit   int
+}
+
+type DiffFile struct {
+	ProjectName string
+	Path        string
+	OldPath     string
+	Status      DiffFileStatus
+	Staged      bool
+	Binary      bool
+	Additions   int
+	Deletions   int
+	Patch       string
+	Truncated   bool
+}
+
+type WorkspaceDiff struct {
+	Files      []DiffFile
+	Truncated  bool
+	NextCursor string
+}
+
+type FileContent struct {
+	Path      string
+	SizeBytes int64
+	Binary    bool
+	Truncated bool
+	Content   string
+}
+
+type TurnInput struct {
+	TurnID      string
+	Text        string
+	Attachments []AttachmentRef
+}
+
+type DeliveryOutcome struct {
+	State     DeliveryState
+	ErrorCode string
+	Err       error
+}
+
+type LaunchSpec struct {
+	SessionID       string
+	LaunchAttemptID int64
+	Harness         string
+	NativeSessionID string
+	WorkspaceDir    string
+	ModelID         string
+	ThinkingLevel   string
+	PermissionMode  string
+	Projects        []ProjectRef
+}

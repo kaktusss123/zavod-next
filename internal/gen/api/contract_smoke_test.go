@@ -1,0 +1,384 @@
+package api_test
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+	"time"
+
+	"github.com/go-chi/chi/v5"
+
+	"github.com/kaktusss123/zavod-next/internal/gen/api"
+)
+
+// Compile-time + runtime smoke stub for the transport consumer (Wave 2: internal/transport).
+type stubTransportServer struct {
+	inputHandler func(ctx context.Context, req api.SubmitInputRequestObject) (api.SubmitInputResponseObject, error)
+}
+
+var _ api.StrictServerInterface = (*stubTransportServer)(nil)
+
+func (s *stubTransportServer) ListNodes(context.Context, api.ListNodesRequestObject) (api.ListNodesResponseObject, error) {
+	return api.ListNodes200JSONResponse{LocalNodeId: "local", Nodes: []api.NodeInfo{}}, nil
+}
+
+func (s *stubTransportServer) CreateSession(context.Context, api.CreateSessionRequestObject) (api.CreateSessionResponseObject, error) {
+	return api.CreateSession201JSONResponse{CommandId: "cmd-1", Created: true}, nil
+}
+
+func (s *stubTransportServer) DeleteSession(context.Context, api.DeleteSessionRequestObject) (api.DeleteSessionResponseObject, error) {
+	return api.DeleteSession200JSONResponse{SessionId: "s-1", Deleted: true}, nil
+}
+
+func (s *stubTransportServer) PatchSession(context.Context, api.PatchSessionRequestObject) (api.PatchSessionResponseObject, error) {
+	return api.PatchSession200JSONResponse{}, nil
+}
+
+func (s *stubTransportServer) RespondDialog(context.Context, api.RespondDialogRequestObject) (api.RespondDialogResponseObject, error) {
+	return api.RespondDialog200JSONResponse{}, nil
+}
+
+func (s *stubTransportServer) GetLocalDiff(context.Context, api.GetLocalDiffRequestObject) (api.GetLocalDiffResponseObject, error) {
+	return api.GetLocalDiff200JSONResponse{Files: []api.DiffFile{}}, nil
+}
+
+func (s *stubTransportServer) ReadSessionFile(context.Context, api.ReadSessionFileRequestObject) (api.ReadSessionFileResponseObject, error) {
+	return api.ReadSessionFile200JSONResponse{}, nil
+}
+
+func (s *stubTransportServer) SubmitInput(ctx context.Context, req api.SubmitInputRequestObject) (api.SubmitInputResponseObject, error) {
+	if s.inputHandler != nil {
+		return s.inputHandler(ctx, req)
+	}
+	return api.SubmitInput200JSONResponse{
+		CommandId: req.Params.IdempotencyKey,
+		Mode:      req.Body.Mode,
+		Accepted:  true,
+		Replayed:  false,
+	}, nil
+}
+
+func (s *stubTransportServer) DetachProject(context.Context, api.DetachProjectRequestObject) (api.DetachProjectResponseObject, error) {
+	return api.DetachProject200JSONResponse{}, nil
+}
+
+func (s *stubTransportServer) AttachProject(context.Context, api.AttachProjectRequestObject) (api.AttachProjectResponseObject, error) {
+	return api.AttachProject200JSONResponse{}, nil
+}
+
+func (s *stubTransportServer) ResumeQueue(context.Context, api.ResumeQueueRequestObject) (api.ResumeQueueResponseObject, error) {
+	return api.ResumeQueue200JSONResponse{Ok: true}, nil
+}
+
+func (s *stubTransportServer) DeleteQueuedMessage(context.Context, api.DeleteQueuedMessageRequestObject) (api.DeleteQueuedMessageResponseObject, error) {
+	return api.DeleteQueuedMessage200JSONResponse{Ok: true}, nil
+}
+
+func (s *stubTransportServer) UpdateQueuedMessage(context.Context, api.UpdateQueuedMessageRequestObject) (api.UpdateQueuedMessageResponseObject, error) {
+	return api.UpdateQueuedMessage200JSONResponse{}, nil
+}
+
+func (s *stubTransportServer) StopSession(context.Context, api.StopSessionRequestObject) (api.StopSessionResponseObject, error) {
+	return api.StopSession200JSONResponse{Ok: true}, nil
+}
+
+func (s *stubTransportServer) UploadSessionFile(context.Context, api.UploadSessionFileRequestObject) (api.UploadSessionFileResponseObject, error) {
+	return api.UploadSessionFile201JSONResponse{}, nil
+}
+
+func (s *stubTransportServer) InspectWorkspace(context.Context, api.InspectWorkspaceRequestObject) (api.InspectWorkspaceResponseObject, error) {
+	return api.InspectWorkspace200JSONResponse{Projects: []api.WorkspaceProjectStatus{}}, nil
+}
+
+func TestTransportStrictServerErrorSemantics(t *testing.T) {
+	srv := &stubTransportServer{
+		inputHandler: func(_ context.Context, req api.SubmitInputRequestObject) (api.SubmitInputResponseObject, error) {
+			switch req.NodeId {
+			case "offline-mac":
+				return api.SubmitInput503JSONResponse{
+					Code:    api.ErrorCodeNodeOffline,
+					Message: "node offline before forwarding",
+				}, nil
+			case "dropped-mac":
+				return api.SubmitInput502JSONResponse{
+					Code:    api.ErrorCodePeerOutcomeUncertain,
+					Message: "tunnel dropped after forwarding",
+				}, nil
+			case "conflict-mac":
+				return api.SubmitInput409JSONResponse{
+					Code:    api.ErrorCodeConflict,
+					Message: "idempotency key reused with different body_hash",
+				}, nil
+			default:
+				return api.SubmitInput200JSONResponse{
+					CommandId: req.Params.IdempotencyKey,
+					Mode:      req.Body.Mode,
+					Accepted:  true,
+				}, nil
+			}
+		},
+	}
+
+	router := chi.NewRouter()
+	handler := api.HandlerFromMux(api.NewStrictHandler(srv, nil), router)
+
+	cases := []struct {
+		name       string
+		nodeID     string
+		wantStatus int
+		wantCode   api.ErrorCode
+	}{
+		{name: "ok", nodeID: "local", wantStatus: http.StatusOK},
+		{name: "503 node_offline", nodeID: "offline-mac", wantStatus: http.StatusServiceUnavailable, wantCode: api.ErrorCodeNodeOffline},
+		{name: "502 peer_outcome_uncertain", nodeID: "dropped-mac", wantStatus: http.StatusBadGateway, wantCode: api.ErrorCodePeerOutcomeUncertain},
+		{name: "409 conflict", nodeID: "conflict-mac", wantStatus: http.StatusConflict, wantCode: api.ErrorCodeConflict},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			body := []byte(`{"mode":"send","text":"ping"}`)
+			req := httptest.NewRequest(http.MethodPost, "/api/nodes/"+tc.nodeID+"/sessions/s-1/input", bytes.NewReader(body))
+			req.Header.Set("Content-Type", "application/json")
+			req.Header.Set("Idempotency-Key", "cmd-uuid-1")
+			rec := httptest.NewRecorder()
+			handler.ServeHTTP(rec, req)
+
+			if rec.Code != tc.wantStatus {
+				t.Fatalf("status mismatch: got %d, want %d (body: %s)", rec.Code, tc.wantStatus, rec.Body.String())
+			}
+			if tc.wantCode != "" {
+				var errResp api.ErrorResponse
+				if err := json.Unmarshal(rec.Body.Bytes(), &errResp); err != nil {
+					t.Fatalf("decode error response: %v", err)
+				}
+				if errResp.Code != tc.wantCode {
+					t.Fatalf("error code mismatch: got %q, want %q", errResp.Code, tc.wantCode)
+				}
+			}
+		})
+	}
+}
+
+func TestStreamEventDiscriminatedUnionRoundTrip(t *testing.T) {
+	now := time.Now().UTC().Truncate(time.Second)
+
+	makePayload := func(t *testing.T, fn func(*api.StreamEventPayload) error) api.StreamEventPayload {
+		t.Helper()
+		var p api.StreamEventPayload
+		if err := fn(&p); err != nil {
+			t.Fatalf("build payload: %v", err)
+		}
+		return p
+	}
+
+	variants := []struct {
+		kind    string
+		payload api.StreamEventPayload
+	}{
+		{
+			kind: "message",
+			payload: makePayload(t, func(p *api.StreamEventPayload) error {
+				return p.FromMessageEventPayload(api.MessageEventPayload{
+					Role: api.MessageEventPayloadRoleUser,
+					Text: "hello",
+				})
+			}),
+		},
+		{
+			kind: "thinking",
+			payload: makePayload(t, func(p *api.StreamEventPayload) error {
+				return p.FromThinkingEventPayload(api.ThinkingEventPayload{Text: "plan"})
+			}),
+		},
+		{
+			kind: "tool_call",
+			payload: makePayload(t, func(p *api.StreamEventPayload) error {
+				return p.FromToolCallEventPayload(api.ToolCallEventPayload{
+					ToolCallId: "tc-1",
+					Name:       "bash",
+					Status:     api.ToolCallStatusCompleted,
+				})
+			}),
+		},
+		{
+			kind: "turn",
+			payload: makePayload(t, func(p *api.StreamEventPayload) error {
+				return p.FromTurnEventPayload(api.TurnEventPayload{Status: api.TurnStatusCompleted})
+			}),
+		},
+		{
+			kind: "stream",
+			payload: makePayload(t, func(p *api.StreamEventPayload) error {
+				return p.FromStreamLifecycleEventPayload(api.StreamLifecycleEventPayload{
+					Stream: api.Stream{
+						Id: "sub-1", SessionId: "s-1", Role: api.StreamRoleSubagent,
+						Title: "helper", Harness: "codex", Status: api.StreamStatusRunning, StartedAt: now,
+					},
+				})
+			}),
+		},
+		{
+			kind: "dialog",
+			payload: makePayload(t, func(p *api.StreamEventPayload) error {
+				return p.FromDialogEventPayload(api.DialogEventPayload{
+					Dialog: api.Dialog{
+						RequestId: "dlg-1", SessionId: "s-1", StreamId: "root",
+						Kind: "confirm", SchemaJson: map[string]any{}, PayloadJson: map[string]any{},
+						State: api.DialogStatePending, CreatedAt: now,
+					},
+				})
+			}),
+		},
+		{
+			kind: "queue",
+			payload: makePayload(t, func(p *api.StreamEventPayload) error {
+				return p.FromQueueEventPayload(api.QueueEventPayload{
+					Action: api.QueueActionPaused, QueuePaused: true,
+				})
+			}),
+		},
+		{
+			kind: "session",
+			payload: makePayload(t, func(p *api.StreamEventPayload) error {
+				return p.FromSessionEventPayload(api.SessionEventPayload{
+					Action: api.SessionMutationActionUpdated,
+				})
+			}),
+		},
+	}
+
+	if len(variants) != 8 {
+		t.Fatalf("expected 8 variants, got %d", len(variants))
+	}
+
+	for i, tc := range variants {
+		ev := api.StreamEvent{
+			Seq:       int64(i + 1),
+			SessionId: "s-1",
+			StreamId:  "root",
+			CreatedAt: now,
+			Payload:   tc.payload,
+		}
+		raw, err := json.Marshal(ev)
+		if err != nil {
+			t.Fatalf("marshal %s: %v", tc.kind, err)
+		}
+		var decoded api.StreamEvent
+		if err := json.Unmarshal(raw, &decoded); err != nil {
+			t.Fatalf("unmarshal %s: %v", tc.kind, err)
+		}
+		gotKind, err := decoded.Payload.Discriminator()
+		if err != nil {
+			t.Fatalf("discriminator %s: %v", tc.kind, err)
+		}
+		if gotKind != tc.kind {
+			t.Fatalf("discriminator mismatch: got %q, want %q", gotKind, tc.kind)
+		}
+		if _, err := decoded.Payload.ValueByDiscriminator(); err != nil {
+			t.Fatalf("ValueByDiscriminator %s: %v", tc.kind, err)
+		}
+	}
+}
+
+func TestWSFramesDiscriminatedUnionRoundTrip(t *testing.T) {
+	var c1, c2, c3 api.WSClientFrame
+	if err := c1.FromSubscribeShellFrame(api.SubscribeShellFrame{
+		Cursors: map[string]api.NodeCursor{"local": {NodeEpoch: "ep-1", Seq: 10}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := c2.FromSubscribeSessionFrame(api.SubscribeSessionFrame{
+		SubId: "sub-1", NodeId: "work-mac", SessionId: "s-1",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := c3.FromUnsubscribeSessionFrame(api.UnsubscribeSessionFrame{SubId: "sub-1"}); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, want := range []struct {
+		typ   string
+		frame api.WSClientFrame
+	}{
+		{"subscribe.shell", c1},
+		{"subscribe.session", c2},
+		{"unsubscribe.session", c3},
+	} {
+		raw, err := json.Marshal(want.frame)
+		if err != nil {
+			t.Fatalf("marshal %s: %v", want.typ, err)
+		}
+		var out api.WSClientFrame
+		if err := json.Unmarshal(raw, &out); err != nil {
+			t.Fatalf("unmarshal %s: %v", want.typ, err)
+		}
+		got, err := out.Discriminator()
+		if err != nil || got != want.typ {
+			t.Fatalf("client frame discriminator: got %q (err=%v), want %q", got, err, want.typ)
+		}
+	}
+
+	var s1, s2, s3, s4, s5, s6 api.WSServerFrame
+	if err := s1.FromShellSnapshotFrame(api.ShellSnapshotFrame{
+		NodeId: "local", NodeEpoch: "ep-1", Seq: 1, Items: []api.SessionSummary{},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s2.FromShellDeltaFrame(api.ShellDeltaFrame{
+		NodeId: "local", NodeEpoch: "ep-1", Seq: 2, Upserts: []api.SessionSummary{}, RemovedIds: []string{},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s3.FromNodeStatusFrame(api.NodeStatusFrame{
+		NodeId: "work-mac", State: api.NodeStateOnline,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s4.FromSessionSnapshotFrame(api.SessionSnapshotFrame{
+		SubId: "sub-1", NodeId: "local", SessionId: "s-1", NodeEpoch: "ep-1", Seq: 3,
+		State: api.SessionSnapshotState{
+			Streams: []api.Stream{}, Events: []api.StreamEvent{}, Queue: []api.QueuedMessage{},
+			Dialogs: []api.Dialog{}, Projects: []api.ProjectRef{},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s5.FromSessionEventsFrame(api.SessionEventsFrame{
+		SubId: "sub-1", NodeId: "local", SessionId: "s-1", NodeEpoch: "ep-1", Events: []api.StreamEvent{},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s6.FromSessionResyncRequiredFrame(api.SessionResyncRequiredFrame{
+		SubId: "sub-1", NodeId: "work-mac", SessionId: "s-1", Reason: api.ResyncReasonNodeReconnected,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, want := range []struct {
+		typ   string
+		frame api.WSServerFrame
+	}{
+		{"shell.snapshot", s1},
+		{"shell.delta", s2},
+		{"node.status", s3},
+		{"session.snapshot", s4},
+		{"session.events", s5},
+		{"session.resync_required", s6},
+	} {
+		raw, err := json.Marshal(want.frame)
+		if err != nil {
+			t.Fatalf("marshal %s: %v", want.typ, err)
+		}
+		var out api.WSServerFrame
+		if err := json.Unmarshal(raw, &out); err != nil {
+			t.Fatalf("unmarshal %s: %v", want.typ, err)
+		}
+		got, err := out.Discriminator()
+		if err != nil || got != want.typ {
+			t.Fatalf("server frame discriminator: got %q (err=%v), want %q", got, err, want.typ)
+		}
+	}
+}

@@ -1,0 +1,64 @@
+version: "2"
+
+linters:
+  default: standard
+  enable:
+    - depguard
+    - errorlint
+    - gocritic
+    - misspell
+    - revive
+    - unconvert
+  settings:
+    depguard:
+      rules:
+        domain-stdlib-only:
+          list-mode: strict
+          files:
+            - "**/internal/domain/**"
+          allow:
+            - $gostd
+            - github.com/kaktusss123/zavod-next/internal/domain
+        engine-clean-architecture:
+          files:
+            - "**/internal/engine/**"
+          deny:
+            - pkg: github.com/kaktusss123/zavod-next/internal/store
+              desc: engine must depend only on domain ports, not store adapter
+            - pkg: github.com/kaktusss123/zavod-next/internal/driver
+              desc: engine must depend only on domain ports, not driver adapter
+            - pkg: github.com/kaktusss123/zavod-next/internal/transport
+              desc: engine must depend only on domain ports, not transport adapter
+            - pkg: github.com/kaktusss123/zavod-next/internal/workspace
+              desc: engine must depend only on domain ports, not workspace adapter
+            - pkg: github.com/kaktusss123/zavod-next/internal/gen
+              desc: engine must not depend on generated transport or SQL models
+            - pkg: database/sql
+              desc: engine must access persistence through domain.Store
+            - pkg: net/http
+              desc: engine must remain transport-agnostic
+            - pkg: os/exec
+              desc: engine must invoke CLIs through domain.HarnessDriver
+            - pkg: modernc.org/sqlite
+              desc: engine must not import SQLite driver directly
+            - pkg: github.com/go-chi/chi
+              desc: engine must not import HTTP router
+            - pkg: github.com/coder/websocket
+              desc: engine must not import WebSocket transport
+    revive:
+      rules:
+        - name: exported
+          disabled: true
+  exclusions:
+    generated: strict
+    paths:
+      - internal/gen
+      - web
+
+formatters:
+  enable:
+    - gofmt
+  exclusions:
+    generated: strict
+    paths:
+      - internal/gen
