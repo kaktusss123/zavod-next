@@ -12,6 +12,7 @@ func (s *Store) AttachProject(
 	ctx context.Context,
 	sessionID string,
 	p domain.ProjectRef,
+	preparingLaunch bool,
 ) (domain.ProjectRef, domain.StreamEvent, error) {
 	var (
 		attached domain.ProjectRef
@@ -48,7 +49,7 @@ func (s *Store) AttachProject(
 		if err != nil {
 			return fmt.Errorf("check runtime lease on attach: %w", err)
 		}
-		if hasLease != 0 {
+		if preparingLaunch || hasLease != 0 {
 			if err := q.SetSessionSandboxRestartRequired(ctx, db.SetSessionSandboxRestartRequiredParams{
 				SandboxRestartRequired: 1,
 				UpdatedAt:              formatTime(now),
@@ -84,7 +85,7 @@ func (s *Store) AttachProject(
 	return attached, ev, err
 }
 
-func (s *Store) DetachProject(ctx context.Context, sessionID, projectName string) (domain.StreamEvent, error) {
+func (s *Store) DetachProject(ctx context.Context, sessionID, projectName string, preparingLaunch bool) (domain.StreamEvent, error) {
 	var ev domain.StreamEvent
 
 	err := s.withWriterTx(ctx, func(q *db.Queries) error {
@@ -108,7 +109,7 @@ func (s *Store) DetachProject(ctx context.Context, sessionID, projectName string
 		if err != nil {
 			return fmt.Errorf("check runtime lease on detach: %w", err)
 		}
-		if hasLease != 0 {
+		if preparingLaunch || hasLease != 0 {
 			if err := q.SetSessionSandboxRestartRequired(ctx, db.SetSessionSandboxRestartRequiredParams{
 				SandboxRestartRequired: 1,
 				UpdatedAt:              formatTime(now),

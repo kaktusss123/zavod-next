@@ -1,0 +1,120 @@
+package codex
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"errors"
+	"os"
+	"testing"
+	"time"
+
+	"github.com/kaktusss123/zavod-next/internal/domain"
+	"github.com/kaktusss123/zavod-next/internal/driver/transport"
+)
+
+func TestHelperCodexInternal(t *testing.T) {
+	if os.Getenv("ZAVOD_CODEX_INTERNAL_HELPER") != "fail_initialize" {
+		return
+	}
+	reader := bufio.NewReader(os.Stdin)
+	line, err := reader.ReadBytes('\n')
+	if err == nil && len(line) > 0 {
+		var req struct {
+			ID json.RawMessage `json:"id"`
+		}
+		if json.Unmarshal(line, &req) == nil && len(req.ID) > 0 {
+			resp, _ := json.Marshal(map[string]any{
+				"id": req.ID,
+				"error": map[string]any{
+					"code":    -32000,
+					"message": "initialize rejected",
+				},
+			})
+			_, _ = os.Stdout.Write(append(resp, '\n'))
+		}
+	}
+	time.Sleep(10 * time.Second)
+	os.Exit(0)
+}
+
+type handshakeExitSink struct {
+	domain.DriverEventSink
+	exited chan int64
+}
+
+func (s handshakeExitSink) OnProcessExit(_ context.Context, launchID int64, _ error) {
+	s.exited <- launchID
+}
+
+func TestStartHandshakeFailureWithCloseFailureWrapsErrCloseFailed(t *testing.T) {
+	d := New(Config{
+		BinaryPath:  os.Args[0],
+		BaseArgs:    []string{"-test.run=^TestHelperCodexInternal$"},
+		ExtraEnv:    map[string]string{"ZAVOD_CODEX_INTERNAL_HELPER": "fail_initialize"},
+		CloseGrace:  50 * time.Millisecond,
+		InitTimeout: 2 * time.Second,
+	})
+	d.closeTransport = func(_ context.Context, tr *transport.JsonRpcStdioTransport) error {
+		t.Cleanup(func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			defer cancel()
+			_ = tr.Close(ctx)
+		})
+		return context.DeadlineExceeded
+	}
+
+	exited := make(chan int64, 1)
+	sess, err := d.Start(context.Background(), domain.LaunchSpec{
+		SessionID:       "s-init-close-fail",
+		LaunchAttemptID: 1,
+		WorkspaceDir:    t.TempDir(),
+	}, nil, handshakeExitSink{exited: exited})
+	if sess == nil {
+		t.Fatalf("expected a process handle when close failed")
+	}
+	if !errors.Is(err, domain.ErrCloseFailed) {
+		t.Fatalf("expected domain.ErrCloseFailed when tr.Close fails after handshake error, got %v", err)
+	}
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("expected wrapped close error DeadlineExceeded, got %v", err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	if err := sess.Close(ctx); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case id := <-exited:
+		if id != 1 {
+			t.Fatalf("exit for launch %d", id)
+		}
+	case <-ctx.Done():
+		t.Fatal("late exit was suppressed after handshake failure")
+	}
+}
+
+func TestStartHandshakeFailureWithCleanCloseDoesNotWrapErrCloseFailed(t *testing.T) {
+	d := New(Config{
+		BinaryPath:  os.Args[0],
+		BaseArgs:    []string{"-test.run=^TestHelperCodexInternal$"},
+		ExtraEnv:    map[string]string{"ZAVOD_CODEX_INTERNAL_HELPER": "fail_initialize"},
+		CloseGrace:  50 * time.Millisecond,
+		InitTimeout: 2 * time.Second,
+	})
+
+	sess, err := d.Start(context.Background(), domain.LaunchSpec{
+		SessionID:       "s-init-close-ok",
+		LaunchAttemptID: 2,
+		WorkspaceDir:    t.TempDir(),
+	}, nil, nil)
+	if sess != nil {
+		t.Fatalf("expected nil session on handshake failure")
+	}
+	if err == nil {
+		t.Fatalf("expected handshake error")
+	}
+	if errors.Is(err, domain.ErrCloseFailed) {
+		t.Fatalf("did not expect domain.ErrCloseFailed when tr.Close succeeded, got %v", err)
+	}
+}

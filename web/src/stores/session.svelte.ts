@@ -1,5 +1,6 @@
 import type {
   Dialog,
+  ErrorCode,
   FileContent,
   NodeCursor,
   ProjectRef,
@@ -16,6 +17,22 @@ import type {
 } from "../gen/client.js";
 import type { ZavodApi } from "../lib/api.js";
 import { uuidv7 } from "../lib/uuidv7.js";
+
+type SessionHistoryFrame = Schemas["SessionHistoryFrame"];
+
+interface SessionHistoryAssembly {
+  nextIndex: number;
+  nodeEpoch: string;
+  baseSeq: number;
+  seq: number;
+  lastEventSeq: number;
+  session: Session;
+  streams: Stream[];
+  events: StreamEvent[];
+  queue: QueuedMessage[];
+  dialogs: Dialog[];
+  projects: ProjectRef[];
+}
 
 export interface SessionTransport {
   send(frame: WSClientFrame): boolean;
@@ -35,6 +52,7 @@ export class SessionStore {
   activeNodeId = $state<string | null>(null);
   activeSessionId = $state<string | null>(null);
   activeSubId = $state<string | null>(null);
+  private generation = $state(0);
 
   sessionCursor = $state<Record<string, Record<string, NodeCursor>>>({});
 
@@ -45,17 +63,20 @@ export class SessionStore {
   dialogs = $state<Dialog[]>([]);
   projects = $state<ProjectRef[]>([]);
   sandboxRestartRequired = $state(false);
+  restarting = $state(false);
+  restartError = $state<string | null>(null);
 
   loading = $state(false);
   resyncing = $state(false);
   lastResyncReason = $state<ResyncReason | null>(null);
-  error = $state<string | null>(null);
+  subscriptionError = $state<ErrorCode | "connection_unavailable" | null>(null);
 
   selectedSubagentStreamId = $state<string | null>(null);
 
   private readonly transport: SessionTransport;
   private readonly api?: ZavodApi;
   private readonly generateSubId: () => string;
+  private history: SessionHistoryAssembly | null = null;
 
   constructor(
     transport: SessionTransport,
@@ -98,6 +119,10 @@ export class SessionStore {
     return this.sessionCursor[nodeId]?.[sessionId];
   }
 
+  get openGeneration(): number {
+    return this.generation;
+  }
+
   open(nodeId: string, sessionId: string): string {
     const isSameSession =
       this.activeNodeId === nodeId && this.activeSessionId === sessionId;
@@ -112,15 +137,17 @@ export class SessionStore {
     const nextSubId = this.generateSubId();
 
     if (!isSameSession) {
+      this.generation += 1;
       this.resetActiveView();
     }
 
     this.activeNodeId = nodeId;
     this.activeSessionId = sessionId;
     this.activeSubId = nextSubId;
+    this.history = null;
     this.loading = !isSameSession || this.session === null;
     this.resyncing = false;
-    this.error = null;
+    this.subscriptionError = null;
 
     const existingCursor =
       isSameSession && this.session?.id === sessionId
@@ -132,6 +159,7 @@ export class SessionStore {
   }
 
   close(): void {
+    this.generation += 1;
     if (this.activeSubId) {
       this.transport.send({
         type: "unsubscribe.session",
@@ -145,7 +173,7 @@ export class SessionStore {
   }
 
   resubscribe(forceFullSnapshot = false): string | null {
-    if (!this.activeNodeId || !this.activeSessionId) {
+    if (!this.activeNodeId || !this.activeSessionId || this.subscriptionError === "not_found") {
       return null;
     }
     const nodeId = this.activeNodeId;
@@ -160,9 +188,12 @@ export class SessionStore {
 
     const nextSubId = this.generateSubId();
     this.activeSubId = nextSubId;
+    this.history = null;
+    this.subscriptionError = null;
+    this.loading = this.session === null;
+    this.resyncing = this.session !== null || forceFullSnapshot;
 
     if (forceFullSnapshot) {
-      this.clearCursor(nodeId, sessionId);
       this.sendSubscribe(nextSubId, nodeId, sessionId, undefined);
     } else {
       const cursor =
@@ -174,10 +205,22 @@ export class SessionStore {
   }
 
   handleFrame(frame: WSServerFrame): void {
+    if (frame.type === "node.status") {
+      if (
+        frame.nodeId === this.activeNodeId &&
+        frame.state === "offline" &&
+        this.subscriptionError !== "not_found"
+      ) {
+        this.setSubscriptionError("node_offline");
+      }
+      return;
+    }
     if (
       frame.type !== "session.snapshot" &&
+      frame.type !== "session.history" &&
       frame.type !== "session.events" &&
-      frame.type !== "session.resync_required"
+      frame.type !== "session.resync_required" &&
+      frame.type !== "session.subscription_error"
     ) {
       return;
     }
@@ -192,7 +235,13 @@ export class SessionStore {
     }
 
     switch (frame.type) {
+      case "session.history": {
+        this.acceptHistoryPage(frame);
+        return;
+      }
+
       case "session.snapshot": {
+        this.history = null;
         this.session = frame.state.session;
         this.streams = [...frame.state.streams];
         this.events = [...frame.state.events].sort((a, b) => a.seq - b.seq);
@@ -208,11 +257,12 @@ export class SessionStore {
         });
         this.loading = false;
         this.resyncing = false;
-        this.error = null;
+        this.subscriptionError = null;
         return;
       }
 
       case "session.events": {
+        if (this.history) return;
         const cursor = this.getCursor(frame.nodeId, frame.sessionId);
         if (cursor && cursor.nodeEpoch !== frame.nodeEpoch) {
           this.lastResyncReason = "epoch_changed";
@@ -226,9 +276,10 @@ export class SessionStore {
           .filter((ev) => ev.seq > minSeq)
           .sort((a, b) => a.seq - b.seq);
 
-        if (incoming.length === 0) {
-          return;
-        }
+        this.loading = false;
+        this.resyncing = false;
+        this.subscriptionError = null;
+        if (incoming.length === 0) return;
 
         const nextEvents = [...this.events];
         let highestSeq = minSeq;
@@ -244,18 +295,97 @@ export class SessionStore {
           nodeEpoch: frame.nodeEpoch,
           seq: highestSeq,
         });
-        this.loading = false;
-        this.resyncing = false;
+        return;
+      }
+
+      case "session.subscription_error": {
+        if (frame.code === "not_found") {
+          this.transport.send({ type: "unsubscribe.session", subId: frame.subId });
+          this.activeSubId = null;
+          this.generation += 1;
+          this.resetActiveView();
+          this.clearCursor(frame.nodeId, frame.sessionId);
+        }
+        this.setSubscriptionError(frame.code);
         return;
       }
 
       case "session.resync_required": {
         this.lastResyncReason = frame.reason;
-        this.resyncing = true;
-        this.resubscribe(true);
+        this.resubscribe(frame.reason === "epoch_changed" || frame.reason === "seq_gap");
         return;
       }
     }
+  }
+
+  private acceptHistoryPage(frame: SessionHistoryFrame): void {
+    if (frame.index === 0 && !this.history && frame.session?.id === frame.sessionId &&
+        !frame.done && frame.nodeEpoch && frame.seq >= frame.baseSeq && frame.baseSeq >= 0) {
+      const cursor = this.getCursor(frame.nodeId, frame.sessionId);
+      if (frame.baseSeq > 0 &&
+          (this.session?.id !== frame.sessionId || cursor?.nodeEpoch !== frame.nodeEpoch ||
+           cursor.seq !== frame.baseSeq)) {
+        this.resubscribe(true);
+        return;
+      }
+      this.history = {
+        nextIndex: 0,
+        nodeEpoch: frame.nodeEpoch,
+        baseSeq: frame.baseSeq,
+        seq: frame.seq,
+        lastEventSeq: frame.baseSeq,
+        session: frame.session,
+        streams: [],
+        events: [],
+        queue: [],
+        dialogs: [],
+        projects: [],
+      };
+    }
+
+    const history = this.history;
+    if (!history || frame.index !== history.nextIndex || (frame.index > 0 && frame.session) ||
+        frame.nodeEpoch !== history.nodeEpoch || frame.seq !== history.seq ||
+        frame.baseSeq !== history.baseSeq) {
+      this.failHistory(frame.subId);
+      return;
+    }
+    for (const event of frame.events ?? []) {
+      if (event.sessionId !== frame.sessionId || event.seq <= history.lastEventSeq || event.seq > history.seq) {
+        this.failHistory(frame.subId);
+        return;
+      }
+      history.events.push(event);
+      history.lastEventSeq = event.seq;
+    }
+    history.streams.push(...(frame.streams ?? []));
+    history.queue.push(...(frame.queue ?? []));
+    history.dialogs.push(...(frame.dialogs ?? []));
+    history.projects.push(...(frame.projects ?? []));
+    history.nextIndex += 1;
+
+    if (frame.done) {
+      this.session = history.session;
+      this.streams = history.streams;
+      this.events = history.baseSeq > 0 ? this.events.concat(history.events) : history.events;
+      this.queue = history.queue;
+      this.dialogs = history.dialogs;
+      this.projects = history.projects;
+      this.sandboxRestartRequired = history.session.sandboxRestartRequired;
+      this.setCursor(frame.nodeId, frame.sessionId, { nodeEpoch: history.nodeEpoch, seq: history.seq });
+      this.history = null;
+      this.loading = false;
+      this.resyncing = false;
+      this.subscriptionError = null;
+    }
+    if (!this.transport.send({ type: "session.history_ack", subId: frame.subId, index: frame.index })) {
+      this.setSubscriptionError("connection_unavailable");
+    }
+  }
+
+  private failHistory(subId: string): void {
+    this.transport.send({ type: "unsubscribe.session", subId });
+    this.setSubscriptionError("internal_error");
   }
 
   selectSubagent(streamId: string | null): void {
@@ -263,102 +393,120 @@ export class SessionStore {
   }
 
   async stop(): Promise<void> {
-    if (!this.api || !this.activeNodeId || !this.activeSessionId) return;
-    await this.api.stopSession(this.activeNodeId, this.activeSessionId);
+    await this.runActiveRequest((api, nodeId, sessionId) => api.stopSession(nodeId, sessionId));
+  }
+
+  async restart(): Promise<void> {
+    if (this.restarting || !this.activeNodeId || !this.activeSessionId) return;
+    const generation = this.generation;
+    this.restarting = true;
+    this.restartError = null;
+    try {
+      await this.runActiveRequest((api, nodeId, sessionId) => api.restartSession(nodeId, sessionId));
+    } catch (error) {
+      if (this.generation === generation) {
+        this.restartError = error instanceof Error ? error.message : "Request failed";
+      }
+    } finally {
+      if (this.generation === generation) this.restarting = false;
+    }
   }
 
   async resumeQueue(): Promise<void> {
-    if (!this.api || !this.activeNodeId || !this.activeSessionId) return;
-    await this.api.resumeQueue(this.activeNodeId, this.activeSessionId);
+    await this.runActiveRequest((api, nodeId, sessionId) => api.resumeQueue(nodeId, sessionId));
   }
 
-  async updateQueuedMessage(msgId: string, text: string): Promise<QueuedMessage | null> {
-    if (!this.api || !this.activeNodeId || !this.activeSessionId) return null;
-    const updated = await this.api.updateQueuedMessage(
-      this.activeNodeId,
-      this.activeSessionId,
-      msgId,
-      text,
+  updateQueuedMessage(msgId: string, text: string): Promise<QueuedMessage | null> {
+    return this.runActiveRequest(
+      (api, nodeId, sessionId) => api.updateQueuedMessage(nodeId, sessionId, msgId, text),
+      (updated) => this.upsertQueueItem(updated),
     );
-    this.upsertQueueItem(updated);
-    return updated;
   }
 
   async deleteQueuedMessage(msgId: string): Promise<void> {
-    if (!this.api || !this.activeNodeId || !this.activeSessionId) return;
-    await this.api.deleteQueuedMessage(
-      this.activeNodeId,
-      this.activeSessionId,
-      msgId,
+    await this.runActiveRequest(
+      (api, nodeId, sessionId) => api.deleteQueuedMessage(nodeId, sessionId, msgId),
+      () => {
+        this.queue = this.queue.filter((m) => m.id !== msgId);
+      },
     );
-    this.queue = this.queue.filter((m) => m.id !== msgId);
   }
 
-  async patchSession(patch: Schemas["PatchSessionRequest"]): Promise<Session | null> {
-    if (!this.api || !this.activeNodeId || !this.activeSessionId) return null;
-    const updated = await this.api.patchSession(
-      this.activeNodeId,
-      this.activeSessionId,
-      patch,
+  patchSession(patch: Schemas["PatchSessionRequest"]): Promise<Session | null> {
+    return this.runActiveRequest(
+      (api, nodeId, sessionId) => api.patchSession(nodeId, sessionId, patch),
+      (updated) => {
+        this.session = updated;
+      },
     );
-    this.session = updated;
-    this.sandboxRestartRequired = updated.sandboxRestartRequired;
-    return updated;
   }
 
   async deleteActiveSession(): Promise<boolean> {
-    if (!this.api || !this.activeNodeId || !this.activeSessionId) return false;
-    await this.api.deleteSession(this.activeNodeId, this.activeSessionId);
-    this.close();
-    return true;
-  }
-
-  async attachProject(path: string): Promise<Schemas["ProjectMutationResponse"] | null> {
-    if (!this.api || !this.activeNodeId || !this.activeSessionId) return null;
-    const res = await this.api.attachProject(
-      this.activeNodeId,
-      this.activeSessionId,
-      path,
+    const deleted = await this.runActiveRequest(
+      (api, nodeId, sessionId) => api.deleteSession(nodeId, sessionId),
+      () => this.close(),
     );
-    this.upsertProject(res.project);
-    this.sandboxRestartRequired = res.sandboxRestartRequired;
-    return res;
+    return deleted !== null;
   }
 
-  async detachProject(name: string): Promise<Schemas["DetachProjectResponse"] | null> {
-    if (!this.api || !this.activeNodeId || !this.activeSessionId) return null;
-    const res = await this.api.detachProject(
-      this.activeNodeId,
-      this.activeSessionId,
-      name,
+  attachProject(path: string): Promise<Schemas["ProjectMutationResponse"] | null> {
+    return this.runActiveRequest(
+      (api, nodeId, sessionId) => api.attachProject(nodeId, sessionId, path),
+      (res) => {
+        this.upsertProject(res.project);
+      },
     );
-    this.projects = this.projects.filter((p) => p.name !== res.projectName);
-    this.sandboxRestartRequired = res.sandboxRestartRequired;
-    return res;
   }
 
-  async inspectWorkspace(): Promise<WorkspaceView | null> {
-    if (!this.api || !this.activeNodeId || !this.activeSessionId) return null;
-    const view = await this.api.inspectWorkspace(
-      this.activeNodeId,
-      this.activeSessionId,
+  detachProject(name: string): Promise<Schemas["DetachProjectResponse"] | null> {
+    return this.runActiveRequest(
+      (api, nodeId, sessionId) => api.detachProject(nodeId, sessionId, name),
+      (res) => {
+        this.projects = this.projects.filter((p) => p.name !== res.projectName);
+      },
     );
-    this.sandboxRestartRequired = view.sandboxRestartRequired;
-    return view;
   }
 
-  async getLocalDiff(opts?: {
+  inspectWorkspace(): Promise<WorkspaceView | null> {
+    return this.runActiveRequest((api, nodeId, sessionId) => api.inspectWorkspace(nodeId, sessionId));
+  }
+
+  getLocalDiff(opts?: {
     project?: string;
     cursor?: string;
     limit?: number;
   }): Promise<WorkspaceDiff | null> {
-    if (!this.api || !this.activeNodeId || !this.activeSessionId) return null;
-    return this.api.getLocalDiff(this.activeNodeId, this.activeSessionId, opts);
+    return this.runActiveRequest((api, nodeId, sessionId) => api.getLocalDiff(nodeId, sessionId, opts));
   }
 
-  async readFile(path: string): Promise<FileContent | null> {
-    if (!this.api || !this.activeNodeId || !this.activeSessionId) return null;
-    return this.api.readSessionFile(this.activeNodeId, this.activeSessionId, path);
+  readFile(path: string): Promise<FileContent | null> {
+    return this.runActiveRequest((api, nodeId, sessionId) => api.readSessionFile(nodeId, sessionId, path));
+  }
+
+  private async runActiveRequest<T>(
+    request: (api: ZavodApi, nodeId: string, sessionId: string) => Promise<T>,
+    apply?: (result: T) => void,
+  ): Promise<T | null> {
+    const { api, activeNodeId: nodeId, activeSessionId: sessionId, generation } = this;
+    if (!api || !nodeId || !sessionId) return null;
+
+    // Keep requests attached to the active view across subscription changes.
+    // Leaving the view invalidates its requests even if the same address is reopened.
+    const isCurrent = () =>
+      generation === this.generation &&
+      nodeId === this.activeNodeId &&
+      sessionId === this.activeSessionId;
+    let result: T;
+    try {
+      result = await request(api, nodeId, sessionId);
+    } catch (error) {
+      if (!isCurrent()) return null;
+      throw error;
+    }
+
+    if (!isCurrent()) return null;
+    apply?.(result);
+    return result;
   }
 
   private sendSubscribe(
@@ -367,13 +515,22 @@ export class SessionStore {
     sessionId: string,
     cursor?: NodeCursor,
   ): void {
-    this.transport.send({
+    const sent = this.transport.send({
       type: "subscribe.session",
       subId,
       nodeId,
       sessionId,
+      historyPages: true,
       ...(cursor ? { afterEpoch: cursor.nodeEpoch, afterSeq: cursor.seq } : {}),
     });
+    if (!sent) this.setSubscriptionError("connection_unavailable");
+  }
+
+  private setSubscriptionError(code: NonNullable<SessionStore["subscriptionError"]>): void {
+    this.history = null;
+    this.subscriptionError = code;
+    this.loading = false;
+    this.resyncing = false;
   }
 
   private setCursor(nodeId: string, sessionId: string, cursor: NodeCursor): void {
@@ -395,6 +552,7 @@ export class SessionStore {
   }
 
   private resetActiveView(): void {
+    this.history = null;
     this.session = null;
     this.streams = [];
     this.events = [];
@@ -402,10 +560,12 @@ export class SessionStore {
     this.dialogs = [];
     this.projects = [];
     this.sandboxRestartRequired = false;
+    this.restarting = false;
+    this.restartError = null;
     this.loading = false;
     this.resyncing = false;
     this.lastResyncReason = null;
-    this.error = null;
+    this.subscriptionError = null;
     this.selectedSubagentStreamId = null;
   }
 
@@ -452,6 +612,12 @@ export class SessionStore {
           if (targetId) {
             this.queue = this.queue.filter((m) => m.id !== targetId);
           }
+        } else if (payload.action === "resumed") {
+          this.queue = this.queue.map((message) =>
+            message.state === "paused"
+              ? { ...message, state: "queued", updatedAt: ev.createdAt }
+              : message,
+          );
         } else if (payload.message) {
           this.upsertQueueItem(payload.message);
         }
@@ -484,23 +650,11 @@ export class SessionStore {
       }
 
       case "turn": {
-        if (!this.session) return;
-        const nextStatus =
-          payload.status === "started"
-            ? "running"
-            : payload.status === "completed"
-              ? "idle"
-              : payload.status === "interrupted"
-                ? "interrupted"
-                : payload.status === "failed"
-                  ? "error"
-                  : this.session.status;
-        this.session = {
-          ...this.session,
-          status: nextStatus,
-          hasUncertain:
-            this.session.hasUncertain || payload.status === "uncertain",
-        };
+        // Session updates carry the engine's status for the current root turn.
+        // Turn events also include delivery receipts and child turns.
+        if (this.session && payload.status === "uncertain") {
+          this.session = { ...this.session, hasUncertain: true };
+        }
         return;
       }
 

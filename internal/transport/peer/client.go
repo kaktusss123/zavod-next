@@ -214,17 +214,22 @@ func (c *Client) connectAndServe(ctx context.Context) error {
 		_ = conn.Close(websocket.StatusNormalClosure, "client closing")
 	}()
 
+	connCtx, connCancel := context.WithCancel(ctx)
+	defer connCancel()
+
 	sess := &clientSession{
+		ctx:         connCtx,
 		client:      c,
 		conn:        conn,
-		sessionSubs: make(map[string]context.CancelFunc),
+		sessionSubs: make(map[string]*clientSubEntry),
 	}
 
 	info, err := c.engine.NodeInfo(ctx)
 	if err != nil {
 		return fmt.Errorf("local node info: %w", err)
 	}
-	helloBytes, err := marshalPayload(helloPayload{NodeInfo: info})
+	_, historyPages := c.engine.(domain.SessionHistorySource)
+	helloBytes, err := marshalPayload(helloPayload{NodeInfo: info, BinaryFrames: true, HistoryPages: historyPages})
 	if err != nil {
 		return err
 	}
@@ -243,51 +248,64 @@ func (c *Client) connectAndServe(ctx context.Context) error {
 		return fmt.Errorf("expected hello.ack, got %q", ack.Type)
 	}
 
-	c.setConnected(conn, true)
+	var ackInfo helloAckPayload
+	if len(ack.Payload) > 0 {
+		if err := json.Unmarshal(ack.Payload, &ackInfo); err != nil {
+			return fmt.Errorf("decode hello.ack: %w", err)
+		}
+	}
+	sess.binaryFrames = ackInfo.BinaryFrames
+	sess.historyPages = ackInfo.HistoryPages && ackInfo.BinaryFrames && historyPages
 
-	connCtx, connCancel := context.WithCancel(ctx)
-	defer func() {
-		connCancel()
-		sess.stopAllSubs()
-	}()
+	c.setConnected(conn, true)
 
 	var wg sync.WaitGroup
 	defer wg.Wait()
+	defer func() {
+		connCancel()
+		sess.stopAllSubs()
+		_ = conn.CloseNow()
+	}()
 
 	for {
-		_, raw, err := conn.Read(connCtx)
+		messageType, raw, err := conn.Read(connCtx)
 		if err != nil {
 			return err
 		}
 		var env Envelope
-		if err := json.Unmarshal(raw, &env); err != nil {
+		var uploadData []byte
+		if messageType == websocket.MessageBinary {
+			if !sess.binaryFrames {
+				continue
+			}
+			header, data, err := decodeBinaryFrame(raw)
+			if err != nil || header.Type != FrameRPCRequest || header.Method != MethodSaveUpload || header.Total != 0 || header.Offset != 0 {
+				continue
+			}
+			env, uploadData = header.Envelope, data
+		} else if err := json.Unmarshal(raw, &env); err != nil {
 			continue
 		}
 
 		switch env.Type {
 		case FrameRPCRequest:
 			wg.Add(1)
-			go func(req Envelope) {
+			go func(req Envelope, data []byte) {
 				defer wg.Done()
-				sess.handleRPC(connCtx, req)
-			}(env)
+				sess.handleRPC(connCtx, req, data)
+			}(env, uploadData)
 
 		case FrameSubShellStart:
-			wg.Add(1)
-			go func() {
-				defer wg.Done()
-				sess.startShellSub(connCtx)
-			}()
+			sess.startShellSub(connCtx, &wg)
 
 		case FrameSubShellStop:
 			sess.stopShellSub()
 
 		case FrameSubSessionStart:
-			wg.Add(1)
-			go func(req Envelope) {
-				defer wg.Done()
-				sess.startSessionSub(connCtx, req)
-			}(env)
+			sess.startSessionSub(connCtx, env, &wg)
+
+		case FrameSessionHistoryAck:
+			sess.ackSessionHistory(env)
 
 		case FrameSubSessionStop:
 			sess.stopSessionSub(env.ID)

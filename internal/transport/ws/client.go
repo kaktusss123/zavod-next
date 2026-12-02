@@ -10,9 +10,37 @@ import (
 
 	"github.com/kaktusss123/zavod-next/internal/domain"
 	"github.com/kaktusss123/zavod-next/internal/gen/api"
+	"github.com/kaktusss123/zavod-next/internal/transport/history"
 )
 
-const backpressureNoticeTimeout = 100 * time.Millisecond
+const (
+	backpressureNoticeTimeout = 100 * time.Millisecond
+	maxBufferedShellDeltas    = 4096
+)
+
+type peerShellPhase int
+
+const (
+	peerShellAwaiting peerShellPhase = iota
+	peerShellBuffering
+	peerShellLive
+	peerShellOffline
+)
+
+type peerShellState struct {
+	phase          peerShellPhase
+	announcedEpoch string
+	initGen        uint64
+	epoch          string
+	lastSeq        int64
+	buffered       []domain.ShellDelta
+	retryCancel    context.CancelFunc
+}
+
+type outboundFrame struct {
+	raw    []byte
+	subCtx context.Context
+}
 
 type resyncHint struct {
 	subID     string
@@ -26,8 +54,10 @@ type activeSessionSub struct {
 	targetNodeID string
 	isLocal      bool
 	sessionID    string
-	generation   uint64
 	cancel       context.CancelFunc
+	historyPages bool
+	historyAck   history.Ack
+	terminal     bool
 }
 
 type client struct {
@@ -40,19 +70,22 @@ type client struct {
 	drainCtx    context.Context
 	drainCancel context.CancelFunc
 
-	sendCh chan []byte
+	sendCh chan outboundFrame
 
 	bpOnce  sync.Once
 	bpCh    chan struct{}
 	bpMu    sync.Mutex
 	bpFrame []byte
 
-	mu              sync.Mutex
-	closing         bool
-	shellSubscribed bool
-	localShellStop  context.CancelFunc
-	nextGen         uint64
-	sessionSubs     map[string]*activeSessionSub
+	mu          sync.Mutex
+	closing     bool
+	shellStop   context.CancelFunc
+	sessionSubs map[string]*activeSessionSub
+
+	peerShellMu  sync.Mutex
+	peerShellCtx context.Context
+	peerShellGen uint64
+	peerShells   map[string]*peerShellState
 
 	wg sync.WaitGroup
 }
@@ -67,9 +100,10 @@ func newClient(h *Handler, conn *websocket.Conn) *client {
 		cancel:      cancel,
 		drainCtx:    drainCtx,
 		drainCancel: drainCancel,
-		sendCh:      make(chan []byte, h.sendBufferSize),
+		sendCh:      make(chan outboundFrame, h.sendBufferSize),
 		bpCh:        make(chan struct{}),
 		sessionSubs: make(map[string]*activeSessionSub),
+		peerShells:  make(map[string]*peerShellState),
 	}
 }
 
@@ -134,6 +168,10 @@ func (c *client) readLoop() {
 			if subFrame, err := frame.AsSubscribeSessionFrame(); err == nil {
 				c.handleSubscribeSession(subFrame)
 			}
+		case string(api.SessionHistoryAckFrameTypeSessionHistoryAck):
+			if ack, err := frame.AsSessionHistoryAckFrame(); err == nil {
+				c.handleSessionHistoryAck(ack)
+			}
 		case string(api.UnsubscribeSessionFrameTypeUnsubscribeSession):
 			if unsubFrame, err := frame.AsUnsubscribeSessionFrame(); err == nil {
 				c.handleUnsubscribeSession(unsubFrame.SubId)
@@ -151,15 +189,18 @@ func (c *client) writeLoop() {
 		case <-c.ctx.Done():
 			_ = c.conn.Close(websocket.StatusNormalClosure, "closed")
 			return
-		case raw := <-c.sendCh:
+		case frame := <-c.sendCh:
 			select {
 			case <-c.bpCh:
 				c.finishBackpressure(false)
 				return
 			default:
 			}
+			if frame.subCtx != nil && frame.subCtx.Err() != nil {
+				continue
+			}
 			wCtx, cancel := context.WithTimeout(c.drainCtx, c.h.writeTimeout)
-			err := c.conn.Write(wCtx, websocket.MessageText, raw)
+			err := c.conn.Write(wCtx, websocket.MessageText, frame.raw)
 			cancel()
 			if err != nil {
 				select {
@@ -192,7 +233,15 @@ func (c *client) finishBackpressure(writeFailed bool) {
 }
 
 func (c *client) enqueue(raw []byte, hint *resyncHint) bool {
-	if c.ctx.Err() != nil {
+	return c.enqueueFrame(outboundFrame{raw: raw}, hint)
+}
+
+func (c *client) enqueueSubscription(subCtx context.Context, raw []byte, hint *resyncHint) bool {
+	return c.enqueueFrame(outboundFrame{raw: raw, subCtx: subCtx}, hint)
+}
+
+func (c *client) enqueueFrame(frame outboundFrame, hint *resyncHint) bool {
+	if c.ctx.Err() != nil || (frame.subCtx != nil && frame.subCtx.Err() != nil) {
 		return false
 	}
 	select {
@@ -200,7 +249,7 @@ func (c *client) enqueue(raw []byte, hint *resyncHint) bool {
 		return false
 	case <-c.ctx.Done():
 		return false
-	case c.sendCh <- raw:
+	case c.sendCh <- frame:
 		return true
 	default:
 		c.triggerBackpressure(hint)
@@ -221,7 +270,6 @@ func (c *client) triggerBackpressure(hint *resyncHint) {
 			}
 		}
 		close(c.bpCh)
-		c.drainCancel()
 	})
 }
 
@@ -229,6 +277,9 @@ func (c *client) firstActiveSessionHint() *resyncHint {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	for _, sub := range c.sessionSubs {
+		if sub.terminal {
+			continue
+		}
 		return &resyncHint{
 			subID:     sub.subID,
 			nodeID:    sub.clientNodeID,
@@ -238,18 +289,12 @@ func (c *client) firstActiveSessionHint() *resyncHint {
 	return nil
 }
 
-func (c *client) isShellSubscribed() bool {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return c.shellSubscribed
-}
-
 func (c *client) stopAllSubscriptions() {
 	c.mu.Lock()
 	c.closing = true
-	if c.localShellStop != nil {
-		c.localShellStop()
-		c.localShellStop = nil
+	if c.shellStop != nil {
+		c.shellStop()
+		c.shellStop = nil
 	}
 	for id, entry := range c.sessionSubs {
 		if entry.cancel != nil {
@@ -258,4 +303,14 @@ func (c *client) stopAllSubscriptions() {
 		delete(c.sessionSubs, id)
 	}
 	c.mu.Unlock()
+
+	c.peerShellMu.Lock()
+	c.peerShellCtx = nil
+	for _, st := range c.peerShells {
+		if st != nil && st.retryCancel != nil {
+			st.retryCancel()
+		}
+	}
+	c.peerShells = nil
+	c.peerShellMu.Unlock()
 }

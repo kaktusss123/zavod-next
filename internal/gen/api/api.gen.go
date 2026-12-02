@@ -356,7 +356,9 @@ func (e QueueEventPayloadKind) Valid() bool {
 
 // Defines values for QueuedMessageState.
 const (
+	QueuedMessageStateBlocked     QueuedMessageState = "blocked"
 	QueuedMessageStateDispatching QueuedMessageState = "dispatching"
+	QueuedMessageStateOversized   QueuedMessageState = "oversized"
 	QueuedMessageStatePaused      QueuedMessageState = "paused"
 	QueuedMessageStateQueued      QueuedMessageState = "queued"
 	QueuedMessageStateUncertain   QueuedMessageState = "uncertain"
@@ -365,7 +367,11 @@ const (
 // Valid indicates whether the value is a known member of the QueuedMessageState enum.
 func (e QueuedMessageState) Valid() bool {
 	switch e {
+	case QueuedMessageStateBlocked:
+		return true
 	case QueuedMessageStateDispatching:
+		return true
+	case QueuedMessageStateOversized:
 		return true
 	case QueuedMessageStatePaused:
 		return true
@@ -426,6 +432,36 @@ const (
 func (e SessionEventsFrameType) Valid() bool {
 	switch e {
 	case SessionEventsFrameTypeSessionEvents:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for SessionHistoryAckFrameType.
+const (
+	SessionHistoryAckFrameTypeSessionHistoryAck SessionHistoryAckFrameType = "session.history_ack"
+)
+
+// Valid indicates whether the value is a known member of the SessionHistoryAckFrameType enum.
+func (e SessionHistoryAckFrameType) Valid() bool {
+	switch e {
+	case SessionHistoryAckFrameTypeSessionHistoryAck:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for SessionHistoryFrameType.
+const (
+	SessionHistoryFrameTypeSessionHistory SessionHistoryFrameType = "session.history"
+)
+
+// Valid indicates whether the value is a known member of the SessionHistoryFrameType enum.
+func (e SessionHistoryFrameType) Valid() bool {
+	switch e {
+	case SessionHistoryFrameTypeSessionHistory:
 		return true
 	default:
 		return false
@@ -507,6 +543,21 @@ func (e SessionStatus) Valid() bool {
 	case SessionStatusStopping:
 		return true
 	case SessionStatusWaitingInput:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for SessionSubscriptionErrorFrameType.
+const (
+	SessionSubscriptionErrorFrameTypeSessionSubscriptionError SessionSubscriptionErrorFrameType = "session.subscription_error"
+)
+
+// Valid indicates whether the value is a known member of the SessionSubscriptionErrorFrameType enum.
+func (e SessionSubscriptionErrorFrameType) Valid() bool {
+	switch e {
+	case SessionSubscriptionErrorFrameTypeSessionSubscriptionError:
 		return true
 	default:
 		return false
@@ -1016,19 +1067,21 @@ type QueueEventPayloadKind string
 
 // QueuedMessage defines model for QueuedMessage.
 type QueuedMessage struct {
-	Attachments     []AttachmentRef    `json:"attachments,omitempty"`
-	CreatedAt       time.Time          `json:"createdAt"`
-	Id              string             `json:"id"`
-	IntakeCommandId string             `json:"intakeCommandId"`
-	Position        int64              `json:"position"`
-	SessionId       string             `json:"sessionId"`
-	State           QueuedMessageState `json:"state"`
-	Text            string             `json:"text"`
-	UpdatedAt       time.Time          `json:"updatedAt"`
-	Version         int64              `json:"version"`
+	Attachments     []AttachmentRef `json:"attachments,omitempty"`
+	CreatedAt       time.Time       `json:"createdAt"`
+	Id              string          `json:"id"`
+	IntakeCommandId string          `json:"intakeCommandId"`
+	Position        int64           `json:"position"`
+	SessionId       string          `json:"sessionId"`
+
+	// State Automatic dispatch skips blocked items with unverified attachments and oversized items exceeding the request size limit. An oversized item can rejoin the queue after its text is edited to fit.
+	State     QueuedMessageState `json:"state"`
+	Text      string             `json:"text"`
+	UpdatedAt time.Time          `json:"updatedAt"`
+	Version   int64              `json:"version"`
 }
 
-// QueuedMessageState defines model for QueuedMessageState.
+// QueuedMessageState Automatic dispatch skips blocked items with unverified attachments and oversized items exceeding the request size limit. An oversized item can rejoin the queue after its text is edited to fit.
 type QueuedMessageState string
 
 // RespondDialogRequest defines model for RespondDialogRequest.
@@ -1094,6 +1147,38 @@ type SessionEventsFrame struct {
 // SessionEventsFrameType defines model for SessionEventsFrame.Type.
 type SessionEventsFrameType string
 
+// SessionHistoryAckFrame defines model for SessionHistoryAckFrame.
+type SessionHistoryAckFrame struct {
+	Index int64                      `json:"index"`
+	SubId string                     `json:"subId"`
+	Type  SessionHistoryAckFrameType `json:"type"`
+}
+
+// SessionHistoryAckFrameType defines model for SessionHistoryAckFrame.Type.
+type SessionHistoryAckFrameType string
+
+// SessionHistoryFrame Ordered initial session data. The first page carries session metadata. Commit the cursor after the terminal page and acknowledge each accepted page.
+type SessionHistoryFrame struct {
+	BaseSeq   int64                   `json:"baseSeq"`
+	Dialogs   []Dialog                `json:"dialogs,omitempty"`
+	Done      bool                    `json:"done"`
+	Events    []StreamEvent           `json:"events,omitempty"`
+	Index     int64                   `json:"index"`
+	NodeEpoch string                  `json:"nodeEpoch"`
+	NodeId    string                  `json:"nodeId"`
+	Projects  []ProjectRef            `json:"projects,omitempty"`
+	Queue     []QueuedMessage         `json:"queue,omitempty"`
+	Seq       int64                   `json:"seq"`
+	Session   *Session                `json:"session,omitempty"`
+	SessionId string                  `json:"sessionId"`
+	Streams   []Stream                `json:"streams,omitempty"`
+	SubId     string                  `json:"subId"`
+	Type      SessionHistoryFrameType `json:"type"`
+}
+
+// SessionHistoryFrameType defines model for SessionHistoryFrame.Type.
+type SessionHistoryFrameType string
+
 // SessionMutationAction defines model for SessionMutationAction.
 type SessionMutationAction string
 
@@ -1136,6 +1221,18 @@ type SessionSnapshotState struct {
 
 // SessionStatus defines model for SessionStatus.
 type SessionStatus string
+
+// SessionSubscriptionErrorFrame defines model for SessionSubscriptionErrorFrame.
+type SessionSubscriptionErrorFrame struct {
+	Code      ErrorCode                         `json:"code"`
+	NodeId    string                            `json:"nodeId"`
+	SessionId string                            `json:"sessionId"`
+	SubId     string                            `json:"subId"`
+	Type      SessionSubscriptionErrorFrameType `json:"type"`
+}
+
+// SessionSubscriptionErrorFrameType defines model for SessionSubscriptionErrorFrame.Type.
+type SessionSubscriptionErrorFrameType string
 
 // SessionSummary defines model for SessionSummary.
 type SessionSummary struct {
@@ -1244,12 +1341,13 @@ type SubmitInputResponse struct {
 
 // SubscribeSessionFrame defines model for SubscribeSessionFrame.
 type SubscribeSessionFrame struct {
-	AfterEpoch *string                   `json:"afterEpoch,omitempty"`
-	AfterSeq   *int64                    `json:"afterSeq,omitempty"`
-	NodeId     string                    `json:"nodeId"`
-	SessionId  string                    `json:"sessionId"`
-	SubId      string                    `json:"subId"`
-	Type       SubscribeSessionFrameType `json:"type"`
+	AfterEpoch   *string                   `json:"afterEpoch,omitempty"`
+	AfterSeq     *int64                    `json:"afterSeq,omitempty"`
+	HistoryPages *bool                     `json:"historyPages,omitempty"`
+	NodeId       string                    `json:"nodeId"`
+	SessionId    string                    `json:"sessionId"`
+	SubId        string                    `json:"subId"`
+	Type         SubscribeSessionFrameType `json:"type"`
 }
 
 // SubscribeSessionFrameType defines model for SubscribeSessionFrame.Type.
@@ -1904,6 +2002,40 @@ func (t *WSClientFrame) MergeUnsubscribeSessionFrame(v UnsubscribeSessionFrame) 
 	return err
 }
 
+// AsSessionHistoryAckFrame returns the union data inside the WSClientFrame as a SessionHistoryAckFrame
+func (t WSClientFrame) AsSessionHistoryAckFrame() (SessionHistoryAckFrame, error) {
+	var body SessionHistoryAckFrame
+	err := runtime.JSONUnmarshal(t.union, &body)
+	return body, err
+}
+
+// FromSessionHistoryAckFrame overwrites any union data inside the WSClientFrame as the provided SessionHistoryAckFrame
+func (t *WSClientFrame) FromSessionHistoryAckFrame(v SessionHistoryAckFrame) error {
+	b, err := runtime.JSONMarshal(v)
+	if err != nil {
+		return err
+	}
+	b, err = runtime.JSONMerge(b, []byte(`{"type":"session.history_ack"}`))
+	t.union = b
+	return err
+}
+
+// MergeSessionHistoryAckFrame performs a merge with any union data inside the WSClientFrame, using the provided SessionHistoryAckFrame
+func (t *WSClientFrame) MergeSessionHistoryAckFrame(v SessionHistoryAckFrame) error {
+	b, err := runtime.JSONMarshal(v)
+	if err != nil {
+		return err
+	}
+	b, err = runtime.JSONMerge(b, []byte(`{"type":"session.history_ack"}`))
+	if err != nil {
+		return err
+	}
+
+	merged, err := runtime.JSONMerge(t.union, b)
+	t.union = merged
+	return err
+}
+
 func (t WSClientFrame) Discriminator() (string, error) {
 	var discriminator struct {
 		Discriminator string `json:"type"`
@@ -1918,6 +2050,8 @@ func (t WSClientFrame) ValueByDiscriminator() (any, error) {
 		return nil, err
 	}
 	switch discriminator {
+	case "session.history_ack":
+		return t.AsSessionHistoryAckFrame()
 	case "subscribe.session":
 		return t.AsSubscribeSessionFrame()
 	case "subscribe.shell":
@@ -2075,6 +2209,40 @@ func (t *WSServerFrame) MergeSessionSnapshotFrame(v SessionSnapshotFrame) error 
 	return err
 }
 
+// AsSessionHistoryFrame returns the union data inside the WSServerFrame as a SessionHistoryFrame
+func (t WSServerFrame) AsSessionHistoryFrame() (SessionHistoryFrame, error) {
+	var body SessionHistoryFrame
+	err := runtime.JSONUnmarshal(t.union, &body)
+	return body, err
+}
+
+// FromSessionHistoryFrame overwrites any union data inside the WSServerFrame as the provided SessionHistoryFrame
+func (t *WSServerFrame) FromSessionHistoryFrame(v SessionHistoryFrame) error {
+	b, err := runtime.JSONMarshal(v)
+	if err != nil {
+		return err
+	}
+	b, err = runtime.JSONMerge(b, []byte(`{"type":"session.history"}`))
+	t.union = b
+	return err
+}
+
+// MergeSessionHistoryFrame performs a merge with any union data inside the WSServerFrame, using the provided SessionHistoryFrame
+func (t *WSServerFrame) MergeSessionHistoryFrame(v SessionHistoryFrame) error {
+	b, err := runtime.JSONMarshal(v)
+	if err != nil {
+		return err
+	}
+	b, err = runtime.JSONMerge(b, []byte(`{"type":"session.history"}`))
+	if err != nil {
+		return err
+	}
+
+	merged, err := runtime.JSONMerge(t.union, b)
+	t.union = merged
+	return err
+}
+
 // AsSessionEventsFrame returns the union data inside the WSServerFrame as a SessionEventsFrame
 func (t WSServerFrame) AsSessionEventsFrame() (SessionEventsFrame, error) {
 	var body SessionEventsFrame
@@ -2143,6 +2311,40 @@ func (t *WSServerFrame) MergeSessionResyncRequiredFrame(v SessionResyncRequiredF
 	return err
 }
 
+// AsSessionSubscriptionErrorFrame returns the union data inside the WSServerFrame as a SessionSubscriptionErrorFrame
+func (t WSServerFrame) AsSessionSubscriptionErrorFrame() (SessionSubscriptionErrorFrame, error) {
+	var body SessionSubscriptionErrorFrame
+	err := runtime.JSONUnmarshal(t.union, &body)
+	return body, err
+}
+
+// FromSessionSubscriptionErrorFrame overwrites any union data inside the WSServerFrame as the provided SessionSubscriptionErrorFrame
+func (t *WSServerFrame) FromSessionSubscriptionErrorFrame(v SessionSubscriptionErrorFrame) error {
+	b, err := runtime.JSONMarshal(v)
+	if err != nil {
+		return err
+	}
+	b, err = runtime.JSONMerge(b, []byte(`{"type":"session.subscription_error"}`))
+	t.union = b
+	return err
+}
+
+// MergeSessionSubscriptionErrorFrame performs a merge with any union data inside the WSServerFrame, using the provided SessionSubscriptionErrorFrame
+func (t *WSServerFrame) MergeSessionSubscriptionErrorFrame(v SessionSubscriptionErrorFrame) error {
+	b, err := runtime.JSONMarshal(v)
+	if err != nil {
+		return err
+	}
+	b, err = runtime.JSONMerge(b, []byte(`{"type":"session.subscription_error"}`))
+	if err != nil {
+		return err
+	}
+
+	merged, err := runtime.JSONMerge(t.union, b)
+	t.union = merged
+	return err
+}
+
 func (t WSServerFrame) Discriminator() (string, error) {
 	var discriminator struct {
 		Discriminator string `json:"type"`
@@ -2161,10 +2363,14 @@ func (t WSServerFrame) ValueByDiscriminator() (any, error) {
 		return t.AsNodeStatusFrame()
 	case "session.events":
 		return t.AsSessionEventsFrame()
+	case "session.history":
+		return t.AsSessionHistoryFrame()
 	case "session.resync_required":
 		return t.AsSessionResyncRequiredFrame()
 	case "session.snapshot":
 		return t.AsSessionSnapshotFrame()
+	case "session.subscription_error":
+		return t.AsSessionSubscriptionErrorFrame()
 	case "shell.delta":
 		return t.AsShellDeltaFrame()
 	case "shell.snapshot":
@@ -2225,6 +2431,9 @@ type ServerInterface interface {
 	// UpdateQueuedMessage Edit a queued message text (increments version without altering intakeCommandId)
 	// (PATCH /api/nodes/{nodeId}/sessions/{id}/queue/{msgId})
 	UpdateQueuedMessage(w http.ResponseWriter, r *http.Request, nodeId NodeId, id SessionId, msgId MessageId)
+	// RestartSession Replace the CLI with the current project roots while preserving the queue pause setting
+	// (POST /api/nodes/{nodeId}/sessions/{id}/restart)
+	RestartSession(w http.ResponseWriter, r *http.Request, nodeId NodeId, id SessionId)
 	// StopSession Immediately pause queue, revoke active launch, and interrupt active turn
 	// (POST /api/nodes/{nodeId}/sessions/{id}/stop)
 	StopSession(w http.ResponseWriter, r *http.Request, nodeId NodeId, id SessionId)
@@ -2314,6 +2523,12 @@ func (_ Unimplemented) DeleteQueuedMessage(w http.ResponseWriter, r *http.Reques
 // UpdateQueuedMessage Edit a queued message text (increments version without altering intakeCommandId)
 // (PATCH /api/nodes/{nodeId}/sessions/{id}/queue/{msgId})
 func (_ Unimplemented) UpdateQueuedMessage(w http.ResponseWriter, r *http.Request, nodeId NodeId, id SessionId, msgId MessageId) {
+	w.WriteHeader(http.StatusNotImplemented)
+}
+
+// RestartSession Replace the CLI with the current project roots while preserving the queue pause setting
+// (POST /api/nodes/{nodeId}/sessions/{id}/restart)
+func (_ Unimplemented) RestartSession(w http.ResponseWriter, r *http.Request, nodeId NodeId, id SessionId) {
 	w.WriteHeader(http.StatusNotImplemented)
 }
 
@@ -2954,6 +3169,41 @@ func (siw *ServerInterfaceWrapper) UpdateQueuedMessage(w http.ResponseWriter, r 
 	handler.ServeHTTP(w, r)
 }
 
+// RestartSession operation middleware
+func (siw *ServerInterfaceWrapper) RestartSession(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "nodeId" -------------
+	var nodeId NodeId
+
+	err = runtime.BindStyledParameterWithOptions("simple", "nodeId", chi.URLParam(r, "nodeId"), &nodeId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: r.URL.RawPath == ""})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "nodeId", Err: err})
+		return
+	}
+
+	// ------------- Path parameter "id" -------------
+	var id SessionId
+
+	err = runtime.BindStyledParameterWithOptions("simple", "id", chi.URLParam(r, "id"), &id, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: r.URL.RawPath == ""})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "id", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.RestartSession(w, r, nodeId, id)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
 // StopSession operation middleware
 func (siw *ServerInterfaceWrapper) StopSession(w http.ResponseWriter, r *http.Request) {
 
@@ -3201,6 +3451,9 @@ func HandlerWithOptions(si ServerInterface, options ChiServerOptions) http.Handl
 		r.Post(options.BaseURL+"/api/nodes/{nodeId}/sessions/{id}/stop", wrapper.StopSession)
 	})
 	r.Group(func(r chi.Router) {
+		r.Post(options.BaseURL+"/api/nodes/{nodeId}/sessions/{id}/restart", wrapper.RestartSession)
+	})
+	r.Group(func(r chi.Router) {
 		r.Post(options.BaseURL+"/api/nodes/{nodeId}/sessions/{id}/dialogs/{requestId}", wrapper.RespondDialog)
 	})
 	r.Group(func(r chi.Router) {
@@ -3338,6 +3591,20 @@ func (response CreateSession401JSONResponse) VisitCreateSessionResponse(w http.R
 	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CreateSession404JSONResponse struct{ NotFoundJSONResponse }
+
+func (response CreateSession404JSONResponse) VisitCreateSessionResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.NotFoundJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(404)
 	_, err := buf.WriteTo(w)
 	return err
 }
@@ -3976,6 +4243,20 @@ func (response SubmitInput409JSONResponse) VisitSubmitInputResponse(w http.Respo
 	return err
 }
 
+type SubmitInput413JSONResponse struct{ PayloadTooLargeJSONResponse }
+
+func (response SubmitInput413JSONResponse) VisitSubmitInputResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.PayloadTooLargeJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(413)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
 type SubmitInput502JSONResponse struct {
 	PeerOutcomeUncertainJSONResponse
 }
@@ -4484,6 +4765,20 @@ func (response UpdateQueuedMessage409JSONResponse) VisitUpdateQueuedMessageRespo
 	return err
 }
 
+type UpdateQueuedMessage413JSONResponse struct{ PayloadTooLargeJSONResponse }
+
+func (response UpdateQueuedMessage413JSONResponse) VisitUpdateQueuedMessageResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.PayloadTooLargeJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(413)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
 type UpdateQueuedMessage502JSONResponse struct {
 	PeerOutcomeUncertainJSONResponse
 }
@@ -4503,6 +4798,101 @@ func (response UpdateQueuedMessage502JSONResponse) VisitUpdateQueuedMessageRespo
 type UpdateQueuedMessage503JSONResponse struct{ NodeOfflineJSONResponse }
 
 func (response UpdateQueuedMessage503JSONResponse) VisitUpdateQueuedMessageResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.NodeOfflineJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(503)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type RestartSessionRequestObject struct {
+	NodeId NodeId    `json:"nodeId"`
+	Id     SessionId `json:"id"`
+}
+
+type RestartSessionResponseObject interface {
+	VisitRestartSessionResponse(w http.ResponseWriter) error
+}
+
+type RestartSession200JSONResponse AckResponse
+
+func (response RestartSession200JSONResponse) VisitRestartSessionResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type RestartSession401JSONResponse struct{ UnauthorizedJSONResponse }
+
+func (response RestartSession401JSONResponse) VisitRestartSessionResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnauthorizedJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type RestartSession404JSONResponse struct{ NotFoundJSONResponse }
+
+func (response RestartSession404JSONResponse) VisitRestartSessionResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.NotFoundJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type RestartSession409JSONResponse struct{ ConflictJSONResponse }
+
+func (response RestartSession409JSONResponse) VisitRestartSessionResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ConflictJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(409)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type RestartSession502JSONResponse struct {
+	PeerOutcomeUncertainJSONResponse
+}
+
+func (response RestartSession502JSONResponse) VisitRestartSessionResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.PeerOutcomeUncertainJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(502)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type RestartSession503JSONResponse struct{ NodeOfflineJSONResponse }
+
+func (response RestartSession503JSONResponse) VisitRestartSessionResponse(w http.ResponseWriter) error {
 
 	var buf bytes.Buffer
 	if err := runtime.JSONMarshalWrite(&buf, response.NodeOfflineJSONResponse); err != nil {
@@ -4827,6 +5217,9 @@ type StrictServerInterface interface {
 	// UpdateQueuedMessage Edit a queued message text (increments version without altering intakeCommandId)
 	// (PATCH /api/nodes/{nodeId}/sessions/{id}/queue/{msgId})
 	UpdateQueuedMessage(ctx context.Context, request UpdateQueuedMessageRequestObject) (UpdateQueuedMessageResponseObject, error)
+	// RestartSession Replace the CLI with the current project roots while preserving the queue pause setting
+	// (POST /api/nodes/{nodeId}/sessions/{id}/restart)
+	RestartSession(ctx context.Context, request RestartSessionRequestObject) (RestartSessionResponseObject, error)
 	// StopSession Immediately pause queue, revoke active launch, and interrupt active turn
 	// (POST /api/nodes/{nodeId}/sessions/{id}/stop)
 	StopSession(ctx context.Context, request StopSessionRequestObject) (StopSessionResponseObject, error)
@@ -5271,6 +5664,33 @@ func (sh *strictHandler) UpdateQueuedMessage(w http.ResponseWriter, r *http.Requ
 		sh.options.ResponseErrorHandlerFunc(w, r, err)
 	} else if validResponse, ok := response.(UpdateQueuedMessageResponseObject); ok {
 		if err := validResponse.VisitUpdateQueuedMessageResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// RestartSession operation middleware
+func (sh *strictHandler) RestartSession(w http.ResponseWriter, r *http.Request, nodeId NodeId, id SessionId) {
+	var request RestartSessionRequestObject
+
+	request.NodeId = nodeId
+	request.Id = id
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.RestartSession(ctx, request.(RestartSessionRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "RestartSession")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(RestartSessionResponseObject); ok {
+		if err := validResponse.VisitRestartSessionResponse(w); err != nil {
 			sh.options.ResponseErrorHandlerFunc(w, r, err)
 		}
 	} else if response != nil {

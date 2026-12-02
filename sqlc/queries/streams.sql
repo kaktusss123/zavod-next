@@ -1,4 +1,4 @@
--- name: UpsertStream :exec
+-- name: UpsertStream :one
 INSERT INTO streams (
     id, session_id, parent_stream_id, parent_tool_call_id, role,
     title, harness, model_id, status, started_at, finished_at
@@ -14,7 +14,17 @@ ON CONFLICT(id) DO UPDATE SET
     harness = excluded.harness,
     model_id = excluded.model_id,
     status = excluded.status,
-    finished_at = excluded.finished_at;
+    finished_at = excluded.finished_at
+WHERE streams.session_id = excluded.session_id
+  AND (streams.parent_stream_id IS NOT excluded.parent_stream_id
+    OR streams.parent_tool_call_id IS NOT excluded.parent_tool_call_id
+    OR streams.role IS NOT excluded.role
+    OR streams.title IS NOT excluded.title
+    OR streams.harness IS NOT excluded.harness
+    OR streams.model_id IS NOT excluded.model_id
+    OR streams.status IS NOT excluded.status
+    OR streams.finished_at IS NOT excluded.finished_at)
+RETURNING *;
 
 -- name: ListStreamsBySession :many
 SELECT id, session_id, parent_stream_id, parent_tool_call_id, role,
@@ -22,6 +32,29 @@ SELECT id, session_id, parent_stream_id, parent_tool_call_id, role,
 FROM streams
 WHERE session_id = ?
 ORDER BY started_at ASC, id ASC;
+
+-- name: GetSubagentStreamStatus :one
+SELECT status
+FROM streams
+WHERE session_id = ? AND id = ? AND role = 'subagent';
+
+-- name: UpdateSubagentStreamStatus :one
+UPDATE streams
+SET status = ?, finished_at = ?
+WHERE session_id = ? AND id = ? AND role = 'subagent'
+RETURNING *;
+
+-- name: InterruptSubagentStream :one
+UPDATE streams
+SET status = 'interrupted', finished_at = ?
+WHERE session_id = ? AND id = ? AND role = 'subagent' AND status = 'running'
+RETURNING *;
+
+-- name: InterruptRunningSubagents :many
+UPDATE streams
+SET status = 'interrupted', finished_at = ?
+WHERE role = 'subagent' AND status = 'running'
+RETURNING *;
 
 -- name: InsertStreamEvent :exec
 INSERT INTO stream_events (
@@ -48,3 +81,108 @@ FROM stream_events
 WHERE session_id = ? AND seq > ?
 ORDER BY seq ASC
 LIMIT ?;
+
+-- name: GetMessageEventTurnByAttempt :one
+SELECT stream_id, turn_id, payload_json
+FROM stream_events
+WHERE session_id = ?
+  AND kind = 'message'
+  AND CAST(json_extract(payload_json, '$.deliveryAttemptId') AS TEXT) = CAST(sqlc.arg(attempt_id) AS TEXT)
+ORDER BY seq DESC
+LIMIT 1;
+
+-- name: ListSubagentTurnsAheadOfLifecycle :many
+SELECT native.seq, native.session_id, native.stream_id, native.turn_id, native.created_at,
+       CAST(json_extract(native.payload_json, '$.status') AS TEXT) AS status
+FROM streams child
+JOIN stream_events native ON native.seq = (
+    SELECT event.seq
+    FROM stream_events event
+    WHERE event.stream_id = child.id
+      AND event.session_id = child.session_id
+      AND event.kind = 'turn'
+      AND event.turn_id <> ''
+      AND CASE WHEN json_valid(event.payload_json) THEN
+          json_extract(event.payload_json, '$.deliveryAttemptId') IS NULL
+          AND json_extract(event.payload_json, '$.status') IN ('started', 'completed', 'interrupted', 'failed')
+      ELSE 0 END
+    ORDER BY event.seq DESC
+    LIMIT 1
+)
+WHERE child.role = 'subagent'
+  AND child.status <> CASE json_extract(native.payload_json, '$.status')
+    WHEN 'started' THEN 'running'
+    ELSE json_extract(native.payload_json, '$.status')
+  END
+  AND native.seq > coalesce((
+    SELECT event.seq
+    FROM stream_events event
+    WHERE event.stream_id = child.id
+      AND event.session_id = child.session_id
+      AND event.kind = 'stream'
+    ORDER BY event.seq DESC
+    LIMIT 1
+  ), 0)
+ORDER BY native.seq;
+
+-- name: GetLatestSubagentTurnToInterrupt :one
+WITH last_started AS (
+    SELECT session_id, stream_id, turn_id
+    FROM stream_events
+    WHERE session_id = sqlc.arg(session_id)
+      AND stream_id = sqlc.arg(stream_id)
+      AND turn_id <> ''
+      AND kind = 'turn'
+      AND json_extract(payload_json, '$.deliveryAttemptId') IS NULL
+      AND json_extract(payload_json, '$.status') = 'started'
+    ORDER BY seq DESC
+    LIMIT 1
+)
+SELECT started.turn_id
+FROM last_started started
+WHERE NOT EXISTS (
+    SELECT 1
+    FROM stream_events terminal
+    WHERE terminal.session_id = started.session_id
+      AND terminal.stream_id = started.stream_id
+      AND terminal.turn_id = started.turn_id
+      AND terminal.kind = 'turn'
+      AND json_extract(terminal.payload_json, '$.deliveryAttemptId') IS NULL
+      AND json_extract(terminal.payload_json, '$.status') IN ('completed', 'interrupted', 'failed', 'uncertain')
+);
+
+-- name: GetLatestRootTurnToInterrupt :one
+WITH last_turn AS (
+    SELECT turn_id
+    FROM stream_events
+    WHERE session_id = sqlc.arg(session_id)
+      AND stream_id = sqlc.arg(stream_id)
+      AND turn_id <> ''
+      AND kind = 'message'
+      AND json_extract(payload_json, '$.role') = 'user'
+      AND json_extract(payload_json, '$.deliveryAttemptId') IS NOT NULL
+    ORDER BY seq DESC
+    LIMIT 1
+)
+SELECT se.turn_id
+FROM stream_events se
+WHERE se.session_id = sqlc.arg(session_id)
+  AND se.stream_id = sqlc.arg(stream_id)
+  AND se.turn_id = (SELECT last_turn.turn_id FROM last_turn)
+  AND se.kind = 'turn'
+  AND json_extract(se.payload_json, '$.status') = 'started'
+  AND (
+      json_extract(se.payload_json, '$.deliveryAttemptId') IS NULL
+      OR json_extract(se.payload_json, '$.deliveryState') = 'delivered'
+  )
+  AND NOT EXISTS (
+      SELECT 1
+      FROM stream_events terminal
+      WHERE terminal.session_id = se.session_id
+        AND terminal.stream_id = se.stream_id
+        AND terminal.turn_id = se.turn_id
+        AND terminal.kind = 'turn'
+        AND json_extract(terminal.payload_json, '$.deliveryAttemptId') IS NULL
+        AND json_extract(terminal.payload_json, '$.status') IN ('completed', 'interrupted', 'failed', 'uncertain')
+  )
+LIMIT 1;

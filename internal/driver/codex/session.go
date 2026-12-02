@@ -17,7 +17,9 @@ var _ domain.DriverSession = (*Session)(nil)
 
 type pendingDialog struct {
 	rawID  json.RawMessage
+	idKey  string
 	method string
+	params json.RawMessage
 }
 
 type toolCallSnapshot struct {
@@ -29,50 +31,66 @@ type toolCallSnapshot struct {
 	output   string
 }
 
+type childTurnError struct {
+	turnID string
+	err    turnErrorWire
+}
+
 // Session implements domain.DriverSession backed by a Codex app-server stdio process.
 type Session struct {
 	cfg  Config
 	spec domain.LaunchSpec
 	sink domain.DriverEventSink
 
-	tr      atomic.Pointer[transport.JsonRpcStdioTransport]
-	started atomic.Bool
+	tr atomic.Pointer[transport.JsonRpcStdioTransport]
 
 	metaMu          sync.RWMutex
 	nativeSessionID string
 	modelID         string
+	closeReasonErr  error
 
-	// turnMu protects turn/stop coordination and is NEVER held across stdio I/O.
-	turnMu             sync.Mutex
-	turnSeq            uint64
-	turnInFlight       bool
-	activeTurnID       string
-	interruptRequested bool
-	interruptSent      bool
-	escalationCancel   context.CancelFunc
+	// turnMu protects turn/stop coordination and turn ID mapping; NEVER held across stdio I/O.
+	turnMu                sync.Mutex
+	turnSeq               uint64
+	turnInFlight          bool
+	activeTurnID          string
+	activeTurnError       *turnErrorWire
+	pendingLocalTurnID    string
+	nativeTurnToCanonical map[string]string
+	turnStateCh           chan struct{}
+	interruptSent         bool
+	interruptDone         chan struct{}
+	interruptErr          error
 
-	// eventMu protects stream routing, dialogs, tool call accumulators, and token usage.
-	eventMu        sync.Mutex
-	streamByThread map[string]string
-	pendingDialogs map[string]pendingDialog
-	toolCalls      map[string]*toolCallSnapshot
-	turnUsage      map[string]*domain.TokenUsage
+	// eventMu protects stream routing, dialogs, tool calls, usage, and child turn errors.
+	eventMu         sync.Mutex
+	streamByThread  map[string]string
+	subagentStreams map[string]domain.Stream
+	childTurnErrors map[string]childTurnError
+	pendingDialogs  map[string]pendingDialog
+	pendingByRPCID  map[string]string
+	toolCalls       map[string]*toolCallSnapshot
+	turnUsage       map[string]*domain.TokenUsage
 
-	bgWG      sync.WaitGroup
 	closeOnce sync.Once
 	closeCh   chan struct{}
 }
 
 func newSession(cfg Config, spec domain.LaunchSpec, sink domain.DriverEventSink) *Session {
 	return &Session{
-		cfg:            cfg,
-		spec:           spec,
-		sink:           sink,
-		streamByThread: make(map[string]string),
-		pendingDialogs: make(map[string]pendingDialog),
-		toolCalls:      make(map[string]*toolCallSnapshot),
-		turnUsage:      make(map[string]*domain.TokenUsage),
-		closeCh:        make(chan struct{}),
+		cfg:                   cfg,
+		spec:                  spec,
+		sink:                  sink,
+		nativeTurnToCanonical: make(map[string]string),
+		turnStateCh:           make(chan struct{}),
+		streamByThread:        make(map[string]string),
+		subagentStreams:       make(map[string]domain.Stream),
+		childTurnErrors:       make(map[string]childTurnError),
+		pendingDialogs:        make(map[string]pendingDialog),
+		pendingByRPCID:        make(map[string]string),
+		toolCalls:             make(map[string]*toolCallSnapshot),
+		turnUsage:             make(map[string]*domain.TokenUsage),
+		closeCh:               make(chan struct{}),
 	}
 }
 
@@ -139,29 +157,48 @@ func (s *Session) SendInput(ctx context.Context, input domain.TurnInput, guard d
 	modelID := s.modelID
 	s.metaMu.RUnlock()
 
-	approvalPolicy, _, policy := resolveApprovalAndSandbox(s.spec.PermissionMode, s.spec.WorkspaceDir, s.spec.Projects)
-	params := turnStartParams{
-		ThreadID:            threadID,
-		ClientUserMessageID: input.TurnID,
-		Input:               buildUserInputs(input, s.spec.WorkspaceDir),
-		Cwd:                 s.spec.WorkspaceDir,
-		ApprovalPolicy:      approvalPolicy,
-		SandboxPolicy:       policy,
-		Model:               modelID,
-		Effort:              s.spec.ThinkingLevel,
+	params := newTurnStartParams(s.spec, []userInput{}, threadID, input.TurnID, modelID)
+	budget, err := newInputFrameBudget("turn/start", params, s.cfg.MaxFrameBytes)
+	if err == nil {
+		params.Input, err = buildUserInputs(input, s.spec.WorkspaceDir, budget)
+	}
+	if err != nil {
+		return domain.DeliveryOutcome{
+			State:     domain.DeliveryStateNotSent,
+			ErrorCode: classifyWriteErrCode(err),
+			Err:       err,
+		}
 	}
 
-	seq := s.beginTurnLaunch()
-	res := tr.Call(ctx, "turn/start", params, guard.BeforeWrite)
+	seq, err := s.beginTurnLaunch(input.TurnID)
+	if err != nil {
+		code := "turn_in_flight"
+		if errors.Is(err, transport.ErrTransportClosed) {
+			code = "transport_closed"
+		}
+		return domain.DeliveryOutcome{
+			State:     domain.DeliveryStateNotSent,
+			ErrorCode: code,
+			Err:       err,
+		}
+	}
+	res := tr.CallGuarded(ctx, "turn/start", params, guard)
 	if res.Err != nil {
-		s.abortTurnLaunch(seq)
-		return classifyCallFailure(res)
+		outcome := classifyCallFailure(res)
+		if outcome.State == domain.DeliveryStateNotSent {
+			s.abortTurnLaunch(seq)
+		}
+		return outcome
 	}
 
 	var resp turnStartResponse
-	if len(res.Result) > 0 && json.Unmarshal(res.Result, &resp) == nil && resp.Turn.ID != "" {
-		s.onTurnIDObserved(resp.Turn.ID)
+	if err := json.Unmarshal(res.Result, &resp); err != nil || resp.Turn.ID == "" {
+		// The request was written, so a missing turn ID cannot prove it was rejected.
+		err := errors.New("invalid turn/start response: expected a nonempty string turn.id")
+		s.triggerBackgroundClose(err)
+		return domain.DeliveryOutcome{State: domain.DeliveryStateUncertain, ErrorCode: "invalid_response", Err: err}
 	}
+	s.observeTurnID(resp.Turn.ID, seq)
 
 	return domain.DeliveryOutcome{State: domain.DeliveryStateDelivered}
 }
@@ -188,16 +225,42 @@ func (s *Session) Steer(ctx context.Context, input domain.TurnInput, guard domai
 		}
 	}
 
-	params := turnSteerParams{
-		ThreadID:            s.NativeSessionID(),
-		ClientUserMessageID: input.TurnID,
-		Input:               buildUserInputs(input, s.spec.WorkspaceDir),
-		ExpectedTurnID:      expectedTurnID,
+	if len(expectedTurnID) > maxNativeInputIDBytes {
+		return domain.DeliveryOutcome{
+			State:     domain.DeliveryStateNotSent,
+			ErrorCode: "invalid_turn_id",
+			Err:       fmt.Errorf("codex turn ID exceeds %d bytes", maxNativeInputIDBytes),
+		}
 	}
 
-	res := tr.Call(ctx, "turn/steer", params, guard.BeforeWrite)
+	params := turnSteerParams{
+		ThreadID:            s.NativeSessionID(),
+		ClientUserMessageID: guard.DeliveryAttemptID,
+		Input:               []userInput{},
+		ExpectedTurnID:      expectedTurnID,
+	}
+	budget, err := newInputFrameBudget("turn/steer", params, s.cfg.MaxFrameBytes)
+	if err == nil {
+		params.Input, err = buildUserInputs(input, s.spec.WorkspaceDir, budget)
+	}
+	if err != nil {
+		return domain.DeliveryOutcome{
+			State:     domain.DeliveryStateNotSent,
+			ErrorCode: classifyWriteErrCode(err),
+			Err:       err,
+		}
+	}
+
+	res := tr.CallGuarded(ctx, "turn/steer", params, guard)
 	if res.Err != nil {
 		return classifyCallFailure(res)
+	}
+	var resp struct {
+		TurnID string `json:"turnId"`
+	}
+	if err := json.Unmarshal(res.Result, &resp); err != nil || resp.TurnID != expectedTurnID {
+		err := errors.New("invalid turn/steer response: expected matching turnId")
+		return domain.DeliveryOutcome{State: domain.DeliveryStateUncertain, ErrorCode: "invalid_response", Err: err}
 	}
 	return domain.DeliveryOutcome{State: domain.DeliveryStateDelivered}
 }
@@ -224,7 +287,7 @@ func (s *Session) RespondDialog(ctx context.Context, requestID string, answer []
 		}
 	}
 
-	resultPayload, err := buildDialogResponse(dlg.method, answer)
+	resultPayload, err := buildDialogResponse(dlg, answer)
 	if err != nil {
 		return domain.DeliveryOutcome{
 			State:     domain.DeliveryStateNotSent,
@@ -233,12 +296,30 @@ func (s *Session) RespondDialog(ctx context.Context, requestID string, answer []
 		}
 	}
 
-	written, err := tr.Respond(ctx, dlg.rawID, resultPayload, guard.BeforeWrite)
+	withWriteAttempt := guard.WithWriteAttempt
+	guard.WithWriteAttempt = func(write func()) error {
+		// Native resolution can race with a response waiting for writable stdin.
+		s.eventMu.Lock()
+		defer s.eventMu.Unlock()
+		if _, ok := s.pendingDialogs[requestID]; !ok {
+			return domain.ErrNotFound
+		}
+		if withWriteAttempt != nil {
+			return withWriteAttempt(write)
+		}
+		write()
+		return nil
+	}
+	written, err := tr.RespondGuarded(ctx, dlg.rawID, resultPayload, guard)
 	if err != nil {
 		if !written {
+			code := classifyWriteErrCode(err)
+			if errors.Is(err, domain.ErrNotFound) {
+				code = "dialog_not_found"
+			}
 			return domain.DeliveryOutcome{
 				State:     domain.DeliveryStateNotSent,
-				ErrorCode: classifyWriteErrCode(err),
+				ErrorCode: code,
 				Err:       err,
 			}
 		}
@@ -251,97 +332,127 @@ func (s *Session) RespondDialog(ctx context.Context, requestID string, answer []
 
 	s.eventMu.Lock()
 	delete(s.pendingDialogs, requestID)
+	if s.pendingByRPCID[dlg.idKey] == requestID {
+		delete(s.pendingByRPCID, dlg.idKey)
+	}
 	s.eventMu.Unlock()
 
 	return domain.DeliveryOutcome{State: domain.DeliveryStateDelivered}
 }
 
-// StopTurn interrupts the active turn without blocking on SendInput.
-// If turn/start has not yielded a turnId yet, StopTurn records the interrupt
-// intent and immediately dispatches turn/interrupt once turnId arrives (or
-// escalates by closing the process after InterruptTimeout).
+// StopTurn waits for a pending turn ID and then sends turn/interrupt.
+// It stops waiting when the turn ends, the session closes, or the interrupt
+// context expires. The engine can close the process if the interrupt fails.
 func (s *Session) StopTurn(ctx context.Context) error {
 	tr := s.tr.Load()
 	if tr == nil {
 		return nil
 	}
 
-	s.turnMu.Lock()
-	turnID := s.activeTurnID
-	inFlight := s.turnInFlight
-	alreadySent := s.interruptSent
-	seq := s.turnSeq
+	waitCtx := ctx
+	var cancelWait context.CancelFunc
+	if s.cfg.InterruptTimeout > 0 {
+		waitCtx, cancelWait = context.WithTimeout(ctx, s.cfg.InterruptTimeout)
+		defer cancelWait()
+	}
 
-	if turnID != "" {
-		s.interruptRequested = true
-		if alreadySent {
+	for {
+		s.turnMu.Lock()
+		turnID := s.activeTurnID
+		inFlight := s.turnInFlight
+		alreadySent := s.interruptSent
+		doneCh := s.interruptDone
+
+		if turnID != "" {
+			if alreadySent {
+				s.turnMu.Unlock()
+				if doneCh == nil {
+					return nil
+				}
+				select {
+				case <-doneCh:
+					s.turnMu.Lock()
+					err := s.interruptErr
+					s.turnMu.Unlock()
+					return err
+				case <-waitCtx.Done():
+					return waitCtx.Err()
+				case <-s.closeCh:
+					return transport.ErrTransportClosed
+				case <-tr.Done():
+					return transport.ErrTransportClosed
+				}
+			}
+
+			done := make(chan struct{})
+			s.interruptSent = true
+			s.interruptDone = done
+			s.interruptErr = nil
+			s.turnMu.Unlock()
+
+			err := s.sendTurnInterrupt(waitCtx, tr, turnID)
+
+			s.turnMu.Lock()
+			s.interruptErr = err
+			close(done)
+			s.turnMu.Unlock()
+			return err
+		}
+
+		if !inFlight {
 			s.turnMu.Unlock()
 			return nil
 		}
-		s.interruptSent = true
-		s.cancelEscalationLocked()
-		s.turnMu.Unlock()
-		return s.sendTurnInterrupt(ctx, tr, turnID)
-	}
 
-	if !inFlight {
+		stateCh := s.turnStateCh
 		s.turnMu.Unlock()
-		return nil
-	}
 
-	// Turn is starting but turnId has not arrived yet: record intent and arm escalation.
-	s.interruptRequested = true
-	if s.escalationCancel == nil {
-		escCtx, cancel := context.WithTimeout(context.Background(), s.cfg.InterruptTimeout)
-		s.escalationCancel = cancel
-		s.bgWG.Add(1)
-		go s.runInterruptEscalation(escCtx, seq)
+		select {
+		case <-stateCh:
+		case <-waitCtx.Done():
+			return waitCtx.Err()
+		case <-s.closeCh:
+			return transport.ErrTransportClosed
+		case <-tr.Done():
+			return transport.ErrTransportClosed
+		}
 	}
-	s.turnMu.Unlock()
+}
+
+// Close idempotently terminates the Codex process.
+func (s *Session) Close(ctx context.Context) error {
+	s.signalClosing()
+
+	if tr := s.tr.Load(); tr != nil {
+		return tr.Close(ctx)
+	}
 	return nil
 }
 
-// Close idempotently terminates the Codex process and waits for background helpers.
-func (s *Session) Close(ctx context.Context) error {
-	s.closeOnce.Do(func() {
-		close(s.closeCh)
-		s.turnMu.Lock()
-		s.cancelEscalationLocked()
-		s.turnMu.Unlock()
-	})
-
-	var closeErr error
-	if tr := s.tr.Load(); tr != nil {
-		closeErr = tr.Close(ctx)
-	}
-
-	waitDone := make(chan struct{})
-	go func() {
-		s.bgWG.Wait()
-		close(waitDone)
-	}()
-
-	select {
-	case <-waitDone:
-		return closeErr
-	case <-ctx.Done():
-		if closeErr != nil {
-			return closeErr
-		}
-		return ctx.Err()
-	}
+func (s *Session) signalClosing() {
+	s.closeOnce.Do(func() { close(s.closeCh) })
 }
 
-func (s *Session) beginTurnLaunch() uint64 {
+func (s *Session) beginTurnLaunch(localTurnID string) (uint64, error) {
 	s.turnMu.Lock()
 	defer s.turnMu.Unlock()
+	select {
+	case <-s.closeCh:
+		return 0, transport.ErrTransportClosed
+	default:
+	}
+	if s.turnInFlight {
+		return 0, domain.ErrConflict
+	}
 	s.turnSeq++
 	s.turnInFlight = true
 	s.activeTurnID = ""
-	s.interruptRequested = false
+	s.pendingLocalTurnID = localTurnID
 	s.interruptSent = false
-	s.cancelEscalationLocked()
-	return s.turnSeq
+	s.interruptDone = nil
+	s.interruptErr = nil
+	s.notifyTurnStateLocked()
+	return s.turnSeq, nil
 }
 
 func (s *Session) abortTurnLaunch(seq uint64) {
@@ -350,93 +461,72 @@ func (s *Session) abortTurnLaunch(seq uint64) {
 	if s.turnSeq != seq || s.activeTurnID != "" {
 		return
 	}
-	s.turnInFlight = false
-	s.interruptRequested = false
-	s.interruptSent = false
-	s.cancelEscalationLocked()
+	s.clearTurnLocked()
 }
 
-func (s *Session) onTurnIDObserved(turnID string) {
-	if turnID == "" {
-		return
-	}
-
-	s.turnMu.Lock()
-	s.turnInFlight = true
-	if s.activeTurnID == "" {
-		s.activeTurnID = turnID
-	}
-	shouldInterrupt := s.interruptRequested && !s.interruptSent
-	if shouldInterrupt {
-		s.interruptSent = true
-		s.cancelEscalationLocked()
-	}
-	targetTurnID := s.activeTurnID
-	s.turnMu.Unlock()
-
-	if shouldInterrupt {
-		tr := s.tr.Load()
-		if tr == nil {
-			return
-		}
-		s.bgWG.Add(1)
-		go func() {
-			defer s.bgWG.Done()
-			intCtx, cancel := context.WithTimeout(context.Background(), s.cfg.InterruptTimeout)
-			defer cancel()
-			_ = s.sendTurnInterrupt(intCtx, tr, targetTurnID)
-		}()
-	}
-}
-
-func (s *Session) onRootTurnCompleted(turnID string) {
+// A nonzero generation binds a response to the turn/start call that produced it.
+// A notification can establish the ID for the one pending start, but cannot reuse
+// an ID that was already bound to another turn.
+func (s *Session) observeTurnID(turnID string, generation uint64) bool {
 	s.turnMu.Lock()
 	defer s.turnMu.Unlock()
-	if s.activeTurnID == "" || s.activeTurnID == turnID {
-		s.turnInFlight = false
-		s.activeTurnID = ""
-		s.interruptRequested = false
-		s.interruptSent = false
-		s.cancelEscalationLocked()
-	}
+	return s.observeTurnIDLocked(turnID, generation)
 }
 
-func (s *Session) cancelEscalationLocked() {
-	if s.escalationCancel != nil {
-		s.escalationCancel()
-		s.escalationCancel = nil
+func (s *Session) observeTurnIDLocked(turnID string, generation uint64) bool {
+	if turnID == "" || !s.turnInFlight || (generation != 0 && generation != s.turnSeq) {
+		return false
 	}
+	if s.activeTurnID != "" {
+		return s.activeTurnID == turnID
+	}
+	if _, seen := s.nativeTurnToCanonical[turnID]; seen {
+		return false
+	}
+	s.activeTurnID = turnID
+	s.nativeTurnToCanonical[turnID] = s.pendingLocalTurnID
+	s.pendingLocalTurnID = ""
+	s.notifyTurnStateLocked()
+	return true
 }
 
-func (s *Session) runInterruptEscalation(escCtx context.Context, seq uint64) {
-	defer s.bgWG.Done()
-
-	tr := s.tr.Load()
-	var trDone <-chan struct{}
-	if tr != nil {
-		trDone = tr.Done()
+func (s *Session) canonicalTurnID(nativeTurnID string) string {
+	if nativeTurnID == "" {
+		return ""
 	}
-
-	select {
-	case <-escCtx.Done():
-		if !errors.Is(escCtx.Err(), context.DeadlineExceeded) {
-			return
-		}
-	case <-s.closeCh:
-		return
-	case <-trDone:
-		return
-	}
-
 	s.turnMu.Lock()
-	stillWedged := s.turnSeq == seq && s.turnInFlight && s.interruptRequested && !s.interruptSent
-	s.turnMu.Unlock()
-
-	if stillWedged && tr != nil {
-		closeCtx, cancel := context.WithTimeout(context.Background(), s.cfg.CloseGrace+time.Second)
-		defer cancel()
-		_ = tr.Close(closeCtx)
+	defer s.turnMu.Unlock()
+	if localID, ok := s.nativeTurnToCanonical[nativeTurnID]; ok && localID != "" {
+		return localID
 	}
+	return nativeTurnID
+}
+
+func (s *Session) onRootTurnCompleted(turnID string) (*turnErrorWire, bool) {
+	s.turnMu.Lock()
+	defer s.turnMu.Unlock()
+	if !s.observeTurnIDLocked(turnID, 0) {
+		return nil, false
+	}
+	turnErr := s.activeTurnError
+	s.clearTurnLocked()
+	return turnErr, true
+}
+
+func (s *Session) clearTurnLocked() {
+	s.turnInFlight = false
+	s.activeTurnID = ""
+	s.activeTurnError = nil
+	s.pendingLocalTurnID = ""
+	s.interruptSent = false
+	s.interruptDone = nil
+	s.interruptErr = nil
+	s.notifyTurnStateLocked()
+}
+
+func (s *Session) notifyTurnStateLocked() {
+	close(s.turnStateCh)
+	s.turnStateCh = make(chan struct{})
 }
 
 func (s *Session) sendTurnInterrupt(ctx context.Context, tr *transport.JsonRpcStdioTransport, turnID string) error {
@@ -477,8 +567,12 @@ func classifyCallFailure(res transport.CallResult) domain.DeliveryOutcome {
 
 func classifyWriteErrCode(err error) string {
 	switch {
+	case errors.Is(err, domain.ErrForbidden):
+		return "forbidden"
+	case errors.Is(err, domain.ErrBadRequest):
+		return "bad_request"
 	case errors.Is(err, domain.ErrPayloadTooLarge):
-		return "payload_too_large"
+		return domain.DeliveryErrorPayloadTooLarge
 	case errors.Is(err, domain.ErrLaunchSuperseded):
 		return "launch_superseded"
 	case errors.Is(err, domain.ErrQueuePaused):

@@ -3,6 +3,7 @@ package integration_test
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -38,9 +39,11 @@ type scriptedDriver struct {
 
 	mu           sync.Mutex
 	sessions     map[string][]*scriptedSession
+	onStart      func()
 	onSend       func(sess *scriptedSession, ctx context.Context, input domain.TurnInput, guard domain.DeliveryGuard) domain.DeliveryOutcome
 	onRespond    func(sess *scriptedSession, ctx context.Context, requestID string, answer []byte, guard domain.DeliveryGuard) domain.DeliveryOutcome
 	onStopTurn   func(sess *scriptedSession, ctx context.Context) error
+	onClose      func(sess *scriptedSession, ctx context.Context) error
 	startCount   atomic.Int32
 	sendCount    atomic.Int32
 	respondCount atomic.Int32
@@ -108,11 +111,15 @@ func (d *scriptedDriver) Start(
 		nativeID:  nativeID,
 		pid:       pid,
 		sink:      sink,
+		projects:  spec.Projects,
 	}
 
 	d.mu.Lock()
 	d.sessions[spec.SessionID] = append(d.sessions[spec.SessionID], sess)
 	d.mu.Unlock()
+	if d.onStart != nil {
+		d.onStart()
+	}
 	return sess, nil
 }
 
@@ -133,6 +140,7 @@ type scriptedSession struct {
 	nativeID  string
 	pid       int
 	sink      domain.DriverEventSink
+	projects  []domain.ProjectRef
 
 	mu            sync.Mutex
 	sentInputs    []domain.TurnInput
@@ -218,7 +226,15 @@ func (s *scriptedSession) StopTurn(ctx context.Context) error {
 	return nil
 }
 
-func (s *scriptedSession) Close(_ context.Context) error {
+func (s *scriptedSession) Close(ctx context.Context) error {
+	s.driver.mu.Lock()
+	hook := s.driver.onClose
+	s.driver.mu.Unlock()
+	if hook != nil {
+		if err := hook(s, ctx); err != nil {
+			return err
+		}
+	}
 	s.mu.Lock()
 	s.closed = true
 	s.mu.Unlock()
@@ -231,6 +247,14 @@ func (s *scriptedSession) inputs() []domain.TurnInput {
 	out := make([]domain.TurnInput, len(s.sentInputs))
 	copy(out, s.sentInputs)
 	return out
+}
+
+func (s *scriptedSession) completeLatestTurn(ctx context.Context, text string) error {
+	inputs := s.inputs()
+	if len(inputs) == 0 {
+		return fmt.Errorf("cannot complete a turn before receiving input")
+	}
+	return s.emitAssistantMessageAndComplete(ctx, inputs[len(inputs)-1].TurnID, text)
 }
 
 func (s *scriptedSession) emitAssistantMessageAndComplete(ctx context.Context, turnID, text string) error {

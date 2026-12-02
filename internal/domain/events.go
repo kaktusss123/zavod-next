@@ -110,6 +110,21 @@ const (
 	TurnStatusUncertain   TurnStatus = "uncertain"
 )
 
+func (s TurnStatus) SubagentStreamStatus() StreamStatus {
+	switch s {
+	case TurnStatusStarted:
+		return StreamStatusRunning
+	case TurnStatusCompleted:
+		return StreamStatusCompleted
+	case TurnStatusInterrupted:
+		return StreamStatusInterrupted
+	case TurnStatusFailed:
+		return StreamStatusFailed
+	default:
+		return ""
+	}
+}
+
 type TurnEventPayload struct {
 	Kind              StreamEventKind `json:"kind"`
 	Status            TurnStatus      `json:"status"`

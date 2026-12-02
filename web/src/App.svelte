@@ -36,10 +36,34 @@
       : undefined,
   );
 
+  let activeNodeName = $derived(activeNode?.name ?? app.session.activeNodeId);
+  let subscriptionError = $derived(app.session.subscriptionError);
   let activeNodeOnline = $derived(
-    app.session.activeNodeId
-      ? app.shell.isNodeOnline(app.session.activeNodeId)
-      : false,
+    activeNode?.state === "online" && subscriptionError !== "node_offline",
+  );
+  let sessionWritable = $derived(
+    activeNodeOnline && !subscriptionError && !app.session.resyncing && app.ws.status === "connected",
+  );
+
+  function subscriptionErrorMessage(): string | null {
+    switch (subscriptionError) {
+      case null:
+        return null;
+      case "node_offline":
+        return `Node ${activeNodeName} is offline. The session will open when the node reconnects.`;
+      case "not_found":
+        return `This session no longer exists on ${activeNodeName}.`;
+      case "connection_unavailable":
+        return "Waiting for the WebSocket to reconnect.";
+      default:
+        return `Could not load the session from ${activeNodeName} (${subscriptionError}).`;
+    }
+  }
+
+  let loadError = $derived(subscriptionErrorMessage());
+  let canRetrySubscription = $derived(
+    loadError && subscriptionError !== "not_found" && subscriptionError !== "node_offline" &&
+      app.ws.status === "connected",
   );
 
   let activeCapabilities = $derived(
@@ -81,72 +105,89 @@
   <main class="flex min-w-0 flex-1 flex-col overflow-hidden">
     {#if app.session.activeNodeId && app.session.activeSessionId}
       {#if app.session.session}
-        <SessionHeader
-          session={app.session.session}
-          sessionStore={app.session}
-          node={activeNode}
-          capabilities={activeCapabilities}
-          {inspectorOpen}
-          onToggleInspector={() => (inspectorOpen = !inspectorOpen)}
-        />
+        {#if loadError && subscriptionError !== "node_offline"}
+          <div class="mx-4 mt-2 flex items-center justify-between gap-2 rounded-md border border-status-danger/30 bg-status-danger-soft px-3 py-2 text-xs text-status-danger">
+            <span role="alert">{loadError}</span>
+            {#if canRetrySubscription}
+              <Button variant="ghost" size="xs" onclick={() => app.session.resubscribe(true)}>Retry session</Button>
+            {/if}
+          </div>
+        {/if}
+        {#key app.session.openGeneration}
+          <SessionHeader
+            session={app.session.session}
+            sessionStore={app.session}
+            node={activeNode}
+            writeEnabled={sessionWritable}
+            capabilities={activeCapabilities}
+            {inspectorOpen}
+            onToggleInspector={() => (inspectorOpen = !inspectorOpen)}
+          />
 
-        <StatusBanners
-          nodeName={activeNode?.name ?? app.session.activeNodeId}
-          nodeOnline={activeNodeOnline}
-          hasUncertain={app.session.hasUncertain}
-          resyncing={app.session.resyncing}
-          lastResyncReason={app.session.lastResyncReason}
-          sandboxRestartRequired={app.session.sandboxRestartRequired}
-          onResync={() => app.session.resubscribe(true)}
-          onOpenWorkspace={handleOpenWorkspace}
-        />
+          <StatusBanners
+            nodeName={activeNodeName ?? app.session.activeNodeId}
+            nodeOnline={activeNodeOnline}
+            hasUncertain={app.session.hasUncertain}
+            resyncing={app.session.resyncing}
+            lastResyncReason={app.session.lastResyncReason}
+            sandboxRestartRequired={app.session.sandboxRestartRequired}
+            restarting={app.session.restarting}
+            restartError={app.session.restartError}
+            onRestart={sessionWritable ? () => void app.session.restart() : undefined}
+            onResync={() => app.session.resubscribe(true)}
+            onOpenWorkspace={handleOpenWorkspace}
+          />
 
-        <div class="min-h-0 flex-1 overflow-hidden">
-          {#if app.session.rootStream}
-            <StreamFeed
-              streamId={app.session.rootStream.id}
-              events={app.session.events}
-              streams={app.session.streams}
-              onInspectSubagent={handleInspectSubagent}
-            />
-          {:else}
-            <div class="flex h-full items-center justify-center text-xs text-text-muted">
-              Session is ready. Send a message below to begin.
-            </div>
-          {/if}
-        </div>
+          <div class="min-h-0 flex-1 overflow-hidden">
+            {#if app.session.rootStream}
+              <StreamFeed
+                streamId={app.session.rootStream.id}
+                events={app.session.events}
+                streams={app.session.streams}
+                onInspectSubagent={handleInspectSubagent}
+              />
+            {:else}
+              <div class="flex h-full items-center justify-center text-xs text-text-muted">
+                Session is ready. Send a message below to begin.
+              </div>
+            {/if}
+          </div>
 
-        <DialogsPanel
-          nodeId={app.session.activeNodeId}
-          sessionId={app.session.session.id}
-          dialogs={app.session.openDialogs}
-          composer={app.composer}
-          nodeOnline={activeNodeOnline}
-        />
+          <DialogsPanel
+            nodeId={app.session.activeNodeId}
+            sessionId={app.session.session.id}
+            dialogs={app.session.openDialogs}
+            composer={app.composer}
+            nodeOnline={sessionWritable}
+          />
 
-        <QueuePanel
-          session={app.session.session}
-          queue={app.session.queue}
-          sessionStore={app.session}
-          nodeOnline={activeNodeOnline}
-        />
+          <QueuePanel
+            session={app.session.session}
+            queue={app.session.queue}
+            sessionStore={app.session}
+            nodeOnline={sessionWritable}
+          />
 
-        <Composer
-          nodeId={app.session.activeNodeId}
-          session={app.session.session}
-          sessionStore={app.session}
-          composer={app.composer}
-          capabilities={activeCapabilities}
-          nodeOnline={activeNodeOnline}
-        />
+          <Composer
+            nodeId={app.session.activeNodeId}
+            session={app.session.session}
+            sessionStore={app.session}
+            composer={app.composer}
+            capabilities={activeCapabilities}
+            nodeOnline={sessionWritable}
+          />
+        {/key}
       {:else}
         <div class="flex flex-1 flex-col items-center justify-center gap-2 text-xs text-text-muted">
-          {#if app.session.loading}
-            <span>Loading session snapshot...</span>
-          {:else if app.session.error}
-            <span class="text-status-danger">{app.session.error}</span>
-          {:else}
-            <span>Waiting for session state...</span>
+          {#if loadError}
+            <span role="alert" class="text-status-danger">{loadError}</span>
+            {#if canRetrySubscription}
+              <Button variant="ghost" size="xs" onclick={() => app.session.resubscribe(true)}>Retry session</Button>
+            {/if}
+          {:else if app.ws.status !== "connected"}
+            <span role="status">Waiting for the WebSocket to reconnect.</span>
+          {:else if app.session.loading}
+            <span role="status">Loading session snapshot...</span>
           {/if}
         </div>
       {/if}
@@ -174,15 +215,17 @@
 
   <!-- Right pane: Collapsible / Expandable Inspector -->
   {#if inspectorOpen && app.session.activeNodeId && app.session.session}
-    <RightInspector
-      session={app.session}
-      nodeOnline={activeNodeOnline}
-      activeTab={inspectorTab}
-      expanded={inspectorExpanded}
-      onTabChange={(tab) => (inspectorTab = tab)}
-      onToggleExpand={() => (inspectorExpanded = !inspectorExpanded)}
-      onClose={() => (inspectorOpen = false)}
-    />
+    {#key app.session.openGeneration}
+      <RightInspector
+        session={app.session}
+        nodeOnline={sessionWritable}
+        activeTab={inspectorTab}
+        expanded={inspectorExpanded}
+        onTabChange={(tab) => (inspectorTab = tab)}
+        onToggleExpand={() => (inspectorExpanded = !inspectorExpanded)}
+        onClose={() => (inspectorOpen = false)}
+      />
+    {/key}
   {/if}
 </div>
 

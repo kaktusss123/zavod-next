@@ -1,6 +1,8 @@
 package engine
 
 import (
+	"context"
+	"sort"
 	"sync"
 
 	"github.com/kaktusss123/zavod-next/internal/domain"
@@ -58,6 +60,12 @@ func (s *shellSubscription) Events() <-chan domain.ShellDelta {
 	return s.events
 }
 
+func (s *shellSubscription) NeedsResync() bool {
+	s.broker.mu.Lock()
+	defer s.broker.mu.Unlock()
+	return s.overflowed && !s.broker.brokerClosed
+}
+
 func (s *shellSubscription) Close() {
 	s.broker.removeShellSub(s.id)
 }
@@ -74,6 +82,9 @@ type sessionSubscription struct {
 	overflowed bool
 	lastSeq    int64
 	pending    []domain.StreamEvent
+
+	cancelHistory context.CancelCauseFunc
+	err           error
 }
 
 func (s *sessionSubscription) Initial() domain.SessionSyncInit {
@@ -86,6 +97,12 @@ func (s *sessionSubscription) Events() <-chan domain.StreamEvent {
 
 func (s *sessionSubscription) Resync() <-chan domain.ResyncReason {
 	return s.resync
+}
+
+func (s *sessionSubscription) Err() error {
+	s.broker.mu.Lock()
+	defer s.broker.mu.Unlock()
+	return s.err
 }
 
 func (s *sessionSubscription) Close() {
@@ -129,14 +146,20 @@ func (b *EventBroker) activateShellSub(sub *shellSubscription, snap domain.Shell
 	}
 	pending := sub.pending
 	sub.pending = nil
+	sort.SliceStable(pending, func(i, j int) bool {
+		return pending[i].Seq < pending[j].Seq
+	})
 	for _, delta := range pending {
-		if delta.Seq <= sub.lastSeq {
+		if delta.Seq > 0 && delta.Seq <= sub.lastSeq {
 			continue
 		}
 		select {
 		case sub.events <- delta:
-			sub.lastSeq = delta.Seq
+			if delta.Seq > sub.lastSeq {
+				sub.lastSeq = delta.Seq
+			}
 		default:
+			sub.overflowed = true
 			b.closeShellSubLocked(sub)
 			return
 		}
@@ -162,7 +185,7 @@ func (b *EventBroker) closeShellSubLocked(sub *shellSubscription) {
 	close(sub.events)
 }
 
-func (b *EventBroker) prepareSessionSub(sessionID string) *sessionSubscription {
+func (b *EventBroker) prepareSessionSub(sessionID string, cancelHistory context.CancelCauseFunc) *sessionSubscription {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 
@@ -173,6 +196,8 @@ func (b *EventBroker) prepareSessionSub(sessionID string) *sessionSubscription {
 		broker:    b,
 		events:    make(chan domain.StreamEvent, b.sessionBuf),
 		resync:    make(chan domain.ResyncReason, 1),
+
+		cancelHistory: cancelHistory,
 	}
 	if b.brokerClosed {
 		sub.closed = true
@@ -207,13 +232,18 @@ func (b *EventBroker) activateSessionSub(sub *sessionSubscription, lastSeq int64
 	}
 	pending := sub.pending
 	sub.pending = nil
+	sort.SliceStable(pending, func(i, j int) bool {
+		return pending[i].Seq < pending[j].Seq
+	})
 	for _, ev := range pending {
-		if ev.Seq <= sub.lastSeq {
+		if ev.Seq > 0 && ev.Seq <= sub.lastSeq {
 			continue
 		}
 		select {
 		case sub.events <- ev:
-			sub.lastSeq = ev.Seq
+			if ev.Seq > sub.lastSeq {
+				sub.lastSeq = ev.Seq
+			}
 		default:
 			b.triggerBackpressureLocked(sub)
 			return
@@ -301,6 +331,7 @@ func (b *EventBroker) PublishShell(delta domain.ShellDelta) {
 				sub.lastSeq = delta.Seq
 			}
 		default:
+			sub.overflowed = true
 			b.closeShellSubLocked(sub)
 		}
 	}
@@ -345,6 +376,10 @@ func (b *EventBroker) CloseSessionSubscribers(sessionID string) {
 
 	subs := b.sessionSubs[sessionID]
 	for _, sub := range subs {
+		sub.err = domain.ErrNotFound
+		if sub.cancelHistory != nil {
+			sub.cancelHistory(sub.err)
+		}
 		b.closeSessionSubLocked(sub)
 	}
 }

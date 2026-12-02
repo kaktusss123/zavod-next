@@ -4,6 +4,102 @@ import { uuidv7 } from "../uuidv7.js";
 import { projectStreamTurns } from "../xray.js";
 
 describe("projectStreamTurns (Inline X-Ray)", () => {
+  it("shows each steer delivery on its own message after the shared turn completes", () => {
+    const events = ([
+      { kind: "message", role: "user", text: "Start", deliveryAttemptId: "primary", deliveryState: "delivered" },
+      { kind: "message", role: "user", text: "Steer once", deliveryAttemptId: "steer-1", deliveryState: "dispatching" },
+      { kind: "message", role: "user", text: "Steer again", deliveryAttemptId: "steer-2", deliveryState: "dispatching" },
+      { kind: "message", role: "assistant", text: "Done" },
+      { kind: "turn", status: "completed" },
+      { kind: "turn", status: "started", deliveryAttemptId: "steer-1", deliveryState: "delivered" },
+      { kind: "turn", status: "uncertain", deliveryAttemptId: "steer-2", deliveryState: "uncertain", errorCode: "process_restarted" },
+    ] satisfies StreamEvent["payload"][]).map((payload, index): StreamEvent => ({
+      seq: index + 1,
+      sessionId: "s1",
+      streamId: index < 5 ? "root" : "",
+      turnId: "t1",
+      createdAt: "2026-01-01T00:00:00Z",
+      payload,
+    }));
+
+    const turns = projectStreamTurns(events, "root");
+
+    expect(turns).toHaveLength(1);
+    expect(turns[0]).toMatchObject({
+      turnId: "t1",
+      status: "completed",
+      deliveryAttemptId: "primary",
+      assistantMessages: [{ text: "Done" }],
+      userMessages: [
+        { text: "Start", deliveryState: "delivered" },
+        { text: "Steer once", deliveryState: "delivered" },
+        { text: "Steer again", deliveryState: "uncertain" },
+      ],
+    });
+    expect(turns[0].errorCode).toBeUndefined();
+  });
+
+  it("keeps a native completion when the initial send receipt is uncertain", () => {
+    const events = ([
+      { kind: "message", role: "user", text: "Start", deliveryAttemptId: "send", deliveryState: "dispatching" },
+      { kind: "turn", status: "completed", usage: { inputTokens: 10, outputTokens: 20 } },
+      { kind: "turn", status: "uncertain", deliveryAttemptId: "send", deliveryState: "uncertain", errorCode: "process_restarted" },
+    ] satisfies StreamEvent["payload"][]).map((payload, index): StreamEvent => ({
+      seq: index + 1,
+      sessionId: "s1",
+      streamId: "root",
+      turnId: "t1",
+      createdAt: "2026-01-01T00:00:00Z",
+      payload,
+    }));
+
+    const [turn] = projectStreamTurns(events, "root");
+    expect(turn).toMatchObject({
+      status: "completed",
+      usage: { inputTokens: 10, outputTokens: 20 },
+      deliveryState: "uncertain",
+      userMessages: [{ deliveryState: "uncertain" }],
+    });
+    expect(turn.errorCode).toBeUndefined();
+  });
+
+  it("keeps a failed turn and the completed turn after resume separate", () => {
+    const events = ([
+      { kind: "message", role: "user", text: "Original", deliveryAttemptId: "send", deliveryState: "dispatching" },
+      { kind: "turn", status: "started" },
+      { kind: "message", role: "assistant", text: "Partial response", delta: true },
+      { kind: "turn", status: "started", deliveryAttemptId: "send", deliveryState: "delivered" },
+      { kind: "turn", status: "failed", errorCode: "process_exited" },
+      { kind: "message", role: "user", text: "From the queue", deliveryAttemptId: "queued", deliveryState: "dispatching" },
+      { kind: "turn", status: "started" },
+      { kind: "turn", status: "completed" },
+      { kind: "turn", status: "started", deliveryAttemptId: "queued", deliveryState: "delivered" },
+    ] satisfies StreamEvent["payload"][]).map((payload, index): StreamEvent => ({
+      seq: index + 1,
+      sessionId: "session",
+      streamId: index === 3 || index === 8 ? "" : "root",
+      turnId: index < 5 ? "original" : "resumed",
+      createdAt: "2026-01-01T00:00:00Z",
+      payload,
+    }));
+
+    expect(projectStreamTurns(events, "root")).toMatchObject([
+      {
+        turnId: "original",
+        status: "failed",
+        errorCode: "process_exited",
+        userMessages: [{ text: "Original", deliveryState: "delivered" }],
+        assistantMessages: [{ text: "Partial response", streaming: false }],
+      },
+      {
+        turnId: "resumed",
+        status: "completed",
+        userMessages: [{ text: "From the queue", deliveryState: "delivered" }],
+        assistantMessages: [],
+      },
+    ]);
+  });
+
   it("groups thinking, merged tool calls, deltas, and subagent links into compact turns", () => {
     const events: StreamEvent[] = [
       {
@@ -156,6 +252,428 @@ describe("projectStreamTurns (Inline X-Ray)", () => {
     const subTurns = projectStreamTurns(events, "sub-stream-1");
     expect(subTurns).toHaveLength(1);
     expect(subTurns[0].assistantMessages[0].text).toBe("Subagent report");
+  });
+
+  it("merges queued user message and assistant/thinking/tool_call events sharing the same turnId into one turn", () => {
+    const events: StreamEvent[] = [
+      {
+        seq: 1,
+        sessionId: "s1",
+        streamId: "root",
+        createdAt: "2026-01-01T00:00:01Z",
+        payload: {
+          kind: "queue",
+          action: "dispatched",
+          queuePaused: false,
+          messageId: "q-msg-1",
+        },
+      },
+      {
+        seq: 2,
+        sessionId: "s1",
+        streamId: "root",
+        turnId: "turn-queued-1",
+        createdAt: "2026-01-01T00:00:02Z",
+        payload: {
+          kind: "message",
+          role: "user",
+          text: "Run queued integration check",
+          deliveryAttemptId: "att-q1",
+          deliveryState: "dispatching",
+        },
+      },
+      {
+        seq: 3,
+        sessionId: "s1",
+        streamId: "root",
+        // FinishDelivery may omit turnId and link by deliveryAttemptId
+        createdAt: "2026-01-01T00:00:03Z",
+        payload: {
+          kind: "turn",
+          status: "started",
+          deliveryAttemptId: "att-q1",
+          deliveryState: "delivered",
+        },
+      },
+      {
+        seq: 4,
+        sessionId: "s1",
+        streamId: "root",
+        turnId: "turn-queued-1",
+        createdAt: "2026-01-01T00:00:04Z",
+        payload: {
+          kind: "thinking",
+          text: "Planning test execution",
+          finished: true,
+        },
+      },
+      {
+        seq: 5,
+        sessionId: "s1",
+        streamId: "root",
+        turnId: "turn-queued-1",
+        createdAt: "2026-01-01T00:00:05Z",
+        payload: {
+          kind: "tool_call",
+          toolCallId: "tc-q1",
+          name: "run_bash",
+          category: "bash",
+          status: "completed",
+          exitCode: 0,
+        },
+      },
+      {
+        seq: 6,
+        sessionId: "s1",
+        streamId: "root",
+        turnId: "turn-queued-1",
+        createdAt: "2026-01-01T00:00:06Z",
+        payload: {
+          kind: "message",
+          role: "assistant",
+          text: "Integration checks passed.",
+        },
+      },
+      {
+        seq: 7,
+        sessionId: "s1",
+        streamId: "root",
+        turnId: "turn-queued-1",
+        createdAt: "2026-01-01T00:00:07Z",
+        payload: {
+          kind: "turn",
+          status: "completed",
+        },
+      },
+    ];
+
+    const turns = projectStreamTurns(events, "root");
+    expect(turns).toHaveLength(1);
+    const turn = turns[0];
+    expect(turn.turnId).toBe("turn-queued-1");
+    expect(turn.userMessages).toHaveLength(1);
+    expect(turn.userMessages[0].text).toBe("Run queued integration check");
+    expect(turn.userMessages[0].deliveryState).toBe("delivered");
+    expect(turn.thinkingCount).toBe(1);
+    expect(turn.toolCallCount).toBe(1);
+    expect(turn.assistantMessages).toHaveLength(1);
+    expect(turn.assistantMessages[0].text).toBe("Integration checks passed.");
+    expect(turn.status).toBe("completed");
+  });
+
+  it("filters out delivery attempts finalized as not_sent so cancelled attempts do not create duplicate turns", () => {
+    const events: StreamEvent[] = [
+      // Attempt 1 cancelled before stdin write
+      {
+        seq: 1,
+        sessionId: "s1",
+        streamId: "root",
+        turnId: "t-cancelled",
+        createdAt: "2026-01-01T00:00:01Z",
+        payload: {
+          kind: "message",
+          role: "user",
+          text: "Deploy release",
+          deliveryAttemptId: "att-cancelled",
+          deliveryState: "dispatching",
+        },
+      },
+      {
+        seq: 2,
+        sessionId: "s1",
+        streamId: "root",
+        createdAt: "2026-01-01T00:00:02Z",
+        payload: {
+          kind: "turn",
+          status: "failed",
+          deliveryAttemptId: "att-cancelled",
+          deliveryState: "not_sent",
+          errorCode: "launch_superseded",
+        },
+      },
+      // Attempt 2 succeeds on re-dispatch
+      {
+        seq: 3,
+        sessionId: "s1",
+        streamId: "root",
+        turnId: "t-confirmed",
+        createdAt: "2026-01-01T00:00:03Z",
+        payload: {
+          kind: "message",
+          role: "user",
+          text: "Deploy release",
+          deliveryAttemptId: "att-ok",
+          deliveryState: "dispatching",
+        },
+      },
+      {
+        seq: 4,
+        sessionId: "s1",
+        streamId: "root",
+        createdAt: "2026-01-01T00:00:04Z",
+        payload: {
+          kind: "turn",
+          status: "started",
+          deliveryAttemptId: "att-ok",
+          deliveryState: "delivered",
+        },
+      },
+      {
+        seq: 5,
+        sessionId: "s1",
+        streamId: "root",
+        turnId: "t-confirmed",
+        createdAt: "2026-01-01T00:00:05Z",
+        payload: {
+          kind: "message",
+          role: "assistant",
+          text: "Release deployed.",
+        },
+      },
+      {
+        seq: 6,
+        sessionId: "s1",
+        streamId: "root",
+        turnId: "t-confirmed",
+        createdAt: "2026-01-01T00:00:06Z",
+        payload: {
+          kind: "turn",
+          status: "completed",
+        },
+      },
+    ];
+
+    const turns = projectStreamTurns(events, "root");
+    expect(turns).toHaveLength(1);
+    expect(turns[0].turnId).toBe("t-confirmed");
+    expect(turns[0].userMessages).toHaveLength(1);
+    expect(turns[0].userMessages[0].deliveryAttemptId).toBe("att-ok");
+    expect(turns[0].userMessages[0].deliveryState).toBe("delivered");
+    expect(turns[0].assistantMessages[0].text).toBe("Release deployed.");
+  });
+
+  it("drops only a not_sent steer attempt without hiding the confirmed turn or uncertain turns", () => {
+    const events: StreamEvent[] = [
+      {
+        seq: 1,
+        sessionId: "s1",
+        streamId: "root",
+        turnId: "t-active",
+        createdAt: "2026-01-01T00:00:01Z",
+        payload: {
+          kind: "message",
+          role: "user",
+          text: "Start refactor",
+          deliveryAttemptId: "att-1",
+          deliveryState: "delivered",
+        },
+      },
+      {
+        seq: 2,
+        sessionId: "s1",
+        streamId: "root",
+        turnId: "t-active",
+        createdAt: "2026-01-01T00:00:02Z",
+        payload: {
+          kind: "message",
+          role: "user",
+          text: "Cancelled steer",
+          deliveryAttemptId: "att-steer-cancelled",
+          deliveryState: "dispatching",
+        },
+      },
+      {
+        seq: 3,
+        sessionId: "s1",
+        streamId: "root",
+        createdAt: "2026-01-01T00:00:03Z",
+        payload: {
+          kind: "turn",
+          status: "failed",
+          deliveryAttemptId: "att-steer-cancelled",
+          deliveryState: "not_sent",
+        },
+      },
+      {
+        seq: 4,
+        sessionId: "s1",
+        streamId: "root",
+        turnId: "t-uncertain",
+        createdAt: "2026-01-01T00:00:04Z",
+        payload: {
+          kind: "message",
+          role: "user",
+          text: "Uncertain turn",
+          deliveryAttemptId: "att-uncertain",
+          deliveryState: "dispatching",
+        },
+      },
+      {
+        seq: 5,
+        sessionId: "s1",
+        streamId: "root",
+        createdAt: "2026-01-01T00:00:05Z",
+        payload: {
+          kind: "turn",
+          status: "uncertain",
+          deliveryAttemptId: "att-uncertain",
+          deliveryState: "uncertain",
+        },
+      },
+    ];
+
+    const turns = projectStreamTurns(events, "root");
+    expect(turns).toHaveLength(2);
+    expect(turns[0].turnId).toBe("t-active");
+    expect(turns[0].userMessages.map((m) => m.text)).toEqual(["Start refactor"]);
+    expect(turns[1].turnId).toBe("t-uncertain");
+    expect(turns[1].status).toBeUndefined();
+    expect(turns[1].deliveryState).toBe("uncertain");
+    expect(turns[1].userMessages[0].deliveryState).toBe("uncertain");
+  });
+
+  it("projects exactly one confirmed turn for a queued not_sent -> retry -> delivered sequence", () => {
+    const events: StreamEvent[] = [
+      {
+        seq: 1,
+        sessionId: "s1",
+        streamId: "root",
+        turnId: "t-1",
+        createdAt: "2026-01-01T00:00:01Z",
+        payload: {
+          kind: "message",
+          role: "user",
+          text: "queued B",
+          deliveryAttemptId: "att-1",
+          deliveryState: "dispatching",
+        },
+      },
+      {
+        seq: 2,
+        sessionId: "s1",
+        streamId: "root",
+        createdAt: "2026-01-01T00:00:02Z",
+        payload: {
+          kind: "queue",
+          action: "dispatched",
+          queuePaused: false,
+          messageId: "q-b",
+        },
+      },
+      {
+        seq: 3,
+        sessionId: "s1",
+        streamId: "root",
+        turnId: "t-1",
+        createdAt: "2026-01-01T00:00:03Z",
+        payload: {
+          kind: "turn",
+          status: "interrupted",
+          deliveryAttemptId: "att-1",
+          deliveryState: "not_sent",
+        },
+      },
+      {
+        seq: 4,
+        sessionId: "s1",
+        streamId: "root",
+        createdAt: "2026-01-01T00:00:04Z",
+        payload: {
+          kind: "queue",
+          action: "updated",
+          queuePaused: false,
+          messageId: "q-b",
+        },
+      },
+      {
+        seq: 5,
+        sessionId: "s1",
+        streamId: "root",
+        turnId: "t-2",
+        createdAt: "2026-01-01T00:00:05Z",
+        payload: {
+          kind: "message",
+          role: "user",
+          text: "queued B",
+          deliveryAttemptId: "att-2",
+          deliveryState: "dispatching",
+        },
+      },
+      {
+        seq: 6,
+        sessionId: "s1",
+        streamId: "root",
+        createdAt: "2026-01-01T00:00:06Z",
+        payload: {
+          kind: "queue",
+          action: "dispatched",
+          queuePaused: false,
+          messageId: "q-b",
+        },
+      },
+      {
+        seq: 7,
+        sessionId: "s1",
+        streamId: "root",
+        turnId: "t-2",
+        createdAt: "2026-01-01T00:00:07Z",
+        payload: {
+          kind: "turn",
+          status: "started",
+          deliveryAttemptId: "att-2",
+          deliveryState: "delivered",
+        },
+      },
+      {
+        seq: 8,
+        sessionId: "s1",
+        streamId: "root",
+        createdAt: "2026-01-01T00:00:08Z",
+        payload: {
+          kind: "queue",
+          action: "deleted",
+          queuePaused: false,
+          messageId: "q-b",
+        },
+      },
+      {
+        seq: 9,
+        sessionId: "s1",
+        streamId: "root",
+        turnId: "t-2",
+        createdAt: "2026-01-01T00:00:09Z",
+        payload: {
+          kind: "message",
+          role: "assistant",
+          text: "reply B",
+        },
+      },
+      {
+        seq: 10,
+        sessionId: "s1",
+        streamId: "root",
+        turnId: "t-2",
+        createdAt: "2026-01-01T00:00:10Z",
+        payload: {
+          kind: "turn",
+          status: "completed",
+        },
+      },
+    ];
+
+    const turns = projectStreamTurns(events, "root");
+    expect(turns).toHaveLength(1);
+    const turn = turns[0];
+    expect(turn.turnId).toBe("t-2");
+    expect(turn.status).toBe("completed");
+    expect(turn.deliveryAttemptId).toBe("att-2");
+    expect(turn.deliveryState).toBe("delivered");
+    expect(turn.userMessages).toHaveLength(1);
+    expect(turn.userMessages[0].text).toBe("queued B");
+    expect(turn.userMessages[0].deliveryAttemptId).toBe("att-2");
+    expect(turn.userMessages[0].deliveryState).toBe("delivered");
+    expect(turn.assistantMessages).toHaveLength(1);
+    expect(turn.assistantMessages[0].text).toBe("reply B");
   });
 });
 

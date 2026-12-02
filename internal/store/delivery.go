@@ -1,11 +1,13 @@
 package store
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/google/uuid"
@@ -21,6 +23,111 @@ func (s *Store) LookupReceipt(
 	return lookupReceiptTx(ctx, db.New(s.readers), commandID, op, targetID, bodyHash)
 }
 
+func (s *Store) LookupInputReplay(ctx context.Context, cmd domain.SubmitInputCmd, bodyHash string) (*domain.SubmitInputResult, error) {
+	var result *domain.SubmitInputResult
+	err := s.withReaderTx(ctx, func(q *db.Queries) error {
+		receipt, err := lookupInputReceiptTx(ctx, q, cmd, bodyHash, true)
+		if receipt == nil || err != nil {
+			return err
+		}
+		replay := domain.SubmitInputResult{
+			CommandID: cmd.CommandID, Mode: cmd.Mode, Accepted: true, Replayed: true,
+		}
+		if cmd.Mode == domain.InputModeQueue {
+			msg, err := queuedMessageFromReceipt(receipt)
+			if err != nil {
+				return err
+			}
+			replay.QueuedMessage = &msg
+		} else {
+			attempt, err := attemptFromReceiptTx(ctx, q, receipt)
+			if err != nil {
+				return err
+			}
+			replay.DeliveryAttemptID = attempt.AttemptID
+			replay.DeliveryState = attempt.State
+		}
+		result = &replay
+		return nil
+	})
+	return result, err
+}
+
+// All modes share the input endpoint's command scope. Keep the persisted
+// operation names so a previously accepted command can still be found.
+func lookupInputReceiptTx(
+	ctx context.Context,
+	q *db.Queries,
+	cmd domain.SubmitInputCmd,
+	bodyHash string,
+	allowLegacyHash bool,
+) (*domain.CommandReceipt, error) {
+	operations := []string{opSubmitInput, "direct_input", opEnqueueMessage}
+	if cmd.Mode == domain.InputModeQueue {
+		operations = []string{opEnqueueMessage, opSubmitInput, "direct_input"}
+	}
+	for _, op := range operations {
+		receipt, err := findReceiptTx(ctx, q, cmd.CommandID, op, cmd.SessionID)
+		if err != nil {
+			return nil, err
+		}
+		if receipt == nil {
+			continue
+		}
+		if (op == opEnqueueMessage) == (cmd.Mode == domain.InputModeQueue) {
+			if receipt.BodyHash == bodyHash {
+				return receipt, nil
+			}
+			if allowLegacyHash && cmd.BodyHash == "" && domain.UsesLegacyInputBodyHash(receipt.BodyHash) {
+				matches, err := matchesLegacyInputReceipt(ctx, q, cmd, receipt)
+				if err != nil {
+					return nil, err
+				}
+				if matches {
+					return receipt, nil
+				}
+			}
+		}
+		return nil, receiptConflict(cmd.CommandID)
+	}
+	return nil, nil
+}
+
+func matchesLegacyInputReceipt(ctx context.Context, q *db.Queries, cmd domain.SubmitInputCmd, receipt *domain.CommandReceipt) (bool, error) {
+	if len(cmd.Attachments) == 0 {
+		return cmd.MatchesLegacyBodyHash(receipt.BodyHash, nil) ||
+			cmd.MatchesLegacyBodyHash(receipt.BodyHash, []domain.AttachmentRef{}), nil
+	}
+	var saved []domain.AttachmentRef
+	if cmd.Mode == domain.InputModeQueue {
+		message, err := queuedMessageFromReceipt(receipt)
+		if err != nil {
+			return false, err
+		}
+		saved = message.Attachments
+	} else {
+		attempt, err := attemptFromReceiptTx(ctx, q, receipt)
+		if err != nil {
+			return false, err
+		}
+		event, err := q.GetMessageEventTurnByAttempt(ctx, db.GetMessageEventTurnByAttemptParams{
+			SessionID: cmd.SessionID, AttemptID: attempt.AttemptID,
+		})
+		if errors.Is(err, sql.ErrNoRows) {
+			return false, nil
+		}
+		if err != nil {
+			return false, fmt.Errorf("load input receipt message: %w", err)
+		}
+		var payload domain.MessageEventPayload
+		if err := json.Unmarshal([]byte(event.PayloadJson), &payload); err != nil {
+			return false, fmt.Errorf("unmarshal input receipt message: %w", err)
+		}
+		saved = payload.Attachments
+	}
+	return cmd.MatchesLegacyBodyHash(receipt.BodyHash, saved), nil
+}
+
 func (s *Store) BeginDirectInput(
 	ctx context.Context,
 	req domain.BeginDirectInputReq,
@@ -33,7 +140,9 @@ func (s *Store) BeginDirectInput(
 		}
 
 		if req.CommandID != "" {
-			receipt, err := lookupReceiptTx(ctx, q, req.CommandID, opSubmitInput, req.SessionID, req.BodyHash)
+			receipt, err := lookupInputReceiptTx(ctx, q, domain.SubmitInputCmd{
+				CommandID: req.CommandID, SessionID: req.SessionID, Mode: req.Mode,
+			}, req.BodyHash, false)
 			if err != nil {
 				return err
 			}
@@ -169,19 +278,12 @@ func (s *Store) FinishDelivery(
 			return mapSQLiteErr(err, "update delivery attempt state")
 		}
 
+		ev, err = s.appendDeliveryEventTx(ctx, q, attemptRow, state, errCode, now)
+		if err != nil {
+			return err
+		}
 		if domain.DeliverySourceKind(attemptRow.SourceKind) == domain.DeliverySourceQueue {
-			ev, err = s.finalizeQueuedDeliveryTx(ctx, q, attemptRow.SessionID, attemptRow.SourceID, state, now)
-			if err != nil {
-				return err
-			}
-		} else {
-			ev, err = s.appendEventTx(ctx, q, attemptRow.SessionID, rootStreamID(attemptRow.SessionID), "", domain.StreamEventKindTurn, domain.TurnEventPayload{
-				Kind:              domain.StreamEventKindTurn,
-				Status:            turnStatusForDelivery(state),
-				DeliveryAttemptID: attemptID,
-				DeliveryState:     state,
-				ErrorCode:         errCode,
-			}, now)
+			ev, err = s.finalizeQueuedDeliveryTx(ctx, q, attemptRow.SessionID, attemptRow.SourceID, state, errCode, now)
 			if err != nil {
 				return err
 			}
@@ -195,39 +297,161 @@ func (s *Store) FinishDelivery(
 	return ev, err
 }
 
+func (s *Store) appendDeliveryEventTx(
+	ctx context.Context,
+	q *db.Queries,
+	attempt db.DeliveryAttempt,
+	state domain.DeliveryState,
+	errCode string,
+	now time.Time,
+) (domain.StreamEvent, error) {
+	streamID := rootStreamID(attempt.SessionID)
+	turnID := ""
+	msg, err := q.GetMessageEventTurnByAttempt(ctx, db.GetMessageEventTurnByAttemptParams{
+		SessionID: attempt.SessionID,
+		AttemptID: attempt.AttemptID,
+	})
+	if err == nil {
+		streamID, turnID = msg.StreamID, msg.TurnID
+	} else if !errors.Is(err, sql.ErrNoRows) {
+		return domain.StreamEvent{}, fmt.Errorf("lookup message turn by delivery attempt: %w", err)
+	}
+
+	return s.appendEventTx(ctx, q, attempt.SessionID, streamID, turnID, domain.StreamEventKindTurn, domain.TurnEventPayload{
+		Kind:              domain.StreamEventKindTurn,
+		Status:            turnStatusForDelivery(state),
+		DeliveryAttemptID: attempt.AttemptID,
+		DeliveryState:     state,
+		ErrorCode:         errCode,
+	}, now)
+}
+
 func (s *Store) MarkInflightUncertain(ctx context.Context) (int64, error) {
 	var total int64
 
 	err := s.withWriterTx(ctx, func(q *db.Queries) error {
-		nowStr := formatTime(s.now())
+		now := s.now()
+		nowStr := formatTime(now)
 		nowNull := sql.NullString{String: nowStr, Valid: true}
 
-		n1, err := q.MarkDispatchingAttemptsUncertain(ctx, nowNull)
-		if err != nil {
-			return fmt.Errorf("mark dispatching attempts uncertain: %w", err)
-		}
-		n2, err := q.MarkDispatchingQueuedUncertain(ctx, nowStr)
-		if err != nil {
-			return fmt.Errorf("mark dispatching queued uncertain: %w", err)
-		}
-		n3, err := q.MarkAnsweringDialogsUncertain(ctx, nowNull)
+		answering, err := q.MarkAnsweringDialogsUncertain(ctx, nowNull)
 		if err != nil {
 			return fmt.Errorf("mark answering dialogs uncertain: %w", err)
 		}
-		n4, err := q.MarkActiveSessionsInterrupted(ctx, nowStr)
+		attempts, err := q.MarkDispatchingAttemptsUncertain(ctx, nowNull)
+		if err != nil {
+			return fmt.Errorf("mark dispatching attempts uncertain: %w", err)
+		}
+		queued, err := q.MarkDispatchingQueuedUncertain(ctx, nowStr)
+		if err != nil {
+			return fmt.Errorf("mark dispatching queued uncertain: %w", err)
+		}
+		expired, err := q.MarkPendingDialogsExpired(ctx, nowNull)
+		if err != nil {
+			return fmt.Errorf("mark pending dialogs expired: %w", err)
+		}
+		interrupted, err := q.MarkActiveSessionsInterrupted(ctx, nowStr)
 		if err != nil {
 			return fmt.Errorf("mark active sessions interrupted: %w", err)
 		}
+		repairedChildren, err := s.repairSubagentTurnsTx(ctx, q, now)
+		if err != nil {
+			return err
+		}
+		subagents, err := q.InterruptRunningSubagents(ctx, nowNull)
+		if err != nil {
+			return fmt.Errorf("mark running subagent streams interrupted: %w", err)
+		}
 
-		total = n1 + n2 + n3 + n4
-		if total > 0 {
-			if _, err := q.IncrementLastSeq(ctx); err != nil {
-				return fmt.Errorf("increment seq after mark inflight uncertain: %w", err)
+		for _, attempt := range attempts {
+			if err := s.appendRecoveryEventsTx(ctx, q, attempt, now); err != nil {
+				return err
 			}
 		}
+		for _, row := range expired {
+			if err := s.appendDialogRecoveryEvent(ctx, q, row, now); err != nil {
+				return err
+			}
+		}
+		slices.SortFunc(subagents, func(a, b db.Stream) int { return cmp.Compare(a.ID, b.ID) })
+		for _, row := range subagents {
+			if _, err := s.appendSubagentInterruptionTx(ctx, q, row, "process_restarted", now); err != nil {
+				return err
+			}
+		}
+		for _, id := range interrupted {
+			// A native start or delivered ACK confirms the last root turn.
+			// An uncertain delivery event alone does not confirm execution.
+			root := rootStreamID(id)
+			turnID, err := q.GetLatestRootTurnToInterrupt(ctx, db.GetLatestRootTurnToInterruptParams{
+				SessionID: id, StreamID: root,
+			})
+			if err == nil {
+				if _, err := s.appendEventTx(ctx, q, id, root, turnID, domain.StreamEventKindTurn, domain.TurnEventPayload{
+					Kind: domain.StreamEventKindTurn, Status: domain.TurnStatusInterrupted, ErrorCode: "process_restarted",
+				}, now); err != nil {
+					return err
+				}
+			} else if !errors.Is(err, sql.ErrNoRows) {
+				return fmt.Errorf("load latest root turn for crash recovery: %w", err)
+			}
+			if _, err := s.appendSessionUpdateTx(ctx, q, id, now); err != nil {
+				return err
+			}
+		}
+		total = int64(len(attempts)+len(expired)+len(interrupted)+len(subagents)+repairedChildren) + queued + answering
 		return nil
 	})
 	return total, err
+}
+
+func (s *Store) appendRecoveryEventsTx(ctx context.Context, q *db.Queries, attempt db.DeliveryAttempt, now time.Time) error {
+	if domain.DeliverySourceKind(attempt.SourceKind) == domain.DeliverySourceDialog {
+		row, err := q.GetDialogByRequestID(ctx, attempt.SourceID)
+		if err != nil {
+			return mapSQLiteErr(err, "load dialog for crash recovery")
+		}
+		return s.appendDialogRecoveryEvent(ctx, q, row, now)
+	}
+
+	_, err := s.appendDeliveryEventTx(ctx, q, attempt, domain.DeliveryStateUncertain, attempt.ErrorCode, now)
+	if err != nil || domain.DeliverySourceKind(attempt.SourceKind) != domain.DeliverySourceQueue {
+		return err
+	}
+	msg, err := loadOptionalQueuedMessageTx(ctx, q, attempt.SessionID, attempt.SourceID)
+	if err != nil {
+		return err
+	}
+	paused, err := q.GetSessionQueuePaused(ctx, attempt.SessionID)
+	if err != nil {
+		return mapSQLiteErr(err, "load queue state for crash recovery")
+	}
+	_, err = s.appendEventTx(ctx, q, attempt.SessionID, rootStreamID(attempt.SessionID), "", domain.StreamEventKindQueue, domain.QueueEventPayload{
+		Kind:        domain.StreamEventKindQueue,
+		Action:      domain.QueueActionUncertain,
+		QueuePaused: paused != 0,
+		Message:     msg,
+		MessageID:   attempt.SourceID,
+	}, now)
+	return err
+}
+
+func (s *Store) appendDialogRecoveryEvent(ctx context.Context, q *db.Queries, row db.Dialog, now time.Time) error {
+	dialog, err := dialogFromRow(row)
+	if err != nil {
+		return err
+	}
+	_, err = s.appendEventTx(ctx, q, dialog.SessionID, dialog.StreamID, "", domain.StreamEventKindDialog, domain.DialogEventPayload{
+		Kind: domain.StreamEventKindDialog, Dialog: dialog,
+	}, now)
+	return err
+}
+
+func (s *Store) CanReplaceMissingNativeSession(ctx context.Context, sessionID, preWriteAttemptID string) (bool, error) {
+	allowed, err := db.New(s.readers).CanReplaceMissingNativeSession(ctx, db.CanReplaceMissingNativeSessionParams{
+		SessionID: sessionID, PreWriteAttemptID: preWriteAttemptID,
+	})
+	return allowed.Bool, err
 }
 
 func (s *Store) finalizeQueuedDeliveryTx(
@@ -235,6 +459,7 @@ func (s *Store) finalizeQueuedDeliveryTx(
 	q *db.Queries,
 	sessionID, msgID string,
 	state domain.DeliveryState,
+	errCode string,
 	now time.Time,
 ) (domain.StreamEvent, error) {
 	queuePausedInt, err := q.GetSessionQueuePaused(ctx, sessionID)
@@ -261,7 +486,12 @@ func (s *Store) finalizeQueuedDeliveryTx(
 
 	case domain.DeliveryStateNotSent:
 		nextState := domain.QueuedMessageStateQueued
-		if queuePaused {
+		switch {
+		case errCode == domain.DeliveryErrorAttachmentVerificationFailed:
+			nextState = domain.QueuedMessageStateBlocked
+		case errCode == domain.DeliveryErrorPayloadTooLarge:
+			nextState = domain.QueuedMessageStateOversized
+		case queuePaused:
 			nextState = domain.QueuedMessageStatePaused
 		}
 		if _, err := q.UpdateQueuedMessageState(ctx, db.UpdateQueuedMessageStateParams{
@@ -270,7 +500,7 @@ func (s *Store) finalizeQueuedDeliveryTx(
 			ID:        msgID,
 			SessionID: sessionID,
 		}); err != nil {
-			return domain.StreamEvent{}, mapSQLiteErr(err, "restore not_sent queued message")
+			return domain.StreamEvent{}, mapSQLiteErr(err, "update not_sent queued message")
 		}
 		msgPtr, err := loadOptionalQueuedMessageTx(ctx, q, sessionID, msgID)
 		if err != nil {
@@ -334,6 +564,22 @@ func lookupReceiptTx(
 	q *db.Queries,
 	commandID, op, targetID, bodyHash string,
 ) (*domain.CommandReceipt, error) {
+	receipt, err := findReceiptTx(ctx, q, commandID, op, targetID)
+	if receipt != nil && receipt.BodyHash != bodyHash {
+		return nil, receiptConflict(commandID)
+	}
+	return receipt, err
+}
+
+func receiptConflict(commandID string) error {
+	return fmt.Errorf("command receipt body_hash mismatch for %q: %w", commandID, domain.ErrConflict)
+}
+
+func findReceiptTx(
+	ctx context.Context,
+	q *db.Queries,
+	commandID, op, targetID string,
+) (*domain.CommandReceipt, error) {
 	row, err := q.GetCommandReceipt(ctx, db.GetCommandReceiptParams{
 		CommandID: commandID,
 		Operation: op,
@@ -344,9 +590,6 @@ func lookupReceiptTx(
 			return nil, nil
 		}
 		return nil, fmt.Errorf("get command receipt: %w", err)
-	}
-	if row.BodyHash != bodyHash {
-		return nil, fmt.Errorf("command receipt body_hash mismatch for %q: %w", commandID, domain.ErrConflict)
 	}
 	createdAt, err := parseTime(row.CreatedAt)
 	if err != nil {
@@ -368,20 +611,25 @@ func attemptFromReceiptTx(
 	q *db.Queries,
 	receipt *domain.CommandReceipt,
 ) (domain.DeliveryAttempt, error) {
-	var saved domain.DeliveryAttempt
+	var saved struct {
+		AttemptID         string
+		DeliveryAttemptID string
+	}
 	if err := json.Unmarshal(receipt.ResultJSON, &saved); err != nil {
 		return domain.DeliveryAttempt{}, fmt.Errorf("unmarshal delivery attempt receipt: %w", err)
 	}
-	if saved.AttemptID != "" {
-		row, err := q.GetDeliveryAttempt(ctx, saved.AttemptID)
-		if err == nil {
-			return deliveryAttemptFromRow(row)
-		}
-		if !errors.Is(err, sql.ErrNoRows) {
-			return domain.DeliveryAttempt{}, fmt.Errorf("reload delivery attempt: %w", err)
-		}
+	attemptID := saved.AttemptID
+	if attemptID == "" {
+		attemptID = saved.DeliveryAttemptID
 	}
-	return saved, nil
+	row, err := q.GetDeliveryAttempt(ctx, attemptID)
+	if err != nil {
+		return domain.DeliveryAttempt{}, fmt.Errorf("reload delivery attempt: %w", err)
+	}
+	if row.SessionID != receipt.SessionID || row.SourceKind != string(domain.DeliverySourceInput) || row.SourceID != receipt.CommandID {
+		return domain.DeliveryAttempt{}, fmt.Errorf("delivery attempt does not match command receipt %q", receipt.CommandID)
+	}
+	return deliveryAttemptFromRow(row)
 }
 
 func deliveryAttemptFromRow(r db.DeliveryAttempt) (domain.DeliveryAttempt, error) {

@@ -3,8 +3,11 @@ package engine
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"sync"
+	"syscall"
 
 	"github.com/kaktusss123/zavod-next/internal/domain"
 )
@@ -26,24 +29,18 @@ func (e *Engine) AttachProject(ctx context.Context, sessionID, rawPath string) (
 		return domain.ProjectRef{}, err
 	}
 
-	attached, ev, err := e.store.AttachProject(ctx, sessionID, ref)
+	e.commitPublishMu.Lock()
+	attached, ev, err := e.store.AttachProject(ctx, sessionID, ref, e.hasReservedLaunch(sessionID))
 	if err != nil {
+		e.commitPublishMu.Unlock()
 		return domain.ProjectRef{}, err
 	}
-
-	projects, err := e.store.ListProjects(ctx, sessionID)
-	if err != nil {
-		return domain.ProjectRef{}, err
-	}
-	if sess.WorkspaceDir != "" {
-		if err := e.workspace.SyncAgentManifest(sess.WorkspaceDir, projects); err != nil {
-			return domain.ProjectRef{}, err
-		}
-	}
-
 	restartRequired := e.markSandboxRestartIfLive(sessionID)
 	ev = enrichSandboxRestartEvent(ev, restartRequired)
 	e.publishSessionAndShell(ctx, ev, &sess)
+	e.commitPublishMu.Unlock()
+
+	e.syncAgentManifest(sessionID)
 	return attached, nil
 }
 
@@ -57,32 +54,97 @@ func (e *Engine) DetachProject(ctx context.Context, sessionID, projectName strin
 		return err
 	}
 
-	ev, err := e.store.DetachProject(ctx, sessionID, projectName)
+	e.commitPublishMu.Lock()
+	ev, err := e.store.DetachProject(ctx, sessionID, projectName, e.hasReservedLaunch(sessionID))
 	if err != nil {
+		e.commitPublishMu.Unlock()
 		return err
 	}
-
-	if e.workspace != nil && sess.WorkspaceDir != "" {
-		projects, listErr := e.store.ListProjects(ctx, sessionID)
-		if listErr != nil {
-			return listErr
-		}
-		if err := e.workspace.SyncAgentManifest(sess.WorkspaceDir, projects); err != nil {
-			return err
-		}
-	}
-
 	restartRequired := e.markSandboxRestartIfLive(sessionID)
 	ev = enrichSandboxRestartEvent(ev, restartRequired)
 	e.publishSessionAndShell(ctx, ev, &sess)
+	e.commitPublishMu.Unlock()
+
+	e.syncAgentManifest(sessionID)
 	return nil
+}
+
+// The manifest files are advisory. A failure cannot change a committed
+// receipt or prevent a launch from using the roots read from SQLite.
+func (e *Engine) syncAgentManifest(sessionID string) {
+	if err := e.writeAgentManifest(sessionID); err != nil {
+		var errno syscall.Errno
+		if errors.As(err, &errno) {
+			e.cfg.Logger.Warn("sync agent manifest", "sessionId", sessionID, "errno", int(errno), "err", err)
+		} else {
+			e.cfg.Logger.Warn("sync agent manifest", "sessionId", sessionID, "err", err)
+		}
+	}
+}
+
+type manifestSync struct {
+	mu   sync.Mutex
+	refs int
+}
+
+// Read SQLite under the same per-session lock as the filesystem write. A
+// writer delayed after committing an earlier mutation must see newer projects.
+func (e *Engine) writeAgentManifest(sessionID string) error {
+	if e.workspace == nil {
+		return nil
+	}
+	e.manifestMu.Lock()
+	lock := e.manifests[sessionID]
+	if lock == nil {
+		lock = &manifestSync{}
+		e.manifests[sessionID] = lock
+	}
+	lock.refs++
+	e.manifestMu.Unlock()
+
+	lock.mu.Lock()
+	defer func() {
+		lock.mu.Unlock()
+		e.manifestMu.Lock()
+		lock.refs--
+		if lock.refs == 0 {
+			delete(e.manifests, sessionID)
+		}
+		e.manifestMu.Unlock()
+	}()
+
+	ctx, cancel := newFinalizationContext()
+	defer cancel()
+	sess, err := e.store.GetSession(ctx, sessionID)
+	if errors.Is(err, domain.ErrNotFound) {
+		// A historical create receipt can survive without a live workspace.
+		return nil
+	}
+	if err != nil || sess.WorkspaceDir == "" {
+		return err
+	}
+	projects, err := e.store.ListProjects(ctx, sessionID)
+	if errors.Is(err, domain.ErrNotFound) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	return e.workspace.SyncAgentManifest(sess.WorkspaceDir, projects)
+}
+
+func (e *Engine) hasReservedLaunch(sessionID string) bool {
+	rt := e.getOrCreateRuntime(sessionID)
+	rt.mu.Lock()
+	defer rt.mu.Unlock()
+	return rt.activeLaunchID > 0 || rt.closingLaunchID > 0 || rt.unconfirmedExit
 }
 
 func (e *Engine) markSandboxRestartIfLive(sessionID string) bool {
 	rt := e.getOrCreateRuntime(sessionID)
 	rt.mu.Lock()
 	defer rt.mu.Unlock()
-	if rt.driverSession != nil || rt.launching {
+	if rt.activeLaunchID > 0 || rt.closingLaunchID > 0 || rt.unconfirmedExit {
 		rt.sandboxRestartRequired = true
 	}
 	return rt.sandboxRestartRequired

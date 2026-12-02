@@ -2,6 +2,7 @@ package domain
 
 import (
 	"encoding/json"
+	"strings"
 	"time"
 )
 
@@ -48,6 +49,11 @@ const (
 	DeliveryStateUncertain   DeliveryState = "uncertain"
 )
 
+const (
+	DeliveryErrorAttachmentVerificationFailed = "attachment_verification_failed"
+	DeliveryErrorPayloadTooLarge              = "payload_too_large"
+)
+
 type DeliverySourceKind string
 
 const (
@@ -63,6 +69,8 @@ const (
 	QueuedMessageStatePaused      QueuedMessageState = "paused"
 	QueuedMessageStateDispatching QueuedMessageState = "dispatching"
 	QueuedMessageStateUncertain   QueuedMessageState = "uncertain"
+	QueuedMessageStateBlocked     QueuedMessageState = "blocked"
+	QueuedMessageStateOversized   QueuedMessageState = "oversized"
 )
 
 type DialogState string
@@ -203,6 +211,7 @@ type RuntimeLease struct {
 	LaunchAttemptID int64
 	PID             int
 	PGID            int
+	ProcessIdentity string
 	StartedAt       time.Time
 }
 
@@ -220,6 +229,13 @@ type Stream struct {
 	FinishedAt       *time.Time
 }
 
+// DefaultMaxUploadBytes bounds attachment files accepted by HTTP, peers and storage.
+const DefaultMaxUploadBytes int64 = 25 << 20
+
+// MaxInlineImageBytes bounds one image sent over a 4 MiB NDJSON frame.
+// Three million bytes become four million base64 bytes, leaving space for the request.
+const MaxInlineImageBytes = 3_000_000
+
 type AttachmentRef struct {
 	ID           string
 	Name         string
@@ -227,6 +243,11 @@ type AttachmentRef struct {
 	MimeType     string
 	SizeBytes    int64
 	CreatedAt    time.Time
+	Data         []byte `json:"-"`
+}
+
+func (a AttachmentRef) IsImage() bool {
+	return strings.HasPrefix(strings.ToLower(strings.TrimSpace(a.MimeType)), "image/")
 }
 
 type QueuedMessage struct {
@@ -379,9 +400,11 @@ type LaunchSpec struct {
 	LaunchAttemptID int64
 	Harness         string
 	NativeSessionID string
-	WorkspaceDir    string
-	ModelID         string
-	ThinkingLevel   string
-	PermissionMode  string
-	Projects        []ProjectRef
+	// AllowMissingNativeSession allows a fresh native session if a stored empty session no longer exists.
+	AllowMissingNativeSession bool
+	WorkspaceDir              string
+	ModelID                   string
+	ThinkingLevel             string
+	PermissionMode            string
+	Projects                  []ProjectRef
 }

@@ -1,5 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import type {
+  QueuedMessage,
+  Schemas,
   Session,
   SessionSnapshotState,
   SessionSummary,
@@ -7,7 +9,9 @@ import type {
   StreamEvent,
   WSClientFrame,
 } from "../../gen/client.js";
-import { ApiError, type ZavodApi } from "../../lib/api.js";
+import { createApiClient } from "../../gen/client.js";
+import { ApiError, createZavodApi, type ZavodApi } from "../../lib/api.js";
+import { createAppStores } from "../app.svelte.js";
 import { ComposerStore } from "../composer.svelte.js";
 import { SessionStore } from "../session.svelte.js";
 import { ShellStore } from "../shell.svelte.js";
@@ -99,6 +103,7 @@ function createMockApi(overrides: Partial<ZavodApi> = {}): ZavodApi {
     deleteQueuedMessage: unimplemented,
     resumeQueue: unimplemented,
     stopSession: unimplemented,
+    restartSession: unimplemented,
     respondDialog: unimplemented,
     attachProject: unimplemented,
     detachProject: unimplemented,
@@ -109,6 +114,196 @@ function createMockApi(overrides: Partial<ZavodApi> = {}): ZavodApi {
     ...overrides,
   };
 }
+
+describe("Session HTTP responses during navigation", () => {
+  it.each([false, true])(
+    "keeps the active view and input target when a PATCH finishes (reopened A: %s)",
+    async (reopenA) => {
+      let finishPatch!: (response: Response) => void;
+      const patchResponse = new Promise<Response>((resolve) => {
+        finishPatch = resolve;
+      });
+      const fetch = vi.fn(async (request: Request): Promise<Response> => {
+        if (request.method === "PATCH") return patchResponse;
+        return Response.json({
+          commandId: request.headers.get("Idempotency-Key"),
+          mode: "send",
+          accepted: true,
+          replayed: false,
+          deliveryState: "delivered",
+          seq: 30,
+        });
+      });
+      const app = createAppStores({
+        api: createZavodApi(createApiClient({ baseUrl: "https://hub.example", fetch })),
+      });
+      const { session, composer } = app;
+      const nodeId = "work-mac";
+      const open = (sessionId: string, title: string, seq: number): void => {
+        const subId = session.open(nodeId, sessionId);
+        session.handleFrame({
+          type: "session.snapshot", subId, nodeId, sessionId, nodeEpoch: "e1", seq,
+          state: { ...makeSnapshotState(sessionId), session: makeSession(sessionId, title) },
+        });
+      };
+
+      try {
+        open("sess-A", "Original A", 10);
+        composer.setDraftText(nodeId, "sess-A", "Keep draft A");
+        const patch = session.patchSession({ title: "Delayed A" });
+        open("sess-B", "Current B", 20);
+        composer.setDraftText(nodeId, "sess-B", "Send from B");
+
+        if (reopenA) {
+          open("sess-A", "Newer A", 25);
+        }
+        finishPatch(Response.json(makeSession("sess-A", "Delayed A")));
+        await patch;
+
+        if (reopenA) {
+          expect(session.session?.title).toBe("Newer A");
+          open("sess-B", "Current B", 26);
+        }
+
+        // Use the same node and session data that App supplies to Composer.
+        expect(session.activeNodeId).toBe(nodeId);
+        expect(session.session).not.toBeNull();
+        await composer.submitInput(session.activeNodeId!, session.session!.id);
+
+        const [patchRequest, inputRequest] = fetch.mock.calls.map(([request]) => request);
+        expect(patchRequest.method).toBe("PATCH");
+        expect(new URL(patchRequest.url).pathname).toBe("/api/nodes/work-mac/sessions/sess-A");
+        expect(await patchRequest.json()).toEqual({ title: "Delayed A" });
+        expect(inputRequest.method).toBe("POST");
+        expect(new URL(inputRequest.url).pathname).toBe("/api/nodes/work-mac/sessions/sess-B/input");
+        expect(await inputRequest.json()).toEqual({ mode: "send", text: "Send from B" });
+        expect(session.session?.title).toBe("Current B");
+        expect(composer.getDraft(nodeId, "sess-A").text).toBe("Keep draft A");
+        expect(composer.getDraft(nodeId, "sess-B").text).toBe("");
+      } finally {
+        app.destroy();
+      }
+    },
+  );
+
+  it("isolates pending deletion and read errors when the same session ID is open on another node", async () => {
+    let finishDelete!: (result: Schemas["DeleteSessionResponse"]) => void;
+    let failDiff!: (error: Error) => void;
+    const readError = new Error("Cannot read diff");
+    const deleted = { sessionId: "shared-id", deleted: true };
+    const deleteSession = vi.fn<ZavodApi["deleteSession"]>()
+      .mockImplementationOnce(() => new Promise((resolve) => {
+        finishDelete = resolve;
+      }))
+      .mockResolvedValueOnce(deleted);
+    const getLocalDiff = vi.fn<ZavodApi["getLocalDiff"]>()
+      .mockImplementationOnce(() => new Promise((_resolve, reject) => {
+        failDiff = reject;
+      }))
+      .mockRejectedValueOnce(readError);
+    const session = new SessionStore(
+      createFakeTransport(),
+      createMockApi({ deleteSession, getLocalDiff }),
+    );
+
+    session.open("node-A", "shared-id");
+    const pendingDelete = session.deleteActiveSession();
+    const pendingDiff = session.getLocalDiff();
+    const pendingResults = Promise.allSettled([pendingDelete, pendingDiff]);
+    session.open("node-B", "shared-id");
+
+    finishDelete(deleted);
+    failDiff(readError);
+    expect(await pendingResults).toEqual([
+      { status: "fulfilled", value: false },
+      { status: "fulfilled", value: null },
+    ]);
+    expect(session.activeNodeId).toBe("node-B");
+    expect(session.activeSessionId).toBe("shared-id");
+    expect(deleteSession).toHaveBeenCalledWith("node-A", "shared-id");
+
+    // Both endpoints still deliver their results for the current view.
+    const currentDiff = session.getLocalDiff();
+    session.resubscribe(true);
+    await expect(currentDiff).rejects.toBe(readError);
+    await expect(session.deleteActiveSession()).resolves.toBe(true);
+    expect(session.activeNodeId).toBeNull();
+    expect(deleteSession).toHaveBeenLastCalledWith("node-B", "shared-id");
+  });
+  it.each([null, "Restart timed out"])(
+    "settles the restart after selecting the current session again (error: %s)",
+    async (error) => {
+      let finishRestart!: () => void;
+      const restartSession = vi.fn<ZavodApi["restartSession"]>()
+        .mockImplementationOnce(() => new Promise((resolve, reject) => {
+          finishRestart = () => {
+            if (error) reject(new Error(error));
+            else resolve({ ok: true });
+          };
+        }))
+        .mockResolvedValueOnce({ ok: true });
+      const session = new SessionStore(createFakeTransport(), createMockApi({ restartSession }));
+      const firstSubscription = session.open("node-A", "sess-A");
+      const pendingRestart = session.restart();
+
+      expect(session.open("node-A", "sess-A")).not.toBe(firstSubscription);
+      expect(session.restarting).toBe(true);
+      await session.restart();
+      expect(restartSession).toHaveBeenCalledTimes(1);
+
+      finishRestart();
+      await pendingRestart;
+      expect(session.restarting).toBe(false);
+      expect(session.restartError).toBe(error);
+      await session.restart();
+      expect(restartSession).toHaveBeenCalledTimes(2);
+      expect(session.restartError).toBeNull();
+    },
+  );
+
+  it.each([
+    ["node-B", "shared-id", false],
+    ["node-A", "sess-B", false],
+    ["node-A", "shared-id", true],
+  ])("isolates a stale restart from the next attempt in %s/%s (reopened: %s)", async (
+    nextNodeId,
+    nextSessionId,
+    reopen,
+  ) => {
+    let rejectOldRestart!: (error: Error) => void;
+    let finishNewRestart!: (response: Schemas["AckResponse"]) => void;
+    const restartSession = vi.fn<ZavodApi["restartSession"]>()
+      .mockImplementationOnce(() => new Promise((_resolve, reject) => {
+        rejectOldRestart = reject;
+      }))
+      .mockImplementationOnce(() => new Promise((resolve) => {
+        finishNewRestart = resolve;
+      }));
+    const session = new SessionStore(createFakeTransport(), createMockApi({ restartSession }));
+    session.open("node-A", "shared-id");
+    const oldRestart = session.restart();
+    expect(session.restarting).toBe(true);
+    await session.restart();
+    expect(restartSession).toHaveBeenCalledTimes(1);
+
+    if (reopen) session.open("node-A", "sess-B");
+    session.open(nextNodeId, nextSessionId);
+    const newRestart = session.restart();
+    rejectOldRestart(new Error("old restart failed"));
+    await oldRestart;
+    expect(session.restarting).toBe(true);
+    expect(session.restartError).toBeNull();
+
+    finishNewRestart({ ok: true });
+    await newRestart;
+    expect(session.restarting).toBe(false);
+    expect(restartSession.mock.calls).toEqual([
+      ["node-A", "shared-id"],
+      [nextNodeId, nextSessionId],
+    ]);
+  });
+
+});
 
 describe("ShellStore & SessionStore cursor isolation and WS lifecycle", () => {
   it("shell.delta(seq=105) does NOT block session.events(seq=104) on the same node", () => {
@@ -220,6 +415,7 @@ describe("ShellStore & SessionStore cursor isolation and WS lifecycle", () => {
       subId: subB,
       nodeId: "work-mac",
       sessionId: "sess-B",
+      historyPages: true,
     });
 
     // Receive snapshot for B
@@ -273,6 +469,40 @@ describe("ShellStore & SessionStore cursor isolation and WS lifecycle", () => {
     expect(session.activeSubId).toBe(subB);
     expect(session.events).toHaveLength(0);
     expect(session.resyncing).toBe(false);
+  });
+
+  it("keeps a completed session idle when a steer delivery finishes or becomes uncertain", () => {
+    const session = new SessionStore(createFakeTransport());
+    const sessionId = "sess-steer";
+    const subId = session.open("work-mac", sessionId);
+    session.handleFrame({
+      type: "session.snapshot",
+      subId, nodeId: "work-mac", sessionId, nodeEpoch: "e1", seq: 10,
+      state: makeSnapshotState(sessionId),
+    });
+
+    const events = ([
+      { kind: "message", role: "user", text: "Start", deliveryAttemptId: "primary" },
+      { kind: "message", role: "user", text: "Steer once", deliveryAttemptId: "steer-1" },
+      { kind: "message", role: "user", text: "Steer again", deliveryAttemptId: "steer-2" },
+      { kind: "turn", status: "completed" },
+      { kind: "turn", status: "started", deliveryAttemptId: "steer-1", deliveryState: "delivered" },
+      { kind: "turn", status: "uncertain", deliveryAttemptId: "steer-2", deliveryState: "uncertain" },
+    ] satisfies StreamEvent["payload"][]).map((payload, index): StreamEvent => ({
+      seq: 11 + index,
+      sessionId,
+      streamId: `stream-${sessionId}`,
+      turnId: "turn",
+      createdAt: "2026-01-01T00:00:00Z",
+      payload,
+    }));
+    session.handleFrame({
+      type: "session.events",
+      subId, nodeId: "work-mac", sessionId, nodeEpoch: "e1", events,
+    });
+
+    expect(session.session?.status).toBe("idle");
+    expect(session.hasUncertain).toBe(true);
   });
 
   it("shell.snapshot(nodeId=mac) updates ONLY mac slice and leaves home-vm untouched", () => {
@@ -357,7 +587,7 @@ describe("ShellStore & SessionStore cursor isolation and WS lifecycle", () => {
     expect(session.activeSubId).not.toBe(firstSubId);
     const secondSubId = session.activeSubId!;
 
-    // Must unsubscribe old subId and subscribe with new subId WITHOUT afterSeq/afterEpoch
+    // The accepted cursor survives peer recovery on the open browser socket.
     expect(transport.sent).toEqual([
       { type: "unsubscribe.session", subId: firstSubId },
       {
@@ -365,6 +595,9 @@ describe("ShellStore & SessionStore cursor isolation and WS lifecycle", () => {
         subId: secondSubId,
         nodeId: "work-mac",
         sessionId: "sess-office",
+        historyPages: true,
+        afterEpoch: "epoch-1",
+        afterSeq: 50,
       },
     ]);
 
@@ -397,6 +630,87 @@ describe("ShellStore & SessionStore cursor isolation and WS lifecycle", () => {
       nodeEpoch: "epoch-2",
       seq: 65,
     });
+  });
+
+  it("commits an ordered history only at completion and retains the draft across peer reconnect", () => {
+    const transport = createFakeTransport();
+    let nextSub = 0;
+    const session = new SessionStore(transport, undefined, () => `sub-${++nextSub}`);
+    const composer = new ComposerStore(createZavodApi());
+    const nodeId = "work-mac";
+    const sessionId = "task";
+    const nodeEpoch = "epoch";
+    const subId = session.open(nodeId, sessionId);
+    composer.setDraftText(nodeId, sessionId, "Draft belongs to this session");
+    const opened = session.openGeneration;
+    const createdAt = "2026-01-01T00:00:00Z";
+    const event = (seq: number, text: string): StreamEvent => ({
+      seq, sessionId, streamId: "root", createdAt, payload: { kind: "message", role: "user", text },
+    });
+    const queued: QueuedMessage = {
+      id: "queued", sessionId, position: 1, intakeCommandId: "queue-id",
+      version: 1, text: "initial value", state: "paused", createdAt, updatedAt: createdAt,
+    };
+    const first = { type: "session.history" as const, subId, nodeId, sessionId, nodeEpoch, baseSeq: 0, seq: 10 };
+    session.handleFrame({ ...first, index: 0, done: false, session: makeSession(sessionId) });
+    session.handleFrame({ ...first, index: 1, done: false, events: [event(6, "first")] });
+    expect(session.getCursor(nodeId, sessionId)).toBeUndefined();
+    expect(session.session).toBeNull();
+
+    session.handleFrame({ ...first, index: 2, done: false, queue: [queued] });
+    session.handleFrame({ ...first, index: 3, done: true });
+    expect(session.events.map(({ seq }) => seq)).toEqual([6]);
+    expect(session.queue[0]).toMatchObject(queued);
+    expect(session.getCursor(nodeId, sessionId)).toEqual({ nodeEpoch, seq: 10 });
+
+    session.handleFrame({ type: "node.status", nodeId, nodeEpoch, state: "offline" });
+    session.handleFrame({ type: "session.resync_required", subId, nodeId, sessionId, reason: "node_reconnected" });
+    const next = { ...first, subId: session.activeSubId!, baseSeq: 10, seq: 30 };
+    session.handleFrame({ ...next, index: 0, done: false, session: makeSession(sessionId, "Changed offline") });
+    session.handleFrame({ ...first, index: 4, done: false, events: [event(9, "stale")] });
+    session.handleFrame({ ...next, index: 1, done: false, events: [event(11, "offline")] });
+    session.handleFrame({ ...next, index: 2, done: false, queue: [{ ...queued, text: "edited offline", version: 2 }] });
+    expect(session.getCursor(nodeId, sessionId)).toEqual({ nodeEpoch, seq: 10 });
+    expect(session.queue[0].text).toBe("initial value");
+    session.handleFrame({ ...next, index: 3, done: true });
+
+    expect(session.events.map(({ seq }) => seq)).toEqual([6, 11]);
+    expect(session.queue[0]).toMatchObject({ text: "edited offline", version: 2 });
+    expect(session.getCursor(nodeId, sessionId)).toEqual({ nodeEpoch, seq: 30 });
+    expect(session.openGeneration).toBe(opened);
+    expect(composer.getDraft(nodeId, sessionId).text).toBe("Draft belongs to this session");
+    expect(transport.sent.filter(({ type }) => type === "session.history_ack")).toHaveLength(8);
+
+    session.handleFrame({
+      type: "session.events", subId: next.subId, nodeId, sessionId, nodeEpoch,
+      events: [{ ...event(31, ""), payload: { kind: "queue", action: "resumed", queuePaused: false } }],
+    });
+    expect(session.queue[0].state).toBe("queued");
+  });
+
+  it("discards interrupted and out-of-order pages without advancing the cursor", () => {
+    const transport = createFakeTransport();
+    let nextSub = 0;
+    const session = new SessionStore(transport, undefined, () => `sub-${++nextSub}`);
+    const nodeId = "work-mac";
+    const sessionId = "task";
+    const firstId = session.open(nodeId, sessionId);
+    const page = {
+      type: "session.history" as const, nodeId, sessionId, nodeEpoch: "epoch", baseSeq: 0, seq: 9,
+    };
+    session.handleFrame({ ...page, subId: firstId, index: 0, done: false, session: makeSession(sessionId) });
+    session.handleFrame({ type: "node.status", nodeId, state: "offline" });
+    session.handleFrame({ type: "session.resync_required", subId: firstId, nodeId, sessionId, reason: "node_reconnected" });
+    const secondId = session.activeSubId!;
+    session.handleFrame({ ...page, subId: firstId, index: 1, done: true });
+    session.handleFrame({ ...page, subId: secondId, index: 0, done: false, session: makeSession(sessionId) });
+    session.handleFrame({ ...page, subId: secondId, index: 2, done: true });
+    expect(session.getCursor(nodeId, sessionId)).toBeUndefined();
+    expect(session.subscriptionError).toBe("internal_error");
+    expect(transport.sent.filter(({ type }) => type === "session.history_ack")).toEqual([
+      { type: "session.history_ack", subId: firstId, index: 0 },
+      { type: "session.history_ack", subId: secondId, index: 0 },
+    ]);
   });
 });
 
@@ -440,7 +754,7 @@ describe("ComposerStore idempotency & dialog addressing", () => {
     const failedDraft = composer.getDraft("work-mac", "sess-1");
     expect(failedDraft.outcomeUncertain).toBe(true);
     expect(failedDraft.errorCode).toBe("peer_outcome_uncertain");
-    expect(failedDraft.pendingCommandId).toBe(
+    expect(failedDraft.pendingSubmission?.commandId).toBe(
       "01960000-0000-7000-8000-000000000001",
     );
 
@@ -454,11 +768,251 @@ describe("ComposerStore idempotency & dialog addressing", () => {
     ]);
     expect(generatedCount).toBe(1);
 
-    // After confirmed acceptance, draft and pendingCommandId are cleared
+    // After confirmed acceptance, draft and pendingSubmission are cleared
     const clearedDraft = composer.getDraft("work-mac", "sess-1");
     expect(clearedDraft.text).toBe("");
-    expect(clearedDraft.pendingCommandId).toBeNull();
+    expect(clearedDraft.pendingSubmission).toBeNull();
     expect(clearedDraft.outcomeUncertain).toBe(false);
+  });
+
+  it("retryInput resends EXACT original commandId, mode, text, and attachments even after editing the draft", async () => {
+    const sentCalls: Array<{
+      commandId: string;
+      mode: string;
+      text: string;
+      attachmentIds: string[];
+    }> = [];
+    let attempt = 0;
+
+    const submitInputMock = vi.fn<ZavodApi["submitInput"]>(
+      async (_nodeId, _sessionId, idempotencyKey, body) => {
+        sentCalls.push({
+          commandId: idempotencyKey,
+          mode: body.mode,
+          text: body.text,
+          attachmentIds: (body.attachments ?? []).map((a) => a.id),
+        });
+        attempt += 1;
+        if (attempt === 1) {
+          throw new ApiError(
+            502,
+            "peer_outcome_uncertain",
+            "Peer tunnel dropped after forwarding command",
+          );
+        }
+        return {
+          commandId: idempotencyKey,
+          mode: body.mode,
+          accepted: true,
+          replayed: true,
+          deliveryState: "delivered",
+          seq: 25,
+        };
+      },
+    );
+
+    let generatedCount = 0;
+    const composer = new ComposerStore(
+      createMockApi({ submitInput: submitInputMock }),
+      () => `01960000-0000-7000-8000-00000000000${++generatedCount}`,
+    );
+
+    const attOriginal = {
+      id: "att-1",
+      name: "plan.md",
+      relativePath: "uploads/plan.md",
+      mimeType: "text/markdown",
+      sizeBytes: 120,
+      createdAt: "2026-01-01T00:00:00Z",
+    };
+    const attEdited = {
+      id: "att-2",
+      name: "other.txt",
+      relativePath: "uploads/other.txt",
+      mimeType: "text/plain",
+      sizeBytes: 42,
+      createdAt: "2026-01-01T00:00:01Z",
+    };
+
+    composer.setDraftText("work-mac", "sess-1", "Original prompt");
+    composer.setDraftMode("work-mac", "sess-1", "send");
+    composer.addAttachment("work-mac", "sess-1", attOriginal);
+
+    const firstResult = await composer.submitInput("work-mac", "sess-1");
+    expect(firstResult).toBeNull();
+
+    // User edits text, changes mode (send -> queue), and swaps attachments before clicking Retry (same ID)
+    composer.setDraftText("work-mac", "sess-1", "Edited follow-up prompt");
+    composer.setDraftMode("work-mac", "sess-1", "queue");
+    composer.removeAttachment("work-mac", "sess-1", "att-1");
+    composer.addAttachment("work-mac", "sess-1", attEdited);
+
+    const pendingBeforeRetry = composer.getDraft("work-mac", "sess-1").pendingSubmission;
+    expect(pendingBeforeRetry).toEqual({
+      commandId: "01960000-0000-7000-8000-000000000001",
+      mode: "send",
+      text: "Original prompt",
+      attachments: [attOriginal],
+    });
+
+    const retryResult = await composer.retryInput("work-mac", "sess-1");
+    expect(retryResult).not.toBeNull();
+    expect(generatedCount).toBe(1);
+    expect(sentCalls).toEqual([
+      {
+        commandId: "01960000-0000-7000-8000-000000000001",
+        mode: "send",
+        text: "Original prompt",
+        attachmentIds: ["att-1"],
+      },
+      {
+        commandId: "01960000-0000-7000-8000-000000000001",
+        mode: "send",
+        text: "Original prompt",
+        attachmentIds: ["att-1"],
+      },
+    ]);
+
+    // Pending submission cleared, while the user's edited draft remains ready to send
+    const afterRetry = composer.getDraft("work-mac", "sess-1");
+    expect(afterRetry.pendingSubmission).toBeNull();
+    expect(afterRetry.outcomeUncertain).toBe(false);
+    expect(afterRetry.text).toBe("Edited follow-up prompt");
+    expect(afterRetry.mode).toBe("queue");
+    expect(afterRetry.attachments.map((a) => a.id)).toEqual(["att-2"]);
+  });
+
+  it("holds an edited draft until A is confirmed and keeps each uncertain command ID", async () => {
+    const calls: Array<{ commandId: string; mode: string; text: string }> = [];
+    const submitInputMock = vi.fn<ZavodApi["submitInput"]>(
+      async (_nodeId, _sessionId, commandId, body) => {
+        calls.push({ commandId, mode: body.mode, text: body.text });
+        if (calls.length === 2) {
+          throw new ApiError(503, "node_offline", "Target node is offline");
+        }
+        if (calls.length === 1 || calls.length === 4) {
+          throw new ApiError(502, "peer_outcome_uncertain", "Tunnel dropped");
+        }
+        return {
+          commandId, mode: body.mode, accepted: true, replayed: true,
+          deliveryState: "delivered", seq: 42,
+        };
+      },
+    );
+    let generatedCount = 0;
+    const composer = new ComposerStore(
+      createMockApi({ submitInput: submitInputMock }),
+      () => `cmd-${++generatedCount}`,
+    );
+    const draft = () => composer.getDraft("work-mac", "sess-3");
+
+    composer.setDraftText("work-mac", "sess-3", "Command A");
+    await composer.submitInput("work-mac", "sess-3");
+    expect(draft().pendingSubmission?.commandId).toBe("cmd-1");
+
+    composer.setDraftText("work-mac", "sess-3", "Draft B");
+    composer.setDraftMode("work-mac", "sess-3", "queue");
+    expect(await composer.submitInput("work-mac", "sess-3")).toBeNull();
+    expect(calls).toHaveLength(1);
+    expect(generatedCount).toBe(1);
+
+    await composer.retryInput("work-mac", "sess-3");
+    expect(draft().outcomeUncertain).toBe(true);
+    expect(draft().errorCode).toBe("node_offline");
+    expect(draft().pendingSubmission?.commandId).toBe("cmd-1");
+    expect((await composer.retryInput("work-mac", "sess-3"))?.commandId).toBe("cmd-1");
+    expect(draft().text).toBe("Draft B");
+    expect(draft().mode).toBe("queue");
+    expect(draft().pendingSubmission).toBeNull();
+
+    await composer.submitInput("work-mac", "sess-3");
+    expect(draft().pendingSubmission?.commandId).toBe("cmd-2");
+    expect((await composer.retryInput("work-mac", "sess-3"))?.commandId).toBe("cmd-2");
+    expect(calls).toEqual([
+      { commandId: "cmd-1", mode: "send", text: "Command A" },
+      { commandId: "cmd-1", mode: "send", text: "Command A" },
+      { commandId: "cmd-1", mode: "send", text: "Command A" },
+      { commandId: "cmd-2", mode: "queue", text: "Draft B" },
+      { commandId: "cmd-2", mode: "queue", text: "Draft B" },
+    ]);
+  });
+
+  it("allows an edited draft to be sent with a new ID after explicit dismissal", async () => {
+    const submitInput = vi.fn<ZavodApi["submitInput"]>()
+      .mockRejectedValueOnce(new Error("socket hang up"))
+      .mockResolvedValueOnce({
+        commandId: "cmd-2", mode: "send", accepted: true, replayed: false,
+        deliveryState: "delivered", seq: 30,
+      });
+    let count = 0;
+    const composer = new ComposerStore(
+      createMockApi({ submitInput }),
+      () => `cmd-${++count}`,
+    );
+
+    composer.setDraftText("work-mac", "sess-2", "First attempt");
+    await composer.submitInput("work-mac", "sess-2");
+    composer.setDraftText("work-mac", "sess-2", "Edited draft");
+    composer.discardPendingSubmission("work-mac", "sess-2");
+
+    expect(composer.getDraft("work-mac", "sess-2").outcomeUncertain).toBe(false);
+    expect((await composer.submitInput("work-mac", "sess-2"))?.commandId).toBe("cmd-2");
+    expect(submitInput).toHaveBeenNthCalledWith(
+      2, "work-mac", "sess-2", "cmd-2", { mode: "send", text: "Edited draft" },
+    );
+  });
+
+  it("shows the server's request limit and accepts the corrected draft", async () => {
+    const message = "payload too large: message and attachments exceed the Codex request size limit; shorten the message or remove attachments";
+    const fetch = vi.fn<(request: Request) => Promise<Response>>()
+      .mockResolvedValueOnce(Response.json(
+        { code: "payload_too_large", message },
+        { status: 413 },
+      ))
+      .mockResolvedValueOnce(Response.json({
+        commandId: "cmd-2", mode: "send", accepted: true, replayed: false,
+        deliveryState: "delivered", seq: 42,
+      }));
+    let count = 0;
+    const composer = new ComposerStore(
+      createZavodApi(createApiClient({ baseUrl: "https://hub.example", fetch })),
+      () => `cmd-${++count}`,
+    );
+
+    composer.setDraftText("work-mac", "sess-1", "Draft with attachments");
+    await composer.submitInput("work-mac", "sess-1");
+    expect(composer.getDraft("work-mac", "sess-1")).toMatchObject({
+      text: "Draft with attachments",
+      error: message,
+      errorCode: "payload_too_large",
+      outcomeUncertain: false,
+      pendingSubmission: null,
+    });
+
+    composer.setDraftText("work-mac", "sess-1", "Shorter draft");
+    expect((await composer.submitInput("work-mac", "sess-1"))?.commandId).toBe("cmd-2");
+    const correctedRequest = fetch.mock.calls[1][0];
+    expect(correctedRequest.headers.get("Idempotency-Key")).toBe("cmd-2");
+    expect(await correctedRequest.json()).toEqual({ mode: "send", text: "Shorter draft" });
+    expect(composer.getDraft("work-mac", "sess-1").error).toBeNull();
+  });
+
+  it("preserves the server's image size limit on upload", async () => {
+    const message = "payload too large: image attachments are limited to 3000000 bytes";
+    vi.stubGlobal("fetch", vi.fn(() => Promise.resolve(Response.json(
+      { code: "payload_too_large", message },
+      { status: 413 },
+    ))));
+    try {
+      const composer = new ComposerStore(createZavodApi());
+      const file = new File(["image"], "example.png", { type: "image/png" });
+      await expect(composer.uploadAttachment("work-mac", "sess-1", file)).rejects.toMatchObject({
+        status: 413, code: "payload_too_large", message,
+      });
+      expect(composer.getDraft("work-mac", "sess-1").attachments).toEqual([]);
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it("answering dialog requestId-A does NOT touch simultaneously open requestId-B", async () => {
@@ -505,5 +1059,131 @@ describe("ComposerStore idempotency & dialog addressing", () => {
     expect(draftB.resolved).toBe(false);
     expect(draftB.submitting).toBe(false);
     expect(draftB.answer).toEqual({ value: "keep-my-draft-B" });
+  });
+});
+
+describe("Pilot session recovery", () => {
+  it("preserves the create target, body and key across uncertain and offline responses", async () => {
+    const created = { commandId: "create-1", created: false, session: makeSession("recovered") };
+    const createSession = vi.fn<ZavodApi["createSession"]>()
+      .mockRejectedValueOnce(new ApiError(502, "peer_outcome_uncertain", "Lost result"))
+      .mockRejectedValueOnce(new ApiError(503, "node_offline", "Node is offline"))
+      .mockResolvedValue(created);
+    const generateId = vi.fn(() => "create-1");
+    const composer = new ComposerStore(createMockApi({ createSession }), generateId);
+    const request = { harness: "codex", title: "Original", projectPaths: ["/original"] };
+    await expect(composer.createSession("office", request)).rejects.toMatchObject({
+      code: "peer_outcome_uncertain",
+    });
+
+    expect(composer.creationUncertain).toBe(true);
+    request.title = "Edited";
+    request.projectPaths[0] = "/replaced";
+    expect(composer.createSession("home", request)).toBeNull();
+
+    await expect(composer.retryCreateSession()).rejects.toMatchObject({ code: "node_offline" });
+    expect(composer.creationUncertain).toBe(true);
+    await expect(composer.retryCreateSession()).resolves.toEqual({
+      nodeId: "office",
+      sessionId: "recovered",
+    });
+    expect(composer.pendingCreationNodeId).toBeNull();
+    expect(generateId).toHaveBeenCalledTimes(1);
+    expect(createSession.mock.calls).toEqual(
+      Array.from({ length: 3 }, () => [
+        "office",
+        "create-1",
+        { harness: "codex", title: "Original", projectPaths: ["/original"] },
+      ]),
+    );
+  });
+
+  it("finishes loading on an addressed failure and recovers on the original subscription", () => {
+    const transport = createFakeTransport();
+    const session = new SessionStore(transport);
+    const first = session.open("office", "task");
+    const subId = session.resubscribe(true)!;
+    const failure = {
+      type: "session.subscription_error",
+      nodeId: "office",
+      sessionId: "task",
+      subId,
+      code: "node_offline",
+    } as const;
+
+    session.handleFrame({ ...failure, subId: first });
+    session.handleFrame({ ...failure, nodeId: "home" });
+    session.handleFrame({ ...failure, sessionId: "other-task" });
+    expect(session.subscriptionError).toBeNull();
+    expect(session.loading).toBe(true);
+    expect(session.resyncing).toBe(true);
+
+    session.handleFrame(failure);
+    expect(session.subscriptionError).toBe("node_offline");
+    expect(session.loading).toBe(false);
+    expect(session.resyncing).toBe(false);
+    session.handleFrame({
+      type: "session.snapshot",
+      subId,
+      nodeId: "office",
+      sessionId: "task",
+      nodeEpoch: "new-epoch",
+      seq: 4,
+      state: makeSnapshotState("task"),
+    });
+    expect(session.subscriptionError).toBeNull();
+    expect(session.session?.id).toBe("task");
+
+    const resumed = session.resubscribe()!;
+    expect(session.resyncing).toBe(true);
+    session.handleFrame({
+      type: "session.events",
+      subId: resumed,
+      nodeId: "office",
+      sessionId: "task",
+      nodeEpoch: "new-epoch",
+      events: [],
+    });
+    expect(session.resyncing).toBe(false);
+    expect(session.getCursor("office", "task")).toEqual({ nodeEpoch: "new-epoch", seq: 4 });
+
+    session.handleFrame({ ...failure, subId: resumed, code: "not_found" });
+    expect(session.subscriptionError).toBe("not_found");
+    expect(session.session).toBeNull();
+    expect(session.getCursor("office", "task")).toBeUndefined();
+  });
+
+  it("keeps live node status and epoch while reconciling delayed and superseded node catalogs", async () => {
+    type Catalog = Schemas["ListNodesResponse"];
+    const listNodes = vi.fn<ZavodApi["listNodes"]>();
+    const pending: ((catalog: Catalog) => void)[] = [];
+    listNodes.mockImplementation(() => new Promise((resolve) => pending.push(resolve)));
+    const home = {
+      nodeId: "home", name: "Home", role: "hub", state: "online", capabilities: [],
+    } as const;
+    const office: Schemas["NodeInfo"] = {
+      nodeId: "office", name: "Office", role: "node", state: "online", nodeEpoch: "old-epoch", capabilities: [],
+    };
+    const catalog = (...nodes: Catalog["nodes"]): Catalog => ({ localNodeId: "home", nodes });
+    const shell = new ShellStore(createFakeTransport(), createMockApi({ listNodes }));
+    const startup = shell.loadNodes();
+    const connected = shell.loadNodes();
+    shell.handleFrame({ type: "shell.snapshot", nodeId: "office", nodeEpoch: "new-epoch", seq: 1, items: [] });
+    shell.handleFrame({ type: "node.status", nodeId: "office", state: "offline" });
+
+    pending[1](catalog({ ...home, capabilities: [] }, office));
+    await connected;
+    expect(shell.getNode("office")).toMatchObject({
+      name: "Office", state: "offline", nodeEpoch: "new-epoch",
+    });
+    pending[0](catalog());
+    await startup;
+    expect(shell.getNode("office")?.state).toBe("offline");
+
+    const reconnected = shell.loadNodes();
+    pending[2](catalog({ ...home, capabilities: [] }));
+    await reconnected;
+    expect(shell.getNode("office")).toBeUndefined();
+    expect(shell.shellCursor.office).toBeUndefined();
   });
 });

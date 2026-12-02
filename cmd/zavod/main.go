@@ -12,6 +12,7 @@ import (
 	"strings"
 	"syscall"
 
+	drivertransport "github.com/kaktusss123/zavod-next/internal/driver/transport"
 	"github.com/kaktusss123/zavod-next/internal/store"
 )
 
@@ -19,6 +20,7 @@ const (
 	defaultListenAddr = "127.0.0.1:7420"
 	defaultHubHintURL = "http://127.0.0.1:7420"
 	peerConfigFile    = "peer.json"
+	runtimeInfoFile   = "runtime.json"
 	sqliteDBFile      = "zavod.sqlite"
 )
 
@@ -31,6 +33,7 @@ type peerConfig struct {
 }
 
 func main() {
+	drivertransport.MaybeRunWatchdog()
 	os.Exit(mainExit())
 }
 

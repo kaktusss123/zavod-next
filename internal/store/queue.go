@@ -31,19 +31,16 @@ func (s *Store) EnqueueMessage(
 		queuePaused := queuePausedInt != 0
 
 		if cmd.CommandID != "" {
-			existing, err := lookupReceiptTx(ctx, q, cmd.CommandID, opEnqueueMessage, cmd.SessionID, cmd.BodyHash)
+			existing, err := lookupInputReceiptTx(ctx, q, domain.SubmitInputCmd{
+				CommandID: cmd.CommandID, SessionID: cmd.SessionID, Mode: domain.InputModeQueue,
+			}, cmd.BodyHash, false)
 			if err != nil {
 				return err
 			}
 			if existing != nil {
-				var orig domain.QueuedMessage
-				if err := json.Unmarshal(existing.ResultJSON, &orig); err != nil {
-					return fmt.Errorf("unmarshal enqueue receipt: %w", err)
-				}
-				msg = orig
+				msg, err = queuedMessageFromReceipt(existing)
 				receipt = existing
-				ev = nil
-				return nil
+				return err
 			}
 		}
 
@@ -142,6 +139,24 @@ func (s *Store) EnqueueMessage(
 	return msg, receipt, ev, err
 }
 
+func queuedMessageFromReceipt(receipt *domain.CommandReceipt) (domain.QueuedMessage, error) {
+	var message domain.QueuedMessage
+	if err := json.Unmarshal(receipt.ResultJSON, &message); err != nil {
+		return domain.QueuedMessage{}, fmt.Errorf("unmarshal enqueue receipt: %w", err)
+	}
+	return message, nil
+}
+
+func (s *Store) GetQueuedMessage(ctx context.Context, sessionID, msgID string) (domain.QueuedMessage, error) {
+	row, err := db.New(s.readers).GetQueuedMessage(ctx, db.GetQueuedMessageParams{
+		ID: msgID, SessionID: sessionID,
+	})
+	if err != nil {
+		return domain.QueuedMessage{}, mapSQLiteErr(err, "get queued message")
+	}
+	return queuedMessageFromRow(row)
+}
+
 func (s *Store) UpdateQueuedMessage(
 	ctx context.Context,
 	sessionID, msgID, text string,
@@ -160,14 +175,26 @@ func (s *Store) UpdateQueuedMessage(
 			return mapSQLiteErr(err, "get queued message")
 		}
 		state := domain.QueuedMessageState(row.State)
-		if state != domain.QueuedMessageStateQueued && state != domain.QueuedMessageStatePaused {
+		if state != domain.QueuedMessageStateQueued && state != domain.QueuedMessageStatePaused && state != domain.QueuedMessageStateOversized {
 			return fmt.Errorf("queued message %q in state %q cannot be updated: %w", msgID, state, domain.ErrConflict)
+		}
+
+		queuePausedInt, err := q.GetSessionQueuePaused(ctx, sessionID)
+		if err != nil {
+			return mapSQLiteErr(err, "get session queue_paused")
+		}
+		if state == domain.QueuedMessageStateOversized {
+			state = domain.QueuedMessageStateQueued
+			if queuePausedInt != 0 {
+				state = domain.QueuedMessageStatePaused
+			}
 		}
 
 		now := s.now()
 		nowStr := formatTime(now)
 		affected, err := q.UpdateQueuedMessageText(ctx, db.UpdateQueuedMessageTextParams{
 			Text:      text,
+			State:     string(state),
 			UpdatedAt: nowStr,
 			ID:        msgID,
 			SessionID: sessionID,
@@ -189,11 +216,6 @@ func (s *Store) UpdateQueuedMessage(
 		updated, err = queuedMessageFromRow(reloaded)
 		if err != nil {
 			return err
-		}
-
-		queuePausedInt, err := q.GetSessionQueuePaused(ctx, sessionID)
-		if err != nil {
-			return mapSQLiteErr(err, "get session queue_paused")
 		}
 
 		ev, err = s.appendEventTx(ctx, q, sessionID, rootStreamID(sessionID), "", domain.StreamEventKindQueue, domain.QueueEventPayload{
@@ -354,6 +376,7 @@ func (s *Store) ClaimNextQueuedForDispatch(
 		msg.UpdatedAt = now
 
 		attemptID := uuid.NewString()
+		turnID := uuid.NewString()
 		if err := q.InsertDeliveryAttempt(ctx, db.InsertDeliveryAttemptParams{
 			AttemptID:     attemptID,
 			SessionID:     sessionID,
@@ -367,12 +390,24 @@ func (s *Store) ClaimNextQueuedForDispatch(
 			return mapSQLiteErr(err, "insert queue delivery attempt")
 		}
 
-		ev, err := s.appendEventTx(ctx, q, sessionID, rootStreamID(sessionID), "", domain.StreamEventKindQueue, domain.QueueEventPayload{
+		queueEv, err := s.appendEventTx(ctx, q, sessionID, rootStreamID(sessionID), "", domain.StreamEventKindQueue, domain.QueueEventPayload{
 			Kind:        domain.StreamEventKindQueue,
 			Action:      domain.QueueActionDispatched,
 			QueuePaused: false,
 			Message:     &msg,
 			MessageID:   msg.ID,
+		}, now)
+		if err != nil {
+			return err
+		}
+
+		msgEv, err := s.appendEventTx(ctx, q, sessionID, rootStreamID(sessionID), turnID, domain.StreamEventKindMessage, domain.MessageEventPayload{
+			Kind:              domain.StreamEventKindMessage,
+			Role:              "user",
+			Text:              msg.Text,
+			Attachments:       msg.Attachments,
+			DeliveryAttemptID: attemptID,
+			DeliveryState:     domain.DeliveryStateDispatching,
 		}, now)
 		if err != nil {
 			return err
@@ -386,9 +421,11 @@ func (s *Store) ClaimNextQueuedForDispatch(
 		}
 
 		lease = &domain.QueuedDispatchLease{
-			Message:   msg,
-			AttemptID: attemptID,
-			Event:     ev,
+			Message:      msg,
+			AttemptID:    attemptID,
+			TurnID:       turnID,
+			Event:        queueEv,
+			MessageEvent: &msgEv,
 		}
 		return nil
 	})

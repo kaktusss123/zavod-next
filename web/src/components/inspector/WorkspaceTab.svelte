@@ -5,7 +5,6 @@
     FolderPlus,
     GitBranch,
     RefreshCw,
-    Square,
     Trash2,
   } from "lucide-svelte";
   import type { WorkspaceView } from "../../gen/client.js";
@@ -25,21 +24,26 @@
   let error = $state<string | null>(null);
   let attachPath = $state("");
   let mutating = $state(false);
-  let stopping = $state(false);
+  let refreshRequest = 0;
 
   async function refresh(): Promise<void> {
+    const request = ++refreshRequest;
+    error = null;
     if (!session.activeNodeId || !session.activeSessionId) {
       workspace = null;
+      loading = false;
       return;
     }
     loading = true;
-    error = null;
     try {
-      workspace = await session.inspectWorkspace();
+      const result = await session.inspectWorkspace();
+      if (request === refreshRequest) workspace = result;
     } catch (err) {
-      error = err instanceof Error ? err.message : "Failed to inspect workspace";
+      if (request === refreshRequest) {
+        error = err instanceof Error ? err.message : "Failed to inspect workspace";
+      }
     } finally {
-      loading = false;
+      if (request === refreshRequest) loading = false;
     }
   }
 
@@ -54,10 +58,12 @@
     event.preventDefault();
     const raw = attachPath.trim();
     if (!raw || mutating || !nodeOnline) return;
+    const generation = session.openGeneration;
     mutating = true;
     error = null;
     try {
-      await session.attachProject(raw);
+      const attached = await session.attachProject(raw);
+      if (!attached || generation !== session.openGeneration) return;
       attachPath = "";
       await refresh();
     } catch (err) {
@@ -69,10 +75,12 @@
 
   async function handleDetach(name: string): Promise<void> {
     if (mutating || !nodeOnline) return;
+    const generation = session.openGeneration;
     mutating = true;
     error = null;
     try {
-      await session.detachProject(name);
+      const detached = await session.detachProject(name);
+      if (!detached || generation !== session.openGeneration) return;
       await refresh();
     } catch (err) {
       error = err instanceof Error ? err.message : "Failed to detach project";
@@ -81,19 +89,6 @@
     }
   }
 
-  async function handleStopForRestart(): Promise<void> {
-    if (stopping || !nodeOnline) return;
-    stopping = true;
-    try {
-      await session.stop();
-    } finally {
-      stopping = false;
-    }
-  }
-
-  let restartRequired = $derived(
-    session.sandboxRestartRequired || Boolean(workspace?.sandboxRestartRequired),
-  );
 </script>
 
 <div class="flex h-full flex-col overflow-y-auto p-3 space-y-3">
@@ -107,7 +102,7 @@
     </Button>
   </div>
 
-  {#if restartRequired}
+  {#if session.sandboxRestartRequired || session.restarting}
     <div class="rounded-md border border-status-warning/35 bg-status-warning-soft p-2.5 text-xs text-status-warning">
       <div class="flex items-start gap-2">
         <AlertTriangle class="mt-0.5 h-3.5 w-3.5 shrink-0" />
@@ -121,11 +116,11 @@
             <Button
               variant="warning"
               size="xs"
-              onclick={handleStopForRestart}
-              disabled={stopping}
+              onclick={() => void session.restart()}
+              disabled={session.restarting}
             >
-              <Square class="h-3 w-3" />
-              {stopping ? "Stopping..." : "Stop active process"}
+              <RefreshCw class="h-3 w-3" />
+              {session.restarting ? "Restarting..." : "Restart session"}
             </Button>
           {/if}
         </div>

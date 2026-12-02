@@ -11,7 +11,7 @@ import (
 	"github.com/kaktusss123/zavod-next/internal/domain"
 )
 
-// Compile-time smoke check for the store consumer (Wave 1: internal/store).
+// Compile-time smoke check for the store consumer (internal/store).
 type stubStore struct{}
 
 var (
@@ -23,8 +23,14 @@ func (*stubStore) NodeMeta(context.Context) (domain.NodeMeta, error) { return do
 func (*stubStore) CreateSession(context.Context, domain.CreateSessionCmd) (domain.CreateSessionResult, error) {
 	return domain.CreateSessionResult{}, nil
 }
+func (*stubStore) LookupCreateReplay(context.Context, string, string) (*domain.CreateSessionResult, error) {
+	return nil, nil
+}
 func (*stubStore) GetSession(context.Context, string) (domain.Session, error) {
 	return domain.Session{}, nil
+}
+func (*stubStore) GetShellSession(context.Context, string, string) (domain.SessionSummary, error) {
+	return domain.SessionSummary{}, nil
 }
 func (*stubStore) ListShellSnapshot(context.Context) (domain.ShellSnapshot, error) {
 	return domain.ShellSnapshot{}, nil
@@ -44,14 +50,17 @@ func (*stubStore) ReserveLaunch(context.Context, string) (domain.LaunchReservati
 func (*stubStore) RecordRuntimeLease(context.Context, domain.LaunchReservation, domain.RuntimeLease) (bool, error) {
 	return true, nil
 }
-func (*stubStore) RevokeLaunchAndPause(context.Context, string) (domain.StreamEvent, error) {
-	return domain.StreamEvent{}, nil
+func (*stubStore) RevokeLaunch(context.Context, string, []string, bool) ([]domain.StreamEvent, error) {
+	return nil, nil
+}
+func (*stubStore) FinalizeRuntime(context.Context, domain.RuntimeFinalization) ([]domain.StreamEvent, error) {
+	return nil, nil
 }
 func (*stubStore) ClearRuntimeLease(context.Context, string, int64) error { return nil }
 func (*stubStore) ListStaleLeases(context.Context) ([]domain.RuntimeLease, error) {
 	return nil, nil
 }
-func (*stubStore) LookupReceipt(context.Context, string, string, string, string) (*domain.CommandReceipt, error) {
+func (*stubStore) LookupInputReplay(context.Context, domain.SubmitInputCmd, string) (*domain.SubmitInputResult, error) {
 	return nil, nil
 }
 func (*stubStore) BeginDirectInput(context.Context, domain.BeginDirectInputReq) (domain.DirectInputLease, error) {
@@ -63,6 +72,9 @@ func (*stubStore) FinishDelivery(context.Context, string, domain.DeliveryState, 
 func (*stubStore) MarkInflightUncertain(context.Context) (int64, error) { return 0, nil }
 func (*stubStore) EnqueueMessage(context.Context, domain.EnqueueCmd) (domain.QueuedMessage, *domain.CommandReceipt, *domain.StreamEvent, error) {
 	return domain.QueuedMessage{}, nil, nil, nil
+}
+func (*stubStore) GetQueuedMessage(context.Context, string, string) (domain.QueuedMessage, error) {
+	return domain.QueuedMessage{}, nil
 }
 func (*stubStore) UpdateQueuedMessage(context.Context, string, string, string) (domain.QueuedMessage, domain.StreamEvent, error) {
 	return domain.QueuedMessage{}, domain.StreamEvent{}, nil
@@ -88,7 +100,9 @@ func (*stubStore) FinishDialogAnswer(context.Context, string, string, domain.Dia
 func (*stubStore) CancelDialog(context.Context, string) (domain.StreamEvent, error) {
 	return domain.StreamEvent{}, nil
 }
-func (*stubStore) UpsertStream(context.Context, domain.Stream) error { return nil }
+func (*stubStore) UpsertStream(context.Context, domain.Stream) (*domain.StreamEvent, error) {
+	return nil, nil
+}
 func (*stubStore) AppendEvents(context.Context, string, []domain.NewStreamEvent) ([]domain.StreamEvent, error) {
 	return nil, nil
 }
@@ -98,10 +112,10 @@ func (*stubStore) ReadSessionSnapshot(context.Context, string) (domain.SessionSn
 func (*stubStore) ReadEventsAfter(context.Context, string, int64, int) ([]domain.StreamEvent, bool, error) {
 	return nil, false, nil
 }
-func (*stubStore) AttachProject(context.Context, string, domain.ProjectRef) (domain.ProjectRef, domain.StreamEvent, error) {
+func (*stubStore) AttachProject(context.Context, string, domain.ProjectRef, bool) (domain.ProjectRef, domain.StreamEvent, error) {
 	return domain.ProjectRef{}, domain.StreamEvent{}, nil
 }
-func (*stubStore) DetachProject(context.Context, string, string) (domain.StreamEvent, error) {
+func (*stubStore) DetachProject(context.Context, string, string, bool) (domain.StreamEvent, error) {
 	return domain.StreamEvent{}, nil
 }
 func (*stubStore) ListProjects(context.Context, string) ([]domain.ProjectRef, error) { return nil, nil }
@@ -155,6 +169,7 @@ func (*stubEngine) UpdateQueuedMessage(context.Context, string, string, string) 
 }
 func (*stubEngine) DeleteQueuedMessage(context.Context, string, string) error { return nil }
 func (*stubEngine) ResumeQueue(context.Context, string) error                 { return nil }
+func (*stubEngine) RestartSession(context.Context, string) error              { return nil }
 func (*stubEngine) StopSession(context.Context, string) error                 { return nil }
 func (*stubEngine) RespondDialog(context.Context, domain.RespondDialogCmd) (domain.RespondDialogResult, error) {
 	return domain.RespondDialogResult{}, nil
@@ -220,6 +235,9 @@ func (*stubWorkspace) ReadAuthorizedFile(context.Context, string, []domain.Proje
 func (*stubWorkspace) SaveUpload(context.Context, string, string, string, io.Reader) (domain.AttachmentRef, error) {
 	return domain.AttachmentRef{}, nil
 }
+func (*stubWorkspace) ResolveUpload(context.Context, string, string, func(domain.AttachmentRef) (bool, error)) (domain.AttachmentRef, []byte, error) {
+	return domain.AttachmentRef{}, nil, nil
+}
 
 func TestSentinelErrorsDistinct(t *testing.T) {
 	errs := []error{
@@ -234,6 +252,7 @@ func TestSentinelErrorsDistinct(t *testing.T) {
 		domain.ErrLaunchSuperseded,
 		domain.ErrQueuePaused,
 		domain.ErrUnsupportedCapability,
+		domain.ErrCloseFailed,
 	}
 	for i := range errs {
 		for j := i + 1; j < len(errs); j++ {
@@ -332,4 +351,12 @@ func TestStreamEventPayloadKindsRoundTrip(t *testing.T) {
 			t.Fatalf("kind mismatch: got %q, want %q", env.Kind, tc.wantKind)
 		}
 	}
+}
+
+func (*stubStore) CanReplaceMissingNativeSession(context.Context, string, string) (bool, error) {
+	return false, nil
+}
+
+func (*stubStore) RecordOpenedNativeSession(context.Context, string, domain.SessionStatus, string) (domain.Session, domain.StreamEvent, error) {
+	return domain.Session{}, domain.StreamEvent{}, nil
 }

@@ -12,27 +12,34 @@ type Store interface {
 
 	// Sessions, snapshots, and runtime transitions
 	CreateSession(ctx context.Context, cmd CreateSessionCmd) (CreateSessionResult, error)
+	LookupCreateReplay(ctx context.Context, commandID, bodyHash string) (*CreateSessionResult, error)
 	GetSession(ctx context.Context, sessionID string) (Session, error)
+	GetShellSession(ctx context.Context, nodeID, sessionID string) (SessionSummary, error)
 	ListShellSnapshot(ctx context.Context) (ShellSnapshot, error) // 1 read-tx: items + maxSeq + nodeEpoch
 	PatchSession(ctx context.Context, cmd PatchSessionCmd) (Session, StreamEvent, error)
 	UpdateSessionRuntime(ctx context.Context, sessionID string, status SessionStatus, nativeSessionID *string) (Session, StreamEvent, error)
+	RecordOpenedNativeSession(ctx context.Context, sessionID string, status SessionStatus, nativeSessionID string) (Session, StreamEvent, error)
 	DeleteSession(ctx context.Context, sessionID string) (DeleteResult, error) // 1 tx, ON DELETE CASCADE
 
 	// launchAttemptId + runtime_leases (guards Resume vs Stop/Delete and crashes between spawn & native open)
 	ReserveLaunch(ctx context.Context, sessionID string) (LaunchReservation, error)
 	RecordRuntimeLease(ctx context.Context, res LaunchReservation, lease RuntimeLease) (stillValid bool, err error)
-	RevokeLaunchAndPause(ctx context.Context, sessionID string) (StreamEvent, error) // 1 tx: queue_paused=true + revoke active_launch_id + stopping + event
+	RevokeLaunch(ctx context.Context, sessionID string, dialogIDs []string, pauseQueue bool) ([]StreamEvent, error)
+	FinalizeRuntime(ctx context.Context, req RuntimeFinalization) ([]StreamEvent, error)
 	ClearRuntimeLease(ctx context.Context, sessionID string, launchID int64) error
 	ListStaleLeases(ctx context.Context) ([]RuntimeLease, error)
 
 	// Two-phase delivery and idempotency receipts
-	LookupReceipt(ctx context.Context, commandID, op, targetID, bodyHash string) (*CommandReceipt, error)
+	LookupInputReplay(ctx context.Context, cmd SubmitInputCmd, bodyHash string) (*SubmitInputResult, error)
 	BeginDirectInput(ctx context.Context, req BeginDirectInputReq) (DirectInputLease, error) // 1 tx: receipt lookup/insert + attempt(dispatching) + event
 	FinishDelivery(ctx context.Context, attemptID string, state DeliveryState, errCode string) (StreamEvent, error)
 	MarkInflightUncertain(ctx context.Context) (int64, error)
+	// CanReplaceMissingNativeSession requires affirmative evidence of empty delivery history.
+	CanReplaceMissingNativeSession(ctx context.Context, sessionID, preWriteAttemptID string) (bool, error)
 
 	// Input queue (atomic versioned claim + pause check in 1 tx)
 	EnqueueMessage(ctx context.Context, cmd EnqueueCmd) (QueuedMessage, *CommandReceipt, *StreamEvent, error)
+	GetQueuedMessage(ctx context.Context, sessionID, msgID string) (QueuedMessage, error)
 	UpdateQueuedMessage(ctx context.Context, sessionID, msgID, text string) (QueuedMessage, StreamEvent, error)
 	DeleteQueuedMessage(ctx context.Context, sessionID, msgID string) (StreamEvent, error)
 	SetQueuePaused(ctx context.Context, sessionID string, paused bool) (StreamEvent, error)
@@ -42,17 +49,20 @@ type Store interface {
 	OpenDialog(ctx context.Context, d Dialog) (StreamEvent, error)
 	BeginDialogAnswer(ctx context.Context, req BeginDialogAnswerReq) (DialogAnswerLease, error)
 	FinishDialogAnswer(ctx context.Context, requestID, attemptID string, state DialogState, errCode string) (StreamEvent, error)
+	// CancelDialog resolves a pending dialog and returns a zero event if its state already changed.
 	CancelDialog(ctx context.Context, requestID string) (StreamEvent, error)
 
 	// Streams and events (X-Ray tree: root + subagents)
-	UpsertStream(ctx context.Context, s Stream) error
+	// UpsertStream returns the committed lifecycle event when a subagent stream changes.
+	UpsertStream(ctx context.Context, s Stream) (*StreamEvent, error)
+	// AppendEvents commits native subagent turns and their stream transitions together.
 	AppendEvents(ctx context.Context, sessionID string, events []NewStreamEvent) ([]StreamEvent, error)
 	ReadSessionSnapshot(ctx context.Context, sessionID string) (SessionSnapshot, error) // 1 read-tx: session+streams+events+queue+dialogs+projects+seq
 	ReadEventsAfter(ctx context.Context, sessionID string, afterSeq int64, limit int) ([]StreamEvent, bool, error)
 
 	// Projects (sole trust boundary; every mutation appends a StreamEvent and advances seq)
-	AttachProject(ctx context.Context, sessionID string, p ProjectRef) (ProjectRef, StreamEvent, error)
-	DetachProject(ctx context.Context, sessionID, projectName string) (StreamEvent, error)
+	AttachProject(ctx context.Context, sessionID string, p ProjectRef, preparingLaunch bool) (ProjectRef, StreamEvent, error)
+	DetachProject(ctx context.Context, sessionID, projectName string, preparingLaunch bool) (StreamEvent, error)
 	ListProjects(ctx context.Context, sessionID string) ([]ProjectRef, error)
 }
 
@@ -74,6 +84,8 @@ type AuthPeerStore interface {
 type ShellSubscription interface {
 	Snapshot() ShellSnapshot
 	Events() <-chan ShellDelta
+	// NeedsResync reports whether a closed event stream should be replaced after losing updates.
+	NeedsResync() bool
 	Close()
 }
 
@@ -82,6 +94,8 @@ type SessionSubscription interface {
 	Initial() SessionSyncInit
 	Events() <-chan StreamEvent
 	Resync() <-chan ResyncReason
+	// Err reports a terminal subscription failure, if any.
+	Err() error
 	Close()
 }
 
@@ -96,6 +110,7 @@ type EngineService interface {
 	DeleteQueuedMessage(ctx context.Context, sessionID, msgID string) error
 	ResumeQueue(ctx context.Context, sessionID string) error
 	StopSession(ctx context.Context, sessionID string) error
+	RestartSession(ctx context.Context, sessionID string) error
 	RespondDialog(ctx context.Context, cmd RespondDialogCmd) (RespondDialogResult, error)
 	AttachProject(ctx context.Context, sessionID, rawPath string) (ProjectRef, error)
 	DetachProject(ctx context.Context, sessionID, projectName string) error
@@ -112,8 +127,12 @@ type EngineService interface {
 type DeliveryGuard struct {
 	LaunchAttemptID   int64
 	DeliveryAttemptID string
-	// BeforeWrite is invoked synchronously under the driver's stdin write lock immediately before writing bytes.
+	// BeforeWrite is an optional preliminary check under the driver's stdin write lock.
 	BeforeWrite func() error
+	// WithWriteAttempt validates authorization and, on success, invokes write once
+	// synchronously while that authorization is held. write must make exactly one
+	// nonblocking write attempt. Waiting for the pipe belongs outside this callback.
+	WithWriteAttempt func(write func()) error
 }
 
 // DriverEventSink receives canonical runtime events emitted by a DriverSession.
@@ -156,4 +175,10 @@ type WorkspaceInspector interface {
 	LocalDiff(ctx context.Context, projects []ProjectRef, opts DiffOpts) (WorkspaceDiff, error)
 	ReadAuthorizedFile(ctx context.Context, sessionDir string, projects []ProjectRef, reqPath string) (FileContent, error) // via os.OpenRoot (Go 1.24+)
 	SaveUpload(ctx context.Context, sessionDir, filename, mimeType string, content io.Reader) (AttachmentRef, error)
+	// ResolveUpload verifies private upload metadata and file identity. It calls
+	// prepare with the authoritative reference before reading the blob. A nil
+	// prepare or a true result returns a caller-owned copy of the verified bytes.
+	// Missing or invalid private records return ErrForbidden. I/O failures
+	// retain their underlying cause.
+	ResolveUpload(ctx context.Context, sessionDir, attachmentID string, prepare func(AttachmentRef) (bool, error)) (AttachmentRef, []byte, error)
 }

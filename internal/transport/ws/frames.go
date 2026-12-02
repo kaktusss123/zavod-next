@@ -115,6 +115,20 @@ func encodeSessionEvents(subID, nodeID, sessionID, nodeEpoch string, events []do
 	return json.Marshal(frame)
 }
 
+func encodeSessionSubscriptionError(subID, nodeID, sessionID string, code api.ErrorCode) ([]byte, error) {
+	var frame api.WSServerFrame
+	if err := frame.FromSessionSubscriptionErrorFrame(api.SessionSubscriptionErrorFrame{
+		Type:      api.SessionSubscriptionErrorFrameTypeSessionSubscriptionError,
+		SubId:     subID,
+		NodeId:    nodeID,
+		SessionId: sessionID,
+		Code:      code,
+	}); err != nil {
+		return nil, err
+	}
+	return json.Marshal(frame)
+}
+
 func encodeSessionResync(subID, nodeID, sessionID string, reason domain.ResyncReason) ([]byte, error) {
 	var frame api.WSServerFrame
 	if err := frame.FromSessionResyncRequiredFrame(api.SessionResyncRequiredFrame{

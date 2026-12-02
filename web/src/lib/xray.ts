@@ -101,12 +101,41 @@ export function inferToolCategory(name: string): ToolCallCategory {
   return "other";
 }
 
+function isTerminalTurnStatus(status?: TurnStatus): boolean {
+  return status === "completed" || status === "failed" || status === "interrupted";
+}
+
 export function projectStreamTurns(
   events: readonly StreamEvent[],
   streamId: string,
 ): XRayTurn[] {
+  // Pass 1: Identify delivery attempts and turns finalized as `not_sent`
+  // (cancelled before stdin write) so they are never projected as confirmed turns.
+  const notSentAttemptIds = new Set<string>();
+  const notSentTurnIds = new Set<string>();
+  for (const ev of events) {
+    if (ev.streamId !== streamId && ev.streamId !== "") {
+      continue;
+    }
+    const payload = ev.payload;
+    if (payload.kind === "turn" && payload.deliveryState === "not_sent") {
+      if (payload.deliveryAttemptId) {
+        notSentAttemptIds.add(payload.deliveryAttemptId);
+      } else if (ev.turnId) {
+        notSentTurnIds.add(ev.turnId);
+      }
+    } else if (
+      payload.kind === "message" &&
+      payload.deliveryState === "not_sent" &&
+      payload.deliveryAttemptId
+    ) {
+      notSentAttemptIds.add(payload.deliveryAttemptId);
+    }
+  }
+
   const turns: XRayTurn[] = [];
   const turnById = new Map<string, XRayTurn>();
+  const turnByAttemptId = new Map<string, XRayTurn>();
   let currentTurn: XRayTurn | null = null;
   let syntheticCounter = 0;
 
@@ -156,21 +185,54 @@ export function projectStreamTurns(
       currentTurn.assistantMessages.length > 0);
 
   for (const ev of events) {
+    const payload = ev.payload;
     if (ev.streamId !== streamId) {
-      continue;
+      // Allow delivery finalization turn events emitted without streamId
+      // when they explicitly match a deliveryAttemptId belonging to this stream.
+      const isMatchingCrossStreamDelivery =
+        payload.kind === "turn" &&
+        ev.streamId === "" &&
+        Boolean(payload.deliveryAttemptId && turnByAttemptId.has(payload.deliveryAttemptId));
+      if (!isMatchingCrossStreamDelivery) {
+        continue;
+      }
     }
 
-    const payload = ev.payload;
     switch (payload.kind) {
       case "message": {
+        if (
+          payload.deliveryState === "not_sent" ||
+          (payload.deliveryAttemptId && notSentAttemptIds.has(payload.deliveryAttemptId)) ||
+          (payload.role === "user" && ev.turnId && notSentTurnIds.has(ev.turnId))
+        ) {
+          break;
+        }
+
         const shouldStartNew =
           payload.role === "user" && !payload.delta && hasTurnContent();
         const turn = resolveTurn(ev, shouldStartNew);
+        if (payload.role === "user" && payload.deliveryAttemptId) {
+          turnByAttemptId.set(payload.deliveryAttemptId, turn);
+          turn.deliveryAttemptId ??= payload.deliveryAttemptId;
+        }
+
         const list =
           payload.role === "user" ? turn.userMessages : turn.assistantMessages;
         const last = list[list.length - 1];
+        const existingAttemptMsg =
+          payload.role === "user" && !payload.delta && payload.deliveryAttemptId
+            ? list.find((m) => m.deliveryAttemptId === payload.deliveryAttemptId)
+            : undefined;
 
-        if (payload.delta && last && last.role === payload.role) {
+        if (existingAttemptMsg) {
+          existingAttemptMsg.text = payload.text;
+          if (payload.attachments?.length) {
+            existingAttemptMsg.attachments = [...payload.attachments];
+          }
+          if (payload.deliveryState) {
+            existingAttemptMsg.deliveryState = payload.deliveryState;
+          }
+        } else if (payload.delta && last && last.role === payload.role) {
           last.text += payload.text;
           last.streaming = true;
           if (payload.deliveryState) {
@@ -287,13 +349,53 @@ export function projectStreamTurns(
       }
 
       case "turn": {
-        const turn = resolveTurn(ev);
-        turn.status = payload.status;
-        if (payload.deliveryAttemptId !== undefined) {
+        if (
+          payload.deliveryState === "not_sent" ||
+          (payload.deliveryAttemptId && notSentAttemptIds.has(payload.deliveryAttemptId))
+        ) {
+          break;
+        }
+
+        const matchedByTurnId = ev.turnId ? turnById.get(ev.turnId) : undefined;
+        const candidateByAttempt = payload.deliveryAttemptId
+          ? turnByAttemptId.get(payload.deliveryAttemptId)
+          : undefined;
+        const matchedByAttempt =
+          candidateByAttempt && (!ev.turnId || !candidateByAttempt.turnId)
+            ? candidateByAttempt
+            : undefined;
+        const turn = matchedByTurnId ?? matchedByAttempt ?? resolveTurn(ev);
+        if (ev.turnId && !turn.turnId) {
+          turn.turnId = ev.turnId;
+          turn.id = ev.turnId;
+          turnById.set(ev.turnId, turn);
+        }
+
+        if (payload.deliveryAttemptId) {
+          turnByAttemptId.set(payload.deliveryAttemptId, turn);
+          if (payload.deliveryState !== undefined) {
+            for (const msg of turn.userMessages) {
+              if (msg.deliveryAttemptId === payload.deliveryAttemptId) {
+                msg.deliveryState = payload.deliveryState;
+              }
+            }
+          }
+          // Later deliveries to the same turn describe individual steer messages.
+          if (turn.deliveryAttemptId && turn.deliveryAttemptId !== payload.deliveryAttemptId) {
+            break;
+          }
           turn.deliveryAttemptId = payload.deliveryAttemptId;
         }
         if (payload.deliveryState !== undefined) {
           turn.deliveryState = payload.deliveryState;
+        }
+        if (payload.deliveryAttemptId) {
+          break;
+        }
+        if (
+          !(payload.status === "started" && isTerminalTurnStatus(turn.status))
+        ) {
+          turn.status = payload.status;
         }
         if (payload.errorCode !== undefined) {
           turn.errorCode = payload.errorCode;
@@ -326,7 +428,31 @@ export function projectStreamTurns(
     }
   }
 
-  for (const turn of turns) {
+  const visibleTurns = turns.filter((turn) => {
+    if (turn.deliveryState === "not_sent") {
+      return false;
+    }
+    if (
+      turn.deliveryAttemptId &&
+      notSentAttemptIds.has(turn.deliveryAttemptId) &&
+      turn.userMessages.length === 0 &&
+      turn.actions.length === 0 &&
+      turn.assistantMessages.length === 0
+    ) {
+      return false;
+    }
+    if (
+      turn.turnId &&
+      notSentTurnIds.has(turn.turnId) &&
+      turn.actions.length === 0 &&
+      turn.assistantMessages.length === 0
+    ) {
+      return false;
+    }
+    return true;
+  });
+
+  for (const turn of visibleTurns) {
     const categoryOrder: ToolCallCategory[] = [];
     let toolCalls = 0;
     let thinking = 0;
@@ -370,7 +496,7 @@ export function projectStreamTurns(
     }
   }
 
-  return turns;
+  return visibleTurns;
 }
 
 export function formatJsonSafe(value: unknown): string {

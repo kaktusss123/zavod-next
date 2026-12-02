@@ -84,6 +84,7 @@ export interface ZavodApi {
   ): Promise<Schemas["AckResponse"]>;
   resumeQueue(nodeId: string, sessionId: string): Promise<Schemas["AckResponse"]>;
   stopSession(nodeId: string, sessionId: string): Promise<Schemas["AckResponse"]>;
+  restartSession(nodeId: string, sessionId: string): Promise<Schemas["AckResponse"]>;
   respondDialog(
     nodeId: string,
     sessionId: string,
@@ -278,6 +279,18 @@ export function createZavodApi(
       try {
         return unwrap(
           await client.POST("/api/nodes/{nodeId}/sessions/{id}/stop", {
+            params: { path: { nodeId, id: sessionId } },
+          }),
+        );
+      } catch (err) {
+        throw wrapNetworkError(err);
+      }
+    },
+
+    async restartSession(nodeId, sessionId) {
+      try {
+        return unwrap(
+          await client.POST("/api/nodes/{nodeId}/sessions/{id}/restart", {
             params: { path: { nodeId, id: sessionId } },
           }),
         );

@@ -8,14 +8,6 @@ import (
 )
 
 func (e *Engine) CreateSession(ctx context.Context, cmd domain.CreateSessionCmd) (domain.CreateSessionResult, error) {
-	if cmd.Harness == "" {
-		return domain.CreateSessionResult{}, fmt.Errorf("%w: harness is required", domain.ErrBadRequest)
-	}
-	if len(e.drivers) > 0 {
-		if _, ok := e.drivers[cmd.Harness]; !ok {
-			return domain.CreateSessionResult{}, fmt.Errorf("%w: unknown harness %q", domain.ErrUnsupportedCapability, cmd.Harness)
-		}
-	}
 	if cmd.CommandID == "" {
 		cmd.CommandID = newID()
 	}
@@ -35,6 +27,32 @@ func (e *Engine) CreateSession(ctx context.Context, cmd domain.CreateSessionCmd)
 			PermissionMode: cmd.PermissionMode,
 			ProjectPaths:   cmd.ProjectPaths,
 		})
+	}
+	// Create command IDs are scoped to the node. Inputs always have a
+	// nonempty session ID and use the same gate with a session scope.
+	finishIntake, err := e.claimInputIntake(ctx, inputIntakeKey{commandID: cmd.CommandID})
+	if err != nil {
+		return domain.CreateSessionResult{}, err
+	}
+	defer finishIntake()
+
+	replay, err := e.store.LookupCreateReplay(ctx, cmd.CommandID, cmd.BodyHash)
+	if err != nil {
+		return domain.CreateSessionResult{}, err
+	}
+	if replay != nil {
+		finishIntake()
+		e.syncAgentManifest(replay.Session.ID)
+		return *replay, nil
+	}
+
+	if cmd.Harness == "" {
+		return domain.CreateSessionResult{}, fmt.Errorf("%w: harness is required", domain.ErrBadRequest)
+	}
+	if len(e.drivers) > 0 {
+		if _, ok := e.drivers[cmd.Harness]; !ok {
+			return domain.CreateSessionResult{}, fmt.Errorf("%w: unknown harness %q", domain.ErrUnsupportedCapability, cmd.Harness)
+		}
 	}
 	if cmd.SessionID == "" {
 		cmd.SessionID = newID()
@@ -69,18 +87,14 @@ func (e *Engine) CreateSession(ctx context.Context, cmd domain.CreateSessionCmd)
 		cmd.WorkspaceDir = dir
 	}
 
+	e.commitPublishMu.Lock()
 	res, err := e.store.CreateSession(ctx, cmd)
 	if err != nil {
+		e.commitPublishMu.Unlock()
 		return domain.CreateSessionResult{}, err
 	}
 
 	if res.Created {
-		if e.workspace != nil && res.Session.WorkspaceDir != "" {
-			if err := e.workspace.SyncAgentManifest(res.Session.WorkspaceDir, cmd.Projects); err != nil {
-				return res, err
-			}
-		}
-
 		rt := e.getOrCreateRuntime(res.Session.ID)
 		rt.mu.Lock()
 		rt.initialized = true
@@ -90,10 +104,15 @@ func (e *Engine) CreateSession(ctx context.Context, cmd domain.CreateSessionCmd)
 		rt.mu.Unlock()
 
 		if res.Event != nil {
-			e.publishSessionAndShell(ctx, *res.Event, &res.Session)
+			finCtx, cancelFin := newFinalizationContext()
+			e.publishSessionAndShell(finCtx, *res.Event, &res.Session)
+			cancelFin()
 		}
 	}
+	e.commitPublishMu.Unlock()
 
+	finishIntake()
+	e.syncAgentManifest(res.Session.ID)
 	return res, nil
 }
 
@@ -101,6 +120,9 @@ func (e *Engine) PatchSession(ctx context.Context, cmd domain.PatchSessionCmd) (
 	if cmd.SessionID == "" {
 		return domain.Session{}, fmt.Errorf("%w: sessionId is required", domain.ErrBadRequest)
 	}
+	e.commitPublishMu.Lock()
+	defer e.commitPublishMu.Unlock()
+
 	sess, ev, err := e.store.PatchSession(ctx, cmd)
 	if err != nil {
 		return domain.Session{}, err
@@ -115,36 +137,57 @@ func (e *Engine) DeleteSession(ctx context.Context, sessionID string) error {
 		return fmt.Errorf("%w: sessionId is required", domain.ErrBadRequest)
 	}
 
+	e.commitPublishMu.Lock()
+	if e.isShuttingDown() {
+		e.commitPublishMu.Unlock()
+		return domain.ErrLaunchSuperseded
+	}
 	res, err := e.store.DeleteSession(ctx, sessionID)
 	if err != nil {
+		e.commitPublishMu.Unlock()
 		return err
 	}
 
-	e.sessionsMu.Lock()
-	rt, ok := e.sessions[sessionID]
-	if ok {
-		delete(e.sessions, sessionID)
-	}
-	e.sessionsMu.Unlock()
-
 	var ds domain.DriverSession
 	var oldLaunchID int64
-	if ok {
-		rt.mu.Lock()
+	var stopDone chan struct{}
+	e.sessionsMu.Lock()
+	rt := e.sessions[sessionID]
+	if rt != nil {
+		rt.lockWriteState()
 		oldLaunchID = rt.activeLaunchID
 		ds = rt.driverSession
+		if ds == nil && rt.unconfirmedExit && rt.unconfirmedDS != nil {
+			ds = rt.unconfirmedDS
+			oldLaunchID = rt.unconfirmedLaunchID
+			rt.unconfirmedDS = nil
+		}
 		rt.deleted = true
-		rt.stopping = true
 		rt.activeLaunchID = 0
 		rt.driverSession = nil
 		rt.turnActive = false
+		rt.turnID = ""
+		clear(rt.openDialogs)
+		clear(rt.runningSubagents)
+		rt.closingTurnID = ""
 		rt.sandboxRestartRequired = false
-		rt.mu.Unlock()
+		if ds != nil {
+			stopDone = make(chan struct{})
+			rt.stopDone = stopDone
+		}
+		rt.stopping = rt.stopDone != nil
+		if rt.hasPendingProcessCleanupLocked() {
+			e.deletedRuntimes[rt] = struct{}{}
+		}
+		delete(e.sessions, sessionID)
+		rt.unlockWriteState()
 	}
+	e.sessionsMu.Unlock()
 
 	if res.Deleted {
 		e.broker.CloseSessionSubscribers(sessionID)
-		if meta, mErr := e.nodeMeta(ctx); mErr == nil {
+		finCtx, cancelFin := newFinalizationContext()
+		if meta, mErr := e.nodeMeta(finCtx); mErr == nil {
 			e.broker.PublishShell(domain.ShellDelta{
 				NodeID:     meta.NodeID,
 				NodeEpoch:  meta.NodeEpoch,
@@ -152,20 +195,34 @@ func (e *Engine) DeleteSession(ctx context.Context, sessionID string) error {
 				RemovedIDs: []string{sessionID},
 			})
 		}
+		cancelFin()
 	}
-
 	if ds != nil {
 		e.wg.Add(1)
 		go func() {
 			defer e.wg.Done()
-			closeCtx, cancel := context.WithTimeout(e.baseCtx, e.cfg.StopGraceTimeout)
-			defer cancel()
-			_ = ds.Close(closeCtx)
-			if oldLaunchID > 0 {
-				_ = e.store.ClearRuntimeLease(context.Background(), sessionID, oldLaunchID)
-			}
+			e.stopDriverAsync(sessionID, rt, ds, oldLaunchID, stopDone)
 		}()
 	}
 
+	e.commitPublishMu.Unlock()
 	return nil
+}
+
+func (rt *sessionRuntime) hasPendingProcessCleanupLocked() bool {
+	return rt.launching || rt.stopDone != nil || rt.unconfirmedExit
+}
+
+// forgetDeletedRuntime drops a deleted session's runtime after its last process
+// owner has finished. The caller holds commitPublishMu.
+func (e *Engine) forgetDeletedRuntime(rt *sessionRuntime) {
+	e.sessionsMu.Lock()
+	defer e.sessionsMu.Unlock()
+	if _, tracked := e.deletedRuntimes[rt]; tracked {
+		rt.mu.Lock()
+		if !rt.hasPendingProcessCleanupLocked() {
+			delete(e.deletedRuntimes, rt)
+		}
+		rt.mu.Unlock()
+	}
 }

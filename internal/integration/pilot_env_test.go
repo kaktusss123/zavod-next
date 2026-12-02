@@ -396,3 +396,141 @@ func countExact(items []string, target string) int {
 	}
 	return n
 }
+
+// faultyTCPProxy forwards TCP connections to targetAddr and allows tests to cleanly
+// sever active transport connections and block reconnects during a simulated outage
+// while a single peer.Client.Run(ctx) runs continuously.
+type faultyTCPProxy struct {
+	targetAddr string
+	ln         net.Listener
+	baseURL    string
+
+	mu      sync.Mutex
+	blocked bool
+	closed  bool
+	conns   map[net.Conn]struct{}
+	wg      sync.WaitGroup
+}
+
+func startFaultyTCPProxy(t *testing.T, targetAddr string) *faultyTCPProxy {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("proxy net.Listen: %v", err)
+	}
+	p := &faultyTCPProxy{
+		targetAddr: targetAddr,
+		ln:         ln,
+		baseURL:    "http://" + ln.Addr().String(),
+		conns:      make(map[net.Conn]struct{}),
+	}
+	p.wg.Add(1)
+	go p.acceptLoop()
+	t.Cleanup(p.Close)
+	return p
+}
+
+func (p *faultyTCPProxy) Cut() {
+	p.mu.Lock()
+	p.blocked = true
+	active := make([]net.Conn, 0, len(p.conns))
+	for c := range p.conns {
+		active = append(active, c)
+	}
+	p.mu.Unlock()
+
+	for _, c := range active {
+		_ = c.Close()
+	}
+}
+
+func (p *faultyTCPProxy) Restore() {
+	p.mu.Lock()
+	p.blocked = false
+	p.mu.Unlock()
+}
+
+func (p *faultyTCPProxy) Close() {
+	p.mu.Lock()
+	if p.closed {
+		p.mu.Unlock()
+		return
+	}
+	p.closed = true
+	p.blocked = true
+	active := make([]net.Conn, 0, len(p.conns))
+	for c := range p.conns {
+		active = append(active, c)
+	}
+	p.mu.Unlock()
+
+	_ = p.ln.Close()
+	for _, c := range active {
+		_ = c.Close()
+	}
+	p.wg.Wait()
+}
+
+func (p *faultyTCPProxy) acceptLoop() {
+	defer p.wg.Done()
+	for {
+		clientConn, err := p.ln.Accept()
+		if err != nil {
+			return
+		}
+		p.mu.Lock()
+		if p.closed || p.blocked {
+			p.mu.Unlock()
+			_ = clientConn.Close()
+			continue
+		}
+		p.wg.Add(1)
+		p.mu.Unlock()
+
+		go p.proxyConn(clientConn)
+	}
+}
+
+func (p *faultyTCPProxy) proxyConn(clientConn net.Conn) {
+	defer p.wg.Done()
+
+	upstreamConn, err := net.DialTimeout("tcp", p.targetAddr, 2*time.Second)
+	if err != nil {
+		_ = clientConn.Close()
+		return
+	}
+
+	p.mu.Lock()
+	if p.closed || p.blocked {
+		p.mu.Unlock()
+		_ = clientConn.Close()
+		_ = upstreamConn.Close()
+		return
+	}
+	p.conns[clientConn] = struct{}{}
+	p.conns[upstreamConn] = struct{}{}
+	p.mu.Unlock()
+
+	defer func() {
+		p.mu.Lock()
+		delete(p.conns, clientConn)
+		delete(p.conns, upstreamConn)
+		p.mu.Unlock()
+		_ = clientConn.Close()
+		_ = upstreamConn.Close()
+	}()
+
+	var copyWG sync.WaitGroup
+	copyWG.Add(2)
+	go func() {
+		defer copyWG.Done()
+		_, _ = io.Copy(upstreamConn, clientConn)
+		_ = upstreamConn.Close()
+	}()
+	go func() {
+		defer copyWG.Done()
+		_, _ = io.Copy(clientConn, upstreamConn)
+		_ = clientConn.Close()
+	}()
+	copyWG.Wait()
+}

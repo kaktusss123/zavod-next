@@ -7,9 +7,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"strings"
+	"time"
 
 	"github.com/kaktusss123/zavod-next/internal/domain"
+	"github.com/kaktusss123/zavod-next/internal/process"
 )
 
 func (t *JsonRpcStdioTransport) readLoop() {
@@ -19,31 +22,40 @@ func (t *JsonRpcStdioTransport) readLoop() {
 	for {
 		line, err := ReadNDJSONFrame(reader, t.maxFrameBytes)
 		if err != nil {
-			if errors.Is(err, io.EOF) {
+			if errors.Is(err, io.EOF) || (errors.Is(err, os.ErrDeadlineExceeded) && t.closing.Load()) {
 				return
 			}
-			if t.onFrameError != nil {
-				t.onFrameError(err)
+			if t.reportFrameError(err) || !errors.Is(err, domain.ErrPayloadTooLarge) {
+				return
 			}
-			if errors.Is(err, domain.ErrPayloadTooLarge) {
-				continue
-			}
-			return
-		}
-		if len(line) == 0 {
 			continue
 		}
-		t.dispatchFrame(line)
+		if len(line) != 0 {
+			if err := t.dispatchFrame(line); err != nil && t.reportFrameError(err) {
+				return
+			}
+		}
 	}
 }
 
-func (t *JsonRpcStdioTransport) dispatchFrame(line []byte) {
+func (t *JsonRpcStdioTransport) reportFrameError(err error) bool {
+	if t.closeOnFrameError {
+		// Treat unreadable input as a transport failure, even when the
+		// incoming frame exceeded a size limit.
+		t.frameErr = fmt.Errorf("%w: unreadable JSON-RPC response: %s", ErrTransportClosed, err.Error())
+		t.closing.Store(true)
+		t.startClose(true, false)
+	}
+	if t.onFrameError != nil {
+		t.onFrameError(err)
+	}
+	return t.closeOnFrameError
+}
+
+func (t *JsonRpcStdioTransport) dispatchFrame(line []byte) error {
 	var env rawEnvelope
 	if err := json.Unmarshal(line, &env); err != nil {
-		if t.onFrameError != nil {
-			t.onFrameError(fmt.Errorf("decode json-rpc frame: %w", err))
-		}
-		return
+		return fmt.Errorf("decode json-rpc frame: %w", err)
 	}
 
 	idKey, hasID := NormalizeIDKey(env.ID)
@@ -66,15 +78,18 @@ func (t *JsonRpcStdioTransport) dispatchFrame(line []byte) {
 			t.onNotification(env.Method, params)
 		}
 	case hasID:
-		t.deliverResponse(idKey, rpcResponse{
-			result: append(json.RawMessage(nil), env.Result...),
-			rpcErr: env.Error,
-		})
-	default:
-		if t.onFrameError != nil {
-			t.onFrameError(fmt.Errorf("unrecognized json-rpc frame"))
+		resp, err := env.response()
+		if err != nil {
+			if !t.closeOnFrameError {
+				t.deliverResponse(idKey, rpcResponse{transportErr: err})
+			}
+			return err
 		}
+		t.deliverResponse(idKey, resp)
+	default:
+		return fmt.Errorf("unrecognized json-rpc frame")
 	}
+	return nil
 }
 
 func (t *JsonRpcStdioTransport) stderrLoop() {
@@ -110,10 +125,23 @@ func (t *JsonRpcStdioTransport) appendStderr(line string) {
 }
 
 func (t *JsonRpcStdioTransport) waitLoop() {
-	// Wait for stdout/stderr readers to drain before calling cmd.Wait() per os/exec contract.
-	t.ioWG.Wait()
-	waitErr := t.cmd.Wait()
+	// A descendant can close or inherit the CLI pipes independently of the
+	// leader. Observe the actual child exit, preserving its PID until close.
+	observeErr := process.WaitChildExit(t.pid)
+	t.startClose(observeErr != nil, false)
+	<-t.groupDone
 
+	// Drain any buffered records. A process outside the group can still hold
+	// an inherited pipe, so put a bound on how long an idle read can wait.
+	deadline := time.Now().Add(defaultCloseGrace)
+	if pipe, ok := t.stdout.(interface{ SetReadDeadline(time.Time) error }); ok {
+		_ = pipe.SetReadDeadline(deadline)
+	}
+	if pipe, ok := t.stderr.(interface{ SetReadDeadline(time.Time) error }); ok {
+		_ = pipe.SetReadDeadline(deadline)
+	}
+	t.ioWG.Wait()
+	waitErr := errors.Join(t.cmd.Wait(), t.frameErr)
 	t.watchdog.closeParent()
 
 	t.stateMu.Lock()
@@ -136,7 +164,7 @@ func (t *JsonRpcStdioTransport) waitLoop() {
 func (t *JsonRpcStdioTransport) registerPending(idKey string, ch chan rpcResponse) bool {
 	t.pendingMu.Lock()
 	defer t.pendingMu.Unlock()
-	if t.hasExited() {
+	if t.closing.Load() || t.hasExited() {
 		return false
 	}
 	t.pending[idKey] = ch

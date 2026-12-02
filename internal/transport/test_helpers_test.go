@@ -3,6 +3,7 @@ package transport_test
 import (
 	"context"
 	"encoding/json"
+	"net"
 	"net/http/httptest"
 	"path/filepath"
 	"sync"
@@ -15,6 +16,7 @@ import (
 	"github.com/kaktusss123/zavod-next/internal/engine"
 	"github.com/kaktusss123/zavod-next/internal/gen/api"
 	"github.com/kaktusss123/zavod-next/internal/store"
+	"github.com/kaktusss123/zavod-next/internal/transport/peer"
 )
 
 type fakeDriver struct {
@@ -136,14 +138,20 @@ type testNode struct {
 
 func newTestNode(t *testing.T, nodeID, name string, role domain.NodeRole) *testNode {
 	t.Helper()
+	return newTestNodeWithShellBuffer(t, nodeID, name, role, 0)
+}
+
+func newTestNodeWithShellBuffer(t *testing.T, nodeID, name string, role domain.NodeRole, shellBuffer int) *testNode {
+	t.Helper()
 	st, err := store.Open(context.Background(), filepath.Join(t.TempDir(), nodeID+".db"), store.WithNodeID(nodeID))
 	if err != nil {
 		t.Fatalf("open store %s: %v", nodeID, err)
 	}
 	eng, err := engine.New(engine.Config{
-		Store:    st,
-		NodeName: name,
-		NodeRole: role,
+		Store:                 st,
+		NodeName:              name,
+		NodeRole:              role,
+		ShellSubscriberBuffer: shellBuffer,
 		Drivers: map[string]domain.HarnessDriver{
 			"codex": &fakeDriver{name: "codex"},
 		},
@@ -212,6 +220,137 @@ func dialBrowserWS(t *testing.T, httpServer *httptest.Server) *websocket.Conn {
 	conn.SetReadLimit(16 << 20)
 	t.Cleanup(func() { _ = conn.Close(websocket.StatusNormalClosure, "test done") })
 	return conn
+}
+
+type observedWSListener struct {
+	net.Listener
+	accepted chan *observedWSConn
+}
+
+func (l *observedWSListener) Accept() (net.Conn, error) {
+	conn, err := l.Listener.Accept()
+	if err != nil {
+		return nil, err
+	}
+	observed := &observedWSConn{Conn: conn, hold: make(chan heldWSWrite, 1)}
+	l.accepted <- observed
+	return observed, nil
+}
+
+type observedWSConn struct {
+	net.Conn
+	hold chan heldWSWrite
+}
+
+type heldWSWrite struct {
+	ctx     context.Context
+	started chan struct{}
+	release chan struct{}
+}
+
+func (c *observedWSConn) Write(p []byte) (int, error) {
+	select {
+	case gate := <-c.hold:
+		close(gate.started)
+		select {
+		case <-gate.release:
+		case <-gate.ctx.Done():
+			return 0, gate.ctx.Err()
+		}
+	default:
+	}
+	return c.Conn.Write(p)
+}
+
+type observedSessionEngine struct {
+	domain.EngineService
+	closed chan struct{}
+	mu     sync.Mutex
+	count  int
+}
+
+func (e *observedSessionEngine) SubscribeSession(ctx context.Context, sessionID, afterEpoch string, afterSeq int64) (domain.SessionSubscription, error) {
+	sub, err := e.EngineService.SubscribeSession(ctx, sessionID, afterEpoch, afterSeq)
+	if err != nil {
+		return nil, err
+	}
+	e.mu.Lock()
+	e.count++
+	slow := e.count == 2
+	e.mu.Unlock()
+	if slow {
+		return &observedSessionSub{SessionSubscription: sub, closed: e.closed}, nil
+	}
+	return sub, nil
+}
+
+type observedSessionSub struct {
+	domain.SessionSubscription
+	closed chan struct{}
+}
+
+func (s *observedSessionSub) Close() {
+	s.SessionSubscription.Close()
+	close(s.closed)
+}
+
+func waitHubPeerOnline(t *testing.T, hub *peer.Hub, nodeID string) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		for _, info := range hub.OnlineNodeIDs() {
+			if info.NodeID == nodeID {
+				return
+			}
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatalf("timed out waiting for peer %q to be published online in hub", nodeID)
+}
+
+// delayedShellSnapshotEngine pauses the Nth SubscribeShell call AFTER reading its snapshot,
+// allowing tests to inject live shell deltas while FetchShellSnapshot is in flight.
+type delayedShellSnapshotEngine struct {
+	domain.EngineService
+	mu           sync.Mutex
+	subCalls     int
+	pauseOnCall  int
+	enteredCh    chan struct{}
+	releaseCh    chan struct{}
+	capturedSnap domain.ShellSnapshot
+}
+
+func (d *delayedShellSnapshotEngine) SubscribeShell(ctx context.Context) (domain.ShellSubscription, error) {
+	sub, err := d.EngineService.SubscribeShell(ctx)
+	if err != nil {
+		return nil, err
+	}
+	d.mu.Lock()
+	d.subCalls++
+	callNum := d.subCalls
+	shouldPause := callNum == d.pauseOnCall
+	if shouldPause {
+		d.capturedSnap = sub.Snapshot()
+	}
+	d.mu.Unlock()
+
+	if shouldPause {
+		if d.enteredCh != nil {
+			select {
+			case d.enteredCh <- struct{}{}:
+			default:
+			}
+		}
+		if d.releaseCh != nil {
+			select {
+			case <-d.releaseCh:
+			case <-ctx.Done():
+				sub.Close()
+				return nil, ctx.Err()
+			}
+		}
+	}
+	return sub, nil
 }
 
 func writeWSClientFrame(t *testing.T, conn *websocket.Conn, frame api.WSClientFrame) {

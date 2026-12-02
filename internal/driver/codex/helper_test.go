@@ -2,16 +2,25 @@ package codex_test
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"os"
+	"os/signal"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
 	"github.com/kaktusss123/zavod-next/internal/domain"
 	"github.com/kaktusss123/zavod-next/internal/driver/codex"
+	"github.com/kaktusss123/zavod-next/internal/driver/transport"
 )
+
+func TestMain(m *testing.M) {
+	transport.MaybeRunWatchdog()
+	os.Exit(m.Run())
+}
 
 // TestHelperCodexProcess simulates codex app-server over NDJSON stdio for deterministic tests.
 func TestHelperCodexProcess(t *testing.T) {
@@ -56,6 +65,7 @@ func runFakeCodexServer(scenario string) {
 
 	reader := bufio.NewReaderSize(os.Stdin, 256*1024)
 	threadID := "thread-fake-1"
+	var firstTurnStartID json.RawMessage
 
 	for {
 		line, err := reader.ReadBytes('\n')
@@ -101,6 +111,16 @@ func runFakeCodexServer(scenario string) {
 					ThreadID string `json:"threadId"`
 				}
 				_ = json.Unmarshal(req.Params, &p)
+				if scenario == "missing_native_thread" {
+					writeFrame(map[string]any{
+						"id": req.ID,
+						"error": map[string]any{
+							"code":    -32600,
+							"message": "no rollout found for thread id " + p.ThreadID,
+						},
+					})
+					continue
+				}
 				if p.ThreadID != "" {
 					threadID = p.ThreadID
 				}
@@ -113,7 +133,20 @@ func runFakeCodexServer(scenario string) {
 				})
 
 			case "turn/start":
-				handleFakeTurnStart(scenario, req, threadID, markerPath, releasePath, writeFrame)
+				if scenario == "complete_before_start_ack" {
+					if firstTurnStartID == nil {
+						firstTurnStartID = req.ID
+						writeFakeTurnNotification(writeFrame, "turn/started", threadID, "turn-old", "inProgress")
+						writeFakeTurnNotification(writeFrame, "turn/completed", threadID, "turn-old", "completed")
+					} else {
+						writeFakeTurnStartResult(writeFrame, firstTurnStartID, "turn-old")
+						writeFakeTurnNotification(writeFrame, "turn/started", threadID, "turn-old", "inProgress")
+						writeFakeTurnNotification(writeFrame, "turn/completed", threadID, "turn-old", "completed")
+						writeFakeTurnStartResult(writeFrame, req.ID, "turn-new")
+					}
+					continue
+				}
+				handleFakeTurnStart(scenario, req, threadID, markerPath, releasePath, reader, writeFrame)
 
 			case "turn/steer":
 				if scenario == "reject_steer" {
@@ -125,16 +158,31 @@ func runFakeCodexServer(scenario string) {
 						},
 					})
 				} else {
+					var params struct {
+						ExpectedTurnID string `json:"expectedTurnId"`
+					}
+					_ = json.Unmarshal(req.Params, &params)
+					turnID := params.ExpectedTurnID
+					switch scenario {
+					case "mismatched_steer_ack":
+						turnID = "unrelated-turn"
+					case "empty_steer_ack":
+						turnID = ""
+					}
 					writeFrame(map[string]any{
 						"id":     req.ID,
-						"result": map[string]any{"turnId": "turn-1"},
+						"result": map[string]any{"turnId": turnID},
 					})
 				}
 
 			case "turn/interrupt":
+				var result any = map[string]any{}
+				if scenario == "null_interrupt_result" {
+					result = nil
+				}
 				writeFrame(map[string]any{
 					"id":     req.ID,
-					"result": map[string]any{},
+					"result": result,
 				})
 				writeFrame(map[string]any{
 					"method": "turn/completed",
@@ -154,15 +202,111 @@ func runFakeCodexServer(scenario string) {
 	}
 }
 
+func writeFakeTurnNotification(writeFrame func(any), method, threadID, turnID, status string) {
+	writeFrame(map[string]any{
+		"method": method,
+		"params": map[string]any{
+			"threadId": threadID,
+			"turn":     map[string]any{"id": turnID, "status": status},
+		},
+	})
+}
+
+func writeFakeTurnStartResult(writeFrame func(any), id json.RawMessage, turnID string) {
+	writeFrame(map[string]any{
+		"id":     id,
+		"result": map[string]any{"turn": map[string]any{"id": turnID, "status": "inProgress"}},
+	})
+}
+
 func handleFakeTurnStart(
 	scenario string,
 	req fakeReq,
 	threadID string,
 	markerPath string,
 	releasePath string,
+	reader *bufio.Reader,
 	writeFrame func(any),
 ) {
 	switch scenario {
+	case "provider_error_then_completion":
+		if bytes.Contains(req.Params, []byte("queued-turn")) {
+			writeFakeTurnStartResult(writeFrame, req.ID, "turn-b")
+			writeFakeTurnNotification(writeFrame, "turn/started", threadID, "turn-b", "inProgress")
+			writeFakeTurnNotification(writeFrame, "turn/completed", threadID, "turn-b", "completed")
+			return
+		}
+		writeFakeTurnStartResult(writeFrame, req.ID, "turn-a")
+		writeFakeTurnNotification(writeFrame, "turn/started", threadID, "turn-a", "inProgress")
+		writeError := func(thread, turn, message string, retry bool) {
+			writeFrame(map[string]any{
+				"method": "error",
+				"params": map[string]any{
+					"threadId": thread, "turnId": turn, "willRetry": retry,
+					"error": map[string]any{"message": message, "codexErrorInfo": "other"},
+				},
+			})
+		}
+		writeError(threadID, "turn-a", "Provider refused request", false)
+		writeError(threadID, "turn-a", "Retrying", true)
+		writeError(threadID, "foreign-turn", "Foreign turn error", false)
+		writeError("foreign-thread", "turn-a", "Foreign thread error", false)
+		writeError(threadID, "", "No turn ID", false)
+		writeFakeTurnNotification(writeFrame, "turn/completed", "foreign-thread", "turn-a", "failed")
+		writeFakeTurnNotification(writeFrame, "turn/completed", threadID, "foreign-turn", "failed")
+		writeFrame(map[string]any{
+			"method": "item/agentMessage/delta",
+			"params": map[string]any{"threadId": threadID, "turnId": "turn-a", "delta": "After error"},
+		})
+		for {
+			if _, err := os.Stat(releasePath); err == nil {
+				break
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		writeFakeTurnNotification(writeFrame, "turn/completed", threadID, "turn-a", "failed")
+		writeFakeTurnNotification(writeFrame, "turn/completed", threadID, "turn-a", "failed")
+
+	case "invalid_turn_start_response":
+		if bytes.Contains(req.Params, []byte("invalid-ack-turn")) {
+			for {
+				if _, err := os.Stat(releasePath); err == nil {
+					break
+				}
+				time.Sleep(10 * time.Millisecond)
+			}
+			var response map[string]json.RawMessage
+			if err := json.Unmarshal([]byte(os.Getenv("ZAVOD_CODEX_TURN_START_RESPONSE")), &response); err != nil {
+				os.Exit(2)
+			}
+			response["id"] = req.ID
+			writeFrame(response)
+		} else {
+			writeFakeTurnStartResult(writeFrame, req.ID, "turn-replacement")
+			writeFakeTurnNotification(writeFrame, "turn/completed", threadID, "turn-replacement", "completed")
+		}
+	case "null_interrupt_result":
+		writeFakeTurnStartResult(writeFrame, req.ID, "turn-delayed-1")
+
+	case "malformed_frame", "oversized_frame":
+		writeFakeTurnStartResult(writeFrame, req.ID, "turn-1")
+		writeFakeTurnNotification(writeFrame, "turn/started", threadID, "turn-1", "inProgress")
+		if bytes.Contains(req.Params, []byte("active-turn")) {
+			for {
+				if _, err := os.Stat(releasePath); err == nil {
+					break
+				}
+				time.Sleep(10 * time.Millisecond)
+			}
+			frame := []byte("{broken json}\n")
+			if scenario == "oversized_frame" {
+				frame = append(bytes.Repeat([]byte("x"), transport.DefaultMaxFrameBytes), '\n')
+			}
+			_, _ = os.Stdout.Write(frame)
+		} else {
+			writeFakeTurnNotification(writeFrame, "turn/completed", threadID, "turn-1", "completed")
+		}
+
 	case "crash_after_turn_start":
 		if markerPath != "" {
 			_ = os.WriteFile(markerPath, []byte("received"), 0o600)
@@ -210,6 +354,288 @@ func handleFakeTurnStart(
 			"result": map[string]any{"turn": map[string]any{"id": turnID, "status": "inProgress"}},
 		})
 		emitRichEventSequence(threadID, turnID, writeFrame)
+		if releasePath != "" {
+			for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); {
+				if _, err := os.Stat(releasePath); err == nil {
+					writeFrame(map[string]any{
+						"method": "serverRequest/resolved",
+						"params": map[string]any{"threadId": threadID, "requestId": 901},
+					})
+					break
+				}
+				time.Sleep(10 * time.Millisecond)
+			}
+		}
+
+	case "native_turn_mapping":
+		turnID := "native-99"
+		writeFrame(map[string]any{
+			"id":     req.ID,
+			"result": map[string]any{"turn": map[string]any{"id": turnID, "status": "inProgress"}},
+		})
+		emitRichEventSequence(threadID, turnID, writeFrame)
+
+	case "dialogs_protocol":
+		turnID := "turn-dlg-1"
+		writeFrame(map[string]any{
+			"id":     req.ID,
+			"result": map[string]any{"turn": map[string]any{"id": turnID, "status": "inProgress"}},
+		})
+		// Two server requests with identical JSON-RPC id: 1 to verify per-dialog UUID uniqueness.
+		writeFrame(map[string]any{
+			"id":     1,
+			"method": "item/commandExecution/requestApproval",
+			"params": map[string]any{
+				"threadId": threadID,
+				"turnId":   turnID,
+				"itemId":   "cmd-a",
+				"command":  "git status",
+				"availableDecisions": []any{
+					"accept",
+					"acceptForSession",
+					map[string]any{
+						"acceptWithExecpolicyAmendment": map[string]any{
+							"execpolicy_amendment": []string{"git", "status"},
+						},
+					},
+					"decline",
+					"cancel",
+				},
+			},
+		})
+		writeFrame(map[string]any{
+			"id":     1,
+			"method": "item/fileChange/requestApproval",
+			"params": map[string]any{
+				"threadId":    threadID,
+				"turnId":      turnID,
+				"itemId":      "fc-default",
+				"startedAtMs": 1,
+			},
+		})
+		// Permissions approval dialog.
+		writeFrame(map[string]any{
+			"id":     2,
+			"method": "item/permissions/requestApproval",
+			"params": map[string]any{
+				"threadId": threadID,
+				"turnId":   turnID,
+				"itemId":   "perm-1",
+				"permissions": map[string]any{
+					"network": map[string]any{"enabled": true},
+				},
+			},
+		})
+		// Tool user input dialog with two required questions.
+		writeFrame(map[string]any{
+			"id":     3,
+			"method": "item/tool/requestUserInput",
+			"params": map[string]any{
+				"threadId": threadID,
+				"turnId":   turnID,
+				"itemId":   "ui-1",
+				"questions": []any{
+					map[string]any{"id": "q1", "question": "Choose mode"},
+					map[string]any{"id": "q2", "question": "Provide note"},
+				},
+			},
+		})
+
+	case "native_dialogs":
+		turnID := "native-dialog-turn"
+		writeFrame(map[string]any{
+			"id":     req.ID,
+			"result": map[string]any{"turn": map[string]any{"id": turnID, "status": "inProgress"}},
+		})
+		for _, fixture := range []struct {
+			id, method, params string
+		}{
+			{"command-default", "item/commandExecution/requestApproval", `{"itemId":"command-default","startedAtMs":1,"command":"git status","availableDecisions":null}`},
+			{"command-restricted", "item/commandExecution/requestApproval", `{"itemId":"command-restricted","startedAtMs":1,"command":"git status","availableDecisions":["cancel","accept"]}`},
+			{"command-empty", "item/commandExecution/requestApproval", `{"itemId":"command-empty","startedAtMs":1,"command":"git status","availableDecisions":[]}`},
+			{"form", "mcpServer/elicitation/request", `{"mode":"form","serverName":"tracker","message":"Select project","requestedSchema":{"type":"object","properties":{"name":{"type":"string","minLength":1}},"required":["name"]}}`},
+			{"decline", "mcpServer/elicitation/request", `{"mode":"form","serverName":"tracker","message":"Select project","requestedSchema":{"type":"object","properties":{}}}`},
+			{"cancel", "mcpServer/elicitation/request", `{"mode":"form","serverName":"tracker","message":"Select project","requestedSchema":{"type":"object","properties":{}}}`},
+			{"url", "mcpServer/elicitation/request", `{"mode":"url","serverName":"tracker","message":"Sign in","elicitationId":"sign-in","url":"https://tracker.example/sign-in"}`},
+			{"unsupported-form", "mcpServer/elicitation/request", `{"mode":"form","serverName":"tracker","message":"Select project","requestedSchema":{"type":"object","properties":{"nested":{"type":"object"}}}}`},
+			{"unsupported-url", "mcpServer/elicitation/request", `{"mode":"url","serverName":"tracker","message":"Read file","elicitationId":"file","url":"file:///tmp/report"}`},
+			{"dynamic-tool", "item/tool/call", `{}`},
+			{"auth-refresh", "account/chatgptAuthTokens/refresh", `{}`},
+			{"attestation", "attestation/generate", `{}`},
+			{"current-time", "currentTime/read", `{}`},
+		} {
+			var params map[string]any
+			_ = json.Unmarshal([]byte(fixture.params), &params)
+			params["threadId"], params["turnId"] = threadID, turnID
+			writeFrame(map[string]any{"id": fixture.id, "method": fixture.method, "params": params})
+		}
+
+	case "legacy_and_secret_dialogs":
+		turnID := "turn-legacy-1"
+		writeFrame(map[string]any{
+			"id":     req.ID,
+			"result": map[string]any{"turn": map[string]any{"id": turnID, "status": "inProgress"}},
+		})
+		writeFrame(map[string]any{
+			"id":     101,
+			"method": "execCommandApproval",
+			"params": map[string]any{
+				"threadId": threadID,
+				"turnId":   turnID,
+				"command":  []string{"git", "push"},
+			},
+		})
+		writeFrame(map[string]any{
+			"id":     102,
+			"method": "applyPatchApproval",
+			"params": map[string]any{
+				"threadId": threadID,
+				"turnId":   turnID,
+				"changes":  map[string]any{},
+			},
+		})
+		writeFrame(map[string]any{
+			"id":     103,
+			"method": "execCommandApproval",
+			"params": map[string]any{
+				"threadId": threadID,
+				"turnId":   turnID,
+				"command":  []string{"rm", "-rf", "tmp"},
+			},
+		})
+		writeFrame(map[string]any{
+			"id":     104,
+			"method": "item/permissions/requestApproval",
+			"params": map[string]any{
+				"threadId": threadID,
+				"turnId":   turnID,
+				"itemId":   "perm-sub",
+				"permissions": map[string]any{
+					"network":    map[string]any{"enabled": true},
+					"fileSystem": map[string]any{"read": []string{"/repo/a", "/repo/b"}},
+				},
+			},
+		})
+		writeFrame(map[string]any{
+			"id":     105,
+			"method": "item/permissions/requestApproval",
+			"params": map[string]any{
+				"threadId": threadID,
+				"turnId":   turnID,
+				"itemId":   "perm-deny",
+				"permissions": map[string]any{
+					"network": map[string]any{"enabled": true},
+				},
+			},
+		})
+		writeFrame(map[string]any{
+			"id":     107,
+			"method": "item/permissions/requestApproval",
+			"params": map[string]any{
+				"threadId":    threadID,
+				"turnId":      turnID,
+				"itemId":      "perm-rules",
+				"permissions": json.RawMessage(`{"fileSystem":{"globScanMaxDepth":3,"entries":[{"access":"read","path":{"type":"path","path":"/repo/a"}},{"access":"deny","path":{"type":"glob_pattern","pattern":"/repo/a/**/.env"}}]}}`),
+			},
+		})
+		writeFrame(map[string]any{
+			"id":     106,
+			"method": "item/tool/requestUserInput",
+			"params": map[string]any{
+				"threadId": threadID,
+				"turnId":   turnID,
+				"itemId":   "ui-secret",
+				"questions": []any{
+					map[string]any{"id": "api_key", "question": "Enter API token", "isSecret": true},
+				},
+			},
+		})
+
+	case "dialog_open_refusals":
+		turnID := "turn-refuse-1"
+		writeFrame(map[string]any{
+			"id":     req.ID,
+			"result": map[string]any{"turn": map[string]any{"id": turnID, "status": "inProgress"}},
+		})
+		writeFrame(map[string]any{
+			"id":     201,
+			"method": "item/commandExecution/requestApproval",
+			"params": map[string]any{"threadId": threadID, "turnId": turnID, "itemId": "cmd-r"},
+		})
+		writeFrame(map[string]any{
+			"id":     202,
+			"method": "execCommandApproval",
+			"params": map[string]any{"threadId": threadID, "turnId": turnID, "command": []string{"echo", "hi"}},
+		})
+		writeFrame(map[string]any{
+			"id":     203,
+			"method": "item/permissions/requestApproval",
+			"params": map[string]any{
+				"threadId":    threadID,
+				"turnId":      turnID,
+				"itemId":      "perm-r",
+				"permissions": map[string]any{"network": map[string]any{"enabled": true}},
+			},
+		})
+		writeFrame(map[string]any{
+			"id":     "204",
+			"method": "item/tool/requestUserInput",
+			"params": map[string]any{
+				"threadId":  threadID,
+				"turnId":    turnID,
+				"itemId":    "ui-r",
+				"questions": []any{map[string]any{"id": "q1", "question": "Name?"}},
+			},
+		})
+
+		writeFrame(map[string]any{
+			"id":     "205",
+			"method": "mcpServer/elicitation/request",
+			"params": map[string]any{
+				"threadId": threadID, "turnId": turnID, "serverName": "tracker",
+				"mode": "form", "message": "Enter name",
+				"requestedSchema": json.RawMessage(`{"type":"object","properties":{"name":{"type":"string"}}}`),
+			},
+		})
+
+	case "stall_stdin_after_turn_start":
+		writeFrame(map[string]any{
+			"id":     req.ID,
+			"result": map[string]any{"turn": map[string]any{"id": "turn-known-1", "status": "inProgress"}},
+		})
+		writeFrame(map[string]any{
+			"method": "turn/started",
+			"params": map[string]any{
+				"threadId": threadID,
+				"turn":     map[string]any{"id": "turn-known-1", "status": "inProgress"},
+			},
+		})
+		signal.Ignore(syscall.SIGTERM)
+		// Consume one byte to acknowledge the steer, then leave the rest blocked in the pipe.
+		if _, err := reader.ReadByte(); err != nil {
+			return
+		}
+		if markerPath != "" {
+			_ = os.WriteFile(markerPath, []byte("partial"), 0o600)
+		}
+		if releasePath != "" {
+			// When releasePath is configured, wait for release signal before emitting a server request
+			// so the test can confirm OnDialogOpen refusal failure closes the wedged session.
+			deadline := time.Now().Add(5 * time.Second)
+			for time.Now().Before(deadline) {
+				if _, err := os.Stat(releasePath); err == nil {
+					writeFrame(map[string]any{
+						"id":     301,
+						"method": "item/commandExecution/requestApproval",
+						"params": map[string]any{"threadId": threadID, "turnId": "turn-known-1", "itemId": "cmd-wedged"},
+					})
+					break
+				}
+				time.Sleep(10 * time.Millisecond)
+			}
+		}
+		time.Sleep(60 * time.Second)
+		os.Exit(0)
 
 	default:
 		writeFrame(map[string]any{
@@ -377,6 +803,7 @@ type recordingSink struct {
 	streams         []domain.Stream
 	dialogs         []domain.Dialog
 	canceledDialogs []string
+	dialogOpenErr   error
 	exitCalled      bool
 	exitLaunchID    int64
 	exitErr         error
@@ -412,10 +839,13 @@ func (s *recordingSink) OnStreamUpsert(_ context.Context, stream domain.Stream) 
 
 func (s *recordingSink) OnDialogOpen(_ context.Context, dialog domain.Dialog) error {
 	s.mu.Lock()
-	s.dialogs = append(s.dialogs, dialog)
+	openErr := s.dialogOpenErr
+	if openErr == nil {
+		s.dialogs = append(s.dialogs, dialog)
+	}
 	s.mu.Unlock()
 	s.signal()
-	return nil
+	return openErr
 }
 
 func (s *recordingSink) OnDialogCancel(_ context.Context, requestID string) error {

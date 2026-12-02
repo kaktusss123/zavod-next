@@ -70,6 +70,8 @@ zavod-next/
 | Realtime стрим | `GET /api/ws` | Один мультиплексированный WS (`shell` + `session`) |
 | Peer туннель | `GET /api/peer/connect` | Исходящий WSS от удалённой ноды к Hub (авторизация peer-ключом) |
 
+HTTP принимает до 32 МиБ сырого JSON в `POST .../input` и `PATCH .../queue/{msgId}`. Превышение возвращает `413` с JSON-кодом `payload_too_large` до передачи команды движку или удалённой ноде. Бюджет кадра Codex и лимиты multipart-загрузки проверяются отдельно.
+
 **Различение ошибок на границе Hub → Peer (критично для идемпотентности):**
 - **`503 node_offline`:** Hub отказал **до** пересылки команды в туннель (операция гарантированно не отправлена).
 - **`502 peer_outcome_uncertain`:** Hub **уже отправил** команду в туннель, но связь оборвалась до получения ответа от ноды. Клиент обязан трактовать исход как неопределённый и повторять запрос с тем же `Idempotency-Key` после возврата ноды (а не генерировать новый UUID).
@@ -248,16 +250,25 @@ type WorkspaceInspector interface {
 - **Любая видимая мутация сессии** (событие харнеса, переименование, правка/пауза очереди, ответ на диалог, `attach`/`detach` проекта) пишет событие в `stream_events` в той же SQLite-транзакции и публикуется в брокер **строго после коммита**. Поэтому `session.seq` растёт монотонно на любое видимое изменение.
 - **Возврат удалённой ноды при открытом браузерном WS:** когда peer-туннель `work-mac` переподключается к Hub, Hub:
   1. обновляет `shell` браузерам свежим `shell.snapshot(nodeId, nodeEpoch, seq, items)` и `node.status(online)`;
-  2. для каждой активной браузерной подписки `session(subId, nodeId=work-mac, sessionId)` **автоматически перевыпускает подписку** на `work-mac` и отправляет клиенту свежий `session.snapshot` (либо `session.resync_required(reason="node_reconnected")`), чтобы офисные ходы появились в открытой ленте **без перезагрузки страницы**.
+  2. для подписки с поддержкой страниц отправляет `session.resync_required(reason="node_reconnected")`. Браузер создаёт новый `subId` на том же WebSocket и передаёт последний принятый курсор. Для старого браузера или пира Hub запрашивает свежий `session.snapshot` на прежнем `subId`.
+
+Первая страница несёт метаданные сессии, следующие передают потоки, очередь, диалоги, проекты и журнал из одного среза SQLite. При совпадении эпохи журнал начинается после `afterSeq`, а состояние очереди и остальные коллекции берутся целиком на момент среза. Если курсор отсутствует или устарел, журнал начинается с начала. Браузер заменяет состояние, дополняет журнал и продвигает курсор после терминальной страницы. События после среза поступают от брокера обычным `session.events`.
+
+Нода начинает следующую страницу после подтверждения предыдущей. Hub подтверждает кадр пиру после подтверждения браузером, сохраняя у себя только отдельные страницы. Нода сохраняет исходное состояние до отправки и закрывает транзакцию чтения. Страницы журнала до зафиксированной границы читаются отдельно. Подключения из выделенного пула SQLite освобождаются до ожидания подтверждения. Для временных файлов исходного состояния действует общий лимит в 1 ГиБ на хранилище ноды. Буферы освобождаются при отмене подписки, обрыве связи или тайм-ауте ожидания. Возможность `historyPages` согласуется в `hello` и `hello.ack` пир-туннеля, браузер запрашивает её в `subscribe.session`. Ограничение монолитного снимка сохраняется на старом пути.
+
+При поэтапном обновлении сначала обновите Hub. Если старая нода не передаёт `not_found` при удалении, Hub подтверждает удаление по `shell.delta.removedIds` в её пир-туннеле и отправляет адресный `session.subscription_error` с кодом `not_found` всем затронутым подпискам.
 
 | Направление | Тип фрейма | Поля | Правило курсора |
 |---|---|---|---|
 | C → S | `subscribe.shell` | `cursors: map[nodeId]{nodeEpoch, seq}` | Независим от `session` |
-| C → S | `subscribe.session` | `subId, nodeId, sessionId, afterEpoch?, afterSeq?` | Независим от `shell` |
+| C → S | `subscribe.session` | `subId, nodeId, sessionId, afterEpoch?, afterSeq?, historyPages?` | Независим от `shell` |
 | C → S | `unsubscribe.session` | `subId` | Прекращает доставку для `subId` |
 | S → C | `shell.snapshot` | `nodeId, nodeEpoch, seq, items[]` | Заменяет только срез `nodeId`, сбрасывает `shellCursor[nodeId]` |
 | S → C | `shell.delta` | `nodeId, nodeEpoch, seq, upserts[], removedIds[]` | Только если `epoch == shellCursor[nodeId].epoch && seq > shellCursor[nodeId].seq` |
 | S → C | `node.status` | `nodeId, state (online\|offline), nodeEpoch?` | При `offline` блокирует запись на эту ноду |
+| C → S | `session.history_ack` | `subId, index` | Разрешает передачу следующей страницы |
+| S → C | `session.history` | `subId, nodeId, sessionId, nodeEpoch, index, baseSeq, seq, done` и данные страницы | Курсор продвигается при приёме всех страниц до `done` включительно |
 | S → C | `session.snapshot` | `subId, nodeId, sessionId, nodeEpoch, seq, state` | Отбрасывается, если `subId != activeSubId`; ставит `sessionCursor[nodeId][sessionId]` |
-| S → C | `session.events` | `subId, nodeId, sessionId, nodeEpoch, events[]` | Отбрасывается при несовпадении `subId` или `e.seq <= sessionCursor[nodeId][sessionId]` |
-| S → C | `session.resync_required` | `subId, nodeId, sessionId, reason` | Клиент переподписывается без `afterSeq` |
+| S → C | `session.events` | `subId, nodeId, sessionId, nodeEpoch, events[]` | Применяются события с `e.seq > sessionCursor[nodeId][sessionId].seq`. Пустая пачка подтверждает успешную подписку после курсора без новых событий. |
+| S → C | `session.resync_required` | `subId, nodeId, sessionId, reason` | Клиент отправляет последний принятый курсор при `node_reconnected` и `backpressure`, открывает полный снимок при `epoch_changed` и `seq_gap` |
+| S → C | `session.subscription_error` | `subId, nodeId, sessionId, code` | Сообщает об ошибке подписки без продвижения курсора. Удаление сессии прерывает ожидание подтверждения страницы и завершает подписку с `not_found`. При `node_offline` Hub сохраняет адрес подписки и повторно открывает её, когда нода возвращается. |

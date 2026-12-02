@@ -24,7 +24,7 @@
     uncertain: { label: "uncertain", tone: "uncertain", dot: "bg-status-uncertain" },
   };
 
-  let meta = $derived(config[status]);
+  let meta = $derived(config[status] ?? config.interrupted);
 </script>
 
 <Badge tone={meta.tone}>

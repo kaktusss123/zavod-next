@@ -269,7 +269,8 @@ func runPeerRevoke(ctx context.Context, args []string, stdout, stderr io.Writer)
 		_, _ = fmt.Fprintln(stderr, "Usage: zavod peer revoke [--data-dir ~/.zavod-next] [--hub <url>] [--id <peer-id> | <peer-id>]")
 		fs.PrintDefaults()
 	}
-	if err := fs.Parse(args); err != nil {
+	posArgs, err := parseInterspersedFlags(fs, args)
+	if err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return nil
 		}
@@ -277,8 +278,8 @@ func runPeerRevoke(ctx context.Context, args []string, stdout, stderr io.Writer)
 	}
 
 	targetID := strings.TrimSpace(*peerID)
-	if targetID == "" && fs.NArg() > 0 {
-		targetID = strings.TrimSpace(fs.Arg(0))
+	if targetID == "" && len(posArgs) > 0 {
+		targetID = strings.TrimSpace(posArgs[0])
 	}
 	if targetID == "" {
 		return errors.New("peer ID is required (--id or positional argument)")
@@ -296,7 +297,27 @@ func runPeerRevoke(ctx context.Context, args []string, stdout, stderr io.Writer)
 		return nil
 	}
 
-	st, err := openStore(ctx, *dataDir)
+	dir, err := expandDataDir(*dataDir)
+	if err != nil {
+		return err
+	}
+	var runtimeErr error
+	if rt, rtErr := loadRuntimeInfo(dir); rtErr != nil {
+		runtimeErr = rtErr
+	} else if rt != nil && strings.TrimSpace(rt.BaseURL) != "" {
+		if httpErr := revokePeerViaHTTP(ctx, rt.BaseURL, targetID, strings.TrimSpace(*authToken)); httpErr == nil {
+			_, _ = fmt.Fprintf(stdout, "Revoked peer %s via %s\n", targetID, rt.BaseURL)
+			return nil
+		} else {
+			var statusErr *httpStatusError
+			if errors.As(httpErr, &statusErr) {
+				return httpErr
+			}
+			runtimeErr = httpErr
+		}
+	}
+
+	st, err := openStore(ctx, dir)
 	if err != nil {
 		return err
 	}
@@ -305,8 +326,30 @@ func runPeerRevoke(ctx context.Context, args []string, stdout, stderr io.Writer)
 	if err := st.RevokePeer(ctx, targetID); err != nil {
 		return err
 	}
+
+	locked, lockErr := isDataDirLocked(dir)
+	if lockErr != nil {
+		return fmt.Errorf("revoked peer %s in SQLite, but could not verify whether a live Hub is running: %w (pass --hub <url> or restart the Hub to terminate any active tunnel)", targetID, lockErr)
+	}
+	if locked {
+		if runtimeErr != nil {
+			return fmt.Errorf("revoked peer %s in SQLite, but could not reach the running Hub to immediately drop any live tunnel (%w); pass --hub <url> or restart the Hub", targetID, runtimeErr)
+		}
+		return fmt.Errorf("revoked peer %s in SQLite, but could not reach the running Hub (missing %s) to immediately drop any live tunnel; pass --hub <url> or restart the Hub", targetID, runtimeInfoFile)
+	}
+
 	_, _ = fmt.Fprintf(stdout, "Revoked peer %s\n", targetID)
 	return nil
+}
+
+type httpStatusError struct {
+	statusCode int
+	status     string
+	body       string
+}
+
+func (e *httpStatusError) Error() string {
+	return fmt.Sprintf("hub rejected peer revoke (%s): %s", e.status, e.body)
 }
 
 func revokePeerViaHTTP(ctx context.Context, baseURL, peerID, authToken string) error {
@@ -332,7 +375,36 @@ func revokePeerViaHTTP(ctx context.Context, baseURL, peerID, authToken string) e
 
 	body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusNoContent {
-		return fmt.Errorf("hub rejected peer revoke (%s): %s", resp.Status, strings.TrimSpace(string(body)))
+		return &httpStatusError{
+			statusCode: resp.StatusCode,
+			status:     resp.Status,
+			body:       strings.TrimSpace(string(body)),
+		}
 	}
 	return nil
+}
+
+func parseInterspersedFlags(fs *flag.FlagSet, args []string) ([]string, error) {
+	var positional []string
+	cur := args
+	for len(cur) > 0 {
+		if cur[0] == "--" {
+			positional = append(positional, cur[1:]...)
+			break
+		}
+		if err := fs.Parse(cur); err != nil {
+			return nil, err
+		}
+		rest := fs.Args()
+		if len(rest) == 0 {
+			break
+		}
+		if len(cur) > len(rest) && cur[len(cur)-len(rest)-1] == "--" {
+			positional = append(positional, rest...)
+			break
+		}
+		positional = append(positional, rest[0])
+		cur = rest[1:]
+	}
+	return positional, nil
 }

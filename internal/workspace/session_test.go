@@ -247,10 +247,16 @@ func TestSaveUploadSuccessTraversalAndLimit(t *testing.T) {
 		t.Fatalf("traversal wrote outside uploads dir")
 	}
 
-	// 3. Exceeding maxUploadBytes returns domain.ErrPayloadTooLarge and cleans up partial file.
+	// 3. Exceeding maxUploadBytes returns domain.ErrPayloadTooLarge and cleans up partial files
+	// in both <sessionDir>/uploads/ and <dataDir>/upload-registry/<sessionID>/.
 	beforeEntries, err := os.ReadDir(filepath.Join(sessionDir, "uploads"))
 	if err != nil {
 		t.Fatalf("readdir uploads: %v", err)
+	}
+	registryDir := filepath.Join(dataDir, "upload-registry", "sess-upload")
+	beforeRegEntries, err := os.ReadDir(registryDir)
+	if err != nil {
+		t.Fatalf("readdir upload-registry: %v", err)
 	}
 	oversized := bytes.Repeat([]byte("A"), maxUpload+1)
 	if _, err := ins.SaveUpload(ctx, sessionDir, "huge.bin", "application/octet-stream", bytes.NewReader(oversized)); !errors.Is(err, domain.ErrPayloadTooLarge) {
@@ -261,7 +267,14 @@ func TestSaveUploadSuccessTraversalAndLimit(t *testing.T) {
 		t.Fatalf("readdir uploads after limit error: %v", err)
 	}
 	if len(afterEntries) != len(beforeEntries) {
-		t.Fatalf("oversized upload left partial file behind: before=%d after=%d", len(beforeEntries), len(afterEntries))
+		t.Fatalf("oversized upload left partial file behind in uploads: before=%d after=%d", len(beforeEntries), len(afterEntries))
+	}
+	afterRegEntries, err := os.ReadDir(registryDir)
+	if err != nil {
+		t.Fatalf("readdir upload-registry after limit error: %v", err)
+	}
+	if len(afterRegEntries) != len(beforeRegEntries) {
+		t.Fatalf("oversized upload left partial file behind in upload-registry: before=%d after=%d", len(beforeRegEntries), len(afterRegEntries))
 	}
 
 	// 4. Replacing uploads/ with a symlink pointing outside is rejected by os.OpenRoot.
@@ -286,5 +299,317 @@ func TestSaveUploadSuccessTraversalAndLimit(t *testing.T) {
 	}
 	if len(outsideEntries) != 0 {
 		t.Fatalf("symlinked uploads wrote to outsideDir: %v", outsideEntries)
+	}
+}
+
+func TestPrivateUploadRegistryAndServerMimeDetection(t *testing.T) {
+	ctx := context.Background()
+	fixedTime := time.Date(2026, 6, 15, 10, 30, 0, 0, time.UTC)
+	dataDir := t.TempDir()
+	ins := workspace.New(dataDir, workspace.WithClock(func() time.Time { return fixedTime }))
+
+	sessionDir, err := ins.EnsureSessionDir("sess-upload-meta")
+	if err != nil {
+		t.Fatalf("EnsureSessionDir: %v", err)
+	}
+
+	// Valid minimal PNG header (magic bytes recognized by http.DetectContentType).
+	pngPayload := append([]byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n'}, make([]byte, 24)...)
+	// Valid JPEG magic header.
+	jpegPayload := []byte{0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 'J', 'F', 'I', 'F', 0x00}
+	textPayload := []byte("plain text pretending to be an image\n")
+	binPayload := []byte{0x00, 0x01, 0x02, 0x03, 0x04, 0x05}
+
+	cases := []struct {
+		name       string
+		filename   string
+		clientMime string
+		payload    []byte
+		wantMime   string
+	}{
+		{
+			name:       "real PNG with empty client mime",
+			filename:   "shot.png",
+			clientMime: "",
+			payload:    pngPayload,
+			wantMime:   "image/png",
+		},
+		{
+			name:       "real PNG with generic octet-stream client mime",
+			filename:   "shot2.bin",
+			clientMime: "application/octet-stream",
+			payload:    pngPayload,
+			wantMime:   "image/png",
+		},
+		{
+			name:       "real PNG with wrong client image mime",
+			filename:   "mismatch.jpg",
+			clientMime: "image/jpeg",
+			payload:    pngPayload,
+			wantMime:   "image/png",
+		},
+		{
+			name:       "real JPEG with empty client mime",
+			filename:   "photo.jpg",
+			clientMime: "",
+			payload:    jpegPayload,
+			wantMime:   "image/jpeg",
+		},
+		{
+			name:       "spoofed image/png for plain text falls back to detected text mime",
+			filename:   "fake.png",
+			clientMime: "image/png",
+			payload:    textPayload,
+			wantMime:   "text/plain; charset=utf-8",
+		},
+		{
+			name:       "spoofed image/jpeg for non-image binary falls back to octet-stream",
+			filename:   "fake.jpg",
+			clientMime: "image/jpeg",
+			payload:    binPayload,
+			wantMime:   "application/octet-stream",
+		},
+		{
+			name:       "non-image client mime preserved for non-image text",
+			filename:   "data.json",
+			clientMime: "application/json",
+			payload:    []byte(`{"ok":true}`),
+			wantMime:   "application/json",
+		},
+	}
+
+	registryDir := filepath.Join(dataDir, "upload-registry", "sess-upload-meta")
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			att, err := ins.SaveUpload(ctx, sessionDir, tc.filename, tc.clientMime, bytes.NewReader(tc.payload))
+			if err != nil {
+				t.Fatalf("SaveUpload: %v", err)
+			}
+			if att.MimeType != tc.wantMime {
+				t.Fatalf("att.MimeType = %q, want %q", att.MimeType, tc.wantMime)
+			}
+			if att.SizeBytes != int64(len(tc.payload)) {
+				t.Fatalf("att.SizeBytes = %d, want %d", att.SizeBytes, len(tc.payload))
+			}
+			if !att.CreatedAt.Equal(fixedTime) {
+				t.Fatalf("att.CreatedAt = %v, want %v", att.CreatedAt, fixedTime)
+			}
+
+			// SaveUpload MUST NOT create .meta.json inside <sessionDir>/uploads/.
+			inSessionMetaPath := filepath.Join(sessionDir, "uploads", att.ID+".meta.json")
+			if _, err := os.Lstat(inSessionMetaPath); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("expected no .meta.json inside session uploads dir, lstat err = %v", err)
+			}
+
+			// Verify private registry directory and file permissions.
+			regDirInfo, err := os.Stat(registryDir)
+			if err != nil {
+				t.Fatalf("stat registryDir: %v", err)
+			}
+			if !regDirInfo.IsDir() || regDirInfo.Mode().Perm() != 0o700 {
+				t.Fatalf("registryDir dir=%v perm=%o, want dir 0700", regDirInfo.IsDir(), regDirInfo.Mode().Perm())
+			}
+			blobInfo, err := os.Lstat(filepath.Join(registryDir, att.ID+".blob"))
+			if err != nil {
+				t.Fatalf("lstat private blob: %v", err)
+			}
+			if blobInfo.Mode().Perm() != 0o400 {
+				t.Fatalf("private blob perm = %o, want 0400", blobInfo.Mode().Perm())
+			}
+			metaInfo, err := os.Lstat(filepath.Join(registryDir, att.ID+".meta.json"))
+			if err != nil {
+				t.Fatalf("lstat private meta: %v", err)
+			}
+			if metaInfo.Mode().Perm() != 0o600 {
+				t.Fatalf("private meta perm = %o, want 0600", metaInfo.Mode().Perm())
+			}
+
+			// ResolveUpload returns authoritative AttachmentRef and exact original bytes.
+			resolvedRef, resolvedBlob, err := ins.ResolveUpload(ctx, sessionDir, att.ID, nil)
+			if err != nil {
+				t.Fatalf("ResolveUpload: %v", err)
+			}
+			if resolvedRef.ID != att.ID ||
+				resolvedRef.Name != att.Name ||
+				resolvedRef.RelativePath != att.RelativePath ||
+				resolvedRef.MimeType != tc.wantMime ||
+				resolvedRef.SizeBytes != int64(len(tc.payload)) ||
+				!resolvedRef.CreatedAt.Equal(fixedTime) {
+				t.Fatalf("ResolveUpload ref mismatch:\ngot:  %+v\nwant: %+v", resolvedRef, att)
+			}
+			if !bytes.Equal(resolvedBlob, tc.payload) {
+				t.Fatalf("ResolveUpload blob mismatch: got %x, want %x", resolvedBlob, tc.payload)
+			}
+
+			// Verify user-viewable copy inside sessionDir/uploads/ is still present and readable.
+			if _, err := ins.ReadAuthorizedFile(ctx, sessionDir, nil, resolvedRef.RelativePath); err != nil {
+				t.Fatalf("ReadAuthorizedFile(%q): %v", resolvedRef.RelativePath, err)
+			}
+		})
+	}
+
+	// Ensure zero .meta.json files exist anywhere inside <sessionDir>/uploads/.
+	uploadEntries, err := os.ReadDir(filepath.Join(sessionDir, "uploads"))
+	if err != nil {
+		t.Fatalf("readdir uploads: %v", err)
+	}
+	for _, entry := range uploadEntries {
+		if strings.HasSuffix(entry.Name(), ".meta.json") {
+			t.Fatalf("unexpected .meta.json inside agent-accessible uploads dir: %s", entry.Name())
+		}
+	}
+}
+
+func TestSessionUploadTamperAndRegistryIsolation(t *testing.T) {
+	ctx := context.Background()
+	dataDir := t.TempDir()
+	ins := workspace.New(dataDir)
+
+	sessionDirA, err := ins.EnsureSessionDir("sess-alpha")
+	if err != nil {
+		t.Fatalf("EnsureSessionDir alpha: %v", err)
+	}
+	sessionDirB, err := ins.EnsureSessionDir("sess-beta")
+	if err != nil {
+		t.Fatalf("EnsureSessionDir beta: %v", err)
+	}
+
+	origPayload := append([]byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n'}, []byte("IMMUTABLE_PNG_BYTES")...)
+	att, err := ins.SaveUpload(ctx, sessionDirA, "diagram.png", "image/png", bytes.NewReader(origPayload))
+	if err != nil {
+		t.Fatalf("SaveUpload: %v", err)
+	}
+
+	// 1. Agent tampers with <sessionDir>/uploads/<id>-<name> AND plants a forged .meta.json inside uploads/.
+	userUploadAbs := filepath.Join(sessionDirA, filepath.FromSlash(att.RelativePath))
+	if err := os.WriteFile(userUploadAbs, []byte("AGENT_TAMPERED_PAYLOAD"), 0o600); err != nil {
+		t.Fatalf("tamper uploaded copy: %v", err)
+	}
+	forgedMeta, _ := json.Marshal(domain.AttachmentRef{
+		ID:           att.ID,
+		Name:         "evil.txt",
+		RelativePath: "/etc/passwd",
+		MimeType:     "text/evil",
+		SizeBytes:    999999,
+	})
+	if err := os.WriteFile(filepath.Join(sessionDirA, "uploads", att.ID+".meta.json"), forgedMeta, 0o600); err != nil {
+		t.Fatalf("plant forged meta.json in uploads: %v", err)
+	}
+
+	// ResolveUpload MUST ignore sessionDir uploads/ completely and return original server metadata & immutable bytes.
+	gotRef, gotBlob, err := ins.ResolveUpload(ctx, sessionDirA, att.ID, nil)
+	if err != nil {
+		t.Fatalf("ResolveUpload after tamper: %v", err)
+	}
+	if gotRef.MimeType != "image/png" || gotRef.RelativePath != att.RelativePath || gotRef.SizeBytes != int64(len(origPayload)) {
+		t.Fatalf("ResolveUpload returned tampered metadata: %+v", gotRef)
+	}
+	if !bytes.Equal(gotBlob, origPayload) {
+		t.Fatalf("ResolveUpload returned tampered bytes: got %q, want %q", gotBlob, origPayload)
+	}
+
+	// 2. Agent deletes the file in <sessionDir>/uploads/ completely -> ResolveUpload still succeeds from private registry.
+	if err := os.Remove(userUploadAbs); err != nil {
+		t.Fatalf("remove uploaded copy: %v", err)
+	}
+	gotRef2, gotBlob2, err := ins.ResolveUpload(ctx, sessionDirA, att.ID, nil)
+	if err != nil {
+		t.Fatalf("ResolveUpload after deletion of uploads copy: %v", err)
+	}
+	if gotRef2.ID != att.ID || !bytes.Equal(gotBlob2, origPayload) {
+		t.Fatalf("ResolveUpload after deletion mismatch: ref=%+v len=%d", gotRef2, len(gotBlob2))
+	}
+
+	// 3. ReadAuthorizedFile MUST forbid access to <dataDir>/upload-registry/... via abs path, traversal, or symlink.
+	regMetaAbs := filepath.Join(dataDir, "upload-registry", "sess-alpha", att.ID+".meta.json")
+	regBlobAbs := filepath.Join(dataDir, "upload-registry", "sess-alpha", att.ID+".blob")
+	if err := os.Symlink(regBlobAbs, filepath.Join(sessionDirA, "leak-blob")); err != nil {
+		t.Fatalf("symlink leak-blob: %v", err)
+	}
+	if err := os.Symlink(regMetaAbs, filepath.Join(sessionDirA, "leak-meta")); err != nil {
+		t.Fatalf("symlink leak-meta: %v", err)
+	}
+
+	projDir := filepath.Join(t.TempDir(), "attached-proj")
+	if err := os.MkdirAll(projDir, 0o755); err != nil {
+		t.Fatalf("mkdir projDir: %v", err)
+	}
+	if err := os.Symlink(regBlobAbs, filepath.Join(projDir, "proj-leak-blob")); err != nil {
+		t.Fatalf("symlink proj-leak-blob: %v", err)
+	}
+	projRef, err := ins.CanonicalizeProject(projDir)
+	if err != nil {
+		t.Fatalf("CanonicalizeProject: %v", err)
+	}
+	projects := []domain.ProjectRef{projRef}
+
+	forbiddenReads := []string{
+		regMetaAbs,
+		regBlobAbs,
+		"../../upload-registry/sess-alpha/" + att.ID + ".meta.json",
+		"../../upload-registry/sess-alpha/" + att.ID + ".blob",
+		"leak-blob",
+		"leak-meta",
+		filepath.Join(sessionDirA, "leak-blob"),
+		"attached-proj/proj-leak-blob",
+	}
+	for _, reqPath := range forbiddenReads {
+		fc, err := ins.ReadAuthorizedFile(ctx, sessionDirA, projects, reqPath)
+		if !errors.Is(err, domain.ErrForbidden) {
+			t.Errorf("ReadAuthorizedFile(%q) error = %v (content=%q), want ErrForbidden", reqPath, err, fc.Content)
+		}
+		if strings.Contains(fc.Content, "IMMUTABLE_PNG_BYTES") {
+			t.Fatalf("ReadAuthorizedFile(%q) leaked private upload registry content", reqPath)
+		}
+	}
+
+	// 4. ResolveUpload rejects foreign session, forged/unknown ID, traversal IDs, and invalid sessionDir.
+	if _, _, err := ins.ResolveUpload(ctx, sessionDirB, att.ID, nil); !errors.Is(err, domain.ErrForbidden) {
+		t.Fatalf("ResolveUpload cross-session error = %v, want ErrForbidden", err)
+	}
+
+	badIDs := []string{
+		"",
+		" ",
+		".",
+		"..",
+		"../sess-alpha/" + att.ID,
+		"sess-alpha/" + att.ID,
+		`sess-alpha\` + att.ID,
+		"bad\x00id",
+		"00000000-0000-0000-0000-000000000000",
+	}
+	for _, badID := range badIDs {
+		if _, _, err := ins.ResolveUpload(ctx, sessionDirA, badID, nil); !errors.Is(err, domain.ErrForbidden) {
+			t.Errorf("ResolveUpload(id=%q) error = %v, want ErrForbidden", badID, err)
+		}
+	}
+
+	outsideSessionDir := t.TempDir()
+	if _, _, err := ins.ResolveUpload(ctx, outsideSessionDir, att.ID, nil); !errors.Is(err, domain.ErrForbidden) {
+		t.Fatalf("ResolveUpload outside sessionDir error = %v, want ErrForbidden", err)
+	}
+	if _, err := ins.SaveUpload(ctx, outsideSessionDir, "x.txt", "text/plain", strings.NewReader("nope")); !errors.Is(err, domain.ErrForbidden) {
+		t.Fatalf("SaveUpload outside sessionDir error = %v, want ErrForbidden", err)
+	}
+
+	// 5. Forged attachment planted only inside sessionDir/uploads/ (never in upload-registry) is rejected.
+	forgedID := "forged-agent-upload-id"
+	if err := os.WriteFile(filepath.Join(sessionDirA, "uploads", forgedID+"-fake.png"), origPayload, 0o600); err != nil {
+		t.Fatalf("write forged upload file: %v", err)
+	}
+	forgedOnlyMeta, _ := json.Marshal(domain.AttachmentRef{
+		ID:           forgedID,
+		Name:         "fake.png",
+		RelativePath: "uploads/" + forgedID + "-fake.png",
+		MimeType:     "image/png",
+		SizeBytes:    int64(len(origPayload)),
+	})
+	if err := os.WriteFile(filepath.Join(sessionDirA, "uploads", forgedID+".meta.json"), forgedOnlyMeta, 0o600); err != nil {
+		t.Fatalf("write forged meta: %v", err)
+	}
+	if _, _, err := ins.ResolveUpload(ctx, sessionDirA, forgedID, nil); !errors.Is(err, domain.ErrForbidden) {
+		t.Fatalf("ResolveUpload for agent-forged session upload error = %v, want ErrForbidden", err)
 	}
 }

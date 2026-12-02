@@ -3,9 +3,11 @@ package peer
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 
+	"github.com/coder/websocket"
 	"github.com/google/uuid"
 
 	"github.com/kaktusss123/zavod-next/internal/domain"
@@ -22,6 +24,22 @@ func (h *Hub) FetchShellSnapshot(ctx context.Context, nodeID string) (domain.She
 
 // SubscribeSession opens a remote SessionSubscription over the peer tunnel.
 func (h *Hub) SubscribeSession(ctx context.Context, nodeID, sessionID, afterEpoch string, afterSeq int64) (domain.SessionSubscription, error) {
+	return h.subscribeSession(ctx, nodeID, sessionID, afterEpoch, afterSeq, nil)
+}
+
+// SupportsSessionHistory reports whether the current tunnel negotiated pages.
+func (h *Hub) SupportsSessionHistory(nodeID string) bool {
+	pc, ok := h.getPeer(nodeID)
+	return ok && pc.historyPages
+}
+
+// StreamSessionHistory uses pages on capable tunnels and falls back to the
+// existing subscription contract when the other side lacks this capability.
+func (h *Hub) StreamSessionHistory(ctx context.Context, nodeID, sessionID, afterEpoch string, afterSeq int64, send func(context.Context, domain.SessionHistoryPage) error) (domain.SessionSubscription, error) {
+	return h.subscribeSession(ctx, nodeID, sessionID, afterEpoch, afterSeq, send)
+}
+
+func (h *Hub) subscribeSession(ctx context.Context, nodeID, sessionID, afterEpoch string, afterSeq int64, send func(context.Context, domain.SessionHistoryPage) error) (domain.SessionSubscription, error) {
 	pc, ok := h.getPeer(nodeID)
 	if !ok {
 		return nil, domain.ErrNodeOffline
@@ -29,15 +47,25 @@ func (h *Hub) SubscribeSession(ctx context.Context, nodeID, sessionID, afterEpoc
 
 	subID := uuid.NewString()
 	sub := newRemoteSessionSub(subID, nodeID, pc, defaultRemoteSubBufSize)
+	paged := send != nil && pc.historyPages
+	historyCtx := ctx
+	if paged {
+		var cancel context.CancelCauseFunc
+		historyCtx, cancel = context.WithCancelCause(ctx)
+		defer cancel(nil)
+		sub.cancelHistory = cancel
+		sub.historyCh = make(chan json.RawMessage, 1)
+	}
 
 	if !pc.registerSessionSub(sub) {
 		return nil, domain.ErrNodeOffline
 	}
 
 	payload, err := marshalPayload(subSessionStartReq{
-		SessionID:  sessionID,
-		AfterEpoch: afterEpoch,
-		AfterSeq:   afterSeq,
+		SessionID:    sessionID,
+		AfterEpoch:   afterEpoch,
+		AfterSeq:     afterSeq,
+		HistoryPages: paged,
 	})
 	if err != nil {
 		pc.removeSessionSub(subID, false)
@@ -56,6 +84,18 @@ func (h *Hub) SubscribeSession(ctx context.Context, nodeID, sessionID, afterEpoc
 			return nil, domain.ErrNodeOffline
 		}
 		return nil, domain.ErrPeerUncertain
+	}
+
+	if paged {
+		err := h.receiveSessionHistory(historyCtx, sub, send)
+		if cause := context.Cause(historyCtx); cause != nil {
+			err = cause
+		}
+		if err != nil {
+			sub.Close()
+			return nil, err
+		}
+		return sub, nil
 	}
 
 	waitCtx, cancel := context.WithTimeout(ctx, h.rpcTimeout)
@@ -123,6 +163,10 @@ func (h *Hub) StopSession(ctx context.Context, nodeID, sessionID string) error {
 	return h.callRPC(ctx, nodeID, MethodStopSession, sessionIDReq{SessionID: sessionID}, nil)
 }
 
+func (h *Hub) RestartSession(ctx context.Context, nodeID, sessionID string) error {
+	return h.callRPC(ctx, nodeID, MethodRestartSession, sessionIDReq{SessionID: sessionID}, nil)
+}
+
 func (h *Hub) RespondDialog(ctx context.Context, nodeID string, cmd domain.RespondDialogCmd) (domain.RespondDialogResult, error) {
 	var res domain.RespondDialogResult
 	err := h.callRPC(ctx, nodeID, MethodRespondDialog, cmd, &res)
@@ -181,24 +225,32 @@ func (h *Hub) SaveUpload(ctx context.Context, nodeID, sessionID, filename, mimeT
 	if int64(len(data)) > h.maxUploadBytes {
 		return domain.AttachmentRef{}, domain.ErrPayloadTooLarge
 	}
+	pc, ok := h.getPeer(nodeID)
+	if !ok {
+		return domain.AttachmentRef{}, domain.ErrNodeOffline
+	}
 	var res domain.AttachmentRef
-	err = h.callRPC(ctx, nodeID, MethodSaveUpload, saveUploadReq{
-		SessionID: sessionID,
-		Filename:  filename,
-		MimeType:  mimeType,
-		Data:      data,
-	}, &res)
+	req := saveUploadReq{SessionID: sessionID, Filename: filename, MimeType: mimeType}
+	if !pc.binaryFrames {
+		req.Data = data
+		data = nil
+	}
+	err = h.callRPCOnPeer(ctx, pc, MethodSaveUpload, req, data, &res)
 	return res, err
 }
 
 func (h *Hub) getPeer(nodeID string) (*peerConn, bool) {
 	h.mu.RLock()
-	pc, ok := h.peers[nodeID]
-	h.mu.RUnlock()
-	if !ok || pc == nil || pc.isClosed() {
-		return nil, false
+	defer h.mu.RUnlock()
+	pc := h.peers[nodeID]
+	if confirmed := confirmedPeerLocked(pc); confirmed != nil {
+		return confirmed, true
 	}
-	return pc, true
+	// With no live confirmed tunnel, writes can wait behind hello.ack.
+	if pc != nil && pc.handshaking && !pc.isClosed() {
+		return pc, true
+	}
+	return nil, false
 }
 
 func (h *Hub) callRPC(ctx context.Context, nodeID, method string, reqPayload any, respOut any) error {
@@ -207,6 +259,10 @@ func (h *Hub) callRPC(ctx context.Context, nodeID, method string, reqPayload any
 		return domain.ErrNodeOffline
 	}
 
+	return h.callRPCOnPeer(ctx, pc, method, reqPayload, nil, respOut)
+}
+
+func (h *Hub) callRPCOnPeer(ctx context.Context, pc *peerConn, method string, reqPayload any, uploadData []byte, respOut any) error {
 	rawReq, err := marshalPayload(reqPayload)
 	if err != nil {
 		return fmt.Errorf("%w: marshal rpc request: %w", domain.ErrBadRequest, err)
@@ -218,15 +274,14 @@ func (h *Hub) callRPC(ctx context.Context, nodeID, method string, reqPayload any
 		return domain.ErrNodeOffline
 	}
 
-	sent, writeErr := pc.writeChecked(ctx, Envelope{
-		Type:    FrameRPCRequest,
-		ID:      reqID,
-		Method:  method,
-		Payload: rawReq,
-	})
+	env := Envelope{Type: FrameRPCRequest, ID: reqID, Method: method, Payload: rawReq}
+	sent, writeErr := pc.writeRPCRequest(ctx, env, uploadData)
 	if writeErr != nil {
 		pc.removePendingRPC(reqID)
 		if !sent {
+			if errors.Is(writeErr, domain.ErrPayloadTooLarge) {
+				return writeErr
+			}
 			return domain.ErrNodeOffline
 		}
 		return domain.ErrPeerUncertain
@@ -253,4 +308,15 @@ func (h *Hub) callRPC(ctx context.Context, nodeID, method string, reqPayload any
 		pc.removePendingRPC(reqID)
 		return domain.ErrPeerUncertain
 	}
+}
+
+func (pc *peerConn) writeRPCRequest(ctx context.Context, env Envelope, uploadData []byte) (bool, error) {
+	if uploadData == nil {
+		return pc.writeChecked(ctx, env)
+	}
+	raw, err := encodeBinaryFrame(binaryHeader{Envelope: env}, uploadData)
+	if err != nil {
+		return false, err
+	}
+	return pc.writeFrame(ctx, websocket.MessageBinary, raw)
 }

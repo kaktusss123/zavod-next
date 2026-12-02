@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/kaktusss123/zavod-next/internal/domain"
@@ -14,7 +15,15 @@ var _ domain.HarnessDriver = (*Driver)(nil)
 
 // Driver implements domain.HarnessDriver for the Codex CLI app-server protocol.
 type Driver struct {
-	cfg Config
+	cfg            Config
+	closeTransport func(context.Context, *transport.JsonRpcStdioTransport) error
+}
+
+func (d *Driver) closeTr(ctx context.Context, tr *transport.JsonRpcStdioTransport) error {
+	if d.closeTransport != nil {
+		return d.closeTransport(ctx, tr)
+	}
+	return tr.Close(ctx)
 }
 
 // New constructs a Codex HarnessDriver with the provided configuration.
@@ -50,6 +59,45 @@ func (d *Driver) Capabilities(_ context.Context) (domain.Capabilities, error) {
 	}, nil
 }
 
+// Codex thread, model and turn IDs read from the CLI are limited independently
+// of the configured model and native session ID, which can be sized as-is.
+const maxNativeInputIDBytes = 256
+
+// CheckInputSize returns a per-attachment check to run on trusted metadata
+// before reading any inline bytes.
+func (d *Driver) CheckInputSize(text string, hasAttachments bool, spec domain.LaunchSpec, mode domain.InputMode) (func(domain.AttachmentRef) error, error) {
+	// The CLI can assign these IDs when launch or a turn starts. '<' encodes
+	// as six bytes in a JSON string and is a worst case per raw byte.
+	nativeID := strings.Repeat("<", maxNativeInputIDBytes)
+	items := []userInput{}
+	var params any
+	method := "turn/start"
+	if mode == domain.InputModeSteer {
+		method = "turn/steer"
+		params = turnSteerParams{
+			ThreadID: nativeID, ClientUserMessageID: nativeID, Input: items, ExpectedTurnID: nativeID,
+		}
+	} else {
+		params = newTurnStartParams(spec, items, nativeID, nativeID, nativeID)
+	}
+	budget, err := newInputFrameBudget(method, params, d.cfg.MaxFrameBytes)
+	if err != nil {
+		return nil, err
+	}
+	if text != "" || !hasAttachments {
+		if err := budget.add(textUserInput(text), 0); err != nil {
+			return nil, err
+		}
+	}
+	return func(att domain.AttachmentRef) error {
+		item, encodedSize, err := attachmentUserInput(att, spec.WorkspaceDir)
+		if err != nil || item.Type == "" {
+			return err
+		}
+		return budget.add(item, encodedSize)
+	}, nil
+}
+
 // Start spawns codex app-server, calls onSpawned before any protocol frames,
 // performs initialize + thread/start (or thread/resume), and returns a live Session.
 func (d *Driver) Start(
@@ -67,33 +115,43 @@ func (d *Driver) Start(
 		AllowedEnvPrefixes: []string{"CODEX_", "OPENAI_"},
 		ExtraEnv:           d.cfg.ExtraEnv,
 		MaxFrameBytes:      d.cfg.MaxFrameBytes,
+		CloseOnFrameError:  true,
 		CloseGrace:         d.cfg.CloseGrace,
 		SessionID:          spec.SessionID,
 		LaunchAttemptID:    spec.LaunchAttemptID,
 		OnSpawned:          onSpawned,
 		OnNotification:     sess.handleNotification,
 		OnServerRequest:    sess.handleServerRequest,
-		OnFrameError:       sess.handleFrameError,
 		OnExit:             sess.handleProcessExit,
 	}
 
 	tr, err := transport.Start(ctx, trCfg)
+	if tr != nil {
+		sess.tr.Store(tr)
+	}
 	if err != nil {
+		if tr != nil {
+			return sess, err
+		}
 		return nil, err
 	}
-	sess.tr.Store(tr)
 
 	initCtx, cancel := context.WithTimeout(ctx, d.cfg.InitTimeout)
 	defer cancel()
 
 	if err := d.handshake(initCtx, tr, sess, spec); err != nil {
 		closeCtx, closeCancel := context.WithTimeout(context.Background(), d.cfg.CloseGrace+time.Second)
-		_ = tr.Close(closeCtx)
+		closeErr := d.closeTr(closeCtx, tr)
 		closeCancel()
+		if closeErr != nil {
+			return sess, fmt.Errorf("codex handshake (%w); %w: %w", err, domain.ErrCloseFailed, closeErr)
+		}
+		if startErr := tr.ProcessStartError(); startErr != nil {
+			return nil, startErr
+		}
 		return nil, err
 	}
 
-	sess.started.Store(true)
 	return sess, nil
 }
 
@@ -139,10 +197,12 @@ func (d *Driver) handshake(
 			Sandbox:        sandboxMode,
 			ExcludeTurns:   true,
 		}, nil)
-		if openRes.Err != nil {
+		if openRes.Err != nil && !canStartMissingThread(spec, openRes.RPCError) {
 			return fmt.Errorf("codex thread/resume: %w", openRes.Err)
 		}
-	} else {
+	}
+	resuming := spec.NativeSessionID != "" && openRes.Err == nil
+	if !resuming {
 		openRes = tr.Call(ctx, "thread/start", threadStartParams{
 			Model:          spec.ModelID,
 			Cwd:            spec.WorkspaceDir,
@@ -159,11 +219,14 @@ func (d *Driver) handshake(
 		return fmt.Errorf("decode codex thread open response: %w", err)
 	}
 	threadID := opened.Thread.ID
-	if threadID == "" {
+	if threadID == "" && resuming {
 		threadID = spec.NativeSessionID
 	}
 	if threadID == "" {
 		return fmt.Errorf("codex thread open response missing thread.id")
+	}
+	if resuming && threadID != spec.NativeSessionID {
+		return fmt.Errorf("codex thread/resume returned thread %q, want %q", threadID, spec.NativeSessionID)
 	}
 
 	modelID := opened.Model
@@ -171,7 +234,16 @@ func (d *Driver) handshake(
 		modelID = spec.ModelID
 	}
 
+	if len(threadID) > maxNativeInputIDBytes || len(modelID) > maxNativeInputIDBytes {
+		return fmt.Errorf("codex thread or model ID exceeds %d bytes", maxNativeInputIDBytes)
+	}
+
 	sess.setNativeThread(threadID, modelID)
 	sess.emitRootStream(ctx, modelID)
 	return nil
+}
+
+func canStartMissingThread(spec domain.LaunchSpec, rpcErr *transport.RPCError) bool {
+	return spec.AllowMissingNativeSession && rpcErr != nil && rpcErr.Code == -32600 &&
+		rpcErr.Message == "no rollout found for thread id "+spec.NativeSessionID
 }

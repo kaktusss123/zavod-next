@@ -30,8 +30,8 @@ function defaultWsUrl(): string {
 
 /**
  * Sole owner of the multiplexed `/api/ws` WebSocket connection.
- * Guards every socket callback with a monotonic connection token so stale
- * sockets can never deliver ghost callbacks after a reconnect or disconnect.
+ * Only the current socket can publish callbacks. A connection token fences
+ * scheduled reconnects after a manual reconnect or disconnect.
  */
 export class WSStore {
   status = $state<WSConnectionStatus>("disconnected");
@@ -122,7 +122,7 @@ export class WSStore {
     this.socket = ws;
 
     ws.onopen = () => {
-      if (token !== this.connToken) {
+      if (this.socket !== ws) {
         return;
       }
       this.status = "connected";
@@ -134,7 +134,7 @@ export class WSStore {
     };
 
     ws.onmessage = (event: MessageEvent) => {
-      if (token !== this.connToken) {
+      if (this.socket !== ws) {
         return;
       }
       if (typeof event.data !== "string") {
@@ -153,14 +153,14 @@ export class WSStore {
     };
 
     ws.onerror = () => {
-      if (token !== this.connToken) {
+      if (this.socket !== ws) {
         return;
       }
       this.lastError = "WebSocket connection error";
     };
 
     ws.onclose = () => {
-      if (token !== this.connToken) {
+      if (this.socket !== ws) {
         return;
       }
       this.socket = null;

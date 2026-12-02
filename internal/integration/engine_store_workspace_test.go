@@ -17,7 +17,7 @@ import (
 func newRealNodeStack(
 	t *testing.T,
 	dataDir string,
-	drv *scriptedDriver,
+	drv domain.HarnessDriver,
 	fp engine.FailpointFunc,
 ) (*store.Store, *engine.Engine, *recordingKiller) {
 	t.Helper()
@@ -121,6 +121,27 @@ func TestIntegrationSuite1_BeginDialogAnswerIdempotencyAndCancel(t *testing.T) {
 	if got := drv.respondCount.Load(); got != 1 {
 		t.Fatalf("driver RespondDialog count = %d, want 1", got)
 	}
+	sub, err := eng.SubscribeSession(ctx, sessID, "", 0)
+	if err != nil {
+		t.Fatalf("SubscribeSession: %v", err)
+	}
+	defer sub.Close()
+	before := sub.Initial().Snapshot
+	if before == nil {
+		t.Fatal("expected initial session snapshot")
+	}
+
+	// The native resolved callback may reach the sink after the answer commits.
+	if err := ds.sink.OnDialogCancel(ctx, "req-A"); err != nil {
+		t.Fatalf("late OnDialogCancel req-A: %v", err)
+	}
+	after, err := st.ReadSessionSnapshot(ctx, sessID)
+	if err != nil {
+		t.Fatalf("ReadSessionSnapshot after late cancellation: %v", err)
+	}
+	if after.Seq != before.Seq {
+		t.Fatalf("late cancellation advanced session sequence from %d to %d", before.Seq, after.Seq)
+	}
 
 	// Replay with identical commandId + identical body -> must NOT return 409, must replay receipt.
 	resReplay, err := eng.RespondDialog(ctx, domain.RespondDialogCmd{
@@ -132,7 +153,8 @@ func TestIntegrationSuite1_BeginDialogAnswerIdempotencyAndCancel(t *testing.T) {
 	if err != nil {
 		t.Fatalf("RespondDialog replay failed (false 409?): %v", err)
 	}
-	if !resReplay.Replayed || resReplay.DeliveryAttemptID != res1.DeliveryAttemptID || resReplay.State != domain.DialogStateAnswered {
+	if !resReplay.Replayed || resReplay.DeliveryAttemptID != res1.DeliveryAttemptID ||
+		resReplay.State != domain.DialogStateAnswered || resReplay.DeliveryState != domain.DeliveryStateDelivered {
 		t.Fatalf("unexpected dialog replay result: %+v (first=%+v)", resReplay, res1)
 	}
 	if got := drv.respondCount.Load(); got != 1 {
@@ -153,6 +175,16 @@ func TestIntegrationSuite1_BeginDialogAnswerIdempotencyAndCancel(t *testing.T) {
 	// Cancel req-B via harness sink, then answer with a NEW commandId -> must return ErrConflict.
 	if err := ds.sink.OnDialogCancel(ctx, "req-B"); err != nil {
 		t.Fatalf("OnDialogCancel req-B: %v", err)
+	}
+	select {
+	case ev := <-sub.Events():
+		var payload domain.DialogEventPayload
+		if ev.Kind != domain.StreamEventKindDialog || json.Unmarshal(ev.PayloadJSON, &payload) != nil ||
+			payload.Dialog.RequestID != "req-B" || payload.Dialog.State != domain.DialogStateCancelled {
+			t.Fatalf("expected only the pending dialog to publish cancellation, got %+v: %s", ev, ev.PayloadJSON)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("subscriber did not receive pending dialog cancellation")
 	}
 	_, err = eng.RespondDialog(ctx, domain.RespondDialogCmd{
 		CommandID:  "dlg-cmd-2",
@@ -238,7 +270,7 @@ func TestIntegrationSuite1_QueueClaimEditReplayAndFinishOutcomes(t *testing.T) {
 	}
 
 	// Complete initial turn -> dispatcher must claim version 2 ("message B") once and remove it on delivered.
-	if err := ds.emitAssistantMessageAndComplete(ctx, "t0", "done 0"); err != nil {
+	if err := ds.completeLatestTurn(ctx, "done 0"); err != nil {
 		t.Fatalf("emit complete: %v", err)
 	}
 

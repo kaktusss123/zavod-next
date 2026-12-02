@@ -1,9 +1,11 @@
 package peer
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/kaktusss123/zavod-next/internal/domain"
 )
@@ -12,21 +14,23 @@ import (
 type FrameType string
 
 const (
-	FrameHello           FrameType = "hello"
-	FrameHelloAck        FrameType = "hello.ack"
-	FrameRPCRequest      FrameType = "rpc.req"
-	FrameRPCResponse     FrameType = "rpc.resp"
-	FrameSubShellStart   FrameType = "sub.shell.start"
-	FrameSubShellStop    FrameType = "sub.shell.stop"
-	FrameShellSnapshot   FrameType = "shell.snapshot"
-	FrameShellDelta      FrameType = "shell.delta"
-	FrameSubSessionStart FrameType = "sub.session.start"
-	FrameSubSessionStop  FrameType = "sub.session.stop"
-	FrameSessionSnapshot FrameType = "session.snapshot"
-	FrameSessionEvents   FrameType = "session.events"
-	FrameSessionResync   FrameType = "session.resync"
-	FrameSessionClosed   FrameType = "session.closed"
-	FrameSessionError    FrameType = "session.error"
+	FrameHello             FrameType = "hello"
+	FrameHelloAck          FrameType = "hello.ack"
+	FrameRPCRequest        FrameType = "rpc.req"
+	FrameRPCResponse       FrameType = "rpc.resp"
+	FrameSubShellStart     FrameType = "sub.shell.start"
+	FrameSubShellStop      FrameType = "sub.shell.stop"
+	FrameShellSnapshot     FrameType = "shell.snapshot"
+	FrameShellDelta        FrameType = "shell.delta"
+	FrameSubSessionStart   FrameType = "sub.session.start"
+	FrameSubSessionStop    FrameType = "sub.session.stop"
+	FrameSessionHistory    FrameType = "session.history"
+	FrameSessionHistoryAck FrameType = "session.history_ack"
+	FrameSessionSnapshot   FrameType = "session.snapshot"
+	FrameSessionEvents     FrameType = "session.events"
+	FrameSessionResync     FrameType = "session.resync"
+	FrameSessionClosed     FrameType = "session.closed"
+	FrameSessionError      FrameType = "session.error"
 )
 
 // RPC method names proxied from Hub to remote Node EngineService.
@@ -41,6 +45,7 @@ const (
 	MethodDeleteQueuedMessage = "delete_queued_message"
 	MethodResumeQueue         = "resume_queue"
 	MethodStopSession         = "stop_session"
+	MethodRestartSession      = "restart_session"
 	MethodRespondDialog       = "respond_dialog"
 	MethodAttachProject       = "attach_project"
 	MethodDetachProject       = "detach_project"
@@ -66,12 +71,16 @@ type RPCError struct {
 }
 
 type helloPayload struct {
-	NodeInfo domain.NodeInfo `json:"nodeInfo"`
+	NodeInfo     domain.NodeInfo `json:"nodeInfo"`
+	BinaryFrames bool            `json:"binaryFrames,omitempty"`
+	HistoryPages bool            `json:"historyPages,omitempty"`
 }
 
 type helloAckPayload struct {
-	PeerID    string `json:"peerId"`
-	HubNodeID string `json:"hubNodeId,omitempty"`
+	PeerID       string `json:"peerId"`
+	HubNodeID    string `json:"hubNodeId,omitempty"`
+	BinaryFrames bool   `json:"binaryFrames,omitempty"`
+	HistoryPages bool   `json:"historyPages,omitempty"`
 }
 
 type sessionIDReq struct {
@@ -113,13 +122,53 @@ type saveUploadReq struct {
 	SessionID string `json:"sessionId"`
 	Filename  string `json:"filename"`
 	MimeType  string `json:"mimeType"`
-	Data      []byte `json:"data"`
+	Data      []byte `json:"data,omitempty"`
+}
+
+// A negotiated binary message is a JSON header, a newline, and raw bytes.
+type binaryHeader struct {
+	Envelope
+	Offset int `json:"offset,omitempty"`
+	Total  int `json:"total,omitempty"`
+}
+
+const (
+	sessionChunkBytes      = 1 << 20
+	maxSessionInitBytes    = 128 << 20
+	maxHubSessionInitBytes = 256 << 20
+)
+
+func encodeBinaryFrame(header binaryHeader, data []byte) ([]byte, error) {
+	raw, err := json.Marshal(header)
+	if err != nil {
+		return nil, err
+	}
+	if len(raw)+1+len(data) > defaultTunnelReadLimit {
+		return nil, domain.ErrPayloadTooLarge
+	}
+	frame := make([]byte, 0, len(raw)+1+len(data))
+	frame = append(frame, raw...)
+	frame = append(frame, '\n')
+	return append(frame, data...), nil
+}
+
+func decodeBinaryFrame(raw []byte) (binaryHeader, []byte, error) {
+	var header binaryHeader
+	line, data, ok := bytes.Cut(raw, []byte{'\n'})
+	if !ok {
+		return header, nil, errors.New("missing binary frame header")
+	}
+	if err := json.Unmarshal(line, &header); err != nil {
+		return header, nil, err
+	}
+	return header, data, nil
 }
 
 type subSessionStartReq struct {
-	SessionID  string `json:"sessionId"`
-	AfterEpoch string `json:"afterEpoch,omitempty"`
-	AfterSeq   int64  `json:"afterSeq,omitempty"`
+	SessionID    string `json:"sessionId"`
+	AfterEpoch   string `json:"afterEpoch,omitempty"`
+	AfterSeq     int64  `json:"afterSeq,omitempty"`
+	HistoryPages bool   `json:"historyPages,omitempty"`
 }
 
 type sessionEventsPayload struct {
@@ -200,7 +249,7 @@ func decodeRPCError(e *RPCError) error {
 	if e.Message == "" || e.Message == sentinel.Error() {
 		return sentinel
 	}
-	return fmt.Errorf("%w: %s", sentinel, e.Message)
+	return fmt.Errorf("%w: %s", sentinel, strings.TrimPrefix(e.Message, sentinel.Error()+": "))
 }
 
 func marshalPayload(v any) (json.RawMessage, error) {

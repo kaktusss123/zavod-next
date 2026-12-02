@@ -11,8 +11,6 @@ import (
 	"github.com/kaktusss123/zavod-next/internal/transport/convert"
 )
 
-const defaultMaxUploadBytes = 25 << 20 // 25 MiB
-
 // PeerRouter is the narrow peer RPC router consumed by the HTTP REST adapter.
 type PeerRouter interface {
 	ListPeerNodes(ctx context.Context) ([]domain.NodeInfo, error)
@@ -24,6 +22,7 @@ type PeerRouter interface {
 	DeleteQueuedMessage(ctx context.Context, nodeID, sessionID, msgID string) error
 	ResumeQueue(ctx context.Context, nodeID, sessionID string) error
 	StopSession(ctx context.Context, nodeID, sessionID string) error
+	RestartSession(ctx context.Context, nodeID, sessionID string) error
 	RespondDialog(ctx context.Context, nodeID string, cmd domain.RespondDialogCmd) (domain.RespondDialogResult, error)
 	AttachProject(ctx context.Context, nodeID, sessionID, rawPath string) (domain.ProjectRef, error)
 	DetachProject(ctx context.Context, nodeID, sessionID, projectName string) error
@@ -56,7 +55,7 @@ func NewServer(cfg ServerConfig) (*Server, error) {
 	}
 	maxUpload := cfg.MaxUploadBytes
 	if maxUpload <= 0 {
-		maxUpload = defaultMaxUploadBytes
+		maxUpload = domain.DefaultMaxUploadBytes
 	}
 	return &Server{
 		engine:         cfg.Engine,
@@ -353,6 +352,27 @@ func (s *Server) StopSession(ctx context.Context, req api.StopSessionRequestObje
 		return nil, err
 	}
 	return api.StopSession200JSONResponse{Ok: true}, nil
+}
+
+func (s *Server) RestartSession(ctx context.Context, req api.RestartSessionRequestObject) (api.RestartSessionResponseObject, error) {
+	isLocal, err := s.isLocalNode(ctx, req.NodeId)
+	if err != nil {
+		return nil, err
+	}
+
+	if isLocal {
+		err = s.engine.RestartSession(ctx, req.Id)
+	} else {
+		peers, pErr := s.requirePeers()
+		if pErr != nil {
+			return nil, pErr
+		}
+		err = peers.RestartSession(ctx, req.NodeId, req.Id)
+	}
+	if err != nil {
+		return nil, err
+	}
+	return api.RestartSession200JSONResponse{Ok: true}, nil
 }
 
 func (s *Server) RespondDialog(ctx context.Context, req api.RespondDialogRequestObject) (api.RespondDialogResponseObject, error) {

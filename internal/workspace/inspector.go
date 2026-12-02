@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"syscall"
 	"time"
@@ -14,8 +16,8 @@ import (
 )
 
 const (
-	// DefaultMaxUploadBytes is the default maximum attachment upload size (16 MiB).
-	DefaultMaxUploadBytes int64 = 16 << 20
+	// DefaultMaxUploadBytes is the default maximum attachment upload size.
+	DefaultMaxUploadBytes = domain.DefaultMaxUploadBytes
 	// DefaultMaxFileReadBytes is the default maximum bytes returned by ReadAuthorizedFile (2 MiB).
 	DefaultMaxFileReadBytes int64 = 2 << 20
 	// DefaultMaxDiffBytes is the default maximum git output / response diff byte budget (2 MiB).
@@ -153,21 +155,109 @@ func mapRootError(err error) error {
 }
 
 func openVerifiedRoot(dir string) (*os.Root, error) {
-	info, err := os.Lstat(dir)
+	root, _, err := openVerifiedRootWithInfo(dir)
+	return root, err
+}
+
+func openVerifiedRootWithInfo(dir string) (*os.Root, os.FileInfo, error) {
+	root, info, err := openVerifiedRootWithRawError(dir)
+	return root, info, mapRootError(err)
+}
+
+func openVerifiedRootWithRawError(dir string) (*os.Root, os.FileInfo, error) {
+	if strings.TrimSpace(dir) == "" || !filepath.IsAbs(dir) {
+		return nil, nil, fmt.Errorf("%w: root path must be absolute", domain.ErrForbidden)
+	}
+	cleanDir := filepath.Clean(dir)
+
+	lstatInfo, err := os.Lstat(cleanDir)
 	if err != nil {
-		return nil, mapRootError(err)
+		return nil, nil, err
 	}
-	if info.Mode()&os.ModeSymlink != 0 {
-		return nil, fmt.Errorf("%w: root directory must not be a symlink", domain.ErrForbidden)
+	if lstatInfo.Mode()&os.ModeSymlink != 0 {
+		return nil, nil, fmt.Errorf("%w: root directory must not be a symlink", domain.ErrForbidden)
 	}
-	if !info.IsDir() {
-		return nil, fmt.Errorf("%w: root path is not a directory", domain.ErrBadRequest)
+	if !lstatInfo.IsDir() {
+		return nil, nil, fmt.Errorf("%w: root path is not a directory", domain.ErrBadRequest)
 	}
-	root, err := os.OpenRoot(dir)
+
+	evalPath, err := filepath.EvalSymlinks(cleanDir)
 	if err != nil {
-		return nil, mapRootError(err)
+		return nil, nil, err
 	}
-	return root, nil
+	if filepath.Clean(evalPath) != cleanDir {
+		return nil, nil, fmt.Errorf("%w: root directory symlink mismatch", domain.ErrForbidden)
+	}
+
+	root, err := os.OpenRoot(cleanDir)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	rootDotInfo, err := root.Stat(".")
+	if err != nil {
+		_ = root.Close()
+		return nil, nil, err
+	}
+	if !os.SameFile(lstatInfo, rootDotInfo) {
+		_ = root.Close()
+		return nil, nil, fmt.Errorf("%w: root directory identity changed", domain.ErrForbidden)
+	}
+	if err := checkOpenRootPath(root, cleanDir); err != nil {
+		_ = root.Close()
+		return nil, nil, err
+	}
+
+	return root, rootDotInfo, nil
+}
+
+// verifyOpenRootPath performs an additional Linux /proc/self/fd check proving that
+// the already-opened root directory descriptor still resolves to expectedPath.
+func verifyOpenRootPath(root *os.Root, expectedPath string) error {
+	return mapRootError(checkOpenRootPath(root, expectedPath))
+}
+
+func checkOpenRootPath(root *os.Root, expectedPath string) error {
+	if runtime.GOOS != "linux" {
+		return nil
+	}
+	dirFile, err := root.Open(".")
+	if err != nil {
+		return err
+	}
+	defer func() { _ = dirFile.Close() }()
+
+	return verifyOpenDirFilePath(dirFile, expectedPath)
+}
+
+func verifyOpenDirFilePath(dirFile *os.File, expectedPath string) error {
+	if runtime.GOOS != "linux" || dirFile == nil {
+		return nil
+	}
+	rawConn, err := dirFile.SyscallConn()
+	if err != nil {
+		return fmt.Errorf("inspect open directory descriptor: %w", err)
+	}
+	var (
+		resolved string
+		readErr  error
+	)
+	if ctrlErr := rawConn.Control(func(fd uintptr) {
+		resolved, readErr = os.Readlink(fmt.Sprintf("/proc/self/fd/%d", fd))
+	}); ctrlErr != nil {
+		return fmt.Errorf("control open directory descriptor: %w", ctrlErr)
+	}
+	if readErr != nil {
+		// Fall back to Lstat + SameFile checks if /proc is unavailable.
+		if errors.Is(readErr, os.ErrNotExist) {
+			return nil
+		}
+		return fmt.Errorf("read open directory descriptor: %w", readErr)
+	}
+	if strings.HasSuffix(resolved, " (deleted)") || filepath.Clean(resolved) != filepath.Clean(expectedPath) {
+		return fmt.Errorf("%w: open root path identity mismatch", domain.ErrForbidden)
+	}
+	return nil
 }
 
 func isRootEscapeOrForbidden(err error) bool {

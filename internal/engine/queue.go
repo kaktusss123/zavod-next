@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	"github.com/kaktusss123/zavod-next/internal/domain"
@@ -11,11 +12,37 @@ func (e *Engine) UpdateQueuedMessage(ctx context.Context, sessionID, msgID, text
 	if sessionID == "" || msgID == "" {
 		return domain.QueuedMessage{}, fmt.Errorf("%w: sessionId and msgId are required", domain.ErrBadRequest)
 	}
-	msg, ev, err := e.store.UpdateQueuedMessage(ctx, sessionID, msgID, text)
+	sess, err := e.store.GetSession(ctx, sessionID)
 	if err != nil {
 		return domain.QueuedMessage{}, err
 	}
+	if _, ok := e.drivers[sess.Harness].(inputSizer); ok {
+		msg, err := e.store.GetQueuedMessage(ctx, sessionID, msgID)
+		if err != nil {
+			return domain.QueuedMessage{}, err
+		}
+		if _, err := e.prepareInput(ctx, sess, domain.InputModeSend, text, msg.Attachments); err != nil {
+			return domain.QueuedMessage{}, err
+		}
+	}
+	e.commitPublishMu.Lock()
+
+	previous, err := e.store.GetQueuedMessage(ctx, sessionID, msgID)
+	if err != nil {
+		e.commitPublishMu.Unlock()
+		return domain.QueuedMessage{}, err
+	}
+	msg, ev, err := e.store.UpdateQueuedMessage(ctx, sessionID, msgID, text)
+	if err != nil {
+		e.commitPublishMu.Unlock()
+		return domain.QueuedMessage{}, err
+	}
 	e.publishSessionAndShell(ctx, ev, nil)
+	e.commitPublishMu.Unlock()
+
+	if previous.State == domain.QueuedMessageStateOversized && msg.State == domain.QueuedMessageStateQueued {
+		e.triggerQueueDispatch(sessionID)
+	}
 	return msg, nil
 }
 
@@ -23,6 +50,9 @@ func (e *Engine) DeleteQueuedMessage(ctx context.Context, sessionID, msgID strin
 	if sessionID == "" || msgID == "" {
 		return fmt.Errorf("%w: sessionId and msgId are required", domain.ErrBadRequest)
 	}
+	e.commitPublishMu.Lock()
+	defer e.commitPublishMu.Unlock()
+
 	ev, err := e.store.DeleteQueuedMessage(ctx, sessionID, msgID)
 	if err != nil {
 		return err
@@ -35,18 +65,31 @@ func (e *Engine) ResumeQueue(ctx context.Context, sessionID string) error {
 	if sessionID == "" {
 		return fmt.Errorf("%w: sessionId is required", domain.ErrBadRequest)
 	}
+	e.commitPublishMu.Lock()
+	sess, err := e.store.GetSession(ctx, sessionID)
+	if err != nil {
+		e.commitPublishMu.Unlock()
+		return err
+	}
 	ev, err := e.store.SetQueuePaused(ctx, sessionID, false)
 	if err != nil {
+		e.commitPublishMu.Unlock()
 		return err
 	}
 
 	rt := e.getOrCreateRuntime(sessionID)
 	rt.mu.Lock()
-	rt.initialized = true
+	rt.syncFromStoreLocked(sess)
 	rt.queuePaused = false
+	if rt.dispatching {
+		// Resume may arrive after finalization while the dispatch worker still owns the claim.
+		rt.queuePending = true
+	}
 	rt.mu.Unlock()
 
 	e.publishSessionAndShell(ctx, ev, nil)
+	e.commitPublishMu.Unlock()
+
 	e.triggerQueueDispatch(sessionID)
 	return nil
 }
@@ -57,19 +100,23 @@ func (e *Engine) triggerQueueDispatch(sessionID string) {
 	}
 	rt := e.getOrCreateRuntime(sessionID)
 	rt.mu.Lock()
-	if rt.deleted || rt.stopping || rt.queuePaused || rt.turnActive {
+	if rt.deleted || rt.stopping || rt.restarting || rt.unconfirmedExit || rt.queuePaused || rt.turnActive {
 		rt.mu.Unlock()
 		return
 	}
 	if rt.dispatching {
+		// A claim can still be unwinding after Stop invalidates its generation.
+		// Let that worker check the resumed queue once more after releasing the claim.
 		rt.queuePending = true
+		rt.mu.Unlock()
+		return
+	}
+	if !e.admitWorker() {
 		rt.mu.Unlock()
 		return
 	}
 	rt.dispatching = true
 	rt.mu.Unlock()
-
-	e.wg.Add(1)
 	go func() {
 		defer e.wg.Done()
 		e.runQueueDispatch(rt)
@@ -81,7 +128,7 @@ func (e *Engine) runQueueDispatch(rt *sessionRuntime) {
 		e.dispatchOneQueued(rt)
 
 		rt.mu.Lock()
-		if !rt.queuePending || rt.deleted || rt.stopping || rt.queuePaused || rt.turnActive || e.isShuttingDown() {
+		if !rt.queuePending || rt.deleted || rt.stopping || rt.restarting || rt.unconfirmedExit || rt.queuePaused || rt.turnActive || rt.claiming || e.isShuttingDown() {
 			rt.queuePending = false
 			rt.dispatching = false
 			rt.mu.Unlock()
@@ -105,84 +152,201 @@ func (e *Engine) dispatchOneQueued(rt *sessionRuntime) {
 
 	rt.mu.Lock()
 	rt.syncFromStoreLocked(sess)
-	if sess.QueuePaused {
-		rt.queuePaused = true
-	}
-	if rt.deleted || rt.stopping || rt.queuePaused || rt.turnActive ||
-		sess.Status == domain.SessionStatusRunning ||
-		sess.Status == domain.SessionStatusStopping ||
-		sess.Status == domain.SessionStatusWaitingInput {
+	if rt.deleted || rt.stopping || rt.restarting || rt.unconfirmedExit || rt.queuePaused || rt.turnActive || rt.claiming ||
+		rt.status == domain.SessionStatusRunning ||
+		rt.status == domain.SessionStatusStopping ||
+		rt.status == domain.SessionStatusWaitingInput {
 		rt.mu.Unlock()
 		return
 	}
-	rt.turnActive = true
+	claimDone := make(chan struct{})
+	rt.claiming = true
+	rt.claimDone = claimDone
+	stopGen := rt.stopGen
 	rt.mu.Unlock()
 
-	releaseTurn := true
+	stillClaiming := true
+	releaseTurn := false
+	var turnID string
 	defer func() {
-		if releaseTurn {
+		if stillClaiming {
 			rt.mu.Lock()
-			rt.turnActive = false
+			rt.claiming = false
+			if rt.claimDone == claimDone {
+				rt.claimDone = nil
+			}
+			close(claimDone)
 			rt.mu.Unlock()
+		}
+		if releaseTurn {
+			rt.releaseTurn(turnID)
 		}
 	}()
 
+	e.commitPublishMu.Lock()
+	rt.mu.Lock()
+	superseded := rt.stopGen != stopGen || rt.deleted || rt.stopping || rt.restarting || rt.queuePaused || e.isShuttingDown()
+	rt.mu.Unlock()
+	if superseded {
+		e.commitPublishMu.Unlock()
+		return
+	}
 	lease, err := e.store.ClaimNextQueuedForDispatch(ctx, rt.sessionID)
 	if err != nil || lease == nil {
+		e.commitPublishMu.Unlock()
 		return
 	}
-	e.publishSessionAndShell(ctx, lease.Event, nil)
 
-	ds, launchID, err := e.ensureDriverSession(ctx, rt, sess)
-	if err != nil {
-		if finEv, finErr := e.store.FinishDelivery(context.Background(), lease.AttemptID, domain.DeliveryStateNotSent, "launch_failed"); finErr == nil {
-			e.publishSessionAndShell(context.Background(), finEv, nil)
+	turnID = lease.TurnID
+	if turnID == "" {
+		turnID = lease.AttemptID
+	}
+	if turnID == "" {
+		turnID = newID()
+	}
+
+	rt.mu.Lock()
+	rt.claiming = false
+	if rt.claimDone == claimDone {
+		rt.claimDone = nil
+	}
+	close(claimDone)
+	stillClaiming = false
+	rt.turnActive = true
+	rt.turnID = turnID
+	rt.recordedTurnID = turnID
+	releaseTurn = true
+	rt.mu.Unlock()
+	pubCtx, cancelPub := newFinalizationContext()
+	lastPublishedSeq := lease.Event.Seq
+	if lease.MessageEvent != nil {
+		if lease.MessageEvent.Seq > lastPublishedSeq {
+			lastPublishedSeq = lease.MessageEvent.Seq
 		}
+		if lease.MessageEvent.Seq < lease.Event.Seq {
+			e.publishSessionAndShell(pubCtx, *lease.MessageEvent, nil)
+			e.publishSessionAndShell(pubCtx, lease.Event, nil)
+		} else {
+			e.publishSessionAndShell(pubCtx, lease.Event, nil)
+			e.publishSessionAndShell(pubCtx, *lease.MessageEvent, nil)
+		}
+	} else {
+		e.publishSessionAndShell(pubCtx, lease.Event, nil)
+	}
+	cancelPub()
+	e.commitPublishMu.Unlock()
+
+	resolvedAttachments, err := e.prepareInput(ctx, sess, domain.InputModeSend, lease.Message.Text, lease.Message.Attachments)
+	if err != nil {
+		finCtx, cancelFin := newFinalizationContext()
+		defer cancelFin()
+		code := "input_preparation_failed"
+		switch {
+		case errors.Is(err, domain.ErrPayloadTooLarge):
+			code = domain.DeliveryErrorPayloadTooLarge
+		case errors.Is(err, domain.ErrForbidden) && len(lease.Message.Attachments) > 0:
+			code = domain.DeliveryErrorAttachmentVerificationFailed
+		default:
+			e.cfg.Logger.Warn("prepare queued input", "sessionId", rt.sessionID, "messageId", lease.Message.ID, "err", err)
+		}
+		e.finishAndPublishQueuedDelivery(finCtx, rt, lease.AttemptID, domain.DeliveryStateNotSent, code, lastPublishedSeq)
 		return
 	}
 
-	e.markSessionRunningIfCurrent(ctx, rt, launchID)
+	ds, launchID, err := e.ensureDriverSession(ctx, rt, sess, stopGen, lease.AttemptID)
+	if err != nil {
+		finCtx, cancelFin := newFinalizationContext()
+		e.finishAndPublishQueuedDelivery(finCtx, rt, lease.AttemptID, domain.DeliveryStateNotSent, "launch_failed", lastPublishedSeq)
+		cancelFin()
+		return
+	}
+
+	runCtx, cancelRun := newFinalizationContext()
+	e.markSessionRunningIfCurrent(runCtx, rt, launchID, stopGen, turnID)
+	cancelRun()
 
 	if err := e.hitFailpoint(ctx, FailpointBeforeDriverSend, rt.sessionID); err != nil {
 		return
 	}
 
-	guard := domain.DeliveryGuard{
-		LaunchAttemptID:   launchID,
-		DeliveryAttemptID: lease.AttemptID,
-		BeforeWrite: func() error {
-			rt.mu.Lock()
-			defer rt.mu.Unlock()
-			if rt.deleted || rt.stopping || rt.activeLaunchID != launchID {
-				return domain.ErrLaunchSuperseded
-			}
-			if rt.queuePaused {
-				return domain.ErrQueuePaused
-			}
-			return nil
-		},
-	}
+	guard := e.deliveryGuard(rt, launchID, lease.AttemptID, func() error {
+		if !rt.isCurrentTurnLocked(launchID, stopGen, turnID) {
+			return domain.ErrLaunchSuperseded
+		}
+		if rt.queuePaused {
+			return domain.ErrQueuePaused
+		}
+		return nil
+	})
 
 	releaseTurn = false
 	outcome := ds.SendInput(ctx, domain.TurnInput{
-		TurnID:      newID(),
+		TurnID:      turnID,
 		Text:        lease.Message.Text,
-		Attachments: lease.Message.Attachments,
+		Attachments: resolvedAttachments,
 	}, guard)
 
+	state := normalizeDeliveryState(outcome.State)
+	finCtx, cancelFin := newFinalizationContext()
+	defer cancelFin()
+	if state == domain.DeliveryStateNotSent {
+		defer e.handleUnsentTurn(finCtx, rt, launchID, stopGen, turnID)
+	}
+
 	if err := e.hitFailpoint(ctx, FailpointAfterDriverSend, rt.sessionID); err != nil {
-		rt.mu.Lock()
-		rt.turnActive = false
-		rt.mu.Unlock()
 		return
 	}
 
-	state := normalizeDeliveryState(outcome.State)
-	finEv, err := e.store.FinishDelivery(context.Background(), lease.AttemptID, state, outcome.ErrorCode)
-	if err == nil {
-		e.publishSessionAndShell(context.Background(), finEv, nil)
+	e.finishAndPublishQueuedDelivery(finCtx, rt, lease.AttemptID, state, outcome.ErrorCode, lastPublishedSeq)
+}
+
+func (e *Engine) finishAndPublishQueuedDelivery(
+	ctx context.Context,
+	rt *sessionRuntime,
+	attemptID string,
+	state domain.DeliveryState,
+	errCode string,
+	lastPublishedSeq int64,
+) {
+	e.commitPublishMu.Lock()
+	defer e.commitPublishMu.Unlock()
+
+	beforeSeq := e.latestSessionEventSeq(ctx, rt.sessionID, lastPublishedSeq)
+	finEv, err := e.store.FinishDelivery(ctx, attemptID, state, errCode)
+	if err != nil {
+		return
 	}
-	if state != domain.DeliveryStateDelivered {
-		e.handleFailedDeliveryTransition(context.Background(), rt, launchID, state)
+	if state == domain.DeliveryStateNotSent &&
+		(errCode == domain.DeliveryErrorAttachmentVerificationFailed || errCode == domain.DeliveryErrorPayloadTooLarge) {
+		// The rejected item is no longer eligible, so the worker can claim the next one.
+		rt.mu.Lock()
+		rt.queuePending = true
+		rt.mu.Unlock()
+	}
+	evs, _, readErr := e.store.ReadEventsAfter(ctx, rt.sessionID, beforeSeq, 16)
+	if readErr == nil && len(evs) > 0 {
+		for _, ev := range evs {
+			e.publishSessionAndShell(ctx, ev, nil)
+		}
+		return
+	}
+	e.publishSessionAndShell(ctx, finEv, nil)
+}
+
+func (e *Engine) latestSessionEventSeq(ctx context.Context, sessionID string, startSeq int64) int64 {
+	cur := startSeq
+	for {
+		evs, hasMore, err := e.store.ReadEventsAfter(ctx, sessionID, cur, 100)
+		if err != nil || len(evs) == 0 {
+			return cur
+		}
+		last := evs[len(evs)-1].Seq
+		if last <= cur {
+			return cur
+		}
+		cur = last
+		if !hasMore {
+			return cur
+		}
 	}
 }

@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -16,24 +17,13 @@ func (s *Store) CreateSession(ctx context.Context, cmd domain.CreateSessionCmd) 
 	var res domain.CreateSessionResult
 
 	err := s.withWriterTx(ctx, func(q *db.Queries) error {
-		if cmd.CommandID != "" {
-			receipt, err := lookupReceiptTx(ctx, q, cmd.CommandID, opCreateSession, "", cmd.BodyHash)
-			if err != nil {
-				return err
-			}
-			if receipt != nil {
-				sess, err := s.sessionFromCreateReceiptTx(ctx, q, receipt)
-				if err != nil {
-					return err
-				}
-				res = domain.CreateSessionResult{
-					CommandID: cmd.CommandID,
-					Created:   false,
-					Session:   sess,
-					Event:     nil,
-				}
-				return nil
-			}
+		replay, err := lookupCreateReplayTx(ctx, q, cmd.CommandID, cmd.BodyHash)
+		if err != nil {
+			return err
+		}
+		if replay != nil {
+			res = *replay
+			return nil
 		}
 
 		now := s.now()
@@ -63,7 +53,7 @@ func (s *Store) CreateSession(ctx context.Context, cmd domain.CreateSessionCmd) 
 		}
 
 		// Seam 1: create initial root stream in the same transaction.
-		if err := q.UpsertStream(ctx, db.UpsertStreamParams{
+		if _, err := q.UpsertStream(ctx, db.UpsertStreamParams{
 			ID:               rootStreamID(sessionID),
 			SessionID:        sessionID,
 			ParentStreamID:   "",
@@ -144,6 +134,14 @@ func (s *Store) CreateSession(ctx context.Context, cmd domain.CreateSessionCmd) 
 
 func (s *Store) GetSession(ctx context.Context, sessionID string) (domain.Session, error) {
 	return getSessionTx(ctx, db.New(s.readers), sessionID)
+}
+
+func (s *Store) GetShellSession(ctx context.Context, nodeID, sessionID string) (domain.SessionSummary, error) {
+	row, err := db.New(s.readers).GetShellSession(ctx, sessionID)
+	if err != nil {
+		return domain.SessionSummary{}, mapSQLiteErr(err, "get shell session")
+	}
+	return shellSummaryFromRow(nodeID, row)
 }
 
 func (s *Store) ListShellSnapshot(ctx context.Context) (domain.ShellSnapshot, error) {
@@ -258,6 +256,28 @@ func (s *Store) UpdateSessionRuntime(
 	status domain.SessionStatus,
 	nativeSessionID *string,
 ) (domain.Session, domain.StreamEvent, error) {
+	return s.updateSessionRuntime(ctx, sessionID, status, nativeSessionID, false)
+}
+
+// RecordOpenedNativeSession saves the new ID and local origin before a turn can
+// write to the harness. A later missing session can be replaced only if no
+// delivery or runtime event gives evidence of native history.
+func (s *Store) RecordOpenedNativeSession(
+	ctx context.Context,
+	sessionID string,
+	status domain.SessionStatus,
+	nativeSessionID string,
+) (domain.Session, domain.StreamEvent, error) {
+	return s.updateSessionRuntime(ctx, sessionID, status, &nativeSessionID, true)
+}
+
+func (s *Store) updateSessionRuntime(
+	ctx context.Context,
+	sessionID string,
+	status domain.SessionStatus,
+	nativeSessionID *string,
+	recordOrigin bool,
+) (domain.Session, domain.StreamEvent, error) {
 	var (
 		sess domain.Session
 		ev   domain.StreamEvent
@@ -273,6 +293,12 @@ func (s *Store) UpdateSessionRuntime(
 		if nativeSessionID != nil {
 			nativeID = *nativeSessionID
 		}
+		if recordOrigin && status == "" {
+			status = current.Status
+			if status == "" {
+				status = domain.SessionStatusInterrupted
+			}
+		}
 
 		now := s.now()
 		affected, err := q.UpdateSessionRuntime(ctx, db.UpdateSessionRuntimeParams{
@@ -286,6 +312,14 @@ func (s *Store) UpdateSessionRuntime(
 		}
 		if affected == 0 {
 			return fmt.Errorf("update session runtime %q: %w", sessionID, domain.ErrNotFound)
+		}
+
+		if recordOrigin {
+			if err := q.RecordOpenedNativeSession(ctx, db.RecordOpenedNativeSessionParams{
+				SessionID: sessionID, NativeSessionID: nativeID,
+			}); err != nil {
+				return mapSQLiteErr(err, "record native session origin")
+			}
 		}
 
 		sess, err = getSessionTx(ctx, q, sessionID)
@@ -307,6 +341,9 @@ func (s *Store) DeleteSession(ctx context.Context, sessionID string) (domain.Del
 	var res domain.DeleteResult
 
 	err := s.withWriterTx(ctx, func(q *db.Queries) error {
+		if err := q.PreserveDeletedCreateCommands(ctx, sessionID); err != nil {
+			return fmt.Errorf("preserve deleted create commands: %w", err)
+		}
 		affected, err := q.DeleteSessionByID(ctx, sessionID)
 		if err != nil {
 			return mapSQLiteErr(err, "delete session")
@@ -330,25 +367,45 @@ func (s *Store) DeleteSession(ctx context.Context, sessionID string) (domain.Del
 	return res, err
 }
 
-func (s *Store) sessionFromCreateReceiptTx(
-	ctx context.Context,
-	q *db.Queries,
-	receipt *domain.CommandReceipt,
-) (domain.Session, error) {
-	if receipt.SessionID != "" {
+func (s *Store) LookupCreateReplay(ctx context.Context, commandID, bodyHash string) (*domain.CreateSessionResult, error) {
+	var result *domain.CreateSessionResult
+	err := s.withReaderTx(ctx, func(q *db.Queries) error {
+		replay, err := lookupCreateReplayTx(ctx, q, commandID, bodyHash)
+		result = replay
+		return err
+	})
+	return result, err
+}
+
+func lookupCreateReplayTx(ctx context.Context, q *db.Queries, commandID, bodyHash string) (*domain.CreateSessionResult, error) {
+	if commandID == "" {
+		return nil, nil
+	}
+	receipt, err := lookupReceiptTx(ctx, q, commandID, opCreateSession, "", bodyHash)
+	if err != nil {
+		return nil, err
+	}
+	if receipt != nil {
 		sess, err := getSessionTx(ctx, q, receipt.SessionID)
-		if err == nil {
-			return sess, nil
+		if err != nil {
+			return nil, err
 		}
-		if !errors.Is(err, domain.ErrNotFound) {
-			return domain.Session{}, err
-		}
+		return &domain.CreateSessionResult{CommandID: commandID, Session: sess}, nil
 	}
-	var sess domain.Session
-	if err := json.Unmarshal(receipt.ResultJSON, &sess); err != nil {
-		return domain.Session{}, fmt.Errorf("unmarshal create session receipt: %w", err)
+
+	// Deleting a session removes its full receipt with the other session data.
+	// Keep the command key reserved so delayed retries cannot recreate it.
+	deletedHash, err := q.GetDeletedCreateCommandHash(ctx, commandID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
 	}
-	return sess, nil
+	if err != nil {
+		return nil, fmt.Errorf("get deleted create command: %w", err)
+	}
+	if deletedHash != bodyHash {
+		return nil, receiptConflict(commandID)
+	}
+	return nil, fmt.Errorf("session for create command %q was deleted: %w", commandID, domain.ErrNotFound)
 }
 
 func getSessionTx(ctx context.Context, q *db.Queries, sessionID string) (domain.Session, error) {
@@ -398,7 +455,7 @@ func sessionFromRow(r db.GetSessionByIDRow) (domain.Session, error) {
 	}, nil
 }
 
-func shellSummaryFromRow(nodeID string, r db.ListShellSessionsRow) (domain.SessionSummary, error) {
+func shellSummaryFromRow(nodeID string, r db.ShellSessionSummary) (domain.SessionSummary, error) {
 	createdAt, err := parseTime(r.CreatedAt)
 	if err != nil {
 		return domain.SessionSummary{}, fmt.Errorf("parse summary created_at: %w", err)

@@ -10,6 +10,140 @@ import (
 	"database/sql"
 )
 
+const getLatestRootTurnToInterrupt = `-- name: GetLatestRootTurnToInterrupt :one
+WITH last_turn AS (
+    SELECT turn_id
+    FROM stream_events
+    WHERE session_id = ?1
+      AND stream_id = ?2
+      AND turn_id <> ''
+      AND kind = 'message'
+      AND json_extract(payload_json, '$.role') = 'user'
+      AND json_extract(payload_json, '$.deliveryAttemptId') IS NOT NULL
+    ORDER BY seq DESC
+    LIMIT 1
+)
+SELECT se.turn_id
+FROM stream_events se
+WHERE se.session_id = ?1
+  AND se.stream_id = ?2
+  AND se.turn_id = (SELECT last_turn.turn_id FROM last_turn)
+  AND se.kind = 'turn'
+  AND json_extract(se.payload_json, '$.status') = 'started'
+  AND (
+      json_extract(se.payload_json, '$.deliveryAttemptId') IS NULL
+      OR json_extract(se.payload_json, '$.deliveryState') = 'delivered'
+  )
+  AND NOT EXISTS (
+      SELECT 1
+      FROM stream_events terminal
+      WHERE terminal.session_id = se.session_id
+        AND terminal.stream_id = se.stream_id
+        AND terminal.turn_id = se.turn_id
+        AND terminal.kind = 'turn'
+        AND json_extract(terminal.payload_json, '$.deliveryAttemptId') IS NULL
+        AND json_extract(terminal.payload_json, '$.status') IN ('completed', 'interrupted', 'failed', 'uncertain')
+  )
+LIMIT 1
+`
+
+type GetLatestRootTurnToInterruptParams struct {
+	SessionID string
+	StreamID  string
+}
+
+func (q *Queries) GetLatestRootTurnToInterrupt(ctx context.Context, arg GetLatestRootTurnToInterruptParams) (string, error) {
+	row := q.db.QueryRowContext(ctx, getLatestRootTurnToInterrupt, arg.SessionID, arg.StreamID)
+	var turn_id string
+	err := row.Scan(&turn_id)
+	return turn_id, err
+}
+
+const getLatestSubagentTurnToInterrupt = `-- name: GetLatestSubagentTurnToInterrupt :one
+WITH last_started AS (
+    SELECT session_id, stream_id, turn_id
+    FROM stream_events
+    WHERE session_id = ?1
+      AND stream_id = ?2
+      AND turn_id <> ''
+      AND kind = 'turn'
+      AND json_extract(payload_json, '$.deliveryAttemptId') IS NULL
+      AND json_extract(payload_json, '$.status') = 'started'
+    ORDER BY seq DESC
+    LIMIT 1
+)
+SELECT started.turn_id
+FROM last_started started
+WHERE NOT EXISTS (
+    SELECT 1
+    FROM stream_events terminal
+    WHERE terminal.session_id = started.session_id
+      AND terminal.stream_id = started.stream_id
+      AND terminal.turn_id = started.turn_id
+      AND terminal.kind = 'turn'
+      AND json_extract(terminal.payload_json, '$.deliveryAttemptId') IS NULL
+      AND json_extract(terminal.payload_json, '$.status') IN ('completed', 'interrupted', 'failed', 'uncertain')
+)
+`
+
+type GetLatestSubagentTurnToInterruptParams struct {
+	SessionID string
+	StreamID  string
+}
+
+func (q *Queries) GetLatestSubagentTurnToInterrupt(ctx context.Context, arg GetLatestSubagentTurnToInterruptParams) (string, error) {
+	row := q.db.QueryRowContext(ctx, getLatestSubagentTurnToInterrupt, arg.SessionID, arg.StreamID)
+	var turn_id string
+	err := row.Scan(&turn_id)
+	return turn_id, err
+}
+
+const getMessageEventTurnByAttempt = `-- name: GetMessageEventTurnByAttempt :one
+SELECT stream_id, turn_id, payload_json
+FROM stream_events
+WHERE session_id = ?
+  AND kind = 'message'
+  AND CAST(json_extract(payload_json, '$.deliveryAttemptId') AS TEXT) = CAST(?2 AS TEXT)
+ORDER BY seq DESC
+LIMIT 1
+`
+
+type GetMessageEventTurnByAttemptParams struct {
+	SessionID string
+	AttemptID string
+}
+
+type GetMessageEventTurnByAttemptRow struct {
+	StreamID    string
+	TurnID      string
+	PayloadJson string
+}
+
+func (q *Queries) GetMessageEventTurnByAttempt(ctx context.Context, arg GetMessageEventTurnByAttemptParams) (GetMessageEventTurnByAttemptRow, error) {
+	row := q.db.QueryRowContext(ctx, getMessageEventTurnByAttempt, arg.SessionID, arg.AttemptID)
+	var i GetMessageEventTurnByAttemptRow
+	err := row.Scan(&i.StreamID, &i.TurnID, &i.PayloadJson)
+	return i, err
+}
+
+const getSubagentStreamStatus = `-- name: GetSubagentStreamStatus :one
+SELECT status
+FROM streams
+WHERE session_id = ? AND id = ? AND role = 'subagent'
+`
+
+type GetSubagentStreamStatusParams struct {
+	SessionID string
+	ID        string
+}
+
+func (q *Queries) GetSubagentStreamStatus(ctx context.Context, arg GetSubagentStreamStatusParams) (string, error) {
+	row := q.db.QueryRowContext(ctx, getSubagentStreamStatus, arg.SessionID, arg.ID)
+	var status string
+	err := row.Scan(&status)
+	return status, err
+}
+
 const insertStreamEvent = `-- name: InsertStreamEvent :exec
 INSERT INTO stream_events (
     seq, session_id, stream_id, turn_id, kind, payload_json, created_at
@@ -39,6 +173,80 @@ func (q *Queries) InsertStreamEvent(ctx context.Context, arg InsertStreamEventPa
 		arg.CreatedAt,
 	)
 	return err
+}
+
+const interruptRunningSubagents = `-- name: InterruptRunningSubagents :many
+UPDATE streams
+SET status = 'interrupted', finished_at = ?
+WHERE role = 'subagent' AND status = 'running'
+RETURNING id, session_id, parent_stream_id, parent_tool_call_id, role, title, harness, model_id, status, started_at, finished_at
+`
+
+func (q *Queries) InterruptRunningSubagents(ctx context.Context, finishedAt sql.NullString) ([]Stream, error) {
+	rows, err := q.db.QueryContext(ctx, interruptRunningSubagents, finishedAt)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []Stream{}
+	for rows.Next() {
+		var i Stream
+		if err := rows.Scan(
+			&i.ID,
+			&i.SessionID,
+			&i.ParentStreamID,
+			&i.ParentToolCallID,
+			&i.Role,
+			&i.Title,
+			&i.Harness,
+			&i.ModelID,
+			&i.Status,
+			&i.StartedAt,
+			&i.FinishedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const interruptSubagentStream = `-- name: InterruptSubagentStream :one
+UPDATE streams
+SET status = 'interrupted', finished_at = ?
+WHERE session_id = ? AND id = ? AND role = 'subagent' AND status = 'running'
+RETURNING id, session_id, parent_stream_id, parent_tool_call_id, role, title, harness, model_id, status, started_at, finished_at
+`
+
+type InterruptSubagentStreamParams struct {
+	FinishedAt sql.NullString
+	SessionID  string
+	ID         string
+}
+
+func (q *Queries) InterruptSubagentStream(ctx context.Context, arg InterruptSubagentStreamParams) (Stream, error) {
+	row := q.db.QueryRowContext(ctx, interruptSubagentStream, arg.FinishedAt, arg.SessionID, arg.ID)
+	var i Stream
+	err := row.Scan(
+		&i.ID,
+		&i.SessionID,
+		&i.ParentStreamID,
+		&i.ParentToolCallID,
+		&i.Role,
+		&i.Title,
+		&i.Harness,
+		&i.ModelID,
+		&i.Status,
+		&i.StartedAt,
+		&i.FinishedAt,
+	)
+	return i, err
 }
 
 const listStreamEventsAfter = `-- name: ListStreamEventsAfter :many
@@ -210,7 +418,119 @@ func (q *Queries) ListStreamsBySession(ctx context.Context, sessionID string) ([
 	return items, nil
 }
 
-const upsertStream = `-- name: UpsertStream :exec
+const listSubagentTurnsAheadOfLifecycle = `-- name: ListSubagentTurnsAheadOfLifecycle :many
+SELECT native.seq, native.session_id, native.stream_id, native.turn_id, native.created_at,
+       CAST(json_extract(native.payload_json, '$.status') AS TEXT) AS status
+FROM streams child
+JOIN stream_events native ON native.seq = (
+    SELECT event.seq
+    FROM stream_events event
+    WHERE event.stream_id = child.id
+      AND event.session_id = child.session_id
+      AND event.kind = 'turn'
+      AND event.turn_id <> ''
+      AND CASE WHEN json_valid(event.payload_json) THEN
+          json_extract(event.payload_json, '$.deliveryAttemptId') IS NULL
+          AND json_extract(event.payload_json, '$.status') IN ('started', 'completed', 'interrupted', 'failed')
+      ELSE 0 END
+    ORDER BY event.seq DESC
+    LIMIT 1
+)
+WHERE child.role = 'subagent'
+  AND child.status <> CASE json_extract(native.payload_json, '$.status')
+    WHEN 'started' THEN 'running'
+    ELSE json_extract(native.payload_json, '$.status')
+  END
+  AND native.seq > coalesce((
+    SELECT event.seq
+    FROM stream_events event
+    WHERE event.stream_id = child.id
+      AND event.session_id = child.session_id
+      AND event.kind = 'stream'
+    ORDER BY event.seq DESC
+    LIMIT 1
+  ), 0)
+ORDER BY native.seq
+`
+
+type ListSubagentTurnsAheadOfLifecycleRow struct {
+	Seq       int64
+	SessionID string
+	StreamID  string
+	TurnID    string
+	CreatedAt string
+	Status    string
+}
+
+func (q *Queries) ListSubagentTurnsAheadOfLifecycle(ctx context.Context) ([]ListSubagentTurnsAheadOfLifecycleRow, error) {
+	rows, err := q.db.QueryContext(ctx, listSubagentTurnsAheadOfLifecycle)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListSubagentTurnsAheadOfLifecycleRow{}
+	for rows.Next() {
+		var i ListSubagentTurnsAheadOfLifecycleRow
+		if err := rows.Scan(
+			&i.Seq,
+			&i.SessionID,
+			&i.StreamID,
+			&i.TurnID,
+			&i.CreatedAt,
+			&i.Status,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const updateSubagentStreamStatus = `-- name: UpdateSubagentStreamStatus :one
+UPDATE streams
+SET status = ?, finished_at = ?
+WHERE session_id = ? AND id = ? AND role = 'subagent'
+RETURNING id, session_id, parent_stream_id, parent_tool_call_id, role, title, harness, model_id, status, started_at, finished_at
+`
+
+type UpdateSubagentStreamStatusParams struct {
+	Status     string
+	FinishedAt sql.NullString
+	SessionID  string
+	ID         string
+}
+
+func (q *Queries) UpdateSubagentStreamStatus(ctx context.Context, arg UpdateSubagentStreamStatusParams) (Stream, error) {
+	row := q.db.QueryRowContext(ctx, updateSubagentStreamStatus,
+		arg.Status,
+		arg.FinishedAt,
+		arg.SessionID,
+		arg.ID,
+	)
+	var i Stream
+	err := row.Scan(
+		&i.ID,
+		&i.SessionID,
+		&i.ParentStreamID,
+		&i.ParentToolCallID,
+		&i.Role,
+		&i.Title,
+		&i.Harness,
+		&i.ModelID,
+		&i.Status,
+		&i.StartedAt,
+		&i.FinishedAt,
+	)
+	return i, err
+}
+
+const upsertStream = `-- name: UpsertStream :one
 INSERT INTO streams (
     id, session_id, parent_stream_id, parent_tool_call_id, role,
     title, harness, model_id, status, started_at, finished_at
@@ -227,6 +547,16 @@ ON CONFLICT(id) DO UPDATE SET
     model_id = excluded.model_id,
     status = excluded.status,
     finished_at = excluded.finished_at
+WHERE streams.session_id = excluded.session_id
+  AND (streams.parent_stream_id IS NOT excluded.parent_stream_id
+    OR streams.parent_tool_call_id IS NOT excluded.parent_tool_call_id
+    OR streams.role IS NOT excluded.role
+    OR streams.title IS NOT excluded.title
+    OR streams.harness IS NOT excluded.harness
+    OR streams.model_id IS NOT excluded.model_id
+    OR streams.status IS NOT excluded.status
+    OR streams.finished_at IS NOT excluded.finished_at)
+RETURNING id, session_id, parent_stream_id, parent_tool_call_id, role, title, harness, model_id, status, started_at, finished_at
 `
 
 type UpsertStreamParams struct {
@@ -243,8 +573,8 @@ type UpsertStreamParams struct {
 	FinishedAt       sql.NullString
 }
 
-func (q *Queries) UpsertStream(ctx context.Context, arg UpsertStreamParams) error {
-	_, err := q.db.ExecContext(ctx, upsertStream,
+func (q *Queries) UpsertStream(ctx context.Context, arg UpsertStreamParams) (Stream, error) {
+	row := q.db.QueryRowContext(ctx, upsertStream,
 		arg.ID,
 		arg.SessionID,
 		arg.ParentStreamID,
@@ -257,5 +587,19 @@ func (q *Queries) UpsertStream(ctx context.Context, arg UpsertStreamParams) erro
 		arg.StartedAt,
 		arg.FinishedAt,
 	)
-	return err
+	var i Stream
+	err := row.Scan(
+		&i.ID,
+		&i.SessionID,
+		&i.ParentStreamID,
+		&i.ParentToolCallID,
+		&i.Role,
+		&i.Title,
+		&i.Harness,
+		&i.ModelID,
+		&i.Status,
+		&i.StartedAt,
+		&i.FinishedAt,
+	)
+	return i, err
 }

@@ -23,16 +23,17 @@
   let selectedPermission = $state("");
   let title = $state("");
   let projectPathsRaw = $state("");
-  let submitting = $state(false);
   let errorMessage = $state<string | null>(null);
 
   let onlineNodes = $derived<NodeInfo[]>(
     shell.nodeList.filter((n) => n.state === "online"),
   );
 
-  let activeNode = $derived<NodeInfo | undefined>(
-    onlineNodes.find((n) => n.nodeId === selectedNodeId) ?? onlineNodes[0],
-  );
+  let targetNodeId = $derived(composer.pendingCreationNodeId ?? selectedNodeId);
+  let activeNode = $derived(shell.getNode(targetNodeId));
+  let targetOffline = $derived(Boolean(targetNodeId) && activeNode?.state !== "online");
+  let formLocked = $derived(composer.pendingCreationNodeId !== null);
+  let submitting = $derived(composer.creating);
 
   let capabilities = $derived<Capabilities[]>(activeNode?.capabilities ?? []);
 
@@ -64,18 +65,14 @@
   });
 
   $effect(() => {
-    if (activeNode && selectedNodeId !== activeNode.nodeId) {
-      selectedNodeId = activeNode.nodeId;
-    }
-  });
-
-  $effect(() => {
+    if (formLocked) return;
     if (activeCapability && selectedHarness !== activeCapability.harness) {
       selectedHarness = activeCapability.harness;
     }
   });
 
   $effect(() => {
+    if (formLocked) return;
     if (activeModel && selectedModelId !== activeModel.id) {
       selectedModelId = activeModel.id;
     } else if (!activeModel) {
@@ -84,6 +81,7 @@
   });
 
   $effect(() => {
+    if (formLocked) return;
     if (availableThinking.length === 0) {
       selectedThinking = "";
     } else if (!availableThinking.includes(selectedThinking)) {
@@ -92,6 +90,7 @@
   });
 
   $effect(() => {
+    if (formLocked) return;
     if (availablePermissions.length === 0) {
       selectedPermission = "";
     } else if (!availablePermissions.includes(selectedPermission)) {
@@ -99,36 +98,42 @@
     }
   });
 
+  function submitForm() {
+    if (!activeCapability) return null;
+    const projectPaths = projectPathsRaw
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter((line) => line.length > 0);
+
+    return composer.createSession(targetNodeId, {
+      harness: activeCapability.harness,
+      ...(title.trim() ? { title: title.trim() } : {}),
+      ...(activeModel ? { modelId: activeModel.id } : {}),
+      ...(selectedThinking ? { thinkingLevel: selectedThinking } : {}),
+      ...(selectedPermission ? { permissionMode: selectedPermission } : {}),
+      ...(projectPaths.length > 0 ? { projectPaths } : {}),
+    });
+  }
+
   async function handleSubmit(event: SubmitEvent): Promise<void> {
     event.preventDefault();
-    if (!activeNode || !activeCapability || submitting) return;
-
-    submitting = true;
+    if (submitting || targetOffline) return;
     errorMessage = null;
     try {
-      const projectPaths = projectPathsRaw
-        .split(/\r?\n/)
-        .map((line) => line.trim())
-        .filter((line) => line.length > 0);
-
-      const res = await composer.createSession(activeNode.nodeId, {
-        harness: activeCapability.harness,
-        ...(title.trim() ? { title: title.trim() } : {}),
-        ...(selectedModelId ? { modelId: selectedModelId } : {}),
-        ...(selectedThinking ? { thinkingLevel: selectedThinking } : {}),
-        ...(selectedPermission ? { permissionMode: selectedPermission } : {}),
-        ...(projectPaths.length > 0 ? { projectPaths } : {}),
-      });
+      const result = formLocked
+        ? await composer.retryCreateSession()
+        : await submitForm();
+      if (!result) return;
 
       title = "";
       projectPathsRaw = "";
-      open = false;
-      onCreated(activeNode.nodeId, res.session.id);
+      if (open) {
+        open = false;
+        onCreated(result.nodeId, result.sessionId);
+      }
     } catch (err) {
       errorMessage =
         err instanceof Error ? err.message : "Failed to create session";
-    } finally {
-      submitting = false;
     }
   }
 </script>
@@ -169,18 +174,19 @@
           <select
             id="create-node"
             bind:value={selectedNodeId}
-            disabled={onlineNodes.length === 0}
+            disabled={formLocked || (onlineNodes.length === 0 && !targetNodeId)}
             class="mt-1 w-full rounded-md border border-border-default bg-bg-surface px-2.5 py-1.5 text-xs text-text-primary focus:border-accent focus:outline-none"
           >
-            {#if onlineNodes.length === 0}
+            {#if targetOffline}
+              <option value={targetNodeId}>{activeNode?.name ?? targetNodeId} (offline)</option>
+            {:else if onlineNodes.length === 0}
               <option value="">No online nodes available</option>
-            {:else}
-              {#each onlineNodes as node (node.nodeId)}
-                <option value={node.nodeId}>
-                  {node.name} ({node.role})
-                </option>
-              {/each}
             {/if}
+            {#each onlineNodes as node (node.nodeId)}
+              <option value={node.nodeId}>
+                {node.name} ({node.role})
+              </option>
+            {/each}
           </select>
         </div>
 
@@ -192,6 +198,7 @@
             id="create-title"
             type="text"
             bind:value={title}
+            disabled={formLocked}
             placeholder="e.g. Fix peer reconnect cursor race"
             class="mt-1 w-full rounded-md border border-border-default bg-bg-surface px-2.5 py-1.5 text-xs text-text-primary placeholder:text-text-faint focus:border-accent focus:outline-none"
           />
@@ -205,7 +212,7 @@
             <select
               id="create-harness"
               bind:value={selectedHarness}
-              disabled={capabilities.length === 0}
+              disabled={formLocked || capabilities.length === 0}
               class="mt-1 w-full rounded-md border border-border-default bg-bg-surface px-2.5 py-1.5 text-xs text-text-primary focus:border-accent focus:outline-none"
             >
               {#if capabilities.length === 0}
@@ -225,7 +232,7 @@
             <select
               id="create-model"
               bind:value={selectedModelId}
-              disabled={availableModels.length === 0}
+              disabled={formLocked || availableModels.length === 0}
               class="mt-1 w-full rounded-md border border-border-default bg-bg-surface px-2.5 py-1.5 text-xs text-text-primary focus:border-accent focus:outline-none"
             >
               {#if availableModels.length === 0}
@@ -248,6 +255,7 @@
               <select
                 id="create-thinking"
                 bind:value={selectedThinking}
+                disabled={formLocked}
                 class="mt-1 w-full rounded-md border border-border-default bg-bg-surface px-2.5 py-1.5 text-xs text-text-primary focus:border-accent focus:outline-none"
               >
                 {#each availableThinking as level (level)}
@@ -265,6 +273,7 @@
               <select
                 id="create-permission"
                 bind:value={selectedPermission}
+                disabled={formLocked}
                 class="mt-1 w-full rounded-md border border-border-default bg-bg-surface px-2.5 py-1.5 text-xs text-text-primary focus:border-accent focus:outline-none"
               >
                 {#each availablePermissions as mode (mode)}
@@ -283,26 +292,37 @@
             id="create-projects"
             rows="2"
             bind:value={projectPathsRaw}
+            disabled={formLocked}
             placeholder="/path/to/worktree"
             class="mt-1 w-full rounded-md border border-border-default bg-bg-surface px-2.5 py-1.5 font-mono text-xs text-text-primary placeholder:text-text-faint focus:border-accent focus:outline-none"
           ></textarea>
         </div>
 
-        {#if errorMessage}
-          <div class="rounded-md border border-status-danger/30 bg-status-danger-soft px-3 py-2 text-xs text-status-danger">
-            {errorMessage}
+        {#if errorMessage || targetOffline}
+          <div role="alert" class="space-y-1 rounded-md border border-status-danger/30 bg-status-danger-soft px-3 py-2 text-xs text-status-danger">
+            {#if errorMessage}<p>{errorMessage}</p>{/if}
+            {#if composer.creationUncertain}
+              <p>Creation on {activeNode?.name ?? targetNodeId} may have succeeded. Retry to recover the result.</p>
+            {/if}
+            {#if targetOffline}<p>{activeNode?.name ?? targetNodeId} is offline.</p>{/if}
           </div>
         {/if}
 
-        <div class="flex items-center justify-end gap-2 pt-2">
+        <div class="flex flex-wrap items-center justify-end gap-2 pt-2">
+          {#if formLocked && !submitting}
+            <Button variant="ghost" onclick={() => {
+              composer.discardPendingCreation();
+              errorMessage = null;
+            }}>{composer.creationUncertain ? "Discard retry" : "Change request"}</Button>
+          {/if}
           <Button variant="ghost" onclick={onClose}>Cancel</Button>
           <Button
             type="submit"
             variant="primary"
-            disabled={submitting || !activeNode || !activeCapability}
+            disabled={submitting || targetOffline || (!formLocked && !activeCapability)}
           >
             <Plus class="h-3.5 w-3.5" />
-            {submitting ? "Creating..." : "Create session"}
+            {submitting ? "Creating..." : formLocked ? "Retry creation" : "Create session"}
           </Button>
         </div>
       </form>

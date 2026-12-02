@@ -77,7 +77,7 @@
 - Мутирующие **переходы состояния** в SQLite сериализуются per-`sessionId` короткими критическими секциями.
 - **Запрещено удерживать лок сессии на время I/O ожидания ответа от CLI:** `Stop` обязан исполняться немедленно, даже если `Send` или `Resume` завис на стороне CLI.
 - **Защита `Resume` от параллельных `Stop` / `Delete`:** каждая попытка запуска процесса получает уникальный монотонный `launchAttemptId` (записывается в `sessions.active_launch_id` до спавна). Когда подготовка процесса завершается, движок под короткой транзакцией проверяет, что `active_launch_id == launchAttemptId` и `deleted_at IS NULL`. Если за это время прошёл `Stop` или `Delete`, опоздавший дочерний процесс **немедленно завершается** и не публикуется.
-- **Аварийный рестарт (`SIGKILL` владельца):** дочерние процессы запускаются в собственной process group (`Setpgid: true`, на Linux также `Pdeathsig: SIGKILL`) с записью `{pid, pgid, startedAt}` в `runtime_leases` SQLite. При старте после аварии сервер проверяет и гасит/изолирует «осиротевшие» процессы прежде, чем разрешить повторное открытие той же `native_session_id`.
+- **Аварийный рестарт (`SIGKILL` владельца):** супервизор создаёт отдельную группу процессов (`Setpgid: true`) и завершает всю группу при закрытии служебного канала владельца. На Linux CLI дополнительно получает `Pdeathsig: SIGKILL` на случай гибели супервизора. В `runtime_leases` SQLite сохраняются `{pid, pgid, processIdentity, startedAt}` супервизора, а на Linux его идентификатор включает UUID загрузки ядра. При старте сервер подтверждает выход группы или смену загрузки, прежде чем разрешить повторное открытие той же `native_session_id`.
 - **Разделение паузы очереди и остановки хода (`Stop`):** `Stop` немедленно (атомарно в SQLite) ставит флаг `queue_paused = true` и переводит активный ход в `stopping`, а затем асинхронно прерывает CLI (включая корректное ожидание/эскалацию, если Codex ещё не выдал `turnId` после `turn/start`).
 
 ### 5.2. Двухфазная доставка, `intakeCommandId` vs `deliveryAttemptId`
@@ -97,9 +97,9 @@
 - У каждой ноды собственный `nodeEpoch` и монотонный `seq`. Пространства `seq` разных нод никогда не смешиваются.
 - **Раздельные курсоры на клиенте (защита от потери событий внутри одной ноды):**
   - Клиент ведёт независимые курсоры: `shellCursor[nodeId]` (для списка сессий ноды) и `sessionCursor[nodeId][sessionId]` (для ленты конкретной открытой сессии). Кадр `shell` никогда не двигает курсор `session` и наоборот.
-  - Каждый кадр ленты (`session.snapshot`, `session.events`, `session.resync_required`) обязан нести `(nodeId, sessionId, subId, nodeEpoch, seq)`. Запоздалые кадры старого `subId` или предыдущей сессии отбрасываются немедленно.
+  - Каждый кадр подписки несёт `(nodeId, sessionId, subId)`. `session.snapshot` несёт курсор `(nodeEpoch, seq)`, а в `session.events` один `nodeEpoch` на пачку и свой `seq` у каждого события. Пустая пачка подтверждает воспроизведение без новых событий. При согласованной поддержке `historyPages` исходное состояние и журнал передаются в `session.history` с подтверждением каждой страницы. Курсор меняется при приёме последовательности страниц до `done` включительно. Управляющие кадры `session.resync_required` и `session.subscription_error` не двигают курсор. Запоздалые кадры старого `subId` или предыдущей сессии отбрасываются немедленно.
   - **Упрощение `shell` для пилота Gate 1:** при подключении/реконнекте ноды или Hub `shell` отдаёт полный понодовый `shell.snapshot(nodeId, nodeEpoch, seq, items)` — без отдельного журнала tombstones для переименований/удалений; дельты `shell.delta` применяются поверх снимка этой же `(nodeId, nodeEpoch)`.
-- **Транзакционный снимок + стыковка без пропусков:** снимок и `seq` читаются в одной read-транзакции SQLite; при `afterSeq` сервер сначала подключает подписчика к брокеру, затем дочитывает SQLite до актуального `seq`, затем сливает более новые события.
+- **Транзакционный снимок + стыковка без пропусков:** снимок метаданных, очередь и журнал страниц читаются в одной транзакции SQLite при фиксированном `seq`; при `afterSeq` сервер сначала подключает подписчика к брокеру, затем дочитывает SQLite до актуального `seq`, затем сливает более новые события.
 - **Backpressure:** медленный WS-подписчик с переполненным исходящим буфером закрывается сервером (`resync_required`), а не копит буфер в памяти.
 
 ### 5.5. Строгая адресация диалогов и порядок проверки ретрая
@@ -114,13 +114,14 @@
 ### 5.6. Глубокий интерфейс `HarnessDriver` и общий `JsonRpcStdioTransport`
 - Ядро и UI читают `Capabilities`, а не ветвятся по строкам `"pi"` / `"codex"` / `"agy"`.
 - Драйвер сам классифицирует результат доставки: `Delivered` / `NotSent` / `Uncertain`.
-- Общий `JsonRpcStdioTransport` обслуживает `codex` и `agy` (process group, `Pdeathsig`, лимит фрейма 4 MiB, идемпотентный `Stop`).
+- Общий `JsonRpcStdioTransport` обслуживает `codex` и `agy` (супервизор группы процессов, `Pdeathsig` у CLI на Linux, лимит фрейма 4 MiB, идемпотентный `Stop`).
 
 ### 5.7. Граница доверия проектов (`attach` и `detach`)
 - `workspace.json` и `AGENTS.md` в папке сессии — **недоверенные файлы** (генерируются в одну сторону для агента, никогда не читаются обратно для вычисления прав).
 - Единственный источник прав — подтверждённые оператором канонические пути (`realpath`) в таблице `session_projects` SQLite.
 - **`attach`:** сразу виден в UI и доступен для чтения файлов/diff; у уже запущенного CLI без горячего расширения песочницы (например, `codex`) права записи расширятся на следующем старте/рестарте процесса (UI явно показывает это).
 - **`detach`:** немедленно удаляет путь из `session_projects` (сразу закрывает чтение файлов/diff в `zavod` и убирает проект из UI). Если в этот момент запущен CLI, чья OS-песочница не умеет отзывать корни на лету, UI явно помечает: *«активный процесс сохраняет прежний доступ на запись до перезапуска»* и предлагает перезапуск сессии в один клик.
+- Перезапуск дожидается подтверждения выхода прежнего CLI и открывает ту же нативную сессию с текущими корнями. Он не создаёт пользовательский ход и сохраняет состояние паузы очереди. Если оператор успел нажать Stop, ожидающий запуск отменяется.
 
 ---
 
@@ -132,7 +133,7 @@
 - `session_projects` — `session_id` (FK CASCADE), `name`, `canonical_path`, `kind` (`repo | worktree | dir`), `agent_kit_task_ref`, `added_at`.
 - `streams` — `id`, `session_id` (FK CASCADE), `parent_stream_id`, `parent_tool_call_id`, `role` (`root | subagent`), `title`, `harness`, `model_id`, `status`, `started_at`, `finished_at`.
 - `stream_events` — `seq` (`INTEGER PRIMARY KEY AUTOINCREMENT`), `session_id` (FK CASCADE), `stream_id` (FK CASCADE), `turn_id`, `kind`, `payload_json`, `created_at`.
-- `queued_messages` — `id`, `session_id` (FK CASCADE), `position`, `intake_command_id`, `version`, `text`, `attachments_json`, `state` (`queued | paused | dispatching | uncertain`), `created_at`, `updated_at`.
+- `queued_messages` — `id`, `session_id` (FK CASCADE), `position`, `intake_command_id`, `version`, `text`, `attachments_json`, `state` (`queued | paused | dispatching | uncertain | blocked | oversized`), `created_at`, `updated_at`. При отсутствии или нарушении целостности приватной записи вложения попытка получает `not_sent` с причиной `attachment_verification_failed`, а элемент переходит в `blocked`. Превышение лимита размера даёт `not_sent` с причиной `payload_too_large` и состояние `oversized`. Отправка пропускает оба состояния. Если после правки текста сообщение укладывается в лимит, та же запись возвращается в `queued` или `paused` с увеличенной версией. Ошибка чтения приватной записи сохраняет возможность повторной отправки.
 - `dialogs` — `request_id` (PK), `session_id` (FK CASCADE), `stream_id` (FK CASCADE), `kind`, `schema_json`, `payload_json`, `state` (`pending | answering | answered | failed | uncertain | cancelled | expired`), `answer_json`, `created_at`, `resolved_at`.
 - `command_receipts` — `command_id` (PK), `session_id`, `operation`, `target_id`, `body_hash`, `result_json`, `created_at`.
 - `delivery_attempts` — `attempt_id` (PK), `session_id` (FK CASCADE), `source_kind` (`input | queue | dialog`), `source_id`, `source_version`, `state` (`dispatching | delivered | not_sent | uncertain`), `error_code`, `created_at`, `finished_at`.

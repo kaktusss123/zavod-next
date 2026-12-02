@@ -1,11 +1,19 @@
 package codex
 
 import (
+	"encoding/base64"
 	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"os"
+	"path"
 	"path/filepath"
 	"strings"
+	"syscall"
 
 	"github.com/kaktusss123/zavod-next/internal/domain"
+	"github.com/kaktusss123/zavod-next/internal/driver/transport"
 )
 
 // JSON-RPC request/response wire models matching codex-cli 0.166.0 app-server protocol.
@@ -68,7 +76,7 @@ type userInput struct {
 	Type         string `json:"type"`
 	Text         string `json:"text,omitempty"`
 	TextElements []any  `json:"text_elements,omitempty"`
-	Path         string `json:"path,omitempty"`
+	URL          string `json:"url,omitempty"`
 }
 
 type sandboxPolicy struct {
@@ -88,6 +96,20 @@ type turnStartParams struct {
 	SandboxPolicy       *sandboxPolicy `json:"sandboxPolicy,omitempty"`
 	Model               string         `json:"model,omitempty"`
 	Effort              string         `json:"effort,omitempty"`
+}
+
+func newTurnStartParams(spec domain.LaunchSpec, items []userInput, threadID, messageID, model string) turnStartParams {
+	approvalPolicy, _, policy := resolveApprovalAndSandbox(spec.PermissionMode, spec.WorkspaceDir, spec.Projects)
+	return turnStartParams{
+		ThreadID:            threadID,
+		ClientUserMessageID: messageID,
+		Input:               items,
+		Cwd:                 spec.WorkspaceDir,
+		ApprovalPolicy:      approvalPolicy,
+		SandboxPolicy:       policy,
+		Model:               model,
+		Effort:              spec.ThinkingLevel,
+	}
 }
 
 type turnWire struct {
@@ -256,39 +278,173 @@ type threadItemWire struct {
 
 type serverRequestThreadHint struct {
 	ThreadID string `json:"threadId"`
+	TurnID   string `json:"turnId"`
 }
 
-func buildUserInputs(input domain.TurnInput, workspaceDir string) []userInput {
-	items := make([]userInput, 0, 1+len(input.Attachments))
-	if input.Text != "" || len(input.Attachments) == 0 {
-		items = append(items, userInput{
-			Type:         "text",
-			Text:         input.Text,
-			TextElements: []any{},
-		})
+type inputFrameBudget struct {
+	remaining int
+	hasItems  bool
+}
+
+func newInputFrameBudget(method string, params any, limit int) (inputFrameBudget, error) {
+	if limit <= 0 {
+		limit = transport.DefaultMaxFrameBytes
 	}
+	size, err := transport.RequestFrameSize(method, params)
+	if err != nil {
+		return inputFrameBudget{}, err
+	}
+	if size > limit {
+		return inputFrameBudget{}, inputFrameTooLarge()
+	}
+	return inputFrameBudget{remaining: limit - size}, nil
+}
+
+func (b *inputFrameBudget) add(item userInput, base64Bytes int) error {
+	// Account for JSON escaping in text, path and data URL metadata. The
+	// base64 alphabet itself needs no JSON escaping.
+	if len(item.Text) > b.remaining || base64Bytes > b.remaining {
+		return inputFrameTooLarge()
+	}
+	raw, err := json.Marshal(item)
+	if err != nil {
+		return err
+	}
+	size := len(raw) + base64Bytes
+	if b.hasItems {
+		size++ // The array's brackets are already included in the envelope.
+	}
+	if size > b.remaining {
+		return inputFrameTooLarge()
+	}
+	b.remaining -= size
+	b.hasItems = true
+	return nil
+}
+
+func inputFrameTooLarge() error {
+	return fmt.Errorf("%w: message and attachments exceed the Codex request size limit; shorten the message or remove attachments", domain.ErrPayloadTooLarge)
+}
+
+func textUserInput(text string) userInput {
+	return userInput{Type: "text", Text: text}
+}
+
+func buildUserInputs(input domain.TurnInput, workspaceDir string, budget inputFrameBudget) ([]userInput, error) {
+	items := make([]userInput, 0)
+	if input.Text != "" || len(input.Attachments) == 0 {
+		item := textUserInput(input.Text)
+		if err := budget.add(item, 0); err != nil {
+			return nil, err
+		}
+		items = append(items, item)
+	}
+
 	for _, att := range input.Attachments {
-		if att.RelativePath == "" {
+		if att.IsImage() {
+			// The driver can also be called directly. Size the actual bytes
+			// and detected MIME type before building the full data URL.
+			detectedMime := http.DetectContentType(att.Data)
+			if len(att.Data) == 0 {
+				return nil, fmt.Errorf("%w: image attachment %q missing verified image bytes", domain.ErrForbidden, att.RelativePath)
+			}
+			if !strings.HasPrefix(detectedMime, "image/") {
+				return nil, fmt.Errorf("%w: image attachment %q content type %q is not an image", domain.ErrForbidden, att.RelativePath, detectedMime)
+			}
+			att.MimeType = detectedMime
+			att.SizeBytes = int64(len(att.Data))
+		}
+		item, encodedSize, err := attachmentUserInput(att, workspaceDir)
+		if err != nil {
+			return nil, err
+		}
+		if item.Type == "" {
 			continue
 		}
-		absPath := att.RelativePath
-		if workspaceDir != "" && !filepath.IsAbs(absPath) {
-			absPath = filepath.Join(workspaceDir, absPath)
+		if err := budget.add(item, encodedSize); err != nil {
+			return nil, err
 		}
-		if strings.HasPrefix(strings.ToLower(att.MimeType), "image/") {
-			items = append(items, userInput{
-				Type: "localImage",
-				Path: absPath,
-			})
-		} else {
-			items = append(items, userInput{
-				Type:         "text",
-				Text:         "[Attachment: " + absPath + "]",
-				TextElements: []any{},
-			})
+		if encodedSize != 0 {
+			item.URL += base64.StdEncoding.EncodeToString(att.Data)
+		}
+		items = append(items, item)
+	}
+	return items, nil
+}
+
+func attachmentUserInput(att domain.AttachmentRef, workspaceDir string) (userInput, int, error) {
+	var cleaned string
+	if att.RelativePath != "" {
+		var err error
+		cleaned, err = validateAttachmentRelativePath(att.RelativePath)
+		if err != nil {
+			return userInput{}, 0, err
 		}
 	}
-	return items
+
+	if att.IsImage() {
+		if att.SizeBytes > domain.MaxInlineImageBytes {
+			return userInput{}, 0, fmt.Errorf("%w: image attachments are limited to %d bytes", domain.ErrPayloadTooLarge, domain.MaxInlineImageBytes)
+		}
+		if att.SizeBytes <= 0 {
+			return userInput{}, 0, fmt.Errorf("%w: image attachment %q missing verified image bytes", domain.ErrForbidden, att.RelativePath)
+		}
+		return userInput{Type: "image", URL: "data:" + att.MimeType + ";base64,"},
+			base64.StdEncoding.EncodedLen(int(att.SizeBytes)), nil
+	}
+
+	if cleaned == "" {
+		return userInput{}, 0, nil
+	}
+	if workspaceDir == "" {
+		return userInput{}, 0, fmt.Errorf("%w: workspace directory required for attachment %q", domain.ErrForbidden, att.RelativePath)
+	}
+	root, err := os.OpenRoot(workspaceDir)
+	if err != nil {
+		return userInput{}, 0, fmt.Errorf("open workspace for attachment: %w", attachmentPathError(err))
+	}
+	defer func() { _ = root.Close() }()
+	info, err := root.Stat(cleaned)
+	if err != nil {
+		return userInput{}, 0, fmt.Errorf("stat attachment %q: %w", att.RelativePath, attachmentPathError(err))
+	}
+	if !info.Mode().IsRegular() {
+		return userInput{}, 0, fmt.Errorf("%w: attachment %q must be a regular file inside uploads/", domain.ErrForbidden, att.RelativePath)
+	}
+	absPath := filepath.Join(workspaceDir, filepath.FromSlash(cleaned))
+	return textUserInput("[Attachment: " + absPath + "]"), 0, nil
+}
+
+func attachmentPathError(err error) error {
+	var pathErr *os.PathError
+	if errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) || errors.Is(err, syscall.ELOOP) ||
+		(errors.As(err, &pathErr) && pathErr.Err.Error() == "path escapes from parent") {
+		return fmt.Errorf("%w: %w", domain.ErrForbidden, err)
+	}
+	return err
+}
+
+func validateAttachmentRelativePath(raw string) (string, error) {
+	if strings.ContainsRune(raw, 0) || strings.Contains(raw, "\\") {
+		return "", fmt.Errorf("%w: invalid attachment path %q", domain.ErrForbidden, raw)
+	}
+	if filepath.IsAbs(raw) || strings.HasPrefix(raw, "/") {
+		return "", fmt.Errorf("%w: absolute attachment path not allowed: %q", domain.ErrForbidden, raw)
+	}
+	segments := strings.Split(raw, "/")
+	if len(segments) < 2 || segments[0] != "uploads" {
+		return "", fmt.Errorf("%w: attachment path must be under uploads/: %q", domain.ErrForbidden, raw)
+	}
+	for _, seg := range segments {
+		if seg == "" || seg == "." || seg == ".." {
+			return "", fmt.Errorf("%w: path traversal not allowed in attachment path: %q", domain.ErrForbidden, raw)
+		}
+	}
+	cleaned := path.Clean(raw)
+	if !strings.HasPrefix(cleaned, "uploads/") || cleaned == "uploads" {
+		return "", fmt.Errorf("%w: attachment path escaped uploads/: %q", domain.ErrForbidden, raw)
+	}
+	return cleaned, nil
 }
 
 func resolveApprovalAndSandbox(mode string, workspaceDir string, projects []domain.ProjectRef) (string, string, *sandboxPolicy) {

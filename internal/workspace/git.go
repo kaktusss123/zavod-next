@@ -85,26 +85,35 @@ func (i *Inspector) inspectSingleProject(ctx context.Context, p domain.ProjectRe
 	}
 
 	// Branch name (works for both committed and unborn branches; returns exit 1 on detached HEAD).
-	branchRes, branchErr := i.runGit(ctx, vp.canonicalPath, maxGitFileBytes, "symbolic-ref", "--quiet", "--short", "HEAD")
+	branchRes, branchErr := i.runGit(ctx, vp, maxGitFileBytes, "symbolic-ref", "--quiet", "--short", "HEAD")
 	if branchErr == nil {
 		status.Branch = strings.TrimSpace(string(branchRes.stdout))
-	} else if branchRes.exitCode == 0 && ctx.Err() != nil {
+	} else if errors.Is(branchErr, domain.ErrForbidden) || (branchRes.exitCode == 0 && ctx.Err() != nil) {
 		status.Error = branchErr.Error()
 		return status
 	}
 
 	// HEAD SHA (returns non-zero on unborn repository with no commits yet).
-	shaRes, shaErr := i.runGit(ctx, vp.canonicalPath, maxGitFileBytes, "rev-parse", "--verify", "--quiet", "HEAD")
+	shaRes, shaErr := i.runGit(ctx, vp, maxGitFileBytes, "rev-parse", "--verify", "--quiet", "HEAD")
 	if shaErr == nil {
 		status.HeadSHA = strings.TrimSpace(string(shaRes.stdout))
-	} else if shaRes.exitCode == 0 && ctx.Err() != nil {
+	} else if errors.Is(shaErr, domain.ErrForbidden) || (shaRes.exitCode == 0 && ctx.Err() != nil) {
+		if errors.Is(shaErr, domain.ErrForbidden) {
+			status.Branch = ""
+		}
 		status.Error = shaErr.Error()
 		return status
 	}
 
 	// Working tree / index status.
-	statusRes, statusErr := i.runGit(ctx, vp.canonicalPath, i.maxDiffBytes, "status", "--porcelain=v1", "-z", "--untracked-files=all")
+	statusRes, statusErr := i.runGit(ctx, vp, i.maxDiffBytes, "status", "--porcelain=v1", "-z", "--untracked-files=all")
 	if statusErr != nil {
+		if errors.Is(statusErr, domain.ErrForbidden) {
+			status.Branch = ""
+			status.HeadSHA = ""
+			status.Error = statusErr.Error()
+			return status
+		}
 		status.Error = formatGitError("git status", statusRes, statusErr)
 		return status
 	}
@@ -122,21 +131,21 @@ func (i *Inspector) inspectSingleProject(ctx context.Context, p domain.ProjectRe
 	return status
 }
 
-func (i *Inspector) runGit(ctx context.Context, dir string, maxOutBytes int, args ...string) (gitRunResult, error) {
+func (i *Inspector) runGit(ctx context.Context, vp *verifiedProject, maxOutBytes int, args ...string) (gitRunResult, error) {
 	if err := ctx.Err(); err != nil {
+		return gitRunResult{}, err
+	}
+	if err := vp.verifyUnchanged(); err != nil {
 		return gitRunResult{}, err
 	}
 
 	cmdCtx, cancel := context.WithTimeout(ctx, i.gitTimeout)
 	defer cancel()
 
-	fullArgs := make([]string, 0, len(args)+4)
-	fullArgs = append(fullArgs, "-c", "core.quotepath=false", "-c", "color.ui=never")
-	fullArgs = append(fullArgs, args...)
-
-	cmd := exec.CommandContext(cmdCtx, i.gitBin, fullArgs...)
-	cmd.Dir = dir
-	cmd.Env = sanitizedGitEnv()
+	cmd, err := i.prepareGitCommand(cmdCtx, vp, args)
+	if err != nil {
+		return gitRunResult{}, err
+	}
 
 	stdoutPipe, err := cmd.StdoutPipe()
 	if err != nil {
@@ -156,6 +165,10 @@ func (i *Inspector) runGit(ctx context.Context, dir string, maxOutBytes int, arg
 	}
 
 	waitErr := cmd.Wait()
+	if postErr := vp.verifyUnchanged(); postErr != nil {
+		return gitRunResult{}, postErr
+	}
+
 	res := gitRunResult{
 		stdout:    stdout,
 		stderr:    strings.TrimSpace(stderrBuf.buf.String()),
@@ -274,4 +287,17 @@ func formatGitError(op string, res gitRunResult, err error) string {
 		return fmt.Sprintf("%s failed: %s", op, res.stderr)
 	}
 	return fmt.Sprintf("%s failed: %v", op, err)
+}
+
+func wrapGitError(op string, res gitRunResult, err error) error {
+	if err == nil {
+		return nil
+	}
+	if errors.Is(err, domain.ErrForbidden) || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return err
+	}
+	if res.stderr != "" {
+		return fmt.Errorf("%s failed: %s: %w", op, res.stderr, err)
+	}
+	return fmt.Errorf("%s failed: %w", op, err)
 }

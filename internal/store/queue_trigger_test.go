@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"testing"
@@ -9,7 +10,7 @@ import (
 	"github.com/kaktusss123/zavod-next/internal/domain"
 )
 
-func TestUpdateQueuedMessageFiresExactlyOneAfterUpdateTriggerAmong500Rows(t *testing.T) {
+func TestEditOversizedMessageUpdatesExactlyOneQueueRowAmong500Rows(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	s := openTestStore(t)
@@ -43,6 +44,10 @@ func TestUpdateQueuedMessageFiresExactlyOneAfterUpdateTriggerAmong500Rows(t *tes
 		}
 	}
 
+	if _, err := s.writer.ExecContext(ctx, "UPDATE queued_messages SET state = 'oversized' WHERE id = ?", targetID); err != nil {
+		t.Fatalf("seed oversized message: %v", err)
+	}
+
 	// Install SQLite AFTER UPDATE trigger on queued_messages.
 	if _, err := s.writer.ExecContext(ctx, `
 		CREATE TABLE _test_queue_update_audit (
@@ -62,7 +67,8 @@ func TestUpdateQueuedMessageFiresExactlyOneAfterUpdateTriggerAmong500Rows(t *tes
 	if err != nil {
 		t.Fatalf("UpdateQueuedMessage: %v", err)
 	}
-	if updated.Text != "edited-250" || updated.Version != 2 || updated.IntakeCommandID != "cmd-250" {
+	if updated.Text != "edited-250" || updated.Version != 2 || updated.IntakeCommandID != "cmd-250" ||
+		updated.State != domain.QueuedMessageStateQueued {
 		t.Fatalf("unexpected updated queued message: %+v", updated)
 	}
 	if ev.Kind != domain.StreamEventKindQueue {
@@ -246,5 +252,224 @@ func TestQueueEditReplayClaimAndAllFinishDeliveryBranches(t *testing.T) {
 	// Operator can explicitly delete an uncertain row.
 	if _, err := s.DeleteQueuedMessage(ctx, "sess-q", msgU.ID); err != nil {
 		t.Fatalf("DeleteQueuedMessage uncertain: %v", err)
+	}
+}
+
+func TestClaimNextQueuedCreatesTurnAndUserMessageEvent(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	s := openTestStore(t)
+
+	if _, err := s.CreateSession(ctx, domain.CreateSessionCmd{
+		SessionID: "sess-q-claim",
+		Title:     "Queue Message Event",
+		Harness:   "codex",
+	}); err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+
+	attachments := []domain.AttachmentRef{
+		{ID: "att-1", Name: "main.go", RelativePath: "src/main.go", MimeType: "text/plain", SizeBytes: 42},
+	}
+	msg, _, _, err := s.EnqueueMessage(ctx, domain.EnqueueCmd{
+		CommandID:   "cmd-q-claim-1",
+		BodyHash:    "hash-q-claim-1",
+		SessionID:   "sess-q-claim",
+		Text:        "run tests please",
+		Attachments: attachments,
+	})
+	if err != nil {
+		t.Fatalf("EnqueueMessage: %v", err)
+	}
+
+	lease, err := s.ClaimNextQueuedForDispatch(ctx, "sess-q-claim")
+	if err != nil || lease == nil {
+		t.Fatalf("ClaimNextQueuedForDispatch: lease=%+v err=%v", lease, err)
+	}
+	if lease.Message.ID != msg.ID {
+		t.Fatalf("unexpected claimed message id: got %q want %q", lease.Message.ID, msg.ID)
+	}
+	if lease.TurnID == "" {
+		t.Fatalf("expected non-empty TurnID on QueuedDispatchLease")
+	}
+	if lease.Event.Kind != domain.StreamEventKindQueue {
+		t.Fatalf("expected queue event on lease.Event, got %+v", lease.Event)
+	}
+	if lease.MessageEvent == nil {
+		t.Fatalf("expected non-nil MessageEvent on QueuedDispatchLease")
+	}
+	if lease.MessageEvent.Kind != domain.StreamEventKindMessage ||
+		lease.MessageEvent.TurnID != lease.TurnID ||
+		lease.MessageEvent.StreamID != "sess-q-claim:root" ||
+		lease.MessageEvent.Seq != lease.Event.Seq+1 {
+		t.Fatalf("unexpected MessageEvent metadata: msgEv=%+v queueEv=%+v turnID=%q", lease.MessageEvent, lease.Event, lease.TurnID)
+	}
+
+	var payload domain.MessageEventPayload
+	if err := json.Unmarshal(lease.MessageEvent.PayloadJSON, &payload); err != nil {
+		t.Fatalf("unmarshal MessageEvent payload: %v", err)
+	}
+	if payload.Kind != domain.StreamEventKindMessage ||
+		payload.Role != "user" ||
+		payload.Text != "run tests please" ||
+		payload.DeliveryAttemptID != lease.AttemptID ||
+		payload.DeliveryState != domain.DeliveryStateDispatching ||
+		len(payload.Attachments) != 1 ||
+		payload.Attachments[0].RelativePath != "src/main.go" ||
+		payload.Attachments[0].ID != "att-1" {
+		t.Fatalf("unexpected MessageEvent payload: %+v", payload)
+	}
+
+	// Verify both events are durably persisted in SQLite.
+	events, _, err := s.ReadEventsAfter(ctx, "sess-q-claim", lease.Event.Seq-1, 10)
+	if err != nil {
+		t.Fatalf("ReadEventsAfter: %v", err)
+	}
+	if len(events) != 2 {
+		t.Fatalf("expected 2 persisted events (queue + message), got %d: %+v", len(events), events)
+	}
+	if events[0].Seq != lease.Event.Seq || events[0].Kind != domain.StreamEventKindQueue {
+		t.Fatalf("unexpected first persisted event: %+v", events[0])
+	}
+	if events[1].Seq != lease.MessageEvent.Seq || events[1].Kind != domain.StreamEventKindMessage || events[1].TurnID != lease.TurnID {
+		t.Fatalf("unexpected second persisted event: %+v", events[1])
+	}
+}
+
+func TestFinishDeliveryForQueueEmitsTerminalTurnEvents(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	s := openTestStore(t)
+
+	if _, err := s.CreateSession(ctx, domain.CreateSessionCmd{
+		SessionID: "sess-q-turn-finish",
+		Title:     "Queue FinishDelivery Turn Events",
+		Harness:   "codex",
+	}); err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+
+	if _, _, _, err := s.EnqueueMessage(ctx, domain.EnqueueCmd{
+		CommandID: "cmd-q-turn-1",
+		BodyHash:  "hash-q-turn-1",
+		SessionID: "sess-q-turn-finish",
+		Text:      "retryable queued prompt",
+	}); err != nil {
+		t.Fatalf("EnqueueMessage #1: %v", err)
+	}
+
+	// Attempt 1: claim -> FinishDelivery(not_sent) -> must emit terminal turn(not_sent) + queue(updated) atomically.
+	lease1, err := s.ClaimNextQueuedForDispatch(ctx, "sess-q-turn-finish")
+	if err != nil || lease1 == nil {
+		t.Fatalf("Claim #1: lease=%+v err=%v", lease1, err)
+	}
+	fin1, err := s.FinishDelivery(ctx, lease1.AttemptID, domain.DeliveryStateNotSent, "launch_failed")
+	if err != nil {
+		t.Fatalf("FinishDelivery #1 (not_sent): %v", err)
+	}
+	if fin1.Kind != domain.StreamEventKindQueue {
+		t.Fatalf("expected FinishDelivery #1 to return queue event, got %+v", fin1)
+	}
+
+	// Attempt 2: claim -> FinishDelivery(delivered) -> must emit terminal turn(delivered) + queue(deleted) atomically.
+	lease2, err := s.ClaimNextQueuedForDispatch(ctx, "sess-q-turn-finish")
+	if err != nil || lease2 == nil {
+		t.Fatalf("Claim #2: lease=%+v err=%v", lease2, err)
+	}
+	if lease2.AttemptID == lease1.AttemptID || lease2.TurnID == lease1.TurnID {
+		t.Fatalf("expected distinct attempt/turn IDs across retry: lease1=%+v lease2=%+v", lease1, lease2)
+	}
+	fin2, err := s.FinishDelivery(ctx, lease2.AttemptID, domain.DeliveryStateDelivered, "")
+	if err != nil {
+		t.Fatalf("FinishDelivery #2 (delivered): %v", err)
+	}
+	if fin2.Kind != domain.StreamEventKindQueue {
+		t.Fatalf("expected FinishDelivery #2 to return queue event, got %+v", fin2)
+	}
+
+	// Attempt 3: enqueue -> claim -> FinishDelivery(uncertain) -> must emit terminal turn(uncertain) + queue(uncertain).
+	if _, _, _, err := s.EnqueueMessage(ctx, domain.EnqueueCmd{
+		CommandID: "cmd-q-turn-2",
+		BodyHash:  "hash-q-turn-2",
+		SessionID: "sess-q-turn-finish",
+		Text:      "uncertain queued prompt",
+	}); err != nil {
+		t.Fatalf("EnqueueMessage #2: %v", err)
+	}
+	lease3, err := s.ClaimNextQueuedForDispatch(ctx, "sess-q-turn-finish")
+	if err != nil || lease3 == nil {
+		t.Fatalf("Claim #3: lease=%+v err=%v", lease3, err)
+	}
+	fin3, err := s.FinishDelivery(ctx, lease3.AttemptID, domain.DeliveryStateUncertain, "eof_after_write")
+	if err != nil {
+		t.Fatalf("FinishDelivery #3 (uncertain): %v", err)
+	}
+	if fin3.Kind != domain.StreamEventKindQueue {
+		t.Fatalf("expected FinishDelivery #3 to return queue event, got %+v", fin3)
+	}
+
+	snap, err := s.ReadSessionSnapshot(ctx, "sess-q-turn-finish")
+	if err != nil {
+		t.Fatalf("ReadSessionSnapshot: %v", err)
+	}
+
+	type foundTurn struct {
+		ev      domain.StreamEvent
+		payload domain.TurnEventPayload
+	}
+	byAttempt := make(map[string]foundTurn)
+	for _, ev := range snap.Events {
+		if ev.Kind != domain.StreamEventKindTurn {
+			continue
+		}
+		var p domain.TurnEventPayload
+		if err := json.Unmarshal(ev.PayloadJSON, &p); err != nil {
+			t.Fatalf("unmarshal turn event %d: %v", ev.Seq, err)
+		}
+		if p.DeliveryAttemptID != "" {
+			byAttempt[p.DeliveryAttemptID] = foundTurn{ev: ev, payload: p}
+		}
+	}
+
+	// Verify attempt-1: not_sent, TurnStatusFailed, exact TurnID, seq == fin1.Seq-1.
+	t1, ok := byAttempt[lease1.AttemptID]
+	if !ok {
+		t.Fatalf("missing terminal turn event for attempt-1 (%s) in events: %+v", lease1.AttemptID, snap.Events)
+	}
+	if t1.ev.TurnID != lease1.TurnID ||
+		t1.ev.StreamID != "sess-q-turn-finish:root" ||
+		t1.ev.Seq != fin1.Seq-1 ||
+		t1.payload.DeliveryState != domain.DeliveryStateNotSent ||
+		t1.payload.Status != domain.TurnStatusFailed ||
+		t1.payload.ErrorCode != "launch_failed" {
+		t.Fatalf("unexpected attempt-1 turn event: ev=%+v payload=%+v (want turnID=%s seq=%d)", t1.ev, t1.payload, lease1.TurnID, fin1.Seq-1)
+	}
+
+	// Verify attempt-2: delivered, TurnStatusStarted, exact TurnID, seq == fin2.Seq-1.
+	t2, ok := byAttempt[lease2.AttemptID]
+	if !ok {
+		t.Fatalf("missing terminal turn event for attempt-2 (%s) in events: %+v", lease2.AttemptID, snap.Events)
+	}
+	if t2.ev.TurnID != lease2.TurnID ||
+		t2.ev.StreamID != "sess-q-turn-finish:root" ||
+		t2.ev.Seq != fin2.Seq-1 ||
+		t2.payload.DeliveryState != domain.DeliveryStateDelivered ||
+		t2.payload.Status != domain.TurnStatusStarted ||
+		t2.payload.ErrorCode != "" {
+		t.Fatalf("unexpected attempt-2 turn event: ev=%+v payload=%+v (want turnID=%s seq=%d)", t2.ev, t2.payload, lease2.TurnID, fin2.Seq-1)
+	}
+
+	// Verify attempt-3: uncertain, TurnStatusUncertain, exact TurnID, seq == fin3.Seq-1.
+	t3, ok := byAttempt[lease3.AttemptID]
+	if !ok {
+		t.Fatalf("missing terminal turn event for attempt-3 (%s) in events: %+v", lease3.AttemptID, snap.Events)
+	}
+	if t3.ev.TurnID != lease3.TurnID ||
+		t3.ev.StreamID != "sess-q-turn-finish:root" ||
+		t3.ev.Seq != fin3.Seq-1 ||
+		t3.payload.DeliveryState != domain.DeliveryStateUncertain ||
+		t3.payload.Status != domain.TurnStatusUncertain ||
+		t3.payload.ErrorCode != "eof_after_write" {
+		t.Fatalf("unexpected attempt-3 turn event: ev=%+v payload=%+v (want turnID=%s seq=%d)", t3.ev, t3.payload, lease3.TurnID, fin3.Seq-1)
 	}
 }

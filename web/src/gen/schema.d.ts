@@ -125,6 +125,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/nodes/{nodeId}/sessions/{id}/restart": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Replace the CLI with the current project roots while preserving the queue pause setting */
+        post: operations["restartSession"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/nodes/{nodeId}/sessions/{id}/dialogs/{requestId}": {
         parameters: {
             query?: never;
@@ -256,8 +273,11 @@ export interface components {
         InputMode: "send" | "queue" | "steer";
         /** @enum {string} */
         DeliveryState: "dispatching" | "delivered" | "not_sent" | "uncertain";
-        /** @enum {string} */
-        QueuedMessageState: "queued" | "paused" | "dispatching" | "uncertain";
+        /**
+         * @description Automatic dispatch skips blocked items with unverified attachments and oversized items exceeding the request size limit. An oversized item can rejoin the queue after its text is edited to fit.
+         * @enum {string}
+         */
+        QueuedMessageState: "queued" | "paused" | "dispatching" | "uncertain" | "blocked" | "oversized";
         /** @enum {string} */
         DialogState: "pending" | "answering" | "answered" | "failed" | "uncertain" | "cancelled" | "expired";
         /** @enum {string} */
@@ -667,7 +687,7 @@ export interface components {
             projects: components["schemas"]["ProjectRef"][];
             sandboxRestartRequired: boolean;
         };
-        WSClientFrame: components["schemas"]["SubscribeShellFrame"] | components["schemas"]["SubscribeSessionFrame"] | components["schemas"]["UnsubscribeSessionFrame"];
+        WSClientFrame: components["schemas"]["SubscribeShellFrame"] | components["schemas"]["SubscribeSessionFrame"] | components["schemas"]["UnsubscribeSessionFrame"] | components["schemas"]["SessionHistoryAckFrame"];
         SubscribeShellFrame: {
             /**
              * @description discriminator enum property added by openapi-typescript
@@ -690,6 +710,17 @@ export interface components {
             afterEpoch?: string;
             /** Format: int64 */
             afterSeq?: number;
+            historyPages?: boolean;
+        };
+        SessionHistoryAckFrame: {
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            type: "session.history_ack";
+            subId: string;
+            /** Format: int64 */
+            index: number;
         };
         UnsubscribeSessionFrame: {
             /**
@@ -699,7 +730,7 @@ export interface components {
             type: "unsubscribe.session";
             subId: string;
         };
-        WSServerFrame: components["schemas"]["ShellSnapshotFrame"] | components["schemas"]["ShellDeltaFrame"] | components["schemas"]["NodeStatusFrame"] | components["schemas"]["SessionSnapshotFrame"] | components["schemas"]["SessionEventsFrame"] | components["schemas"]["SessionResyncRequiredFrame"];
+        WSServerFrame: components["schemas"]["ShellSnapshotFrame"] | components["schemas"]["ShellDeltaFrame"] | components["schemas"]["NodeStatusFrame"] | components["schemas"]["SessionSnapshotFrame"] | components["schemas"]["SessionHistoryFrame"] | components["schemas"]["SessionEventsFrame"] | components["schemas"]["SessionResyncRequiredFrame"] | components["schemas"]["SessionSubscriptionErrorFrame"];
         ShellSnapshotFrame: {
             /**
              * @description discriminator enum property added by openapi-typescript
@@ -749,6 +780,31 @@ export interface components {
             seq: number;
             state: components["schemas"]["SessionSnapshotState"];
         };
+        /** @description Ordered initial session data. The first page carries session metadata. Commit the cursor after the terminal page and acknowledge each accepted page. */
+        SessionHistoryFrame: {
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            type: "session.history";
+            subId: string;
+            nodeId: string;
+            sessionId: string;
+            nodeEpoch: string;
+            /** Format: int64 */
+            index: number;
+            /** Format: int64 */
+            baseSeq: number;
+            /** Format: int64 */
+            seq: number;
+            done: boolean;
+            session?: components["schemas"]["Session"];
+            streams?: components["schemas"]["Stream"][];
+            events?: components["schemas"]["StreamEvent"][];
+            queue?: components["schemas"]["QueuedMessage"][];
+            dialogs?: components["schemas"]["Dialog"][];
+            projects?: components["schemas"]["ProjectRef"][];
+        };
         SessionEventsFrame: {
             /**
              * @description discriminator enum property added by openapi-typescript
@@ -760,6 +816,17 @@ export interface components {
             sessionId: string;
             nodeEpoch: string;
             events: components["schemas"]["StreamEvent"][];
+        };
+        SessionSubscriptionErrorFrame: {
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            type: "session.subscription_error";
+            subId: string;
+            nodeId: string;
+            sessionId: string;
+            code: components["schemas"]["ErrorCode"];
         };
         SessionResyncRequiredFrame: {
             /**
@@ -819,7 +886,7 @@ export interface components {
                 "application/json": components["schemas"]["ErrorResponse"];
             };
         };
-        /** @description Upload exceeds configured size limit */
+        /** @description Request exceeds the configured size limit */
         PayloadTooLarge: {
             headers: {
                 [name: string]: unknown;
@@ -925,6 +992,7 @@ export interface operations {
             };
             400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
+            404: components["responses"]["NotFound"];
             409: components["responses"]["Conflict"];
             502: components["responses"]["PeerOutcomeUncertain"];
             503: components["responses"]["NodeOffline"];
@@ -1028,6 +1096,7 @@ export interface operations {
             401: components["responses"]["Unauthorized"];
             404: components["responses"]["NotFound"];
             409: components["responses"]["Conflict"];
+            413: components["responses"]["PayloadTooLarge"];
             502: components["responses"]["PeerOutcomeUncertain"];
             503: components["responses"]["NodeOffline"];
         };
@@ -1097,6 +1166,7 @@ export interface operations {
             401: components["responses"]["Unauthorized"];
             404: components["responses"]["NotFound"];
             409: components["responses"]["Conflict"];
+            413: components["responses"]["PayloadTooLarge"];
             502: components["responses"]["PeerOutcomeUncertain"];
             503: components["responses"]["NodeOffline"];
         };
@@ -1155,6 +1225,36 @@ export interface operations {
             };
             401: components["responses"]["Unauthorized"];
             404: components["responses"]["NotFound"];
+            502: components["responses"]["PeerOutcomeUncertain"];
+            503: components["responses"]["NodeOffline"];
+        };
+    };
+    restartSession: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Target node ID or alias `local` */
+                nodeId: components["parameters"]["NodeId"];
+                /** @description Session ID */
+                id: components["parameters"]["SessionId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Replacement process started */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AckResponse"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
             502: components["responses"]["PeerOutcomeUncertain"];
             503: components["responses"]["NodeOffline"];
         };

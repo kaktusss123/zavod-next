@@ -67,7 +67,26 @@ type rawEnvelope struct {
 	Method  string          `json:"method,omitempty"`
 	Params  json.RawMessage `json:"params,omitempty"`
 	Result  json.RawMessage `json:"result,omitempty"`
-	Error   *RPCError       `json:"error,omitempty"`
+	Error   json.RawMessage `json:"error,omitempty"`
+}
+
+func (env rawEnvelope) response() (rpcResponse, error) {
+	hasResult, hasError := len(env.Result) != 0, len(env.Error) != 0
+	if hasResult == hasError {
+		return rpcResponse{}, errors.New("JSON-RPC response must contain exactly one of result or error")
+	}
+	if hasResult {
+		return rpcResponse{result: env.Result}, nil
+	}
+	var rpcErr struct {
+		Code    *int            `json:"code"`
+		Message *string         `json:"message"`
+		Data    json.RawMessage `json:"data"`
+	}
+	if err := json.Unmarshal(env.Error, &rpcErr); err != nil || rpcErr.Code == nil || rpcErr.Message == nil {
+		return rpcResponse{}, errors.New("JSON-RPC error must contain an integer code and a string message")
+	}
+	return rpcResponse{rpcErr: &RPCError{Code: *rpcErr.Code, Message: *rpcErr.Message, Data: rpcErr.Data}}, nil
 }
 
 // NormalizeIDKey converts a JSON-RPC id (number or string) to a canonical string key.
@@ -79,13 +98,13 @@ func NormalizeIDKey(raw json.RawMessage) (string, bool) {
 	if trimmed[0] == '"' {
 		var s string
 		if err := json.Unmarshal(trimmed, &s); err == nil {
-			return s, true
+			return "string:" + s, true
 		}
 	}
 	if n, err := strconv.ParseInt(string(trimmed), 10, 64); err == nil {
 		return strconv.FormatInt(n, 10), true
 	}
-	return string(trimmed), true
+	return "", false
 }
 
 // ReadNDJSONFrame reads a single newline-delimited frame bounded by maxBytes.

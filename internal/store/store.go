@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
@@ -82,9 +83,11 @@ func WithClock(fn func() time.Time) Option {
 
 // Store is the SQLite WAL persistence adapter implementing domain.Store and domain.AuthPeerStore.
 type Store struct {
-	writer  *sql.DB
-	readers *sql.DB
-	clock   func() time.Time
+	writer            *sql.DB
+	readers           *sql.DB
+	historyReaders    *sql.DB
+	historySpoolBytes atomic.Int64
+	clock             func() time.Time
 }
 
 // Open opens a SQLite WAL database with separated 1-writer and N-reader pools,
@@ -153,12 +156,27 @@ func Open(ctx context.Context, path string, opts ...Option) (*Store, error) {
 	}
 
 	s.readers = readerDB
+	historyReaders, err := sql.Open("sqlite", readerDSN)
+	if err != nil {
+		_ = s.Close()
+		return nil, fmt.Errorf("open history reader db: %w", err)
+	}
+	// Reserve ordinary read capacity while histories capture their baseline
+	// or read event pages. Acknowledgements never hold these connections.
+	historyReaders.SetMaxOpenConns(2)
+	historyReaders.SetMaxIdleConns(2)
+	s.historyReaders = historyReaders
 	return s, nil
 }
 
-// Close closes both reader and writer connection pools.
+// Close closes all SQLite connection pools.
 func (s *Store) Close() error {
 	var errs []error
+	if s.historyReaders != nil {
+		if err := s.historyReaders.Close(); err != nil {
+			errs = append(errs, fmt.Errorf("close history readers: %w", err))
+		}
+	}
 	if s.readers != nil {
 		if err := s.readers.Close(); err != nil {
 			errs = append(errs, fmt.Errorf("close readers: %w", err))

@@ -21,6 +21,7 @@ func (e *Engine) RespondDialog(ctx context.Context, cmd domain.RespondDialogCmd)
 		bodyHash = computeBodyHash(cmd.AnswerJSON)
 	}
 
+	e.commitPublishMu.Lock()
 	lease, err := e.store.BeginDialogAnswer(ctx, domain.BeginDialogAnswerReq{
 		CommandID:  cmd.CommandID,
 		BodyHash:   bodyHash,
@@ -30,32 +31,43 @@ func (e *Engine) RespondDialog(ctx context.Context, cmd domain.RespondDialogCmd)
 		AnswerJSON: cmd.AnswerJSON,
 	})
 	if err != nil {
+		e.commitPublishMu.Unlock()
 		return domain.RespondDialogResult{}, err
 	}
 	if lease.Replayed {
+		e.commitPublishMu.Unlock()
 		return decodeDialogReplay(cmd.CommandID, cmd.RequestID, lease), nil
 	}
 	if lease.Event != nil {
-		e.publishSessionAndShell(ctx, *lease.Event, nil)
+		pubCtx, cancelPub := newFinalizationContext()
+		e.publishSessionAndShell(pubCtx, *lease.Event, nil)
+		cancelPub()
 	}
+	rt := e.getOrCreateRuntime(cmd.SessionID)
+	rt.mu.Lock()
+	ds := rt.driverSession
+	launchID := rt.activeLaunchID
+	stopGen := rt.stopGen
+	blocked := rt.deleted || rt.stopping
+	rt.mu.Unlock()
+	e.commitPublishMu.Unlock()
 
 	if err := e.hitFailpoint(ctx, FailpointBeforeDriverDialog, cmd.SessionID); err != nil {
 		return domain.RespondDialogResult{}, err
 	}
 
-	rt := e.getOrCreateRuntime(cmd.SessionID)
-	rt.mu.Lock()
-	ds := rt.driverSession
-	launchID := rt.activeLaunchID
-	blocked := rt.deleted || rt.stopping
-	rt.mu.Unlock()
-
 	if blocked || ds == nil || launchID == 0 {
-		finEv, finErr := e.store.FinishDialogAnswer(ctx, cmd.RequestID, lease.Attempt.AttemptID, domain.DialogStateFailed, "no_active_process")
+		finCtx, cancelFin := newFinalizationContext()
+		defer cancelFin()
+
+		e.commitPublishMu.Lock()
+		finEv, finErr := e.store.FinishDialogAnswer(finCtx, cmd.RequestID, lease.Attempt.AttemptID, domain.DialogStateFailed, "no_active_process")
 		if finErr != nil {
+			e.commitPublishMu.Unlock()
 			return domain.RespondDialogResult{}, finErr
 		}
-		e.publishSessionAndShell(ctx, finEv, nil)
+		e.publishSessionAndShell(finCtx, finEv, nil)
+		e.commitPublishMu.Unlock()
 		return domain.RespondDialogResult{
 			CommandID:         cmd.CommandID,
 			RequestID:         cmd.RequestID,
@@ -66,18 +78,12 @@ func (e *Engine) RespondDialog(ctx context.Context, cmd domain.RespondDialogCmd)
 		}, nil
 	}
 
-	guard := domain.DeliveryGuard{
-		LaunchAttemptID:   launchID,
-		DeliveryAttemptID: lease.Attempt.AttemptID,
-		BeforeWrite: func() error {
-			rt.mu.Lock()
-			defer rt.mu.Unlock()
-			if rt.deleted || rt.stopping || rt.activeLaunchID != launchID {
-				return domain.ErrLaunchSuperseded
-			}
-			return nil
-		},
-	}
+	guard := e.deliveryGuard(rt, launchID, lease.Attempt.AttemptID, func() error {
+		if rt.deleted || rt.stopping || rt.activeLaunchID != launchID || rt.stopGen != stopGen {
+			return domain.ErrLaunchSuperseded
+		}
+		return nil
+	})
 
 	outcome := ds.RespondDialog(ctx, cmd.RequestID, cmd.AnswerJSON, guard)
 
@@ -88,8 +94,13 @@ func (e *Engine) RespondDialog(ctx context.Context, cmd domain.RespondDialogCmd)
 	deliveryState := normalizeDeliveryState(outcome.State)
 	dialogState := mapDeliveryToDialogState(deliveryState)
 
-	finEv, err := e.store.FinishDialogAnswer(ctx, cmd.RequestID, lease.Attempt.AttemptID, dialogState, outcome.ErrorCode)
+	finCtx, cancelFin := newFinalizationContext()
+	defer cancelFin()
+
+	e.commitPublishMu.Lock()
+	finEv, err := e.store.FinishDialogAnswer(finCtx, cmd.RequestID, lease.Attempt.AttemptID, dialogState, outcome.ErrorCode)
 	if err != nil {
+		e.commitPublishMu.Unlock()
 		return domain.RespondDialogResult{}, err
 	}
 
@@ -98,19 +109,17 @@ func (e *Engine) RespondDialog(ctx context.Context, cmd domain.RespondDialogCmd)
 	resumeRunning := dialogState == domain.DialogStateAnswered &&
 		len(rt.openDialogs) == 0 &&
 		rt.status == domain.SessionStatusWaitingInput &&
-		!rt.stopping && !rt.deleted
+		!rt.stopping && !rt.deleted && rt.activeLaunchID == launchID
 	if resumeRunning {
 		rt.status = domain.SessionStatusRunning
 	}
 	rt.mu.Unlock()
 
-	e.publishSessionAndShell(ctx, finEv, nil)
-
+	e.publishSessionAndShell(finCtx, finEv, nil)
 	if resumeRunning {
-		if updated, statusEv, uErr := e.store.UpdateSessionRuntime(ctx, cmd.SessionID, domain.SessionStatusRunning, nil); uErr == nil {
-			e.publishSessionAndShell(ctx, statusEv, &updated)
-		}
+		_, _, _ = e.updateSessionRuntimeLocked(finCtx, cmd.SessionID, domain.SessionStatusRunning)
 	}
+	e.commitPublishMu.Unlock()
 
 	return domain.RespondDialogResult{
 		CommandID:         cmd.CommandID,
