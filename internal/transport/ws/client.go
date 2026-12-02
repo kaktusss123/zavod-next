@@ -26,11 +26,12 @@ const (
 )
 
 type peerShellState struct {
-	phase    peerShellPhase
-	initGen  uint64
-	epoch    string
-	lastSeq  int64
-	buffered []domain.ShellDelta
+	phase       peerShellPhase
+	initGen     uint64
+	epoch       string
+	lastSeq     int64
+	buffered    []domain.ShellDelta
+	retryCancel context.CancelFunc
 }
 
 type resyncHint struct {
@@ -278,6 +279,11 @@ func (c *client) stopAllSubscriptions() {
 
 	c.peerShellMu.Lock()
 	c.peerShellActive = false
+	for _, st := range c.peerShells {
+		if st != nil && st.retryCancel != nil {
+			st.retryCancel()
+		}
+	}
 	c.peerShells = nil
 	c.peerShellMu.Unlock()
 }

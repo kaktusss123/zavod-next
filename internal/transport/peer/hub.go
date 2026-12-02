@@ -345,6 +345,20 @@ func (h *Hub) servePeerConn(ctx context.Context, conn *websocket.Conn, peerRecor
 		return
 	}
 	if err := pc.writeEnvelopeLocked(ctx, Envelope{Type: FrameHelloAck, Payload: ackPayload}); err != nil {
+		h.mu.Lock()
+		if h.peers[peerRecord.PeerID] == pc {
+			if !h.closed && !pc.isClosed() && prev != nil {
+				if prevInfo, ok := prev.snapshotIfOpen(); ok {
+					h.peers[peerRecord.PeerID] = prev
+					h.lastInfo[peerRecord.PeerID] = prevInfo
+				} else {
+					delete(h.peers, peerRecord.PeerID)
+				}
+			} else {
+				delete(h.peers, peerRecord.PeerID)
+			}
+		}
+		h.mu.Unlock()
 		pc.closeWithReason(websocket.StatusInternalError, "hello ack write failed", false)
 		pc.writeMu.Unlock()
 		return

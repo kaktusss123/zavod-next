@@ -62,6 +62,15 @@ func (pc *peerConn) nodeInfoSnapshot() domain.NodeInfo {
 	return pc.info
 }
 
+func (pc *peerConn) snapshotIfOpen() (domain.NodeInfo, bool) {
+	pc.mu.Lock()
+	defer pc.mu.Unlock()
+	if pc.closed {
+		return domain.NodeInfo{}, false
+	}
+	return pc.info, true
+}
+
 func (pc *peerConn) registerPendingRPC(reqID string, ch chan rpcResult) bool {
 	pc.mu.Lock()
 	defer pc.mu.Unlock()

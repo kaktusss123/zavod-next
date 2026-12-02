@@ -86,12 +86,12 @@ func pairNodeViaHTTP(t *testing.T, hubBaseURL, nodeID, name string) string {
 	return joined.Credential
 }
 
-// TestTwoNodeOpenFeedRecoveryF2 verifies the end-to-end F2 requirement:
+// TestTwoNodeOpenFeedRecovery verifies end-to-end open-feed recovery across peer tunnel drops:
 // One open browser WS on Hub subscribed to shell + session(work-mac, S) ->
 // ONLY work-mac peer tunnel drops -> offline turn + queue edit execute locally on work-mac ->
 // work-mac peer tunnel reconnects -> the SAME browser WS WITHOUT reconnecting receives
 // updated shell.snapshot AND updated session.snapshot containing both the new turn and edited queue.
-func TestTwoNodeOpenFeedRecoveryF2(t *testing.T) {
+func TestTwoNodeOpenFeedRecovery(t *testing.T) {
 	hubNode := newTestNode(t, "home-vm", "Home VM", domain.NodeRoleHub)
 	workNode := newTestNode(t, "work-mac", "Work Mac", domain.NodeRoleNode)
 
@@ -225,13 +225,13 @@ func TestTwoNodeOpenFeedRecoveryF2(t *testing.T) {
 	var subSessFrame api.WSClientFrame
 	_ = subSessFrame.FromSubscribeSessionFrame(api.SubscribeSessionFrame{
 		Type:      api.SubscribeSessionFrameTypeSubscribeSession,
-		SubId:     "sub-f2",
+		SubId:     "sub-recovery",
 		NodeId:    "work-mac",
 		SessionId: sessionID,
 	})
 	writeWSClientFrame(t, browserWS, subSessFrame)
 
-	// Wait for initial shell.snapshot(work-mac) and session.snapshot(sub-f2).
+	// Wait for initial shell.snapshot(work-mac) and session.snapshot(sub-recovery).
 	var initialShellSeq int64
 	var gotInitialShell, gotInitialSession bool
 	deadlineCtx, cancelDeadline := context.WithTimeout(context.Background(), 5*time.Second)
@@ -251,7 +251,7 @@ func TestTwoNodeOpenFeedRecoveryF2(t *testing.T) {
 			}
 		case "session.snapshot":
 			sf, _ := frame.AsSessionSnapshotFrame()
-			if sf.SubId == "sub-f2" && sf.NodeId == "work-mac" && sf.SessionId == sessionID {
+			if sf.SubId == "sub-recovery" && sf.NodeId == "work-mac" && sf.SessionId == sessionID {
 				gotInitialSession = true
 				if len(sf.State.Queue) != 1 || sf.State.Queue[0].Text != "draft A" {
 					t.Fatalf("unexpected initial queue: %+v", sf.State.Queue)
@@ -344,7 +344,7 @@ func TestTwoNodeOpenFeedRecoveryF2(t *testing.T) {
 	// On the SAME browser WS WITHOUT reconnecting or resending subscribe frames, we must receive:
 	// 1. node.status(work-mac, online)
 	// 2. refreshed shell.snapshot(work-mac) with seq > initialShellSeq
-	// 3. refreshed session.snapshot(sub-f2, work-mac, S) with office turn + edited queued message!
+	// 3. refreshed session.snapshot(sub-recovery, work-mac, S) with office turn + edited queued message!
 	var gotOnline, gotRefreshedShell, gotRefreshedSession bool
 	recoverCtx, cancelRecover := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancelRecover()
@@ -352,7 +352,7 @@ func TestTwoNodeOpenFeedRecoveryF2(t *testing.T) {
 	for !gotOnline || !gotRefreshedShell || !gotRefreshedSession {
 		disc, frame, err := readWSServerFrame(recoverCtx, browserWS)
 		if err != nil {
-			t.Fatalf("wait F2 recovery frames (online=%v shell=%v session=%v): %v", gotOnline, gotRefreshedShell, gotRefreshedSession, err)
+			t.Fatalf("wait recovery frames (online=%v shell=%v session=%v): %v", gotOnline, gotRefreshedShell, gotRefreshedSession, err)
 		}
 		switch disc {
 		case "node.status":
@@ -367,7 +367,7 @@ func TestTwoNodeOpenFeedRecoveryF2(t *testing.T) {
 			}
 		case "session.snapshot":
 			sf, _ := frame.AsSessionSnapshotFrame()
-			if sf.SubId != "sub-f2" || sf.NodeId != "work-mac" || sf.SessionId != sessionID {
+			if sf.SubId != "sub-recovery" || sf.NodeId != "work-mac" || sf.SessionId != sessionID {
 				continue
 			}
 			hasOfficeUser := false
@@ -393,7 +393,7 @@ func TestTwoNodeOpenFeedRecoveryF2(t *testing.T) {
 		}
 	}
 
-	// Verify live streaming continues on the SAME sub-f2 after recovery!
+	// Verify live streaming continues on the SAME sub-recovery after recovery!
 	newTitle := "Post-Reconnect Title"
 	if _, err := workNode.engine.PatchSession(context.Background(), domain.PatchSessionCmd{
 		SessionID: sessionID,
@@ -411,7 +411,7 @@ func TestTwoNodeOpenFeedRecoveryF2(t *testing.T) {
 		}
 		if disc == "session.events" {
 			ef, _ := frame.AsSessionEventsFrame()
-			if ef.SubId == "sub-f2" && len(ef.Events) > 0 {
+			if ef.SubId == "sub-recovery" && len(ef.Events) > 0 {
 				if sp, err := ef.Events[0].Payload.AsSessionEventPayload(); err == nil && sp.Session != nil && sp.Session.Title == newTitle {
 					break
 				}
@@ -661,22 +661,34 @@ func TestSlowBrowserWSBackpressureDoesNotBlockFastClient(t *testing.T) {
 		t.Fatal("fast client stalled or missed final marker")
 	}
 
-	// Slow client MUST receive an explicit server-side WebSocket close frame (NOT test context timeout).
+	// Slow client MUST receive explicit backpressure notification and server-side
+	// StatusPolicyViolation close frame with reason "backpressure" (NOT test context timeout).
 	slowCtx, cancelSlow := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancelSlow()
-	var closeErr error
+	var (
+		gotBackpressureResync bool
+		closeErr              error
+	)
 	for {
-		_, _, err := readWSServerFrame(slowCtx, slowWS)
+		disc, frame, err := readWSServerFrame(slowCtx, slowWS)
 		if err != nil {
 			closeErr = err
 			break
+		}
+		if disc == "session.resync_required" {
+			if rf, rErr := frame.AsSessionResyncRequiredFrame(); rErr == nil && rf.Reason == api.ResyncReasonBackpressure {
+				gotBackpressureResync = true
+			}
 		}
 	}
 	if errors.Is(closeErr, context.DeadlineExceeded) {
 		t.Fatalf("slow WS client timed out instead of being closed by server: %v", closeErr)
 	}
-	if status := websocket.CloseStatus(closeErr); status == -1 {
-		t.Fatalf("expected server WebSocket close frame (CloseStatus != -1), got err=%v", closeErr)
+	if status := websocket.CloseStatus(closeErr); status != websocket.StatusPolicyViolation || !strings.Contains(closeErr.Error(), "backpressure") {
+		t.Fatalf("expected server close with StatusPolicyViolation and reason backpressure, got status=%v err=%v (gotBackpressureResync=%v)", status, closeErr, gotBackpressureResync)
+	}
+	if !gotBackpressureResync {
+		t.Fatalf("expected slow WS client to receive session.resync_required(reason=backpressure) before close, closeErr=%v", closeErr)
 	}
 }
 
@@ -881,11 +893,11 @@ func TestHTTPRestLocalAliasAndSPAFallback(t *testing.T) {
 	}
 }
 
-// TestPeerClientAutoReconnectWithIdleSessionSubF10 verifies F10:
-// A single running peer.Client.Run(ctx) with an active idle session subscription (0 new events)
-// must NOT deadlock in connectAndServe when the Hub drops the tunnel; the SAME Client.Run must
-// automatically reconnect and restore event delivery on the same open browser WS.
-func TestPeerClientAutoReconnectWithIdleSessionSubF10(t *testing.T) {
+// TestPeerClientAutoReconnectWithIdleSessionSub verifies that a single running
+// peer.Client.Run(ctx) with an active idle session subscription (0 new events)
+// does NOT deadlock in connectAndServe when the Hub drops the tunnel; the SAME Client.Run
+// automatically reconnects and restores event delivery on the same open browser WS.
+func TestPeerClientAutoReconnectWithIdleSessionSub(t *testing.T) {
 	hubNode := newTestNode(t, "home-vm", "Home VM", domain.NodeRoleHub)
 	workNode := newTestNode(t, "work-mac", "Work Mac", domain.NodeRoleNode)
 
@@ -934,7 +946,7 @@ func TestPeerClientAutoReconnectWithIdleSessionSubF10(t *testing.T) {
 
 	// Create session S on work-mac.
 	status, createRaw := httpJSON(t, http.MethodPost, hubHTTP.URL+"/api/nodes/work-mac/sessions", map[string]string{
-		"Idempotency-Key": "cmd-f10-create",
+		"Idempotency-Key": "cmd-idle-sub-create",
 	}, map[string]any{
 		"title":   "Idle Sub Session",
 		"harness": "codex",
@@ -953,7 +965,7 @@ func TestPeerClientAutoReconnectWithIdleSessionSubF10(t *testing.T) {
 	var subSessFrame api.WSClientFrame
 	_ = subSessFrame.FromSubscribeSessionFrame(api.SubscribeSessionFrame{
 		Type:      api.SubscribeSessionFrameTypeSubscribeSession,
-		SubId:     "sub-f10",
+		SubId:     "sub-idle",
 		NodeId:    "work-mac",
 		SessionId: sessionID,
 	})
@@ -968,7 +980,7 @@ func TestPeerClientAutoReconnectWithIdleSessionSubF10(t *testing.T) {
 		}
 		if disc == "session.snapshot" {
 			sf, _ := frame.AsSessionSnapshotFrame()
-			if sf.SubId == "sub-f10" && sf.SessionId == sessionID {
+			if sf.SubId == "sub-idle" && sf.SessionId == sessionID {
 				break
 			}
 		}
@@ -1000,14 +1012,14 @@ func TestPeerClientAutoReconnectWithIdleSessionSubF10(t *testing.T) {
 			}
 		case "session.snapshot":
 			sf, _ := frame.AsSessionSnapshotFrame()
-			if sawOnline && sf.SubId == "sub-f10" && sf.SessionId == sessionID {
+			if sawOnline && sf.SubId == "sub-idle" && sf.SessionId == sessionID {
 				sawRefreshedSnap = true
 			}
 		}
 	}
 
-	// Emit a new event on work-mac and verify the SAME open browser WS receives it on sub-f10.
-	updatedTitle := "Recovered F10 Title"
+	// Emit a new event on work-mac and verify the SAME open browser WS receives it on sub-idle.
+	updatedTitle := "Recovered Idle Sub Title"
 	if _, err := workNode.engine.PatchSession(context.Background(), domain.PatchSessionCmd{
 		SessionID: sessionID,
 		Title:     &updatedTitle,
@@ -1024,7 +1036,7 @@ func TestPeerClientAutoReconnectWithIdleSessionSubF10(t *testing.T) {
 		}
 		if disc == "session.events" {
 			ef, _ := frame.AsSessionEventsFrame()
-			if ef.SubId == "sub-f10" && len(ef.Events) > 0 {
+			if ef.SubId == "sub-idle" && len(ef.Events) > 0 {
 				if sp, err := ef.Events[0].Payload.AsSessionEventPayload(); err == nil && sp.Session != nil && sp.Session.Title == updatedTitle {
 					break
 				}
@@ -1033,10 +1045,10 @@ func TestPeerClientAutoReconnectWithIdleSessionSubF10(t *testing.T) {
 	}
 }
 
-// TestRemoteShellDeltaBufferedDuringSnapshotFetchF11 verifies F11 end-to-end:
+// TestRemoteShellDeltaBufferedDuringSnapshotFetch verifies end-to-end two-phase shell buffering:
 // A remote node's shell.delta arriving while Hub is executing FetchShellSnapshot
 // is NOT lost and arrives on the browser WS strictly AFTER shell.snapshot.
-func TestRemoteShellDeltaBufferedDuringSnapshotFetchF11(t *testing.T) {
+func TestRemoteShellDeltaBufferedDuringSnapshotFetch(t *testing.T) {
 	hubNode := newTestNode(t, "home-vm", "Home VM", domain.NodeRoleHub)
 	workNode := newTestNode(t, "work-mac", "Work Mac", domain.NodeRoleNode)
 
@@ -1143,7 +1155,7 @@ func TestRemoteShellDeltaBufferedDuringSnapshotFetchF11(t *testing.T) {
 
 	// While FetchShellSnapshot is paused, create a session on work-mac so a live shell.delta arrives at Hub!
 	created, err := workNode.engine.CreateSession(context.Background(), domain.CreateSessionCmd{
-		CommandID: "cmd-f11-mid-fetch",
+		CommandID: "cmd-mid-fetch-delta",
 		Title:     "Mid-Fetch Delta Session",
 		Harness:   "codex",
 	})
@@ -1203,10 +1215,10 @@ func TestRemoteShellDeltaBufferedDuringSnapshotFetchF11(t *testing.T) {
 	}
 }
 
-// TestBrowserWSOriginCheckF13 verifies F13:
+// TestBrowserWSOriginCheck verifies WebSocket Origin enforcement:
 // /api/ws rejects cross-origin browser requests with HTTP 403 even on 127.0.0.1 and --trusted-lan,
 // while permitting same-origin, non-browser (empty Origin), and explicitly configured AllowedOrigins.
-func TestBrowserWSOriginCheckF13(t *testing.T) {
+func TestBrowserWSOriginCheck(t *testing.T) {
 	dialWithOrigin := func(t *testing.T, baseURL, origin string) (*websocket.Conn, *http.Response, error) {
 		t.Helper()
 		wsURL := "ws" + baseURL[len("http"):] + "/api/ws"
@@ -1220,7 +1232,7 @@ func TestBrowserWSOriginCheckF13(t *testing.T) {
 	}
 
 	t.Run("default loopback rejects evil origin and allows same-origin and empty origin", func(t *testing.T) {
-		node := newTestNode(t, "local-f13-a", "Local", domain.NodeRoleLocal)
+		node := newTestNode(t, "local-origin-a", "Local", domain.NodeRoleLocal)
 		srv, err := transport.NewServer(transport.Config{
 			Engine:    node.engine,
 			AuthStore: node.store,
@@ -1258,7 +1270,7 @@ func TestBrowserWSOriginCheckF13(t *testing.T) {
 	})
 
 	t.Run("trusted-lan still rejects evil origin with 403", func(t *testing.T) {
-		node := newTestNode(t, "local-f13-b", "Local", domain.NodeRoleLocal)
+		node := newTestNode(t, "local-origin-b", "Local", domain.NodeRoleLocal)
 		srv, err := transport.NewServer(transport.Config{
 			Engine:     node.engine,
 			AuthStore:  node.store,
@@ -1282,7 +1294,7 @@ func TestBrowserWSOriginCheckF13(t *testing.T) {
 	})
 
 	t.Run("AllowedOrigins permits configured origin and still rejects others", func(t *testing.T) {
-		node := newTestNode(t, "local-f13-c", "Local", domain.NodeRoleLocal)
+		node := newTestNode(t, "local-origin-c", "Local", domain.NodeRoleLocal)
 		srv, err := transport.NewServer(transport.Config{
 			Engine:         node.engine,
 			AuthStore:      node.store,
@@ -1312,13 +1324,13 @@ func TestBrowserWSOriginCheckF13(t *testing.T) {
 	})
 }
 
-// TestPeerRevokeRaceAndHelloAckOrderingF14 verifies F14:
+// TestPeerRevokeRaceAndHelloAckOrdering verifies peer registration and revocation invariants:
 // 1. RevokePeer between HTTP upgrade and hello prevents peer publication and closes connection with StatusPolicyViolation.
 // 2. hello.ack always arrives before any RPC frame on the tunnel.
 // 3. Out-of-band SQLite peer revocation disconnects an active tunnel on the next keepalive tick.
-func TestPeerRevokeRaceAndHelloAckOrderingF14(t *testing.T) {
+func TestPeerRevokeRaceAndHelloAckOrdering(t *testing.T) {
 	t.Run("revoke between HTTP upgrade and hello prevents registration", func(t *testing.T) {
-		hubNode := newTestNode(t, "home-f14-a", "Home VM", domain.NodeRoleHub)
+		hubNode := newTestNode(t, "home-revoke-a", "Home VM", domain.NodeRoleHub)
 		hubSrv, err := transport.NewServer(transport.Config{
 			Engine:    hubNode.engine,
 			AuthStore: hubNode.store,
@@ -1375,7 +1387,7 @@ func TestPeerRevokeRaceAndHelloAckOrderingF14(t *testing.T) {
 			}
 		}
 		st, _ := httpJSON(t, http.MethodPost, hubHTTP.URL+"/api/nodes/work-race/sessions", map[string]string{
-			"Idempotency-Key": "cmd-f14-revoked",
+			"Idempotency-Key": "cmd-revoked-peer",
 		}, map[string]any{"harness": "codex"})
 		if st != http.StatusServiceUnavailable {
 			t.Fatalf("expected 503 node_offline for revoked peer, got %d", st)
@@ -1383,7 +1395,7 @@ func TestPeerRevokeRaceAndHelloAckOrderingF14(t *testing.T) {
 	})
 
 	t.Run("hello.ack arrives before any RPC frame", func(t *testing.T) {
-		hubNode := newTestNode(t, "home-f14-b", "Home VM", domain.NodeRoleHub)
+		hubNode := newTestNode(t, "home-revoke-b", "Home VM", domain.NodeRoleHub)
 		hubSrv, err := transport.NewServer(transport.Config{
 			Engine:    hubNode.engine,
 			AuthStore: hubNode.store,
@@ -1447,7 +1459,7 @@ func TestPeerRevokeRaceAndHelloAckOrderingF14(t *testing.T) {
 	})
 
 	t.Run("out-of-band SQLite revocation drops active tunnel on keepalive", func(t *testing.T) {
-		hubNode := newTestNode(t, "home-f14-c", "Home VM", domain.NodeRoleHub)
+		hubNode := newTestNode(t, "home-revoke-c", "Home VM", domain.NodeRoleHub)
 		hubSrv, err := transport.NewServer(transport.Config{
 			Engine:           hubNode.engine,
 			AuthStore:        hubNode.store,
