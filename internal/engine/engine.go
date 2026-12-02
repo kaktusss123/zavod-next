@@ -31,6 +31,8 @@ type sessionRuntime struct {
 	deleted     bool
 
 	turnActive   bool
+	claiming     bool
+	claimDone    chan struct{}
 	dispatching  bool
 	queuePending bool
 

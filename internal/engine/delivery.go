@@ -196,7 +196,17 @@ func (e *Engine) submitDirectSend(ctx context.Context, cmd domain.SubmitInputCmd
 				return domain.SubmitInputResult{}, ctx.Err()
 			}
 		}
-		busy := rt.stopping || rt.turnActive ||
+		if rt.claiming && rt.claimDone != nil {
+			claimCh := rt.claimDone
+			rt.mu.Unlock()
+			select {
+			case <-claimCh:
+				continue
+			case <-ctx.Done():
+				return domain.SubmitInputResult{}, ctx.Err()
+			}
+		}
+		busy := rt.stopping || rt.turnActive || rt.claiming ||
 			sess.Status == domain.SessionStatusRunning ||
 			sess.Status == domain.SessionStatusStopping ||
 			sess.Status == domain.SessionStatusWaitingInput

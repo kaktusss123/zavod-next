@@ -142,7 +142,11 @@ func (k *UnixProcessKiller) KillProcessGroup(ctx context.Context, lease domain.R
 		return err
 	}
 
-	deadline := time.NewTimer(k.grace)
+	grace := k.grace
+	if grace <= 0 {
+		grace = defaultKillGraceTimeout
+	}
+	deadline := time.NewTimer(grace)
 	defer deadline.Stop()
 	ticker := time.NewTicker(25 * time.Millisecond)
 	defer ticker.Stop()

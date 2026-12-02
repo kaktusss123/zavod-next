@@ -1,0 +1,1222 @@
+package integration_test
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"mime/multipart"
+	"net/http"
+	"net/http/httptest"
+	"net/textproto"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/coder/websocket"
+
+	"github.com/kaktusss123/zavod-next/internal/domain"
+	"github.com/kaktusss123/zavod-next/internal/driver/codex"
+	drivertransport "github.com/kaktusss123/zavod-next/internal/driver/transport"
+	"github.com/kaktusss123/zavod-next/internal/engine"
+	"github.com/kaktusss123/zavod-next/internal/gen/api"
+	"github.com/kaktusss123/zavod-next/internal/store"
+	"github.com/kaktusss123/zavod-next/internal/transport"
+	"github.com/kaktusss123/zavod-next/internal/workspace"
+)
+
+func TestMain(m *testing.M) {
+	drivertransport.MaybeRunWatchdog()
+	os.Exit(m.Run())
+}
+
+// TestHelperIntegrationCodexProcess simulates codex app-server over NDJSON stdio for real end-to-end integration tests.
+func TestHelperIntegrationCodexProcess(t *testing.T) {
+	scenario := os.Getenv("ZAVOD_INTEGRATION_CODEX_SCENARIO")
+	if scenario == "" {
+		return
+	}
+	runIntegrationFakeCodex(scenario)
+	os.Exit(0)
+}
+
+func runIntegrationFakeCodex(scenario string) {
+	logDir := os.Getenv("ZAVOD_INTEGRATION_CODEX_LOG_DIR")
+	releaseFile := os.Getenv("ZAVOD_INTEGRATION_RELEASE_FILE")
+
+	var logFile *os.File
+	if logDir != "" {
+		path := filepath.Join(logDir, fmt.Sprintf("proc-%d.jsonl", os.Getpid()))
+		if f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600); err == nil {
+			logFile = f
+			defer func() { _ = f.Close() }()
+		}
+	}
+
+	var outMu sync.Mutex
+	writeFrame := func(v any) {
+		raw, _ := json.Marshal(v)
+		outMu.Lock()
+		_, _ = os.Stdout.Write(append(raw, '\n'))
+		outMu.Unlock()
+	}
+	appendLog := func(line string) {
+		if logFile != nil {
+			_, _ = logFile.WriteString(line + "\n")
+			_ = logFile.Sync()
+		}
+	}
+
+	type rpcMsg struct {
+		ID     json.RawMessage `json:"id"`
+		Method string          `json:"method"`
+		Params json.RawMessage `json:"params"`
+		Result json.RawMessage `json:"result"`
+	}
+
+	reader := bufio.NewReaderSize(os.Stdin, 256*1024)
+	threadID := fmt.Sprintf("thread-int-%d", os.Getpid())
+	turnCount := 0
+	dialogResponses := 0
+
+	for {
+		line, err := reader.ReadBytes('\n')
+		if len(line) > 0 {
+			trimmed := strings.TrimRight(string(line), "\r\n")
+			appendLog(trimmed)
+
+			var msg rpcMsg
+			if json.Unmarshal(line, &msg) != nil {
+				continue
+			}
+
+			// Client response to server-initiated dialog request.
+			if msg.Method == "" && len(msg.ID) > 0 {
+				if scenario == "dialogs_and_parallel_id_collision" {
+					dialogResponses++
+					if dialogResponses == 3 {
+						writeFrame(map[string]any{
+							"method": "item/agentMessage/delta",
+							"params": map[string]any{
+								"threadId": threadID,
+								"turnId":   "native-dlg-turn",
+								"itemId":   "dlg-msg-1",
+								"delta":    "dialogs done",
+							},
+						})
+						writeFrame(map[string]any{
+							"method": "turn/completed",
+							"params": map[string]any{
+								"threadId": threadID,
+								"turn":     map[string]any{"id": "native-dlg-turn", "status": "completed"},
+							},
+						})
+					}
+				}
+				continue
+			}
+
+			switch msg.Method {
+			case "initialize":
+				writeFrame(map[string]any{
+					"id": msg.ID,
+					"result": map[string]any{
+						"userAgent":      "codex-fake/0.166.0",
+						"codexHome":      "/tmp/codex",
+						"platformFamily": "unix",
+						"platformOs":     "linux",
+					},
+				})
+			case "initialized":
+			case "thread/start", "thread/resume":
+				writeFrame(map[string]any{
+					"id": msg.ID,
+					"result": map[string]any{
+						"thread": map[string]any{"id": threadID},
+						"model":  "gpt-5.3-codex",
+					},
+				})
+			case "turn/start":
+				turnCount++
+				var p struct {
+					Input []struct {
+						Type string `json:"type"`
+						Text string `json:"text"`
+					} `json:"input"`
+				}
+				_ = json.Unmarshal(msg.Params, &p)
+				inputText := ""
+				for _, it := range p.Input {
+					if it.Type == "text" {
+						inputText = it.Text
+						break
+					}
+				}
+
+				switch scenario {
+				case "queue_and_native_turn_id":
+					nativeTurnID := fmt.Sprintf("native-turn-%d", turnCount)
+					writeFrame(map[string]any{
+						"id": msg.ID,
+						"result": map[string]any{
+							"turn": map[string]any{"id": nativeTurnID, "status": "inProgress"},
+						},
+					})
+					writeFrame(map[string]any{
+						"method": "turn/started",
+						"params": map[string]any{
+							"threadId": threadID,
+							"turn":     map[string]any{"id": nativeTurnID, "status": "inProgress"},
+						},
+					})
+					// Emit completion in a goroutine so Turn 1 can wait for releaseFile while stdin stays responsive.
+					go func(tid, txt string, num int) {
+						if num == 1 && releaseFile != "" {
+							deadline := time.Now().Add(5 * time.Second)
+							for time.Now().Before(deadline) {
+								if _, statErr := os.Stat(releaseFile); statErr == nil {
+									break
+								}
+								time.Sleep(10 * time.Millisecond)
+							}
+						}
+						writeFrame(map[string]any{
+							"method": "item/agentMessage/delta",
+							"params": map[string]any{
+								"threadId": threadID,
+								"turnId":   tid,
+								"itemId":   fmt.Sprintf("msg-%d", num),
+								"delta":    "echo: " + txt,
+							},
+						})
+						writeFrame(map[string]any{
+							"method": "turn/completed",
+							"params": map[string]any{
+								"threadId": threadID,
+								"turn":     map[string]any{"id": tid, "status": "completed"},
+							},
+						})
+					}(nativeTurnID, inputText, turnCount)
+
+				case "dialogs_and_parallel_id_collision":
+					nativeTurnID := "native-dlg-turn"
+					writeFrame(map[string]any{
+						"id": msg.ID,
+						"result": map[string]any{
+							"turn": map[string]any{"id": nativeTurnID, "status": "inProgress"},
+						},
+					})
+					writeFrame(map[string]any{
+						"method": "turn/started",
+						"params": map[string]any{
+							"threadId": threadID,
+							"turn":     map[string]any{"id": nativeTurnID, "status": "inProgress"},
+						},
+					})
+					// JSON-RPC id: 1 (identical across parallel sessions!) with custom availableDecisions.
+					writeFrame(map[string]any{
+						"id":     1,
+						"method": "item/commandExecution/requestApproval",
+						"params": map[string]any{
+							"threadId": threadID,
+							"turnId":   nativeTurnID,
+							"itemId":   "cmd-1",
+							"command":  "git status",
+							"availableDecisions": []any{
+								"accept",
+								map[string]any{
+									"acceptWithExecpolicyAmendment": map[string]any{
+										"execpolicy_amendment": []string{"git", "status"},
+									},
+								},
+								"decline",
+							},
+						},
+					})
+					// Permissions request approval.
+					writeFrame(map[string]any{
+						"id":     2,
+						"method": "item/permissions/requestApproval",
+						"params": map[string]any{
+							"threadId": threadID,
+							"turnId":   nativeTurnID,
+							"itemId":   "perm-1",
+							"permissions": map[string]any{
+								"network": map[string]any{"enabled": true},
+							},
+						},
+					})
+					// Tool requestUserInput with two required questions.
+					writeFrame(map[string]any{
+						"id":     3,
+						"method": "item/tool/requestUserInput",
+						"params": map[string]any{
+							"threadId": threadID,
+							"turnId":   nativeTurnID,
+							"itemId":   "ui-1",
+							"questions": []any{
+								map[string]any{"id": "q1", "question": "Mode?"},
+								map[string]any{"id": "q2", "question": "Note?"},
+							},
+						},
+					})
+				}
+			}
+		}
+		if err != nil {
+			return
+		}
+	}
+}
+
+func TestIntegrationHardening_QueueDispatchEmptyDoesNotCauseFalse409(t *testing.T) {
+	ctx := context.Background()
+	dataDir := t.TempDir()
+	drv := newScriptedDriver("codex")
+	st, eng, _ := newRealNodeStack(t, dataDir, drv, nil)
+	defer func() {
+		_ = eng.Shutdown(ctx)
+		_ = st.Close()
+	}()
+
+	created, err := eng.CreateSession(ctx, domain.CreateSessionCmd{
+		CommandID: "cmd-race-create",
+		Title:     "Direct Send After Turn Complete",
+		Harness:   "codex",
+	})
+	if err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+	sessID := created.Session.ID
+
+	// Repeatedly complete a turn (which triggers async empty queue dispatch) and immediately
+	// submit a direct send; claiming/claimDone must serialize cleanly without false 409 conflict.
+	for i := 1; i <= 25; i++ {
+		res, err := eng.SubmitInput(ctx, domain.SubmitInputCmd{
+			CommandID: fmt.Sprintf("cmd-race-send-%d", i),
+			SessionID: sessID,
+			Mode:      domain.InputModeSend,
+			Text:      fmt.Sprintf("turn %d", i),
+		})
+		if err != nil {
+			t.Fatalf("iteration %d SubmitInput failed (false 409?): %v", i, err)
+		}
+		if res.DeliveryState != domain.DeliveryStateDelivered {
+			t.Fatalf("iteration %d deliveryState = %q, want delivered", i, res.DeliveryState)
+		}
+		ds := drv.latestSession(sessID)
+		if err := ds.emitAssistantMessageAndComplete(ctx, fmt.Sprintf("t-%d", i), fmt.Sprintf("reply %d", i)); err != nil {
+			t.Fatalf("iteration %d complete turn: %v", i, err)
+		}
+		waitUntil(t, 3*time.Second, fmt.Sprintf("idle after iteration %d", i), func() bool {
+			s, gErr := st.GetSession(ctx, sessID)
+			return gErr == nil && s.Status == domain.SessionStatusIdle
+		})
+	}
+}
+
+func TestIntegrationHardeningF4_StopIdempotentResumeAndWaitingInputCrash(t *testing.T) {
+	ctx := context.Background()
+	dataDir := t.TempDir()
+
+	// Part A: CreateSession -> StopSession (no driver) -> repeat StopSession -> ResumeQueue -> Send succeeds without 409!
+	drv1 := newScriptedDriver("codex")
+	st1, eng1, _ := newRealNodeStack(t, dataDir, drv1, nil)
+
+	created, err := eng1.CreateSession(ctx, domain.CreateSessionCmd{
+		CommandID: "f4-create-a",
+		Title:     "F4 Stop Idle",
+		Harness:   "codex",
+	})
+	if err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+	sessA := created.Session.ID
+
+	if err := eng1.StopSession(ctx, sessA); err != nil {
+		t.Fatalf("first StopSession: %v", err)
+	}
+	if err := eng1.StopSession(ctx, sessA); err != nil {
+		t.Fatalf("second (idempotent) StopSession: %v", err)
+	}
+	if err := eng1.ResumeQueue(ctx, sessA); err != nil {
+		t.Fatalf("ResumeQueue: %v", err)
+	}
+	resSend, err := eng1.SubmitInput(ctx, domain.SubmitInputCmd{
+		CommandID: "f4-send-after-stop",
+		SessionID: sessA,
+		Mode:      domain.InputModeSend,
+		Text:      "works after stop and resume",
+	})
+	if err != nil {
+		t.Fatalf("SubmitInput after StopSession + ResumeQueue failed (409?): %v", err)
+	}
+	if resSend.DeliveryState != domain.DeliveryStateDelivered {
+		t.Fatalf("delivery state = %q, want delivered", resSend.DeliveryState)
+	}
+
+	// Part B: Session in waiting_input with an open pending dialog -> hard crash -> Engine.Start marks session interrupted and dialog expired!
+	createdB, err := eng1.CreateSession(ctx, domain.CreateSessionCmd{
+		CommandID: "f4-create-b",
+		Title:     "F4 Waiting Input Crash",
+		Harness:   "codex",
+	})
+	if err != nil {
+		t.Fatalf("CreateSession B: %v", err)
+	}
+	sessB := createdB.Session.ID
+
+	if _, err := eng1.SubmitInput(ctx, domain.SubmitInputCmd{
+		CommandID: "f4-turn-b",
+		SessionID: sessB,
+		Mode:      domain.InputModeSend,
+		Text:      "trigger approval",
+	}); err != nil {
+		t.Fatalf("SubmitInput B: %v", err)
+	}
+	dsB := drv1.latestSession(sessB)
+	if err := dsB.sink.OnDialogOpen(ctx, domain.Dialog{
+		RequestID:   "f4-dlg-pending",
+		SessionID:   sessB,
+		Kind:        "confirm",
+		SchemaJSON:  json.RawMessage(`{"type":"object","required":["decision"],"properties":{"decision":{"type":"string","enum":["accept","decline"]}}}`),
+		PayloadJSON: json.RawMessage(`{"command":"echo hi","availableDecisions":["accept","decline"]}`),
+	}); err != nil {
+		t.Fatalf("OnDialogOpen: %v", err)
+	}
+
+	waitUntil(t, 2*time.Second, "sessB waiting_input", func() bool {
+		s, gErr := st1.GetSession(ctx, sessB)
+		return gErr == nil && s.Status == domain.SessionStatusWaitingInput
+	})
+
+	// Simulate hard crash (close SQLite without calling eng1.Shutdown).
+	_ = st1.Close()
+
+	drv2 := newScriptedDriver("codex")
+	st2, eng2, _ := newRealNodeStack(t, dataDir, drv2, nil)
+	defer func() {
+		_ = eng2.Shutdown(ctx)
+		_ = st2.Close()
+	}()
+
+	snapB, err := st2.ReadSessionSnapshot(ctx, sessB)
+	if err != nil {
+		t.Fatalf("ReadSessionSnapshot after restart: %v", err)
+	}
+	if snapB.Session.Status != domain.SessionStatusInterrupted {
+		t.Fatalf("sessB status after waiting_input crash = %q, want interrupted", snapB.Session.Status)
+	}
+	var foundExpired bool
+	for _, d := range snapB.Dialogs {
+		if d.RequestID == "f4-dlg-pending" {
+			if d.State != domain.DialogStateExpired {
+				t.Fatalf("dialog f4-dlg-pending state = %q, want expired", d.State)
+			}
+			foundExpired = true
+		}
+		if d.State == domain.DialogStatePending {
+			t.Fatalf("expected 0 pending dialogs after crash recovery, found %+v", d)
+		}
+	}
+	if !foundExpired {
+		t.Fatalf("expected dialog f4-dlg-pending in snapshot dialogs as expired, got %+v", snapB.Dialogs)
+	}
+}
+
+func TestIntegrationHardeningF5_DeleteSessionKeepsLeaseUntilCloseConfirmed(t *testing.T) {
+	ctx := context.Background()
+	dataDir := t.TempDir()
+	drv := newScriptedDriver("codex")
+
+	closeEntered := make(chan struct{})
+	releaseClose := make(chan struct{})
+	var closeOnce sync.Once
+	drv.onClose = func(_ *scriptedSession, _ context.Context) error {
+		closeOnce.Do(func() { close(closeEntered) })
+		<-releaseClose
+		return nil
+	}
+
+	st, eng, _ := newRealNodeStack(t, dataDir, drv, nil)
+	defer func() {
+		_ = eng.Shutdown(ctx)
+		_ = st.Close()
+	}()
+
+	created, err := eng.CreateSession(ctx, domain.CreateSessionCmd{
+		CommandID: "f5-create",
+		Title:     "F5 Delete Lease Retention",
+		Harness:   "codex",
+	})
+	if err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+	sessID := created.Session.ID
+
+	if _, err := eng.SubmitInput(ctx, domain.SubmitInputCmd{
+		CommandID: "f5-send",
+		SessionID: sessID,
+		Mode:      domain.InputModeSend,
+		Text:      "spawn process",
+	}); err != nil {
+		t.Fatalf("SubmitInput: %v", err)
+	}
+
+	// Verify runtime lease exists before delete.
+	leasesBefore, err := st.ListStaleLeases(ctx)
+	if err != nil || len(leasesBefore) != 1 || leasesBefore[0].SessionID != sessID {
+		t.Fatalf("expected 1 runtime lease before DeleteSession, got %+v (err=%v)", leasesBefore, err)
+	}
+
+	// DeleteSession must return immediately without clearing runtime_leases while Close() is still blocked.
+	if err := eng.DeleteSession(ctx, sessID); err != nil {
+		t.Fatalf("DeleteSession: %v", err)
+	}
+
+	select {
+	case <-closeEntered:
+	case <-time.After(3 * time.Second):
+		t.Fatalf("timed out waiting for async Close() to start")
+	}
+
+	leasesDuring, err := st.ListStaleLeases(ctx)
+	if err != nil || len(leasesDuring) != 1 || leasesDuring[0].SessionID != sessID {
+		t.Fatalf("runtime_leases MUST be retained until Close() confirms exit; got %+v (err=%v)", leasesDuring, err)
+	}
+
+	// Unblock Close() -> lease must now be cleared cleanly.
+	close(releaseClose)
+	waitUntil(t, 3*time.Second, "runtime_leases cleared after Close() returns nil", func() bool {
+		leases, lErr := st.ListStaleLeases(ctx)
+		return lErr == nil && len(leases) == 0
+	})
+}
+
+func TestIntegrationHardeningF6_ClientCtxCancelAfterStdinWriteFinalizesSQLite(t *testing.T) {
+	ctx := context.Background()
+	dataDir := t.TempDir()
+	node := startRealServerNode(t, dataDir, "f6-node", domain.NodeRoleLocal, "127.0.0.1:0")
+	defer node.stop(t)
+
+	// Create session via HTTP.
+	status, rawCreate := httpJSON(t, http.MethodPost,
+		node.baseURL+"/api/nodes/local/sessions",
+		"f6-create-sess",
+		api.CreateSessionRequest{Title: strPtr("F6 Context Cancel"), Harness: "codex"},
+	)
+	if status != http.StatusCreated {
+		t.Fatalf("create session status=%d body=%s", status, string(rawCreate))
+	}
+	var createResp api.CreateSessionResponse
+	if err := json.Unmarshal(rawCreate, &createResp); err != nil {
+		t.Fatalf("decode create session: %v", err)
+	}
+	sessID := createResp.Session.Id
+
+	// Part A: SubmitInput — cancel HTTP client ctx AFTER stdin write is committed.
+	reqCtx1, cancelReq1 := context.WithCancel(ctx)
+	node.driver.mu.Lock()
+	node.driver.onSend = func(s *scriptedSession, _ context.Context, input domain.TurnInput, guard domain.DeliveryGuard) domain.DeliveryOutcome {
+		if guard.BeforeWrite != nil {
+			if err := guard.BeforeWrite(); err != nil {
+				return domain.DeliveryOutcome{State: domain.DeliveryStateNotSent, Err: err}
+			}
+		}
+		// Simulate bytes already written to child stdin, then client drops HTTP connection.
+		node.driver.stdinBytes.Add(int64(len(input.Text)))
+		s.mu.Lock()
+		s.sentInputs = append(s.sentInputs, input)
+		s.mu.Unlock()
+		cancelReq1()
+		time.Sleep(30 * time.Millisecond)
+		return domain.DeliveryOutcome{State: domain.DeliveryStateDelivered}
+	}
+	node.driver.mu.Unlock()
+
+	body1, _ := json.Marshal(api.SubmitInputRequest{Mode: api.InputModeSend, Text: "commit despite disconnect"})
+	req1, _ := http.NewRequestWithContext(reqCtx1, http.MethodPost,
+		fmt.Sprintf("%s/api/nodes/local/sessions/%s/input", node.baseURL, sessID),
+		bytes.NewReader(body1),
+	)
+	req1.Header.Set("Content-Type", "application/json")
+	req1.Header.Set("Idempotency-Key", "f6-cmd-input")
+	resp1, err1 := http.DefaultClient.Do(req1)
+	if resp1 != nil {
+		_ = resp1.Body.Close()
+	}
+	if err1 == nil {
+		t.Fatalf("expected client request ctx cancellation error")
+	}
+
+	// Verify SQLite finalized the delivery as delivered (NOT stuck in dispatching, NOT uncertain!).
+	waitUntil(t, 3*time.Second, "SubmitInput finalized in SQLite after HTTP ctx cancel", func() bool {
+		snap, sErr := node.store.ReadSessionSnapshot(ctx, sessID)
+		if sErr != nil {
+			return false
+		}
+		for _, ev := range snap.Events {
+			if ev.Kind == domain.StreamEventKindTurn {
+				var tp domain.TurnEventPayload
+				if json.Unmarshal(ev.PayloadJSON, &tp) == nil && tp.DeliveryState == domain.DeliveryStateDelivered {
+					return true
+				}
+			}
+		}
+		return false
+	})
+
+	// Part B: RespondDialog — cancel HTTP client ctx AFTER stdin write is committed.
+	ds := node.driver.latestSession(sessID)
+	if ds == nil {
+		t.Fatalf("expected active driver session")
+	}
+	if err := ds.sink.OnDialogOpen(ctx, domain.Dialog{
+		RequestID:   "f6-dlg-1",
+		SessionID:   sessID,
+		Kind:        "confirm",
+		SchemaJSON:  json.RawMessage(`{"type":"object","required":["decision"],"properties":{"decision":{"type":"string","enum":["accept","decline"]}}}`),
+		PayloadJSON: json.RawMessage(`{"command":"ls","availableDecisions":["accept","decline"]}`),
+	}); err != nil {
+		t.Fatalf("OnDialogOpen: %v", err)
+	}
+
+	reqCtx2, cancelReq2 := context.WithCancel(ctx)
+	node.driver.mu.Lock()
+	node.driver.onRespond = func(s *scriptedSession, _ context.Context, requestID string, answer []byte, guard domain.DeliveryGuard) domain.DeliveryOutcome {
+		if guard.BeforeWrite != nil {
+			if err := guard.BeforeWrite(); err != nil {
+				return domain.DeliveryOutcome{State: domain.DeliveryStateNotSent, Err: err}
+			}
+		}
+		s.mu.Lock()
+		if s.dialogAnswers == nil {
+			s.dialogAnswers = make(map[string]string)
+		}
+		s.dialogAnswers[requestID] = string(answer)
+		s.mu.Unlock()
+		cancelReq2()
+		time.Sleep(30 * time.Millisecond)
+		return domain.DeliveryOutcome{State: domain.DeliveryStateDelivered}
+	}
+	node.driver.mu.Unlock()
+
+	body2, _ := json.Marshal(map[string]any{"answer": map[string]any{"decision": "accept"}})
+	req2, _ := http.NewRequestWithContext(reqCtx2, http.MethodPost,
+		fmt.Sprintf("%s/api/nodes/local/sessions/%s/dialogs/f6-dlg-1", node.baseURL, sessID),
+		bytes.NewReader(body2),
+	)
+	req2.Header.Set("Content-Type", "application/json")
+	req2.Header.Set("Idempotency-Key", "f6-cmd-dialog")
+	resp2, err2 := http.DefaultClient.Do(req2)
+	if resp2 != nil {
+		_ = resp2.Body.Close()
+	}
+	if err2 == nil {
+		t.Fatalf("expected client dialog request ctx cancellation error")
+	}
+
+	// Verify SQLite finalized the dialog as answered (NOT stuck in answering!).
+	waitUntil(t, 3*time.Second, "RespondDialog finalized in SQLite after HTTP ctx cancel", func() bool {
+		snap, sErr := node.store.ReadSessionSnapshot(ctx, sessID)
+		if sErr != nil {
+			return false
+		}
+		for _, ev := range snap.Events {
+			if ev.Kind == domain.StreamEventKindDialog {
+				var dp domain.DialogEventPayload
+				if json.Unmarshal(ev.PayloadJSON, &dp) == nil && dp.Dialog.RequestID == "f6-dlg-1" && dp.Dialog.State == domain.DialogStateAnswered {
+					return true
+				}
+			}
+		}
+		return false
+	})
+}
+
+func startCodexHTTPNode(t *testing.T, scenario string, extraEnv map[string]string) (*store.Store, *engine.Engine, string, func()) {
+	t.Helper()
+	ctx := context.Background()
+	dataDir := t.TempDir()
+
+	st, err := store.Open(ctx, filepath.Join(dataDir, "zavod.sqlite"))
+	if err != nil {
+		t.Fatalf("store.Open: %v", err)
+	}
+
+	env := map[string]string{
+		"ZAVOD_INTEGRATION_CODEX_SCENARIO": scenario,
+	}
+	for k, v := range extraEnv {
+		env[k] = v
+	}
+
+	drv := codex.New(codex.Config{
+		BinaryPath:       os.Args[0],
+		BaseArgs:         []string{"-test.run=^TestHelperIntegrationCodexProcess$"},
+		ExtraEnv:         env,
+		CloseGrace:       200 * time.Millisecond,
+		InitTimeout:      5 * time.Second,
+		InterruptTimeout: 500 * time.Millisecond,
+	})
+
+	eng, err := engine.New(engine.Config{
+		NodeName:  "codex-e2e",
+		NodeRole:  domain.NodeRoleLocal,
+		Store:     st,
+		Workspace: workspace.New(dataDir),
+		Drivers:   map[string]domain.HarnessDriver{drv.Name(): drv},
+		ProcessKiller: &engine.UnixProcessKiller{
+			IdentityFunc: drivertransport.ProcessIdentity,
+		},
+	})
+	if err != nil {
+		_ = st.Close()
+		t.Fatalf("engine.New: %v", err)
+	}
+	if err := eng.Start(ctx); err != nil {
+		_ = st.Close()
+		t.Fatalf("engine.Start: %v", err)
+	}
+
+	srv, err := transport.NewServer(transport.Config{
+		Engine:    eng,
+		AuthStore: st,
+	})
+	if err != nil {
+		_ = eng.Shutdown(ctx)
+		_ = st.Close()
+		t.Fatalf("transport.NewServer: %v", err)
+	}
+	httpSrv := httptest.NewServer(srv)
+
+	cleanup := func() {
+		httpSrv.Close()
+		_ = srv.Close()
+		_ = eng.Shutdown(context.Background())
+		_ = st.Close()
+	}
+	return st, eng, httpSrv.URL, cleanup
+}
+
+func TestIntegrationHardeningF7F8F9_RealCodexDriverEndToEnd(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("direct input + edited queue + native turnId stitched to local turnId", func(t *testing.T) {
+		releaseFile := filepath.Join(t.TempDir(), "release-turn-1")
+		st, _, baseURL, cleanup := startCodexHTTPNode(t, "queue_and_native_turn_id", map[string]string{
+			"ZAVOD_INTEGRATION_RELEASE_FILE": releaseFile,
+		})
+		defer cleanup()
+
+		status, rawCreate := httpJSON(t, http.MethodPost,
+			baseURL+"/api/nodes/local/sessions",
+			"codex-e2e-create",
+			api.CreateSessionRequest{Title: strPtr("Codex E2E Queue"), Harness: "codex"},
+		)
+		if status != http.StatusCreated {
+			t.Fatalf("create session status=%d body=%s", status, string(rawCreate))
+		}
+		var createResp api.CreateSessionResponse
+		_ = json.Unmarshal(rawCreate, &createResp)
+		sessID := createResp.Session.Id
+
+		// Direct send Turn 1.
+		status, rawSend := httpJSON(t, http.MethodPost,
+			fmt.Sprintf("%s/api/nodes/local/sessions/%s/input", baseURL, sessID),
+			"codex-turn-1",
+			api.SubmitInputRequest{Mode: api.InputModeSend, Text: "direct prompt 1"},
+		)
+		if status != http.StatusOK {
+			t.Fatalf("turn 1 status=%d body=%s", status, string(rawSend))
+		}
+
+		// While Turn 1 is waiting on releaseFile, enqueue draft and edit it.
+		status, rawEnq := httpJSON(t, http.MethodPost,
+			fmt.Sprintf("%s/api/nodes/local/sessions/%s/input", baseURL, sessID),
+			"codex-queue-draft",
+			api.SubmitInputRequest{Mode: api.InputModeQueue, Text: "draft queued prompt"},
+		)
+		if status != http.StatusOK {
+			t.Fatalf("enqueue status=%d body=%s", status, string(rawEnq))
+		}
+		var enqResp api.SubmitInputResponse
+		if err := json.Unmarshal(rawEnq, &enqResp); err != nil || enqResp.QueuedMessage == nil {
+			t.Fatalf("decode enqueue resp: err=%v body=%s", err, string(rawEnq))
+		}
+
+		status, rawEdit := httpJSON(t, http.MethodPatch,
+			fmt.Sprintf("%s/api/nodes/local/sessions/%s/queue/%s", baseURL, sessID, enqResp.QueuedMessage.Id),
+			"",
+			api.UpdateQueuedMessageRequest{Text: "edited queued prompt"},
+		)
+		if status != http.StatusOK {
+			t.Fatalf("edit queue status=%d body=%s", status, string(rawEdit))
+		}
+
+		// Release Turn 1 -> completes -> auto-dispatches edited queued prompt -> Turn 2 completes!
+		if err := os.WriteFile(releaseFile, []byte("go"), 0o600); err != nil {
+			t.Fatalf("write release file: %v", err)
+		}
+
+		waitUntil(t, 5*time.Second, "both codex turns completed and session idle", func() bool {
+			snap, err := st.ReadSessionSnapshot(ctx, sessID)
+			if err != nil || snap.Session.Status != domain.SessionStatusIdle || len(snap.Queue) != 0 {
+				return false
+			}
+			assistants := 0
+			for _, ev := range snap.Events {
+				if ev.Kind == domain.StreamEventKindMessage {
+					var mp domain.MessageEventPayload
+					if json.Unmarshal(ev.PayloadJSON, &mp) == nil && mp.Role == "assistant" {
+						assistants++
+					}
+				}
+			}
+			return assistants == 2
+		})
+
+		snap, err := st.ReadSessionSnapshot(ctx, sessID)
+		if err != nil {
+			t.Fatalf("ReadSessionSnapshot: %v", err)
+		}
+
+		var userMsgs, assistantMsgs []struct {
+			turnID string
+			text   string
+		}
+		for _, ev := range snap.Events {
+			if ev.TurnID == "native-turn-1" || ev.TurnID == "native-turn-2" {
+				t.Fatalf("raw native turn.id %q leaked into StreamEvent seq=%d kind=%s; expected canonical local turnId", ev.TurnID, ev.Seq, ev.Kind)
+			}
+			if ev.Kind == domain.StreamEventKindMessage {
+				var mp domain.MessageEventPayload
+				if json.Unmarshal(ev.PayloadJSON, &mp) == nil {
+					switch mp.Role {
+					case "user":
+						userMsgs = append(userMsgs, struct{ turnID, text string }{ev.TurnID, mp.Text})
+					case "assistant":
+						assistantMsgs = append(assistantMsgs, struct{ turnID, text string }{ev.TurnID, mp.Text})
+					}
+				}
+			}
+		}
+
+		if len(userMsgs) != 2 || userMsgs[0].text != "direct prompt 1" || userMsgs[1].text != "edited queued prompt" {
+			t.Fatalf("unexpected user messages: %+v", userMsgs)
+		}
+		if len(assistantMsgs) != 2 || assistantMsgs[0].text != "echo: direct prompt 1" || assistantMsgs[1].text != "echo: edited queued prompt" {
+			t.Fatalf("unexpected assistant messages: %+v", assistantMsgs)
+		}
+		if userMsgs[0].turnID == "" || userMsgs[0].turnID != assistantMsgs[0].turnID {
+			t.Fatalf("turn 1 native turnId not stitched to local turnId: user=%q assistant=%q", userMsgs[0].turnID, assistantMsgs[0].turnID)
+		}
+		if userMsgs[1].turnID == "" || userMsgs[1].turnID != assistantMsgs[1].turnID {
+			t.Fatalf("turn 2 native turnId not stitched to local turnId: user=%q assistant=%q", userMsgs[1].turnID, assistantMsgs[1].turnID)
+		}
+		if userMsgs[0].turnID == userMsgs[1].turnID {
+			t.Fatalf("turn 1 and turn 2 must have distinct canonical turnIds: %q", userMsgs[0].turnID)
+		}
+	})
+
+	t.Run("parallel sessions id:1 UUID uniqueness + dialog schema validation", func(t *testing.T) {
+		logDir := t.TempDir()
+		st, _, baseURL, cleanup := startCodexHTTPNode(t, "dialogs_and_parallel_id_collision", map[string]string{
+			"ZAVOD_INTEGRATION_CODEX_LOG_DIR": logDir,
+		})
+		defer cleanup()
+
+		createSession := func(cmdID, title string) string {
+			status, raw := httpJSON(t, http.MethodPost,
+				baseURL+"/api/nodes/local/sessions",
+				cmdID,
+				api.CreateSessionRequest{Title: strPtr(title), Harness: "codex"},
+			)
+			if status != http.StatusCreated {
+				t.Fatalf("create %s status=%d body=%s", title, status, string(raw))
+			}
+			var resp api.CreateSessionResponse
+			_ = json.Unmarshal(raw, &resp)
+			return resp.Session.Id
+		}
+
+		sessA := createSession("par-create-a", "Parallel A")
+		sessB := createSession("par-create-b", "Parallel B")
+
+		for _, pair := range []struct{ cmdID, sid string }{{"par-send-a", sessA}, {"par-send-b", sessB}} {
+			status, raw := httpJSON(t, http.MethodPost,
+				fmt.Sprintf("%s/api/nodes/local/sessions/%s/input", baseURL, pair.sid),
+				pair.cmdID,
+				api.SubmitInputRequest{Mode: api.InputModeSend, Text: "open dialogs"},
+			)
+			if status != http.StatusOK {
+				t.Fatalf("send %s status=%d body=%s", pair.sid, status, string(raw))
+			}
+		}
+
+		// Both parallel sessions must receive 3 pending dialogs (confirm id:1, permissions id:2, user_input id:3)
+		// with globally unique UUID requestIds (ZERO SQLite PK collision!).
+		pendingOnly := func(dlgs []domain.Dialog) []domain.Dialog {
+			out := make([]domain.Dialog, 0, len(dlgs))
+			for _, d := range dlgs {
+				if d.State == domain.DialogStatePending {
+					out = append(out, d)
+				}
+			}
+			return out
+		}
+		var snapA, snapB domain.SessionSnapshot
+		waitUntil(t, 5*time.Second, "both parallel sessions have 3 pending dialogs", func() bool {
+			var errA, errB error
+			snapA, errA = st.ReadSessionSnapshot(ctx, sessA)
+			snapB, errB = st.ReadSessionSnapshot(ctx, sessB)
+			return errA == nil && errB == nil && len(pendingOnly(snapA.Dialogs)) == 3 && len(pendingOnly(snapB.Dialogs)) == 3
+		})
+
+		seenReqIDs := make(map[string]struct{}, 6)
+		byKind := func(dlgs []domain.Dialog) map[string]domain.Dialog {
+			m := make(map[string]domain.Dialog, len(dlgs))
+			for _, d := range dlgs {
+				if d.RequestID == "1" || d.RequestID == "2" || d.RequestID == "3" {
+					t.Fatalf("expected UUID dialog requestId, got raw JSON-RPC id %q", d.RequestID)
+				}
+				if _, dup := seenReqIDs[d.RequestID]; dup {
+					t.Fatalf("duplicate dialog requestId %q across parallel sessions", d.RequestID)
+				}
+				seenReqIDs[d.RequestID] = struct{}{}
+				m[d.Kind] = d
+			}
+			return m
+		}
+		dlgsA := byKind(pendingOnly(snapA.Dialogs))
+		dlgsB := byKind(pendingOnly(snapB.Dialogs))
+
+		// 1) requestUserInput validation: {value, text} -> 400, {answers: {...}} -> 200.
+		uiA := dlgsA["user_input"]
+		status, raw := httpJSON(t, http.MethodPost,
+			fmt.Sprintf("%s/api/nodes/local/sessions/%s/dialogs/%s", baseURL, sessA, uiA.RequestID),
+			"dlg-ui-bad",
+			map[string]any{"answer": map[string]any{"value": "fast", "text": "note"}},
+		)
+		if status != http.StatusBadRequest {
+			t.Fatalf("user_input invalid {value,text} status=%d, want 400 (body=%s)", status, string(raw))
+		}
+		status, raw = httpJSON(t, http.MethodPost,
+			fmt.Sprintf("%s/api/nodes/local/sessions/%s/dialogs/%s", baseURL, sessA, uiA.RequestID),
+			"dlg-ui-good",
+			map[string]any{"answer": map[string]any{
+				"answers": map[string]any{
+					"q1": map[string]any{"answers": []string{"fast"}},
+					"q2": map[string]any{"answers": []string{"note"}},
+				},
+			}},
+		)
+		if status != http.StatusOK {
+			t.Fatalf("user_input valid {answers:{...}} status=%d, want 200 (body=%s)", status, string(raw))
+		}
+
+		// 2) permissions validation: {approved, decision} -> 400, {permissions, scope} -> 200.
+		permA := dlgsA["permissions"]
+		status, raw = httpJSON(t, http.MethodPost,
+			fmt.Sprintf("%s/api/nodes/local/sessions/%s/dialogs/%s", baseURL, sessA, permA.RequestID),
+			"dlg-perm-bad",
+			map[string]any{"answer": map[string]any{"approved": true, "decision": "accept"}},
+		)
+		if status != http.StatusBadRequest {
+			t.Fatalf("permissions invalid {approved,decision} status=%d, want 400 (body=%s)", status, string(raw))
+		}
+		status, raw = httpJSON(t, http.MethodPost,
+			fmt.Sprintf("%s/api/nodes/local/sessions/%s/dialogs/%s", baseURL, sessA, permA.RequestID),
+			"dlg-perm-good",
+			map[string]any{"answer": map[string]any{
+				"permissions": map[string]any{"network": map[string]any{"enabled": true}},
+				"scope":       "turn",
+			}},
+		)
+		if status != http.StatusOK {
+			t.Fatalf("permissions valid {permissions,scope} status=%d, want 200 (body=%s)", status, string(raw))
+		}
+
+		// 3) confirm availableDecisions validation: disallowed decision -> 400, policy object in availableDecisions -> 200.
+		confirmA := dlgsA["confirm"]
+		if !strings.Contains(string(confirmA.PayloadJSON), "availableDecisions") {
+			t.Fatalf("expected availableDecisions in confirm dialog payload: %s", string(confirmA.PayloadJSON))
+		}
+		status, raw = httpJSON(t, http.MethodPost,
+			fmt.Sprintf("%s/api/nodes/local/sessions/%s/dialogs/%s", baseURL, sessA, confirmA.RequestID),
+			"dlg-confirm-bad",
+			map[string]any{"answer": map[string]any{"decision": "acceptForSession"}},
+		)
+		if status != http.StatusBadRequest {
+			t.Fatalf("confirm disallowed decision status=%d, want 400 (body=%s)", status, string(raw))
+		}
+		status, raw = httpJSON(t, http.MethodPost,
+			fmt.Sprintf("%s/api/nodes/local/sessions/%s/dialogs/%s", baseURL, sessA, confirmA.RequestID),
+			"dlg-confirm-good",
+			map[string]any{"answer": map[string]any{
+				"decision": map[string]any{
+					"acceptWithExecpolicyAmendment": map[string]any{
+						"execpolicy_amendment": []string{"git", "status"},
+					},
+				},
+			}},
+		)
+		if status != http.StatusOK {
+			t.Fatalf("confirm policy decision status=%d, want 200 (body=%s)", status, string(raw))
+		}
+
+		// Answer all 3 dialogs on parallel Session B as well (verifies independent routing of JSON-RPC id:1/2/3).
+		for kind, ans := range map[string]any{
+			"confirm":     map[string]any{"decision": "accept"},
+			"permissions": map[string]any{"permissions": map[string]any{"network": map[string]any{"enabled": true}}, "scope": "session"},
+			"user_input":  map[string]any{"answers": map[string]any{"q1": map[string]any{"answers": []string{"b1"}}, "q2": map[string]any{"answers": []string{"b2"}}}},
+		} {
+			d := dlgsB[kind]
+			status, raw = httpJSON(t, http.MethodPost,
+				fmt.Sprintf("%s/api/nodes/local/sessions/%s/dialogs/%s", baseURL, sessB, d.RequestID),
+				"dlg-b-"+kind,
+				map[string]any{"answer": ans},
+			)
+			if status != http.StatusOK {
+				t.Fatalf("sessB respond %s status=%d body=%s", kind, status, string(raw))
+			}
+		}
+
+		// Both parallel sessions must receive "dialogs done" and complete cleanly to idle.
+		for _, sid := range []string{sessA, sessB} {
+			waitUntil(t, 5*time.Second, "session "+sid+" idle after all dialogs answered", func() bool {
+				s, err := st.GetSession(ctx, sid)
+				return err == nil && s.Status == domain.SessionStatusIdle
+			})
+		}
+
+		// Verify both fake CLI processes actually received the validated JSON-RPC responses on stdin.
+		logFiles, err := filepath.Glob(filepath.Join(logDir, "proc-*.jsonl"))
+		if err != nil || len(logFiles) != 2 {
+			t.Fatalf("expected 2 fake CLI log files in %s, got %v (err=%v)", logDir, logFiles, err)
+		}
+		var combinedLogs strings.Builder
+		for _, lf := range logFiles {
+			rawLog, rErr := os.ReadFile(lf)
+			if rErr != nil {
+				t.Fatalf("read log %s: %v", lf, rErr)
+			}
+			combinedLogs.Write(rawLog)
+		}
+		allLogs := combinedLogs.String()
+		for _, needle := range []string{"acceptWithExecpolicyAmendment", `"scope":"turn"`, `"answers":{"q1":{"answers":["fast"]}`} {
+			if !strings.Contains(allLogs, needle) {
+				t.Fatalf("expected fake CLI stdin logs to contain %q, logs:\n%s", needle, allLogs)
+			}
+		}
+	})
+}
+
+func TestIntegrationHardeningF13_WSOriginRejectedOnLoopbackAndTrustedLAN(t *testing.T) {
+	ctx := context.Background()
+
+	for _, trustedLAN := range []bool{false, true} {
+		name := "loopback"
+		if trustedLAN {
+			name = "trusted_lan"
+		}
+		t.Run(name, func(t *testing.T) {
+			dataDir := t.TempDir()
+			st, err := store.Open(ctx, filepath.Join(dataDir, "zavod.sqlite"))
+			if err != nil {
+				t.Fatalf("store.Open: %v", err)
+			}
+			defer func() { _ = st.Close() }()
+
+			drv := newScriptedDriver("codex")
+			eng, err := engine.New(engine.Config{
+				NodeName:      "f13-" + name,
+				NodeRole:      domain.NodeRoleLocal,
+				Store:         st,
+				Workspace:     workspace.New(dataDir),
+				Drivers:       map[string]domain.HarnessDriver{drv.Name(): drv},
+				ProcessKiller: &recordingKiller{},
+			})
+			if err != nil {
+				t.Fatalf("engine.New: %v", err)
+			}
+			if err := eng.Start(ctx); err != nil {
+				t.Fatalf("engine.Start: %v", err)
+			}
+			defer func() { _ = eng.Shutdown(ctx) }()
+
+			srv, err := transport.NewServer(transport.Config{
+				Engine:     eng,
+				AuthStore:  st,
+				TrustedLAN: trustedLAN,
+			})
+			if err != nil {
+				t.Fatalf("transport.NewServer: %v", err)
+			}
+			defer func() { _ = srv.Close() }()
+
+			httpSrv := httptest.NewServer(srv)
+			defer httpSrv.Close()
+
+			wsURL := "ws" + httpSrv.URL[len("http"):] + "/api/ws"
+			dialCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+			defer cancel()
+			conn, resp, err := websocket.Dial(dialCtx, wsURL, &websocket.DialOptions{
+				HTTPHeader: http.Header{"Origin": {"https://evil.example"}},
+			})
+			if err == nil {
+				_ = conn.Close(websocket.StatusNormalClosure, "unexpected")
+				t.Fatalf("expected evil origin to be rejected on %s", name)
+			}
+			if resp == nil || resp.StatusCode != http.StatusForbidden {
+				t.Fatalf("evil origin on %s: resp=%v err=%v, want 403 Forbidden", name, resp, err)
+			}
+		})
+	}
+}
+
+func TestIntegrationHardeningF16_AttachmentForgeryRejectedAndSidecarVerified(t *testing.T) {
+	ctx := context.Background()
+	dataDir := t.TempDir()
+	node := startRealServerNode(t, dataDir, "f16-node", domain.NodeRoleLocal, "127.0.0.1:0")
+	defer node.stop(t)
+
+	status, rawCreate := httpJSON(t, http.MethodPost,
+		node.baseURL+"/api/nodes/local/sessions",
+		"f16-create",
+		api.CreateSessionRequest{Title: strPtr("F16 Attachments"), Harness: "codex"},
+	)
+	if status != http.StatusCreated {
+		t.Fatalf("create session status=%d body=%s", status, string(rawCreate))
+	}
+	var createResp api.CreateSessionResponse
+	_ = json.Unmarshal(rawCreate, &createResp)
+	sessID := createResp.Session.Id
+
+	// 1) Forged attachment pointing to /etc/passwd MUST be rejected with 403 Forbidden.
+	forged := []api.AttachmentRef{
+		{
+			Id:           "fake",
+			RelativePath: "/etc/passwd",
+			MimeType:     "image/png",
+		},
+	}
+	status, rawForged := httpJSON(t, http.MethodPost,
+		fmt.Sprintf("%s/api/nodes/local/sessions/%s/input", node.baseURL, sessID),
+		"f16-forged-input",
+		api.SubmitInputRequest{
+			Mode:        api.InputModeSend,
+			Text:        "read secret",
+			Attachments: forged,
+		},
+	)
+	if status != http.StatusForbidden {
+		t.Fatalf("forged attachment status=%d, want 403 Forbidden (body=%s)", status, string(rawForged))
+	}
+	if got := node.driver.sendCount.Load(); got != 0 {
+		t.Fatalf("driver must never be invoked on forged attachment, sendCount=%d", got)
+	}
+
+	// 2) Upload a real PNG via POST /uploads -> server writes sidecar metadata.
+	pngBytes := []byte{
+		0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
+		0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
+		0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01,
+		0x08, 0x06, 0x00, 0x00, 0x00, 0x1f, 0x15, 0xc4, 0x89,
+		0x00, 0x00, 0x00, 0x0a, 0x49, 0x44, 0x41, 0x54,
+		0x78, 0x9c, 0x63, 0x00, 0x01, 0x00, 0x00, 0x05, 0x00, 0x01,
+		0x0d, 0x0a, 0x2d, 0xb4, 0x00, 0x00, 0x00, 0x00,
+		0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82,
+	}
+
+	var mpBuf bytes.Buffer
+	mw := multipart.NewWriter(&mpBuf)
+	h := make(textproto.MIMEHeader)
+	h.Set("Content-Disposition", `form-data; name="file"; filename="pixel.png"`)
+	h.Set("Content-Type", "image/png")
+	part, err := mw.CreatePart(h)
+	if err != nil {
+		t.Fatalf("CreatePart: %v", err)
+	}
+	if _, err := part.Write(pngBytes); err != nil {
+		t.Fatalf("write png: %v", err)
+	}
+	if err := mw.Close(); err != nil {
+		t.Fatalf("close multipart: %v", err)
+	}
+
+	uploadURL := fmt.Sprintf("%s/api/nodes/local/sessions/%s/uploads", node.baseURL, sessID)
+	upReq, err := http.NewRequestWithContext(ctx, http.MethodPost, uploadURL, &mpBuf)
+	if err != nil {
+		t.Fatalf("new upload request: %v", err)
+	}
+	upReq.Header.Set("Content-Type", mw.FormDataContentType())
+	upResp, err := http.DefaultClient.Do(upReq)
+	if err != nil {
+		t.Fatalf("POST /uploads: %v", err)
+	}
+	upBody, _ := io.ReadAll(upResp.Body)
+	_ = upResp.Body.Close()
+	if upResp.StatusCode != http.StatusCreated {
+		t.Fatalf("POST /uploads status=%d body=%s", upResp.StatusCode, string(upBody))
+	}
+
+	var uploaded api.AttachmentRef
+	if err := json.Unmarshal(upBody, &uploaded); err != nil {
+		t.Fatalf("decode upload response: %v", err)
+	}
+	if uploaded.Id == "" || !strings.HasPrefix(uploaded.RelativePath, "uploads/") {
+		t.Fatalf("unexpected uploaded attachment ref: %+v", uploaded)
+	}
+
+	// Verify server-side sidecar file exists on disk.
+	sess, err := node.store.GetSession(ctx, sessID)
+	if err != nil {
+		t.Fatalf("GetSession: %v", err)
+	}
+	sidecarPath := filepath.Join(sess.WorkspaceDir, "uploads", uploaded.Id+".meta.json")
+	if _, err := os.Stat(sidecarPath); err != nil {
+		t.Fatalf("expected server-side upload sidecar at %s: %v", sidecarPath, err)
+	}
+
+	// 3) POST /input referencing the uploaded ID (even if client tampers with relativePath!)
+	// MUST succeed and resolve canonical path from the server-side sidecar!
+	tampered := []api.AttachmentRef{
+		{
+			Id:           uploaded.Id,
+			RelativePath: "/etc/passwd",
+			MimeType:     "text/plain",
+		},
+	}
+	status, rawOK := httpJSON(t, http.MethodPost,
+		fmt.Sprintf("%s/api/nodes/local/sessions/%s/input", node.baseURL, sessID),
+		"f16-valid-input",
+		api.SubmitInputRequest{
+			Mode:        api.InputModeSend,
+			Text:        "inspect uploaded image",
+			Attachments: tampered,
+		},
+	)
+	if status != http.StatusOK {
+		t.Fatalf("valid upload input status=%d, want 200 (body=%s)", status, string(rawOK))
+	}
+
+	ds := node.driver.latestSession(sessID)
+	if ds == nil {
+		t.Fatalf("expected driver session after valid attachment input")
+	}
+	inputs := ds.inputs()
+	if len(inputs) != 1 || len(inputs[0].Attachments) != 1 {
+		t.Fatalf("expected 1 input with 1 verified attachment, got %+v", inputs)
+	}
+	gotAtt := inputs[0].Attachments[0]
+	if gotAtt.ID != uploaded.Id || gotAtt.RelativePath != uploaded.RelativePath || gotAtt.MimeType != "image/png" {
+		t.Fatalf("attachment was not resolved from server sidecar: got=%+v want id=%q path=%q mime=image/png",
+			gotAtt, uploaded.Id, uploaded.RelativePath)
+	}
+}

@@ -69,7 +69,11 @@ func TestIntegrationSuite2_TwoNodeGate1Pilot(t *testing.T) {
 		t.Fatalf("paired peerId = %q, want macMeta.NodeID %q", macID, macMeta.NodeID)
 	}
 
-	_, stopTunnel1 := startPeerTunnel(t, hub.baseURL, joinResp.Credential, mac.engine)
+	// Start ONE single peer.Client.Run(ctx) via a controllable TCP proxy so Phase A and Phase B
+	// both exercise automatic reconnect of the exact same Client.Run loop.
+	proxy := startFaultyTCPProxy(t, hub.addr)
+	peerClient, stopTunnel := startPeerTunnel(t, proxy.baseURL, joinResp.Credential, mac.engine)
+	defer stopTunnel()
 
 	// 2. Start remote session S on work-mac THROUGH home-vm Hub + local active session L on home-vm.
 	status, rawCreateMac := httpJSON(t, http.MethodPost,
@@ -151,9 +155,10 @@ func TestIntegrationSuite2_TwoNodeGate1Pilot(t *testing.T) {
 	})
 
 	// =========================================================================
-	// PHASE A: Drop ONLY work-mac peer tunnel (Hub stays up, ws1 stays open).
+	// PHASE A: Drop ONLY work-mac transport connection (Hub stays up, ws1 stays open,
+	// session subscription is completely idle with no new events, SAME Client.Run keeps running).
 	// =========================================================================
-	stopTunnel1()
+	proxy.Cut()
 
 	waitUntil(t, 3*time.Second, "ws1 observes work-mac offline", func() bool {
 		ws1.mu.Lock()
@@ -220,13 +225,20 @@ func TestIntegrationSuite2_TwoNodeGate1Pilot(t *testing.T) {
 		t.Fatalf("localhost edit queue status=%d body=%s", status, string(rawEdit))
 	}
 
-	// Reconnect work-mac peer tunnel -> SAME open ws1 must receive online + fresh snapshot with Turn 2, Turn 3 & edited queue B!
+	// Restore transport -> the SAME peer.Client.Run(ctx) must automatically reconnect and refresh
+	// the SAME open ws1 with online + fresh snapshot containing Turn 2, Turn 3 & edited queue B!
 	prevSnaps := func() int {
 		ws1.mu.Lock()
 		defer ws1.mu.Unlock()
 		return ws1.sessionSnapCnt
 	}()
-	_, stopTunnel2 := startPeerTunnel(t, hub.baseURL, joinResp.Credential, mac.engine)
+	proxy.Restore()
+	waitConnectCtx, cancelWaitConnect := context.WithTimeout(ctx, 5*time.Second)
+	if err := peerClient.WaitConnected(waitConnectCtx); err != nil {
+		cancelWaitConnect()
+		t.Fatalf("single peerClient did not auto-reconnect in Phase A: %v", err)
+	}
+	cancelWaitConnect()
 
 	waitUntil(t, 5*time.Second, "ws1 receives refreshed session.snapshot after peer reconnect without page reload", func() bool {
 		ws1.mu.Lock()
@@ -247,9 +259,10 @@ func TestIntegrationSuite2_TwoNodeGate1Pilot(t *testing.T) {
 
 	// =========================================================================
 	// PHASE B: Tunnel drops, work-mac keeps working, home-vm Hub FULL RESTART.
+	// The SAME single peer.Client.Run(ctx) remains active and reconnects to hub2.
 	// =========================================================================
 	ws1.close()
-	stopTunnel2()
+	proxy.Cut()
 
 	hubListenAddr := hub.addr
 	hub.stop(t)
@@ -324,9 +337,14 @@ func TestIntegrationSuite2_TwoNodeGate1Pilot(t *testing.T) {
 		t.Fatalf("expected work-mac offline before reconnect, nodes=%+v", nodesResp.Nodes)
 	}
 
-	// work-mac returns to the network and reconnects to restarted home-vm Hub.
-	_, stopTunnel3 := startPeerTunnel(t, hub2.baseURL, joinResp.Credential, mac.engine)
-	defer stopTunnel3()
+	// work-mac returns to the network -> the SAME single peer.Client.Run(ctx) automatically reconnects to restarted hub2!
+	proxy.Restore()
+	waitConnectCtx2, cancelWaitConnect2 := context.WithTimeout(ctx, 5*time.Second)
+	if err := peerClient.WaitConnected(waitConnectCtx2); err != nil {
+		cancelWaitConnect2()
+		t.Fatalf("single peerClient did not auto-reconnect to restarted hub2 in Phase B: %v", err)
+	}
+	cancelWaitConnect2()
 
 	// Connect client WS to restarted Hub and subscribe to shell + session(work-mac, S).
 	ws2 := dialWSObserver(t, hub2.baseURL)
@@ -346,8 +364,25 @@ func TestIntegrationSuite2_TwoNodeGate1Pilot(t *testing.T) {
 		return ws2.sessionSnapCnt >= 1 && ws2.shellItems[macID][macSessID].Id == macSessID && ws2.shellItems[hubMeta.NodeID][hubSessID].Id == hubSessID
 	})
 
-	// Verify all 5 confirmed office turns are present EXACTLY ONCE without duplicates or gaps.
+	// Verify ALL 5 confirmed question-answer pairs (including Turn 4 from edited queue "office queue edited B")
+	// are present in exact order without duplicates or gaps.
 	usersB, repliesB := ws2.userAndAssistantTexts()
+	wantUsers := []string{
+		"turn 1 via hub",
+		"office turn 2",
+		"office turn 3",
+		"office queue edited B",
+		"office turn 5",
+	}
+	if len(usersB) != len(wantUsers) {
+		t.Fatalf("user messages count = %d (%v), want %d (%v)", len(usersB), usersB, len(wantUsers), wantUsers)
+	}
+	for i, want := range wantUsers {
+		if usersB[i] != want {
+			t.Fatalf("user[%d] = %q, want %q (all=%v)", i, usersB[i], want, usersB)
+		}
+	}
+
 	wantReplies := []string{"reply 1", "reply 2", "reply 3", "reply 4", "reply 5"}
 	if len(repliesB) != len(wantReplies) {
 		t.Fatalf("assistant replies count = %d (%v), want %d (%v)", len(repliesB), repliesB, len(wantReplies), wantReplies)
@@ -355,11 +390,6 @@ func TestIntegrationSuite2_TwoNodeGate1Pilot(t *testing.T) {
 	for i, want := range wantReplies {
 		if repliesB[i] != want {
 			t.Fatalf("reply[%d] = %q, want %q (all=%v)", i, repliesB[i], want, repliesB)
-		}
-	}
-	for _, wantUser := range []string{"turn 1 via hub", "office turn 2", "office turn 3", "office turn 5"} {
-		if countExact(usersB, wantUser) != 1 {
-			t.Fatalf("expected user message %q exactly once, got users=%v", wantUser, usersB)
 		}
 	}
 

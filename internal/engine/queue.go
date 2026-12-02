@@ -67,7 +67,7 @@ func (e *Engine) triggerQueueDispatch(sessionID string) {
 	}
 	rt := e.getOrCreateRuntime(sessionID)
 	rt.mu.Lock()
-	if rt.deleted || rt.stopping || rt.queuePaused || rt.turnActive {
+	if rt.deleted || rt.stopping || rt.queuePaused || rt.turnActive || rt.claiming {
 		rt.mu.Unlock()
 		return
 	}
@@ -91,7 +91,7 @@ func (e *Engine) runQueueDispatch(rt *sessionRuntime) {
 		e.dispatchOneQueued(rt)
 
 		rt.mu.Lock()
-		if !rt.queuePending || rt.deleted || rt.stopping || rt.queuePaused || rt.turnActive || e.isShuttingDown() {
+		if !rt.queuePending || rt.deleted || rt.stopping || rt.queuePaused || rt.turnActive || rt.claiming || e.isShuttingDown() {
 			rt.queuePending = false
 			rt.dispatching = false
 			rt.mu.Unlock()
@@ -118,21 +118,33 @@ func (e *Engine) dispatchOneQueued(rt *sessionRuntime) {
 	if sess.QueuePaused {
 		rt.queuePaused = true
 	}
-	if rt.deleted || rt.stopping || rt.queuePaused || rt.turnActive ||
+	if rt.deleted || rt.stopping || rt.queuePaused || rt.turnActive || rt.claiming ||
 		sess.Status == domain.SessionStatusRunning ||
 		sess.Status == domain.SessionStatusStopping ||
 		sess.Status == domain.SessionStatusWaitingInput {
 		rt.mu.Unlock()
 		return
 	}
-	rt.turnActive = true
+	claimDone := make(chan struct{})
+	rt.claiming = true
+	rt.claimDone = claimDone
 	rt.mu.Unlock()
 
-	releaseTurn := true
+	stillClaiming := true
+	releaseTurn := false
 	defer func() {
-		if releaseTurn {
+		if stillClaiming || releaseTurn {
 			rt.mu.Lock()
-			rt.turnActive = false
+			if stillClaiming {
+				rt.claiming = false
+				if rt.claimDone == claimDone {
+					rt.claimDone = nil
+				}
+				close(claimDone)
+			}
+			if releaseTurn {
+				rt.turnActive = false
+			}
 			rt.mu.Unlock()
 		}
 	}()
@@ -143,6 +155,17 @@ func (e *Engine) dispatchOneQueued(rt *sessionRuntime) {
 		e.commitPublishMu.Unlock()
 		return
 	}
+
+	rt.mu.Lock()
+	rt.claiming = false
+	if rt.claimDone == claimDone {
+		rt.claimDone = nil
+	}
+	close(claimDone)
+	stillClaiming = false
+	rt.turnActive = true
+	releaseTurn = true
+	rt.mu.Unlock()
 	pubCtx, cancelPub := newFinalizationContext()
 	if lease.MessageEvent != nil {
 		if lease.MessageEvent.Seq < lease.Event.Seq {

@@ -41,6 +41,7 @@ type scriptedDriver struct {
 	onSend       func(sess *scriptedSession, ctx context.Context, input domain.TurnInput, guard domain.DeliveryGuard) domain.DeliveryOutcome
 	onRespond    func(sess *scriptedSession, ctx context.Context, requestID string, answer []byte, guard domain.DeliveryGuard) domain.DeliveryOutcome
 	onStopTurn   func(sess *scriptedSession, ctx context.Context) error
+	onClose      func(sess *scriptedSession, ctx context.Context) error
 	startCount   atomic.Int32
 	sendCount    atomic.Int32
 	respondCount atomic.Int32
@@ -218,7 +219,15 @@ func (s *scriptedSession) StopTurn(ctx context.Context) error {
 	return nil
 }
 
-func (s *scriptedSession) Close(_ context.Context) error {
+func (s *scriptedSession) Close(ctx context.Context) error {
+	s.driver.mu.Lock()
+	hook := s.driver.onClose
+	s.driver.mu.Unlock()
+	if hook != nil {
+		if err := hook(s, ctx); err != nil {
+			return err
+		}
+	}
 	s.mu.Lock()
 	s.closed = true
 	s.mu.Unlock()
