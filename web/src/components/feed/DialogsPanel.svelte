@@ -5,9 +5,27 @@
     MessageSquareWarning,
     RotateCcw,
     Send,
+    ShieldCheck,
     X,
   } from "lucide-svelte";
   import type { Dialog } from "../../gen/client.js";
+  import {
+    buildConfirmAnswer,
+    buildDefaultRawDialogAnswer,
+    buildPermissionsAnswer,
+    buildUserInputAnswer,
+    classifyDialog,
+    extractConfirmDecisions,
+    extractDialogPrompt,
+    extractPermissionsRequest,
+    extractUserInputQuestions,
+    parseRawDialogAnswer,
+    validateUserInputAnswers,
+    type ConfirmDecisionValue,
+    type PermissionsDecisionAction,
+    type UserInputDraftValue,
+    type UserInputQuestion,
+  } from "../../lib/dialogs.js";
   import { formatJsonSafe } from "../../lib/xray.js";
   import type { ComposerStore } from "../../stores/composer.svelte.js";
   import Badge from "../ui/Badge.svelte";
@@ -25,124 +43,135 @@
 
   let rawModeByRequest = $state<Record<string, boolean>>({});
   let rawTextByRequest = $state<Record<string, string>>({});
-  let parseErrorByRequest = $state<Record<string, string | null>>({});
+  let formErrorByRequest = $state<Record<string, string | null>>({});
+  let userInputStateByRequest = $state<
+    Record<string, Record<string, UserInputDraftValue>>
+  >({});
 
-  function extractPrompt(dialog: Dialog): string {
-    const p = dialog.payloadJson;
-    for (const key of ["message", "prompt", "question", "title", "description"]) {
-      const val = p[key];
-      if (typeof val === "string" && val.trim()) {
-        return val;
-      }
-    }
-    return `Dialog request (${dialog.kind})`;
+  function getQuestionDraft(
+    requestId: string,
+    questionId: string,
+  ): UserInputDraftValue {
+    return userInputStateByRequest[requestId]?.[questionId] ?? {};
   }
 
-  function extractChoices(dialog: Dialog): string[] {
-    const schema = dialog.schemaJson;
-    if (Array.isArray(schema["enum"])) {
-      return schema["enum"].map(String);
-    }
-    if (Array.isArray(schema["choices"])) {
-      return schema["choices"].map(String);
-    }
-    const props = schema["properties"];
-    if (props && typeof props === "object") {
-      const record = props as Record<string, unknown>;
-      for (const field of ["decision", "choice", "action", "option"]) {
-        const sub = record[field];
-        if (sub && typeof sub === "object" && Array.isArray((sub as Record<string, unknown>)["enum"])) {
-          return ((sub as Record<string, unknown>)["enum"] as unknown[]).map(String);
-        }
-      }
-    }
-    const payloadOptions = dialog.payloadJson["options"];
-    if (Array.isArray(payloadOptions)) {
-      return payloadOptions.map((item) =>
-        typeof item === "string"
-          ? item
-          : typeof item === "object" && item !== null && "label" in item
-            ? String((item as Record<string, unknown>)["label"])
-            : String(item),
-      );
-    }
-    return [];
+  function updateQuestionDraft(
+    dialog: Dialog,
+    questions: readonly UserInputQuestion[],
+    questionId: string,
+    patch: Partial<UserInputDraftValue>,
+  ): void {
+    const reqId = dialog.requestId;
+    const prevReq = userInputStateByRequest[reqId] ?? {};
+    const nextReq: Record<string, UserInputDraftValue> = {
+      ...prevReq,
+      [questionId]: {
+        ...(prevReq[questionId] ?? {}),
+        ...patch,
+      },
+    };
+    userInputStateByRequest = {
+      ...userInputStateByRequest,
+      [reqId]: nextReq,
+    };
+    formErrorByRequest = { ...formErrorByRequest, [reqId]: null };
+    const built = buildUserInputAnswer(questions, nextReq);
+    composer.setDialogAnswer(
+      nodeId,
+      sessionId,
+      reqId,
+      built as unknown as Record<string, unknown>,
+    );
   }
 
-  function isApprovalKind(dialog: Dialog): boolean {
-    const k = dialog.kind.toLowerCase();
-    return k.includes("confirm") || k.includes("approve") || k.includes("permission");
-  }
-
-  function getTextValue(requestId: string): string {
-    const draft = composer.getDialogDraft(nodeId, sessionId, requestId);
-    const val = draft.answer["value"] ?? draft.answer["text"];
-    return typeof val === "string" ? val : "";
-  }
-
-  function setTextValue(requestId: string, value: string): void {
-    composer.setDialogAnswer(nodeId, sessionId, requestId, { value, text: value });
-  }
-
-  async function submitChoice(dialog: Dialog, choice: string): Promise<void> {
-    if (!nodeOnline) return;
-    await composer.submitDialogAnswer(nodeId, sessionId, dialog.requestId, {
-      decision: choice,
-      choice,
-    });
-  }
-
-  async function submitApproval(dialog: Dialog, approved: boolean): Promise<void> {
-    if (!nodeOnline) return;
-    await composer.submitDialogAnswer(nodeId, sessionId, dialog.requestId, {
-      approved,
-      decision: approved ? "approve" : "deny",
-    });
-  }
-
-  async function submitForm(dialog: Dialog): Promise<void> {
+  async function submitUserInput(
+    dialog: Dialog,
+    questions: readonly UserInputQuestion[],
+  ): Promise<void> {
     if (!nodeOnline) return;
     const reqId = dialog.requestId;
-    if (rawModeByRequest[reqId]) {
-      const raw = rawTextByRequest[reqId] ?? "{}";
-      try {
-        const parsed = JSON.parse(raw) as unknown;
-        if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
-          parseErrorByRequest = {
-            ...parseErrorByRequest,
-            [reqId]: "Answer JSON must be an object.",
-          };
-          return;
-        }
-        parseErrorByRequest = { ...parseErrorByRequest, [reqId]: null };
-        await composer.submitDialogAnswer(
-          nodeId,
-          sessionId,
-          reqId,
-          parsed as Record<string, unknown>,
-        );
-      } catch {
-        parseErrorByRequest = {
-          ...parseErrorByRequest,
-          [reqId]: "Invalid JSON syntax.",
-        };
-      }
+    const values = userInputStateByRequest[reqId] ?? {};
+    const validationError = validateUserInputAnswers(questions, values);
+    if (validationError) {
+      formErrorByRequest = {
+        ...formErrorByRequest,
+        [reqId]: validationError,
+      };
       return;
     }
+    formErrorByRequest = { ...formErrorByRequest, [reqId]: null };
+    const answer = buildUserInputAnswer(questions, values);
+    await composer.submitDialogAnswer(
+      nodeId,
+      sessionId,
+      reqId,
+      answer as unknown as Record<string, unknown>,
+    );
+  }
 
-    const draft = composer.getDialogDraft(nodeId, sessionId, reqId);
-    await composer.submitDialogAnswer(nodeId, sessionId, reqId, draft.answer);
+  async function submitPermissions(
+    dialog: Dialog,
+    requestedPermissions: Record<string, unknown>,
+    action: PermissionsDecisionAction,
+  ): Promise<void> {
+    if (!nodeOnline) return;
+    formErrorByRequest = { ...formErrorByRequest, [dialog.requestId]: null };
+    const answer = buildPermissionsAnswer(requestedPermissions, action);
+    await composer.submitDialogAnswer(
+      nodeId,
+      sessionId,
+      dialog.requestId,
+      answer as unknown as Record<string, unknown>,
+    );
+  }
+
+  async function submitConfirm(
+    dialog: Dialog,
+    decision: ConfirmDecisionValue,
+  ): Promise<void> {
+    if (!nodeOnline) return;
+    formErrorByRequest = { ...formErrorByRequest, [dialog.requestId]: null };
+    const answer = buildConfirmAnswer(decision);
+    await composer.submitDialogAnswer(
+      nodeId,
+      sessionId,
+      dialog.requestId,
+      answer as unknown as Record<string, unknown>,
+    );
+  }
+
+  async function submitRawJson(dialog: Dialog): Promise<void> {
+    if (!nodeOnline) return;
+    const reqId = dialog.requestId;
+    const raw =
+      rawTextByRequest[reqId] ??
+      formatJsonSafe(buildDefaultRawDialogAnswer(dialog));
+    const parsed = parseRawDialogAnswer(raw);
+    if (!parsed.ok) {
+      formErrorByRequest = {
+        ...formErrorByRequest,
+        [reqId]: parsed.error,
+      };
+      return;
+    }
+    formErrorByRequest = { ...formErrorByRequest, [reqId]: null };
+    await composer.submitDialogAnswer(nodeId, sessionId, reqId, parsed.value);
   }
 
   function toggleRawMode(dialog: Dialog): void {
     const reqId = dialog.requestId;
     const next = !rawModeByRequest[reqId];
     rawModeByRequest = { ...rawModeByRequest, [reqId]: next };
+    formErrorByRequest = { ...formErrorByRequest, [reqId]: null };
     if (next && rawTextByRequest[reqId] === undefined) {
       const draft = composer.getDialogDraft(nodeId, sessionId, reqId);
+      const initial =
+        Object.keys(draft.answer).length > 0
+          ? draft.answer
+          : buildDefaultRawDialogAnswer(dialog);
       rawTextByRequest = {
         ...rawTextByRequest,
-        [reqId]: formatJsonSafe(draft.answer),
+        [reqId]: formatJsonSafe(initial),
       };
     }
   }
@@ -158,9 +187,14 @@
 
       {#each dialogs as dialog (dialog.requestId)}
         {@const draft = composer.getDialogDraft(nodeId, sessionId, dialog.requestId)}
-        {@const choices = extractChoices(dialog)}
-        {@const approval = isApprovalKind(dialog)}
-        {@const rawMode = Boolean(rawModeByRequest[dialog.requestId])}
+        {@const formKind = classifyDialog(dialog)}
+        {@const questions = formKind === "user_input" ? extractUserInputQuestions(dialog) : []}
+        {@const permissionsReq = formKind === "permissions" ? extractPermissionsRequest(dialog) : null}
+        {@const confirmDecisions = formKind === "confirm" ? extractConfirmDecisions(dialog) : []}
+        {@const effectiveRawMode =
+          Boolean(rawModeByRequest[dialog.requestId]) ||
+          formKind === "raw" ||
+          (formKind === "user_input" && questions.length === 0)}
         <div
           data-dialog-id={dialog.requestId}
           class="rounded-md border border-status-waiting/35 bg-bg-surface p-3"
@@ -182,16 +216,18 @@
                   {dialog.requestId}
                 </span>
               </div>
-              <p class="text-xs text-text-primary">{extractPrompt(dialog)}</p>
+              <p class="text-xs text-text-primary">{extractDialogPrompt(dialog)}</p>
             </div>
 
-            <button
-              type="button"
-              onclick={() => toggleRawMode(dialog)}
-              class="shrink-0 rounded border border-border-subtle px-1.5 py-0.5 font-mono text-[10px] text-text-muted hover:text-text-primary cursor-pointer"
-            >
-              {rawMode ? "form" : "json"}
-            </button>
+            {#if formKind !== "raw" && !(formKind === "user_input" && questions.length === 0)}
+              <button
+                type="button"
+                onclick={() => toggleRawMode(dialog)}
+                class="shrink-0 rounded border border-border-subtle px-1.5 py-0.5 font-mono text-[10px] text-text-muted hover:text-text-primary cursor-pointer"
+              >
+                {effectiveRawMode ? "form" : "json"}
+              </button>
+            {/if}
           </div>
 
           {#if Object.keys(dialog.payloadJson).length > 0}
@@ -204,11 +240,12 @@
           {/if}
 
           <div class="mt-2.5">
-            {#if rawMode}
+            {#if effectiveRawMode}
               <div class="space-y-1.5">
                 <textarea
                   rows="3"
-                  value={rawTextByRequest[dialog.requestId] ?? "{}"}
+                  value={rawTextByRequest[dialog.requestId] ??
+                    formatJsonSafe(buildDefaultRawDialogAnswer(dialog))}
                   oninput={(e) => {
                     rawTextByRequest = {
                       ...rawTextByRequest,
@@ -218,71 +255,120 @@
                   disabled={!nodeOnline || draft.submitting}
                   class="w-full rounded border border-border-default bg-bg-code p-2 font-mono text-xs text-text-primary focus:border-accent focus:outline-none"
                 ></textarea>
-                {#if parseErrorByRequest[dialog.requestId]}
+                {#if formErrorByRequest[dialog.requestId]}
                   <div class="text-[11px] text-status-danger">
-                    {parseErrorByRequest[dialog.requestId]}
+                    {formErrorByRequest[dialog.requestId]}
                   </div>
                 {/if}
                 <Button
                   variant="primary"
                   size="xs"
                   disabled={!nodeOnline || draft.submitting}
-                  onclick={() => submitForm(dialog)}
+                  onclick={() => submitRawJson(dialog)}
                 >
                   <Send class="h-3 w-3" />
                   Submit JSON answer
                 </Button>
               </div>
-            {:else if choices.length > 0}
-              <div class="flex flex-wrap gap-1.5">
-                {#each choices as choice (choice)}
-                  <Button
-                    variant="secondary"
-                    size="xs"
-                    disabled={!nodeOnline || draft.submitting}
-                    onclick={() => submitChoice(dialog, choice)}
-                  >
-                    {choice}
-                  </Button>
-                {/each}
-              </div>
-            {:else if approval}
-              <div class="flex items-center gap-2">
-                <Button
-                  variant="primary"
-                  size="xs"
-                  disabled={!nodeOnline || draft.submitting}
-                  onclick={() => submitApproval(dialog, true)}
-                >
-                  <Check class="h-3 w-3" />
-                  Approve
-                </Button>
-                <Button
-                  variant="danger"
-                  size="xs"
-                  disabled={!nodeOnline || draft.submitting}
-                  onclick={() => submitApproval(dialog, false)}
-                >
-                  <X class="h-3 w-3" />
-                  Deny
-                </Button>
-              </div>
-            {:else}
+            {:else if formKind === "user_input"}
               <form
                 onsubmit={(e) => {
                   e.preventDefault();
-                  void submitForm(dialog);
+                  void submitUserInput(dialog, questions);
                 }}
-                class="flex items-center gap-2"
+                class="space-y-3"
               >
-                <input
-                  type="text"
-                  value={getTextValue(dialog.requestId)}
-                  oninput={(e) => setTextValue(dialog.requestId, e.currentTarget.value)}
-                  disabled={!nodeOnline || draft.submitting}
-                  placeholder="Enter response..."
-                  class="min-w-0 flex-1 rounded-md border border-border-default bg-bg-panel px-2.5 py-1 text-xs text-text-primary placeholder:text-text-faint focus:border-accent focus:outline-none"
-                />
+                {#each questions as q (q.id)}
+                  {@const qDraft = getQuestionDraft(dialog.requestId, q.id)}
+                  <fieldset class="space-y-1.5 rounded border border-border-subtle/80 bg-bg-panel/60 p-2.5">
+                    <legend class="px-1 text-[11px] font-medium text-text-secondary">
+                      {q.header ?? q.id}
+                    </legend>
+                    <p class="text-xs text-text-primary">{q.question}</p>
+
+                    {#if q.options.length > 0}
+                      <div class="space-y-1">
+                        {#each q.options as opt (opt.label)}
+                          <label class="flex items-start gap-2 rounded px-1.5 py-1 text-xs hover:bg-bg-hover cursor-pointer">
+                            <input
+                              type="radio"
+                              name={`dlg-${dialog.requestId}-${q.id}`}
+                              checked={!qDraft.useOther && qDraft.selected === opt.label}
+                              onchange={() =>
+                                updateQuestionDraft(dialog, questions, q.id, {
+                                  selected: opt.label,
+                                  useOther: false,
+                                })}
+                              disabled={!nodeOnline || draft.submitting}
+                              class="mt-0.5"
+                            />
+                            <span class="min-w-0">
+                              <span class="block font-medium text-text-primary">
+                                {opt.label}
+                              </span>
+                              {#if opt.description}
+                                <span class="block text-[11px] text-text-muted">
+                                  {opt.description}
+                                </span>
+                              {/if}
+                            </span>
+                          </label>
+                        {/each}
+
+                        {#if q.isOther}
+                          <div class="space-y-1 rounded px-1.5 py-1">
+                            <label class="flex items-center gap-2 text-xs cursor-pointer">
+                              <input
+                                type="radio"
+                                name={`dlg-${dialog.requestId}-${q.id}`}
+                                checked={Boolean(qDraft.useOther)}
+                                onchange={() =>
+                                  updateQuestionDraft(dialog, questions, q.id, {
+                                    useOther: true,
+                                  })}
+                                disabled={!nodeOnline || draft.submitting}
+                              />
+                              <span class="font-medium text-text-primary">Other</span>
+                            </label>
+                            {#if qDraft.useOther}
+                              <input
+                                type={q.isSecret ? "password" : "text"}
+                                value={qDraft.otherText ?? ""}
+                                oninput={(e) =>
+                                  updateQuestionDraft(dialog, questions, q.id, {
+                                    useOther: true,
+                                    otherText: e.currentTarget.value,
+                                  })}
+                                disabled={!nodeOnline || draft.submitting}
+                                placeholder="Enter custom response..."
+                                class="w-full rounded-md border border-border-default bg-bg-surface px-2.5 py-1 text-xs text-text-primary placeholder:text-text-faint focus:border-accent focus:outline-none"
+                              />
+                            {/if}
+                          </div>
+                        {/if}
+                      </div>
+                    {:else}
+                      <input
+                        type={q.isSecret ? "password" : "text"}
+                        value={qDraft.otherText ?? qDraft.selected ?? ""}
+                        oninput={(e) =>
+                          updateQuestionDraft(dialog, questions, q.id, {
+                            otherText: e.currentTarget.value,
+                          })}
+                        disabled={!nodeOnline || draft.submitting}
+                        placeholder={q.isSecret ? "Enter secret value..." : "Enter response..."}
+                        class="w-full rounded-md border border-border-default bg-bg-surface px-2.5 py-1 text-xs text-text-primary placeholder:text-text-faint focus:border-accent focus:outline-none"
+                      />
+                    {/if}
+                  </fieldset>
+                {/each}
+
+                {#if formErrorByRequest[dialog.requestId]}
+                  <div class="text-[11px] text-status-danger">
+                    {formErrorByRequest[dialog.requestId]}
+                  </div>
+                {/if}
+
                 <Button
                   type="submit"
                   variant="primary"
@@ -290,9 +376,71 @@
                   disabled={!nodeOnline || draft.submitting}
                 >
                   <Send class="h-3 w-3" />
-                  Respond
+                  Submit answers
                 </Button>
               </form>
+            {:else if formKind === "permissions" && permissionsReq}
+              <div class="space-y-2">
+                <div class="rounded border border-border-subtle bg-bg-code p-2">
+                  <div class="mb-1 flex items-center gap-1.5 text-[10px] font-medium uppercase tracking-wide text-text-muted">
+                    <ShieldCheck class="h-3 w-3" />
+                    <span>Requested permissions</span>
+                  </div>
+                  <pre class="max-h-32 overflow-auto font-mono text-[11px] text-text-primary">{formatJsonSafe(permissionsReq.permissions)}</pre>
+                </div>
+
+                <div class="flex flex-wrap items-center gap-1.5">
+                  <Button
+                    variant="primary"
+                    size="xs"
+                    disabled={!nodeOnline || draft.submitting}
+                    onclick={() =>
+                      submitPermissions(dialog, permissionsReq.permissions, "allow_turn")}
+                  >
+                    <Check class="h-3 w-3" />
+                    Allow for turn
+                  </Button>
+                  <Button
+                    variant="secondary"
+                    size="xs"
+                    disabled={!nodeOnline || draft.submitting}
+                    onclick={() =>
+                      submitPermissions(dialog, permissionsReq.permissions, "allow_session")}
+                  >
+                    <ShieldCheck class="h-3 w-3" />
+                    Allow for session
+                  </Button>
+                  <Button
+                    variant="danger"
+                    size="xs"
+                    disabled={!nodeOnline || draft.submitting}
+                    onclick={() =>
+                      submitPermissions(dialog, permissionsReq.permissions, "deny")}
+                  >
+                    <X class="h-3 w-3" />
+                    Deny
+                  </Button>
+                </div>
+              </div>
+            {:else}
+              <div class="flex flex-wrap items-center gap-1.5">
+                {#each confirmDecisions as opt (opt.key)}
+                  <Button
+                    variant={opt.tone}
+                    size="xs"
+                    title={opt.description}
+                    disabled={!nodeOnline || draft.submitting}
+                    onclick={() => submitConfirm(dialog, opt.value)}
+                  >
+                    {#if opt.value === "accept"}
+                      <Check class="h-3 w-3" />
+                    {:else if opt.value === "decline"}
+                      <X class="h-3 w-3" />
+                    {/if}
+                    {opt.label}
+                  </Button>
+                {/each}
+              </div>
             {/if}
           </div>
 
@@ -313,7 +461,7 @@
                   size="xs"
                   disabled={!nodeOnline || draft.submitting}
                   onclick={() =>
-                    composer.submitDialogAnswer(
+                    composer.retryDialogAnswer(
                       nodeId,
                       sessionId,
                       dialog.requestId,
