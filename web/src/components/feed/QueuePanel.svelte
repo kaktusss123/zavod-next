@@ -142,7 +142,7 @@
         <div class="space-y-1.5">
           {#each queue as msg (msg.id)}
             <div class="rounded-md border border-border-subtle bg-bg-surface px-2.5 py-2">
-              {#if editingId === msg.id}
+              {#if editingId === msg.id && msg.state !== "blocked"}
                 <form
                   onsubmit={(e) => {
                     e.preventDefault();
@@ -176,7 +176,7 @@
                           ? "uncertain"
                           : msg.state === "dispatching"
                             ? "running"
-                            : msg.state === "paused"
+                            : msg.state === "paused" || msg.state === "blocked"
                               ? "warning"
                               : "neutral"}
                       >
@@ -187,18 +187,25 @@
                     <p class="whitespace-pre-wrap break-words text-xs text-text-primary">
                       {msg.text}
                     </p>
+                    {#if msg.state === "blocked"}
+                      <p class="text-[11px] text-status-warning">
+                        Attachment verification failed. Copy the text into a new message and upload the attachments again.
+                      </p>
+                    {/if}
                   </div>
 
                   {#if nodeOnline && msg.state !== "dispatching"}
                     <div class="flex shrink-0 items-center gap-0.5">
-                      <Button
-                        variant="ghost"
-                        size="xs"
-                        onclick={() => startEdit(msg)}
-                        title="Edit queued message"
-                      >
-                        <Pencil class="h-3 w-3" />
-                      </Button>
+                      {#if msg.state !== "blocked"}
+                        <Button
+                          variant="ghost"
+                          size="xs"
+                          onclick={() => startEdit(msg)}
+                          title="Edit queued message"
+                        >
+                          <Pencil class="h-3 w-3" />
+                        </Button>
+                      {/if}
                       <Button
                         variant="ghost"
                         size="xs"

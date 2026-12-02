@@ -356,6 +356,7 @@ func (e QueueEventPayloadKind) Valid() bool {
 
 // Defines values for QueuedMessageState.
 const (
+	QueuedMessageStateBlocked     QueuedMessageState = "blocked"
 	QueuedMessageStateDispatching QueuedMessageState = "dispatching"
 	QueuedMessageStatePaused      QueuedMessageState = "paused"
 	QueuedMessageStateQueued      QueuedMessageState = "queued"
@@ -365,6 +366,8 @@ const (
 // Valid indicates whether the value is a known member of the QueuedMessageState enum.
 func (e QueuedMessageState) Valid() bool {
 	switch e {
+	case QueuedMessageStateBlocked:
+		return true
 	case QueuedMessageStateDispatching:
 		return true
 	case QueuedMessageStatePaused:
@@ -1061,19 +1064,21 @@ type QueueEventPayloadKind string
 
 // QueuedMessage defines model for QueuedMessage.
 type QueuedMessage struct {
-	Attachments     []AttachmentRef    `json:"attachments,omitempty"`
-	CreatedAt       time.Time          `json:"createdAt"`
-	Id              string             `json:"id"`
-	IntakeCommandId string             `json:"intakeCommandId"`
-	Position        int64              `json:"position"`
-	SessionId       string             `json:"sessionId"`
-	State           QueuedMessageState `json:"state"`
-	Text            string             `json:"text"`
-	UpdatedAt       time.Time          `json:"updatedAt"`
-	Version         int64              `json:"version"`
+	Attachments     []AttachmentRef `json:"attachments,omitempty"`
+	CreatedAt       time.Time       `json:"createdAt"`
+	Id              string          `json:"id"`
+	IntakeCommandId string          `json:"intakeCommandId"`
+	Position        int64           `json:"position"`
+	SessionId       string          `json:"sessionId"`
+
+	// State A blocked item has unverified attachments and is skipped during automatic dispatch. Its text remains available and the item can be deleted.
+	State     QueuedMessageState `json:"state"`
+	Text      string             `json:"text"`
+	UpdatedAt time.Time          `json:"updatedAt"`
+	Version   int64              `json:"version"`
 }
 
-// QueuedMessageState defines model for QueuedMessageState.
+// QueuedMessageState A blocked item has unverified attachments and is skipped during automatic dispatch. Its text remains available and the item can be deleted.
 type QueuedMessageState string
 
 // RespondDialogRequest defines model for RespondDialogRequest.

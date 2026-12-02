@@ -273,8 +273,11 @@ export interface components {
         InputMode: "send" | "queue" | "steer";
         /** @enum {string} */
         DeliveryState: "dispatching" | "delivered" | "not_sent" | "uncertain";
-        /** @enum {string} */
-        QueuedMessageState: "queued" | "paused" | "dispatching" | "uncertain";
+        /**
+         * @description A blocked item has unverified attachments and is skipped during automatic dispatch. Its text remains available and the item can be deleted.
+         * @enum {string}
+         */
+        QueuedMessageState: "queued" | "paused" | "dispatching" | "uncertain" | "blocked";
         /** @enum {string} */
         DialogState: "pending" | "answering" | "answered" | "failed" | "uncertain" | "cancelled" | "expired";
         /** @enum {string} */

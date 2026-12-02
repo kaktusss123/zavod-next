@@ -513,9 +513,12 @@ func (s *mockStore) FinishDelivery(ctx context.Context, attemptID string, state 
 				updatedMsg = &m
 				queueAction = domain.QueueActionUpdated
 			case domain.DeliveryStateNotSent:
-				if sess.QueuePaused {
+				switch {
+				case errCode == domain.DeliveryErrorAttachmentVerificationFailed:
+					items[i].State = domain.QueuedMessageStateBlocked
+				case sess.QueuePaused:
 					items[i].State = domain.QueuedMessageStatePaused
-				} else {
+				default:
 					items[i].State = domain.QueuedMessageStateQueued
 				}
 				m := items[i]

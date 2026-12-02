@@ -692,7 +692,8 @@ components:
 
     QueuedMessageState:
       type: string
-      enum: [queued, paused, dispatching, uncertain]
+      description: A blocked item has unverified attachments and is skipped during automatic dispatch. Its text remains available and the item can be deleted.
+      enum: [queued, paused, dispatching, uncertain, blocked]
 
     DialogState:
       type: string

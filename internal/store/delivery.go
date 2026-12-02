@@ -283,7 +283,7 @@ func (s *Store) FinishDelivery(
 			return err
 		}
 		if domain.DeliverySourceKind(attemptRow.SourceKind) == domain.DeliverySourceQueue {
-			ev, err = s.finalizeQueuedDeliveryTx(ctx, q, attemptRow.SessionID, attemptRow.SourceID, state, now)
+			ev, err = s.finalizeQueuedDeliveryTx(ctx, q, attemptRow.SessionID, attemptRow.SourceID, state, errCode, now)
 			if err != nil {
 				return err
 			}
@@ -459,6 +459,7 @@ func (s *Store) finalizeQueuedDeliveryTx(
 	q *db.Queries,
 	sessionID, msgID string,
 	state domain.DeliveryState,
+	errCode string,
 	now time.Time,
 ) (domain.StreamEvent, error) {
 	queuePausedInt, err := q.GetSessionQueuePaused(ctx, sessionID)
@@ -485,7 +486,10 @@ func (s *Store) finalizeQueuedDeliveryTx(
 
 	case domain.DeliveryStateNotSent:
 		nextState := domain.QueuedMessageStateQueued
-		if queuePaused {
+		switch {
+		case errCode == domain.DeliveryErrorAttachmentVerificationFailed:
+			nextState = domain.QueuedMessageStateBlocked
+		case queuePaused:
 			nextState = domain.QueuedMessageStatePaused
 		}
 		if _, err := q.UpdateQueuedMessageState(ctx, db.UpdateQueuedMessageStateParams{
@@ -494,7 +498,7 @@ func (s *Store) finalizeQueuedDeliveryTx(
 			ID:        msgID,
 			SessionID: sessionID,
 		}); err != nil {
-			return domain.StreamEvent{}, mapSQLiteErr(err, "restore not_sent queued message")
+			return domain.StreamEvent{}, mapSQLiteErr(err, "update not_sent queued message")
 		}
 		msgPtr, err := loadOptionalQueuedMessageTx(ctx, q, sessionID, msgID)
 		if err != nil {

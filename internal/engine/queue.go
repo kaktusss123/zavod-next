@@ -225,10 +225,16 @@ func (e *Engine) dispatchOneQueued(rt *sessionRuntime) {
 		switch {
 		case errors.Is(err, domain.ErrPayloadTooLarge):
 			code = "payload_too_large"
-		case errors.Is(err, domain.ErrForbidden):
-			code = "attachment_verification_failed"
+		case errors.Is(err, domain.ErrForbidden) && len(lease.Message.Attachments) > 0:
+			code = domain.DeliveryErrorAttachmentVerificationFailed
 		}
-		_ = e.finishAndPublishQueuedDelivery(finCtx, rt.sessionID, lease.AttemptID, domain.DeliveryStateNotSent, code, lastPublishedSeq)
+		err = e.finishAndPublishQueuedDelivery(finCtx, rt.sessionID, lease.AttemptID, domain.DeliveryStateNotSent, code, lastPublishedSeq)
+		if err == nil && code == domain.DeliveryErrorAttachmentVerificationFailed {
+			// Give the next item a chance after releasing this claim.
+			rt.mu.Lock()
+			rt.queuePending = true
+			rt.mu.Unlock()
+		}
 		return
 	}
 

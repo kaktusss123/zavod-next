@@ -49,6 +49,10 @@ const (
 	DeliveryStateUncertain   DeliveryState = "uncertain"
 )
 
+// DeliveryErrorAttachmentVerificationFailed identifies a queued input rejected
+// before any driver write because its attachments could not be verified.
+const DeliveryErrorAttachmentVerificationFailed = "attachment_verification_failed"
+
 type DeliverySourceKind string
 
 const (
@@ -64,6 +68,7 @@ const (
 	QueuedMessageStatePaused      QueuedMessageState = "paused"
 	QueuedMessageStateDispatching QueuedMessageState = "dispatching"
 	QueuedMessageStateUncertain   QueuedMessageState = "uncertain"
+	QueuedMessageStateBlocked     QueuedMessageState = "blocked"
 )
 
 type DialogState string
