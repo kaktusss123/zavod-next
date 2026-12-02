@@ -24,6 +24,11 @@ import (
 	"github.com/kaktusss123/zavod-next/internal/driver/transport"
 )
 
+func TestMain(m *testing.M) {
+	transport.MaybeRunWatchdog()
+	os.Exit(m.Run())
+}
+
 // TestHelperTransportProcess acts as a deterministic fake CLI subprocess for transport tests.
 func TestHelperTransportProcess(t *testing.T) {
 	mode := os.Getenv("ZAVOD_TEST_HELPER_MODE")
@@ -44,8 +49,11 @@ func TestHelperTransportProcess(t *testing.T) {
 		os.Exit(0)
 
 	case "sleep_ignore_sigterm":
-		// Ignore SIGTERM and never read stdin so only SIGKILL/Pdeathsig terminates this process.
+		// Ignore SIGTERM and never read stdin so only SIGKILL/Pdeathsig/watchdog terminates this process.
 		signal.Ignore(syscall.SIGTERM)
+		if selfPIDFile := os.Getenv("ZAVOD_TEST_SELF_PID_FILE"); selfPIDFile != "" {
+			_ = os.WriteFile(selfPIDFile, []byte(strconv.Itoa(os.Getpid())), 0o600)
+		}
 		_, _ = os.Stdout.WriteString(`{"method":"helper/ready"}` + "\n")
 		time.Sleep(60 * time.Second)
 		os.Exit(0)
@@ -76,6 +84,31 @@ func TestHelperTransportProcess(t *testing.T) {
 			OnSpawned: func(lease domain.RuntimeLease) error {
 				_ = os.WriteFile(pidFile, []byte(strconv.Itoa(lease.PID)), 0o600)
 				// Block indefinitely simulating a stall between cmd.Start() and DB lease write.
+				select {}
+			},
+		})
+		os.Exit(0)
+
+	case "owner_sigkill_race_watchdog":
+		// Same stall between cmd.Start() and lease persistence, but using ForceWatchdog: true
+		// to test the macOS/non-Linux watchdog process mechanism on Linux.
+		childBin := os.Args[0]
+		pidFile := os.Getenv("ZAVOD_TEST_CHILD_PID_FILE")
+		grandchildPIDFile := os.Getenv("ZAVOD_TEST_GRANDCHILD_PID_FILE")
+		identityFile := os.Getenv("ZAVOD_TEST_IDENTITY_FILE")
+		_, _ = transport.Start(context.Background(), transport.Config{
+			Binary:        childBin,
+			Args:          []string{"-test.run=^TestHelperTransportProcess$"},
+			ForceWatchdog: true,
+			ExtraEnv: map[string]string{
+				"ZAVOD_TEST_HELPER_MODE":   "sleep_ignore_sigterm",
+				"ZAVOD_TEST_SELF_PID_FILE": grandchildPIDFile,
+			},
+			OnSpawned: func(lease domain.RuntimeLease) error {
+				if identityFile != "" {
+					_ = os.WriteFile(identityFile, []byte(lease.ProcessIdentity), 0o600)
+				}
+				_ = os.WriteFile(pidFile, []byte(strconv.Itoa(lease.PID)), 0o600)
 				select {}
 			},
 		})
@@ -447,5 +480,217 @@ func TestTripleConcurrentCloseIsIdempotent(t *testing.T) {
 
 	if processAlive(pid) {
 		t.Fatalf("expected child PID %d to be terminated after Close", pid)
+	}
+}
+
+func TestCloseDoesNotBlockOnStalled1MiBWrite(t *testing.T) {
+	readyCh := make(chan struct{}, 1)
+	cfg := helperConfig("sleep_ignore_sigterm", nil)
+	cfg.CloseGrace = 60 * time.Millisecond
+	cfg.OnNotification = func(method string, _ json.RawMessage) {
+		if method == "helper/ready" {
+			select {
+			case readyCh <- struct{}{}:
+			default:
+			}
+		}
+	}
+
+	tr, err := transport.Start(context.Background(), cfg)
+	if err != nil {
+		t.Fatalf("Start failed: %v", err)
+	}
+	select {
+	case <-readyCh:
+	case <-time.After(3 * time.Second):
+		t.Fatalf("timed out waiting for helper readiness")
+	}
+
+	pid := tr.PID()
+	bigFrame := []byte(`{"jsonrpc":"2.0","method":"big","params":{"blob":"` + strings.Repeat("a", 1024*1024) + `"}}`)
+
+	type writeResult struct {
+		written bool
+		err     error
+	}
+	writeDone := make(chan writeResult, 1)
+	go func() {
+		w, wErr := tr.WriteFrame(context.Background(), bigFrame, nil)
+		writeDone <- writeResult{written: w, err: wErr}
+	}()
+
+	// Let WriteFrame fill the kernel pipe buffer and block in stdin.Write.
+	time.Sleep(50 * time.Millisecond)
+
+	closeStart := time.Now()
+	closeCtx, cancel := context.WithTimeout(context.Background(), 250*time.Millisecond)
+	defer cancel()
+	if err := tr.Close(closeCtx); err != nil {
+		t.Fatalf("Close(250ms) failed (blocked on writeMu?): %v", err)
+	}
+	if elapsed := time.Since(closeStart); elapsed >= 250*time.Millisecond {
+		t.Fatalf("Close took %v, expected < 250ms", elapsed)
+	}
+
+	if processAlive(pid) {
+		t.Fatalf("expected child PID %d to be dead after Close", pid)
+	}
+
+	select {
+	case res := <-writeDone:
+		if res.err == nil {
+			t.Fatalf("expected WriteFrame to return error after Close interrupted stalled write")
+		}
+		if !res.written {
+			t.Fatalf("expected WriteFrame to report written=true (uncertain) after partial/interrupted write, got written=false err=%v", res.err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatalf("WriteFrame hung after Close")
+	}
+}
+
+func TestWriteFrameContextDeadlineInterruptsStalledWrite(t *testing.T) {
+	readyCh := make(chan struct{}, 1)
+	cfg := helperConfig("sleep_ignore_sigterm", nil)
+	cfg.CloseGrace = 60 * time.Millisecond
+	cfg.OnNotification = func(method string, _ json.RawMessage) {
+		if method == "helper/ready" {
+			select {
+			case readyCh <- struct{}{}:
+			default:
+			}
+		}
+	}
+
+	tr, err := transport.Start(context.Background(), cfg)
+	if err != nil {
+		t.Fatalf("Start failed: %v", err)
+	}
+	defer func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		_ = tr.Close(ctx)
+	}()
+
+	select {
+	case <-readyCh:
+	case <-time.After(3 * time.Second):
+		t.Fatalf("timed out waiting for helper readiness")
+	}
+
+	bigFrame := []byte(`{"jsonrpc":"2.0","method":"big","params":{"blob":"` + strings.Repeat("b", 1024*1024) + `"}}`)
+	writeCtx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+
+	start := time.Now()
+	written, err := tr.WriteFrame(writeCtx, bigFrame, nil)
+	elapsed := time.Since(start)
+	if elapsed > time.Second {
+		t.Fatalf("WriteFrame did not respect ctx deadline promptly; took %v", elapsed)
+	}
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("expected DeadlineExceeded error, got %v", err)
+	}
+	if !written {
+		t.Fatalf("expected written=true (uncertain) when write deadline expires mid-write")
+	}
+}
+
+func TestForceWatchdogOwnerSIGKILLKillsChildAndPopulatesProcessIdentity(t *testing.T) {
+	dir := t.TempDir()
+	pidFile := filepath.Join(dir, "watchdog.pid")
+	grandchildPIDFile := filepath.Join(dir, "grandchild.pid")
+	identityFile := filepath.Join(dir, "identity.txt")
+
+	ownerCmd := exec.Command(os.Args[0], "-test.run=^TestHelperTransportProcess$")
+	ownerCmd.Env = append(os.Environ(),
+		"ZAVOD_TEST_HELPER_MODE=owner_sigkill_race_watchdog",
+		"ZAVOD_TEST_CHILD_PID_FILE="+pidFile,
+		"ZAVOD_TEST_GRANDCHILD_PID_FILE="+grandchildPIDFile,
+		"ZAVOD_TEST_IDENTITY_FILE="+identityFile,
+	)
+	if err := ownerCmd.Start(); err != nil {
+		t.Fatalf("start owner helper: %v", err)
+	}
+	defer func() {
+		_ = ownerCmd.Process.Kill()
+		_ = ownerCmd.Wait()
+	}()
+
+	waitPID := func(path string) int {
+		t.Helper()
+		deadline := time.Now().Add(5 * time.Second)
+		for time.Now().Before(deadline) {
+			data, err := os.ReadFile(path)
+			if err == nil && len(bytes.TrimSpace(data)) > 0 {
+				parsed, parseErr := strconv.Atoi(strings.TrimSpace(string(data)))
+				if parseErr == nil && parsed > 0 {
+					return parsed
+				}
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+		t.Fatalf("timed out waiting for PID file %s", path)
+		return 0
+	}
+
+	watchdogPID := waitPID(pidFile)
+	grandchildPID := waitPID(grandchildPIDFile)
+
+	identityBytes, err := os.ReadFile(identityFile)
+	if err != nil {
+		t.Fatalf("read identity file: %v", err)
+	}
+	identity := strings.TrimSpace(string(identityBytes))
+	if identity == "" {
+		t.Fatalf("expected non-empty RuntimeLease.ProcessIdentity")
+	}
+	if runtime.GOOS == "linux" && !strings.HasPrefix(identity, "linux:") {
+		t.Fatalf("expected linux ProcessIdentity prefix, got %q", identity)
+	}
+
+	// Confirm both watchdog and target grandchild are alive before owner SIGKILL.
+	if !processAlive(watchdogPID) {
+		t.Fatalf("expected watchdog PID %d to be alive", watchdogPID)
+	}
+	if !processAlive(grandchildPID) {
+		t.Fatalf("expected grandchild PID %d to be alive", grandchildPID)
+	}
+
+	// Abruptly SIGKILL the owner process before lease write completes.
+	if err := ownerCmd.Process.Kill(); err != nil {
+		t.Fatalf("SIGKILL owner failed: %v", err)
+	}
+	_ = ownerCmd.Wait()
+
+	killDeadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(killDeadline) {
+		if !processAlive(watchdogPID) && !processAlive(grandchildPID) {
+			return
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	_ = syscall.Kill(watchdogPID, syscall.SIGKILL)
+	_ = syscall.Kill(grandchildPID, syscall.SIGKILL)
+	t.Fatalf("watchdog (%d alive=%v) or grandchild (%d alive=%v) survived owner SIGKILL",
+		watchdogPID, processAlive(watchdogPID), grandchildPID, processAlive(grandchildPID))
+}
+
+func TestProcessIdentityNonEmptyAndWellFormed(t *testing.T) {
+	id := transport.ProcessIdentity(os.Getpid())
+	if id == "" {
+		t.Fatalf("ProcessIdentity(self) returned empty string")
+	}
+	if runtime.GOOS == "linux" {
+		parts := strings.SplitN(id, ":", 3)
+		if len(parts) != 3 || parts[0] != "linux" || parts[1] == "" || parts[2] == "" {
+			t.Fatalf("unexpected linux ProcessIdentity format: %q", id)
+		}
+		if _, err := strconv.ParseUint(parts[1], 10, 64); err != nil {
+			t.Fatalf("expected numeric starttime in %q: %v", id, err)
+		}
+	}
+	if transport.ProcessIdentity(0) != "" || transport.ProcessIdentity(-1) != "" {
+		t.Fatalf("expected empty ProcessIdentity for invalid pid")
 	}
 }

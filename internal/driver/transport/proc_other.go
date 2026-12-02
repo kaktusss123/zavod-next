@@ -3,63 +3,44 @@
 package transport
 
 import (
+	"context"
 	"errors"
-	"fmt"
-	"os"
 	"os/exec"
+	"strconv"
+	"strings"
 	"syscall"
+	"time"
 )
 
-// ParentWatchdogFDEnv exposes the inherited pipe file descriptor number on
-// platforms without Linux Pdeathsig. When the parent process dies (including
-// via SIGKILL), the read end immediately yields EOF so cooperative children
-// or wrappers can terminate cleanly.
-const ParentWatchdogFDEnv = "ZAVOD_PARENT_WATCHDOG_FD"
-
-type procWatchdog struct {
-	readEnd  *os.File
-	writeEnd *os.File
+func useWatchdogByDefault() bool {
+	return true
 }
 
-func configureProcAttr(cmd *exec.Cmd) (*procWatchdog, error) {
+func configureDirectProcAttr(cmd *exec.Cmd) (*procWatchdog, error) {
 	cmd.SysProcAttr = &syscall.SysProcAttr{
 		Setpgid: true,
 	}
+	return nil, nil
+}
 
-	r, w, err := os.Pipe()
+// ProcessIdentity returns a PID-reuse-resistant identity string for pid on
+// non-Linux Unix systems derived from `ps -o lstart=,comm= -p <pid>`.
+func ProcessIdentity(pid int) string {
+	if pid <= 0 {
+		return ""
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+
+	out, err := exec.CommandContext(ctx, "ps", "-o", "lstart=,comm=", "-p", strconv.Itoa(pid)).Output()
 	if err != nil {
-		return nil, fmt.Errorf("create parent watchdog pipe: %w", err)
+		return ""
 	}
-
-	fdNum := 3 + len(cmd.ExtraFiles)
-	cmd.ExtraFiles = append(cmd.ExtraFiles, r)
-	cmd.Env = append(cmd.Env, fmt.Sprintf("%s=%d", ParentWatchdogFDEnv, fdNum))
-
-	return &procWatchdog{
-		readEnd:  r,
-		writeEnd: w,
-	}, nil
-}
-
-func (w *procWatchdog) afterStart() {
-	if w != nil && w.readEnd != nil {
-		_ = w.readEnd.Close()
-		w.readEnd = nil
+	trimmed := strings.TrimSpace(string(out))
+	if trimmed == "" {
+		return ""
 	}
-}
-
-func (w *procWatchdog) closeParent() {
-	if w == nil {
-		return
-	}
-	if w.readEnd != nil {
-		_ = w.readEnd.Close()
-		w.readEnd = nil
-	}
-	if w.writeEnd != nil {
-		_ = w.writeEnd.Close()
-		w.writeEnd = nil
-	}
+	return "ps:" + trimmed
 }
 
 func resolvePGID(pid int) int {

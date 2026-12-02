@@ -11,7 +11,13 @@ import (
 
 	"github.com/kaktusss123/zavod-next/internal/domain"
 	"github.com/kaktusss123/zavod-next/internal/driver/codex"
+	"github.com/kaktusss123/zavod-next/internal/driver/transport"
 )
+
+func TestMain(m *testing.M) {
+	transport.MaybeRunWatchdog()
+	os.Exit(m.Run())
+}
 
 // TestHelperCodexProcess simulates codex app-server over NDJSON stdio for deterministic tests.
 func TestHelperCodexProcess(t *testing.T) {
@@ -211,6 +217,79 @@ func handleFakeTurnStart(
 		})
 		emitRichEventSequence(threadID, turnID, writeFrame)
 
+	case "native_turn_mapping":
+		turnID := "native-99"
+		writeFrame(map[string]any{
+			"id":     req.ID,
+			"result": map[string]any{"turn": map[string]any{"id": turnID, "status": "inProgress"}},
+		})
+		emitRichEventSequence(threadID, turnID, writeFrame)
+
+	case "dialogs_protocol":
+		turnID := "turn-dlg-1"
+		writeFrame(map[string]any{
+			"id":     req.ID,
+			"result": map[string]any{"turn": map[string]any{"id": turnID, "status": "inProgress"}},
+		})
+		// Two server requests with identical JSON-RPC id: 1 (F8 UUID uniqueness test).
+		writeFrame(map[string]any{
+			"id":     1,
+			"method": "item/commandExecution/requestApproval",
+			"params": map[string]any{
+				"threadId": threadID,
+				"turnId":   turnID,
+				"itemId":   "cmd-a",
+				"command":  "git status",
+				"availableDecisions": []any{
+					"accept",
+					"acceptForSession",
+					map[string]any{
+						"acceptWithExecpolicyAmendment": map[string]any{
+							"execpolicy_amendment": []string{"git", "status"},
+						},
+					},
+					"decline",
+					"cancel",
+				},
+			},
+		})
+		writeFrame(map[string]any{
+			"id":     1,
+			"method": "item/fileChange/requestApproval",
+			"params": map[string]any{
+				"threadId": threadID,
+				"turnId":   turnID,
+				"itemId":   "fc-default",
+			},
+		})
+		// Permissions approval dialog.
+		writeFrame(map[string]any{
+			"id":     2,
+			"method": "item/permissions/requestApproval",
+			"params": map[string]any{
+				"threadId": threadID,
+				"turnId":   turnID,
+				"itemId":   "perm-1",
+				"permissions": map[string]any{
+					"network": map[string]any{"enabled": true},
+				},
+			},
+		})
+		// Tool user input dialog with two required questions.
+		writeFrame(map[string]any{
+			"id":     3,
+			"method": "item/tool/requestUserInput",
+			"params": map[string]any{
+				"threadId": threadID,
+				"turnId":   turnID,
+				"itemId":   "ui-1",
+				"questions": []any{
+					map[string]any{"id": "q1", "question": "Choose mode"},
+					map[string]any{"id": "q2", "question": "Provide note"},
+				},
+			},
+		})
+
 	default:
 		writeFrame(map[string]any{
 			"id":     req.ID,
@@ -377,6 +456,7 @@ type recordingSink struct {
 	streams         []domain.Stream
 	dialogs         []domain.Dialog
 	canceledDialogs []string
+	dialogOpenErr   error
 	exitCalled      bool
 	exitLaunchID    int64
 	exitErr         error
@@ -412,10 +492,13 @@ func (s *recordingSink) OnStreamUpsert(_ context.Context, stream domain.Stream) 
 
 func (s *recordingSink) OnDialogOpen(_ context.Context, dialog domain.Dialog) error {
 	s.mu.Lock()
-	s.dialogs = append(s.dialogs, dialog)
+	openErr := s.dialogOpenErr
+	if openErr == nil {
+		s.dialogs = append(s.dialogs, dialog)
+	}
 	s.mu.Unlock()
 	s.signal()
-	return nil
+	return openErr
 }
 
 func (s *recordingSink) OnDialogCancel(_ context.Context, requestID string) error {
