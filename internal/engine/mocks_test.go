@@ -17,23 +17,24 @@ import (
 type mockStore struct {
 	mu sync.Mutex
 
-	meta                domain.NodeMeta
-	seq                 int64
-	sessions            map[string]domain.Session
-	projects            map[string][]domain.ProjectRef
-	streams             map[string]domain.Stream
-	events              map[string][]domain.StreamEvent
-	queue               map[string][]domain.QueuedMessage
-	dialogs             map[string]domain.Dialog
-	receipts            map[string]domain.CommandReceipt
-	attempts            map[string]domain.DeliveryAttempt
-	leases              map[string]domain.RuntimeLease
-	launchSeq           int64
-	queuePosSeq         int64
-	onReadEvents        func(sessionID string) // optional hook to inject concurrent publish during subscribe
-	emitQueueMsgEvent   bool                   // optional: emit TurnID + MessageEvent from ClaimNextQueuedForDispatch
-	clearQueueTurnID    bool                   // optional: leave TurnID empty to test AttemptID fallback
-	onClearRuntimeLease func(sessionID string, launchID int64)
+	meta                        domain.NodeMeta
+	seq                         int64
+	sessions                    map[string]domain.Session
+	projects                    map[string][]domain.ProjectRef
+	streams                     map[string]domain.Stream
+	events                      map[string][]domain.StreamEvent
+	queue                       map[string][]domain.QueuedMessage
+	dialogs                     map[string]domain.Dialog
+	receipts                    map[string]domain.CommandReceipt
+	attempts                    map[string]domain.DeliveryAttempt
+	leases                      map[string]domain.RuntimeLease
+	launchSeq                   int64
+	queuePosSeq                 int64
+	onReadEvents                func(sessionID string) // optional hook to inject concurrent publish during subscribe
+	emitQueueMsgEvent           bool                   // optional: emit TurnID + MessageEvent from ClaimNextQueuedForDispatch
+	clearQueueTurnID            bool                   // optional: leave TurnID empty to test AttemptID fallback
+	emitQueueFinishTurnAndQueue bool                   // optional: emit both turn and queue events on FinishDelivery for queued items
+	onClearRuntimeLease         func(sessionID string, launchID int64)
 }
 
 func newMockStore(nodeID, epoch string) *mockStore {
@@ -399,6 +400,8 @@ func (s *mockStore) FinishDelivery(ctx context.Context, attemptID string, state 
 	if att.SourceKind == domain.DeliverySourceQueue {
 		items := s.queue[att.SessionID]
 		sess := s.sessions[att.SessionID]
+		var queueAction domain.QueueAction
+		var updatedMsg *domain.QueuedMessage
 		for i := range items {
 			if items[i].ID != att.SourceID {
 				continue
@@ -406,17 +409,40 @@ func (s *mockStore) FinishDelivery(ctx context.Context, attemptID string, state 
 			switch state {
 			case domain.DeliveryStateDelivered:
 				items = append(items[:i], items[i+1:]...)
+				queueAction = domain.QueueActionDeleted
 			case domain.DeliveryStateUncertain:
 				items[i].State = domain.QueuedMessageStateUncertain
+				m := items[i]
+				updatedMsg = &m
+				queueAction = domain.QueueActionUpdated
 			case domain.DeliveryStateNotSent:
 				if sess.QueuePaused {
 					items[i].State = domain.QueuedMessageStatePaused
 				} else {
 					items[i].State = domain.QueuedMessageStateQueued
 				}
+				m := items[i]
+				updatedMsg = &m
+				queueAction = domain.QueueActionUpdated
 			}
 			s.queue[att.SessionID] = items
 			break
+		}
+		if s.emitQueueFinishTurnAndQueue {
+			turnStatus := domain.TurnStatusStarted
+			switch state {
+			case domain.DeliveryStateNotSent:
+				turnStatus = domain.TurnStatusInterrupted
+			case domain.DeliveryStateUncertain:
+				turnStatus = domain.TurnStatusUncertain
+			}
+			s.appendEventLocked(att.SessionID, "", "qturn-"+att.SourceID, domain.StreamEventKindTurn, domain.TurnEventPayload{
+				Kind: domain.StreamEventKindTurn, Status: turnStatus, DeliveryAttemptID: attemptID, DeliveryState: state, ErrorCode: errCode,
+			})
+			ev := s.appendEventLocked(att.SessionID, "", "", domain.StreamEventKindQueue, domain.QueueEventPayload{
+				Kind: domain.StreamEventKindQueue, Action: queueAction, QueuePaused: sess.QueuePaused, Message: updatedMsg, MessageID: att.SourceID,
+			})
+			return ev, nil
 		}
 	}
 
@@ -959,12 +985,20 @@ func (m *mockDriverSession) Close(ctx context.Context) error {
 
 // --- Mock Workspace & ProcessKiller ---
 
+type mockUploadRecord struct {
+	ref  domain.AttachmentRef
+	data []byte
+}
+
 type mockWorkspace struct {
 	mu           sync.Mutex
 	manifestSync int
 	lastSynced   []domain.ProjectRef
 	files        map[string]domain.FileContent
 	strictFiles  bool
+	uploads      map[string]mockUploadRecord
+	resolveCalls atomic.Int32
+	resolveHook  func(ctx context.Context, sessionDir, attachmentID string) (domain.AttachmentRef, []byte, error)
 }
 
 func (w *mockWorkspace) EnsureSessionDir(sessionID string) (string, error) {
@@ -1019,7 +1053,34 @@ func (w *mockWorkspace) SaveUpload(_ context.Context, _, filename, mimeType stri
 	if err != nil {
 		return domain.AttachmentRef{}, err
 	}
-	return domain.AttachmentRef{ID: "att-1", Name: filename, RelativePath: "uploads/" + filename, MimeType: mimeType, SizeBytes: int64(len(data))}, nil
+	ref := domain.AttachmentRef{
+		ID:           "att-1",
+		Name:         filename,
+		RelativePath: "uploads/" + filename,
+		MimeType:     mimeType,
+		SizeBytes:    int64(len(data)),
+	}
+	w.mu.Lock()
+	if w.uploads == nil {
+		w.uploads = make(map[string]mockUploadRecord)
+	}
+	w.uploads[ref.ID] = mockUploadRecord{ref: ref, data: append([]byte(nil), data...)}
+	w.mu.Unlock()
+	return ref, nil
+}
+
+func (w *mockWorkspace) ResolveUpload(ctx context.Context, sessionDir, attachmentID string) (domain.AttachmentRef, []byte, error) {
+	w.resolveCalls.Add(1)
+	if w.resolveHook != nil {
+		return w.resolveHook(ctx, sessionDir, attachmentID)
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	rec, ok := w.uploads[attachmentID]
+	if !ok {
+		return domain.AttachmentRef{}, nil, domain.ErrForbidden
+	}
+	return rec.ref, append([]byte(nil), rec.data...), nil
 }
 
 type mockKiller struct {

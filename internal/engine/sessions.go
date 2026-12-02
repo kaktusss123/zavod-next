@@ -144,6 +144,11 @@ func (e *Engine) DeleteSession(ctx context.Context, sessionID string) error {
 		rt.mu.Lock()
 		oldLaunchID = rt.activeLaunchID
 		ds = rt.driverSession
+		if ds == nil && rt.unconfirmedExit && rt.unconfirmedDS != nil {
+			ds = rt.unconfirmedDS
+			oldLaunchID = rt.unconfirmedLaunchID
+			rt.unconfirmedDS = nil
+		}
 		rt.deleted = true
 		rt.stopping = true
 		rt.activeLaunchID = 0

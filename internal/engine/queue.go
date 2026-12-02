@@ -67,7 +67,7 @@ func (e *Engine) triggerQueueDispatch(sessionID string) {
 	}
 	rt := e.getOrCreateRuntime(sessionID)
 	rt.mu.Lock()
-	if rt.deleted || rt.stopping || rt.queuePaused || rt.turnActive || rt.claiming {
+	if rt.deleted || rt.stopping || rt.unconfirmedExit || rt.queuePaused || rt.turnActive || rt.claiming {
 		rt.mu.Unlock()
 		return
 	}
@@ -91,7 +91,7 @@ func (e *Engine) runQueueDispatch(rt *sessionRuntime) {
 		e.dispatchOneQueued(rt)
 
 		rt.mu.Lock()
-		if !rt.queuePending || rt.deleted || rt.stopping || rt.queuePaused || rt.turnActive || rt.claiming || e.isShuttingDown() {
+		if !rt.queuePending || rt.deleted || rt.stopping || rt.unconfirmedExit || rt.queuePaused || rt.turnActive || rt.claiming || e.isShuttingDown() {
 			rt.queuePending = false
 			rt.dispatching = false
 			rt.mu.Unlock()
@@ -118,7 +118,7 @@ func (e *Engine) dispatchOneQueued(rt *sessionRuntime) {
 	if sess.QueuePaused {
 		rt.queuePaused = true
 	}
-	if rt.deleted || rt.stopping || rt.queuePaused || rt.turnActive || rt.claiming ||
+	if rt.deleted || rt.stopping || rt.unconfirmedExit || rt.queuePaused || rt.turnActive || rt.claiming ||
 		sess.Status == domain.SessionStatusRunning ||
 		sess.Status == domain.SessionStatusStopping ||
 		sess.Status == domain.SessionStatusWaitingInput {
@@ -167,7 +167,11 @@ func (e *Engine) dispatchOneQueued(rt *sessionRuntime) {
 	releaseTurn = true
 	rt.mu.Unlock()
 	pubCtx, cancelPub := newFinalizationContext()
+	lastPublishedSeq := lease.Event.Seq
 	if lease.MessageEvent != nil {
+		if lease.MessageEvent.Seq > lastPublishedSeq {
+			lastPublishedSeq = lease.MessageEvent.Seq
+		}
 		if lease.MessageEvent.Seq < lease.Event.Seq {
 			e.publishSessionAndShell(pubCtx, *lease.MessageEvent, nil)
 			e.publishSessionAndShell(pubCtx, lease.Event, nil)
@@ -181,14 +185,22 @@ func (e *Engine) dispatchOneQueued(rt *sessionRuntime) {
 	cancelPub()
 	e.commitPublishMu.Unlock()
 
+	var resolvedAttachments []domain.AttachmentRef
+	if len(lease.Message.Attachments) > 0 {
+		var attErr error
+		resolvedAttachments, attErr = e.verifyAttachments(ctx, sess.WorkspaceDir, lease.Message.Attachments)
+		if attErr != nil {
+			finCtx, cancelFin := newFinalizationContext()
+			_ = e.finishAndPublishQueuedDelivery(finCtx, rt.sessionID, lease.AttemptID, domain.DeliveryStateNotSent, "attachment_verification_failed", lastPublishedSeq)
+			cancelFin()
+			return
+		}
+	}
+
 	ds, launchID, err := e.ensureDriverSession(ctx, rt, sess)
 	if err != nil {
 		finCtx, cancelFin := newFinalizationContext()
-		e.commitPublishMu.Lock()
-		if finEv, finErr := e.store.FinishDelivery(finCtx, lease.AttemptID, domain.DeliveryStateNotSent, "launch_failed"); finErr == nil {
-			e.publishSessionAndShell(finCtx, finEv, nil)
-		}
-		e.commitPublishMu.Unlock()
+		_ = e.finishAndPublishQueuedDelivery(finCtx, rt.sessionID, lease.AttemptID, domain.DeliveryStateNotSent, "launch_failed", lastPublishedSeq)
 		cancelFin()
 		return
 	}
@@ -229,7 +241,7 @@ func (e *Engine) dispatchOneQueued(rt *sessionRuntime) {
 	outcome := ds.SendInput(ctx, domain.TurnInput{
 		TurnID:      turnID,
 		Text:        lease.Message.Text,
-		Attachments: lease.Message.Attachments,
+		Attachments: resolvedAttachments,
 	}, guard)
 
 	if err := e.hitFailpoint(ctx, FailpointAfterDriverSend, rt.sessionID); err != nil {
@@ -243,13 +255,53 @@ func (e *Engine) dispatchOneQueued(rt *sessionRuntime) {
 	finCtx, cancelFin := newFinalizationContext()
 	defer cancelFin()
 
-	e.commitPublishMu.Lock()
-	finEv, err := e.store.FinishDelivery(finCtx, lease.AttemptID, state, outcome.ErrorCode)
-	if err == nil {
-		e.publishSessionAndShell(finCtx, finEv, nil)
-	}
-	e.commitPublishMu.Unlock()
+	_ = e.finishAndPublishQueuedDelivery(finCtx, rt.sessionID, lease.AttemptID, state, outcome.ErrorCode, lastPublishedSeq)
 	if state != domain.DeliveryStateDelivered {
 		e.handleFailedDeliveryTransition(finCtx, rt, launchID, state)
+	}
+}
+
+func (e *Engine) finishAndPublishQueuedDelivery(
+	ctx context.Context,
+	sessionID string,
+	attemptID string,
+	state domain.DeliveryState,
+	errCode string,
+	lastPublishedSeq int64,
+) error {
+	e.commitPublishMu.Lock()
+	defer e.commitPublishMu.Unlock()
+
+	beforeSeq := e.latestSessionEventSeq(ctx, sessionID, lastPublishedSeq)
+	finEv, err := e.store.FinishDelivery(ctx, attemptID, state, errCode)
+	if err != nil {
+		return err
+	}
+	evs, _, readErr := e.store.ReadEventsAfter(ctx, sessionID, beforeSeq, 16)
+	if readErr == nil && len(evs) > 0 {
+		for _, ev := range evs {
+			e.publishSessionAndShell(ctx, ev, nil)
+		}
+		return nil
+	}
+	e.publishSessionAndShell(ctx, finEv, nil)
+	return nil
+}
+
+func (e *Engine) latestSessionEventSeq(ctx context.Context, sessionID string, startSeq int64) int64 {
+	cur := startSeq
+	for {
+		evs, hasMore, err := e.store.ReadEventsAfter(ctx, sessionID, cur, 100)
+		if err != nil || len(evs) == 0 {
+			return cur
+		}
+		last := evs[len(evs)-1].Seq
+		if last <= cur {
+			return cur
+		}
+		cur = last
+		if !hasMore {
+			return cur
+		}
 	}
 }

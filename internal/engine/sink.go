@@ -205,10 +205,22 @@ func (s *driverSink) OnProcessExit(_ context.Context, launchAttemptID int64, exi
 	}
 
 	s.rt.mu.Lock()
+	isUnconfirmed := !s.rt.stopping && s.rt.unconfirmedExit && s.rt.unconfirmedLaunchID == launchAttemptID
 	isCurrent := !s.rt.deleted && !s.rt.stopping && s.rt.activeLaunchID == launchAttemptID
 	var nextStatus domain.SessionStatus
 	shouldUpdate := false
-	if isCurrent {
+	shouldDispatch := false
+	if isUnconfirmed {
+		s.rt.unconfirmedExit = false
+		s.rt.unconfirmedLaunchID = 0
+		s.rt.unconfirmedDS = nil
+		if !s.rt.deleted {
+			nextStatus = domain.SessionStatusInterrupted
+			s.rt.status = nextStatus
+			shouldUpdate = true
+			shouldDispatch = !s.rt.queuePaused
+		}
+	} else if isCurrent {
 		wasTurnActive := s.rt.turnActive
 		s.rt.driverSession = nil
 		s.rt.activeLaunchID = 0
@@ -229,7 +241,7 @@ func (s *driverSink) OnProcessExit(_ context.Context, launchAttemptID int64, exi
 	}
 	s.rt.mu.Unlock()
 
-	if !isCurrent {
+	if !isUnconfirmed && !isCurrent {
 		// stopDriverAsync / DeleteSession / Shutdown owns lease cleanup and status transitions.
 		return
 	}
@@ -240,5 +252,8 @@ func (s *driverSink) OnProcessExit(_ context.Context, launchAttemptID int64, exi
 
 	if shouldUpdate && !s.engine.isShuttingDown() {
 		_, _, _ = s.engine.updateSessionRuntimeAndPublish(finCtx, s.sessionID, nextStatus, nil)
+	}
+	if shouldDispatch && !s.engine.isShuttingDown() {
+		s.engine.triggerQueueDispatch(s.sessionID)
 	}
 }

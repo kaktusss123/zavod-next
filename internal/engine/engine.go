@@ -25,6 +25,10 @@ type sessionRuntime struct {
 	stopDone       chan struct{}
 	stopGen        uint64
 
+	unconfirmedExit     bool
+	unconfirmedLaunchID int64
+	unconfirmedDS       domain.DriverSession
+
 	status      domain.SessionStatus
 	queuePaused bool
 	stopping    bool
@@ -190,6 +194,15 @@ func (e *Engine) Shutdown(ctx context.Context) error {
 			rt.turnActive = false
 			rt.stopping = true
 			rt.sandboxRestartRequired = false
+		} else if rt.unconfirmedExit && rt.unconfirmedDS != nil {
+			procs = append(procs, activeProc{
+				sessionID: rt.sessionID,
+				launchID:  rt.unconfirmedLaunchID,
+				ds:        rt.unconfirmedDS,
+				wasActive: false,
+			})
+			rt.unconfirmedDS = nil
+			rt.stopping = true
 		}
 		rt.mu.Unlock()
 	}
