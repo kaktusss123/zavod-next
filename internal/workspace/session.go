@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"mime"
 	"net/http"
 	"os"
 	"path"
@@ -184,23 +185,63 @@ func (i *Inspector) SaveUpload(
 	}
 	committed = true
 
-	resolvedMime := strings.TrimSpace(mimeType)
-	if resolvedMime == "" {
-		if len(sniffHead) > 0 {
-			resolvedMime = http.DetectContentType(sniffHead)
-		} else {
-			resolvedMime = "application/octet-stream"
-		}
-	}
+	resolvedMime := resolveUploadMimeType(mimeType, sniffHead)
 
-	return domain.AttachmentRef{
+	att := domain.AttachmentRef{
 		ID:           attachmentID,
 		Name:         safeName,
 		RelativePath: path.Join(uploadsSubdir, storedName),
 		MimeType:     resolvedMime,
 		SizeBytes:    sizeBytes,
 		CreatedAt:    i.clock(),
-	}, nil
+	}
+
+	metaBytes, err := json.Marshal(att)
+	if err != nil {
+		_ = uploadsRoot.Remove(storedName)
+		return domain.AttachmentRef{}, fmt.Errorf("marshal upload metadata: %w", err)
+	}
+	metaBytes = append(metaBytes, '\n')
+
+	metaName := attachmentID + ".meta.json"
+	if err := writeFileAtomic(uploadsRoot, metaName, metaBytes, 0o600); err != nil {
+		_ = uploadsRoot.Remove(storedName)
+		return domain.AttachmentRef{}, fmt.Errorf("write upload metadata: %w", err)
+	}
+	syncDirBestEffort(filepath.Join(sessionDir, uploadsSubdir))
+
+	return att, nil
+}
+
+func resolveUploadMimeType(clientMime string, sniffHead []byte) string {
+	detected := "application/octet-stream"
+	if len(sniffHead) > 0 {
+		detected = http.DetectContentType(sniffHead)
+	}
+	detectedMediaType, _, err := mime.ParseMediaType(detected)
+	if err != nil {
+		detectedMediaType = strings.ToLower(strings.TrimSpace(detected))
+	}
+
+	// Real images are always classified from their magic bytes.
+	if strings.HasPrefix(detectedMediaType, "image/") {
+		return detectedMediaType
+	}
+
+	trimmedClient := strings.TrimSpace(clientMime)
+	if trimmedClient == "" {
+		return detected
+	}
+
+	clientMediaType, _, err := mime.ParseMediaType(trimmedClient)
+	if err != nil {
+		return detected
+	}
+	// Reject spoofed image/* MIME claims for non-image payloads.
+	if strings.HasPrefix(strings.ToLower(clientMediaType), "image/") {
+		return detected
+	}
+	return trimmedClient
 }
 
 func validateSessionID(sessionID string) error {

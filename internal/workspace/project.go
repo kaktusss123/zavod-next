@@ -17,15 +17,80 @@ var ticketPattern = regexp.MustCompile(`^[A-Z][A-Z0-9]{1,15}-[0-9]+$`)
 
 type verifiedProject struct {
 	root          *os.Root
+	rootInfo      os.FileInfo
 	canonicalPath string
 	kind          domain.ProjectKind
 	gitDirPath    string
+	gitDirInfo    os.FileInfo
 }
 
 func (v *verifiedProject) close() {
 	if v != nil && v.root != nil {
 		_ = v.root.Close()
 	}
+}
+
+// verifyUnchanged re-verifies that the canonical project root and verified gitdir
+// have not been swapped, deleted, or replaced with symlinks since verifyProjectDir.
+func (v *verifiedProject) verifyUnchanged() error {
+	if v == nil || v.root == nil || v.rootInfo == nil || v.canonicalPath == "" {
+		return fmt.Errorf("%w: unverified project root", domain.ErrForbidden)
+	}
+
+	lstatInfo, err := os.Lstat(v.canonicalPath)
+	if err != nil {
+		return mapRootError(err)
+	}
+	if lstatInfo.Mode()&os.ModeSymlink != 0 {
+		return fmt.Errorf("%w: project directory replaced by symlink", domain.ErrForbidden)
+	}
+	if !os.SameFile(lstatInfo, v.rootInfo) {
+		return fmt.Errorf("%w: project directory identity changed", domain.ErrForbidden)
+	}
+
+	evalPath, err := filepath.EvalSymlinks(v.canonicalPath)
+	if err != nil {
+		return mapRootError(err)
+	}
+	if filepath.Clean(evalPath) != v.canonicalPath {
+		return fmt.Errorf("%w: project directory symlink mismatch", domain.ErrForbidden)
+	}
+
+	curDotInfo, err := v.root.Stat(".")
+	if err != nil {
+		return mapRootError(err)
+	}
+	if !os.SameFile(curDotInfo, v.rootInfo) || !os.SameFile(lstatInfo, curDotInfo) {
+		return fmt.Errorf("%w: open project root identity mismatch", domain.ErrForbidden)
+	}
+	if err := verifyOpenRootPath(v.root, v.canonicalPath); err != nil {
+		return err
+	}
+
+	if v.kind != domain.ProjectKindDir {
+		if v.gitDirPath == "" || v.gitDirInfo == nil {
+			return fmt.Errorf("%w: unverified git directory", domain.ErrForbidden)
+		}
+		gitLstat, err := os.Lstat(v.gitDirPath)
+		if err != nil {
+			return mapRootError(err)
+		}
+		if gitLstat.Mode()&os.ModeSymlink != 0 {
+			return fmt.Errorf("%w: git directory replaced by symlink", domain.ErrForbidden)
+		}
+		if !os.SameFile(gitLstat, v.gitDirInfo) {
+			return fmt.Errorf("%w: git directory identity changed", domain.ErrForbidden)
+		}
+		evalGitDir, err := filepath.EvalSymlinks(v.gitDirPath)
+		if err != nil {
+			return mapRootError(err)
+		}
+		if filepath.Clean(evalGitDir) != v.gitDirPath {
+			return fmt.Errorf("%w: git directory symlink mismatch", domain.ErrForbidden)
+		}
+	}
+
+	return nil
 }
 
 // CanonicalizeProject validates rawPath, resolves symlinks to an absolute directory path,
@@ -50,22 +115,15 @@ func (i *Inspector) CanonicalizeProject(rawPath string) (domain.ProjectRef, erro
 	if err != nil {
 		return domain.ProjectRef{}, fmt.Errorf("canonicalize path: %w", err)
 	}
+	canonical = filepath.Clean(canonical)
 
-	info, err := os.Stat(canonical)
+	root, rootInfo, err := openVerifiedRootWithInfo(canonical)
 	if err != nil {
-		return domain.ProjectRef{}, mapRootError(err)
-	}
-	if !info.IsDir() {
-		return domain.ProjectRef{}, fmt.Errorf("%w: project path is not a directory", domain.ErrBadRequest)
-	}
-
-	root, err := os.OpenRoot(canonical)
-	if err != nil {
-		return domain.ProjectRef{}, mapRootError(err)
+		return domain.ProjectRef{}, err
 	}
 	defer func() { _ = root.Close() }()
 
-	kind, gitDirPath, err := detectGitKind(root, canonical)
+	kind, gitDirPath, _, err := detectGitKind(root, rootInfo, canonical)
 	if err != nil {
 		return domain.ProjectRef{}, err
 	}
@@ -87,36 +145,20 @@ func (i *Inspector) CanonicalizeProject(rawPath string) (domain.ProjectRef, erro
 }
 
 // verifyProjectDir checks that the project's canonical path is still a real directory
-// (not swapped for a symlink), opens it via os.OpenRoot, and verifies its .git link.
+// (not swapped for a symlink), opens it via os.OpenRoot, verifies root identity,
+// and verifies its .git directory or linked worktree reverse binding.
 func verifyProjectDir(p domain.ProjectRef) (*verifiedProject, error) {
 	if strings.TrimSpace(p.CanonicalPath) == "" || !filepath.IsAbs(p.CanonicalPath) {
 		return nil, fmt.Errorf("%w: project canonical path must be absolute", domain.ErrForbidden)
 	}
 
 	cleanPath := filepath.Clean(p.CanonicalPath)
-	evalPath, err := filepath.EvalSymlinks(cleanPath)
+	root, rootInfo, err := openVerifiedRootWithInfo(cleanPath)
 	if err != nil {
-		return nil, mapRootError(err)
-	}
-	evalPath = filepath.Clean(evalPath)
-	if evalPath != cleanPath {
-		return nil, fmt.Errorf("%w: project directory symlink mismatch", domain.ErrForbidden)
+		return nil, err
 	}
 
-	info, err := os.Stat(evalPath)
-	if err != nil {
-		return nil, mapRootError(err)
-	}
-	if !info.IsDir() {
-		return nil, fmt.Errorf("%w: project path is not a directory", domain.ErrBadRequest)
-	}
-
-	root, err := os.OpenRoot(evalPath)
-	if err != nil {
-		return nil, mapRootError(err)
-	}
-
-	kind, gitDirPath, err := detectGitKind(root, evalPath)
+	kind, gitDirPath, gitDirInfo, err := detectGitKind(root, rootInfo, cleanPath)
 	if err != nil {
 		_ = root.Close()
 		return nil, err
@@ -124,53 +166,161 @@ func verifyProjectDir(p domain.ProjectRef) (*verifiedProject, error) {
 
 	return &verifiedProject{
 		root:          root,
-		canonicalPath: evalPath,
+		rootInfo:      rootInfo,
+		canonicalPath: cleanPath,
 		kind:          kind,
 		gitDirPath:    gitDirPath,
+		gitDirInfo:    gitDirInfo,
 	}, nil
 }
 
 // detectGitKind inspects .git inside root without following symlinks on .git itself.
-// Worktree: regular .git file with "gitdir: <target>" pointing to an existing directory.
-// Repo: .git directory.
+// Worktree: regular .git file with "gitdir: <target>" pointing to a real directory
+// that has a valid commondir and a reverse gitdir pointer back to this verified root.
+// Repo: real .git directory.
 // Dir: no .git entry (or regular .git without gitdir:).
-func detectGitKind(root *os.Root, canonicalPath string) (domain.ProjectKind, string, error) {
+func detectGitKind(root *os.Root, rootInfo os.FileInfo, canonicalPath string) (domain.ProjectKind, string, os.FileInfo, error) {
 	info, err := root.Lstat(".git")
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
-			return domain.ProjectKindDir, "", nil
+			return domain.ProjectKindDir, "", nil, nil
 		}
-		return "", "", mapRootError(err)
+		return "", "", nil, mapRootError(err)
 	}
 
 	if info.Mode()&os.ModeSymlink != 0 {
-		return "", "", fmt.Errorf("%w: .git symlink is not allowed", domain.ErrForbidden)
+		return "", "", nil, fmt.Errorf("%w: .git symlink is not allowed", domain.ErrForbidden)
 	}
 	if info.IsDir() {
-		return domain.ProjectKindRepo, filepath.Join(canonicalPath, ".git"), nil
+		gitRoot, err := root.OpenRoot(".git")
+		if err != nil {
+			return "", "", nil, mapRootError(err)
+		}
+		defer func() { _ = gitRoot.Close() }()
+
+		gitDotInfo, err := gitRoot.Stat(".")
+		if err != nil {
+			return "", "", nil, mapRootError(err)
+		}
+		if !os.SameFile(info, gitDotInfo) {
+			return "", "", nil, fmt.Errorf("%w: .git directory identity changed", domain.ErrForbidden)
+		}
+		return domain.ProjectKindRepo, filepath.Join(canonicalPath, ".git"), gitDotInfo, nil
 	}
 	if !info.Mode().IsRegular() {
-		return domain.ProjectKindDir, "", nil
+		return domain.ProjectKindDir, "", nil, nil
 	}
 
 	data, err := readBoundedFromRoot(root, ".git", maxGitFileBytes)
 	if err != nil {
-		return "", "", err
+		return "", "", nil, err
 	}
-	gitDir, ok := parseGitDirPointer(string(data), canonicalPath)
+	rawGitDir, ok := parseGitDirPointer(string(data), canonicalPath)
 	if !ok {
-		return domain.ProjectKindDir, "", nil
+		return domain.ProjectKindDir, "", nil, nil
 	}
 
-	gitDirInfo, err := os.Stat(gitDir)
+	verifiedGitDir, gitDirInfo, err := verifyLinkedWorktree(rootInfo, info, rawGitDir)
 	if err != nil {
-		return "", "", fmt.Errorf("verify gitdir target: %w", mapRootError(err))
-	}
-	if !gitDirInfo.IsDir() {
-		return "", "", fmt.Errorf("%w: gitdir target is not a directory", domain.ErrBadRequest)
+		return "", "", nil, err
 	}
 
-	return domain.ProjectKindWorktree, gitDir, nil
+	return domain.ProjectKindWorktree, verifiedGitDir, gitDirInfo, nil
+}
+
+// verifyLinkedWorktree validates that rawGitDir is a real directory (not symlink-swapped)
+// containing both a valid commondir and a reverse "gitdir" file pointing back to the
+// verified project root's .git file.
+func verifyLinkedWorktree(rootInfo, dotGitInfo os.FileInfo, rawGitDir string) (string, os.FileInfo, error) {
+	rawLstat, err := os.Lstat(rawGitDir)
+	if err != nil {
+		return "", nil, fmt.Errorf("%w: verify gitdir target: %w", domain.ErrForbidden, err)
+	}
+	if rawLstat.Mode()&os.ModeSymlink != 0 {
+		return "", nil, fmt.Errorf("%w: gitdir target must not be a symlink", domain.ErrForbidden)
+	}
+	if !rawLstat.IsDir() {
+		return "", nil, fmt.Errorf("%w: gitdir target is not a directory", domain.ErrForbidden)
+	}
+
+	evalGitDir, err := filepath.EvalSymlinks(rawGitDir)
+	if err != nil {
+		return "", nil, fmt.Errorf("%w: resolve gitdir target: %w", domain.ErrForbidden, err)
+	}
+	evalGitDir = filepath.Clean(evalGitDir)
+
+	gitRoot, gitDotInfo, err := openVerifiedRootWithInfo(evalGitDir)
+	if err != nil {
+		return "", nil, fmt.Errorf("%w: open gitdir root: %w", domain.ErrForbidden, err)
+	}
+	defer func() { _ = gitRoot.Close() }()
+
+	if !os.SameFile(rawLstat, gitDotInfo) {
+		return "", nil, fmt.Errorf("%w: gitdir target identity mismatch", domain.ErrForbidden)
+	}
+
+	// Real linked worktrees must have a regular commondir file pointing to the shared git dir.
+	commonInfo, err := gitRoot.Lstat("commondir")
+	if err != nil || commonInfo.Mode()&os.ModeSymlink != 0 || !commonInfo.Mode().IsRegular() {
+		return "", nil, fmt.Errorf("%w: linked worktree missing valid commondir", domain.ErrForbidden)
+	}
+	commonData, err := readBoundedFromRoot(gitRoot, "commondir", maxGitFileBytes)
+	if err != nil {
+		return "", nil, fmt.Errorf("%w: read worktree commondir: %w", domain.ErrForbidden, err)
+	}
+	commonTarget := strings.TrimSpace(strings.SplitN(string(commonData), "\n", 2)[0])
+	if commonTarget == "" {
+		return "", nil, fmt.Errorf("%w: linked worktree commondir is empty", domain.ErrForbidden)
+	}
+	if !filepath.IsAbs(commonTarget) {
+		commonTarget = filepath.Join(evalGitDir, commonTarget)
+	}
+	commonDirStat, err := os.Stat(filepath.Clean(commonTarget))
+	if err != nil || !commonDirStat.IsDir() {
+		return "", nil, fmt.Errorf("%w: linked worktree commondir target is not a directory", domain.ErrForbidden)
+	}
+	// Ensure the worktree admin dir actually resides under <commondir>/worktrees/<name>,
+	// preventing an attacker from creating a fake admin dir whose commondir points to a foreign repo.
+	worktreesParent := filepath.Dir(evalGitDir)
+	if filepath.Base(worktreesParent) != "worktrees" {
+		return "", nil, fmt.Errorf("%w: linked worktree gitdir must reside under commondir/worktrees", domain.ErrForbidden)
+	}
+	grandparentInfo, err := os.Stat(filepath.Dir(worktreesParent))
+	if err != nil || !os.SameFile(grandparentInfo, commonDirStat) {
+		return "", nil, fmt.Errorf("%w: linked worktree commondir does not match gitdir parent", domain.ErrForbidden)
+	}
+
+	// Real linked worktrees must have a regular gitdir file pointing back to <worktree>/.git.
+	backFileInfo, err := gitRoot.Lstat("gitdir")
+	if err != nil || backFileInfo.Mode()&os.ModeSymlink != 0 || !backFileInfo.Mode().IsRegular() {
+		return "", nil, fmt.Errorf("%w: linked worktree missing valid reverse gitdir", domain.ErrForbidden)
+	}
+	backData, err := readBoundedFromRoot(gitRoot, "gitdir", maxGitFileBytes)
+	if err != nil {
+		return "", nil, fmt.Errorf("%w: read worktree reverse gitdir: %w", domain.ErrForbidden, err)
+	}
+	backRaw := strings.TrimSpace(strings.SplitN(string(backData), "\n", 2)[0])
+	if backRaw == "" {
+		return "", nil, fmt.Errorf("%w: linked worktree reverse gitdir is empty", domain.ErrForbidden)
+	}
+	if !filepath.IsAbs(backRaw) {
+		backRaw = filepath.Join(evalGitDir, backRaw)
+	}
+	backClean := filepath.Clean(backRaw)
+	if filepath.Base(backClean) != ".git" {
+		return "", nil, fmt.Errorf("%w: linked worktree reverse gitdir must target .git", domain.ErrForbidden)
+	}
+
+	backDirInfo, err := os.Stat(filepath.Dir(backClean))
+	if err != nil || !os.SameFile(backDirInfo, rootInfo) {
+		return "", nil, fmt.Errorf("%w: linked worktree reverse gitdir does not match project root", domain.ErrForbidden)
+	}
+	backGitInfo, err := os.Stat(backClean)
+	if err != nil || !os.SameFile(backGitInfo, dotGitInfo) {
+		return "", nil, fmt.Errorf("%w: linked worktree reverse gitdir does not match .git file", domain.ErrForbidden)
+	}
+
+	return evalGitDir, gitDotInfo, nil
 }
 
 func parseGitDirPointer(content, baseDir string) (string, bool) {

@@ -4,11 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/kaktusss123/zavod-next/internal/domain"
 	"github.com/kaktusss123/zavod-next/internal/workspace"
@@ -501,5 +503,278 @@ func TestLocalDiffRenamesBinarySpacesAndUnbornRepo(t *testing.T) {
 	}
 	if len(unbornDiff.Files) != 1 || unbornDiff.Files[0].Path != "first.txt" || !unbornDiff.Files[0].Staged || unbornDiff.Files[0].Status != domain.DiffFileStatusAdded {
 		t.Fatalf("unexpected unborn diff: %+v", unbornDiff.Files)
+	}
+}
+
+func TestF15ForgedGitDirAndSymlinkRootSwapRejected(t *testing.T) {
+	ctx := context.Background()
+	ins := workspace.New(t.TempDir())
+
+	// Foreign repository containing sensitive data that must never leak.
+	foreignRepo := filepath.Join(t.TempDir(), "foreign-repo")
+	initTestRepo(t, foreignRepo)
+	if err := os.WriteFile(filepath.Join(foreignRepo, "secret.txt"), []byte("FOREIGN_SECRET\n"), 0o600); err != nil {
+		t.Fatalf("write foreign secret: %v", err)
+	}
+
+	// Legitimate linked worktree of foreignRepo (to test both real worktree pass AND forging another worktree's gitdir).
+	realWT := filepath.Join(t.TempDir(), "real-wt")
+	runGitCmd(t, foreignRepo, "worktree", "add", "-b", "feat/real-wt", realWT)
+	if err := os.WriteFile(filepath.Join(realWT, "wt-change.txt"), []byte("legit worktree change\n"), 0o600); err != nil {
+		t.Fatalf("write wt-change.txt: %v", err)
+	}
+
+	// 1. Real git worktree passes CanonicalizeProject, InspectWorkspace, and LocalDiff cleanly.
+	realWTRef, err := ins.CanonicalizeProject(realWT)
+	if err != nil {
+		t.Fatalf("CanonicalizeProject(real worktree): %v", err)
+	}
+	if realWTRef.Kind != domain.ProjectKindWorktree {
+		t.Fatalf("realWTRef.Kind = %q, want worktree", realWTRef.Kind)
+	}
+	wtView, err := ins.InspectWorkspace(ctx, []domain.ProjectRef{realWTRef})
+	if err != nil {
+		t.Fatalf("InspectWorkspace(real worktree): %v", err)
+	}
+	if len(wtView.Projects) != 1 || wtView.Projects[0].Error != "" || wtView.Projects[0].Branch != "feat/real-wt" || wtView.Projects[0].UntrackedCount != 1 {
+		t.Fatalf("unexpected real worktree status: %+v", wtView.Projects)
+	}
+	wtDiff, err := ins.LocalDiff(ctx, []domain.ProjectRef{realWTRef}, domain.DiffOpts{})
+	if err != nil {
+		t.Fatalf("LocalDiff(real worktree): %v", err)
+	}
+	if len(wtDiff.Files) != 1 || wtDiff.Files[0].Path != "wt-change.txt" {
+		t.Fatalf("unexpected real worktree diff: %+v", wtDiff.Files)
+	}
+
+	// 2. Forged .git file pointing directly at foreignRepo/.git (no reverse link / no commondir).
+	forgedDir := filepath.Join(t.TempDir(), "forged-direct")
+	if err := os.MkdirAll(forgedDir, 0o755); err != nil {
+		t.Fatalf("mkdir forgedDir: %v", err)
+	}
+	// First attach cleanly as a plain dir, then forge .git afterward.
+	forgedRef, err := ins.CanonicalizeProject(forgedDir)
+	if err != nil {
+		t.Fatalf("CanonicalizeProject(forgedDir before tamper): %v", err)
+	}
+	foreignGitDir := filepath.Join(foreignRepo, ".git")
+	if err := os.WriteFile(filepath.Join(forgedDir, ".git"), []byte("gitdir: "+foreignGitDir+"\n"), 0o600); err != nil {
+		t.Fatalf("write forged .git: %v", err)
+	}
+
+	if _, err := ins.CanonicalizeProject(forgedDir); !errors.Is(err, domain.ErrForbidden) {
+		t.Fatalf("CanonicalizeProject(forged .git) error = %v, want ErrForbidden", err)
+	}
+	if _, err := ins.LocalDiff(ctx, []domain.ProjectRef{forgedRef}, domain.DiffOpts{}); !errors.Is(err, domain.ErrForbidden) {
+		t.Fatalf("LocalDiff(forged .git) error = %v, want ErrForbidden", err)
+	}
+	forgedView, err := ins.InspectWorkspace(ctx, []domain.ProjectRef{forgedRef})
+	if err != nil {
+		t.Fatalf("InspectWorkspace(forged .git): %v", err)
+	}
+	if forgedView.Projects[0].Error == "" || !strings.Contains(strings.ToLower(forgedView.Projects[0].Error), "forbidden") {
+		t.Fatalf("expected forbidden status error for forged .git, got: %+v", forgedView.Projects[0])
+	}
+	if forgedView.Projects[0].Branch != "" || forgedView.Projects[0].HeadSHA != "" || forgedView.Projects[0].UntrackedCount != 0 {
+		t.Fatalf("forged .git leaked foreign repo metadata: %+v", forgedView.Projects[0])
+	}
+
+	// 3. Forged .git pointing at another real worktree's admin dir (reverse gitdir points elsewhere).
+	forgedOtherWT := filepath.Join(t.TempDir(), "forged-other-wt")
+	if err := os.MkdirAll(forgedOtherWT, 0o755); err != nil {
+		t.Fatalf("mkdir forgedOtherWT: %v", err)
+	}
+	realWTGitFile, err := os.ReadFile(filepath.Join(realWT, ".git"))
+	if err != nil {
+		t.Fatalf("read realWT .git: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(forgedOtherWT, ".git"), realWTGitFile, 0o600); err != nil {
+		t.Fatalf("write forgedOtherWT .git: %v", err)
+	}
+	if _, err := ins.CanonicalizeProject(forgedOtherWT); !errors.Is(err, domain.ErrForbidden) {
+		t.Fatalf("CanonicalizeProject(forged other worktree) error = %v, want ErrForbidden", err)
+	}
+
+	// 4. Forged .git pointing at an attacker-controlled admin dir with fake commondir -> foreignRepo/.git.
+	forgedFakeAdmin := filepath.Join(t.TempDir(), "forged-fake-admin")
+	fakeGitAdminDir := filepath.Join(t.TempDir(), "fake-admin")
+	if err := os.MkdirAll(forgedFakeAdmin, 0o755); err != nil {
+		t.Fatalf("mkdir forgedFakeAdmin: %v", err)
+	}
+	if err := os.MkdirAll(fakeGitAdminDir, 0o755); err != nil {
+		t.Fatalf("mkdir fakeGitAdminDir: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(forgedFakeAdmin, ".git"), []byte("gitdir: "+fakeGitAdminDir+"\n"), 0o600); err != nil {
+		t.Fatalf("write forgedFakeAdmin .git: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(fakeGitAdminDir, "commondir"), []byte(foreignGitDir+"\n"), 0o600); err != nil {
+		t.Fatalf("write fake commondir: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(fakeGitAdminDir, "gitdir"), []byte(filepath.Join(forgedFakeAdmin, ".git")+"\n"), 0o600); err != nil {
+		t.Fatalf("write fake gitdir: %v", err)
+	}
+	if _, err := ins.CanonicalizeProject(forgedFakeAdmin); !errors.Is(err, domain.ErrForbidden) {
+		t.Fatalf("CanonicalizeProject(forged fake admin) error = %v, want ErrForbidden", err)
+	}
+
+	// 5. Swapping a previously verified project root directory with a symlink is rejected with ErrForbidden.
+	swapRepo := filepath.Join(t.TempDir(), "swap-repo")
+	initTestRepo(t, swapRepo)
+	swapRef, err := ins.CanonicalizeProject(swapRepo)
+	if err != nil {
+		t.Fatalf("CanonicalizeProject(swapRepo): %v", err)
+	}
+	if err := os.RemoveAll(swapRepo); err != nil {
+		t.Fatalf("remove swapRepo: %v", err)
+	}
+	if err := os.Symlink(foreignRepo, swapRepo); err != nil {
+		t.Fatalf("symlink swapRepo -> foreignRepo: %v", err)
+	}
+
+	if _, err := ins.LocalDiff(ctx, []domain.ProjectRef{swapRef}, domain.DiffOpts{}); !errors.Is(err, domain.ErrForbidden) {
+		t.Fatalf("LocalDiff(symlink-swapped root) error = %v, want ErrForbidden", err)
+	}
+	swapView, err := ins.InspectWorkspace(ctx, []domain.ProjectRef{swapRef})
+	if err != nil {
+		t.Fatalf("InspectWorkspace(symlink-swapped root): %v", err)
+	}
+	if swapView.Projects[0].Error == "" || !strings.Contains(strings.ToLower(swapView.Projects[0].Error), "forbidden") {
+		t.Fatalf("expected forbidden status error for symlink-swapped root, got: %+v", swapView.Projects[0])
+	}
+	if swapView.Projects[0].Branch != "" || swapView.Projects[0].HeadSHA != "" {
+		t.Fatalf("symlink-swapped root leaked repo status: %+v", swapView.Projects[0])
+	}
+}
+
+func TestF17StreamingLocalDiffPaginationAndBudget(t *testing.T) {
+	ctx := context.Background()
+	repoDir := filepath.Join(t.TempDir(), "large-repo")
+	initTestRepo(t, repoDir)
+
+	// Prepare 5 tracked files (~200 KiB each) and commit them, then modify all 5 (unstaged).
+	const (
+		numTracked   = 5
+		numUntracked = 50
+		fileSize     = 200 << 10 // 200 KiB per file -> > 10 MiB total across 55 files
+	)
+	line200 := strings.Repeat("a", 199) + "\n"
+	basePayload := strings.Repeat(line200, fileSize/len(line200))
+	modPayload := "MODIFIED-HEADER\n" + basePayload[len(line200):]
+
+	for idx := 0; idx < numTracked; idx++ {
+		name := fmt.Sprintf("tracked-%02d.txt", idx)
+		if err := os.WriteFile(filepath.Join(repoDir, name), []byte(basePayload), 0o600); err != nil {
+			t.Fatalf("write %s: %v", name, err)
+		}
+	}
+	runGitCmd(t, repoDir, "add", ".")
+	runGitCmd(t, repoDir, "commit", "-m", "add tracked large files")
+
+	// Modify tracked files (unstaged) and create 50 large untracked files (~200 KiB each).
+	for idx := 0; idx < numTracked; idx++ {
+		name := fmt.Sprintf("tracked-%02d.txt", idx)
+		if err := os.WriteFile(filepath.Join(repoDir, name), []byte(modPayload), 0o600); err != nil {
+			t.Fatalf("modify %s: %v", name, err)
+		}
+	}
+	for idx := 0; idx < numUntracked; idx++ {
+		name := fmt.Sprintf("untracked-%02d.txt", idx)
+		content := fmt.Sprintf("untracked-file-%02d\n", idx) + basePayload
+		if err := os.WriteFile(filepath.Join(repoDir, name), []byte(content), 0o600); err != nil {
+			t.Fatalf("write %s: %v", name, err)
+		}
+	}
+
+	const maxBudget = 512 << 10 // 512 KiB budget across >10 MiB of files
+	ins := workspace.New(
+		t.TempDir(),
+		workspace.WithMaxFilePatchBytes(256<<10),
+		workspace.WithMaxDiffBytes(maxBudget),
+	)
+	ref, err := ins.CanonicalizeProject(repoDir)
+	if err != nil {
+		t.Fatalf("CanonicalizeProject: %v", err)
+	}
+	projects := []domain.ProjectRef{ref}
+
+	// 1. Page 1 with limit=3 hits the 512 KiB budget (or limit=3 for small tracked deltas) and returns quickly.
+	start := time.Now()
+	page1, err := ins.LocalDiff(ctx, projects, domain.DiffOpts{Limit: 3})
+	elapsed := time.Since(start)
+	if err != nil {
+		t.Fatalf("LocalDiff page 1: %v", err)
+	}
+	if len(page1.Files) != 3 {
+		t.Fatalf("page1 len = %d, want 3 (small tracked diffs fit within budget)", len(page1.Files))
+	}
+	if page1.NextCursor != "3" {
+		t.Fatalf("page1 NextCursor = %q, want \"3\"", page1.NextCursor)
+	}
+	if elapsed > 3*time.Second {
+		t.Fatalf("page1 took too long (%s); expected streaming skip without reading all 50 untracked files", elapsed)
+	}
+
+	// 2. Jumping into the large untracked files (cursor="5", limit=3) hits maxDiffBytes (512 KiB)
+	// because each untracked file's patch is ~200 KiB: 2 fit (~400 KiB), 3rd exceeds 512 KiB -> Truncated=true, NextCursor="7".
+	start = time.Now()
+	uPage, err := ins.LocalDiff(ctx, projects, domain.DiffOpts{Cursor: "5", Limit: 3})
+	elapsed = time.Since(start)
+	if err != nil {
+		t.Fatalf("LocalDiff untracked page: %v", err)
+	}
+	if len(uPage.Files) != 2 {
+		t.Fatalf("uPage len = %d, want 2 within 512 KiB budget", len(uPage.Files))
+	}
+	if !uPage.Truncated {
+		t.Fatalf("expected uPage.Truncated=true when 3rd file exceeds 512 KiB budget")
+	}
+	if uPage.NextCursor != "7" {
+		t.Fatalf("uPage.NextCursor = %q, want \"7\"", uPage.NextCursor)
+	}
+	totalPatchBytes := 0
+	for _, f := range uPage.Files {
+		totalPatchBytes += len(f.Patch)
+	}
+	if totalPatchBytes > maxBudget {
+		t.Fatalf("uPage patch bytes = %d, exceeded budget %d", totalPatchBytes, maxBudget)
+	}
+	if elapsed > 3*time.Second {
+		t.Fatalf("uPage took too long (%s); expected streaming skip", elapsed)
+	}
+
+	// 3. Full cursor traversal covers every single file (5 tracked + 50 untracked = 55) with no duplicates or gaps.
+	seen := make(map[string]bool, numTracked+numUntracked)
+	cursor := ""
+	pages := 0
+	for {
+		pages++
+		if pages > 100 {
+			t.Fatalf("streaming pagination did not terminate")
+		}
+		res, err := ins.LocalDiff(ctx, projects, domain.DiffOpts{Cursor: cursor, Limit: 3})
+		if err != nil {
+			t.Fatalf("LocalDiff cursor=%q: %v", cursor, err)
+		}
+		if len(res.Files) == 0 || len(res.Files) > 3 {
+			t.Fatalf("page %d (cursor=%q) unexpected len %d", pages, cursor, len(res.Files))
+		}
+		pageBytes := 0
+		for _, f := range res.Files {
+			pageBytes += len(f.Patch)
+			if seen[f.Path] {
+				t.Fatalf("duplicate file %q returned across cursor pagination (cursor=%q)", f.Path, cursor)
+			}
+			seen[f.Path] = true
+		}
+		if pageBytes > maxBudget {
+			t.Fatalf("page %d (cursor=%q) exceeded byte budget: %d > %d", pages, cursor, pageBytes, maxBudget)
+		}
+		if res.NextCursor == "" {
+			break
+		}
+		cursor = res.NextCursor
+	}
+	if len(seen) != numTracked+numUntracked {
+		t.Fatalf("covered %d files across %d pages, want %d", len(seen), pages, numTracked+numUntracked)
 	}
 }
