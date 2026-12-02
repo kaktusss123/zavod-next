@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"sync"
+	"syscall"
 
 	"github.com/kaktusss123/zavod-next/internal/domain"
 )
@@ -39,10 +40,7 @@ func (e *Engine) AttachProject(ctx context.Context, sessionID, rawPath string) (
 	e.publishSessionAndShell(ctx, ev, &sess)
 	e.commitPublishMu.Unlock()
 
-	if err := e.syncAgentManifest(sessionID); err != nil {
-		return domain.ProjectRef{}, err
-	}
-
+	e.syncAgentManifest(sessionID)
 	return attached, nil
 }
 
@@ -67,7 +65,21 @@ func (e *Engine) DetachProject(ctx context.Context, sessionID, projectName strin
 	e.publishSessionAndShell(ctx, ev, &sess)
 	e.commitPublishMu.Unlock()
 
-	return e.syncAgentManifest(sessionID)
+	e.syncAgentManifest(sessionID)
+	return nil
+}
+
+// The manifest files are advisory. A failure cannot change a committed
+// receipt or prevent a launch from using the roots read from SQLite.
+func (e *Engine) syncAgentManifest(sessionID string) {
+	if err := e.writeAgentManifest(sessionID); err != nil {
+		var errno syscall.Errno
+		if errors.As(err, &errno) {
+			e.cfg.Logger.Warn("sync agent manifest", "sessionId", sessionID, "errno", int(errno), "err", err)
+		} else {
+			e.cfg.Logger.Warn("sync agent manifest", "sessionId", sessionID, "err", err)
+		}
+	}
 }
 
 type manifestSync struct {
@@ -77,7 +89,7 @@ type manifestSync struct {
 
 // Read SQLite under the same per-session lock as the filesystem write. A
 // writer delayed after committing an earlier mutation must see newer projects.
-func (e *Engine) syncAgentManifest(sessionID string) error {
+func (e *Engine) writeAgentManifest(sessionID string) error {
 	if e.workspace == nil {
 		return nil
 	}

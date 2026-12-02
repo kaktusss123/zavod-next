@@ -42,7 +42,8 @@ func (e *Engine) CreateSession(ctx context.Context, cmd domain.CreateSessionCmd)
 	}
 	if replay != nil {
 		finishIntake()
-		return *replay, e.syncAgentManifest(replay.Session.ID)
+		e.syncAgentManifest(replay.Session.ID)
+		return *replay, nil
 	}
 
 	if cmd.Harness == "" {
@@ -111,7 +112,8 @@ func (e *Engine) CreateSession(ctx context.Context, cmd domain.CreateSessionCmd)
 	e.commitPublishMu.Unlock()
 
 	finishIntake()
-	return res, e.syncAgentManifest(res.Session.ID)
+	e.syncAgentManifest(res.Session.ID)
+	return res, nil
 }
 
 func (e *Engine) PatchSession(ctx context.Context, cmd domain.PatchSessionCmd) (domain.Session, error) {

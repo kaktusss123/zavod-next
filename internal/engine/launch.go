@@ -169,6 +169,10 @@ func (e *Engine) launchDriverSession(ctx context.Context, rt *sessionRuntime, se
 		return nil, 0, err
 	}
 
+	// Retry the advisory files before the CLI can read them. The reserved
+	// launch continues to use the project roots read above.
+	e.syncAgentManifest(sess.ID)
+
 	spec := domain.LaunchSpec{
 		SessionID:                 freshSess.ID,
 		LaunchAttemptID:           res.LaunchAttemptID,
