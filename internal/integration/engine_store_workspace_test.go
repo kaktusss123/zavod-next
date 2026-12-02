@@ -17,7 +17,7 @@ import (
 func newRealNodeStack(
 	t *testing.T,
 	dataDir string,
-	drv *scriptedDriver,
+	drv domain.HarnessDriver,
 	fp engine.FailpointFunc,
 ) (*store.Store, *engine.Engine, *recordingKiller) {
 	t.Helper()

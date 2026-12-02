@@ -123,8 +123,12 @@ type EngineService interface {
 type DeliveryGuard struct {
 	LaunchAttemptID   int64
 	DeliveryAttemptID string
-	// BeforeWrite is invoked synchronously under the driver's stdin write lock immediately before writing bytes.
+	// BeforeWrite is an optional preliminary check under the driver's stdin write lock.
 	BeforeWrite func() error
+	// WithWriteAttempt validates authorization and, on success, invokes write once
+	// synchronously while that authorization is held. write must make exactly one
+	// nonblocking write attempt. Waiting for the pipe belongs outside this callback.
+	WithWriteAttempt func(write func()) error
 }
 
 // DriverEventSink receives canonical runtime events emitted by a DriverSession.

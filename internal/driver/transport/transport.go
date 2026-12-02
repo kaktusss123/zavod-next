@@ -16,6 +16,8 @@ import (
 	"syscall"
 	"time"
 
+	"golang.org/x/sys/unix"
+
 	"github.com/kaktusss123/zavod-next/internal/domain"
 	"github.com/kaktusss123/zavod-next/internal/process"
 )
@@ -73,10 +75,6 @@ type rpcResponse struct {
 	transportErr error
 }
 
-type writeDeadliner interface {
-	SetWriteDeadline(t time.Time) error
-}
-
 type closeAttempt struct {
 	done chan struct{}
 	err  error
@@ -85,7 +83,8 @@ type closeAttempt struct {
 // JsonRpcStdioTransport manages a single NDJSON JSON-RPC 2.0 child process over stdio.
 type JsonRpcStdioTransport struct {
 	cmd           *exec.Cmd
-	stdin         io.WriteCloser
+	stdin         *os.File
+	stdinRaw      syscall.RawConn
 	stdout        io.ReadCloser
 	stderr        io.ReadCloser
 	watchdog      *procWatchdog
@@ -165,9 +164,16 @@ func Start(_ context.Context, cfg Config) (*JsonRpcStdioTransport, error) {
 		cmd.Env = ScrubEnv(os.Environ(), cfg.AllowedEnvPrefixes, cfg.ExtraEnv)
 	}
 
-	stdin, err := cmd.StdinPipe()
+	stdinRead, stdin, err := os.Pipe()
 	if err != nil {
 		return nil, fmt.Errorf("create stdin pipe: %w", err)
+	}
+	defer stdinRead.Close()
+	cmd.Stdin = stdinRead
+	stdinRaw, err := pollableStdin(stdin)
+	if err != nil {
+		_ = stdin.Close()
+		return nil, fmt.Errorf("configure pollable stdin pipe: %w", err)
 	}
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
@@ -197,6 +203,7 @@ func Start(_ context.Context, cfg Config) (*JsonRpcStdioTransport, error) {
 		_ = stderr.Close()
 		return nil, fmt.Errorf("start %s: %w", cfg.Binary, err)
 	}
+	_ = stdinRead.Close()
 	watchdog.afterStart()
 
 	pid := cmd.Process.Pid
@@ -212,6 +219,7 @@ func Start(_ context.Context, cfg Config) (*JsonRpcStdioTransport, error) {
 	t := &JsonRpcStdioTransport{
 		cmd:               cmd,
 		stdin:             stdin,
+		stdinRaw:          stdinRaw,
 		stdout:            stdout,
 		stderr:            stderr,
 		watchdog:          watchdog,
@@ -266,6 +274,30 @@ func Start(_ context.Context, cfg Config) (*JsonRpcStdioTransport, error) {
 	return t, nil
 }
 
+// pollableStdin verifies that waiting for pipe space can be delegated to
+// RawConn, and that a syscall under the session's authorization cannot wait.
+func pollableStdin(stdin *os.File) (syscall.RawConn, error) {
+	if err := stdin.SetWriteDeadline(time.Time{}); err != nil {
+		return nil, err
+	}
+	raw, err := stdin.SyscallConn()
+	if err != nil {
+		return nil, err
+	}
+	var flags int
+	var flagErr error
+	if err := raw.Control(func(fd uintptr) { flags, flagErr = unix.FcntlInt(fd, unix.F_GETFL, 0) }); err != nil {
+		return nil, err
+	}
+	if flagErr != nil {
+		return nil, flagErr
+	}
+	if flags&unix.O_NONBLOCK == 0 {
+		return nil, errors.New("descriptor is blocking")
+	}
+	return raw, nil
+}
+
 // PID returns the watchdog process ID, which is also the group leader.
 func (t *JsonRpcStdioTransport) PID() int { return t.pid }
 
@@ -304,9 +336,12 @@ func (t *JsonRpcStdioTransport) ProcessStartError() error {
 }
 
 // WriteFrame writes a single NDJSON frame to stdin while holding the write semaphore.
-// beforeWrite runs synchronously while holding writeSem immediately before stdin.Write.
 // If beforeWrite returns an error, zero bytes are written and (false, err) is returned.
 func (t *JsonRpcStdioTransport) WriteFrame(ctx context.Context, frame []byte, beforeWrite func() error) (bool, error) {
+	return t.writeFrame(ctx, frame, domain.DeliveryGuard{BeforeWrite: beforeWrite})
+}
+
+func (t *JsonRpcStdioTransport) writeFrame(ctx context.Context, frame []byte, guard domain.DeliveryGuard) (bool, error) {
 	trimmed := bytes.TrimRight(frame, "\r\n")
 	if len(trimmed) == 0 {
 		return false, fmt.Errorf("empty frame")
@@ -343,65 +378,91 @@ func (t *JsonRpcStdioTransport) WriteFrame(ctx context.Context, frame []byte, be
 		return false, err
 	}
 
-	if beforeWrite != nil {
-		if err := beforeWrite(); err != nil {
+	if guard.BeforeWrite != nil {
+		if err := guard.BeforeWrite(); err != nil {
 			return false, err
 		}
 	}
 
-	// Re-check close/cancel state strictly before entering stdin.Write.
-	if t.closing.Load() || t.hasExited() {
-		return false, t.closedOrExitErr()
-	}
-	if err := ctx.Err(); err != nil {
-		return false, err
-	}
+	woken := make(chan struct{})
+	stopWake := context.AfterFunc(ctx, func() {
+		_ = t.stdin.SetWriteDeadline(time.Now())
+		close(woken)
+	})
+	defer func() {
+		if !stopWake() {
+			<-woken
+			_ = t.stdin.SetWriteDeadline(time.Time{})
+		}
+	}()
 
-	var interruptedByCtx atomic.Bool
-	var interruptedByClose atomic.Bool
-	if dl, ok := t.stdin.(writeDeadliner); ok {
-		watchDone := make(chan struct{})
-		var watchWG sync.WaitGroup
-		watchWG.Add(1)
-		go func() {
-			defer watchWG.Done()
-			select {
-			case <-watchDone:
-				return
-			case <-ctx.Done():
-				interruptedByCtx.Store(true)
-				_ = dl.SetWriteDeadline(time.Now())
-			case <-t.closeCh:
-				interruptedByClose.Store(true)
-				_ = dl.SetWriteDeadline(time.Now())
-			case <-t.doneCh:
-				interruptedByClose.Store(true)
-				_ = dl.SetWriteDeadline(time.Now())
-			}
-		}()
-		defer func() {
-			close(watchDone)
-			watchWG.Wait()
-			_ = dl.SetWriteDeadline(time.Time{})
-		}()
-	}
-
-	totalWritten := 0
-	for totalWritten < len(payload) {
-		n, err := t.stdin.Write(payload[totalWritten:])
-		totalWritten += n
-		if err != nil {
-			uncertain := totalWritten > 0 || errors.Is(err, os.ErrDeadlineExceeded)
-			if interruptedByCtx.Load() && errors.Is(err, os.ErrDeadlineExceeded) {
-				return uncertain, fmt.Errorf("write stdin frame: %w (%w)", ctx.Err(), err)
-			}
-			if interruptedByClose.Load() && (errors.Is(err, os.ErrDeadlineExceeded) || errors.Is(err, os.ErrClosed)) {
-				return uncertain, fmt.Errorf("write stdin frame: %w (%w)", t.closedOrExitErr(), err)
-			}
-			return uncertain, fmt.Errorf("write stdin frame: %w", err)
+	withWriteAttempt := guard.WithWriteAttempt
+	if withWriteAttempt == nil {
+		withWriteAttempt = func(write func()) error {
+			write()
+			return nil
 		}
 	}
+	totalWritten := 0
+	var attemptErr error
+	pollErr := t.stdinRaw.Write(func(fd uintptr) bool {
+		for totalWritten < len(payload) {
+			if t.closing.Load() {
+				attemptErr = t.closedOrExitErr()
+				return true
+			}
+			if attemptErr = ctx.Err(); attemptErr != nil {
+				return true
+			}
 
+			// Limit work per syscall while holding the session's write
+			// authorization. RawConn waits outside it when the pipe is full.
+			end := min(totalWritten+64*1024, len(payload))
+			var n int
+			var writeErr error
+			attemptErr = withWriteAttempt(func() {
+				n, writeErr = unix.Write(int(fd), payload[totalWritten:end])
+			})
+			if n > 0 {
+				totalWritten += n
+			}
+			if attemptErr != nil {
+				return true
+			}
+			switch writeErr {
+			case nil:
+				if n == 0 {
+					attemptErr = io.ErrShortWrite
+					return true
+				}
+				continue
+			case unix.EINTR:
+				continue
+			case unix.EAGAIN:
+				return false
+			default:
+				attemptErr = writeErr
+				return true
+			}
+		}
+		return true
+	})
+	if pollErr != nil {
+		attemptErr = pollErr
+		if errors.Is(pollErr, os.ErrDeadlineExceeded) && ctx.Err() != nil {
+			attemptErr = ctx.Err()
+		} else if t.closing.Load() {
+			attemptErr = t.closedOrExitErr()
+		}
+	}
+	if attemptErr != nil {
+		if totalWritten > 0 {
+			// A later frame would be appended to an incomplete NDJSON record.
+			t.closing.Store(true)
+			t.startClose(false, false)
+		}
+		return totalWritten > 0, fmt.Errorf("write stdin frame: %w", attemptErr)
+	}
 	return true, nil
 }
 
@@ -426,6 +487,11 @@ func marshalRequest(id int64, method string, params any) ([]byte, error) {
 
 // Call sends a JSON-RPC 2.0 request and waits for the correlated response.
 func (t *JsonRpcStdioTransport) Call(ctx context.Context, method string, params any, beforeWrite func() error) CallResult {
+	return t.CallGuarded(ctx, method, params, domain.DeliveryGuard{BeforeWrite: beforeWrite})
+}
+
+// CallGuarded sends a JSON-RPC request with write authorization checked for each syscall.
+func (t *JsonRpcStdioTransport) CallGuarded(ctx context.Context, method string, params any, guard domain.DeliveryGuard) CallResult {
 	id := t.nextID.Add(1)
 	idKey := strconv.FormatInt(id, 10)
 
@@ -442,7 +508,7 @@ func (t *JsonRpcStdioTransport) Call(ctx context.Context, method string, params 
 		return CallResult{Written: false, Err: t.closedOrExitErr()}
 	}
 
-	written, err := t.WriteFrame(ctx, raw, beforeWrite)
+	written, err := t.writeFrame(ctx, raw, guard)
 	if err != nil {
 		t.removePending(idKey)
 		return CallResult{Written: written, Err: err}
@@ -481,6 +547,11 @@ func (t *JsonRpcStdioTransport) Notify(ctx context.Context, method string, param
 
 // Respond sends a JSON-RPC 2.0 response to a server-initiated request.
 func (t *JsonRpcStdioTransport) Respond(ctx context.Context, rawID json.RawMessage, result any, beforeWrite func() error) (bool, error) {
+	return t.RespondGuarded(ctx, rawID, result, domain.DeliveryGuard{BeforeWrite: beforeWrite})
+}
+
+// RespondGuarded sends a JSON-RPC response with write authorization checked for each syscall.
+func (t *JsonRpcStdioTransport) RespondGuarded(ctx context.Context, rawID json.RawMessage, result any, guard domain.DeliveryGuard) (bool, error) {
 	raw, err := json.Marshal(outgoingResponse{
 		JSONRPC: "2.0",
 		ID:      rawID,
@@ -489,7 +560,7 @@ func (t *JsonRpcStdioTransport) Respond(ctx context.Context, rawID json.RawMessa
 	if err != nil {
 		return false, fmt.Errorf("marshal response: %w", err)
 	}
-	return t.WriteFrame(ctx, raw, beforeWrite)
+	return t.writeFrame(ctx, raw, guard)
 }
 
 // RespondError sends a JSON-RPC 2.0 error response to a server-initiated request.
@@ -569,9 +640,6 @@ func (t *JsonRpcStdioTransport) startClose(immediate, retry bool) *closeAttempt 
 func (t *JsonRpcStdioTransport) runCloseSequence(attempt *closeAttempt, immediate bool) {
 	t.closing.Store(true)
 	close(t.closeCh)
-	if dl, ok := t.stdin.(writeDeadliner); ok {
-		_ = dl.SetWriteDeadline(time.Now())
-	}
 	_ = t.stdin.Close()
 
 	if t.finishCloseAttempt(attempt, immediate) {

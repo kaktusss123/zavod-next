@@ -173,7 +173,7 @@ func (s *Session) SendInput(ctx context.Context, input domain.TurnInput, guard d
 			Err:       err,
 		}
 	}
-	res := tr.Call(ctx, "turn/start", params, guard.BeforeWrite)
+	res := tr.CallGuarded(ctx, "turn/start", params, guard)
 	if res.Err != nil {
 		outcome := classifyCallFailure(res)
 		if outcome.State == domain.DeliveryStateNotSent {
@@ -242,7 +242,7 @@ func (s *Session) Steer(ctx context.Context, input domain.TurnInput, guard domai
 		}
 	}
 
-	res := tr.Call(ctx, "turn/steer", params, guard.BeforeWrite)
+	res := tr.CallGuarded(ctx, "turn/steer", params, guard)
 	if res.Err != nil {
 		return classifyCallFailure(res)
 	}
@@ -287,20 +287,21 @@ func (s *Session) RespondDialog(ctx context.Context, requestID string, answer []
 		}
 	}
 
-	written, err := tr.Respond(ctx, dlg.rawID, resultPayload, func() error {
-		if guard.BeforeWrite != nil {
-			if err := guard.BeforeWrite(); err != nil {
-				return err
-			}
-		}
-		// A native resolution may arrive while the response waits to write.
+	withWriteAttempt := guard.WithWriteAttempt
+	guard.WithWriteAttempt = func(write func()) error {
+		// Native resolution can race with a response waiting for writable stdin.
 		s.eventMu.Lock()
 		defer s.eventMu.Unlock()
 		if _, ok := s.pendingDialogs[requestID]; !ok {
 			return domain.ErrNotFound
 		}
+		if withWriteAttempt != nil {
+			return withWriteAttempt(write)
+		}
+		write()
 		return nil
-	})
+	}
+	written, err := tr.RespondGuarded(ctx, dlg.rawID, resultPayload, guard)
 	if err != nil {
 		if !written {
 			code := classifyWriteErrCode(err)

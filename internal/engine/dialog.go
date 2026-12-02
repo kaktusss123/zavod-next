@@ -43,18 +43,18 @@ func (e *Engine) RespondDialog(ctx context.Context, cmd domain.RespondDialogCmd)
 		e.publishSessionAndShell(pubCtx, *lease.Event, nil)
 		cancelPub()
 	}
+	rt := e.getOrCreateRuntime(cmd.SessionID)
+	rt.mu.Lock()
+	ds := rt.driverSession
+	launchID := rt.activeLaunchID
+	stopGen := rt.stopGen
+	blocked := rt.deleted || rt.stopping
+	rt.mu.Unlock()
 	e.commitPublishMu.Unlock()
 
 	if err := e.hitFailpoint(ctx, FailpointBeforeDriverDialog, cmd.SessionID); err != nil {
 		return domain.RespondDialogResult{}, err
 	}
-
-	rt := e.getOrCreateRuntime(cmd.SessionID)
-	rt.mu.Lock()
-	ds := rt.driverSession
-	launchID := rt.activeLaunchID
-	blocked := rt.deleted || rt.stopping
-	rt.mu.Unlock()
 
 	if blocked || ds == nil || launchID == 0 {
 		finCtx, cancelFin := newFinalizationContext()
@@ -78,18 +78,12 @@ func (e *Engine) RespondDialog(ctx context.Context, cmd domain.RespondDialogCmd)
 		}, nil
 	}
 
-	guard := domain.DeliveryGuard{
-		LaunchAttemptID:   launchID,
-		DeliveryAttemptID: lease.Attempt.AttemptID,
-		BeforeWrite: func() error {
-			rt.mu.Lock()
-			defer rt.mu.Unlock()
-			if rt.deleted || rt.stopping || rt.activeLaunchID != launchID {
-				return domain.ErrLaunchSuperseded
-			}
-			return nil
-		},
-	}
+	guard := e.deliveryGuard(rt, launchID, lease.Attempt.AttemptID, func() error {
+		if rt.deleted || rt.stopping || rt.activeLaunchID != launchID || rt.stopGen != stopGen {
+			return domain.ErrLaunchSuperseded
+		}
+		return nil
+	})
 
 	outcome := ds.RespondDialog(ctx, cmd.RequestID, cmd.AnswerJSON, guard)
 

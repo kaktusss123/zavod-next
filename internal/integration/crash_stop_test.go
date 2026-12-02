@@ -307,16 +307,19 @@ func TestStopSessionWithStalled1MiBStdinAndKnownTurnID(t *testing.T) {
 		t.Fatalf("expected 1 runtime lease for group leader %d before stop, got %+v (err=%v)", leaderPID, leasesBefore, err)
 	}
 
-	// Send a 1 MiB Steer frame so the driver wedges inside stdin.Write holding writeSem.
-	steerDone := make(chan struct{})
+	// Send a 1 MiB Steer frame so the driver waits for pipe space holding writeSem.
+	steerDone := make(chan error, 1)
 	go func() {
-		defer close(steerDone)
-		_, _ = eng.SubmitInput(ctx, domain.SubmitInputCmd{
+		result, err := eng.SubmitInput(ctx, domain.SubmitInputCmd{
 			CommandID: "stall-steer-1mib",
 			SessionID: sessID,
 			Mode:      domain.InputModeSteer,
 			Text:      strings.Repeat("x", 1024*1024),
 		})
+		if err == nil && result.DeliveryState != domain.DeliveryStateUncertain {
+			err = fmt.Errorf("partially written steer state = %s, want uncertain", result.DeliveryState)
+		}
+		steerDone <- err
 	}()
 
 	waitUntil(t, 5*time.Second, "fake CLI read a partial steer frame before stalling", func() bool {
@@ -346,7 +349,10 @@ func TestStopSessionWithStalled1MiBStdinAndKnownTurnID(t *testing.T) {
 	})
 
 	select {
-	case <-steerDone:
+	case err := <-steerDone:
+		if err != nil {
+			t.Fatal(err)
+		}
 	case <-time.After(3 * time.Second):
 		t.Fatalf("wedged 1 MiB Steer goroutine did not unblock after StopSession + Close")
 	}

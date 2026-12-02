@@ -391,21 +391,15 @@ func (e *Engine) submitDirectSend(ctx context.Context, cmd domain.SubmitInputCmd
 		return domain.SubmitInputResult{}, err
 	}
 
-	guard := domain.DeliveryGuard{
-		LaunchAttemptID:   launchID,
-		DeliveryAttemptID: lease.Attempt.AttemptID,
-		BeforeWrite: func() error {
-			rt.mu.Lock()
-			defer rt.mu.Unlock()
-			if !rt.isCurrentTurnLocked(launchID, stopGen, turnID) || e.isShuttingDown() {
-				return domain.ErrLaunchSuperseded
-			}
-			if !wasPausedAtStart && rt.queuePaused {
-				return domain.ErrQueuePaused
-			}
-			return nil
-		},
-	}
+	guard := e.deliveryGuard(rt, launchID, lease.Attempt.AttemptID, func() error {
+		if !rt.isCurrentTurnLocked(launchID, stopGen, turnID) {
+			return domain.ErrLaunchSuperseded
+		}
+		if !wasPausedAtStart && rt.queuePaused {
+			return domain.ErrQueuePaused
+		}
+		return nil
+	})
 
 	// A possibly delivered start continues to own the turn until a terminal event or process exit.
 	releaseTurn = false
@@ -500,18 +494,12 @@ func (e *Engine) submitSteerInput(ctx context.Context, cmd domain.SubmitInputCmd
 		return domain.SubmitInputResult{}, err
 	}
 
-	guard := domain.DeliveryGuard{
-		LaunchAttemptID:   launchID,
-		DeliveryAttemptID: lease.Attempt.AttemptID,
-		BeforeWrite: func() error {
-			rt.mu.Lock()
-			defer rt.mu.Unlock()
-			if !rt.isCurrentTurnLocked(launchID, stopGen, turnID) || e.isShuttingDown() {
-				return domain.ErrLaunchSuperseded
-			}
-			return nil
-		},
-	}
+	guard := e.deliveryGuard(rt, launchID, lease.Attempt.AttemptID, func() error {
+		if !rt.isCurrentTurnLocked(launchID, stopGen, turnID) {
+			return domain.ErrLaunchSuperseded
+		}
+		return nil
+	})
 
 	outcome := ds.Steer(ctx, domain.TurnInput{
 		TurnID:      turnID,
@@ -545,6 +533,27 @@ func (e *Engine) submitSteerInput(ctx context.Context, cmd domain.SubmitInputCmd
 		DeliveryState:     state,
 		Seq:               finEv.Seq,
 	}, nil
+}
+
+func (e *Engine) deliveryGuard(rt *sessionRuntime, launchID int64, attemptID string, validateLocked func() error) domain.DeliveryGuard {
+	withWriteAttempt := func(write func()) error {
+		rt.mu.Lock()
+		defer rt.mu.Unlock()
+		if e.isShuttingDown() {
+			return domain.ErrLaunchSuperseded
+		}
+		if err := validateLocked(); err != nil {
+			return err
+		}
+		write()
+		return nil
+	}
+	return domain.DeliveryGuard{
+		LaunchAttemptID:   launchID,
+		DeliveryAttemptID: attemptID,
+		BeforeWrite:       func() error { return withWriteAttempt(func() {}) },
+		WithWriteAttempt:  withWriteAttempt,
+	}
 }
 
 func (rt *sessionRuntime) isCurrentTurnLocked(launchID int64, stopGen uint64, turnID string) bool {

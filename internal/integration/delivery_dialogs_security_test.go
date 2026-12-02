@@ -123,7 +123,11 @@ func runIntegrationFakeCodex(scenario string) {
 		Error  json.RawMessage `json:"error"`
 	}
 
-	reader := bufio.NewReaderSize(os.Stdin, 256*1024)
+	var input io.Reader = os.Stdin
+	if scenario == "record_stop_write" && turnStdinLog != nil {
+		input = io.TeeReader(input, turnStdinLog)
+	}
+	reader := bufio.NewReaderSize(input, 256*1024)
 	threadID := fmt.Sprintf("thread-int-%d", os.Getpid())
 	turnCount := 0
 	dialogResponses := 0
@@ -214,8 +218,18 @@ func runIntegrationFakeCodex(scenario string) {
 						"model":  "gpt-5.3-codex",
 					},
 				})
+			case "turn/steer":
+				if scenario == "record_stop_write" {
+					writeFrame(map[string]any{"id": msg.ID, "result": map[string]any{"turnId": "acked-turn"}})
+				}
+			case "turn/interrupt":
+				if scenario == "record_stop_write" {
+					writeFrame(map[string]any{"id": msg.ID, "result": nil})
+				}
 			case "turn/start":
-				appendTurnStdin(line)
+				if scenario != "record_stop_write" {
+					appendTurnStdin(line)
+				}
 				turnCount++
 				var p struct {
 					Input []struct {
@@ -413,7 +427,7 @@ func runIntegrationFakeCodex(scenario string) {
 						},
 					})
 
-				case "sigkill_hold_after_ack":
+				case "sigkill_hold_after_ack", "record_stop_write":
 					writeFrame(map[string]any{
 						"id": msg.ID,
 						"result": map[string]any{

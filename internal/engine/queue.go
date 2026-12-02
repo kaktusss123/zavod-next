@@ -251,21 +251,15 @@ func (e *Engine) dispatchOneQueued(rt *sessionRuntime) {
 		return
 	}
 
-	guard := domain.DeliveryGuard{
-		LaunchAttemptID:   launchID,
-		DeliveryAttemptID: lease.AttemptID,
-		BeforeWrite: func() error {
-			rt.mu.Lock()
-			defer rt.mu.Unlock()
-			if !rt.isCurrentTurnLocked(launchID, stopGen, turnID) || e.isShuttingDown() {
-				return domain.ErrLaunchSuperseded
-			}
-			if rt.queuePaused {
-				return domain.ErrQueuePaused
-			}
-			return nil
-		},
-	}
+	guard := e.deliveryGuard(rt, launchID, lease.AttemptID, func() error {
+		if !rt.isCurrentTurnLocked(launchID, stopGen, turnID) {
+			return domain.ErrLaunchSuperseded
+		}
+		if rt.queuePaused {
+			return domain.ErrQueuePaused
+		}
+		return nil
+	})
 
 	releaseTurn = false
 	outcome := ds.SendInput(ctx, domain.TurnInput{
