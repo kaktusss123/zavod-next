@@ -154,15 +154,66 @@ func TestPeerVisibilityWaitsForHelloAck(t *testing.T) {
 			t.Fatalf("failed handshake published %d offline events", got)
 		}
 	}
+	readFrame := func(conn *websocket.Conn, want FrameType) {
+		t.Helper()
+		_, raw, err := conn.Read(ctx)
+		var frame Envelope
+		if err != nil || json.Unmarshal(raw, &frame) != nil || frame.Type != want {
+			t.Fatalf("read %q: %s (%v)", want, raw, err)
+		}
+	}
 	finishAck := func(conn *websocket.Conn, gate *helloAckGate) {
 		t.Helper()
 		gate.release <- nil
-		for _, want := range []FrameType{FrameHelloAck, FrameSubShellStart} {
-			_, raw, err := conn.Read(ctx)
-			var frame Envelope
-			if err != nil || json.Unmarshal(raw, &frame) != nil || frame.Type != want {
-				t.Fatalf("read %q: %s (%v)", want, raw, err)
+		readFrame(conn, FrameHelloAck)
+		readFrame(conn, FrameSubShellStart)
+	}
+	respond := func(conn *websocket.Conn, epoch string) {
+		go func() {
+			for {
+				_, raw, err := conn.Read(ctx)
+				if err != nil {
+					return
+				}
+				var request Envelope
+				if json.Unmarshal(raw, &request) != nil {
+					continue
+				}
+				var response Envelope
+				switch {
+				case request.Type == FrameRPCRequest && request.Method == MethodShellSnapshot:
+					response.Type = FrameRPCResponse
+					response.Payload, _ = marshalPayload(domain.ShellSnapshot{NodeEpoch: epoch, Seq: 42})
+				case request.Type == FrameSubSessionStart:
+					response.Type = FrameSessionSnapshot
+					response.Payload, _ = marshalPayload(domain.SessionSnapshot{NodeEpoch: epoch})
+				default:
+					continue
+				}
+				response.ID = request.ID
+				raw, _ = json.Marshal(response)
+				if conn.Write(ctx, websocket.MessageText, raw) != nil {
+					return
+				}
 			}
+		}()
+	}
+	type snapshotResult struct {
+		snapshot domain.ShellSnapshot
+		err      error
+	}
+	fetchSnapshot := func() <-chan snapshotResult {
+		result := make(chan snapshotResult, 1)
+		go func() {
+			snapshot, err := hub.FetchShellSnapshot(ctx, peerID)
+			result <- snapshotResult{snapshot, err}
+		}()
+		return result
+	}
+	requireSnapshot := func(result snapshotResult, epoch string) {
+		t.Helper()
+		if result.err != nil || result.snapshot.NodeID != peerID || result.snapshot.NodeEpoch != epoch || result.snapshot.Seq != 42 {
+			t.Fatalf("shell snapshot = %+v (%v), want node %q at %q/42", result.snapshot, result.err, peerID, epoch)
 		}
 	}
 
@@ -174,17 +225,74 @@ func TestPeerVisibilityWaitsForHelloAck(t *testing.T) {
 	prev, live := connect("e2")
 	requireVisible(domain.NodeStateOffline, "")
 	finishAck(prev, live)
+	respond(prev, "e2")
 	requireVisible(domain.NodeStateOnline, "e2")
+	requireSnapshot(<-fetchSnapshot(), "e2")
 
 	_, failedReplacement := connect("e3")
 	requireVisible(domain.NodeStateOnline, "e2")
+	result := fetchSnapshot()
+	select {
+	case snapshot := <-result:
+		requireSnapshot(snapshot, "e2")
+	case <-time.After(2 * time.Second):
+		failAck(failedReplacement)
+		t.Fatalf("snapshot RPC waited for the replacement hello.ack and completed after rollback: %v", (<-result).err)
+	}
+	sub, err := hub.SubscribeSession(ctx, peerID, "session", "", 0)
+	if err != nil {
+		t.Fatalf("session subscription during replacement: %v", err)
+	}
+	if init := sub.Initial(); init.NodeID != peerID || init.NodeEpoch != "e2" || init.Snapshot == nil {
+		t.Errorf("unexpected session subscription initial state: %+v", init)
+	}
+	sub.Close()
 	failAck(failedReplacement)
 	requireVisible(domain.NodeStateOnline, "e2")
+	requireSnapshot(<-fetchSnapshot(), "e2")
 
 	next, replacement := connect("e4")
 	requireVisible(domain.NodeStateOnline, "e2")
 	finishAck(next, replacement)
+	respond(next, "e4")
 	requireVisible(domain.NodeStateOnline, "e4")
+	requireSnapshot(<-fetchSnapshot(), "e4")
+
+	last, pendingAck := connect("e5")
+	hub.mu.RLock()
+	provisional := hub.peers[peerID]
+	previous := provisional.previous
+	hub.mu.RUnlock()
+	_ = next.CloseNow()
+	select {
+	case <-previous.ctx.Done():
+	case <-ctx.Done():
+		t.Fatal("previous tunnel did not close during replacement")
+	}
+	requireVisible(domain.NodeStateOffline, "e4")
+	result = fetchSnapshot()
+	ticker := time.NewTicker(time.Millisecond)
+	defer ticker.Stop()
+	for {
+		provisional.mu.Lock()
+		queued := len(provisional.pendingRPC) == 1
+		provisional.mu.Unlock()
+		if queued {
+			break
+		}
+		select {
+		case snapshot := <-result:
+			t.Fatalf("RPC completed before hello.ack: %v", snapshot.err)
+		case <-ctx.Done():
+			t.Fatal("RPC did not queue behind hello.ack after previous tunnel closed")
+		case <-ticker.C:
+		}
+	}
+	pendingAck.release <- nil
+	readFrame(last, FrameHelloAck)
+	respond(last, "e5")
+	requireSnapshot(<-result, "e5")
+	requireVisible(domain.NodeStateOnline, "e5")
 }
 
 func (l *trackingListener) connAt(idx int) net.Conn {

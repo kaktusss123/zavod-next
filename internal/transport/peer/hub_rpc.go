@@ -241,12 +241,16 @@ func (h *Hub) SaveUpload(ctx context.Context, nodeID, sessionID, filename, mimeT
 
 func (h *Hub) getPeer(nodeID string) (*peerConn, bool) {
 	h.mu.RLock()
-	pc, ok := h.peers[nodeID]
-	h.mu.RUnlock()
-	if !ok || pc == nil || pc.isClosed() {
-		return nil, false
+	defer h.mu.RUnlock()
+	pc := h.peers[nodeID]
+	if confirmed := confirmedPeerLocked(pc); confirmed != nil {
+		return confirmed, true
 	}
-	return pc, true
+	// With no live confirmed tunnel, writes can wait behind hello.ack.
+	if pc != nil && pc.handshaking && !pc.isClosed() {
+		return pc, true
+	}
+	return nil, false
 }
 
 func (h *Hub) callRPC(ctx context.Context, nodeID, method string, reqPayload any, respOut any) error {
