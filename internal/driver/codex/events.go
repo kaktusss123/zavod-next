@@ -44,7 +44,7 @@ func (s *Session) handleNotification(method string, params json.RawMessage) {
 	case "serverRequest/resolved":
 		s.onServerRequestResolved(ctx, params)
 	case "error":
-		s.onErrorNotification(ctx, params)
+		s.onErrorNotification(params)
 	}
 }
 
@@ -225,9 +225,9 @@ func hasSecretUserInputQuestion(rawParams json.RawMessage) bool {
 func (s *Session) handleProcessExit(err error) {
 	s.signalClosing()
 	s.turnMu.Lock()
-	s.turnInFlight = false
-	s.activeTurnID = ""
-	s.pendingLocalTurnID = ""
+	turnErr := s.activeTurnError
+	turnID := s.nativeTurnToCanonical[s.activeTurnID]
+	s.clearTurnLocked()
 	s.turnMu.Unlock()
 
 	s.metaMu.RLock()
@@ -238,6 +238,14 @@ func (s *Session) handleProcessExit(err error) {
 			err = closeReason
 		} else {
 			err = fmt.Errorf("%w: %w", closeReason, err)
+		}
+	}
+	if turnErr != nil && turnID != "" {
+		err = &domain.DriverTurnExitError{
+			TurnID:       turnID,
+			ErrorCode:    extractCodexErrorCode(turnErr.CodexErrorInfo),
+			ErrorMessage: turnErr.Message,
+			Cause:        err,
 		}
 	}
 	if s.sink != nil {
@@ -276,15 +284,33 @@ func (s *Session) onTurnStarted(ctx context.Context, params json.RawMessage) {
 
 func (s *Session) onTurnCompleted(ctx context.Context, params json.RawMessage) {
 	var n turnNotification
-	if err := json.Unmarshal(params, &n); err != nil {
+	if err := json.Unmarshal(params, &n); err != nil || n.Turn.ID == "" {
+		return
+	}
+	status := mapTurnStatus(n.Turn.Status)
+	if status == "" {
 		return
 	}
 	streamID := s.streamIDForThread(n.ThreadID)
-	if streamID == "root" && (n.ThreadID != s.NativeSessionID() || !s.onRootTurnCompleted(n.Turn.ID)) {
-		return
+	var turnErr *turnErrorWire
+	if streamID == "root" {
+		if n.ThreadID == "" || n.ThreadID != s.NativeSessionID() {
+			return
+		}
+		var matched bool
+		turnErr, matched = s.onRootTurnCompleted(n.Turn.ID)
+		if !matched {
+			return
+		}
+	} else {
+		s.eventMu.Lock()
+		if pending, ok := s.childTurnErrors[streamID]; ok && pending.turnID == n.Turn.ID {
+			turnErr = &pending.err
+			delete(s.childTurnErrors, streamID)
+		}
+		s.eventMu.Unlock()
 	}
 
-	status := mapTurnStatus(n.Turn.Status)
 	payload := domain.TurnEventPayload{
 		Kind:   domain.StreamEventKindTurn,
 		Status: status,
@@ -293,6 +319,14 @@ func (s *Session) onTurnCompleted(ctx context.Context, params json.RawMessage) {
 	if n.Turn.Error != nil {
 		payload.ErrorMessage = n.Turn.Error.Message
 		payload.ErrorCode = extractCodexErrorCode(n.Turn.Error.CodexErrorInfo)
+	}
+	if status == domain.TurnStatusFailed && turnErr != nil {
+		if payload.ErrorMessage == "" {
+			payload.ErrorMessage = turnErr.Message
+		}
+		if payload.ErrorCode == "" {
+			payload.ErrorCode = extractCodexErrorCode(turnErr.CodexErrorInfo)
+		}
 	}
 
 	s.emitEvent(ctx, streamID, n.Turn.ID, domain.StreamEventKindTurn, payload)
@@ -410,19 +444,27 @@ func (s *Session) onServerRequestResolved(ctx context.Context, params json.RawMe
 	}
 }
 
-func (s *Session) onErrorNotification(ctx context.Context, params json.RawMessage) {
+func (s *Session) onErrorNotification(params json.RawMessage) {
 	var n errorNotification
-	if err := json.Unmarshal(params, &n); err != nil || n.WillRetry {
+	if err := json.Unmarshal(params, &n); err != nil || n.WillRetry || n.ThreadID == "" || n.TurnID == "" {
 		return
 	}
+	// A non-retrying error provides diagnostics while the turn still owns its slot.
 	streamID := s.streamIDForThread(n.ThreadID)
-	s.emitEvent(ctx, streamID, n.TurnID, domain.StreamEventKindTurn, domain.TurnEventPayload{
-		Kind:         domain.StreamEventKindTurn,
-		Status:       domain.TurnStatusFailed,
-		ErrorCode:    extractCodexErrorCode(n.Error.CodexErrorInfo),
-		ErrorMessage: n.Error.Message,
-	})
-	s.updateSubagentStatus(ctx, streamID, domain.StreamStatusFailed)
+	if streamID == "root" {
+		if n.ThreadID != s.NativeSessionID() {
+			return
+		}
+		s.turnMu.Lock()
+		if s.activeTurnID == n.TurnID {
+			s.activeTurnError = &n.Error
+		}
+		s.turnMu.Unlock()
+		return
+	}
+	s.eventMu.Lock()
+	s.childTurnErrors[streamID] = childTurnError{turnID: n.TurnID, err: n.Error}
+	s.eventMu.Unlock()
 }
 
 func (s *Session) registerSubagentStream(
@@ -811,7 +853,7 @@ func mapTurnStatus(status string) domain.TurnStatus {
 	case "failed":
 		return domain.TurnStatusFailed
 	default:
-		return domain.TurnStatusCompleted
+		return ""
 	}
 }
 

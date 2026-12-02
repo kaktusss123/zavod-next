@@ -42,3 +42,21 @@ var (
 	// its runtime lease must be preserved and new launches blocked until exit is confirmed.
 	ErrCloseFailed = errors.New("driver close failed")
 )
+
+// DriverTurnExitError carries a turn failure reported before the driver exited
+// without a completion notification. TurnID is the canonical turn ID.
+type DriverTurnExitError struct {
+	TurnID       string
+	ErrorCode    string
+	ErrorMessage string
+	Cause        error
+}
+
+func (e *DriverTurnExitError) Error() string {
+	if e.Cause != nil {
+		return e.Cause.Error()
+	}
+	return "driver exited after reporting a turn failure"
+}
+
+func (e *DriverTurnExitError) Unwrap() error { return e.Cause }

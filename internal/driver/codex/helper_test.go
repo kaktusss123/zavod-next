@@ -229,6 +229,44 @@ func handleFakeTurnStart(
 	writeFrame func(any),
 ) {
 	switch scenario {
+	case "provider_error_then_completion":
+		if bytes.Contains(req.Params, []byte("queued-turn")) {
+			writeFakeTurnStartResult(writeFrame, req.ID, "turn-b")
+			writeFakeTurnNotification(writeFrame, "turn/started", threadID, "turn-b", "inProgress")
+			writeFakeTurnNotification(writeFrame, "turn/completed", threadID, "turn-b", "completed")
+			return
+		}
+		writeFakeTurnStartResult(writeFrame, req.ID, "turn-a")
+		writeFakeTurnNotification(writeFrame, "turn/started", threadID, "turn-a", "inProgress")
+		writeError := func(thread, turn, message string, retry bool) {
+			writeFrame(map[string]any{
+				"method": "error",
+				"params": map[string]any{
+					"threadId": thread, "turnId": turn, "willRetry": retry,
+					"error": map[string]any{"message": message, "codexErrorInfo": "other"},
+				},
+			})
+		}
+		writeError(threadID, "turn-a", "Provider refused request", false)
+		writeError(threadID, "turn-a", "Retrying", true)
+		writeError(threadID, "foreign-turn", "Foreign turn error", false)
+		writeError("foreign-thread", "turn-a", "Foreign thread error", false)
+		writeError(threadID, "", "No turn ID", false)
+		writeFakeTurnNotification(writeFrame, "turn/completed", "foreign-thread", "turn-a", "failed")
+		writeFakeTurnNotification(writeFrame, "turn/completed", threadID, "foreign-turn", "failed")
+		writeFrame(map[string]any{
+			"method": "item/agentMessage/delta",
+			"params": map[string]any{"threadId": threadID, "turnId": "turn-a", "delta": "After error"},
+		})
+		for {
+			if _, err := os.Stat(releasePath); err == nil {
+				break
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		writeFakeTurnNotification(writeFrame, "turn/completed", threadID, "turn-a", "failed")
+		writeFakeTurnNotification(writeFrame, "turn/completed", threadID, "turn-a", "failed")
+
 	case "invalid_turn_start_response":
 		if bytes.Contains(req.Params, []byte("invalid-ack-turn")) {
 			for {

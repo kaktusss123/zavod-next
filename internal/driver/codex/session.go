@@ -31,6 +31,11 @@ type toolCallSnapshot struct {
 	output   string
 }
 
+type childTurnError struct {
+	turnID string
+	err    turnErrorWire
+}
+
 // Session implements domain.DriverSession backed by a Codex app-server stdio process.
 type Session struct {
 	cfg  Config
@@ -49,6 +54,7 @@ type Session struct {
 	turnSeq               uint64
 	turnInFlight          bool
 	activeTurnID          string
+	activeTurnError       *turnErrorWire
 	pendingLocalTurnID    string
 	nativeTurnToCanonical map[string]string
 	turnStateCh           chan struct{}
@@ -56,10 +62,11 @@ type Session struct {
 	interruptDone         chan struct{}
 	interruptErr          error
 
-	// eventMu protects stream routing, dialogs, tool call accumulators, and token usage.
+	// eventMu protects stream routing, dialogs, tool calls, usage, and child turn errors.
 	eventMu         sync.Mutex
 	streamByThread  map[string]string
 	subagentStreams map[string]domain.Stream
+	childTurnErrors map[string]childTurnError
 	pendingDialogs  map[string]pendingDialog
 	pendingByRPCID  map[string]string
 	toolCalls       map[string]*toolCallSnapshot
@@ -78,6 +85,7 @@ func newSession(cfg Config, spec domain.LaunchSpec, sink domain.DriverEventSink)
 		turnStateCh:           make(chan struct{}),
 		streamByThread:        make(map[string]string),
 		subagentStreams:       make(map[string]domain.Stream),
+		childTurnErrors:       make(map[string]childTurnError),
 		pendingDialogs:        make(map[string]pendingDialog),
 		pendingByRPCID:        make(map[string]string),
 		toolCalls:             make(map[string]*toolCallSnapshot),
@@ -453,12 +461,7 @@ func (s *Session) abortTurnLaunch(seq uint64) {
 	if s.turnSeq != seq || s.activeTurnID != "" {
 		return
 	}
-	s.turnInFlight = false
-	s.pendingLocalTurnID = ""
-	s.interruptSent = false
-	s.interruptDone = nil
-	s.interruptErr = nil
-	s.notifyTurnStateLocked()
+	s.clearTurnLocked()
 }
 
 // A nonzero generation binds a response to the turn/start call that produced it.
@@ -499,20 +502,26 @@ func (s *Session) canonicalTurnID(nativeTurnID string) string {
 	return nativeTurnID
 }
 
-func (s *Session) onRootTurnCompleted(turnID string) bool {
+func (s *Session) onRootTurnCompleted(turnID string) (*turnErrorWire, bool) {
 	s.turnMu.Lock()
 	defer s.turnMu.Unlock()
 	if !s.observeTurnIDLocked(turnID, 0) {
-		return false
+		return nil, false
 	}
+	turnErr := s.activeTurnError
+	s.clearTurnLocked()
+	return turnErr, true
+}
+
+func (s *Session) clearTurnLocked() {
 	s.turnInFlight = false
 	s.activeTurnID = ""
+	s.activeTurnError = nil
 	s.pendingLocalTurnID = ""
 	s.interruptSent = false
 	s.interruptDone = nil
 	s.interruptErr = nil
 	s.notifyTurnStateLocked()
-	return true
 }
 
 func (s *Session) notifyTurnStateLocked() {

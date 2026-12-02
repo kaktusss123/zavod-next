@@ -3,6 +3,7 @@ package engine
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"slices"
 	"time"
 
@@ -370,6 +371,15 @@ func runtimeTerminal(turnID string, status domain.SessionStatus, exitErr error) 
 		payload.Status = domain.TurnStatusFailed
 		payload.ErrorCode = "process_exited"
 		payload.ErrorMessage = exitErr.Error()
+		var turnErr *domain.DriverTurnExitError
+		if errors.As(exitErr, &turnErr) && turnErr.TurnID == turnID {
+			if turnErr.ErrorCode != "" {
+				payload.ErrorCode = turnErr.ErrorCode
+			}
+			if turnErr.ErrorMessage != "" {
+				payload.ErrorMessage = turnErr.ErrorMessage
+			}
+		}
 	}
 	raw, _ := json.Marshal(payload)
 	return &domain.NewStreamEvent{TurnID: turnID, Kind: domain.StreamEventKindTurn, PayloadJSON: raw}
