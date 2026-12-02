@@ -31,7 +31,7 @@ func cloneGitSnapshotFile(src *os.File, dst string, info os.FileInfo) (bool, err
 	}
 }
 
-func snapshotPackFDDir() string {
+func snapshotObjectFDDir() string {
 	const fdDir = "/proc/self/fd"
 	var st unix.Statfs_t
 	if unix.Statfs(fdDir, &st) == nil && st.Type == unix.PROC_SUPER_MAGIC {

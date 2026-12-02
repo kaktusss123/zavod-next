@@ -35,7 +35,7 @@ func (s *gitSnapshot) prepare(ctx context.Context, gitBin string, vp *verifiedPr
 		if source == nil {
 			source = vp.gitDirFile
 		}
-		s.copier.packFDDir = snapshotPackFDDir()
+		s.copier.objectFDDir = snapshotObjectFDDir()
 		if err := s.copier.copyEntry(int(source.Fd()), "objects", filepath.Join(s.objectDir(), "objects"), "objects", objectGitEntry); err != nil {
 			return fmt.Errorf("snapshot Git object store: %w", err)
 		}
@@ -46,7 +46,7 @@ func (s *gitSnapshot) prepare(ctx context.Context, gitBin string, vp *verifiedPr
 		for n, arg := range args {
 			if arg == "--" {
 				for _, name := range args[n+1:] {
-					if err := s.copyTrackedPath(vp.workTreeFile, name, nil, true); err != nil {
+					if err := s.copyTrackedPath(gitBin, vp.workTreeFile, name, nil); err != nil {
 						return fmt.Errorf("snapshot Git attributes: %w", err)
 					}
 				}
@@ -61,11 +61,35 @@ func (s *gitSnapshot) prepare(ctx context.Context, gitBin string, vp *verifiedPr
 		}
 		s.trackedReady = true
 	}
+	if args[0] == "diff" && !slices.Contains(args, "--name-status") {
+		if err := s.requireMaterializedPatch(args); err != nil {
+			return err
+		}
+	}
 	if args[0] == "status" && !s.untrackedReady {
 		if err := s.markUntracked(ctx, gitBin, vp.workTreeFile); err != nil {
 			return fmt.Errorf("snapshot untracked Git entries: %w", err)
 		}
 		s.untrackedReady = true
+	}
+	return nil
+}
+
+func (s *gitSnapshot) requireMaterializedPatch(args []string) error {
+	if len(s.largeTracked) == 0 {
+		return nil
+	}
+	separator := slices.Index(args, "--")
+	if separator < 0 || separator == len(args)-1 {
+		return fmt.Errorf("%w: Git patch includes a file exceeding the snapshot copy budget", domain.ErrPayloadTooLarge)
+	}
+	for _, name := range args[separator+1:] {
+		for large := range s.largeTracked {
+			dir := strings.TrimSuffix(name, "/")
+			if large == name || dir == "." || strings.HasPrefix(large, dir+"/") {
+				return fmt.Errorf("%w: Git patch for %q exceeds the snapshot copy budget", domain.ErrPayloadTooLarge, large)
+			}
+		}
 	}
 	return nil
 }
@@ -80,12 +104,13 @@ func (s *gitSnapshot) copyTracked(ctx context.Context, gitBin string, source *os
 	// about conversion under the snapshot's attributes.
 	for _, entry := range entries {
 		if strings.EqualFold(path.Base(entry.name), ".gitattributes") {
-			s.useIndexStat = false
+			s.globalAttrs = true
 			break
 		}
 	}
 	s.gitlinks = make(map[string]bool)
 	s.cleanTracked = make(map[string]bool)
+	s.largeTracked = make(map[string]bool)
 	var clean []string
 	lastPath := ""
 	for _, entry := range entries {
@@ -100,7 +125,7 @@ func (s *gitSnapshot) copyTracked(ctx context.Context, gitBin string, source *os
 		if err := s.copier.countEntry(); err != nil {
 			return err
 		}
-		if err := s.copyTrackedPath(source, name, &entry, false); err != nil {
+		if err := s.copyTrackedPath(gitBin, source, name, &entry); err != nil {
 			return err
 		}
 		if s.cleanTracked[name] {
@@ -110,7 +135,7 @@ func (s *gitSnapshot) copyTracked(ctx context.Context, gitBin string, source *os
 	return s.skipCleanEntries(ctx, gitBin, clean)
 }
 
-func (s *gitSnapshot) copyTrackedPath(source *os.File, name string, entry *snapshotIndexEntry, attributesOnly bool) error {
+func (s *gitSnapshot) copyTrackedPath(gitBin string, source *os.File, name string, entry *snapshotIndexEntry) error {
 	if !validSnapshotPath(name) {
 		return fmt.Errorf("%w: invalid Git work tree entry", domain.ErrForbidden)
 	}
@@ -121,14 +146,18 @@ func (s *gitSnapshot) copyTrackedPath(source *os.File, name string, entry *snaps
 		}
 	}()
 	dst := s.workTree
-	useIndexStat := s.useIndexStat && entry != nil && entry.stat.ino != 0 && !strings.EqualFold(path.Base(name), ".gitignore")
+	leaf := path.Base(name)
+	canClassify := s.useIndexStat && entry != nil && entry.oid != "" &&
+		(entry.mode == "100644" || entry.mode == "100755") &&
+		!strings.EqualFold(leaf, ".gitignore") && !strings.EqualFold(leaf, ".gitattributes")
+	attrsPossible := s.globalAttrs
 	if parent := path.Dir(name); parent != "." {
 		for component := range strings.SplitSeq(parent, "/") {
 			hasAttributes, err := s.copyAttributes(dir, dst)
 			if err != nil {
 				return err
 			}
-			useIndexStat = useIndexStat && !hasAttributes
+			attrsPossible = attrsPossible || hasAttributes
 			next, err := openSnapshotDirAt(dir, component)
 			if snapshotPathMissing(err) {
 				return nil
@@ -144,24 +173,55 @@ func (s *gitSnapshot) copyTrackedPath(source *os.File, name string, entry *snaps
 		}
 	}
 	hasAttributes, err := s.copyAttributes(dir, dst)
-	if err != nil || attributesOnly {
+	if err != nil || entry == nil {
 		return err
 	}
-	if useIndexStat && !hasAttributes && s.isCleanTracked(dir, path.Base(name), *entry) {
-		s.cleanTracked[name] = true
-		return nil
+	if canClassify {
+		if handled, err := s.prepareRegularTracked(gitBin, dir, dst, *entry, attrsPossible || hasAttributes); handled || err != nil {
+			return err
+		}
 	}
-	return s.copier.copyWorkFile(dir, path.Base(name), dst, true)
+	return s.copier.copyWorkFile(dir, leaf, dst, true)
 }
 
-func (s *gitSnapshot) isCleanTracked(dir *os.File, leaf string, entry snapshotIndexEntry) bool {
+func (s *gitSnapshot) prepareRegularTracked(gitBin string, dir *os.File, dst string, entry snapshotIndexEntry, attrsPossible bool) (bool, error) {
+	leaf := path.Base(entry.name)
 	fd, err := unix.Openat(int(dir.Fd()), leaf, unix.O_RDONLY|unix.O_NONBLOCK|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
 	if err != nil {
-		return false
+		return false, nil
 	}
-	defer func() { _ = unix.Close(fd) }()
+	file := os.NewFile(uintptr(fd), leaf)
+	defer func() { _ = file.Close() }()
 	var st unix.Stat_t
-	return unix.Fstat(fd, &st) == nil && entry.matches(&st, s.copier.indexTime)
+	if unix.Fstat(fd, &st) != nil || st.Mode&unix.S_IFMT != unix.S_IFREG {
+		return false, nil
+	}
+	if !attrsPossible && !s.autoCRLF && entry.matches(&st, s.copier.indexTime) {
+		s.cleanTracked[entry.name] = true
+		return true, nil
+	}
+	if st.Size <= s.copier.bytesLeft || s.autoCRLF {
+		return false, nil
+	}
+	if attrsPossible {
+		raw, err := s.largeTrackedUsesRawBytes(gitBin, entry.name)
+		if err != nil || !raw {
+			return false, err
+		}
+		if entry.matches(&st, s.copier.indexTime) {
+			s.cleanTracked[entry.name] = true
+			return true, nil
+		}
+	}
+	info, err := file.Stat()
+	if err != nil {
+		return false, err
+	}
+	fullPath := filepath.Join(dst, leaf)
+	if cloned, err := s.copier.cloneRegular(file, fullPath, info); cloned || err != nil {
+		return cloned, err
+	}
+	return true, s.classifyLargeTracked(gitBin, file, &st, fullPath, entry)
 }
 
 func (s *gitSnapshot) copyAttributes(dir *os.File, dst string) (bool, error) {

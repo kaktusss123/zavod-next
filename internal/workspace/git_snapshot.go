@@ -26,7 +26,7 @@ const (
 	// Applies to the total Git data that needs a byte copy when cloning is unavailable.
 	maxSnapshotCopyBytes   = 1 << 30
 	maxSnapshotConfigBytes = 128 << 10
-	maxSnapshotPackFDs     = 32
+	maxSnapshotObjectFDs   = 32
 )
 
 type gitSnapshot struct {
@@ -39,7 +39,10 @@ type gitSnapshot struct {
 	copier         snapshotCopier
 	attributes     map[string]bool
 	useIndexStat   bool
+	globalAttrs    bool
+	autoCRLF       bool
 	cleanTracked   map[string]bool
+	largeTracked   map[string]bool
 	objectsReady   bool
 	trackedReady   bool
 	untrackedReady bool
@@ -47,7 +50,7 @@ type gitSnapshot struct {
 }
 
 func (s *gitSnapshot) close() {
-	for _, file := range s.copier.packFiles {
+	for _, file := range s.copier.objectFiles {
 		_ = file.Close()
 	}
 	if s.workRoot != nil {
@@ -90,7 +93,7 @@ func (s *gitSnapshot) command(ctx context.Context, gitBin string, args []string)
 
 	cmd := exec.CommandContext(ctx, gitBin, fullArgs...)
 	cmd.Dir = s.workTree
-	cmd.ExtraFiles = s.copier.packFiles
+	cmd.ExtraFiles = s.copier.objectFiles
 	cmd.Env = append(sanitizedGitEnv(), "GIT_ATTR_NOSYSTEM=1")
 	if s.common != "" {
 		cmd.Env = append(cmd.Env, "GIT_COMMON_DIR="+s.common)
@@ -176,10 +179,10 @@ func (i *Inspector) snapshotGitProject(ctx context.Context, vp *verifiedProject)
 			return nil, err
 		}
 		if _, err := os.Lstat(filepath.Join(configDir, "info", "attributes")); !errors.Is(err, os.ErrNotExist) {
-			snapshot.useIndexStat = false
+			snapshot.globalAttrs = true
 		}
 		for _, name := range []string{"config", "config.worktree"} {
-			if err := i.sanitizeSnapshotConfig(ctx, filepath.Join(configDir, name), &snapshot.useIndexStat); err != nil {
+			if err := i.sanitizeSnapshotConfig(ctx, filepath.Join(configDir, name), snapshot); err != nil {
 				return nil, err
 			}
 		}
@@ -264,8 +267,8 @@ type snapshotCopier struct {
 	dstStat     *syscall.Stat_t
 	indexTime   unix.Timespec
 	copyBuffer  []byte
-	packFiles   []*os.File
-	packFDDir   string
+	objectFiles []*os.File
+	objectFDDir string
 }
 
 func (c *snapshotCopier) countEntry() error {
@@ -349,14 +352,14 @@ func (c *snapshotCopier) copyEntry(dirFD int, name, dst, rel string, policy func
 		return nil
 	}
 
-	if c.packFDDir != "" && len(c.packFiles) < maxSnapshotPackFDs && isSnapshotPack(rel) {
+	if c.objectFDDir != "" && len(c.objectFiles) < maxSnapshotObjectFDs && c.useObjectFD(rel, info.Size()) {
 		// Git only sees an allowlisted regular file opened O_NOFOLLOW from the
 		// verified store. A later source rename cannot redirect this descriptor.
-		fdPath := filepath.Join(c.packFDDir, strconv.Itoa(3+len(c.packFiles)))
+		fdPath := filepath.Join(c.objectFDDir, strconv.Itoa(3+len(c.objectFiles)))
 		if err := os.Symlink(fdPath, dst); err != nil {
 			return err
 		}
-		c.packFiles = append(c.packFiles, file)
+		c.objectFiles = append(c.objectFiles, file)
 		file = nil
 		return nil
 	}
@@ -378,14 +381,18 @@ func (c *snapshotCopier) copyEntry(dirFD int, name, dst, rel string, policy func
 	return c.copyRegular(file, dst, info)
 }
 
-func (c *snapshotCopier) copyRegular(file *os.File, dst string, info os.FileInfo) error {
+func (c *snapshotCopier) cloneRegular(file *os.File, dst string, info os.FileInfo) (bool, error) {
 	srcStat, _ := info.Sys().(*syscall.Stat_t)
 	dstStat := c.dstStat
-	if srcStat == nil || dstStat == nil || srcStat.Dev == 0 || dstStat.Dev == 0 || srcStat.Dev == dstStat.Dev {
-		cloned, err := cloneGitSnapshotFile(file, dst, info)
-		if err != nil || cloned {
-			return err
-		}
+	if srcStat != nil && dstStat != nil && srcStat.Dev != 0 && dstStat.Dev != 0 && srcStat.Dev != dstStat.Dev {
+		return false, nil
+	}
+	return cloneGitSnapshotFile(file, dst, info)
+}
+
+func (c *snapshotCopier) copyRegular(file *os.File, dst string, info os.FileInfo) error {
+	if cloned, err := c.cloneRegular(file, dst, info); err != nil || cloned {
+		return err
 	}
 	if info.Size() > c.bytesLeft {
 		return fmt.Errorf("%w: Git snapshot copy exceeds %d bytes", domain.ErrPayloadTooLarge, maxSnapshotCopyBytes)
@@ -426,9 +433,16 @@ func (c *snapshotCopier) copyBytes(dst, src *os.File) error {
 	}
 }
 
-func isSnapshotPack(rel string) bool {
-	name, ok := strings.CutPrefix(rel, "objects/pack/")
-	return ok && objectGitEntry(rel) && (strings.HasSuffix(name, ".pack") || strings.HasSuffix(name, ".idx"))
+func (c *snapshotCopier) useObjectFD(rel string, size int64) bool {
+	name, ok := strings.CutPrefix(rel, "objects/")
+	if !ok || !objectGitEntry(rel) {
+		return false
+	}
+	dir, file, _ := strings.Cut(name, "/")
+	if dir == "pack" {
+		return strings.HasSuffix(file, ".pack") || strings.HasSuffix(file, ".idx")
+	}
+	return size > c.bytesLeft && gitObjectID(dir+file)
 }
 
 var snapshotReftableName = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]*\.ref$`)
@@ -460,7 +474,7 @@ func validateSnapshotReftable(gitDir string) error {
 
 var snapshotConfigValue = regexp.MustCompile(`^[a-zA-Z0-9]+$`)
 
-func (i *Inspector) sanitizeSnapshotConfig(ctx context.Context, config string, useIndexStat *bool) error {
+func (i *Inspector) sanitizeSnapshotConfig(ctx context.Context, config string, snapshot *gitSnapshot) error {
 	info, err := os.Stat(config)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil
@@ -498,11 +512,13 @@ func (i *Inspector) sanitizeSnapshotConfig(ctx context.Context, config string, u
 			if !snapshotConfigValue.Match(value) {
 				return fmt.Errorf("%w: unsupported Git snapshot configuration %q", domain.ErrForbidden, key)
 			}
-			// With conversion active a worktree file can compare differently in
-			// the private repository even if its stat metadata is unchanged.
-			if (string(key) == "core.autocrlf" || string(key) == "core.sparsecheckout") &&
-				!snapshotConfigBoolFalse(string(value)) {
-				*useIndexStat = false
+			if !snapshotConfigBoolFalse(string(value)) {
+				switch string(key) {
+				case "core.autocrlf":
+					snapshot.autoCRLF = true
+				case "core.sparsecheckout":
+					snapshot.useIndexStat = false
+				}
 			}
 			section, name, _ := strings.Cut(string(key), ".")
 			fmt.Fprintf(&safe, "[%s]\n%s = %s\n", section, name, value)

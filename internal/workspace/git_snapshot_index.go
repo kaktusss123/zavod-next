@@ -18,6 +18,7 @@ import (
 type snapshotIndexEntry struct {
 	name string
 	mode string
+	oid  string // Set only for ordinary stage-zero entries.
 	stat cachedIndexStat
 }
 
@@ -66,7 +67,8 @@ func parseSnapshotIndex(raw []byte, debug bool) ([]snapshotIndexEntry, bool) {
 		if !ok {
 			return nil, false
 		}
-		mode, _, _ := bytes.Cut(head, []byte{' '})
+		mode, info, _ := bytes.Cut(head, []byte{' '})
+		oid, stage, _ := bytes.Cut(info, []byte{' '})
 		entry := snapshotIndexEntry{name: string(name), mode: string(mode)}
 		raw = rest
 		if debug {
@@ -77,7 +79,8 @@ func parseSnapshotIndex(raw []byte, debug bool) ([]snapshotIndexEntry, bool) {
 			raw = raw[len(match[0]):]
 			// Special entries, including unmerged, assume-unchanged,
 			// skip-worktree and intent-to-add, keep their original handling.
-			if bytes.Equal(match[10], []byte("0")) && bytes.HasSuffix(head, []byte(" 0")) {
+			if bytes.Equal(match[10], []byte("0")) && bytes.Equal(stage, []byte("0")) && gitObjectID(string(oid)) {
+				entry.oid = string(oid)
 				entry.stat = parseCachedIndexStat(match[1:10])
 			}
 		}
@@ -102,13 +105,17 @@ func parseCachedIndexStat(fields [][]byte) cachedIndexStat {
 	}
 }
 
+func (e snapshotIndexEntry) executableChanged(st *unix.Stat_t) bool {
+	return (st.Mode&0o100 != 0) != (e.mode == "100755")
+}
+
 func (e snapshotIndexEntry) matches(st *unix.Stat_t, indexTime unix.Timespec) bool {
-	if e.stat.ino == 0 || (e.mode != "100644" && e.mode != "100755") || st.Mode&unix.S_IFMT != unix.S_IFREG {
+	if e.stat.ino == 0 {
 		return false
 	}
 	// Compare both clocks against the original index, before copying it
 	// would give racy entries a misleadingly recent index timestamp.
-	return (st.Mode&0o100 != 0) == (e.mode == "100755") &&
+	return !e.executableChanged(st) &&
 		st.Ctim == e.stat.ctime && st.Mtim == e.stat.mtime &&
 		st.Ctim.Nano() < indexTime.Nano() && st.Mtim.Nano() < indexTime.Nano() &&
 		int64(st.Dev) == int64(e.stat.dev) && st.Ino == uint64(e.stat.ino) &&
