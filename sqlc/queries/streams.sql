@@ -80,6 +80,32 @@ WHERE session_id = ?
 ORDER BY seq DESC
 LIMIT 1;
 
+-- name: GetLatestSubagentTurnToInterrupt :one
+WITH last_started AS (
+    SELECT session_id, stream_id, turn_id
+    FROM stream_events
+    WHERE session_id = sqlc.arg(session_id)
+      AND stream_id = sqlc.arg(stream_id)
+      AND turn_id <> ''
+      AND kind = 'turn'
+      AND json_extract(payload_json, '$.deliveryAttemptId') IS NULL
+      AND json_extract(payload_json, '$.status') = 'started'
+    ORDER BY seq DESC
+    LIMIT 1
+)
+SELECT started.turn_id
+FROM last_started started
+WHERE NOT EXISTS (
+    SELECT 1
+    FROM stream_events terminal
+    WHERE terminal.session_id = started.session_id
+      AND terminal.stream_id = started.stream_id
+      AND terminal.turn_id = started.turn_id
+      AND terminal.kind = 'turn'
+      AND json_extract(terminal.payload_json, '$.deliveryAttemptId') IS NULL
+      AND json_extract(terminal.payload_json, '$.status') IN ('completed', 'interrupted', 'failed', 'uncertain')
+);
+
 -- name: GetLatestRootTurnToInterrupt :one
 WITH last_turn AS (
     SELECT turn_id

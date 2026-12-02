@@ -59,6 +59,45 @@ func (q *Queries) GetLatestRootTurnToInterrupt(ctx context.Context, arg GetLates
 	return turn_id, err
 }
 
+const getLatestSubagentTurnToInterrupt = `-- name: GetLatestSubagentTurnToInterrupt :one
+WITH last_started AS (
+    SELECT session_id, stream_id, turn_id
+    FROM stream_events
+    WHERE session_id = ?1
+      AND stream_id = ?2
+      AND turn_id <> ''
+      AND kind = 'turn'
+      AND json_extract(payload_json, '$.deliveryAttemptId') IS NULL
+      AND json_extract(payload_json, '$.status') = 'started'
+    ORDER BY seq DESC
+    LIMIT 1
+)
+SELECT started.turn_id
+FROM last_started started
+WHERE NOT EXISTS (
+    SELECT 1
+    FROM stream_events terminal
+    WHERE terminal.session_id = started.session_id
+      AND terminal.stream_id = started.stream_id
+      AND terminal.turn_id = started.turn_id
+      AND terminal.kind = 'turn'
+      AND json_extract(terminal.payload_json, '$.deliveryAttemptId') IS NULL
+      AND json_extract(terminal.payload_json, '$.status') IN ('completed', 'interrupted', 'failed', 'uncertain')
+)
+`
+
+type GetLatestSubagentTurnToInterruptParams struct {
+	SessionID string
+	StreamID  string
+}
+
+func (q *Queries) GetLatestSubagentTurnToInterrupt(ctx context.Context, arg GetLatestSubagentTurnToInterruptParams) (string, error) {
+	row := q.db.QueryRowContext(ctx, getLatestSubagentTurnToInterrupt, arg.SessionID, arg.StreamID)
+	var turn_id string
+	err := row.Scan(&turn_id)
+	return turn_id, err
+}
+
 const getMessageEventTurnByAttempt = `-- name: GetMessageEventTurnByAttempt :one
 SELECT stream_id, turn_id, payload_json
 FROM stream_events

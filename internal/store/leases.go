@@ -137,11 +137,11 @@ func (s *Store) FinalizeRuntime(ctx context.Context, req domain.RuntimeFinalizat
 				if err != nil {
 					return fmt.Errorf("interrupt subagent stream %q: %w", id, err)
 				}
-				ev, err := s.appendStreamLifecycleTx(ctx, q, row, now)
+				childEvents, err := s.appendSubagentInterruptionTx(ctx, q, row, "", now)
 				if err != nil {
 					return err
 				}
-				events = append(events, ev)
+				events = append(events, childEvents...)
 			}
 		}
 		if terminal := req.Terminal; terminal != nil {

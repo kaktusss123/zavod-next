@@ -371,7 +371,7 @@ func (s *Store) MarkInflightUncertain(ctx context.Context) (int64, error) {
 		}
 		slices.SortFunc(subagents, func(a, b db.Stream) int { return cmp.Compare(a.ID, b.ID) })
 		for _, row := range subagents {
-			if _, err := s.appendStreamLifecycleTx(ctx, q, row, now); err != nil {
+			if _, err := s.appendSubagentInterruptionTx(ctx, q, row, "process_restarted", now); err != nil {
 				return err
 			}
 		}

@@ -451,6 +451,13 @@ func runIntegrationFakeCodex(scenario string) {
 									"id": childID, "parentThreadId": threadID,
 								}},
 							})
+							writeFrame(map[string]any{
+								"method": "turn/started",
+								"params": map[string]any{
+									"threadId": childID,
+									"turn":     map[string]any{"id": childID + "-turn", "status": "inProgress"},
+								},
+							})
 						}
 						writeFrame(map[string]any{
 							"method": "turn/completed",

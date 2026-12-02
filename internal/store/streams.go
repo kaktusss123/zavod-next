@@ -85,6 +85,30 @@ func (s *Store) appendStreamLifecycleTx(ctx context.Context, q *db.Queries, row 
 	return s.appendEventTx(ctx, q, row.SessionID, row.ID, "", domain.StreamEventKindStream, payload, now)
 }
 
+func (s *Store) appendSubagentInterruptionTx(ctx context.Context, q *db.Queries, row db.Stream, errorCode string, now time.Time) ([]domain.StreamEvent, error) {
+	turnID, err := q.GetLatestSubagentTurnToInterrupt(ctx, db.GetLatestSubagentTurnToInterruptParams{
+		SessionID: row.SessionID, StreamID: row.ID,
+	})
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return nil, fmt.Errorf("load latest turn for interrupted subagent stream %q: %w", row.ID, err)
+	}
+	var events []domain.StreamEvent
+	if err == nil {
+		event, err := s.appendEventTx(ctx, q, row.SessionID, row.ID, turnID, domain.StreamEventKindTurn, domain.TurnEventPayload{
+			Kind: domain.StreamEventKindTurn, Status: domain.TurnStatusInterrupted, ErrorCode: errorCode,
+		}, now)
+		if err != nil {
+			return nil, err
+		}
+		events = append(events, event)
+	}
+	event, err := s.appendStreamLifecycleTx(ctx, q, row, now)
+	if err != nil {
+		return nil, err
+	}
+	return append(events, event), nil
+}
+
 func (s *Store) AppendEvents(
 	ctx context.Context,
 	sessionID string,

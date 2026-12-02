@@ -72,7 +72,13 @@ func TestRecoveryInterruptsOrphanedChildOfIdleSession(t *testing.T) {
 	}
 	var finalizations int
 	for _, event := range snapshot.Events {
-		if event.Kind != domain.StreamEventKindStream || event.StreamID != "legacy-child" {
+		if event.StreamID != "legacy-child" {
+			continue
+		}
+		if event.Kind == domain.StreamEventKindTurn {
+			t.Fatalf("recovery created a turn without a native start: %+v", event)
+		}
+		if event.Kind != domain.StreamEventKindStream {
 			continue
 		}
 		var payload domain.StreamLifecycleEventPayload

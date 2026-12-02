@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -620,6 +621,12 @@ func TestRealSIGKILLAfterDeliveredACKTerminatesRecoveredTurn(t *testing.T) {
 	assertChildLifecycleEvent(t, snap, child)
 	completed := assertChildStream(t, snap, "finished-child", domain.StreamStatusCompleted, nil)
 	assertChildLifecycleEvent(t, snap, completed)
+	if got := terminalStatuses(snap.Events, "active-child-turn"); !slices.Equal(got, []domain.TurnStatus{domain.TurnStatusInterrupted}) {
+		t.Fatalf("recovered child turn terminal events = %v, want [interrupted]", got)
+	}
+	if got := terminalStatuses(snap.Events, "finished-child-turn"); !slices.Equal(got, []domain.TurnStatus{domain.TurnStatusCompleted}) {
+		t.Fatalf("completed child turn terminal events = %v, want [completed]", got)
+	}
 	var startedTurn string
 	for _, event := range snap.Events {
 		if event.Kind != domain.StreamEventKindTurn {
