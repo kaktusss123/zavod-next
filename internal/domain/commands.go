@@ -67,9 +67,11 @@ type EnqueueCmd struct {
 }
 
 type QueuedDispatchLease struct {
-	Message   QueuedMessage
-	AttemptID string
-	Event     StreamEvent
+	Message      QueuedMessage
+	AttemptID    string
+	TurnID       string
+	Event        StreamEvent
+	MessageEvent *StreamEvent
 }
 
 type BeginDialogAnswerReq struct {

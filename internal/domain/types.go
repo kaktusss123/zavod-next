@@ -203,6 +203,7 @@ type RuntimeLease struct {
 	LaunchAttemptID int64
 	PID             int
 	PGID            int
+	ProcessIdentity string
 	StartedAt       time.Time
 }
 
