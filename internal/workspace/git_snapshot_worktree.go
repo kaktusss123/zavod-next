@@ -186,7 +186,7 @@ func (s *gitSnapshot) copyTrackedPath(gitBin string, source *os.File, name strin
 			return err
 		}
 	}
-	return s.copier.copyWorkFile(dir, leaf, dst, true)
+	return s.copyWorkFile(dir, leaf, dst, name)
 }
 
 func (s *gitSnapshot) prepareRegularTracked(gitBin string, dir *os.File, dst string, entry snapshotIndexEntry, attrsPossible bool) (bool, error) {
@@ -238,7 +238,7 @@ func (s *gitSnapshot) copyAttributes(dir *os.File, dst string) (bool, error) {
 	if err := makeSnapshotDir(dst); err != nil {
 		return false, err
 	}
-	if err := s.copier.copyWorkFile(dir, ".gitattributes", dst, false); err != nil {
+	if err := s.copyWorkFile(dir, ".gitattributes", dst, ""); err != nil {
 		return false, err
 	}
 	_, err := os.Lstat(filepath.Join(dst, ".gitattributes"))
@@ -296,10 +296,16 @@ func (s *gitSnapshot) markUntrackedDir(source *os.File, name string, children *[
 	defer func() { _ = dir.Close() }()
 
 	dst := filepath.Join(s.workTree, name)
+	if name != "." {
+		embedded, err := s.markEmbeddedRepository(dir, name, dst, false)
+		if embedded || err != nil {
+			return err
+		}
+	}
 	if err := makeSnapshotDir(dst); err != nil {
 		return err
 	}
-	if err := s.copier.copyWorkFile(dir, ".gitignore", dst, false); err != nil {
+	if err := s.copyWorkFile(dir, ".gitignore", dst, ""); err != nil {
 		return err
 	}
 	for {
@@ -348,8 +354,8 @@ func (s *gitSnapshot) markUntrackedDir(source *os.File, name string, children *[
 	}
 }
 
-func (c *snapshotCopier) copyWorkFile(dir *os.File, name, dstDir string, tracked bool) error {
-	if err := c.ctx.Err(); err != nil {
+func (s *gitSnapshot) copyWorkFile(dir *os.File, name, dstDir, trackedPath string) error {
+	if err := s.copier.ctx.Err(); err != nil {
 		return err
 	}
 	dst := filepath.Join(dstDir, name)
@@ -367,13 +373,26 @@ func (c *snapshotCopier) copyWorkFile(dir *os.File, name, dstDir string, tracked
 	}
 	switch st.Mode & unix.S_IFMT {
 	case unix.S_IFREG:
-		return c.copyEntry(dirFD, name, dst, name, nil)
+		return s.copier.copyEntry(dirFD, name, dst, name, nil)
 	case unix.S_IFDIR:
-		if tracked {
-			return makeSnapshotDir(dst)
+		if trackedPath == "" {
+			return nil
 		}
+		subdir, err := openSnapshotDirAt(dir, name)
+		if snapshotPathMissing(err) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		defer func() { _ = subdir.Close() }()
+		copied, err := s.markEmbeddedRepository(subdir, trackedPath, dst, true)
+		if copied || err != nil {
+			return err
+		}
+		return makeSnapshotDir(dst)
 	case unix.S_IFLNK:
-		if tracked {
+		if trackedPath != "" {
 			target := make([]byte, 4096)
 			n, err := unix.Readlinkat(dirFD, name, target)
 			if err != nil {

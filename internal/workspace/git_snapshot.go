@@ -36,11 +36,14 @@ type gitSnapshot struct {
 	common         string
 	workRoot       *os.Root
 	workSource     *os.File
+	gitSource      *os.File
+	commonSource   *os.File
 	copier         snapshotCopier
 	attributes     map[string]bool
 	useIndexStat   bool
 	globalAttrs    bool
 	autoCRLF       bool
+	sha256         bool
 	cleanTracked   map[string]bool
 	largeTracked   map[string]bool // Binary classification of changed files whose bytes were omitted.
 	objectsReady   bool
@@ -80,14 +83,19 @@ func (s *gitSnapshot) command(ctx context.Context, gitBin string, args []string)
 		"-c", "core.attributesFile=/dev/null",
 		"-c", "color.ui=never",
 		"-c", "submodule.recurse=false",
-		"-c", "diff.ignoreSubmodules=dirty",
 	}
 	if len(args) > 0 && args[0] != "check-ignore" {
 		fullArgs = append(fullArgs, "--literal-pathspecs")
 	}
-	if len(args) > 0 && args[0] == "status" {
-		fullArgs = append(fullArgs, "status", "--ignore-submodules=dirty")
-		args = args[1:]
+	if len(args) > 0 {
+		switch args[0] {
+		case "status":
+			fullArgs = append(fullArgs, "status", "--ignore-submodules=dirty")
+			args = args[1:]
+		case "diff":
+			fullArgs = append(fullArgs, "diff", "--ignore-submodules=dirty", "--submodule=short")
+			args = args[1:]
+		}
 	}
 	fullArgs = append(fullArgs, args...)
 
@@ -129,6 +137,8 @@ func (i *Inspector) snapshotGitProject(ctx context.Context, vp *verifiedProject)
 	snapshot := &gitSnapshot{
 		path: dir, workTree: filepath.Join(dir, "work"), gitDir: filepath.Join(dir, "git"),
 		workSource:   vp.workTreeFile,
+		gitSource:    vp.gitDirFile,
+		commonSource: vp.commonDirFile,
 		copier:       snapshotCopier{ctx: ctx, entriesLeft: maxSnapshotEntries, bytesLeft: maxSnapshotCopyBytes},
 		attributes:   make(map[string]bool),
 		useIndexStat: true,
@@ -518,6 +528,8 @@ func (i *Inspector) sanitizeSnapshotConfig(ctx context.Context, config string, s
 					snapshot.autoCRLF = true
 				case "core.sparsecheckout":
 					snapshot.useIndexStat = false
+				case "extensions.objectformat":
+					snapshot.sha256 = strings.EqualFold(string(value), "sha256")
 				}
 			}
 			section, name, _ := strings.Cut(string(key), ".")

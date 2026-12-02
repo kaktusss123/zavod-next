@@ -392,7 +392,14 @@ func (i *Inspector) fetchSingleFileDiff(
 		args = append(args, "--cached")
 		op = "git diff --cached"
 	}
-	args = append(args, "--no-ext-diff", "--no-textconv", "--find-renames", "--unified=3", "--")
+	args = append(args, "--no-ext-diff", "--no-textconv", "--find-renames", "--unified=3")
+	// A literal directory pathspec can match changes to its descendants.
+	// Keep only the requested change kind, including both sections for T.
+	switch entry.status {
+	case 'A', 'D', 'M', 'T', 'R', 'C':
+		args = append(args, "--diff-filter="+string(entry.status))
+	}
+	args = append(args, "--")
 	if (entry.status == 'R' || entry.status == 'C') && entry.oldPath != "" && entry.oldPath != entry.path {
 		args = append(args, entry.oldPath, entry.path)
 	} else {
@@ -414,25 +421,8 @@ func (i *Inspector) fetchSingleFileDiff(
 		return domain.DiffFile{}, false, wrapGitError(op, res, err)
 	}
 
-	files, _ := parseUnifiedDiff(projectName, staged, string(res.stdout), res.truncated, i.maxFilePatchBytes)
-	if len(files) == 0 {
-		return domain.DiffFile{}, false, nil
-	}
-	if len(files) == 1 {
-		return files[0], true, nil
-	}
-
-	for _, f := range files {
-		if f.Path == entry.path && (entry.oldPath == "" || f.OldPath == entry.oldPath) {
-			return f, true, nil
-		}
-	}
-	for _, f := range files {
-		if f.Path == entry.path {
-			return f, true, nil
-		}
-	}
-	return files[0], true, nil
+	file, ok := parseTrackedPatch(projectName, staged, entry, string(res.stdout), res.truncated, i.maxFilePatchBytes)
+	return file, ok, nil
 }
 
 func parseNameStatusZ(raw []byte, rawTruncated bool) []diffNameStatusEntry {
@@ -599,171 +589,6 @@ func formatUntrackedPatch(relPath, content string, maxPatchBytes int) (string, i
 
 	patch, truncated := truncatePatchString(b.String(), maxPatchBytes)
 	return patch, len(lines), truncated
-}
-
-func parseUnifiedDiff(
-	projectName string,
-	staged bool,
-	raw string,
-	rawTruncated bool,
-	maxPatchBytes int,
-) ([]domain.DiffFile, bool) {
-	if strings.TrimSpace(raw) == "" {
-		return nil, false
-	}
-
-	sections := splitDiffSections(raw)
-	files := make([]domain.DiffFile, 0, len(sections))
-	anyTruncated := false
-
-	for idx, sec := range sections {
-		df := parseSingleDiffSection(projectName, staged, sec)
-		if idx == len(sections)-1 && rawTruncated {
-			df.Truncated = true
-		}
-		if !df.Binary {
-			var patchTrunc bool
-			df.Patch, patchTrunc = truncatePatchString(df.Patch, maxPatchBytes)
-			if patchTrunc {
-				df.Truncated = true
-			}
-		}
-		if df.Truncated {
-			anyTruncated = true
-		}
-		files = append(files, df)
-	}
-
-	return files, anyTruncated
-}
-
-func splitDiffSections(raw string) []string {
-	lines := strings.SplitAfter(raw, "\n")
-	var (
-		sections []string
-		current  strings.Builder
-	)
-	for _, line := range lines {
-		if strings.HasPrefix(line, "diff --git ") {
-			if current.Len() > 0 {
-				sections = append(sections, current.String())
-				current.Reset()
-			}
-		}
-		if current.Len() > 0 || strings.HasPrefix(line, "diff --git ") {
-			current.WriteString(line)
-		}
-	}
-	if current.Len() > 0 {
-		sections = append(sections, current.String())
-	}
-	return sections
-}
-
-func parseSingleDiffSection(projectName string, staged bool, sec string) domain.DiffFile {
-	df := domain.DiffFile{
-		ProjectName: projectName,
-		Status:      domain.DiffFileStatusModified,
-		Staged:      staged,
-		Patch:       sec,
-	}
-
-	var (
-		headerOld string
-		headerNew string
-		minusPath string
-		plusPath  string
-		inHunk    bool
-	)
-
-	lines := strings.Split(sec, "\n")
-	for _, line := range lines {
-		switch {
-		case strings.HasPrefix(line, "diff --git "):
-			headerOld, headerNew = parseDiffGitHeaderPaths(line)
-		case !inHunk && strings.HasPrefix(line, "new file mode "):
-			df.Status = domain.DiffFileStatusAdded
-		case !inHunk && strings.HasPrefix(line, "deleted file mode "):
-			df.Status = domain.DiffFileStatusDeleted
-		case !inHunk && strings.HasPrefix(line, "rename from "):
-			df.Status = domain.DiffFileStatusRenamed
-			df.OldPath = strings.TrimPrefix(line, "rename from ")
-		case !inHunk && strings.HasPrefix(line, "rename to "):
-			df.Status = domain.DiffFileStatusRenamed
-			df.Path = strings.TrimPrefix(line, "rename to ")
-		case !inHunk && strings.HasPrefix(line, "Binary files ") && strings.HasSuffix(line, " differ"):
-			df.Binary = true
-		case !inHunk && line == "GIT binary patch":
-			df.Binary = true
-		case !inHunk && strings.HasPrefix(line, "--- "):
-			minusPath = trimDiffPrefix(strings.TrimPrefix(line, "--- "), "a/")
-		case !inHunk && strings.HasPrefix(line, "+++ "):
-			plusPath = trimDiffPrefix(strings.TrimPrefix(line, "+++ "), "b/")
-		case strings.HasPrefix(line, "@@ "):
-			inHunk = true
-		case inHunk && strings.HasPrefix(line, "+"):
-			df.Additions++
-		case inHunk && strings.HasPrefix(line, "-"):
-			df.Deletions++
-		}
-	}
-
-	if df.Path == "" {
-		switch {
-		case plusPath != "" && plusPath != "/dev/null":
-			df.Path = plusPath
-		case minusPath != "" && minusPath != "/dev/null":
-			df.Path = minusPath
-		case headerNew != "":
-			df.Path = headerNew
-		default:
-			df.Path = headerOld
-		}
-	}
-	if df.Status == domain.DiffFileStatusRenamed && df.OldPath == "" {
-		if minusPath != "" && minusPath != "/dev/null" {
-			df.OldPath = minusPath
-		} else {
-			df.OldPath = headerOld
-		}
-	}
-
-	if df.Binary {
-		df.Patch = ""
-	}
-	return df
-}
-
-func parseDiffGitHeaderPaths(line string) (string, string) {
-	rest := strings.TrimPrefix(line, "diff --git ")
-	// Common case without rename: "a/<path> b/<path>"
-	if strings.HasPrefix(rest, "a/") {
-		withoutA := rest[2:]
-		if idx := strings.Index(withoutA, " b/"); idx >= 0 {
-			// Check if splitting in half matches identical paths (handles spaces in filenames).
-			if len(rest)%2 == 1 {
-				mid := len(rest) / 2
-				if rest[mid] == ' ' && strings.HasPrefix(rest[mid+1:], "b/") {
-					left := rest[2:mid]
-					right := rest[mid+3:]
-					if left == right {
-						return left, right
-					}
-				}
-			}
-			return withoutA[:idx], withoutA[idx+3:]
-		}
-	}
-	return "", ""
-}
-
-func trimDiffPrefix(raw, prefix string) string {
-	// Git appends a trailing tab to filenames containing spaces in ---/+++ lines.
-	clean := strings.TrimSuffix(raw, "\t")
-	if clean == "/dev/null" {
-		return "/dev/null"
-	}
-	return strings.TrimPrefix(clean, prefix)
 }
 
 func truncatePatch(patch string, maxBytes int) (string, int, bool) {
