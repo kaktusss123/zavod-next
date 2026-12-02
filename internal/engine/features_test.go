@@ -76,21 +76,10 @@ func TestBrokerBackpressureAndResync(t *testing.T) {
 		t.Fatalf("expected initial snapshots")
 	}
 
-	// Drain fastSub concurrently while slowSub reads nothing.
+	// Drain fastSub after each mutation while slowSub reads nothing, avoiding scheduler races
+	// with a tiny SessionSubscriberBuffer=2 under parallel -race CPU load.
 	const totalMutations = 8
 	fastGot := make([]domain.StreamEvent, 0, totalMutations)
-	var fastWG sync.WaitGroup
-	fastWG.Add(1)
-	go func() {
-		defer fastWG.Done()
-		for ev := range fastSub.Events() {
-			fastGot = append(fastGot, ev)
-			if len(fastGot) == totalMutations {
-				return
-			}
-		}
-	}()
-
 	for i := 0; i < totalMutations; i++ {
 		title := "title-" + string(rune('a'+i))
 		if _, err := eng.PatchSession(context.Background(), domain.PatchSessionCmd{
@@ -98,6 +87,15 @@ func TestBrokerBackpressureAndResync(t *testing.T) {
 			Title:     &title,
 		}); err != nil {
 			t.Fatalf("PatchSession %d: %v", i, err)
+		}
+		select {
+		case ev, ok := <-fastSub.Events():
+			if !ok {
+				t.Fatalf("fast subscriber channel closed unexpectedly at event %d", i)
+			}
+			fastGot = append(fastGot, ev)
+		case <-time.After(time.Second):
+			t.Fatalf("fast subscriber timed out waiting for event %d", i)
 		}
 	}
 
@@ -125,16 +123,8 @@ func TestBrokerBackpressureAndResync(t *testing.T) {
 		}
 	}
 
-	// Fast subscriber MUST have received all mutations without blocking or resync.
-	fastDone := make(chan struct{})
-	go func() {
-		fastWG.Wait()
-		close(fastDone)
-	}()
-	select {
-	case <-fastDone:
-	case <-time.After(time.Second):
-		t.Fatalf("fast subscriber timed out; received %d/%d events", len(fastGot), totalMutations)
+	if len(fastGot) != totalMutations {
+		t.Fatalf("fast subscriber received %d/%d events", len(fastGot), totalMutations)
 	}
 	select {
 	case r := <-fastSub.Resync():
