@@ -59,6 +59,12 @@ func (s *shellSubscription) Events() <-chan domain.ShellDelta {
 	return s.events
 }
 
+func (s *shellSubscription) NeedsResync() bool {
+	s.broker.mu.Lock()
+	defer s.broker.mu.Unlock()
+	return s.overflowed && !s.broker.brokerClosed
+}
+
 func (s *shellSubscription) Close() {
 	s.broker.removeShellSub(s.id)
 }
@@ -143,6 +149,7 @@ func (b *EventBroker) activateShellSub(sub *shellSubscription, snap domain.Shell
 				sub.lastSeq = delta.Seq
 			}
 		default:
+			sub.overflowed = true
 			b.closeShellSubLocked(sub)
 			return
 		}
@@ -312,6 +319,7 @@ func (b *EventBroker) PublishShell(delta domain.ShellDelta) {
 				sub.lastSeq = delta.Seq
 			}
 		default:
+			sub.overflowed = true
 			b.closeShellSubLocked(sub)
 		}
 	}

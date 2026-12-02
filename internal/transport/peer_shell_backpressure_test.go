@@ -13,34 +13,34 @@ import (
 	"github.com/kaktusss123/zavod-next/internal/transport/peer"
 )
 
-// Hold the peer's first live shell consumer after the snapshot has been sent.
+// Hold the first live shell consumer after the snapshot has been sent.
 // The engine's broker still receives real committed updates.
-type pausedPeerShellEngine struct {
+type pausedShellEngine struct {
 	domain.EngineService
 	once    sync.Once
 	started chan (<-chan domain.ShellDelta)
 	release chan struct{}
 }
 
-func (e *pausedPeerShellEngine) SubscribeShell(ctx context.Context) (domain.ShellSubscription, error) {
+func (e *pausedShellEngine) SubscribeShell(ctx context.Context) (domain.ShellSubscription, error) {
 	sub, err := e.EngineService.SubscribeShell(ctx)
 	if err != nil {
 		return nil, err
 	}
 	e.once.Do(func() {
-		sub = &pausedPeerShellSubscription{ShellSubscription: sub, ctx: ctx, engine: e}
+		sub = &pausedShellSubscription{ShellSubscription: sub, ctx: ctx, engine: e}
 	})
 	return sub, nil
 }
 
-type pausedPeerShellSubscription struct {
+type pausedShellSubscription struct {
 	domain.ShellSubscription
 	ctx    context.Context
-	engine *pausedPeerShellEngine
+	engine *pausedShellEngine
 	once   sync.Once
 }
 
-func (s *pausedPeerShellSubscription) Events() <-chan domain.ShellDelta {
+func (s *pausedShellSubscription) Events() <-chan domain.ShellDelta {
 	events := s.ShellSubscription.Events()
 	s.once.Do(func() {
 		s.engine.started <- events
@@ -56,7 +56,7 @@ func TestPeerShellBackpressureRecoversOpenBrowserFeed(t *testing.T) {
 	const nodeID, subID = "work-mac", "sub-shell-backpressure"
 	hubNode := newTestNode(t, "home-vm", "Home VM", domain.NodeRoleHub)
 	workNode := newTestNodeWithShellBuffer(t, nodeID, "Work Mac", domain.NodeRoleNode, 1)
-	workEngine := &pausedPeerShellEngine{
+	workEngine := &pausedShellEngine{
 		EngineService: workNode.engine,
 		started:       make(chan (<-chan domain.ShellDelta), 1),
 		release:       make(chan struct{}),

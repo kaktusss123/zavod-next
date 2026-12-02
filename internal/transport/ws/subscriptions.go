@@ -13,6 +13,7 @@ import (
 )
 
 const (
+	localShellRetryDelay      = 100 * time.Millisecond
 	peerShellRetryMaxAttempts = 5
 	peerShellRetryBaseDelay   = 100 * time.Millisecond
 	peerShellRetryMaxDelay    = 2 * time.Second
@@ -84,32 +85,47 @@ func (c *client) handleSubscribeShell() {
 }
 
 func (c *client) runLocalShellSub(ctx context.Context) {
+	for ctx.Err() == nil && c.forwardLocalShell(ctx) {
+		// Limit the retry rate if the broker overflows again while rebuilding the feed.
+		timer := time.NewTimer(localShellRetryDelay)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return
+		case <-c.bpCh:
+			timer.Stop()
+			return
+		case <-timer.C:
+		}
+	}
+}
+
+func (c *client) forwardLocalShell(ctx context.Context) (needsResync bool) {
 	sub, err := c.h.engine.SubscribeShell(ctx)
 	if err != nil {
-		return
+		return false
 	}
 	defer sub.Close()
 
-	if raw, err := encodeShellSnapshot(sub.Snapshot()); err == nil {
-		if !c.enqueueSubscription(ctx, raw, nil) {
-			return
-		}
+	raw, err := encodeShellSnapshot(sub.Snapshot())
+	if err != nil || !c.enqueueSubscription(ctx, raw, nil) {
+		return false
 	}
 
 	for {
 		select {
 		case <-ctx.Done():
-			return
+			return false
 		case delta, ok := <-sub.Events():
 			if !ok {
-				return
+				return sub.NeedsResync()
 			}
 			raw, err := encodeShellDelta(delta)
 			if err != nil {
 				continue
 			}
 			if !c.enqueueSubscription(ctx, raw, nil) {
-				return
+				return false
 			}
 		}
 	}

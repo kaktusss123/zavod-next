@@ -78,6 +78,8 @@ type AuthPeerStore interface {
 type ShellSubscription interface {
 	Snapshot() ShellSnapshot
 	Events() <-chan ShellDelta
+	// NeedsResync reports whether a closed event stream should be replaced after losing updates.
+	NeedsResync() bool
 	Close()
 }
 
