@@ -41,6 +41,7 @@ export function describeClientFrame(frame: WSClientFrame): string {
       return Object.keys(frame.cursors).join(",");
     case "subscribe.session":
       return `${frame.subId}:${frame.nodeId}:${frame.sessionId}`;
+    case "session.history_ack":
     case "unsubscribe.session":
       return frame.subId;
     default:
@@ -57,6 +58,7 @@ export function describeServerFrame(frame: WSServerFrame): string {
       return `${frame.nodeId}@${frame.seq}:+${frame.upserts.length}/-${frame.removedIds.length}`;
     case "node.status":
       return `${frame.nodeId}:${frame.state}`;
+    case "session.history":
     case "session.snapshot":
       return `${frame.subId}@${frame.seq}`;
     case "session.events":

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/kaktusss123/zavod-next/internal/domain"
 	"github.com/kaktusss123/zavod-next/internal/gen/db"
@@ -62,12 +63,7 @@ func (s *Store) UpsertStream(ctx context.Context, st domain.Stream) (*domain.Str
 		if role != domain.StreamRoleSubagent {
 			return nil
 		}
-		stream, err := streamFromRow(row)
-		if err != nil {
-			return err
-		}
-		payload := domain.StreamLifecycleEventPayload{Kind: domain.StreamEventKindStream, Stream: stream}
-		storedEvent, err := s.appendEventTx(ctx, q, st.SessionID, streamID, "", domain.StreamEventKindStream, payload, s.now())
+		storedEvent, err := s.appendStreamLifecycleTx(ctx, q, row, s.now())
 		if err != nil {
 			return err
 		}
@@ -78,6 +74,15 @@ func (s *Store) UpsertStream(ctx context.Context, st domain.Stream) (*domain.Str
 		return nil, err
 	}
 	return event, nil
+}
+
+func (s *Store) appendStreamLifecycleTx(ctx context.Context, q *db.Queries, row db.Stream, now time.Time) (domain.StreamEvent, error) {
+	stream, err := streamFromRow(row)
+	if err != nil {
+		return domain.StreamEvent{}, err
+	}
+	payload := domain.StreamLifecycleEventPayload{Kind: domain.StreamEventKindStream, Stream: stream}
+	return s.appendEventTx(ctx, q, row.SessionID, row.ID, "", domain.StreamEventKindStream, payload, now)
 }
 
 func (s *Store) AppendEvents(

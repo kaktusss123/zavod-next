@@ -46,6 +46,16 @@ func (s *driverSink) OnStreamUpsert(ctx context.Context, stream domain.Stream) e
 		return err
 	}
 	if event != nil {
+		s.rt.mu.Lock()
+		if stream.Status == "" || stream.Status == domain.StreamStatusRunning {
+			if s.rt.runningSubagents == nil {
+				s.rt.runningSubagents = make(map[string]int64)
+			}
+			s.rt.runningSubagents[stream.ID] = s.launchAttemptID
+		} else {
+			delete(s.rt.runningSubagents, stream.ID)
+		}
+		s.rt.mu.Unlock()
 		s.engine.broker.PublishSessionEvent(*event)
 	}
 	return nil
@@ -274,7 +284,7 @@ func (s *driverSink) OnProcessExit(_ context.Context, launchAttemptID int64, exi
 	rt.exitedLaunchID = launchAttemptID
 	isUnconfirmed := !rt.stopping && rt.unconfirmedExit && rt.unconfirmedLaunchID == launchAttemptID
 	isCurrent := !rt.deleted && !rt.stopping && rt.activeLaunchID == launchAttemptID
-	req := domain.RuntimeFinalization{SessionID: s.sessionID, ConfirmedLaunch: launchAttemptID}
+	req := rt.closingFinalizationLocked(launchAttemptID, "", true)
 	shouldDispatch := false
 	if isUnconfirmed {
 		var status domain.SessionStatus
@@ -297,7 +307,6 @@ func (s *driverSink) OnProcessExit(_ context.Context, launchAttemptID int64, exi
 			req.Terminal = runtimeTerminal(rt.turnID, req.Status, exitErr)
 		}
 	}
-	req.DialogIDs = rt.dialogIDsLocked(launchAttemptID)
 	rt.mu.Unlock()
 
 	if !isUnconfirmed && !isCurrent {
@@ -373,9 +382,10 @@ func (e *Engine) finalizeRuntimeLocked(ctx context.Context, req domain.RuntimeFi
 		return err
 	}
 	for _, event := range events {
-		if event.Kind == domain.StreamEventKindTurn {
+		switch event.Kind {
+		case domain.StreamEventKindTurn, domain.StreamEventKindStream:
 			e.broker.PublishSessionEvent(event)
-		} else {
+		default:
 			e.publishSessionAndShell(ctx, event, nil)
 		}
 	}

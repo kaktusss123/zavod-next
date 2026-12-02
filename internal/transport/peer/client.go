@@ -228,7 +228,8 @@ func (c *Client) connectAndServe(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("local node info: %w", err)
 	}
-	helloBytes, err := marshalPayload(helloPayload{NodeInfo: info, BinaryFrames: true})
+	_, historyPages := c.engine.(domain.SessionHistorySource)
+	helloBytes, err := marshalPayload(helloPayload{NodeInfo: info, BinaryFrames: true, HistoryPages: historyPages})
 	if err != nil {
 		return err
 	}
@@ -254,6 +255,7 @@ func (c *Client) connectAndServe(ctx context.Context) error {
 		}
 	}
 	sess.binaryFrames = ackInfo.BinaryFrames
+	sess.historyPages = ackInfo.HistoryPages && ackInfo.BinaryFrames && historyPages
 
 	c.setConnected(conn, true)
 
@@ -301,6 +303,9 @@ func (c *Client) connectAndServe(ctx context.Context) error {
 
 		case FrameSubSessionStart:
 			sess.startSessionSub(connCtx, env, &wg)
+
+		case FrameSessionHistoryAck:
+			sess.ackSessionHistory(env)
 
 		case FrameSubSessionStop:
 			sess.stopSessionSub(env.ID)

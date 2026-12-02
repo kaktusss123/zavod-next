@@ -124,6 +124,22 @@ func TestHelperCrashOwnerProcess(t *testing.T) {
 		Text:      "sigkill-payload-" + mode,
 	})
 	if mode == "after_ack" && err == nil && out.DeliveryState == domain.DeliveryStateDelivered {
+		waitUntil(t, 3*time.Second, "live child and completed sibling persisted", func() bool {
+			snapshot, err := st.ReadSessionSnapshot(ctx, created.Session.ID)
+			if err != nil {
+				return false
+			}
+			var active, completed bool
+			for _, child := range snapshot.Streams {
+				switch child.ID {
+				case "active-child":
+					active = child.Status == domain.StreamStatusRunning && child.FinishedAt == nil
+				case "finished-child":
+					completed = child.Status == domain.StreamStatusCompleted && child.FinishedAt != nil
+				}
+			}
+			return active && completed
+		})
 		if err := os.WriteFile(readyFile, []byte("delivered"), 0o600); err != nil {
 			t.Fatal(err)
 		}
@@ -600,6 +616,10 @@ func TestRealSIGKILLAfterDeliveredACKTerminatesRecoveredTurn(t *testing.T) {
 	if err != nil || snap.Session.Status != domain.SessionStatusInterrupted {
 		t.Fatalf("recovered session = %+v, %v", snap.Session, err)
 	}
+	child := assertChildStream(t, snap, "active-child", domain.StreamStatusInterrupted, nil)
+	assertChildLifecycleEvent(t, snap, child)
+	completed := assertChildStream(t, snap, "finished-child", domain.StreamStatusCompleted, nil)
+	assertChildLifecycleEvent(t, snap, completed)
 	var startedTurn string
 	for _, event := range snap.Events {
 		if event.Kind != domain.StreamEventKindTurn {

@@ -24,6 +24,22 @@ func (h *Hub) FetchShellSnapshot(ctx context.Context, nodeID string) (domain.She
 
 // SubscribeSession opens a remote SessionSubscription over the peer tunnel.
 func (h *Hub) SubscribeSession(ctx context.Context, nodeID, sessionID, afterEpoch string, afterSeq int64) (domain.SessionSubscription, error) {
+	return h.subscribeSession(ctx, nodeID, sessionID, afterEpoch, afterSeq, nil)
+}
+
+// SupportsSessionHistory reports whether the current tunnel negotiated pages.
+func (h *Hub) SupportsSessionHistory(nodeID string) bool {
+	pc, ok := h.getPeer(nodeID)
+	return ok && pc.historyPages
+}
+
+// StreamSessionHistory uses pages on capable tunnels and falls back to the
+// existing subscription contract when the other side lacks this capability.
+func (h *Hub) StreamSessionHistory(ctx context.Context, nodeID, sessionID, afterEpoch string, afterSeq int64, send func(domain.SessionHistoryPage) error) (domain.SessionSubscription, error) {
+	return h.subscribeSession(ctx, nodeID, sessionID, afterEpoch, afterSeq, send)
+}
+
+func (h *Hub) subscribeSession(ctx context.Context, nodeID, sessionID, afterEpoch string, afterSeq int64, send func(domain.SessionHistoryPage) error) (domain.SessionSubscription, error) {
 	pc, ok := h.getPeer(nodeID)
 	if !ok {
 		return nil, domain.ErrNodeOffline
@@ -31,15 +47,20 @@ func (h *Hub) SubscribeSession(ctx context.Context, nodeID, sessionID, afterEpoc
 
 	subID := uuid.NewString()
 	sub := newRemoteSessionSub(subID, nodeID, pc, defaultRemoteSubBufSize)
+	paged := send != nil && pc.historyPages
+	if paged {
+		sub.historyCh = make(chan json.RawMessage, 1)
+	}
 
 	if !pc.registerSessionSub(sub) {
 		return nil, domain.ErrNodeOffline
 	}
 
 	payload, err := marshalPayload(subSessionStartReq{
-		SessionID:  sessionID,
-		AfterEpoch: afterEpoch,
-		AfterSeq:   afterSeq,
+		SessionID:    sessionID,
+		AfterEpoch:   afterEpoch,
+		AfterSeq:     afterSeq,
+		HistoryPages: paged,
 	})
 	if err != nil {
 		pc.removeSessionSub(subID, false)
@@ -58,6 +79,14 @@ func (h *Hub) SubscribeSession(ctx context.Context, nodeID, sessionID, afterEpoc
 			return nil, domain.ErrNodeOffline
 		}
 		return nil, domain.ErrPeerUncertain
+	}
+
+	if paged {
+		if err := h.receiveSessionHistory(ctx, sub, send); err != nil {
+			sub.Close()
+			return nil, err
+		}
+		return sub, nil
 	}
 
 	waitCtx, cancel := context.WithTimeout(ctx, h.rpcTimeout)

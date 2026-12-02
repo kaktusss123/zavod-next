@@ -1571,12 +1571,14 @@ components:
         - $ref: '#/components/schemas/SubscribeShellFrame'
         - $ref: '#/components/schemas/SubscribeSessionFrame'
         - $ref: '#/components/schemas/UnsubscribeSessionFrame'
+        - $ref: '#/components/schemas/SessionHistoryAckFrame'
       discriminator:
         propertyName: type
         mapping:
           subscribe.shell: '#/components/schemas/SubscribeShellFrame'
           subscribe.session: '#/components/schemas/SubscribeSessionFrame'
           unsubscribe.session: '#/components/schemas/UnsubscribeSessionFrame'
+          session.history_ack: '#/components/schemas/SessionHistoryAckFrame'
 
     SubscribeShellFrame:
       type: object
@@ -1609,6 +1611,22 @@ components:
           type: integer
           format: int64
 
+        historyPages:
+          type: boolean
+
+    SessionHistoryAckFrame:
+      type: object
+      required: [type, subId, index]
+      properties:
+        type:
+          type: string
+          enum: [session.history_ack]
+        subId:
+          type: string
+        index:
+          type: integer
+          format: int64
+
     UnsubscribeSessionFrame:
       type: object
       required: [type, subId]
@@ -1625,6 +1643,7 @@ components:
         - $ref: '#/components/schemas/ShellDeltaFrame'
         - $ref: '#/components/schemas/NodeStatusFrame'
         - $ref: '#/components/schemas/SessionSnapshotFrame'
+        - $ref: '#/components/schemas/SessionHistoryFrame'
         - $ref: '#/components/schemas/SessionEventsFrame'
         - $ref: '#/components/schemas/SessionResyncRequiredFrame'
         - $ref: '#/components/schemas/SessionSubscriptionErrorFrame'
@@ -1635,6 +1654,7 @@ components:
           shell.delta: '#/components/schemas/ShellDeltaFrame'
           node.status: '#/components/schemas/NodeStatusFrame'
           session.snapshot: '#/components/schemas/SessionSnapshotFrame'
+          session.history: '#/components/schemas/SessionHistoryFrame'
           session.events: '#/components/schemas/SessionEventsFrame'
           session.resync_required: '#/components/schemas/SessionResyncRequiredFrame'
           session.subscription_error: '#/components/schemas/SessionSubscriptionErrorFrame'
@@ -1715,6 +1735,56 @@ components:
           format: int64
         state:
           $ref: '#/components/schemas/SessionSnapshotState'
+
+    SessionHistoryFrame:
+      description: Ordered initial session data. The first page carries session metadata. Commit the cursor after the terminal page and acknowledge each accepted page.
+      type: object
+      required: [type, subId, nodeId, sessionId, nodeEpoch, index, baseSeq, seq, done]
+      properties:
+        type:
+          type: string
+          enum: [session.history]
+        subId:
+          type: string
+        nodeId:
+          type: string
+        sessionId:
+          type: string
+        nodeEpoch:
+          type: string
+        index:
+          type: integer
+          format: int64
+        baseSeq:
+          type: integer
+          format: int64
+        seq:
+          type: integer
+          format: int64
+        done:
+          type: boolean
+        session:
+          $ref: '#/components/schemas/Session'
+        streams:
+          type: array
+          items:
+            $ref: '#/components/schemas/Stream'
+        events:
+          type: array
+          items:
+            $ref: '#/components/schemas/StreamEvent'
+        queue:
+          type: array
+          items:
+            $ref: '#/components/schemas/QueuedMessage'
+        dialogs:
+          type: array
+          items:
+            $ref: '#/components/schemas/Dialog'
+        projects:
+          type: array
+          items:
+            $ref: '#/components/schemas/ProjectRef'
 
     SessionEventsFrame:
       type: object

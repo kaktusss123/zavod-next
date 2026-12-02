@@ -118,6 +118,80 @@ func (q *Queries) InsertStreamEvent(ctx context.Context, arg InsertStreamEventPa
 	return err
 }
 
+const interruptRunningSubagents = `-- name: InterruptRunningSubagents :many
+UPDATE streams
+SET status = 'interrupted', finished_at = ?
+WHERE role = 'subagent' AND status = 'running'
+RETURNING id, session_id, parent_stream_id, parent_tool_call_id, role, title, harness, model_id, status, started_at, finished_at
+`
+
+func (q *Queries) InterruptRunningSubagents(ctx context.Context, finishedAt sql.NullString) ([]Stream, error) {
+	rows, err := q.db.QueryContext(ctx, interruptRunningSubagents, finishedAt)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []Stream{}
+	for rows.Next() {
+		var i Stream
+		if err := rows.Scan(
+			&i.ID,
+			&i.SessionID,
+			&i.ParentStreamID,
+			&i.ParentToolCallID,
+			&i.Role,
+			&i.Title,
+			&i.Harness,
+			&i.ModelID,
+			&i.Status,
+			&i.StartedAt,
+			&i.FinishedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const interruptSubagentStream = `-- name: InterruptSubagentStream :one
+UPDATE streams
+SET status = 'interrupted', finished_at = ?
+WHERE session_id = ? AND id = ? AND role = 'subagent' AND status = 'running'
+RETURNING id, session_id, parent_stream_id, parent_tool_call_id, role, title, harness, model_id, status, started_at, finished_at
+`
+
+type InterruptSubagentStreamParams struct {
+	FinishedAt sql.NullString
+	SessionID  string
+	ID         string
+}
+
+func (q *Queries) InterruptSubagentStream(ctx context.Context, arg InterruptSubagentStreamParams) (Stream, error) {
+	row := q.db.QueryRowContext(ctx, interruptSubagentStream, arg.FinishedAt, arg.SessionID, arg.ID)
+	var i Stream
+	err := row.Scan(
+		&i.ID,
+		&i.SessionID,
+		&i.ParentStreamID,
+		&i.ParentToolCallID,
+		&i.Role,
+		&i.Title,
+		&i.Harness,
+		&i.ModelID,
+		&i.Status,
+		&i.StartedAt,
+		&i.FinishedAt,
+	)
+	return i, err
+}
+
 const listStreamEventsAfter = `-- name: ListStreamEventsAfter :many
 SELECT seq, session_id, stream_id, turn_id, kind, payload_json, created_at
 FROM stream_events

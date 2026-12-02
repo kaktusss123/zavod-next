@@ -271,12 +271,9 @@ func (s *Session) emitCollabAgentToolCall(ctx context.Context, streamID, turnID 
 		}
 		status := mapSubagentStatus(item.AgentsStates[receiverID].Status)
 		if item.Tool == "spawnAgent" {
-			if status == "" {
-				// Failed spawn calls may name a target they did not create.
-				if mapToolStatus(item.Status, completed) == domain.ToolCallStatusFailed {
-					continue
-				}
-				status = domain.StreamStatusRunning
+			// Failed spawn calls may name a target they did not create.
+			if status == "" && mapToolStatus(item.Status, completed) == domain.ToolCallStatusFailed {
+				continue
 			}
 			s.registerSubagentStream(ctx, receiverID, streamID, item.ID, title, derefStr(item.Model), status)
 		} else if status != "" {

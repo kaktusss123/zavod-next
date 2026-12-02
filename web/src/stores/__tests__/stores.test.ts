@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import type {
+  QueuedMessage,
   Schemas,
   Session,
   SessionSnapshotState,
@@ -229,7 +230,46 @@ describe("Session HTTP responses during navigation", () => {
     expect(session.activeNodeId).toBeNull();
     expect(deleteSession).toHaveBeenLastCalledWith("node-B", "shared-id");
   });
-  it("isolates pending restart controls and errors by active node and session", async () => {
+  it.each([null, "Restart timed out"])(
+    "settles the restart after selecting the current session again (error: %s)",
+    async (error) => {
+      let finishRestart!: () => void;
+      const restartSession = vi.fn<ZavodApi["restartSession"]>()
+        .mockImplementationOnce(() => new Promise((resolve, reject) => {
+          finishRestart = () => {
+            if (error) reject(new Error(error));
+            else resolve({ ok: true });
+          };
+        }))
+        .mockResolvedValueOnce({ ok: true });
+      const session = new SessionStore(createFakeTransport(), createMockApi({ restartSession }));
+      const firstSubscription = session.open("node-A", "sess-A");
+      const pendingRestart = session.restart();
+
+      expect(session.open("node-A", "sess-A")).not.toBe(firstSubscription);
+      expect(session.restarting).toBe(true);
+      await session.restart();
+      expect(restartSession).toHaveBeenCalledTimes(1);
+
+      finishRestart();
+      await pendingRestart;
+      expect(session.restarting).toBe(false);
+      expect(session.restartError).toBe(error);
+      await session.restart();
+      expect(restartSession).toHaveBeenCalledTimes(2);
+      expect(session.restartError).toBeNull();
+    },
+  );
+
+  it.each([
+    ["node-B", "shared-id", false],
+    ["node-A", "sess-B", false],
+    ["node-A", "shared-id", true],
+  ])("isolates a stale restart from the next attempt in %s/%s (reopened: %s)", async (
+    nextNodeId,
+    nextSessionId,
+    reopen,
+  ) => {
     let rejectOldRestart!: (error: Error) => void;
     let finishNewRestart!: (response: Schemas["AckResponse"]) => void;
     const restartSession = vi.fn<ZavodApi["restartSession"]>()
@@ -246,7 +286,8 @@ describe("Session HTTP responses during navigation", () => {
     await session.restart();
     expect(restartSession).toHaveBeenCalledTimes(1);
 
-    session.open("node-B", "shared-id");
+    if (reopen) session.open("node-A", "sess-B");
+    session.open(nextNodeId, nextSessionId);
     const newRestart = session.restart();
     rejectOldRestart(new Error("old restart failed"));
     await oldRestart;
@@ -258,7 +299,7 @@ describe("Session HTTP responses during navigation", () => {
     expect(session.restarting).toBe(false);
     expect(restartSession.mock.calls).toEqual([
       ["node-A", "shared-id"],
-      ["node-B", "shared-id"],
+      [nextNodeId, nextSessionId],
     ]);
   });
 
@@ -374,6 +415,7 @@ describe("ShellStore & SessionStore cursor isolation and WS lifecycle", () => {
       subId: subB,
       nodeId: "work-mac",
       sessionId: "sess-B",
+      historyPages: true,
     });
 
     // Receive snapshot for B
@@ -545,7 +587,7 @@ describe("ShellStore & SessionStore cursor isolation and WS lifecycle", () => {
     expect(session.activeSubId).not.toBe(firstSubId);
     const secondSubId = session.activeSubId!;
 
-    // Must unsubscribe old subId and subscribe with new subId WITHOUT afterSeq/afterEpoch
+    // The accepted cursor survives peer recovery on the open browser socket.
     expect(transport.sent).toEqual([
       { type: "unsubscribe.session", subId: firstSubId },
       {
@@ -553,6 +595,9 @@ describe("ShellStore & SessionStore cursor isolation and WS lifecycle", () => {
         subId: secondSubId,
         nodeId: "work-mac",
         sessionId: "sess-office",
+        historyPages: true,
+        afterEpoch: "epoch-1",
+        afterSeq: 50,
       },
     ]);
 
@@ -585,6 +630,87 @@ describe("ShellStore & SessionStore cursor isolation and WS lifecycle", () => {
       nodeEpoch: "epoch-2",
       seq: 65,
     });
+  });
+
+  it("commits an ordered history only at completion and retains the draft across peer reconnect", () => {
+    const transport = createFakeTransport();
+    let nextSub = 0;
+    const session = new SessionStore(transport, undefined, () => `sub-${++nextSub}`);
+    const composer = new ComposerStore(createZavodApi());
+    const nodeId = "work-mac";
+    const sessionId = "task";
+    const nodeEpoch = "epoch";
+    const subId = session.open(nodeId, sessionId);
+    composer.setDraftText(nodeId, sessionId, "Draft belongs to this session");
+    const opened = session.openGeneration;
+    const createdAt = "2026-01-01T00:00:00Z";
+    const event = (seq: number, text: string): StreamEvent => ({
+      seq, sessionId, streamId: "root", createdAt, payload: { kind: "message", role: "user", text },
+    });
+    const queued: QueuedMessage = {
+      id: "queued", sessionId, position: 1, intakeCommandId: "queue-id",
+      version: 1, text: "initial value", state: "paused", createdAt, updatedAt: createdAt,
+    };
+    const first = { type: "session.history" as const, subId, nodeId, sessionId, nodeEpoch, baseSeq: 0, seq: 10 };
+    session.handleFrame({ ...first, index: 0, done: false, session: makeSession(sessionId) });
+    session.handleFrame({ ...first, index: 1, done: false, events: [event(6, "first")] });
+    expect(session.getCursor(nodeId, sessionId)).toBeUndefined();
+    expect(session.session).toBeNull();
+
+    session.handleFrame({ ...first, index: 2, done: false, queue: [queued] });
+    session.handleFrame({ ...first, index: 3, done: true });
+    expect(session.events.map(({ seq }) => seq)).toEqual([6]);
+    expect(session.queue[0]).toMatchObject(queued);
+    expect(session.getCursor(nodeId, sessionId)).toEqual({ nodeEpoch, seq: 10 });
+
+    session.handleFrame({ type: "node.status", nodeId, nodeEpoch, state: "offline" });
+    session.handleFrame({ type: "session.resync_required", subId, nodeId, sessionId, reason: "node_reconnected" });
+    const next = { ...first, subId: session.activeSubId!, baseSeq: 10, seq: 30 };
+    session.handleFrame({ ...next, index: 0, done: false, session: makeSession(sessionId, "Changed offline") });
+    session.handleFrame({ ...first, index: 4, done: false, events: [event(9, "stale")] });
+    session.handleFrame({ ...next, index: 1, done: false, events: [event(11, "offline")] });
+    session.handleFrame({ ...next, index: 2, done: false, queue: [{ ...queued, text: "edited offline", version: 2 }] });
+    expect(session.getCursor(nodeId, sessionId)).toEqual({ nodeEpoch, seq: 10 });
+    expect(session.queue[0].text).toBe("initial value");
+    session.handleFrame({ ...next, index: 3, done: true });
+
+    expect(session.events.map(({ seq }) => seq)).toEqual([6, 11]);
+    expect(session.queue[0]).toMatchObject({ text: "edited offline", version: 2 });
+    expect(session.getCursor(nodeId, sessionId)).toEqual({ nodeEpoch, seq: 30 });
+    expect(session.openGeneration).toBe(opened);
+    expect(composer.getDraft(nodeId, sessionId).text).toBe("Draft belongs to this session");
+    expect(transport.sent.filter(({ type }) => type === "session.history_ack")).toHaveLength(8);
+
+    session.handleFrame({
+      type: "session.events", subId: next.subId, nodeId, sessionId, nodeEpoch,
+      events: [{ ...event(31, ""), payload: { kind: "queue", action: "resumed", queuePaused: false } }],
+    });
+    expect(session.queue[0].state).toBe("queued");
+  });
+
+  it("discards interrupted and out-of-order pages without advancing the cursor", () => {
+    const transport = createFakeTransport();
+    let nextSub = 0;
+    const session = new SessionStore(transport, undefined, () => `sub-${++nextSub}`);
+    const nodeId = "work-mac";
+    const sessionId = "task";
+    const firstId = session.open(nodeId, sessionId);
+    const page = {
+      type: "session.history" as const, nodeId, sessionId, nodeEpoch: "epoch", baseSeq: 0, seq: 9,
+    };
+    session.handleFrame({ ...page, subId: firstId, index: 0, done: false, session: makeSession(sessionId) });
+    session.handleFrame({ type: "node.status", nodeId, state: "offline" });
+    session.handleFrame({ type: "session.resync_required", subId: firstId, nodeId, sessionId, reason: "node_reconnected" });
+    const secondId = session.activeSubId!;
+    session.handleFrame({ ...page, subId: firstId, index: 1, done: true });
+    session.handleFrame({ ...page, subId: secondId, index: 0, done: false, session: makeSession(sessionId) });
+    session.handleFrame({ ...page, subId: secondId, index: 2, done: true });
+    expect(session.getCursor(nodeId, sessionId)).toBeUndefined();
+    expect(session.subscriptionError).toBe("internal_error");
+    expect(transport.sent.filter(({ type }) => type === "session.history_ack")).toEqual([
+      { type: "session.history_ack", subId: firstId, index: 0 },
+      { type: "session.history_ack", subId: secondId, index: 0 },
+    ]);
   });
 });
 

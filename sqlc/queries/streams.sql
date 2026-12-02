@@ -33,6 +33,18 @@ FROM streams
 WHERE session_id = ?
 ORDER BY started_at ASC, id ASC;
 
+-- name: InterruptSubagentStream :one
+UPDATE streams
+SET status = 'interrupted', finished_at = ?
+WHERE session_id = ? AND id = ? AND role = 'subagent' AND status = 'running'
+RETURNING *;
+
+-- name: InterruptRunningSubagents :many
+UPDATE streams
+SET status = 'interrupted', finished_at = ?
+WHERE role = 'subagent' AND status = 'running'
+RETURNING *;
+
 -- name: InsertStreamEvent :exec
 INSERT INTO stream_events (
     seq, session_id, stream_id, turn_id, kind, payload_json, created_at

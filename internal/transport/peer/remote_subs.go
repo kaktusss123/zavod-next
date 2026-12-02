@@ -38,13 +38,14 @@ type sessionInitResult struct {
 
 // remoteSessionSub implements domain.SessionSubscription backed by a peer WebSocket tunnel.
 type remoteSessionSub struct {
-	id      string
-	nodeID  string
-	pc      *peerConn
-	initial domain.SessionSyncInit
-	initCh  chan sessionInitResult
-	events  chan domain.StreamEvent
-	resync  chan domain.ResyncReason
+	id        string
+	nodeID    string
+	pc        *peerConn
+	initial   domain.SessionSyncInit
+	initCh    chan sessionInitResult
+	historyCh chan json.RawMessage
+	events    chan domain.StreamEvent
+	resync    chan domain.ResyncReason
 
 	mu           sync.Mutex
 	initDone     bool
@@ -102,7 +103,11 @@ func (s *remoteSessionSub) appendInitialPart(header binaryHeader, data []byte) (
 	if header.Total > maxSessionInitBytes {
 		return nil, sessionInitTooLarge()
 	}
-	if s.initDone || (header.Type != FrameSessionSnapshot && header.Type != FrameSessionEvents) ||
+	validKind := header.Type == FrameSessionSnapshot || header.Type == FrameSessionEvents
+	if s.historyCh != nil {
+		validKind = header.Type == FrameSessionHistory
+	}
+	if s.initDone || !validKind ||
 		header.Offset != len(s.initParts) || len(data) == 0 || len(data) > sessionChunkBytes ||
 		header.Total < header.Offset+len(data) {
 		return nil, errors.New("invalid peer session init part")
@@ -143,6 +148,21 @@ func (s *remoteSessionSub) releaseInitialPartsLocked() {
 		s.pc.hub.sessionInitBytes.Add(-int64(cap(s.initParts)))
 		s.initParts = nil
 	}
+}
+
+// Keep only one credited page in the peer reader's mailbox. A stalled
+// browser cannot block this reader or an unrelated RPC.
+func (s *remoteSessionSub) deliverHistory(raw json.RawMessage) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return true
+	}
+	if s.historyCh == nil || s.initDone || len(s.historyCh) != 0 || !s.pc.hub.reserveSessionInit(len(raw)) {
+		return false
+	}
+	s.historyCh <- raw
+	return true
 }
 
 func (s *remoteSessionSub) deliverInit(init domain.SessionSyncInit, err error) bool {
@@ -220,6 +240,13 @@ func (s *remoteSessionSub) closeChannelsLocked() {
 	}
 	s.closed = true
 	s.releaseInitialPartsLocked()
+	if s.historyCh != nil {
+		select {
+		case raw := <-s.historyCh:
+			s.pc.hub.sessionInitBytes.Add(-int64(len(raw)))
+		default:
+		}
+	}
 	s.closeOnce.Do(func() {
 		close(s.events)
 		close(s.resync)

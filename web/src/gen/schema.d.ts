@@ -684,7 +684,7 @@ export interface components {
             projects: components["schemas"]["ProjectRef"][];
             sandboxRestartRequired: boolean;
         };
-        WSClientFrame: components["schemas"]["SubscribeShellFrame"] | components["schemas"]["SubscribeSessionFrame"] | components["schemas"]["UnsubscribeSessionFrame"];
+        WSClientFrame: components["schemas"]["SubscribeShellFrame"] | components["schemas"]["SubscribeSessionFrame"] | components["schemas"]["UnsubscribeSessionFrame"] | components["schemas"]["SessionHistoryAckFrame"];
         SubscribeShellFrame: {
             /**
              * @description discriminator enum property added by openapi-typescript
@@ -707,6 +707,17 @@ export interface components {
             afterEpoch?: string;
             /** Format: int64 */
             afterSeq?: number;
+            historyPages?: boolean;
+        };
+        SessionHistoryAckFrame: {
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            type: "session.history_ack";
+            subId: string;
+            /** Format: int64 */
+            index: number;
         };
         UnsubscribeSessionFrame: {
             /**
@@ -716,7 +727,7 @@ export interface components {
             type: "unsubscribe.session";
             subId: string;
         };
-        WSServerFrame: components["schemas"]["ShellSnapshotFrame"] | components["schemas"]["ShellDeltaFrame"] | components["schemas"]["NodeStatusFrame"] | components["schemas"]["SessionSnapshotFrame"] | components["schemas"]["SessionEventsFrame"] | components["schemas"]["SessionResyncRequiredFrame"] | components["schemas"]["SessionSubscriptionErrorFrame"];
+        WSServerFrame: components["schemas"]["ShellSnapshotFrame"] | components["schemas"]["ShellDeltaFrame"] | components["schemas"]["NodeStatusFrame"] | components["schemas"]["SessionSnapshotFrame"] | components["schemas"]["SessionHistoryFrame"] | components["schemas"]["SessionEventsFrame"] | components["schemas"]["SessionResyncRequiredFrame"] | components["schemas"]["SessionSubscriptionErrorFrame"];
         ShellSnapshotFrame: {
             /**
              * @description discriminator enum property added by openapi-typescript
@@ -765,6 +776,31 @@ export interface components {
             /** Format: int64 */
             seq: number;
             state: components["schemas"]["SessionSnapshotState"];
+        };
+        /** @description Ordered initial session data. The first page carries session metadata. Commit the cursor after the terminal page and acknowledge each accepted page. */
+        SessionHistoryFrame: {
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            type: "session.history";
+            subId: string;
+            nodeId: string;
+            sessionId: string;
+            nodeEpoch: string;
+            /** Format: int64 */
+            index: number;
+            /** Format: int64 */
+            baseSeq: number;
+            /** Format: int64 */
+            seq: number;
+            done: boolean;
+            session?: components["schemas"]["Session"];
+            streams?: components["schemas"]["Stream"][];
+            events?: components["schemas"]["StreamEvent"][];
+            queue?: components["schemas"]["QueuedMessage"][];
+            dialogs?: components["schemas"]["Dialog"][];
+            projects?: components["schemas"]["ProjectRef"][];
         };
         SessionEventsFrame: {
             /**

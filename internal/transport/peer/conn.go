@@ -31,6 +31,7 @@ type peerConn struct {
 	previous    *peerConn
 
 	binaryFrames bool
+	historyPages bool
 	writeMu      sync.Mutex
 
 	mu          sync.Mutex
@@ -233,6 +234,11 @@ func (pc *peerConn) handleSessionPart(raw []byte) {
 		return
 	}
 	if payload != nil {
+		if header.Type == FrameSessionHistory {
+			pc.hub.sessionInitBytes.Add(-int64(cap(payload)))
+			pc.handleHistoryData(sub, payload)
+			return
+		}
 		defer pc.hub.sessionInitBytes.Add(-int64(cap(payload)))
 		header.Payload = payload
 		if err := pc.handleSessionData(sub, header.Envelope); err != nil {
@@ -281,6 +287,14 @@ func (pc *peerConn) handleIncoming(env Envelope) {
 			NodeEpoch:  delta.NodeEpoch,
 			ShellDelta: &delta,
 		})
+
+	case FrameSessionHistory:
+		pc.mu.Lock()
+		sub := pc.sessionSubs[env.ID]
+		pc.mu.Unlock()
+		if sub != nil {
+			pc.handleHistoryData(sub, env.Payload)
+		}
 
 	case FrameSessionSnapshot, FrameSessionEvents:
 		pc.mu.Lock()
@@ -332,8 +346,18 @@ func (pc *peerConn) handleIncoming(env Envelope) {
 	}
 }
 
+func (pc *peerConn) handleHistoryData(sub *remoteSessionSub, raw json.RawMessage) {
+	if !sub.deliverHistory(raw) {
+		pc.removeSessionSub(sub.id, true)
+		sub.closeLocal(errors.New("peer session history page exceeds receive credit"))
+	}
+}
+
 func (pc *peerConn) handleSessionData(sub *remoteSessionSub, env Envelope) error {
 	if env.Type == FrameSessionSnapshot {
+		if sub.historyCh != nil {
+			return errors.New("unexpected peer session snapshot")
+		}
 		var snap domain.SessionSnapshot
 		if err := json.Unmarshal(env.Payload, &snap); err != nil {
 			return err
@@ -351,7 +375,7 @@ func (pc *peerConn) handleSessionData(sub *remoteSessionSub, env Envelope) error
 	if err := json.Unmarshal(env.Payload, &p); err != nil {
 		return err
 	}
-	if !sub.deliverInit(domain.SessionSyncInit{
+	if sub.historyCh != nil || !sub.deliverInit(domain.SessionSyncInit{
 		NodeID:    pc.peerID,
 		NodeEpoch: p.NodeEpoch,
 		Events:    p.Events,

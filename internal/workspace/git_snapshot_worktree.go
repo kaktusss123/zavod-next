@@ -205,20 +205,33 @@ func (s *gitSnapshot) prepareRegularTracked(gitBin string, dir *os.File, dst str
 		s.cleanTracked[entry.name] = true
 		return true, nil
 	}
-	if st.Size <= s.copier.bytesLeft || s.autoCRLF {
+	if st.Size <= s.copier.bytesLeft {
 		return false, nil
+	}
+	conversion := largeTrackedRaw
+	if s.autoCRLF {
+		conversion = largeTrackedAuto
 	}
 	var diffAttr string
 	if attrsPossible {
-		raw, attr, err := s.largeTrackedAttributes(gitBin, entry.name)
-		if err != nil || !raw {
+		conversion, diffAttr, err = s.largeTrackedAttributes(gitBin, entry.name)
+		if err != nil || conversion == largeTrackedNeedsCopy {
 			return false, err
 		}
-		diffAttr = attr
-		if entry.matches(&st, s.copier.indexTime) {
-			s.cleanTracked[entry.name] = true
-			return true, nil
+	}
+	if conversion == largeTrackedAuto {
+		binary, err := isGitConversionBinary(s.copier.ctx, file, st.Size)
+		if err != nil || !binary {
+			return false, err
 		}
+		// Avoid materializing the file for Git to run its own conversion.
+		// Classification also verifies that the descriptor stayed stable
+		// across the binary check and comparison.
+		return true, s.classifyLargeTracked(gitBin, file, &st, filepath.Join(dst, leaf), entry, diffAttr)
+	}
+	if entry.matches(&st, s.copier.indexTime) {
+		s.cleanTracked[entry.name] = true
+		return true, nil
 	}
 	info, err := file.Stat()
 	if err != nil {

@@ -124,6 +124,26 @@ func (s *Store) FinalizeRuntime(ctx context.Context, req domain.RuntimeFinalizat
 		if err != nil {
 			return err
 		}
+		if req.ConfirmedLaunch > 0 {
+			for _, id := range req.ChildStreamIDs {
+				row, err := q.InterruptSubagentStream(ctx, db.InterruptSubagentStreamParams{
+					SessionID:  req.SessionID,
+					ID:         id,
+					FinishedAt: ptrTimeToNull(&now),
+				})
+				if errors.Is(err, sql.ErrNoRows) {
+					continue
+				}
+				if err != nil {
+					return fmt.Errorf("interrupt subagent stream %q: %w", id, err)
+				}
+				ev, err := s.appendStreamLifecycleTx(ctx, q, row, now)
+				if err != nil {
+					return err
+				}
+				events = append(events, ev)
+			}
+		}
 		if terminal := req.Terminal; terminal != nil {
 			ev, err := s.appendEventTx(ctx, q, req.SessionID, terminal.StreamID, terminal.TurnID, terminal.Kind, terminal.PayloadJSON, now)
 			if err != nil {

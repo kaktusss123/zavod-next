@@ -381,6 +381,7 @@ func (c *client) handleSubscribeSession(req api.SubscribeSessionFrame) {
 		isLocal:      isLocal,
 		sessionID:    req.SessionId,
 		cancel:       cancel,
+		historyPages: req.HistoryPages != nil && *req.HistoryPages,
 	}
 	c.sessionSubs[req.SubId] = entry
 	c.wg.Add(1)
@@ -414,14 +415,12 @@ func (c *client) launchSessionSub(subCtx context.Context, entry *activeSessionSu
 			sessionID: entry.sessionID,
 		}
 
-		switch {
-		case entry.isLocal && c.h.engine != nil:
-			sub, err = c.h.engine.SubscribeSession(subCtx, entry.sessionID, afterEpoch, afterSeq)
-		case !entry.isLocal && c.h.peers != nil:
-			sub, err = c.h.peers.SubscribeSession(subCtx, entry.targetNodeID, entry.sessionID, afterEpoch, afterSeq)
-		default:
-			err = domain.ErrNodeOffline
+		streamed := false
+		send := func(page domain.SessionHistoryPage) error {
+			streamed = true
+			return c.sendSessionHistory(subCtx, entry, page, hint)
 		}
+		sub, err = c.openSessionSub(subCtx, entry, afterEpoch, afterSeq, send)
 
 		if err != nil {
 			_, response := convert.MapError(err)
@@ -435,6 +434,8 @@ func (c *client) launchSessionSub(subCtx context.Context, entry *activeSessionSu
 		init := sub.Initial()
 		nodeEpoch := init.NodeEpoch
 		switch {
+		case streamed:
+			// The completed pages already initialized this subscription.
 		case init.Snapshot != nil:
 			if nodeEpoch == "" {
 				nodeEpoch = init.Snapshot.NodeEpoch
@@ -623,10 +624,13 @@ func (c *client) handleHubEvent(ev peer.HubEvent) {
 
 func (c *client) reissueRemoteSessionSubs(nodeID string) {
 	type relaunch struct {
-		ctx   context.Context
-		entry *activeSessionSub
+		ctx         context.Context
+		entry       *activeSessionSub
+		restartInUI bool
 	}
 	var toRelaunch []relaunch
+	historySource, historySupported := c.h.peers.(remoteHistorySource)
+	pagedTunnel := historySupported && historySource.SupportsSessionHistory(nodeID)
 
 	c.mu.Lock()
 	if c.closing {
@@ -648,16 +652,28 @@ func (c *client) reissueRemoteSessionSubs(nodeID string) {
 			isLocal:      false,
 			sessionID:    entry.sessionID,
 			cancel:       cancel,
+			historyPages: entry.historyPages,
 		}
 		c.sessionSubs[subID] = next
-		c.wg.Add(1)
-		toRelaunch = append(toRelaunch, relaunch{ctx: subCtx, entry: next})
+		restartInUI := next.historyPages && pagedTunnel
+		if !restartInUI {
+			c.wg.Add(1)
+		}
+		toRelaunch = append(toRelaunch, relaunch{ctx: subCtx, entry: next, restartInUI: restartInUI})
 	}
 	c.mu.Unlock()
 
 	for _, r := range toRelaunch {
-		// Re-subscribe with empty afterEpoch/afterSeq so remote node returns a fresh full session.snapshot
-		// containing all offline turns, events, and queue edits on the same subId and same browser WS.
+		if r.restartInUI {
+			// Only the browser knows which epoch it assembled completely.
+			// It opens a new subId using that cursor on this same WebSocket.
+			hint := &resyncHint{subID: r.entry.subID, nodeID: r.entry.clientNodeID, sessionID: r.entry.sessionID}
+			raw, err := encodeSessionResync(hint.subID, hint.nodeID, hint.sessionID, domain.ResyncReasonNodeReconnected)
+			if err == nil {
+				c.enqueueSubscription(r.ctx, raw, hint)
+			}
+			continue
+		}
 		c.launchSessionSub(r.ctx, r.entry, "", 0)
 	}
 }

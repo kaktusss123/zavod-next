@@ -14,21 +14,23 @@ import (
 type FrameType string
 
 const (
-	FrameHello           FrameType = "hello"
-	FrameHelloAck        FrameType = "hello.ack"
-	FrameRPCRequest      FrameType = "rpc.req"
-	FrameRPCResponse     FrameType = "rpc.resp"
-	FrameSubShellStart   FrameType = "sub.shell.start"
-	FrameSubShellStop    FrameType = "sub.shell.stop"
-	FrameShellSnapshot   FrameType = "shell.snapshot"
-	FrameShellDelta      FrameType = "shell.delta"
-	FrameSubSessionStart FrameType = "sub.session.start"
-	FrameSubSessionStop  FrameType = "sub.session.stop"
-	FrameSessionSnapshot FrameType = "session.snapshot"
-	FrameSessionEvents   FrameType = "session.events"
-	FrameSessionResync   FrameType = "session.resync"
-	FrameSessionClosed   FrameType = "session.closed"
-	FrameSessionError    FrameType = "session.error"
+	FrameHello             FrameType = "hello"
+	FrameHelloAck          FrameType = "hello.ack"
+	FrameRPCRequest        FrameType = "rpc.req"
+	FrameRPCResponse       FrameType = "rpc.resp"
+	FrameSubShellStart     FrameType = "sub.shell.start"
+	FrameSubShellStop      FrameType = "sub.shell.stop"
+	FrameShellSnapshot     FrameType = "shell.snapshot"
+	FrameShellDelta        FrameType = "shell.delta"
+	FrameSubSessionStart   FrameType = "sub.session.start"
+	FrameSubSessionStop    FrameType = "sub.session.stop"
+	FrameSessionHistory    FrameType = "session.history"
+	FrameSessionHistoryAck FrameType = "session.history_ack"
+	FrameSessionSnapshot   FrameType = "session.snapshot"
+	FrameSessionEvents     FrameType = "session.events"
+	FrameSessionResync     FrameType = "session.resync"
+	FrameSessionClosed     FrameType = "session.closed"
+	FrameSessionError      FrameType = "session.error"
 )
 
 // RPC method names proxied from Hub to remote Node EngineService.
@@ -71,12 +73,14 @@ type RPCError struct {
 type helloPayload struct {
 	NodeInfo     domain.NodeInfo `json:"nodeInfo"`
 	BinaryFrames bool            `json:"binaryFrames,omitempty"`
+	HistoryPages bool            `json:"historyPages,omitempty"`
 }
 
 type helloAckPayload struct {
 	PeerID       string `json:"peerId"`
 	HubNodeID    string `json:"hubNodeId,omitempty"`
 	BinaryFrames bool   `json:"binaryFrames,omitempty"`
+	HistoryPages bool   `json:"historyPages,omitempty"`
 }
 
 type sessionIDReq struct {
@@ -161,9 +165,10 @@ func decodeBinaryFrame(raw []byte) (binaryHeader, []byte, error) {
 }
 
 type subSessionStartReq struct {
-	SessionID  string `json:"sessionId"`
-	AfterEpoch string `json:"afterEpoch,omitempty"`
-	AfterSeq   int64  `json:"afterSeq,omitempty"`
+	SessionID    string `json:"sessionId"`
+	AfterEpoch   string `json:"afterEpoch,omitempty"`
+	AfterSeq     int64  `json:"afterSeq,omitempty"`
+	HistoryPages bool   `json:"historyPages,omitempty"`
 }
 
 type sessionEventsPayload struct {

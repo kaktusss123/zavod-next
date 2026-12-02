@@ -372,10 +372,12 @@ func (h *Hub) servePeerConn(ctx context.Context, conn *websocket.Conn, peerRecor
 		PeerID:       peerRecord.PeerID,
 		HubNodeID:    hubNodeID,
 		BinaryFrames: hp.BinaryFrames,
+		HistoryPages: hp.HistoryPages && hp.BinaryFrames,
 	})
 
 	pc := newPeerConn(h, peerRecord.PeerID, cred, conn, info)
 	pc.binaryFrames = hp.BinaryFrames
+	pc.historyPages = hp.HistoryPages && hp.BinaryFrames
 
 	// Hold pc.writeMu across atomic registration and FrameHelloAck write so:
 	// 1. FrameHelloAck is guaranteed to be the very first frame written to the tunnel

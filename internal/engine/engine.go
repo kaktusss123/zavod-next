@@ -48,6 +48,7 @@ type sessionRuntime struct {
 
 	sandboxRestartRequired bool
 	openDialogs            map[string]int64
+	runningSubagents       map[string]int64
 }
 
 func newSessionRuntime(sessionID string) *sessionRuntime {
@@ -140,8 +141,8 @@ func New(cfg Config) (*Engine, error) {
 	}, nil
 }
 
-// Start performs startup crash recovery: marks in-flight deliveries uncertain and cleans up
-// orphaned CLI process groups from runtime_leases before accepting new launches.
+// Start confirms orphaned CLI process groups are gone before recovering in-flight
+// deliveries, turns and subagent streams from SQLite.
 func (e *Engine) Start(ctx context.Context) error {
 	meta, err := e.store.NodeMeta(ctx)
 	if err != nil {
@@ -151,10 +152,6 @@ func (e *Engine) Start(ctx context.Context) error {
 	e.meta = meta
 	e.metaLoaded = true
 	e.metaMu.Unlock()
-
-	if _, err := e.store.MarkInflightUncertain(ctx); err != nil {
-		return fmt.Errorf("mark inflight uncertain: %w", err)
-	}
 
 	leases, err := e.store.ListStaleLeases(ctx)
 	if err != nil {
@@ -167,6 +164,10 @@ func (e *Engine) Start(ctx context.Context) error {
 		if err := e.store.ClearRuntimeLease(ctx, lease.SessionID, lease.LaunchAttemptID); err != nil {
 			return fmt.Errorf("clear stale lease session=%s launch=%d: %w", lease.SessionID, lease.LaunchAttemptID, err)
 		}
+	}
+
+	if _, err := e.store.MarkInflightUncertain(ctx); err != nil {
+		return fmt.Errorf("mark inflight uncertain: %w", err)
 	}
 
 	return nil

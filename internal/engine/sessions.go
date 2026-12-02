@@ -166,6 +166,7 @@ func (e *Engine) DeleteSession(ctx context.Context, sessionID string) error {
 		rt.turnActive = false
 		rt.turnID = ""
 		clear(rt.openDialogs)
+		clear(rt.runningSubagents)
 		rt.closingTurnID = ""
 		rt.sandboxRestartRequired = false
 		if ds != nil {

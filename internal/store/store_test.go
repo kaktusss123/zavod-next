@@ -26,6 +26,72 @@ func openTestStore(t *testing.T, opts ...Option) *Store {
 	return s
 }
 
+func TestRecoveryInterruptsOrphanedChildOfIdleSession(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	st := openTestStore(t)
+	const sessionID = "legacy-idle"
+	if _, err := st.CreateSession(ctx, domain.CreateSessionCmd{
+		SessionID: sessionID, CommandID: "legacy-create", BodyHash: "legacy-hash", Title: "Legacy session", Harness: "codex",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.UpsertStream(ctx, domain.Stream{
+		ID: "legacy-child", SessionID: sessionID, Role: domain.StreamRoleSubagent,
+		ParentStreamID: "root", ParentToolCallID: "spawn-legacy",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	if count, err := st.MarkInflightUncertain(ctx); err != nil || count != 1 {
+		t.Fatalf("recovered %d rows: %v", count, err)
+	}
+	if count, err := st.MarkInflightUncertain(ctx); err != nil || count != 0 {
+		t.Fatalf("repeated recovery changed %d rows: %v", count, err)
+	}
+	snapshot, err := st.ReadSessionSnapshot(ctx, sessionID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if snapshot.Session.Status != domain.SessionStatusIdle {
+		t.Fatalf("idle session changed to %s", snapshot.Session.Status)
+	}
+	var finished time.Time
+	for _, stream := range snapshot.Streams {
+		switch stream.ID {
+		case rootStreamID(sessionID):
+			if stream.Status != domain.StreamStatusRunning || stream.FinishedAt != nil {
+				t.Fatalf("recovery changed the root stream: %+v", stream)
+			}
+		case "legacy-child":
+			if stream.Status != domain.StreamStatusInterrupted || stream.FinishedAt == nil {
+				t.Fatalf("orphaned child not finalized: %+v", stream)
+			}
+			finished = *stream.FinishedAt
+		}
+	}
+	var finalizations int
+	for _, event := range snapshot.Events {
+		if event.Kind != domain.StreamEventKindStream || event.StreamID != "legacy-child" {
+			continue
+		}
+		var payload domain.StreamLifecycleEventPayload
+		if err := json.Unmarshal(event.PayloadJSON, &payload); err != nil {
+			t.Fatal(err)
+		}
+		if payload.Stream.Status != domain.StreamStatusInterrupted {
+			continue
+		}
+		finalizations++
+		if finished.IsZero() || payload.Stream.FinishedAt == nil || !finished.Equal(*payload.Stream.FinishedAt) {
+			t.Fatalf("finalization event disagrees with child row: %+v", payload.Stream)
+		}
+	}
+	if finalizations != 1 {
+		t.Fatalf("want one child finalization, got %d", finalizations)
+	}
+}
+
 func TestOpenPragmasAndNodeMeta(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

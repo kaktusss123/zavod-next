@@ -7,14 +7,17 @@ import (
 	"errors"
 	"fmt"
 	"sync"
+	"time"
 
 	"github.com/coder/websocket"
 
 	"github.com/kaktusss123/zavod-next/internal/domain"
+	"github.com/kaktusss123/zavod-next/internal/transport/history"
 )
 
 type clientSubEntry struct {
-	cancel context.CancelFunc
+	cancel     context.CancelFunc
+	historyAck history.Ack
 }
 
 type clientSession struct {
@@ -22,6 +25,7 @@ type clientSession struct {
 	client       *Client
 	conn         *websocket.Conn
 	binaryFrames bool
+	historyPages bool
 	writeMu      sync.Mutex
 
 	subMu       sync.Mutex
@@ -341,7 +345,18 @@ func (s *clientSession) runSessionSub(subCtx context.Context, entry *clientSubEn
 		return
 	}
 
-	sub, err := s.client.engine.SubscribeSession(subCtx, req.SessionID, req.AfterEpoch, req.AfterSeq)
+	var sub domain.SessionSubscription
+	var err error
+	if req.HistoryPages && s.historyPages {
+		source := s.client.engine.(domain.SessionHistorySource)
+		sub, err = source.StreamSessionHistory(subCtx, req.SessionID, req.AfterEpoch, req.AfterSeq, func(page domain.SessionHistoryPage) error {
+			return entry.historyAck.Wait(subCtx, page.Index, max(30*time.Second, 3*s.client.writeTimeout), func() error {
+				return s.writeHistoryPage(subCtx, env.ID, page)
+			})
+		})
+	} else {
+		sub, err = s.client.engine.SubscribeSession(subCtx, req.SessionID, req.AfterEpoch, req.AfterSeq)
+	}
 	if err != nil {
 		if subCtx.Err() != nil {
 			return
@@ -369,9 +384,11 @@ func (s *clientSession) runSessionSub(subCtx context.Context, entry *clientSubEn
 		s.sendSessionResync(subCtx, env.ID, nodeID, nodeEpoch, init.ResyncReason)
 		return
 	}
-	if err := s.writeSessionInitial(subCtx, env.ID, init); err != nil {
-		_ = s.writeEnvelope(subCtx, Envelope{Type: FrameSessionError, ID: env.ID, Error: encodeRPCError(err)})
-		return
+	if !req.HistoryPages || !s.historyPages {
+		if err := s.writeSessionInitial(subCtx, env.ID, init); err != nil {
+			_ = s.writeEnvelope(subCtx, Envelope{Type: FrameSessionError, ID: env.ID, Error: encodeRPCError(err)})
+			return
+		}
 	}
 
 	for {
@@ -445,6 +462,10 @@ func (s *clientSession) writeSessionInitial(ctx context.Context, id string, init
 
 	// Each part takes the socket lock independently, so other subscriptions
 	// and RPC responses can proceed before a large history finishes.
+	return s.writeSessionParts(ctx, id, kind, raw)
+}
+
+func (s *clientSession) writeSessionParts(ctx context.Context, id string, kind FrameType, raw []byte) error {
 	header := binaryHeader{Envelope: Envelope{Type: kind, ID: id}, Total: len(raw)}
 	for header.Offset = 0; header.Offset < len(raw); header.Offset += sessionChunkBytes {
 		end := min(header.Offset+sessionChunkBytes, len(raw))
@@ -457,6 +478,33 @@ func (s *clientSession) writeSessionInitial(ctx context.Context, id string, init
 		}
 	}
 	return nil
+}
+
+func (s *clientSession) writeHistoryPage(ctx context.Context, id string, page domain.SessionHistoryPage) error {
+	raw, err := marshalPayload(page)
+	if err != nil {
+		return err
+	}
+	if len(raw) > maxSessionInitBytes {
+		return fmt.Errorf("%w: a session history page exceeds %d bytes", domain.ErrPayloadTooLarge, maxSessionInitBytes)
+	}
+	if len(raw) > sessionChunkBytes {
+		return s.writeSessionParts(ctx, id, FrameSessionHistory, raw)
+	}
+	return s.writeEnvelope(ctx, Envelope{Type: FrameSessionHistory, ID: id, Payload: raw})
+}
+
+func (s *clientSession) ackSessionHistory(env Envelope) {
+	var index int64
+	if json.Unmarshal(env.Payload, &index) != nil {
+		return
+	}
+	s.subMu.Lock()
+	entry := s.sessionSubs[env.ID]
+	s.subMu.Unlock()
+	if entry != nil {
+		entry.historyAck.Receive(index)
+	}
 }
 
 func (s *clientSession) sendSessionResync(ctx context.Context, subID, nodeID, nodeEpoch string, reason domain.ResyncReason) {

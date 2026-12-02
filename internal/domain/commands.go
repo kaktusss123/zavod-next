@@ -83,6 +83,7 @@ type QueuedDispatchLease struct {
 type RuntimeFinalization struct {
 	SessionID       string
 	DialogIDs       []string
+	ChildStreamIDs  []string // Running subagents observed in ConfirmedLaunch.
 	Terminal        *NewStreamEvent
 	Status          SessionStatus
 	ConfirmedLaunch int64 // Zero leaves the lease available for a later exit confirmation.

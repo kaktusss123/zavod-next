@@ -69,6 +69,18 @@ func TestDriverFinalizationSettlesDialogsAndTurn(t *testing.T) {
 			}); err != nil || out.State != domain.DialogStateAnswered {
 				t.Fatalf("answer = %+v, %v", out, err)
 			}
+			upsertChild := func(proc *scriptedSession, id string, status domain.StreamStatus, finishedAt *time.Time) {
+				t.Helper()
+				if err := proc.sink.OnStreamUpsert(ctx, domain.Stream{
+					ID: id, Role: domain.StreamRoleSubagent, Status: status,
+					ParentStreamID: "root", ParentToolCallID: "spawn-" + id, FinishedAt: finishedAt,
+				}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			finishedAt := time.Now().UTC()
+			upsertChild(proc, "active-child", domain.StreamStatusRunning, nil)
+			upsertChild(proc, "finished-child", domain.StreamStatusCompleted, &finishedAt)
 
 			switch tc.name {
 			case "natural_exit":
@@ -95,6 +107,7 @@ func TestDriverFinalizationSettlesDialogsAndTurn(t *testing.T) {
 					if err != nil || len(terminalStatuses(snap.Events, active)) != 0 {
 						t.Fatalf("Close failure settled an unconfirmed turn: %v, %v", terminalStatuses(snap.Events, active), err)
 					}
+					assertChildStream(t, snap, "active-child", domain.StreamStatusRunning, nil)
 					if _, err := send("blocked-while-unconfirmed"); !errors.Is(err, domain.ErrConflict) {
 						t.Fatalf("send on unconfirmed process = %v", err)
 					}
@@ -120,6 +133,9 @@ func TestDriverFinalizationSettlesDialogsAndTurn(t *testing.T) {
 			if got := terminalStatuses(snap.Events, active); len(got) != 1 || got[0] != tc.wantTurn {
 				t.Fatalf("terminal events for %s = %v, want [%s]", active, got, tc.wantTurn)
 			}
+			child := assertChildStream(t, snap, "active-child", domain.StreamStatusInterrupted, nil)
+			assertChildStream(t, snap, "finished-child", domain.StreamStatusCompleted, &finishedAt)
+			terminalChild := assertChildLifecycleEvent(t, snap, child)
 			if got := countDialogState(snap.Events, "pending", domain.DialogStateCancelled); got != 1 {
 				t.Fatalf("pending cancellation count = %d", got)
 			}
@@ -132,27 +148,38 @@ func TestDriverFinalizationSettlesDialogsAndTurn(t *testing.T) {
 				t.Fatalf("pending dialog not resolved in SQLite: %+v", snap.Dialogs)
 			}
 
-			if tc.name == "shutdown" {
-				return
-			}
 			deadline := time.After(time.Second)
-			for delivered := false; !delivered; {
+			turnDelivered, childDelivered := false, false
+			var lastSeq int64
+			for !turnDelivered || !childDelivered {
 				select {
 				case event, ok := <-sub.Events():
 					if !ok {
-						t.Fatal("subscription closed before terminal")
+						t.Fatal("subscription closed before turn and child finalization")
 					}
-					delivered = len(terminalStatuses([]domain.StreamEvent{event}, active)) == 1
+					if event.Seq <= lastSeq {
+						t.Fatalf("event %d after %d", event.Seq, lastSeq)
+					}
+					lastSeq = event.Seq
+					turnDelivered = turnDelivered || len(terminalStatuses([]domain.StreamEvent{event}, active)) == 1
+					if event.Seq == terminalChild.Seq {
+						childDelivered = slices.Equal(event.PayloadJSON, terminalChild.PayloadJSON)
+					}
 				case <-deadline:
-					t.Fatal("terminal persisted without live delivery")
+					t.Fatal("turn or child finalization persisted without live delivery")
 				}
+			}
+			if tc.name == "shutdown" {
+				return
 			}
 			if _, err := send("replacement-turn"); err != nil {
 				t.Fatal(err)
 			}
 			replacement := drv.latestSession(id)
 			open(replacement, "new-pending")
+			upsertChild(replacement, "active-child", domain.StreamStatusRunning, nil)
 			proc.sink.OnProcessExit(ctx, proc.launchID, nil)
+			upsertChild(proc, "active-child", domain.StreamStatusFailed, &finishedAt)
 			if err := proc.sink.OnDialogCancel(ctx, "new-pending"); err != nil {
 				t.Fatal(err)
 			}
@@ -162,8 +189,53 @@ func TestDriverFinalizationSettlesDialogsAndTurn(t *testing.T) {
 			}) {
 				t.Fatalf("stale launch changed replacement dialog: %+v, %v", snap.Dialogs, err)
 			}
+			assertChildStream(t, snap, "active-child", domain.StreamStatusRunning, nil)
 		})
 	}
+}
+
+func assertChildStream(t *testing.T, snap domain.SessionSnapshot, id string, status domain.StreamStatus, finishedAt *time.Time) domain.Stream {
+	t.Helper()
+	for _, stream := range snap.Streams {
+		if stream.ID != id {
+			continue
+		}
+		if stream.Role != domain.StreamRoleSubagent || stream.Status != status ||
+			(stream.FinishedAt == nil) != (status == domain.StreamStatusRunning) ||
+			(finishedAt != nil && !finishedAt.Equal(*stream.FinishedAt)) {
+			t.Fatalf("child stream %s = %+v, want %s and matching finish time", id, stream, status)
+		}
+		return stream
+	}
+	t.Fatalf("missing child stream %s", id)
+	return domain.Stream{}
+}
+
+func assertChildLifecycleEvent(t *testing.T, snap domain.SessionSnapshot, child domain.Stream) domain.StreamEvent {
+	t.Helper()
+	var terminal domain.StreamEvent
+	for _, event := range snap.Events {
+		if event.Kind != domain.StreamEventKindStream || event.StreamID != child.ID {
+			continue
+		}
+		var payload domain.StreamLifecycleEventPayload
+		if err := json.Unmarshal(event.PayloadJSON, &payload); err != nil {
+			t.Fatal(err)
+		}
+		if payload.Stream.Status != child.Status {
+			continue
+		}
+		if terminal.Seq > 0 || payload.Stream.ID != child.ID || payload.Stream.FinishedAt == nil ||
+			!payload.Stream.FinishedAt.Equal(*child.FinishedAt) || payload.Stream.ParentStreamID != child.ParentStreamID ||
+			payload.Stream.ParentToolCallID != child.ParentToolCallID || !payload.Stream.StartedAt.Equal(child.StartedAt) {
+			t.Fatalf("duplicate or inconsistent child lifecycle event: %+v for %+v", payload.Stream, child)
+		}
+		terminal = event
+	}
+	if terminal.Seq == 0 {
+		t.Fatalf("missing %s event for %s", child.Status, child.ID)
+	}
+	return terminal
 }
 
 func countDialogState(events []domain.StreamEvent, requestID string, state domain.DialogState) int {

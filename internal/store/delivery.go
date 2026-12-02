@@ -1,11 +1,13 @@
 package store
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/google/uuid"
@@ -352,6 +354,10 @@ func (s *Store) MarkInflightUncertain(ctx context.Context) (int64, error) {
 		if err != nil {
 			return fmt.Errorf("mark active sessions interrupted: %w", err)
 		}
+		subagents, err := q.InterruptRunningSubagents(ctx, nowNull)
+		if err != nil {
+			return fmt.Errorf("mark running subagent streams interrupted: %w", err)
+		}
 
 		for _, attempt := range attempts {
 			if err := s.appendRecoveryEventsTx(ctx, q, attempt, now); err != nil {
@@ -360,6 +366,12 @@ func (s *Store) MarkInflightUncertain(ctx context.Context) (int64, error) {
 		}
 		for _, row := range expired {
 			if err := s.appendDialogRecoveryEvent(ctx, q, row, now); err != nil {
+				return err
+			}
+		}
+		slices.SortFunc(subagents, func(a, b db.Stream) int { return cmp.Compare(a.ID, b.ID) })
+		for _, row := range subagents {
+			if _, err := s.appendStreamLifecycleTx(ctx, q, row, now); err != nil {
 				return err
 			}
 		}
@@ -383,7 +395,7 @@ func (s *Store) MarkInflightUncertain(ctx context.Context) (int64, error) {
 				return err
 			}
 		}
-		total = int64(len(attempts)+len(expired)+len(interrupted)) + queued + answering
+		total = int64(len(attempts)+len(expired)+len(interrupted)+len(subagents)) + queued + answering
 		return nil
 	})
 	return total, err

@@ -10,6 +10,7 @@ import (
 
 	"github.com/kaktusss123/zavod-next/internal/domain"
 	"github.com/kaktusss123/zavod-next/internal/gen/api"
+	"github.com/kaktusss123/zavod-next/internal/transport/history"
 )
 
 const (
@@ -54,6 +55,8 @@ type activeSessionSub struct {
 	isLocal      bool
 	sessionID    string
 	cancel       context.CancelFunc
+	historyPages bool
+	historyAck   history.Ack
 }
 
 type client struct {
@@ -163,6 +166,10 @@ func (c *client) readLoop() {
 		case string(api.SubscribeSessionFrameTypeSubscribeSession):
 			if subFrame, err := frame.AsSubscribeSessionFrame(); err == nil {
 				c.handleSubscribeSession(subFrame)
+			}
+		case string(api.SessionHistoryAckFrameTypeSessionHistoryAck):
+			if ack, err := frame.AsSessionHistoryAckFrame(); err == nil {
+				c.handleSessionHistoryAck(ack)
 			}
 		case string(api.UnsubscribeSessionFrameTypeUnsubscribeSession):
 			if unsubFrame, err := frame.AsUnsubscribeSessionFrame(); err == nil {

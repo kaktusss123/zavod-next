@@ -18,6 +18,22 @@ import type {
 import type { ZavodApi } from "../lib/api.js";
 import { uuidv7 } from "../lib/uuidv7.js";
 
+type SessionHistoryFrame = Schemas["SessionHistoryFrame"];
+
+interface SessionHistoryAssembly {
+  nextIndex: number;
+  nodeEpoch: string;
+  baseSeq: number;
+  seq: number;
+  lastEventSeq: number;
+  session: Session;
+  streams: Stream[];
+  events: StreamEvent[];
+  queue: QueuedMessage[];
+  dialogs: Dialog[];
+  projects: ProjectRef[];
+}
+
 export interface SessionTransport {
   send(frame: WSClientFrame): boolean;
 }
@@ -60,6 +76,7 @@ export class SessionStore {
   private readonly transport: SessionTransport;
   private readonly api?: ZavodApi;
   private readonly generateSubId: () => string;
+  private history: SessionHistoryAssembly | null = null;
 
   constructor(
     transport: SessionTransport,
@@ -107,7 +124,6 @@ export class SessionStore {
   }
 
   open(nodeId: string, sessionId: string): string {
-    this.generation += 1;
     const isSameSession =
       this.activeNodeId === nodeId && this.activeSessionId === sessionId;
 
@@ -121,12 +137,14 @@ export class SessionStore {
     const nextSubId = this.generateSubId();
 
     if (!isSameSession) {
+      this.generation += 1;
       this.resetActiveView();
     }
 
     this.activeNodeId = nodeId;
     this.activeSessionId = sessionId;
     this.activeSubId = nextSubId;
+    this.history = null;
     this.loading = !isSameSession || this.session === null;
     this.resyncing = false;
     this.subscriptionError = null;
@@ -170,12 +188,12 @@ export class SessionStore {
 
     const nextSubId = this.generateSubId();
     this.activeSubId = nextSubId;
+    this.history = null;
     this.subscriptionError = null;
     this.loading = this.session === null;
     this.resyncing = this.session !== null || forceFullSnapshot;
 
     if (forceFullSnapshot) {
-      this.clearCursor(nodeId, sessionId);
       this.sendSubscribe(nextSubId, nodeId, sessionId, undefined);
     } else {
       const cursor =
@@ -199,6 +217,7 @@ export class SessionStore {
     }
     if (
       frame.type !== "session.snapshot" &&
+      frame.type !== "session.history" &&
       frame.type !== "session.events" &&
       frame.type !== "session.resync_required" &&
       frame.type !== "session.subscription_error"
@@ -216,7 +235,13 @@ export class SessionStore {
     }
 
     switch (frame.type) {
+      case "session.history": {
+        this.acceptHistoryPage(frame);
+        return;
+      }
+
       case "session.snapshot": {
+        this.history = null;
         this.session = frame.state.session;
         this.streams = [...frame.state.streams];
         this.events = [...frame.state.events].sort((a, b) => a.seq - b.seq);
@@ -237,6 +262,7 @@ export class SessionStore {
       }
 
       case "session.events": {
+        if (this.history) return;
         const cursor = this.getCursor(frame.nodeId, frame.sessionId);
         if (cursor && cursor.nodeEpoch !== frame.nodeEpoch) {
           this.lastResyncReason = "epoch_changed";
@@ -286,10 +312,80 @@ export class SessionStore {
 
       case "session.resync_required": {
         this.lastResyncReason = frame.reason;
-        this.resubscribe(true);
+        this.resubscribe(frame.reason === "epoch_changed" || frame.reason === "seq_gap");
         return;
       }
     }
+  }
+
+  private acceptHistoryPage(frame: SessionHistoryFrame): void {
+    if (frame.index === 0 && !this.history && frame.session?.id === frame.sessionId &&
+        !frame.done && frame.nodeEpoch && frame.seq >= frame.baseSeq && frame.baseSeq >= 0) {
+      const cursor = this.getCursor(frame.nodeId, frame.sessionId);
+      if (frame.baseSeq > 0 &&
+          (this.session?.id !== frame.sessionId || cursor?.nodeEpoch !== frame.nodeEpoch ||
+           cursor.seq !== frame.baseSeq)) {
+        this.resubscribe(true);
+        return;
+      }
+      this.history = {
+        nextIndex: 0,
+        nodeEpoch: frame.nodeEpoch,
+        baseSeq: frame.baseSeq,
+        seq: frame.seq,
+        lastEventSeq: frame.baseSeq,
+        session: frame.session,
+        streams: [],
+        events: [],
+        queue: [],
+        dialogs: [],
+        projects: [],
+      };
+    }
+
+    const history = this.history;
+    if (!history || frame.index !== history.nextIndex || (frame.index > 0 && frame.session) ||
+        frame.nodeEpoch !== history.nodeEpoch || frame.seq !== history.seq ||
+        frame.baseSeq !== history.baseSeq) {
+      this.failHistory(frame.subId);
+      return;
+    }
+    for (const event of frame.events ?? []) {
+      if (event.sessionId !== frame.sessionId || event.seq <= history.lastEventSeq || event.seq > history.seq) {
+        this.failHistory(frame.subId);
+        return;
+      }
+      history.events.push(event);
+      history.lastEventSeq = event.seq;
+    }
+    history.streams.push(...(frame.streams ?? []));
+    history.queue.push(...(frame.queue ?? []));
+    history.dialogs.push(...(frame.dialogs ?? []));
+    history.projects.push(...(frame.projects ?? []));
+    history.nextIndex += 1;
+
+    if (frame.done) {
+      this.session = history.session;
+      this.streams = history.streams;
+      this.events = history.baseSeq > 0 ? this.events.concat(history.events) : history.events;
+      this.queue = history.queue;
+      this.dialogs = history.dialogs;
+      this.projects = history.projects;
+      this.sandboxRestartRequired = history.session.sandboxRestartRequired;
+      this.setCursor(frame.nodeId, frame.sessionId, { nodeEpoch: history.nodeEpoch, seq: history.seq });
+      this.history = null;
+      this.loading = false;
+      this.resyncing = false;
+      this.subscriptionError = null;
+    }
+    if (!this.transport.send({ type: "session.history_ack", subId: frame.subId, index: frame.index })) {
+      this.setSubscriptionError("connection_unavailable");
+    }
+  }
+
+  private failHistory(subId: string): void {
+    this.transport.send({ type: "unsubscribe.session", subId });
+    this.setSubscriptionError("internal_error");
   }
 
   selectSubagent(streamId: string | null): void {
@@ -394,8 +490,8 @@ export class SessionStore {
     const { api, activeNodeId: nodeId, activeSessionId: sessionId, generation } = this;
     if (!api || !nodeId || !sessionId) return null;
 
-    // Reopening the same session starts a new view. WebSocket resubscription
-    // alone does not change the view that initiated the HTTP request.
+    // Keep requests attached to the active view across subscription changes.
+    // Leaving the view invalidates its requests even if the same address is reopened.
     const isCurrent = () =>
       generation === this.generation &&
       nodeId === this.activeNodeId &&
@@ -424,12 +520,14 @@ export class SessionStore {
       subId,
       nodeId,
       sessionId,
+      historyPages: true,
       ...(cursor ? { afterEpoch: cursor.nodeEpoch, afterSeq: cursor.seq } : {}),
     });
     if (!sent) this.setSubscriptionError("connection_unavailable");
   }
 
   private setSubscriptionError(code: NonNullable<SessionStore["subscriptionError"]>): void {
+    this.history = null;
     this.subscriptionError = code;
     this.loading = false;
     this.resyncing = false;
@@ -454,6 +552,7 @@ export class SessionStore {
   }
 
   private resetActiveView(): void {
+    this.history = null;
     this.session = null;
     this.streams = [];
     this.events = [];
@@ -513,6 +612,12 @@ export class SessionStore {
           if (targetId) {
             this.queue = this.queue.filter((m) => m.id !== targetId);
           }
+        } else if (payload.action === "resumed") {
+          this.queue = this.queue.map((message) =>
+            message.state === "paused"
+              ? { ...message, state: "queued", updatedAt: ev.createdAt }
+              : message,
+          );
         } else if (payload.message) {
           this.upsertQueueItem(payload.message);
         }

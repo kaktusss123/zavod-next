@@ -443,6 +443,23 @@ func runIntegrationFakeCodex(scenario string) {
 							"turn": map[string]any{"id": "acked-turn", "status": "inProgress"},
 						},
 					})
+					if scenario == "sigkill_hold_after_ack" {
+						for _, childID := range []string{"active-child", "finished-child"} {
+							writeFrame(map[string]any{
+								"method": "thread/started",
+								"params": map[string]any{"thread": map[string]any{
+									"id": childID, "parentThreadId": threadID,
+								}},
+							})
+						}
+						writeFrame(map[string]any{
+							"method": "turn/completed",
+							"params": map[string]any{
+								"threadId": "finished-child",
+								"turn":     map[string]any{"id": "finished-child-turn", "status": "completed"},
+							},
+						})
+					}
 
 				case "sigkill_hold_no_reply":
 					// Intentionally never respond to turn/start so the owner process stays blocked

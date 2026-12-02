@@ -21,39 +21,105 @@ import (
 	"github.com/kaktusss123/zavod-next/internal/domain"
 )
 
+type largeTrackedConversion uint8
+
+const (
+	largeTrackedRaw largeTrackedConversion = iota
+	largeTrackedAuto
+	largeTrackedNeedsCopy
+)
+
 // Only use a raw size or hash if Git's effective attributes cannot change
 // blob bytes. Git may buffer the entire file when a conversion is enabled.
-func (s *gitSnapshot) largeTrackedAttributes(gitBin, name string) (raw bool, diff string, err error) {
+func (s *gitSnapshot) largeTrackedAttributes(gitBin, name string) (largeTrackedConversion, string, error) {
 	ctx := s.copier.ctx
 	cmd := s.command(ctx, gitBin, []string{"check-attr", "--all", "-z", "--stdin"})
 	cmd.Stdin = strings.NewReader(name + "\x00")
 	out, err := snapshotGitOutput(cmd, false)
 	if err != nil {
-		return false, "", errors.Join(ctx.Err(), err)
+		return largeTrackedNeedsCopy, "", errors.Join(ctx.Err(), err)
 	}
+	var text, crlf, diff string
 	for len(out) > 0 {
 		p, rest, pathOK := bytes.Cut(out, []byte{0})
 		attr, rest, attrOK := bytes.Cut(rest, []byte{0})
 		value, rest, valueOK := bytes.Cut(rest, []byte{0})
 		if !pathOK || !attrOK || !valueOK || string(p) != name {
-			return false, "", fmt.Errorf("invalid Git attributes for %q", name)
+			return largeTrackedNeedsCopy, "", fmt.Errorf("invalid Git attributes for %q", name)
 		}
 		out = rest
 		switch string(attr) {
-		case "text", "crlf":
-			// -text (including Git's built-in binary macro) leaves the
-			// input bytes unchanged. The literal value "unset" also
-			// leaves them unchanged when autocrlf is disabled.
-			if string(value) != "unset" {
-				return false, "", nil
-			}
+		case "text":
+			text = string(value)
+		case "crlf":
+			crlf = string(value)
 		case "eol", "ident", "filter", "working-tree-encoding":
-			return false, "", nil
+			return largeTrackedNeedsCopy, "", nil
 		case "diff":
 			diff = string(value)
 		}
 	}
-	return true, diff, nil
+	if text == "auto" {
+		return largeTrackedAuto, diff, nil
+	}
+	if text != "" && text != "unset" {
+		return largeTrackedNeedsCopy, diff, nil
+	}
+	// check-attr prints "unset" for both -text and the literal text=unset.
+	// The latter falls through to crlf and core.autocrlf.
+	switch crlf {
+	case "auto":
+		return largeTrackedAuto, diff, nil
+	case "", "unset":
+		if s.autoCRLF {
+			return largeTrackedAuto, diff, nil
+		}
+		return largeTrackedRaw, diff, nil
+	default:
+		return largeTrackedNeedsCopy, diff, nil
+	}
+}
+
+// Git's CRLF conversion considers NUL, bare CR, and the ratio of control
+// bytes to printable bytes. Keep CR pairs across read boundaries and count
+// the whole file when the decision depends on the ratio.
+// https://github.com/git/git/blob/v2.47.3/convert.c
+func isGitConversionBinary(ctx context.Context, file *os.File, size int64) (bool, error) {
+	reader := io.NewSectionReader(file, 0, size)
+	var buf [128 << 10]byte
+	var printable, nonprintable int64
+	var pendingCR bool
+	var last byte
+	for left := size; left > 0; {
+		if err := ctx.Err(); err != nil {
+			return false, err
+		}
+		chunk := min(left, int64(len(buf)))
+		if _, err := io.ReadFull(reader, buf[:chunk]); err != nil {
+			return false, err
+		}
+		for _, c := range buf[:chunk] {
+			if c == 0 || (pendingCR && c != '\n') {
+				return true, nil
+			}
+			pendingCR = c == '\r'
+			switch {
+			case c == '\r' || c == '\n':
+			case c == '\b' || c == '\t' || c == '\x1b' || c == '\f':
+				printable++
+			case c < ' ' || c == '\x7f':
+				nonprintable++
+			default:
+				printable++
+			}
+		}
+		last = buf[chunk-1]
+		left -= chunk
+	}
+	if last == '\x1a' {
+		nonprintable--
+	}
+	return pendingCR || printable>>7 < nonprintable, nil
 }
 
 func (s *gitSnapshot) classifyLargeTracked(gitBin string, file *os.File, before *unix.Stat_t, dst string, entry snapshotIndexEntry, diffAttr string) error {

@@ -450,6 +450,7 @@ func (s *Session) registerSubagentStream(
 			Title:          title,
 			Harness:        HarnessName,
 			ModelID:        modelID,
+			Status:         domain.StreamStatusRunning,
 			StartedAt:      now,
 		}
 	}
@@ -465,7 +466,9 @@ func (s *Session) registerSubagentStream(
 	if stream.ModelID == "" {
 		stream.ModelID = modelID
 	}
-	if stream.Status != status {
+	// A spawn receipt can establish the parent link after a child has finished.
+	// An absent status leaves the last observed status and finish time intact.
+	if status != "" && stream.Status != status {
 		stream.Status = status
 		if status == domain.StreamStatusRunning {
 			stream.FinishedAt = nil

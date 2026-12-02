@@ -154,6 +154,7 @@ export class ShellStore {
         return;
       }
 
+      case "session.history":
       case "session.snapshot":
       case "session.events":
       case "session.resync_required":

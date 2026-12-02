@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/kaktusss123/zavod-next/internal/domain"
@@ -258,21 +259,28 @@ func (e *Engine) cleanupFailedLaunch(rt *sessionRuntime, launchID int64, ds doma
 		closeErr = ds.Close(ctx)
 		cancel()
 	}
-	if closeErr != nil {
-		e.markUnconfirmedExit(rt, launchID, ds, closeErr)
-		return
-	}
-
 	finCtx, cancelFin := newFinalizationContext()
 	defer cancelFin()
 	e.commitPublishMu.Lock()
 	defer e.commitPublishMu.Unlock()
 
 	rt.mu.Lock()
-	req := domain.RuntimeFinalization{
-		SessionID: rt.sessionID, DialogIDs: rt.dialogIDsLocked(launchID), ConfirmedLaunch: launchID,
-	}
-	if !rt.deleted {
+	confirmed := closeErr == nil || rt.exitedLaunchID == launchID
+	req := rt.closingFinalizationLocked(launchID, "", confirmed)
+	if !confirmed {
+		if rt.activeLaunchID == launchID {
+			rt.activeLaunchID = 0
+		}
+		rt.unconfirmedExit = true
+		rt.unconfirmedLaunchID = launchID
+		rt.unconfirmedDS = ds
+		rt.stopping = false
+		if !rt.deleted && !e.isShuttingDown() {
+			req.Status = domain.SessionStatusError
+		}
+		e.cfg.Logger.Warn("driver close failed after launch error; keeping runtime lease until exit",
+			"sessionId", rt.sessionID, "launchId", launchID, "err", closeErr)
+	} else if !rt.deleted {
 		if rt.status == domain.SessionStatusWaitingInput {
 			req.Status = domain.SessionStatusInterrupted
 		} else if rt.sandboxRestartRequired {
@@ -287,11 +295,7 @@ func (e *Engine) cleanupFailedLaunch(rt *sessionRuntime, launchID int64, ds doma
 	if rt.activeLaunchID == launchID {
 		rt.activeLaunchID = 0
 	}
-	rt.clearDialogsLocked(launchID)
-	rt.sandboxRestartRequired = false
-	if req.Status != "" {
-		rt.status = req.Status
-	}
+	rt.clearClosingLocked(launchID, req)
 	rt.mu.Unlock()
 }
 
@@ -421,45 +425,6 @@ func (e *Engine) retireSessionProcess(ctx context.Context, sessionID string, res
 	return rt, stopGen, nil
 }
 
-func (e *Engine) markUnconfirmedExit(rt *sessionRuntime, launchID int64, ds domain.DriverSession, closeErr error) {
-	finCtx, cancelFin := newFinalizationContext()
-	defer cancelFin()
-	e.commitPublishMu.Lock()
-	defer e.commitPublishMu.Unlock()
-
-	rt.mu.Lock()
-	if rt.activeLaunchID == launchID {
-		rt.activeLaunchID = 0
-	}
-	if rt.exitedLaunchID == launchID {
-		rt.mu.Unlock()
-		_ = e.store.ClearRuntimeLease(finCtx, rt.sessionID, launchID)
-		return
-	}
-	rt.unconfirmedExit = true
-	rt.unconfirmedLaunchID = launchID
-	rt.unconfirmedDS = ds
-	rt.stopping = false
-	req := domain.RuntimeFinalization{
-		SessionID: rt.sessionID, DialogIDs: rt.dialogIDsLocked(launchID),
-	}
-	if !rt.deleted && !e.isShuttingDown() {
-		req.Status = domain.SessionStatusError
-	}
-	rt.mu.Unlock()
-
-	e.cfg.Logger.Warn("driver close failed after launch error; keeping runtime lease until exit",
-		"sessionId", rt.sessionID, "launchId", launchID, "err", closeErr)
-	if err := e.finalizeRuntimeLocked(finCtx, req); err == nil {
-		rt.mu.Lock()
-		rt.clearDialogsLocked(launchID)
-		if req.Status != "" {
-			rt.status = req.Status
-		}
-		rt.mu.Unlock()
-	}
-}
-
 func (e *Engine) stopDriverAsync(sessionID string, rt *sessionRuntime, ds domain.DriverSession, oldLaunchID int64, stopDone chan struct{}) {
 	stopCtx, cancelStop := context.WithTimeout(e.baseCtx, e.cfg.StopGraceTimeout)
 	stopTurnDone := make(chan struct{})
@@ -551,6 +516,12 @@ func (rt *sessionRuntime) closingFinalizationLocked(launchID int64, status domai
 		if !rt.deleted && rt.closingLaunchID == launchID {
 			req.Terminal = runtimeTerminal(rt.closingTurnID, status, nil)
 		}
+		for id, generation := range rt.runningSubagents {
+			if generation == launchID {
+				req.ChildStreamIDs = append(req.ChildStreamIDs, id)
+			}
+		}
+		slices.Sort(req.ChildStreamIDs)
 	}
 	return req
 }
@@ -558,6 +529,9 @@ func (rt *sessionRuntime) closingFinalizationLocked(launchID int64, status domai
 func (rt *sessionRuntime) clearClosingLocked(launchID int64, req domain.RuntimeFinalization) {
 	rt.clearDialogsLocked(launchID)
 	if req.ConfirmedLaunch != 0 {
+		for _, id := range req.ChildStreamIDs {
+			delete(rt.runningSubagents, id)
+		}
 		if rt.closingLaunchID == launchID {
 			rt.closingLaunchID = 0
 			rt.closingTurnID = ""

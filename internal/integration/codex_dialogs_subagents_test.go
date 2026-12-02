@@ -38,6 +38,21 @@ func writeNativeFormsAndChildren(writeFrame func(any), threadID string, requestI
 	})
 	item("item/completed", "wait-error", "wait", "failed", []string{"child-a", "child-b"}, map[string]map[string]string{})
 	writeFrame(map[string]any{
+		"method": "thread/started",
+		"params": map[string]any{"thread": map[string]any{"id": "child-c", "parentThreadId": threadID}},
+	})
+	writeFrame(map[string]any{
+		"method": "turn/completed",
+		"params": map[string]any{
+			"threadId": "child-c",
+			"turn":     map[string]any{"id": "child-c-turn", "status": "completed"},
+		},
+	})
+	item("item/completed", "spawn-c", "spawnAgent", "completed", []string{"child-c"}, map[string]map[string]string{})
+	item("item/completed", "resume-c", "resumeAgent", "completed", []string{"child-c"}, map[string]map[string]string{
+		"child-c": {"status": "running"},
+	})
+	writeFrame(map[string]any{
 		"id": "patch", "method": "item/fileChange/requestApproval",
 		"params": map[string]any{"threadId": threadID, "turnId": turnID, "itemId": "patch-1", "startedAtMs": 1, "reason": "Update report"},
 	})
@@ -108,6 +123,13 @@ func TestCodexNativeFormAndLiveSubagentStream(t *testing.T) {
 	if len(b) != 2 || b[0].Status != domain.StreamStatusRunning || b[1].Status != domain.StreamStatusFailed ||
 		b[1].FinishedAt == nil || b[1].ParentToolCallID != "spawn-b" || b[0].StartedAt != b[1].StartedAt {
 		t.Fatalf("live child-b must record its own failure, got %+v", b)
+	}
+	c := changes["child-c"]
+	if len(c) != 4 || c[0].Status != domain.StreamStatusRunning || c[1].Status != domain.StreamStatusCompleted ||
+		c[1].FinishedAt == nil || c[2].Status != domain.StreamStatusCompleted || c[2].FinishedAt == nil ||
+		!c[2].FinishedAt.Equal(*c[1].FinishedAt) || c[2].ParentToolCallID != "spawn-c" ||
+		c[3].Status != domain.StreamStatusRunning || c[3].FinishedAt != nil || c[3].ParentToolCallID != "spawn-c" {
+		t.Fatalf("late spawn receipt must only link the completed child until an explicit resume, got %+v", c)
 	}
 	if calls["spawn-a"].Status != domain.ToolCallStatusCompleted || calls["spawn-a"].ChildStreamID != "child-a" ||
 		calls["wait"].Status != domain.ToolCallStatusCompleted || calls["wait-error"].Status != domain.ToolCallStatusFailed {

@@ -432,6 +432,36 @@ func (e SessionEventsFrameType) Valid() bool {
 	}
 }
 
+// Defines values for SessionHistoryAckFrameType.
+const (
+	SessionHistoryAckFrameTypeSessionHistoryAck SessionHistoryAckFrameType = "session.history_ack"
+)
+
+// Valid indicates whether the value is a known member of the SessionHistoryAckFrameType enum.
+func (e SessionHistoryAckFrameType) Valid() bool {
+	switch e {
+	case SessionHistoryAckFrameTypeSessionHistoryAck:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for SessionHistoryFrameType.
+const (
+	SessionHistoryFrameTypeSessionHistory SessionHistoryFrameType = "session.history"
+)
+
+// Valid indicates whether the value is a known member of the SessionHistoryFrameType enum.
+func (e SessionHistoryFrameType) Valid() bool {
+	switch e {
+	case SessionHistoryFrameTypeSessionHistory:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for SessionMutationAction.
 const (
 	SessionMutationActionProjectAttached SessionMutationAction = "project_attached"
@@ -1109,6 +1139,38 @@ type SessionEventsFrame struct {
 // SessionEventsFrameType defines model for SessionEventsFrame.Type.
 type SessionEventsFrameType string
 
+// SessionHistoryAckFrame defines model for SessionHistoryAckFrame.
+type SessionHistoryAckFrame struct {
+	Index int64                      `json:"index"`
+	SubId string                     `json:"subId"`
+	Type  SessionHistoryAckFrameType `json:"type"`
+}
+
+// SessionHistoryAckFrameType defines model for SessionHistoryAckFrame.Type.
+type SessionHistoryAckFrameType string
+
+// SessionHistoryFrame Ordered initial session data. The first page carries session metadata. Commit the cursor after the terminal page and acknowledge each accepted page.
+type SessionHistoryFrame struct {
+	BaseSeq   int64                   `json:"baseSeq"`
+	Dialogs   []Dialog                `json:"dialogs,omitempty"`
+	Done      bool                    `json:"done"`
+	Events    []StreamEvent           `json:"events,omitempty"`
+	Index     int64                   `json:"index"`
+	NodeEpoch string                  `json:"nodeEpoch"`
+	NodeId    string                  `json:"nodeId"`
+	Projects  []ProjectRef            `json:"projects,omitempty"`
+	Queue     []QueuedMessage         `json:"queue,omitempty"`
+	Seq       int64                   `json:"seq"`
+	Session   *Session                `json:"session,omitempty"`
+	SessionId string                  `json:"sessionId"`
+	Streams   []Stream                `json:"streams,omitempty"`
+	SubId     string                  `json:"subId"`
+	Type      SessionHistoryFrameType `json:"type"`
+}
+
+// SessionHistoryFrameType defines model for SessionHistoryFrame.Type.
+type SessionHistoryFrameType string
+
 // SessionMutationAction defines model for SessionMutationAction.
 type SessionMutationAction string
 
@@ -1271,12 +1333,13 @@ type SubmitInputResponse struct {
 
 // SubscribeSessionFrame defines model for SubscribeSessionFrame.
 type SubscribeSessionFrame struct {
-	AfterEpoch *string                   `json:"afterEpoch,omitempty"`
-	AfterSeq   *int64                    `json:"afterSeq,omitempty"`
-	NodeId     string                    `json:"nodeId"`
-	SessionId  string                    `json:"sessionId"`
-	SubId      string                    `json:"subId"`
-	Type       SubscribeSessionFrameType `json:"type"`
+	AfterEpoch   *string                   `json:"afterEpoch,omitempty"`
+	AfterSeq     *int64                    `json:"afterSeq,omitempty"`
+	HistoryPages *bool                     `json:"historyPages,omitempty"`
+	NodeId       string                    `json:"nodeId"`
+	SessionId    string                    `json:"sessionId"`
+	SubId        string                    `json:"subId"`
+	Type         SubscribeSessionFrameType `json:"type"`
 }
 
 // SubscribeSessionFrameType defines model for SubscribeSessionFrame.Type.
@@ -1931,6 +1994,40 @@ func (t *WSClientFrame) MergeUnsubscribeSessionFrame(v UnsubscribeSessionFrame) 
 	return err
 }
 
+// AsSessionHistoryAckFrame returns the union data inside the WSClientFrame as a SessionHistoryAckFrame
+func (t WSClientFrame) AsSessionHistoryAckFrame() (SessionHistoryAckFrame, error) {
+	var body SessionHistoryAckFrame
+	err := runtime.JSONUnmarshal(t.union, &body)
+	return body, err
+}
+
+// FromSessionHistoryAckFrame overwrites any union data inside the WSClientFrame as the provided SessionHistoryAckFrame
+func (t *WSClientFrame) FromSessionHistoryAckFrame(v SessionHistoryAckFrame) error {
+	b, err := runtime.JSONMarshal(v)
+	if err != nil {
+		return err
+	}
+	b, err = runtime.JSONMerge(b, []byte(`{"type":"session.history_ack"}`))
+	t.union = b
+	return err
+}
+
+// MergeSessionHistoryAckFrame performs a merge with any union data inside the WSClientFrame, using the provided SessionHistoryAckFrame
+func (t *WSClientFrame) MergeSessionHistoryAckFrame(v SessionHistoryAckFrame) error {
+	b, err := runtime.JSONMarshal(v)
+	if err != nil {
+		return err
+	}
+	b, err = runtime.JSONMerge(b, []byte(`{"type":"session.history_ack"}`))
+	if err != nil {
+		return err
+	}
+
+	merged, err := runtime.JSONMerge(t.union, b)
+	t.union = merged
+	return err
+}
+
 func (t WSClientFrame) Discriminator() (string, error) {
 	var discriminator struct {
 		Discriminator string `json:"type"`
@@ -1945,6 +2042,8 @@ func (t WSClientFrame) ValueByDiscriminator() (any, error) {
 		return nil, err
 	}
 	switch discriminator {
+	case "session.history_ack":
+		return t.AsSessionHistoryAckFrame()
 	case "subscribe.session":
 		return t.AsSubscribeSessionFrame()
 	case "subscribe.shell":
@@ -2102,6 +2201,40 @@ func (t *WSServerFrame) MergeSessionSnapshotFrame(v SessionSnapshotFrame) error 
 	return err
 }
 
+// AsSessionHistoryFrame returns the union data inside the WSServerFrame as a SessionHistoryFrame
+func (t WSServerFrame) AsSessionHistoryFrame() (SessionHistoryFrame, error) {
+	var body SessionHistoryFrame
+	err := runtime.JSONUnmarshal(t.union, &body)
+	return body, err
+}
+
+// FromSessionHistoryFrame overwrites any union data inside the WSServerFrame as the provided SessionHistoryFrame
+func (t *WSServerFrame) FromSessionHistoryFrame(v SessionHistoryFrame) error {
+	b, err := runtime.JSONMarshal(v)
+	if err != nil {
+		return err
+	}
+	b, err = runtime.JSONMerge(b, []byte(`{"type":"session.history"}`))
+	t.union = b
+	return err
+}
+
+// MergeSessionHistoryFrame performs a merge with any union data inside the WSServerFrame, using the provided SessionHistoryFrame
+func (t *WSServerFrame) MergeSessionHistoryFrame(v SessionHistoryFrame) error {
+	b, err := runtime.JSONMarshal(v)
+	if err != nil {
+		return err
+	}
+	b, err = runtime.JSONMerge(b, []byte(`{"type":"session.history"}`))
+	if err != nil {
+		return err
+	}
+
+	merged, err := runtime.JSONMerge(t.union, b)
+	t.union = merged
+	return err
+}
+
 // AsSessionEventsFrame returns the union data inside the WSServerFrame as a SessionEventsFrame
 func (t WSServerFrame) AsSessionEventsFrame() (SessionEventsFrame, error) {
 	var body SessionEventsFrame
@@ -2222,6 +2355,8 @@ func (t WSServerFrame) ValueByDiscriminator() (any, error) {
 		return t.AsNodeStatusFrame()
 	case "session.events":
 		return t.AsSessionEventsFrame()
+	case "session.history":
+		return t.AsSessionHistoryFrame()
 	case "session.resync_required":
 		return t.AsSessionResyncRequiredFrame()
 	case "session.snapshot":
