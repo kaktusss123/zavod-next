@@ -14,7 +14,15 @@ var _ domain.HarnessDriver = (*Driver)(nil)
 
 // Driver implements domain.HarnessDriver for the Codex CLI app-server protocol.
 type Driver struct {
-	cfg Config
+	cfg            Config
+	closeTransport func(context.Context, *transport.JsonRpcStdioTransport) error
+}
+
+func (d *Driver) closeTr(ctx context.Context, tr *transport.JsonRpcStdioTransport) error {
+	if d.closeTransport != nil {
+		return d.closeTransport(ctx, tr)
+	}
+	return tr.Close(ctx)
 }
 
 // New constructs a Codex HarnessDriver with the provided configuration.
@@ -88,8 +96,11 @@ func (d *Driver) Start(
 
 	if err := d.handshake(initCtx, tr, sess, spec); err != nil {
 		closeCtx, closeCancel := context.WithTimeout(context.Background(), d.cfg.CloseGrace+time.Second)
-		_ = tr.Close(closeCtx)
+		closeErr := d.closeTr(closeCtx, tr)
 		closeCancel()
+		if closeErr != nil {
+			return nil, fmt.Errorf("codex handshake (%w); %w: %w", err, domain.ErrCloseFailed, closeErr)
+		}
 		return nil, err
 	}
 

@@ -14,7 +14,10 @@ import (
 	"github.com/kaktusss123/zavod-next/internal/driver/transport"
 )
 
-const maxToolOutputBytes = 128 * 1024
+const (
+	maxToolOutputBytes         = 128 * 1024
+	secretQuestionRejectionMsg = "secret Codex questions require a protected input surface"
+)
 
 func (s *Session) handleNotification(method string, params json.RawMessage) {
 	ctx := context.Background()
@@ -52,6 +55,19 @@ func (s *Session) handleServerRequest(req transport.IncomingRequest) {
 	_ = json.Unmarshal(req.Params, &hint)
 	streamID := s.streamIDForThread(hint.ThreadID)
 
+	if req.Method == "item/tool/requestUserInput" && hasSecretUserInputQuestion(req.Params) {
+		if err := s.sendSecretInputRejection(req.RawID); err != nil {
+			s.triggerBackgroundClose(fmt.Errorf("reject secret user input request: %w", err))
+			return
+		}
+		s.emitEvent(ctx, streamID, hint.TurnID, domain.StreamEventKindMessage, domain.MessageEventPayload{
+			Kind: domain.StreamEventKindMessage,
+			Role: "system",
+			Text: secretQuestionRejectionMsg,
+		})
+		return
+	}
+
 	dialogID := uuid.NewString()
 	kind, schema, payload := buildDialogSpec(req.Method, req.Params)
 
@@ -83,14 +99,86 @@ func (s *Session) handleServerRequest(req transport.IncomingRequest) {
 			}
 			s.eventMu.Unlock()
 
-			s.emitEvent(ctx, streamID, hint.TurnID, domain.StreamEventKindTurn, domain.TurnEventPayload{
-				Kind:         domain.StreamEventKindTurn,
-				Status:       domain.TurnStatusFailed,
-				ErrorCode:    "dialog_open_failed",
-				ErrorMessage: fmt.Sprintf("open dialog %s: %v", req.Method, err),
-			})
+			if refusalErr := s.sendNativeDialogRefusal(req, err); refusalErr != nil {
+				s.triggerBackgroundClose(fmt.Errorf("dialog %s open failed (%w) and native refusal failed (%w)", req.Method, err, refusalErr))
+			}
 		}
 	}
+}
+
+func (s *Session) dialogResponseTimeout() time.Duration {
+	if s.cfg.InterruptTimeout > 0 {
+		return s.cfg.InterruptTimeout
+	}
+	return 2 * time.Second
+}
+
+func (s *Session) sendSecretInputRejection(rawID json.RawMessage) error {
+	tr := s.tr.Load()
+	if tr == nil {
+		return transport.ErrTransportClosed
+	}
+	respCtx, cancel := context.WithTimeout(context.Background(), s.dialogResponseTimeout())
+	defer cancel()
+	_, err := tr.RespondError(respCtx, rawID, -32000, secretQuestionRejectionMsg, nil)
+	return err
+}
+
+func (s *Session) sendNativeDialogRefusal(req transport.IncomingRequest, openErr error) error {
+	tr := s.tr.Load()
+	if tr == nil {
+		return transport.ErrTransportClosed
+	}
+	respCtx, cancel := context.WithTimeout(context.Background(), s.dialogResponseTimeout())
+	defer cancel()
+
+	var err error
+	switch req.Method {
+	case "item/commandExecution/requestApproval", "item/fileChange/requestApproval":
+		_, err = tr.Respond(respCtx, req.RawID, map[string]any{"decision": "decline"}, nil)
+	case "execCommandApproval", "applyPatchApproval":
+		_, err = tr.Respond(respCtx, req.RawID, map[string]any{"decision": "abort"}, nil)
+	case "item/permissions/requestApproval":
+		_, err = tr.Respond(respCtx, req.RawID, map[string]any{
+			"permissions": map[string]any{},
+			"scope":       "turn",
+		}, nil)
+	default:
+		_, err = tr.RespondError(respCtx, req.RawID, -32000, fmt.Sprintf("unable to open dialog %s: %v", req.Method, openErr), nil)
+	}
+	return err
+}
+
+func (s *Session) triggerBackgroundClose(reason error) {
+	if reason != nil {
+		s.metaMu.Lock()
+		if s.closeReasonErr == nil {
+			s.closeReasonErr = reason
+		}
+		s.metaMu.Unlock()
+	}
+	go func() {
+		closeCtx, cancel := context.WithTimeout(context.Background(), s.cfg.CloseGrace+time.Second)
+		defer cancel()
+		_ = s.Close(closeCtx)
+	}()
+}
+
+func hasSecretUserInputQuestion(rawParams json.RawMessage) bool {
+	var req struct {
+		Questions []struct {
+			IsSecret bool `json:"isSecret"`
+		} `json:"questions"`
+	}
+	if err := json.Unmarshal(rawParams, &req); err != nil {
+		return false
+	}
+	for _, q := range req.Questions {
+		if q.IsSecret {
+			return true
+		}
+	}
+	return false
 }
 
 func (s *Session) handleFrameError(err error) {
@@ -108,6 +196,16 @@ func (s *Session) handleFrameError(err error) {
 func (s *Session) handleProcessExit(err error) {
 	if !s.started.Load() {
 		return
+	}
+	s.metaMu.RLock()
+	closeReason := s.closeReasonErr
+	s.metaMu.RUnlock()
+	if closeReason != nil {
+		if err == nil {
+			err = closeReason
+		} else {
+			err = fmt.Errorf("%w: %w", closeReason, err)
+		}
 	}
 	if s.sink != nil {
 		s.sink.OnProcessExit(context.Background(), s.spec.LaunchAttemptID, err)
@@ -379,6 +477,18 @@ func buildDialogSpec(method string, rawParams json.RawMessage) (string, json.Raw
 			json.RawMessage(`{"type":"object","required":["permissions","scope"],"properties":{"permissions":{"type":"object"},"scope":{"type":"string","enum":["turn","session"]}}}`),
 			payload
 
+	case "execCommandApproval", "applyPatchApproval":
+		var payloadObj map[string]any
+		if err := json.Unmarshal(payload, &payloadObj); err != nil || payloadObj == nil {
+			payloadObj = map[string]any{}
+		}
+		payloadObj["availableDecisions"] = []any{"approved", "approved_for_session", "abort"}
+		if normalizedPayload, err := json.Marshal(payloadObj); err == nil {
+			payload = normalizedPayload
+		}
+		schemaBytes := json.RawMessage(`{"type":"object","required":["decision"],"properties":{"decision":{"oneOf":[{"type":"string","enum":["approved","approved_for_session","abort"]},{"type":"object","required":["denied"],"additionalProperties":false,"properties":{"denied":{"type":"object","required":["rejection"],"additionalProperties":false,"properties":{"rejection":{"type":"string"}}}}}]}}}`)
+		return "confirm", schemaBytes, payload
+
 	default:
 		var payloadObj map[string]any
 		if err := json.Unmarshal(payload, &payloadObj); err != nil || payloadObj == nil {
@@ -447,13 +557,24 @@ func buildDialogResponse(dlg pendingDialog, answer []byte) (any, error) {
 	}
 
 	switch dlg.method {
-	case "item/commandExecution/requestApproval", "item/fileChange/requestApproval", "execCommandApproval", "applyPatchApproval":
+	case "item/commandExecution/requestApproval", "item/fileChange/requestApproval":
 		decision, ok := obj["decision"]
 		if !ok {
 			return nil, fmt.Errorf("%w: approval answer requires decision field", domain.ErrBadRequest)
 		}
 		avail := extractAvailableDecisionsFromRaw(dlg.params)
 		matched, err := matchApprovalDecision(decision, avail)
+		if err != nil {
+			return nil, err
+		}
+		return map[string]any{"decision": matched}, nil
+
+	case "execCommandApproval", "applyPatchApproval":
+		decision, ok := obj["decision"]
+		if !ok {
+			return nil, fmt.Errorf("%w: legacy approval answer requires decision field", domain.ErrBadRequest)
+		}
+		matched, err := matchLegacyReviewDecision(decision)
 		if err != nil {
 			return nil, err
 		}
@@ -468,6 +589,9 @@ func buildDialogResponse(dlg pendingDialog, answer []byte) (any, error) {
 		if !ok || (scope != "turn" && scope != "session") {
 			return nil, fmt.Errorf("%w: permissions answer requires scope \"turn\" or \"session\"", domain.ErrBadRequest)
 		}
+		if err := validatePermissionsSubset(dlg.params, perms); err != nil {
+			return nil, err
+		}
 		return map[string]any{
 			"permissions": perms,
 			"scope":       scope,
@@ -478,6 +602,112 @@ func buildDialogResponse(dlg pendingDialog, answer []byte) (any, error) {
 
 	default:
 		return obj, nil
+	}
+}
+
+func matchLegacyReviewDecision(decision any) (any, error) {
+	switch d := decision.(type) {
+	case string:
+		switch d {
+		case "approved", "approved_for_session", "abort":
+			return d, nil
+		default:
+			return nil, fmt.Errorf("%w: unsupported legacy review decision %q", domain.ErrBadRequest, d)
+		}
+	case map[string]any:
+		if len(d) != 1 {
+			return nil, fmt.Errorf("%w: unsupported legacy review decision object", domain.ErrBadRequest)
+		}
+		rawDenied, ok := d["denied"]
+		if !ok {
+			return nil, fmt.Errorf("%w: unsupported legacy review decision object", domain.ErrBadRequest)
+		}
+		deniedObj, ok := rawDenied.(map[string]any)
+		if !ok || deniedObj == nil || len(deniedObj) != 1 {
+			return nil, fmt.Errorf("%w: legacy denied decision requires object with rejection string", domain.ErrBadRequest)
+		}
+		rejection, ok := deniedObj["rejection"].(string)
+		if !ok {
+			return nil, fmt.Errorf("%w: legacy denied decision rejection must be a string", domain.ErrBadRequest)
+		}
+		return map[string]any{
+			"denied": map[string]any{
+				"rejection": rejection,
+			},
+		}, nil
+	default:
+		return nil, fmt.Errorf("%w: legacy review decision must be a string or denied object", domain.ErrBadRequest)
+	}
+}
+
+func validatePermissionsSubset(reqParams json.RawMessage, granted map[string]any) error {
+	if len(granted) == 0 {
+		return nil
+	}
+	var parsedReq struct {
+		Permissions map[string]any `json:"permissions"`
+	}
+	if err := json.Unmarshal(reqParams, &parsedReq); err != nil || parsedReq.Permissions == nil {
+		return fmt.Errorf("%w: requested permissions missing; only empty deny is allowed", domain.ErrBadRequest)
+	}
+	for k, gv := range granted {
+		if k != "network" && k != "fileSystem" {
+			return fmt.Errorf("%w: unsupported permission category %q", domain.ErrBadRequest, k)
+		}
+		rv, exists := parsedReq.Permissions[k]
+		if !exists {
+			return fmt.Errorf("%w: permission category %q was not requested", domain.ErrBadRequest, k)
+		}
+		if !isPermissionValueSubset(gv, rv) {
+			return fmt.Errorf("%w: granted %q permissions exceed requested scope", domain.ErrBadRequest, k)
+		}
+	}
+	return nil
+}
+
+func isPermissionValueSubset(granted, requested any) bool {
+	switch g := granted.(type) {
+	case map[string]any:
+		reqMap, ok := requested.(map[string]any)
+		if !ok || reqMap == nil {
+			return false
+		}
+		for k, gv := range g {
+			rv, exists := reqMap[k]
+			if !exists {
+				return false
+			}
+			if !isPermissionValueSubset(gv, rv) {
+				return false
+			}
+		}
+		return true
+	case []any:
+		reqSlice, ok := requested.([]any)
+		if !ok {
+			return false
+		}
+		for _, ge := range g {
+			found := false
+			for _, re := range reqSlice {
+				if reflect.DeepEqual(ge, re) {
+					found = true
+					break
+				}
+			}
+			if !found {
+				return false
+			}
+		}
+		return true
+	case bool:
+		reqBool, ok := requested.(bool)
+		if !ok {
+			return false
+		}
+		return !g || reqBool
+	default:
+		return reflect.DeepEqual(granted, requested)
 	}
 }
 

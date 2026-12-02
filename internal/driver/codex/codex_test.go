@@ -2,6 +2,7 @@ package codex_test
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"os"
@@ -694,9 +695,12 @@ func TestDialogsUUIDUniquenessAndStrictCodexProtocolValidation(t *testing.T) {
 	})
 }
 
-func TestOnDialogOpenFailureCleansUpPendingAndEmitsError(t *testing.T) {
+func TestOnDialogOpenFailureSendsNativeRefusalWithoutFalseTurnFailed(t *testing.T) {
 	dir := t.TempDir()
-	d := fakeDriver("dialogs_protocol", nil)
+	logPath := filepath.Join(dir, "refusals.log")
+	d := fakeDriver("dialog_open_refusals", map[string]string{
+		"ZAVOD_CODEX_LOG_FILE": logPath,
+	})
 	sink := newRecordingSink()
 	sink.dialogOpenErr = errors.New("db disk full")
 
@@ -713,16 +717,262 @@ func TestOnDialogOpenFailureCleansUpPendingAndEmitsError(t *testing.T) {
 		t.Fatalf("SendInput failed: %+v", out)
 	}
 
+	// All four server requests must receive safe native refusals on stdin without hanging Codex.
 	waitUntil(t, 2*time.Second, func() bool {
+		raw, _ := os.ReadFile(logPath)
+		s := string(raw)
+		return strings.Contains(s, `"id":201,"result":{"decision":"decline"}`) &&
+			strings.Contains(s, `"id":202,"result":{"decision":"abort"}`) &&
+			strings.Contains(s, `"id":203,"result":{"permissions":{},"scope":"turn"}`) &&
+			strings.Contains(s, `"id":204,"error":{"code":-32000`)
+	})
+
+	// Must NOT emit a false TurnStatusFailed while the process is still alive.
+	sink.mu.Lock()
+	events := append([]domain.NewStreamEvent(nil), sink.events...)
+	sink.mu.Unlock()
+	for _, ev := range events {
+		if ev.Kind == domain.StreamEventKindTurn && strings.Contains(string(ev.PayloadJSON), `"status":"failed"`) {
+			t.Fatalf("unexpected false TurnStatusFailed on OnDialogOpen error: %s", string(ev.PayloadJSON))
+		}
+	}
+}
+
+func TestOnDialogOpenRefusalFailureClosesWedgedSession(t *testing.T) {
+	dir := t.TempDir()
+	releasePath := filepath.Join(dir, "emit_dialog.go")
+	d := fakeDriver("stall_stdin_after_turn_start", map[string]string{
+		"ZAVOD_CODEX_RELEASE_FILE": releasePath,
+	})
+	sink := newRecordingSink()
+	sink.dialogOpenErr = errors.New("sqlite locked")
+
+	sess, err := d.Start(context.Background(), domain.LaunchSpec{
+		SessionID: "s-refuse-close", LaunchAttemptID: 11, WorkspaceDir: dir,
+	}, nil, sink)
+	if err != nil {
+		t.Fatalf("Start failed: %v", err)
+	}
+	defer func() { _ = sess.Close(context.Background()) }()
+
+	if out := sess.SendInput(context.Background(), domain.TurnInput{Text: "start"}, domain.DeliveryGuard{}); out.State != domain.DeliveryStateDelivered {
+		t.Fatalf("SendInput failed: %+v", out)
+	}
+
+	// Stall stdin with a 1 MiB steer so the native dialog refusal cannot be written.
+	steerDone := make(chan domain.DeliveryOutcome, 1)
+	go func() {
+		steerDone <- sess.Steer(context.Background(), domain.TurnInput{Text: strings.Repeat("s", 1024*1024)}, domain.DeliveryGuard{})
+	}()
+	time.Sleep(50 * time.Millisecond)
+
+	// Trigger the fake server to emit an approval request while stdin is wedged.
+	if err := os.WriteFile(releasePath, []byte("go"), 0o600); err != nil {
+		t.Fatalf("write release file: %v", err)
+	}
+
+	// Background Close must terminate the process and surface the failure via OnProcessExit.
+	waitUntil(t, 3*time.Second, func() bool {
 		sink.mu.Lock()
 		defer sink.mu.Unlock()
+		return sink.exitCalled
+	})
+
+	sink.mu.Lock()
+	exitErr := sink.exitErr
+	events := append([]domain.NewStreamEvent(nil), sink.events...)
+	sink.mu.Unlock()
+
+	if exitErr == nil || !strings.Contains(exitErr.Error(), "native refusal failed") {
+		t.Fatalf("expected OnProcessExit to receive refusal failure error, got %v", exitErr)
+	}
+	for _, ev := range events {
+		if ev.Kind == domain.StreamEventKindTurn && strings.Contains(string(ev.PayloadJSON), `"status":"failed"`) {
+			t.Fatalf("unexpected false TurnStatusFailed while closing wedged session: %s", string(ev.PayloadJSON))
+		}
+	}
+
+	select {
+	case out := <-steerDone:
+		if out.State != domain.DeliveryStateUncertain {
+			t.Fatalf("expected wedged Steer to unblock as Uncertain, got %+v", out)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatalf("wedged Steer did not unblock after background Close")
+	}
+}
+
+func TestLegacyReviewDecisionsPermissionsSubsetAndSecretBlocking(t *testing.T) {
+	dir := t.TempDir()
+	logPath := filepath.Join(dir, "legacy_secret.log")
+	d := fakeDriver("legacy_and_secret_dialogs", map[string]string{
+		"ZAVOD_CODEX_LOG_FILE": logPath,
+	})
+	sink := newRecordingSink()
+
+	sess, err := d.Start(context.Background(), domain.LaunchSpec{
+		SessionID: "s-legacy-secret", LaunchAttemptID: 1, WorkspaceDir: dir,
+	}, nil, sink)
+	if err != nil {
+		t.Fatalf("Start failed: %v", err)
+	}
+	defer func() { _ = sess.Close(context.Background()) }()
+
+	out := sess.SendInput(context.Background(), domain.TurnInput{Text: "trigger dialogs"}, domain.DeliveryGuard{})
+	if out.State != domain.DeliveryStateDelivered {
+		t.Fatalf("SendInput failed: %+v", out)
+	}
+
+	// 5 non-secret dialogs should open; the 6th (isSecret:true) must be rejected natively without OnDialogOpen.
+	waitUntil(t, 3*time.Second, func() bool {
+		sink.mu.Lock()
+		defer sink.mu.Unlock()
+		if len(sink.dialogs) < 5 {
+			return false
+		}
 		for _, ev := range sink.events {
-			if ev.Kind == domain.StreamEventKindTurn && strings.Contains(string(ev.PayloadJSON), `"dialog_open_failed"`) {
+			if ev.Kind == domain.StreamEventKindMessage && strings.Contains(string(ev.PayloadJSON), "protected input surface") {
 				return true
 			}
 		}
 		return false
 	})
+
+	sink.mu.Lock()
+	dlgs := append([]domain.Dialog(nil), sink.dialogs...)
+	sink.mu.Unlock()
+
+	if len(dlgs) != 5 {
+		t.Fatalf("expected exactly 5 dialogs (isSecret must not call OnDialogOpen), got %d", len(dlgs))
+	}
+
+	dlgExec1 := dlgs[0]
+	dlgPatch := dlgs[1]
+	dlgExec2 := dlgs[2]
+	dlgPermSub := dlgs[3]
+	dlgPermDeny := dlgs[4]
+
+	// Legacy execCommandApproval must NOT advertise v2 accept/decline and must reject v2 decisions.
+	if strings.Contains(string(dlgExec1.PayloadJSON), `"accept"`) {
+		t.Fatalf("legacy dialog must not inject v2 accept decision: %s", string(dlgExec1.PayloadJSON))
+	}
+	for _, bad := range []string{
+		`{"decision":"accept"}`,
+		`{"decision":"decline"}`,
+		`{"decision":"acceptForSession"}`,
+		`{"decision":{"denied":{}}}`,
+		`{"decision":{"denied":{"rejection":123}}}`,
+		`{"decision":{"denied":{"rejection":"no","extra":true}}}`,
+	} {
+		res := sess.RespondDialog(context.Background(), dlgExec1.RequestID, []byte(bad), domain.DeliveryGuard{})
+		if res.State != domain.DeliveryStateNotSent || !errors.Is(res.Err, domain.ErrBadRequest) {
+			t.Fatalf("expected NotSent+ErrBadRequest for legacy decision %s, got %+v", bad, res)
+		}
+	}
+	if res := sess.RespondDialog(context.Background(), dlgExec1.RequestID, []byte(`{"decision":"approved"}`), domain.DeliveryGuard{}); res.State != domain.DeliveryStateDelivered {
+		t.Fatalf("expected legacy approved Delivered, got %+v", res)
+	}
+	if res := sess.RespondDialog(context.Background(), dlgPatch.RequestID, []byte(`{"decision":{"denied":{"rejection":"unsafe patch"}}}`), domain.DeliveryGuard{}); res.State != domain.DeliveryStateDelivered {
+		t.Fatalf("expected legacy denied object Delivered, got %+v", res)
+	}
+	if res := sess.RespondDialog(context.Background(), dlgExec2.RequestID, []byte(`{"decision":"abort"}`), domain.DeliveryGuard{}); res.State != domain.DeliveryStateDelivered {
+		t.Fatalf("expected legacy abort Delivered, got %+v", res)
+	}
+
+	// Permissions validation: reject unknown keys, unrequested categories, or supersets.
+	for _, bad := range []string{
+		`{"permissions":{"other":{"enabled":true}},"scope":"turn"}`,
+		`{"permissions":{"fileSystem":{"read":["/repo/a","/etc/passwd"]}},"scope":"turn"}`,
+		`{"permissions":{"fileSystem":{"write":["/repo/a"]}},"scope":"turn"}`,
+		`{"permissions":{"network":{"enabled":true,"extra":true}},"scope":"turn"}`,
+	} {
+		res := sess.RespondDialog(context.Background(), dlgPermSub.RequestID, []byte(bad), domain.DeliveryGuard{})
+		if res.State != domain.DeliveryStateNotSent || !errors.Is(res.Err, domain.ErrBadRequest) {
+			t.Fatalf("expected NotSent+ErrBadRequest for excessive permissions %s, got %+v", bad, res)
+		}
+	}
+	// Strict subset of requested permissions must succeed.
+	if res := sess.RespondDialog(context.Background(), dlgPermSub.RequestID, []byte(`{"permissions":{"fileSystem":{"read":["/repo/a"]}},"scope":"turn"}`), domain.DeliveryGuard{}); res.State != domain.DeliveryStateDelivered {
+		t.Fatalf("expected subset permissions Delivered, got %+v", res)
+	}
+	// Empty {} permissions object (explicit deny) must succeed.
+	if res := sess.RespondDialog(context.Background(), dlgPermDeny.RequestID, []byte(`{"permissions":{},"scope":"turn"}`), domain.DeliveryGuard{}); res.State != domain.DeliveryStateDelivered {
+		t.Fatalf("expected empty permissions deny Delivered, got %+v", res)
+	}
+
+	// Verify exact wire frames including native -32000 error for secret requestUserInput (id 106).
+	waitUntil(t, 2*time.Second, func() bool {
+		raw, _ := os.ReadFile(logPath)
+		s := string(raw)
+		return strings.Contains(s, `"id":101,"result":{"decision":"approved"}`) &&
+			strings.Contains(s, `"id":102,"result":{"decision":{"denied":{"rejection":"unsafe patch"}}}`) &&
+			strings.Contains(s, `"id":103,"result":{"decision":"abort"}`) &&
+			strings.Contains(s, `"id":104,"result":{"permissions":{"fileSystem":{"read":["/repo/a"]}},"scope":"turn"}`) &&
+			strings.Contains(s, `"id":105,"result":{"permissions":{},"scope":"turn"}`) &&
+			strings.Contains(s, `"id":106,"error":{"code":-32000,"message":"secret Codex questions require a protected input surface"}`)
+	})
+}
+
+func TestStopTurnDoesNotHangOnStalled1MiBWriteWithKnownTurnID(t *testing.T) {
+	dir := t.TempDir()
+	d := fakeDriver("stall_stdin_after_turn_start", nil)
+	sink := newRecordingSink()
+
+	sess, err := d.Start(context.Background(), domain.LaunchSpec{
+		SessionID: "s-write-sem", LaunchAttemptID: 1, WorkspaceDir: dir,
+	}, nil, sink)
+	if err != nil {
+		t.Fatalf("Start failed: %v", err)
+	}
+	defer func() { _ = sess.Close(context.Background()) }()
+
+	// Establish active turnId ("turn-known-1") before stdin stalls.
+	if out := sess.SendInput(context.Background(), domain.TurnInput{Text: "begin"}, domain.DeliveryGuard{}); out.State != domain.DeliveryStateDelivered {
+		t.Fatalf("initial SendInput failed: %+v", out)
+	}
+
+	// Stall stdin write with a 1 MiB Steer frame holding writeSem.
+	steerDone := make(chan domain.DeliveryOutcome, 1)
+	go func() {
+		steerDone <- sess.Steer(context.Background(), domain.TurnInput{
+			Text: strings.Repeat("a", 1024*1024),
+		}, domain.DeliveryGuard{})
+	}()
+	time.Sleep(50 * time.Millisecond)
+
+	// StopTurn(100ms) attempts turn/interrupt for turn-known-1; it must exit at ~100ms
+	// rather than blocking forever on writeSem.
+	stopStart := time.Now()
+	stopCtx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+	stopErr := sess.StopTurn(stopCtx)
+	elapsed := time.Since(stopStart)
+	if !errors.Is(stopErr, context.DeadlineExceeded) {
+		t.Fatalf("expected DeadlineExceeded from StopTurn(100ms), got %v", stopErr)
+	}
+	if elapsed < 70*time.Millisecond || elapsed > 500*time.Millisecond {
+		t.Fatalf("expected StopTurn(100ms) to finish in ~100ms, took %v", elapsed)
+	}
+
+	// Escalating to Close must immediately kill the process and unblock the stalled Steer.
+	closeStart := time.Now()
+	closeCtx, closeCancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+	defer closeCancel()
+	if err := sess.Close(closeCtx); err != nil {
+		t.Fatalf("Close failed after StopTurn timeout: %v", err)
+	}
+	if closeElapsed := time.Since(closeStart); closeElapsed > 500*time.Millisecond {
+		t.Fatalf("Close took too long: %v", closeElapsed)
+	}
+
+	select {
+	case out := <-steerDone:
+		if out.State != domain.DeliveryStateUncertain {
+			t.Fatalf("expected stalled Steer to unblock as Uncertain, got %+v", out)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatalf("stalled Steer hung after Close")
+	}
 }
 
 func TestCanonicalTurnIDMappingAcrossAllEvents(t *testing.T) {
@@ -787,7 +1037,7 @@ func TestCanonicalTurnIDMappingAcrossAllEvents(t *testing.T) {
 	}
 }
 
-func TestLocalImageAttachmentPathValidation(t *testing.T) {
+func TestImageAttachmentsUseVerifiedDataURLAndRejectInvalid(t *testing.T) {
 	dir := t.TempDir()
 	outsideDir := t.TempDir()
 	logPath := filepath.Join(dir, "att.log")
@@ -796,16 +1046,16 @@ func TestLocalImageAttachmentPathValidation(t *testing.T) {
 	if err := os.MkdirAll(uploadsDir, 0o700); err != nil {
 		t.Fatalf("mkdir uploads: %v", err)
 	}
-	validImg := filepath.Join(uploadsDir, "ok.png")
-	if err := os.WriteFile(validImg, []byte("pngdata"), 0o600); err != nil {
-		t.Fatalf("write valid image: %v", err)
+	validPNG := []byte{
+		0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A,
+		0x00, 0x00, 0x00, 0x0D, 'I', 'H', 'D', 'R',
 	}
-	outsideFile := filepath.Join(outsideDir, "secret.png")
+	outsideFile := filepath.Join(outsideDir, "secret.txt")
 	if err := os.WriteFile(outsideFile, []byte("secret"), 0o600); err != nil {
 		t.Fatalf("write outside file: %v", err)
 	}
-	symlinkImg := filepath.Join(uploadsDir, "escape.png")
-	if err := os.Symlink(outsideFile, symlinkImg); err != nil {
+	symlinkFile := filepath.Join(uploadsDir, "escape.txt")
+	if err := os.Symlink(outsideFile, symlinkFile); err != nil {
 		t.Fatalf("create symlink: %v", err)
 	}
 
@@ -825,26 +1075,33 @@ func TestLocalImageAttachmentPathValidation(t *testing.T) {
 		t.Fatalf("read log before invalid attachments: %v", err)
 	}
 
-	for _, badPath := range []string{
-		"/etc/passwd",
-		"../secret.png",
-		"uploads/../secret.png",
-		"other/ok.png",
-		"uploads/does-not-exist.png",
-		"uploads/escape.png",
-	} {
+	badAttachments := []domain.AttachmentRef{
+		// Image without verified bytes in Data.
+		{RelativePath: "uploads/ok.png", MimeType: "image/png"},
+		// Image with non-image text bytes in Data.
+		{RelativePath: "uploads/fake.png", MimeType: "image/png", Data: []byte("plain text pretending to be png")},
+		// Image with path traversal even when bytes are valid PNG.
+		{RelativePath: "../secret.png", MimeType: "image/png", Data: validPNG},
+		// Non-image invalid paths & symlink escape.
+		{RelativePath: "/etc/passwd", MimeType: "text/plain"},
+		{RelativePath: "../secret.txt", MimeType: "text/plain"},
+		{RelativePath: "uploads/../secret.txt", MimeType: "text/plain"},
+		{RelativePath: "other/ok.txt", MimeType: "text/plain"},
+		{RelativePath: "uploads/does-not-exist.txt", MimeType: "text/plain"},
+		{RelativePath: "uploads/escape.txt", MimeType: "text/plain"},
+	}
+
+	for _, badAtt := range badAttachments {
 		out := sess.SendInput(context.Background(), domain.TurnInput{
-			TurnID: "t-bad",
-			Text:   "check image",
-			Attachments: []domain.AttachmentRef{
-				{RelativePath: badPath, MimeType: "image/png"},
-			},
+			TurnID:      "t-bad",
+			Text:        "check attachment",
+			Attachments: []domain.AttachmentRef{badAtt},
 		}, domain.DeliveryGuard{})
 		if out.State != domain.DeliveryStateNotSent {
-			t.Fatalf("path %q: expected DeliveryStateNotSent, got %+v", badPath, out)
+			t.Fatalf("att %+v: expected DeliveryStateNotSent, got %+v", badAtt, out)
 		}
 		if !errors.Is(out.Err, domain.ErrForbidden) {
-			t.Fatalf("path %q: expected ErrForbidden, got %v", badPath, out.Err)
+			t.Fatalf("att %+v: expected ErrForbidden, got %v", badAtt, out.Err)
 		}
 	}
 
@@ -857,34 +1114,37 @@ func TestLocalImageAttachmentPathValidation(t *testing.T) {
 		t.Fatalf("rejected attachment wrote bytes to stdin: %q", string(afterBadBytes[len(beforeBytes):]))
 	}
 
-	// Valid upload inside workspaceDir/uploads/ succeeds and emits localImage.
+	// Valid image/png with verified bytes in Data succeeds and emits type="image" data URL (NO localImage).
 	okOut := sess.SendInput(context.Background(), domain.TurnInput{
 		TurnID: "t-ok",
 		Text:   "check valid image",
 		Attachments: []domain.AttachmentRef{
-			{RelativePath: "uploads/ok.png", MimeType: "image/png"},
+			{RelativePath: "uploads/ok.png", MimeType: "image/png", Data: validPNG},
 		},
 	}, domain.DeliveryGuard{})
 	if okOut.State != domain.DeliveryStateDelivered {
-		t.Fatalf("expected valid upload Delivered, got %+v", okOut)
+		t.Fatalf("expected valid image attachment Delivered, got %+v", okOut)
 	}
 
-	// Steer must also enforce F16 validation before writing to stdin.
+	// Steer must also enforce verified image byte validation before writing to stdin.
 	steerBad := sess.Steer(context.Background(), domain.TurnInput{
 		TurnID: "t-steer-bad",
-		Text:   "steer with traversal",
+		Text:   "steer with unverified image",
 		Attachments: []domain.AttachmentRef{
-			{RelativePath: "../secret.png", MimeType: "image/png"},
+			{RelativePath: "uploads/ok.png", MimeType: "image/png", Data: []byte("not an image")},
 		},
 	}, domain.DeliveryGuard{})
 	if steerBad.State != domain.DeliveryStateNotSent || !errors.Is(steerBad.Err, domain.ErrForbidden) {
-		t.Fatalf("expected Steer to reject invalid attachment with NotSent+ErrForbidden, got %+v", steerBad)
+		t.Fatalf("expected Steer to reject invalid image attachment with NotSent+ErrForbidden, got %+v", steerBad)
 	}
 
+	wantURL := "data:image/png;base64," + base64.StdEncoding.EncodeToString(validPNG)
 	waitUntil(t, 2*time.Second, func() bool {
 		raw, _ := os.ReadFile(logPath)
-		return strings.Contains(string(raw), `"type":"localImage"`) &&
-			strings.Contains(string(raw), validImg)
+		s := string(raw)
+		return strings.Contains(s, `"type":"image"`) &&
+			strings.Contains(s, `"url":"`+wantURL+`"`) &&
+			!strings.Contains(s, `"localImage"`)
 	})
 }
 

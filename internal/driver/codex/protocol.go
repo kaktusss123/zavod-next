@@ -1,8 +1,10 @@
 package codex
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"os"
 	"path"
 	"path/filepath"
@@ -71,7 +73,7 @@ type userInput struct {
 	Type         string `json:"type"`
 	Text         string `json:"text,omitempty"`
 	TextElements []any  `json:"text_elements,omitempty"`
-	Path         string `json:"path,omitempty"`
+	URL          string `json:"url,omitempty"`
 }
 
 type sandboxPolicy struct {
@@ -280,6 +282,27 @@ func buildUserInputs(input domain.TurnInput, workspaceDir string) ([]userInput, 
 	}()
 
 	for _, att := range input.Attachments {
+		if strings.HasPrefix(strings.ToLower(strings.TrimSpace(att.MimeType)), "image/") {
+			if att.RelativePath != "" {
+				if _, err := validateAttachmentRelativePath(att.RelativePath); err != nil {
+					return nil, err
+				}
+			}
+			if len(att.Data) == 0 {
+				return nil, fmt.Errorf("%w: image attachment %q missing verified image bytes", domain.ErrForbidden, att.RelativePath)
+			}
+			detectedMime := http.DetectContentType(att.Data)
+			mediaType := strings.TrimSpace(strings.Split(detectedMime, ";")[0])
+			if !strings.HasPrefix(strings.ToLower(mediaType), "image/") {
+				return nil, fmt.Errorf("%w: image attachment %q content type %q is not an image", domain.ErrForbidden, att.RelativePath, detectedMime)
+			}
+			items = append(items, userInput{
+				Type: "image",
+				URL:  "data:" + mediaType + ";base64," + base64.StdEncoding.EncodeToString(att.Data),
+			})
+			continue
+		}
+
 		if att.RelativePath == "" {
 			continue
 		}
@@ -303,18 +326,11 @@ func buildUserInputs(input domain.TurnInput, workspaceDir string) ([]userInput, 
 		}
 
 		absPath := filepath.Join(workspaceDir, filepath.FromSlash(cleaned))
-		if strings.HasPrefix(strings.ToLower(att.MimeType), "image/") {
-			items = append(items, userInput{
-				Type: "localImage",
-				Path: absPath,
-			})
-		} else {
-			items = append(items, userInput{
-				Type:         "text",
-				Text:         "[Attachment: " + absPath + "]",
-				TextElements: []any{},
-			})
-		}
+		items = append(items, userInput{
+			Type:         "text",
+			Text:         "[Attachment: " + absPath + "]",
+			TextElements: []any{},
+		})
 	}
 	return items, nil
 }

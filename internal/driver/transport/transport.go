@@ -91,7 +91,7 @@ type JsonRpcStdioTransport struct {
 	onStderr        func(line string)
 	onExit          func(err error)
 
-	writeMu        sync.Mutex
+	writeSem       chan struct{}
 	closing        atomic.Bool
 	closeCh        chan struct{}
 	closeChOnce    sync.Once
@@ -195,7 +195,7 @@ func Start(_ context.Context, cfg Config) (*JsonRpcStdioTransport, error) {
 	pgid := resolvePGID(pid)
 	procIdentity := ProcessIdentity(pid)
 
-	// F1.1: Run OnSpawned synchronously right after cmd.Start() and BEFORE any protocol traffic.
+	// Run OnSpawned synchronously right after cmd.Start() and BEFORE any protocol traffic.
 	if cfg.OnSpawned != nil {
 		lease := domain.RuntimeLease{
 			SessionID:       cfg.SessionID,
@@ -208,13 +208,36 @@ func Start(_ context.Context, cfg Config) (*JsonRpcStdioTransport, error) {
 		if cbErr := cfg.OnSpawned(lease); cbErr != nil {
 			_ = stdin.Close()
 			watchdog.closeParent()
-			_ = signalProcessGroup(pgid, syscall.SIGKILL)
+			killErr := signalProcessGroup(pgid, syscall.SIGKILL)
 			_ = stdout.Close()
 			_ = stderr.Close()
-			_ = cmd.Wait()
-			return nil, cbErr
+
+			waitDone := make(chan struct{})
+			go func() {
+				_ = cmd.Wait()
+				close(waitDone)
+			}()
+
+			timer := time.NewTimer(closeGrace + time.Second)
+			defer timer.Stop()
+
+			select {
+			case <-waitDone:
+				if killErr != nil {
+					return nil, fmt.Errorf("onSpawned (%w); %w: %w", cbErr, domain.ErrCloseFailed, killErr)
+				}
+				return nil, cbErr
+			case <-timer.C:
+				if killErr != nil {
+					return nil, fmt.Errorf("onSpawned (%w); %w: kill=%w; timed out waiting for pid %d exit", cbErr, domain.ErrCloseFailed, killErr, pid)
+				}
+				return nil, fmt.Errorf("onSpawned (%w); %w: timed out waiting for pid %d exit", cbErr, domain.ErrCloseFailed, pid)
+			}
 		}
 	}
+
+	writeSem := make(chan struct{}, 1)
+	writeSem <- struct{}{}
 
 	t := &JsonRpcStdioTransport{
 		cmd:             cmd,
@@ -231,6 +254,7 @@ func Start(_ context.Context, cfg Config) (*JsonRpcStdioTransport, error) {
 		onFrameError:    cfg.OnFrameError,
 		onStderr:        cfg.OnStderr,
 		onExit:          cfg.OnExit,
+		writeSem:        writeSem,
 		closeCh:         make(chan struct{}),
 		pending:         make(map[string]chan rpcResponse),
 		doneCh:          make(chan struct{}),
@@ -261,8 +285,8 @@ func (t *JsonRpcStdioTransport) RecentStderr() string {
 	return strings.TrimSpace(t.stderrBuf.String())
 }
 
-// WriteFrame writes a single NDJSON frame to stdin while holding writeMu.
-// F1.2: beforeWrite runs synchronously under writeMu immediately before stdin.Write.
+// WriteFrame writes a single NDJSON frame to stdin while holding the write semaphore.
+// beforeWrite runs synchronously while holding writeSem immediately before stdin.Write.
 // If beforeWrite returns an error, zero bytes are written and (false, err) is returned.
 func (t *JsonRpcStdioTransport) WriteFrame(ctx context.Context, frame []byte, beforeWrite func() error) (bool, error) {
 	trimmed := bytes.TrimRight(frame, "\r\n")
@@ -283,8 +307,16 @@ func (t *JsonRpcStdioTransport) WriteFrame(ctx context.Context, frame []byte, be
 	copy(payload, trimmed)
 	payload[len(trimmed)] = '\n'
 
-	t.writeMu.Lock()
-	defer t.writeMu.Unlock()
+	select {
+	case <-t.writeSem:
+		defer func() { t.writeSem <- struct{}{} }()
+	case <-ctx.Done():
+		return false, ctx.Err()
+	case <-t.closeCh:
+		return false, t.closedOrExitErr()
+	case <-t.doneCh:
+		return false, t.closedOrExitErr()
+	}
 
 	if t.closing.Load() || t.hasExited() {
 		return false, t.closedOrExitErr()
@@ -322,6 +354,9 @@ func (t *JsonRpcStdioTransport) WriteFrame(ctx context.Context, frame []byte, be
 				interruptedByCtx.Store(true)
 				_ = dl.SetWriteDeadline(time.Now())
 			case <-t.closeCh:
+				interruptedByClose.Store(true)
+				_ = dl.SetWriteDeadline(time.Now())
+			case <-t.doneCh:
 				interruptedByClose.Store(true)
 				_ = dl.SetWriteDeadline(time.Now())
 			}
@@ -421,6 +456,28 @@ func (t *JsonRpcStdioTransport) Respond(ctx context.Context, rawID json.RawMessa
 	})
 	if err != nil {
 		return false, fmt.Errorf("marshal response: %w", err)
+	}
+	return t.WriteFrame(ctx, raw, beforeWrite)
+}
+
+// RespondError sends a JSON-RPC 2.0 error response to a server-initiated request.
+func (t *JsonRpcStdioTransport) RespondError(
+	ctx context.Context,
+	rawID json.RawMessage,
+	code int,
+	message string,
+	beforeWrite func() error,
+) (bool, error) {
+	raw, err := json.Marshal(outgoingResponse{
+		JSONRPC: "2.0",
+		ID:      rawID,
+		Error: &RPCError{
+			Code:    code,
+			Message: message,
+		},
+	})
+	if err != nil {
+		return false, fmt.Errorf("marshal error response: %w", err)
 	}
 	return t.WriteFrame(ctx, raw, beforeWrite)
 }

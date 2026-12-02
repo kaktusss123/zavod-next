@@ -5,7 +5,9 @@ import (
 	"context"
 	"encoding/json"
 	"os"
+	"os/signal"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -231,7 +233,7 @@ func handleFakeTurnStart(
 			"id":     req.ID,
 			"result": map[string]any{"turn": map[string]any{"id": turnID, "status": "inProgress"}},
 		})
-		// Two server requests with identical JSON-RPC id: 1 (F8 UUID uniqueness test).
+		// Two server requests with identical JSON-RPC id: 1 to verify per-dialog UUID uniqueness.
 		writeFrame(map[string]any{
 			"id":     1,
 			"method": "item/commandExecution/requestApproval",
@@ -289,6 +291,147 @@ func handleFakeTurnStart(
 				},
 			},
 		})
+
+	case "legacy_and_secret_dialogs":
+		turnID := "turn-legacy-1"
+		writeFrame(map[string]any{
+			"id":     req.ID,
+			"result": map[string]any{"turn": map[string]any{"id": turnID, "status": "inProgress"}},
+		})
+		writeFrame(map[string]any{
+			"id":     101,
+			"method": "execCommandApproval",
+			"params": map[string]any{
+				"threadId": threadID,
+				"turnId":   turnID,
+				"command":  []string{"git", "push"},
+			},
+		})
+		writeFrame(map[string]any{
+			"id":     102,
+			"method": "applyPatchApproval",
+			"params": map[string]any{
+				"threadId": threadID,
+				"turnId":   turnID,
+				"changes":  map[string]any{},
+			},
+		})
+		writeFrame(map[string]any{
+			"id":     103,
+			"method": "execCommandApproval",
+			"params": map[string]any{
+				"threadId": threadID,
+				"turnId":   turnID,
+				"command":  []string{"rm", "-rf", "tmp"},
+			},
+		})
+		writeFrame(map[string]any{
+			"id":     104,
+			"method": "item/permissions/requestApproval",
+			"params": map[string]any{
+				"threadId": threadID,
+				"turnId":   turnID,
+				"itemId":   "perm-sub",
+				"permissions": map[string]any{
+					"network":    map[string]any{"enabled": true},
+					"fileSystem": map[string]any{"read": []string{"/repo/a", "/repo/b"}},
+				},
+			},
+		})
+		writeFrame(map[string]any{
+			"id":     105,
+			"method": "item/permissions/requestApproval",
+			"params": map[string]any{
+				"threadId": threadID,
+				"turnId":   turnID,
+				"itemId":   "perm-deny",
+				"permissions": map[string]any{
+					"network": map[string]any{"enabled": true},
+				},
+			},
+		})
+		writeFrame(map[string]any{
+			"id":     106,
+			"method": "item/tool/requestUserInput",
+			"params": map[string]any{
+				"threadId": threadID,
+				"turnId":   turnID,
+				"itemId":   "ui-secret",
+				"questions": []any{
+					map[string]any{"id": "api_key", "question": "Enter API token", "isSecret": true},
+				},
+			},
+		})
+
+	case "dialog_open_refusals":
+		turnID := "turn-refuse-1"
+		writeFrame(map[string]any{
+			"id":     req.ID,
+			"result": map[string]any{"turn": map[string]any{"id": turnID, "status": "inProgress"}},
+		})
+		writeFrame(map[string]any{
+			"id":     201,
+			"method": "item/commandExecution/requestApproval",
+			"params": map[string]any{"threadId": threadID, "turnId": turnID, "itemId": "cmd-r"},
+		})
+		writeFrame(map[string]any{
+			"id":     202,
+			"method": "execCommandApproval",
+			"params": map[string]any{"threadId": threadID, "turnId": turnID, "command": []string{"echo", "hi"}},
+		})
+		writeFrame(map[string]any{
+			"id":     203,
+			"method": "item/permissions/requestApproval",
+			"params": map[string]any{
+				"threadId":    threadID,
+				"turnId":      turnID,
+				"itemId":      "perm-r",
+				"permissions": map[string]any{"network": map[string]any{"enabled": true}},
+			},
+		})
+		writeFrame(map[string]any{
+			"id":     204,
+			"method": "item/tool/requestUserInput",
+			"params": map[string]any{
+				"threadId":  threadID,
+				"turnId":    turnID,
+				"itemId":    "ui-r",
+				"questions": []any{map[string]any{"id": "q1", "question": "Name?"}},
+			},
+		})
+
+	case "stall_stdin_after_turn_start":
+		writeFrame(map[string]any{
+			"id":     req.ID,
+			"result": map[string]any{"turn": map[string]any{"id": "turn-known-1", "status": "inProgress"}},
+		})
+		writeFrame(map[string]any{
+			"method": "turn/started",
+			"params": map[string]any{
+				"threadId": threadID,
+				"turn":     map[string]any{"id": "turn-known-1", "status": "inProgress"},
+			},
+		})
+		// Stop reading stdin completely so a 1 MiB Steer fills the pipe and stalls holding writeSem.
+		signal.Ignore(syscall.SIGTERM)
+		if releasePath != "" {
+			// When releasePath is configured, wait for release signal before emitting a server request
+			// so the test can confirm OnDialogOpen refusal failure closes the wedged session.
+			deadline := time.Now().Add(5 * time.Second)
+			for time.Now().Before(deadline) {
+				if _, err := os.Stat(releasePath); err == nil {
+					writeFrame(map[string]any{
+						"id":     301,
+						"method": "item/commandExecution/requestApproval",
+						"params": map[string]any{"threadId": threadID, "turnId": "turn-known-1", "itemId": "cmd-wedged"},
+					})
+					break
+				}
+				time.Sleep(10 * time.Millisecond)
+			}
+		}
+		time.Sleep(60 * time.Second)
+		os.Exit(0)
 
 	default:
 		writeFrame(map[string]any{
