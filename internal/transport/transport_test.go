@@ -774,8 +774,38 @@ func TestPairingInviteJoinConnectRevoke401(t *testing.T) {
 	}
 	waitHubPeerOnline(t, hubSrv.PeerHub, "work-mac")
 
-	// Open browser WS to confirm revoke immediately emits node.status(work-mac, offline).
+	// Wait for the browser to subscribe before revoking the peer. The WebSocket
+	// upgrade alone does not mean the browser will receive the offline event.
 	browserWS := dialBrowserWS(t, hubHTTP)
+	var subShellFrame api.WSClientFrame
+	if err := subShellFrame.FromSubscribeShellFrame(api.SubscribeShellFrame{
+		Type:    api.SubscribeShellFrameTypeSubscribeShell,
+		Cursors: map[string]api.NodeCursor{},
+	}); err != nil {
+		t.Fatalf("encode shell subscription: %v", err)
+	}
+	writeWSClientFrame(t, browserWS, subShellFrame)
+	shellCtx, cancelShell := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancelShell()
+	var workOnline, workShell bool
+	for !workOnline || !workShell {
+		disc, frame, err := readWSServerFrame(shellCtx, browserWS)
+		if err != nil {
+			t.Fatalf("wait for work-mac shell (online=%t, snapshot=%t): %v", workOnline, workShell, err)
+		}
+		switch disc {
+		case "node.status":
+			status, _ := frame.AsNodeStatusFrame()
+			if status.NodeId == "work-mac" {
+				workOnline = status.State == api.NodeStateOnline
+			}
+		case "shell.snapshot":
+			snapshot, _ := frame.AsShellSnapshotFrame()
+			if snapshot.NodeId == "work-mac" {
+				workShell = true
+			}
+		}
+	}
 
 	// 4. Revoke via HTTP DELETE /api/peers/work-mac -> drops active tunnel immediately!
 	revStatus, revRaw := httpJSON(t, http.MethodDelete, hubHTTP.URL+"/api/peers/work-mac", nil, nil)
