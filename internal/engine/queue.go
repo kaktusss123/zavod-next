@@ -26,13 +26,23 @@ func (e *Engine) UpdateQueuedMessage(ctx context.Context, sessionID, msgID, text
 		}
 	}
 	e.commitPublishMu.Lock()
-	defer e.commitPublishMu.Unlock()
 
+	previous, err := e.store.GetQueuedMessage(ctx, sessionID, msgID)
+	if err != nil {
+		e.commitPublishMu.Unlock()
+		return domain.QueuedMessage{}, err
+	}
 	msg, ev, err := e.store.UpdateQueuedMessage(ctx, sessionID, msgID, text)
 	if err != nil {
+		e.commitPublishMu.Unlock()
 		return domain.QueuedMessage{}, err
 	}
 	e.publishSessionAndShell(ctx, ev, nil)
+	e.commitPublishMu.Unlock()
+
+	if previous.State == domain.QueuedMessageStateOversized && msg.State == domain.QueuedMessageStateQueued {
+		e.triggerQueueDispatch(sessionID)
+	}
 	return msg, nil
 }
 
@@ -56,6 +66,11 @@ func (e *Engine) ResumeQueue(ctx context.Context, sessionID string) error {
 		return fmt.Errorf("%w: sessionId is required", domain.ErrBadRequest)
 	}
 	e.commitPublishMu.Lock()
+	sess, err := e.store.GetSession(ctx, sessionID)
+	if err != nil {
+		e.commitPublishMu.Unlock()
+		return err
+	}
 	ev, err := e.store.SetQueuePaused(ctx, sessionID, false)
 	if err != nil {
 		e.commitPublishMu.Unlock()
@@ -64,8 +79,12 @@ func (e *Engine) ResumeQueue(ctx context.Context, sessionID string) error {
 
 	rt := e.getOrCreateRuntime(sessionID)
 	rt.mu.Lock()
-	rt.initialized = true
+	rt.syncFromStoreLocked(sess)
 	rt.queuePaused = false
+	if rt.dispatching {
+		// Resume may arrive after finalization while the dispatch worker still owns the claim.
+		rt.queuePending = true
+	}
 	rt.mu.Unlock()
 
 	e.publishSessionAndShell(ctx, ev, nil)
@@ -221,27 +240,23 @@ func (e *Engine) dispatchOneQueued(rt *sessionRuntime) {
 	if err != nil {
 		finCtx, cancelFin := newFinalizationContext()
 		defer cancelFin()
-		code := "invalid_input"
+		code := "input_preparation_failed"
 		switch {
 		case errors.Is(err, domain.ErrPayloadTooLarge):
-			code = "payload_too_large"
+			code = domain.DeliveryErrorPayloadTooLarge
 		case errors.Is(err, domain.ErrForbidden) && len(lease.Message.Attachments) > 0:
 			code = domain.DeliveryErrorAttachmentVerificationFailed
+		default:
+			e.cfg.Logger.Warn("prepare queued input", "sessionId", rt.sessionID, "messageId", lease.Message.ID, "err", err)
 		}
-		err = e.finishAndPublishQueuedDelivery(finCtx, rt.sessionID, lease.AttemptID, domain.DeliveryStateNotSent, code, lastPublishedSeq)
-		if err == nil && code == domain.DeliveryErrorAttachmentVerificationFailed {
-			// Give the next item a chance after releasing this claim.
-			rt.mu.Lock()
-			rt.queuePending = true
-			rt.mu.Unlock()
-		}
+		e.finishAndPublishQueuedDelivery(finCtx, rt, lease.AttemptID, domain.DeliveryStateNotSent, code, lastPublishedSeq)
 		return
 	}
 
 	ds, launchID, err := e.ensureDriverSession(ctx, rt, sess, stopGen, lease.AttemptID)
 	if err != nil {
 		finCtx, cancelFin := newFinalizationContext()
-		_ = e.finishAndPublishQueuedDelivery(finCtx, rt.sessionID, lease.AttemptID, domain.DeliveryStateNotSent, "launch_failed", lastPublishedSeq)
+		e.finishAndPublishQueuedDelivery(finCtx, rt, lease.AttemptID, domain.DeliveryStateNotSent, "launch_failed", lastPublishedSeq)
 		cancelFin()
 		return
 	}
@@ -282,34 +297,40 @@ func (e *Engine) dispatchOneQueued(rt *sessionRuntime) {
 		return
 	}
 
-	_ = e.finishAndPublishQueuedDelivery(finCtx, rt.sessionID, lease.AttemptID, state, outcome.ErrorCode, lastPublishedSeq)
+	e.finishAndPublishQueuedDelivery(finCtx, rt, lease.AttemptID, state, outcome.ErrorCode, lastPublishedSeq)
 }
 
 func (e *Engine) finishAndPublishQueuedDelivery(
 	ctx context.Context,
-	sessionID string,
+	rt *sessionRuntime,
 	attemptID string,
 	state domain.DeliveryState,
 	errCode string,
 	lastPublishedSeq int64,
-) error {
+) {
 	e.commitPublishMu.Lock()
 	defer e.commitPublishMu.Unlock()
 
-	beforeSeq := e.latestSessionEventSeq(ctx, sessionID, lastPublishedSeq)
+	beforeSeq := e.latestSessionEventSeq(ctx, rt.sessionID, lastPublishedSeq)
 	finEv, err := e.store.FinishDelivery(ctx, attemptID, state, errCode)
 	if err != nil {
-		return err
+		return
 	}
-	evs, _, readErr := e.store.ReadEventsAfter(ctx, sessionID, beforeSeq, 16)
+	if state == domain.DeliveryStateNotSent &&
+		(errCode == domain.DeliveryErrorAttachmentVerificationFailed || errCode == domain.DeliveryErrorPayloadTooLarge) {
+		// The rejected item is no longer eligible, so the worker can claim the next one.
+		rt.mu.Lock()
+		rt.queuePending = true
+		rt.mu.Unlock()
+	}
+	evs, _, readErr := e.store.ReadEventsAfter(ctx, rt.sessionID, beforeSeq, 16)
 	if readErr == nil && len(evs) > 0 {
 		for _, ev := range evs {
 			e.publishSessionAndShell(ctx, ev, nil)
 		}
-		return nil
+		return
 	}
 	e.publishSessionAndShell(ctx, finEv, nil)
-	return nil
 }
 
 func (e *Engine) latestSessionEventSeq(ctx context.Context, sessionID string, startSeq int64) int64 {

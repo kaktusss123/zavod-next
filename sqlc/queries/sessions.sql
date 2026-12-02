@@ -153,7 +153,7 @@ ORDER BY started_at ASC, session_id ASC;
 -- name: MarkActiveSessionsInterrupted :many
 UPDATE sessions
 SET status = 'interrupted', updated_at = ?
-WHERE status IN ('running', 'stopping', 'waiting_input') AND deleted_at IS NULL
+WHERE status IN ('running', 'stopping', 'waiting_input', '') AND deleted_at IS NULL
 RETURNING id;
 
 -- name: RecordOpenedNativeSession :exec

@@ -10,7 +10,7 @@ import (
 	"github.com/kaktusss123/zavod-next/internal/domain"
 )
 
-func TestUpdateQueuedMessageFiresExactlyOneAfterUpdateTriggerAmong500Rows(t *testing.T) {
+func TestEditOversizedMessageUpdatesExactlyOneQueueRowAmong500Rows(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	s := openTestStore(t)
@@ -44,6 +44,10 @@ func TestUpdateQueuedMessageFiresExactlyOneAfterUpdateTriggerAmong500Rows(t *tes
 		}
 	}
 
+	if _, err := s.writer.ExecContext(ctx, "UPDATE queued_messages SET state = 'oversized' WHERE id = ?", targetID); err != nil {
+		t.Fatalf("seed oversized message: %v", err)
+	}
+
 	// Install SQLite AFTER UPDATE trigger on queued_messages.
 	if _, err := s.writer.ExecContext(ctx, `
 		CREATE TABLE _test_queue_update_audit (
@@ -63,7 +67,8 @@ func TestUpdateQueuedMessageFiresExactlyOneAfterUpdateTriggerAmong500Rows(t *tes
 	if err != nil {
 		t.Fatalf("UpdateQueuedMessage: %v", err)
 	}
-	if updated.Text != "edited-250" || updated.Version != 2 || updated.IntakeCommandID != "cmd-250" {
+	if updated.Text != "edited-250" || updated.Version != 2 || updated.IntakeCommandID != "cmd-250" ||
+		updated.State != domain.QueuedMessageStateQueued {
 		t.Fatalf("unexpected updated queued message: %+v", updated)
 	}
 	if ev.Kind != domain.StreamEventKindQueue {

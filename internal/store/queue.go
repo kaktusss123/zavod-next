@@ -175,14 +175,26 @@ func (s *Store) UpdateQueuedMessage(
 			return mapSQLiteErr(err, "get queued message")
 		}
 		state := domain.QueuedMessageState(row.State)
-		if state != domain.QueuedMessageStateQueued && state != domain.QueuedMessageStatePaused {
+		if state != domain.QueuedMessageStateQueued && state != domain.QueuedMessageStatePaused && state != domain.QueuedMessageStateOversized {
 			return fmt.Errorf("queued message %q in state %q cannot be updated: %w", msgID, state, domain.ErrConflict)
+		}
+
+		queuePausedInt, err := q.GetSessionQueuePaused(ctx, sessionID)
+		if err != nil {
+			return mapSQLiteErr(err, "get session queue_paused")
+		}
+		if state == domain.QueuedMessageStateOversized {
+			state = domain.QueuedMessageStateQueued
+			if queuePausedInt != 0 {
+				state = domain.QueuedMessageStatePaused
+			}
 		}
 
 		now := s.now()
 		nowStr := formatTime(now)
 		affected, err := q.UpdateQueuedMessageText(ctx, db.UpdateQueuedMessageTextParams{
 			Text:      text,
+			State:     string(state),
 			UpdatedAt: nowStr,
 			ID:        msgID,
 			SessionID: sessionID,
@@ -204,11 +216,6 @@ func (s *Store) UpdateQueuedMessage(
 		updated, err = queuedMessageFromRow(reloaded)
 		if err != nil {
 			return err
-		}
-
-		queuePausedInt, err := q.GetSessionQueuePaused(ctx, sessionID)
-		if err != nil {
-			return mapSQLiteErr(err, "get session queue_paused")
 		}
 
 		ev, err = s.appendEventTx(ctx, q, sessionID, rootStreamID(sessionID), "", domain.StreamEventKindQueue, domain.QueueEventPayload{

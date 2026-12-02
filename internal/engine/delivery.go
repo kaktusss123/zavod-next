@@ -2,7 +2,6 @@ package engine
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"path"
 	"strings"
@@ -180,10 +179,7 @@ func (e *Engine) prepareInput(ctx context.Context, sess domain.Session, mode dom
 			if ctx.Err() != nil {
 				return nil, ctx.Err()
 			}
-			if errors.Is(err, domain.ErrForbidden) || errors.Is(err, domain.ErrPayloadTooLarge) {
-				return nil, err
-			}
-			return nil, fmt.Errorf("%w: attachment verification failed: %w", domain.ErrForbidden, err)
+			return nil, fmt.Errorf("verify attachment %q: %w", att.ID, err)
 		}
 		ref.Data = data
 		verified = append(verified, ref)

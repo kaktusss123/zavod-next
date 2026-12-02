@@ -36,12 +36,13 @@
     error = null;
   }
 
-  async function saveEdit(msgId: string): Promise<void> {
-    if (!editText.trim() || busy || !nodeOnline) return;
+  async function saveEdit(msg: QueuedMessage): Promise<void> {
+    const allowsEmptyText = msg.state === "oversized" && (msg.attachments?.length ?? 0) > 0;
+    if ((!editText.trim() && !allowsEmptyText) || busy || !nodeOnline) return;
     busy = true;
     error = null;
     try {
-      await sessionStore.updateQueuedMessage(msgId, editText);
+      await sessionStore.updateQueuedMessage(msg.id, editText);
       editingId = null;
     } catch (err) {
       error = err instanceof Error ? err.message : "Failed to update queued message";
@@ -146,7 +147,7 @@
                 <form
                   onsubmit={(e) => {
                     e.preventDefault();
-                    void saveEdit(msg.id);
+                    void saveEdit(msg);
                   }}
                   class="space-y-1.5"
                 >
@@ -176,7 +177,7 @@
                           ? "uncertain"
                           : msg.state === "dispatching"
                             ? "running"
-                            : msg.state === "paused" || msg.state === "blocked"
+                            : msg.state === "paused" || msg.state === "blocked" || msg.state === "oversized"
                               ? "warning"
                               : "neutral"}
                       >
@@ -190,6 +191,10 @@
                     {#if msg.state === "blocked"}
                       <p class="text-[11px] text-status-warning">
                         Attachment verification failed. Copy the text into a new message and upload the attachments again.
+                      </p>
+                    {:else if msg.state === "oversized"}
+                      <p class="text-[11px] text-status-warning">
+                        This message exceeds the request size limit. Shorten the text, or send a new message with fewer attachments.
                       </p>
                     {/if}
                   </div>

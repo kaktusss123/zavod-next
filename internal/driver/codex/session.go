@@ -572,7 +572,7 @@ func classifyWriteErrCode(err error) string {
 	case errors.Is(err, domain.ErrBadRequest):
 		return "bad_request"
 	case errors.Is(err, domain.ErrPayloadTooLarge):
-		return "payload_too_large"
+		return domain.DeliveryErrorPayloadTooLarge
 	case errors.Is(err, domain.ErrLaunchSuperseded):
 		return "launch_superseded"
 	case errors.Is(err, domain.ErrQueuePaused):

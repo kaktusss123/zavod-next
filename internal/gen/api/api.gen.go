@@ -358,6 +358,7 @@ func (e QueueEventPayloadKind) Valid() bool {
 const (
 	QueuedMessageStateBlocked     QueuedMessageState = "blocked"
 	QueuedMessageStateDispatching QueuedMessageState = "dispatching"
+	QueuedMessageStateOversized   QueuedMessageState = "oversized"
 	QueuedMessageStatePaused      QueuedMessageState = "paused"
 	QueuedMessageStateQueued      QueuedMessageState = "queued"
 	QueuedMessageStateUncertain   QueuedMessageState = "uncertain"
@@ -369,6 +370,8 @@ func (e QueuedMessageState) Valid() bool {
 	case QueuedMessageStateBlocked:
 		return true
 	case QueuedMessageStateDispatching:
+		return true
+	case QueuedMessageStateOversized:
 		return true
 	case QueuedMessageStatePaused:
 		return true
@@ -1071,14 +1074,14 @@ type QueuedMessage struct {
 	Position        int64           `json:"position"`
 	SessionId       string          `json:"sessionId"`
 
-	// State A blocked item has unverified attachments and is skipped during automatic dispatch. Its text remains available and the item can be deleted.
+	// State Automatic dispatch skips blocked items with unverified attachments and oversized items exceeding the request size limit. An oversized item can rejoin the queue after its text is edited to fit.
 	State     QueuedMessageState `json:"state"`
 	Text      string             `json:"text"`
 	UpdatedAt time.Time          `json:"updatedAt"`
 	Version   int64              `json:"version"`
 }
 
-// QueuedMessageState A blocked item has unverified attachments and is skipped during automatic dispatch. Its text remains available and the item can be deleted.
+// QueuedMessageState Automatic dispatch skips blocked items with unverified attachments and oversized items exceeding the request size limit. An oversized item can rejoin the queue after its text is edited to fit.
 type QueuedMessageState string
 
 // RespondDialogRequest defines model for RespondDialogRequest.

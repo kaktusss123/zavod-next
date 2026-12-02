@@ -27,7 +27,7 @@ ORDER BY position ASC, created_at ASC;
 
 -- name: UpdateQueuedMessageText :execrows
 UPDATE queued_messages
-SET text = ?, version = version + 1, updated_at = ?
+SET text = ?, state = ?, version = version + 1, updated_at = ?
 WHERE id = ? AND session_id = ?;
 
 -- name: UpdateQueuedMessageState :execrows

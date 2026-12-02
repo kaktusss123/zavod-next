@@ -293,6 +293,12 @@ func (s *Store) updateSessionRuntime(
 		if nativeSessionID != nil {
 			nativeID = *nativeSessionID
 		}
+		if recordOrigin && status == "" {
+			status = current.Status
+			if status == "" {
+				status = domain.SessionStatusInterrupted
+			}
+		}
 
 		now := s.now()
 		affected, err := q.UpdateSessionRuntime(ctx, db.UpdateSessionRuntimeParams{

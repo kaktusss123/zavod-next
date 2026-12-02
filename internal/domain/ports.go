@@ -178,5 +178,7 @@ type WorkspaceInspector interface {
 	// ResolveUpload verifies private upload metadata and file identity. It calls
 	// prepare with the authoritative reference before reading the blob. A nil
 	// prepare or a true result returns a caller-owned copy of the verified bytes.
+	// Missing or invalid private records return ErrForbidden. I/O failures
+	// retain their underlying cause.
 	ResolveUpload(ctx context.Context, sessionDir, attachmentID string, prepare func(AttachmentRef) (bool, error)) (AttachmentRef, []byte, error)
 }

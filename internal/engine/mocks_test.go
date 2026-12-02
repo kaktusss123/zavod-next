@@ -516,6 +516,8 @@ func (s *mockStore) FinishDelivery(ctx context.Context, attemptID string, state 
 				switch {
 				case errCode == domain.DeliveryErrorAttachmentVerificationFailed:
 					items[i].State = domain.QueuedMessageStateBlocked
+				case errCode == domain.DeliveryErrorPayloadTooLarge:
+					items[i].State = domain.QueuedMessageStateOversized
 				case sess.QueuePaused:
 					items[i].State = domain.QueuedMessageStatePaused
 				default:
@@ -642,6 +644,12 @@ func (s *mockStore) UpdateQueuedMessage(_ context.Context, sessionID, msgID, tex
 	items := s.queue[sessionID]
 	for i := range items {
 		if items[i].ID == msgID {
+			if items[i].State == domain.QueuedMessageStateOversized {
+				items[i].State = domain.QueuedMessageStateQueued
+				if s.sessions[sessionID].QueuePaused {
+					items[i].State = domain.QueuedMessageStatePaused
+				}
+			}
 			items[i].Text = text
 			items[i].Version++
 			items[i].UpdatedAt = time.Now().UTC()

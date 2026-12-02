@@ -489,6 +489,8 @@ func (s *Store) finalizeQueuedDeliveryTx(
 		switch {
 		case errCode == domain.DeliveryErrorAttachmentVerificationFailed:
 			nextState = domain.QueuedMessageStateBlocked
+		case errCode == domain.DeliveryErrorPayloadTooLarge:
+			nextState = domain.QueuedMessageStateOversized
 		case queuePaused:
 			nextState = domain.QueuedMessageStatePaused
 		}

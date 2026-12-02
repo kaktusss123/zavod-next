@@ -3,12 +3,14 @@ package codex
 import (
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"os"
 	"path"
 	"path/filepath"
 	"strings"
+	"syscall"
 
 	"github.com/kaktusss123/zavod-next/internal/domain"
 	"github.com/kaktusss123/zavod-next/internal/driver/transport"
@@ -399,15 +401,27 @@ func attachmentUserInput(att domain.AttachmentRef, workspaceDir string) (userInp
 	}
 	root, err := os.OpenRoot(workspaceDir)
 	if err != nil {
-		return userInput{}, 0, fmt.Errorf("%w: open workspace root: %w", domain.ErrForbidden, err)
+		return userInput{}, 0, fmt.Errorf("open workspace for attachment: %w", attachmentPathError(err))
 	}
 	defer func() { _ = root.Close() }()
 	info, err := root.Stat(cleaned)
-	if err != nil || info.IsDir() {
-		return userInput{}, 0, fmt.Errorf("%w: attachment %q is not an accessible file inside uploads/", domain.ErrForbidden, att.RelativePath)
+	if err != nil {
+		return userInput{}, 0, fmt.Errorf("stat attachment %q: %w", att.RelativePath, attachmentPathError(err))
+	}
+	if !info.Mode().IsRegular() {
+		return userInput{}, 0, fmt.Errorf("%w: attachment %q must be a regular file inside uploads/", domain.ErrForbidden, att.RelativePath)
 	}
 	absPath := filepath.Join(workspaceDir, filepath.FromSlash(cleaned))
 	return textUserInput("[Attachment: " + absPath + "]"), 0, nil
+}
+
+func attachmentPathError(err error) error {
+	var pathErr *os.PathError
+	if errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) || errors.Is(err, syscall.ELOOP) ||
+		(errors.As(err, &pathErr) && pathErr.Err.Error() == "path escapes from parent") {
+		return fmt.Errorf("%w: %w", domain.ErrForbidden, err)
+	}
+	return err
 }
 
 func validateAttachmentRelativePath(raw string) (string, error) {

@@ -274,10 +274,10 @@ export interface components {
         /** @enum {string} */
         DeliveryState: "dispatching" | "delivered" | "not_sent" | "uncertain";
         /**
-         * @description A blocked item has unverified attachments and is skipped during automatic dispatch. Its text remains available and the item can be deleted.
+         * @description Automatic dispatch skips blocked items with unverified attachments and oversized items exceeding the request size limit. An oversized item can rejoin the queue after its text is edited to fit.
          * @enum {string}
          */
-        QueuedMessageState: "queued" | "paused" | "dispatching" | "uncertain" | "blocked";
+        QueuedMessageState: "queued" | "paused" | "dispatching" | "uncertain" | "blocked" | "oversized";
         /** @enum {string} */
         DialogState: "pending" | "answering" | "answered" | "failed" | "uncertain" | "cancelled" | "expired";
         /** @enum {string} */

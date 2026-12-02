@@ -12,6 +12,7 @@ import (
 	"path"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"time"
 	"unicode"
 
@@ -346,18 +347,18 @@ func (i *Inspector) resolveSessionDir(sessionDir string) (sessionID, canonicalDa
 
 	absDataDir, err := filepath.Abs(i.dataDir)
 	if err != nil {
-		return "", "", "", fmt.Errorf("%w: resolve data dir: %w", domain.ErrForbidden, err)
+		return "", "", "", fmt.Errorf("resolve data dir: %w", err)
 	}
 	evalDataDir, err := filepath.EvalSymlinks(absDataDir)
 	if err != nil {
-		return "", "", "", fmt.Errorf("%w: canonicalize data dir: %w", domain.ErrForbidden, err)
+		return "", "", "", fmt.Errorf("canonicalize data dir: %w", mapUploadPathError(err))
 	}
 	canonicalDataDir = filepath.Clean(evalDataDir)
 
 	sessionsBase := filepath.Join(canonicalDataDir, sessionsSubdir)
 	sessionsLstat, err := os.Lstat(sessionsBase)
 	if err != nil {
-		return "", "", "", fmt.Errorf("%w: stat sessions dir: %w", domain.ErrForbidden, err)
+		return "", "", "", fmt.Errorf("stat sessions dir: %w", mapUploadPathError(err))
 	}
 	if sessionsLstat.Mode()&os.ModeSymlink != 0 || !sessionsLstat.IsDir() {
 		return "", "", "", fmt.Errorf("%w: sessions dir must be a real directory", domain.ErrForbidden)
@@ -366,14 +367,14 @@ func (i *Inspector) resolveSessionDir(sessionDir string) (sessionID, canonicalDa
 	cleanSessionDir := filepath.Clean(sessionDir)
 	sessionLstat, err := os.Lstat(cleanSessionDir)
 	if err != nil {
-		return "", "", "", fmt.Errorf("%w: stat session dir: %w", domain.ErrForbidden, err)
+		return "", "", "", fmt.Errorf("stat session dir: %w", mapUploadPathError(err))
 	}
 	if sessionLstat.Mode()&os.ModeSymlink != 0 || !sessionLstat.IsDir() {
 		return "", "", "", fmt.Errorf("%w: session dir must be a real directory", domain.ErrForbidden)
 	}
 	evalSessionDir, err := filepath.EvalSymlinks(cleanSessionDir)
 	if err != nil {
-		return "", "", "", fmt.Errorf("%w: canonicalize session dir: %w", domain.ErrForbidden, err)
+		return "", "", "", fmt.Errorf("canonicalize session dir: %w", mapUploadPathError(err))
 	}
 	canonicalSessionDir = filepath.Clean(evalSessionDir)
 	if canonicalSessionDir != cleanSessionDir {
@@ -426,36 +427,53 @@ func ensureUploadRegistryRoot(canonicalDataDir, sessionID string) (*os.Root, err
 }
 
 func openUploadRegistryRootReadOnly(canonicalDataDir, sessionID string) (*os.Root, error) {
-	dataRoot, err := openVerifiedRoot(canonicalDataDir)
+	dataRoot, _, err := openVerifiedRootWithRawError(canonicalDataDir)
 	if err != nil {
-		return nil, fmt.Errorf("%w: open data dir: %w", domain.ErrForbidden, err)
+		return nil, fmt.Errorf("open data dir: %w", mapUploadPathError(err))
 	}
 	defer func() { _ = dataRoot.Close() }()
 
 	regBaseInfo, err := dataRoot.Lstat(uploadRegistrySubdir)
-	if err != nil || regBaseInfo.Mode()&os.ModeSymlink != 0 || !regBaseInfo.IsDir() {
-		return nil, fmt.Errorf("%w: upload registry not available", domain.ErrForbidden)
+	if err != nil {
+		return nil, fmt.Errorf("stat upload registry: %w", mapUploadPathError(err))
+	}
+	if !regBaseInfo.IsDir() {
+		return nil, fmt.Errorf("%w: upload registry must be a real directory", domain.ErrForbidden)
 	}
 	registryBaseRoot, err := dataRoot.OpenRoot(uploadRegistrySubdir)
 	if err != nil {
-		return nil, fmt.Errorf("%w: open upload registry: %w", domain.ErrForbidden, err)
+		return nil, fmt.Errorf("open upload registry: %w", mapUploadPathError(err))
 	}
 	defer func() { _ = registryBaseRoot.Close() }()
 
 	regSessInfo, err := registryBaseRoot.Lstat(sessionID)
-	if err != nil || regSessInfo.Mode()&os.ModeSymlink != 0 || !regSessInfo.IsDir() {
-		return nil, fmt.Errorf("%w: session upload registry not available", domain.ErrForbidden)
+	if err != nil {
+		return nil, fmt.Errorf("stat session upload registry: %w", mapUploadPathError(err))
+	}
+	if !regSessInfo.IsDir() {
+		return nil, fmt.Errorf("%w: session upload registry must be a real directory", domain.ErrForbidden)
 	}
 	registryRoot, err := registryBaseRoot.OpenRoot(sessionID)
 	if err != nil {
-		return nil, fmt.Errorf("%w: open session upload registry: %w", domain.ErrForbidden, err)
+		return nil, fmt.Errorf("open session upload registry: %w", mapUploadPathError(err))
 	}
 	expectedPath := filepath.Join(canonicalDataDir, uploadRegistrySubdir, sessionID)
-	if err := verifyOpenRootPath(registryRoot, expectedPath); err != nil {
+	if err := checkOpenRootPath(registryRoot, expectedPath); err != nil {
 		_ = registryRoot.Close()
-		return nil, fmt.Errorf("%w: %w", domain.ErrForbidden, err)
+		return nil, mapUploadPathError(err)
 	}
 	return registryRoot, nil
+}
+
+// Only absence or a known path violation makes a private upload unusable.
+func mapUploadPathError(err error) error {
+	var pathErr *os.PathError
+	if errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) ||
+		errors.Is(err, syscall.ELOOP) || errors.Is(err, domain.ErrBadRequest) ||
+		(errors.As(err, &pathErr) && pathErr.Err.Error() == "path escapes from parent") {
+		return fmt.Errorf("%w: %w", domain.ErrForbidden, err)
+	}
+	return err
 }
 
 func openPrivateRegistryFile(ctx context.Context, root *os.Root, name string) (*os.File, int64, error) {
@@ -463,15 +481,22 @@ func openPrivateRegistryFile(ctx context.Context, root *os.Root, name string) (*
 		return nil, 0, err
 	}
 	info, err := root.Lstat(name)
-	if err != nil || info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
-		return nil, 0, fmt.Errorf("%w: private upload entry %s not accessible", domain.ErrForbidden, name)
+	if err != nil {
+		return nil, 0, fmt.Errorf("stat private upload entry %s: %w", name, mapUploadPathError(err))
+	}
+	if !info.Mode().IsRegular() {
+		return nil, 0, fmt.Errorf("%w: private upload entry %s must be a regular file", domain.ErrForbidden, name)
 	}
 	f, err := root.Open(name)
 	if err != nil {
-		return nil, 0, fmt.Errorf("%w: open private upload entry %s", domain.ErrForbidden, name)
+		return nil, 0, fmt.Errorf("open private upload entry %s: %w", name, mapUploadPathError(err))
 	}
 	fInfo, err := f.Stat()
-	if err != nil || !fInfo.Mode().IsRegular() || !os.SameFile(info, fInfo) {
+	if err != nil {
+		_ = f.Close()
+		return nil, 0, fmt.Errorf("stat open private upload entry %s: %w", name, err)
+	}
+	if !fInfo.Mode().IsRegular() || !os.SameFile(info, fInfo) {
 		_ = f.Close()
 		return nil, 0, fmt.Errorf("%w: private upload entry %s identity mismatch", domain.ErrForbidden, name)
 	}
@@ -490,7 +515,7 @@ func readPrivateRegistryFile(ctx context.Context, root *os.Root, name string, li
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
-		return nil, fmt.Errorf("%w: read private upload entry %s", domain.ErrForbidden, name)
+		return nil, fmt.Errorf("read private upload entry %s: %w", name, err)
 	}
 	if truncated {
 		return nil, fmt.Errorf("%w: private upload entry %s exceeds size limit", domain.ErrForbidden, name)
@@ -498,7 +523,7 @@ func readPrivateRegistryFile(ctx context.Context, root *os.Root, name string, li
 	return data, nil
 }
 
-func readPrivateUploadBlob(ctx context.Context, file *os.File, size int64) ([]byte, error) {
+func readPrivateUploadBlob(ctx context.Context, file io.Reader, size int64) ([]byte, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -513,11 +538,24 @@ func readPrivateUploadBlob(ctx context.Context, file *os.File, size int64) ([]by
 		n, err := io.ReadFull(file, data[offset:chunkEnd])
 		offset += n
 		if err != nil {
-			return nil, fmt.Errorf("%w: read private upload blob: %w", domain.ErrForbidden, err)
+			if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+				return nil, fmt.Errorf("%w: upload blob size mismatch: %w", domain.ErrForbidden, err)
+			}
+			return nil, fmt.Errorf("read private upload blob: %w", err)
 		}
 	}
-	if n, err := file.Read(data[size:]); n != 0 || !errors.Is(err, io.EOF) {
+	n, err := file.Read(data[size:])
+	if n != 0 {
 		return nil, fmt.Errorf("%w: upload blob size mismatch", domain.ErrForbidden)
+	}
+	if err == nil {
+		return nil, io.ErrNoProgress
+	}
+	if !errors.Is(err, io.EOF) {
+		return nil, fmt.Errorf("check end of private upload blob: %w", err)
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
 	return data[:size], nil
 }

@@ -26,6 +26,35 @@ func openTestStore(t *testing.T, opts ...Option) *Store {
 	return s
 }
 
+func TestRecoverEmptySessionStatusAndPreserveItWhenRecordingNativeID(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	st := openTestStore(t)
+	const sessionID = "legacy-empty-status"
+	if _, err := st.CreateSession(ctx, domain.CreateSessionCmd{
+		SessionID: sessionID, Title: "Legacy session", Harness: "codex",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.writer.ExecContext(ctx, "UPDATE sessions SET status = '', queue_paused = 1 WHERE id = ?", sessionID); err != nil {
+		t.Fatal(err)
+	}
+	if count, err := st.MarkInflightUncertain(ctx); err != nil || count != 1 {
+		t.Fatalf("recovered %d rows: %v", count, err)
+	}
+	updated, event, err := st.RecordOpenedNativeSession(ctx, sessionID, "", "native")
+	if err != nil || updated.Status != domain.SessionStatusInterrupted || !updated.QueuePaused || updated.NativeSessionID != "native" {
+		t.Fatalf("record native ID should preserve recovered state: %+v, %v", updated, err)
+	}
+	var payload domain.SessionEventPayload
+	if err := json.Unmarshal(event.PayloadJSON, &payload); err != nil || payload.Session == nil || payload.Session.Status != updated.Status {
+		t.Fatalf("session event does not describe the recovered status: %s, %v", event.PayloadJSON, err)
+	}
+	if count, err := st.MarkInflightUncertain(ctx); err != nil || count != 0 {
+		t.Fatalf("repeated recovery changed %d rows: %v", count, err)
+	}
+}
+
 func TestRecoveryInterruptsOrphanedChildOfIdleSession(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

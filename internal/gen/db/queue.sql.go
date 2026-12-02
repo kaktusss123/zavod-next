@@ -258,12 +258,13 @@ func (q *Queries) UpdateQueuedMessageState(ctx context.Context, arg UpdateQueued
 
 const updateQueuedMessageText = `-- name: UpdateQueuedMessageText :execrows
 UPDATE queued_messages
-SET text = ?, version = version + 1, updated_at = ?
+SET text = ?, state = ?, version = version + 1, updated_at = ?
 WHERE id = ? AND session_id = ?
 `
 
 type UpdateQueuedMessageTextParams struct {
 	Text      string
+	State     string
 	UpdatedAt string
 	ID        string
 	SessionID string
@@ -272,6 +273,7 @@ type UpdateQueuedMessageTextParams struct {
 func (q *Queries) UpdateQueuedMessageText(ctx context.Context, arg UpdateQueuedMessageTextParams) (int64, error) {
 	result, err := q.db.ExecContext(ctx, updateQueuedMessageText,
 		arg.Text,
+		arg.State,
 		arg.UpdatedAt,
 		arg.ID,
 		arg.SessionID,
