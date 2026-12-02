@@ -364,13 +364,22 @@ func (s *Store) MarkInflightUncertain(ctx context.Context) (int64, error) {
 			}
 		}
 		for _, id := range interrupted {
-			session, err := getSessionTx(ctx, q, id)
-			if err != nil {
-				return err
+			// A native start or delivered ACK confirms the last root turn.
+			// An uncertain delivery event alone does not confirm execution.
+			root := rootStreamID(id)
+			turnID, err := q.GetLatestRootTurnToInterrupt(ctx, db.GetLatestRootTurnToInterruptParams{
+				SessionID: id, StreamID: root,
+			})
+			if err == nil {
+				if _, err := s.appendEventTx(ctx, q, id, root, turnID, domain.StreamEventKindTurn, domain.TurnEventPayload{
+					Kind: domain.StreamEventKindTurn, Status: domain.TurnStatusInterrupted, ErrorCode: "process_restarted",
+				}, now); err != nil {
+					return err
+				}
+			} else if !errors.Is(err, sql.ErrNoRows) {
+				return fmt.Errorf("load latest root turn for crash recovery: %w", err)
 			}
-			if _, err := s.appendEventTx(ctx, q, id, rootStreamID(id), "", domain.StreamEventKindSession, domain.SessionEventPayload{
-				Kind: domain.StreamEventKindSession, Action: domain.SessionMutationUpdated, Session: &session,
-			}, now); err != nil {
+			if _, err := s.appendSessionUpdateTx(ctx, q, id, now); err != nil {
 				return err
 			}
 		}

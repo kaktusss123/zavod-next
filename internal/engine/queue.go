@@ -274,19 +274,18 @@ func (e *Engine) dispatchOneQueued(rt *sessionRuntime) {
 		Attachments: resolvedAttachments,
 	}, guard)
 
-	if err := e.hitFailpoint(ctx, FailpointAfterDriverSend, rt.sessionID); err != nil {
-		rt.releaseTurn(turnID)
-		return
-	}
-
 	state := normalizeDeliveryState(outcome.State)
 	finCtx, cancelFin := newFinalizationContext()
 	defer cancelFin()
+	if state == domain.DeliveryStateNotSent {
+		defer e.handleUnsentTurn(finCtx, rt, launchID, stopGen, turnID)
+	}
+
+	if err := e.hitFailpoint(ctx, FailpointAfterDriverSend, rt.sessionID); err != nil {
+		return
+	}
 
 	_ = e.finishAndPublishQueuedDelivery(finCtx, rt.sessionID, lease.AttemptID, state, outcome.ErrorCode, lastPublishedSeq)
-	if state != domain.DeliveryStateDelivered {
-		e.handleFailedDeliveryTransition(finCtx, rt, launchID, stopGen, turnID, state)
-	}
 }
 
 func (e *Engine) finishAndPublishQueuedDelivery(

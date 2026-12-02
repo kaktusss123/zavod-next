@@ -170,12 +170,12 @@ func TestLaunchReservationAndRuntimeLeaseInvalidation(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ReserveLaunch #2: %v", err)
 	}
-	stopEv, err := s.RevokeLaunchAndPause(ctx, "sess-lease")
+	stopEvents, err := s.RevokeLaunchAndPause(ctx, "sess-lease", nil)
 	if err != nil {
 		t.Fatalf("RevokeLaunchAndPause: %v", err)
 	}
-	if stopEv.Kind != domain.StreamEventKindSession {
-		t.Fatalf("expected session event from RevokeLaunchAndPause, got %+v", stopEv)
+	if len(stopEvents) != 1 || stopEvents[0].Kind != domain.StreamEventKindSession {
+		t.Fatalf("expected session event from RevokeLaunchAndPause, got %+v", stopEvents)
 	}
 
 	sess, err := s.GetSession(ctx, "sess-lease")
@@ -247,7 +247,7 @@ func TestRevokeLaunchAndPauseAndCrashRecovery(t *testing.T) {
 		if err != nil {
 			t.Fatalf("GetSession before %s: %v", tc.id, err)
 		}
-		if _, err := s.RevokeLaunchAndPause(ctx, tc.id); err != nil {
+		if _, err := s.RevokeLaunchAndPause(ctx, tc.id, nil); err != nil {
 			t.Fatalf("RevokeLaunchAndPause %s: %v", tc.id, err)
 		}
 		after, err := s.GetSession(ctx, tc.id)
@@ -281,7 +281,7 @@ func TestRevokeLaunchAndPauseAndCrashRecovery(t *testing.T) {
 	}); err != nil || !valid {
 		t.Fatalf("RecordRuntimeLease: valid=%v err=%v", valid, err)
 	}
-	if _, err := s.RevokeLaunchAndPause(ctx, "sess-idle-with-lease"); err != nil {
+	if _, err := s.RevokeLaunchAndPause(ctx, "sess-idle-with-lease", nil); err != nil {
 		t.Fatalf("RevokeLaunchAndPause with lease: %v", err)
 	}
 	withLeaseAfter, err := s.GetSession(ctx, "sess-idle-with-lease")
@@ -600,7 +600,7 @@ func TestRecordRuntimeLeaseProtectsUnconfirmedLease(t *testing.T) {
 		Name:          "repo-guard",
 		CanonicalPath: "/tmp/repo-guard",
 		Kind:          domain.ProjectKindRepo,
-	}); err != nil {
+	}, false); err != nil {
 		t.Fatalf("AttachProject: %v", err)
 	}
 

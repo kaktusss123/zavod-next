@@ -289,12 +289,12 @@ func (s *mockStore) RecordRuntimeLease(_ context.Context, res domain.LaunchReser
 	return true, nil
 }
 
-func (s *mockStore) RevokeLaunchAndPause(_ context.Context, sessionID string) (domain.StreamEvent, error) {
+func (s *mockStore) RevokeLaunchAndPause(_ context.Context, sessionID string, dialogIDs []string) ([]domain.StreamEvent, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	sess, ok := s.sessions[sessionID]
 	if !ok {
-		return domain.StreamEvent{}, domain.ErrNotFound
+		return nil, domain.ErrNotFound
 	}
 	s.launchSeq++
 	sess.ActiveLaunchID = -s.launchSeq // revoked
@@ -302,10 +302,50 @@ func (s *mockStore) RevokeLaunchAndPause(_ context.Context, sessionID string) (d
 	sess.Status = domain.SessionStatusStopping
 	sess.UpdatedAt = time.Now().UTC()
 	s.sessions[sessionID] = sess
+	var events []domain.StreamEvent
+	for _, id := range dialogIDs {
+		event, _ := s.cancelDialogLocked(id)
+		if event.SessionID != "" {
+			events = append(events, event)
+		}
+	}
 	ev := s.appendEventLocked(sessionID, "", "", domain.StreamEventKindQueue, domain.QueueEventPayload{
 		Kind: domain.StreamEventKindQueue, Action: domain.QueueActionPaused, QueuePaused: true,
 	})
-	return ev, nil
+	return append(events, ev), nil
+}
+
+func (s *mockStore) FinalizeRuntime(ctx context.Context, req domain.RuntimeFinalization) ([]domain.StreamEvent, error) {
+	if req.ConfirmedLaunch > 0 {
+		if err := s.ClearRuntimeLease(ctx, req.SessionID, req.ConfirmedLaunch); err != nil {
+			return nil, err
+		}
+	}
+	var events []domain.StreamEvent
+	for _, id := range req.DialogIDs {
+		event, err := s.CancelDialog(ctx, id)
+		if err != nil {
+			return nil, err
+		}
+		if event.SessionID != "" {
+			events = append(events, event)
+		}
+	}
+	if req.Terminal != nil {
+		terminal, err := s.AppendEvents(ctx, req.SessionID, []domain.NewStreamEvent{*req.Terminal})
+		if err != nil {
+			return nil, err
+		}
+		events = append(events, terminal...)
+	}
+	if req.Status != "" {
+		_, event, err := s.UpdateSessionRuntime(ctx, req.SessionID, req.Status, nil)
+		if err != nil {
+			return nil, err
+		}
+		events = append(events, event)
+	}
+	return events, nil
 }
 
 func (s *mockStore) ClearRuntimeLease(_ context.Context, sessionID string, launchID int64) error {
@@ -757,6 +797,10 @@ func (s *mockStore) FinishDialogAnswer(ctx context.Context, requestID, attemptID
 func (s *mockStore) CancelDialog(_ context.Context, requestID string) (domain.StreamEvent, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return s.cancelDialogLocked(requestID)
+}
+
+func (s *mockStore) cancelDialogLocked(requestID string) (domain.StreamEvent, error) {
 	d, ok := s.dialogs[requestID]
 	if !ok {
 		return domain.StreamEvent{}, domain.ErrNotFound
@@ -865,7 +909,7 @@ func (s *mockStore) ReadEventsAfter(_ context.Context, sessionID string, afterSe
 	return filtered, false, nil
 }
 
-func (s *mockStore) AttachProject(_ context.Context, sessionID string, p domain.ProjectRef) (domain.ProjectRef, domain.StreamEvent, error) {
+func (s *mockStore) AttachProject(_ context.Context, sessionID string, p domain.ProjectRef, _ bool) (domain.ProjectRef, domain.StreamEvent, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if _, ok := s.sessions[sessionID]; !ok {
@@ -878,7 +922,7 @@ func (s *mockStore) AttachProject(_ context.Context, sessionID string, p domain.
 	return p, ev, nil
 }
 
-func (s *mockStore) DetachProject(_ context.Context, sessionID, projectName string) (domain.StreamEvent, error) {
+func (s *mockStore) DetachProject(_ context.Context, sessionID, projectName string, _ bool) (domain.StreamEvent, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if _, ok := s.sessions[sessionID]; !ok {

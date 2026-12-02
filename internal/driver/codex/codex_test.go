@@ -1310,3 +1310,30 @@ func TestLateStartAckAndNotificationsDoNotRetargetSteer(t *testing.T) {
 	}
 	t.Fatal("no turn/steer was written")
 }
+
+func TestSteerRequiresMatchingNativeAcknowledgement(t *testing.T) {
+	for _, scenario := range []string{"mismatched_steer_ack", "empty_steer_ack"} {
+		t.Run(scenario, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			defer cancel()
+			dir := t.TempDir()
+			logFile := filepath.Join(dir, "stdin.log")
+			driver := fakeDriver(scenario, map[string]string{"ZAVOD_CODEX_LOG_FILE": logFile})
+			sess, err := driver.Start(ctx, domain.LaunchSpec{SessionID: "s-steer", LaunchAttemptID: 1, WorkspaceDir: dir}, nil, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = sess.Close(ctx) }()
+			if out := sess.SendInput(ctx, domain.TurnInput{TurnID: "local", Text: "start"}, domain.DeliveryGuard{}); out.State != domain.DeliveryStateDelivered {
+				t.Fatalf("start: %+v", out)
+			}
+			if out := sess.Steer(ctx, domain.TurnInput{TurnID: "local", Text: "steer"}, domain.DeliveryGuard{}); out.State != domain.DeliveryStateUncertain || out.ErrorCode != "invalid_response" {
+				t.Fatalf("steer acknowledgement = %+v", out)
+			}
+			raw, err := os.ReadFile(logFile)
+			if err != nil || !strings.Contains(string(raw), `"method":"turn/steer"`) {
+				t.Fatalf("steer never reached stdin: %q, %v", raw, err)
+			}
+		})
+	}
+}

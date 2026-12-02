@@ -10,6 +10,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -312,50 +313,65 @@ func (s *Store) FinishDialogAnswer(
 
 func (s *Store) CancelDialog(ctx context.Context, requestID string) (domain.StreamEvent, error) {
 	var ev domain.StreamEvent
-
 	err := s.withWriterTx(ctx, func(q *db.Queries) error {
-		dlgRow, err := q.GetDialogByRequestID(ctx, requestID)
-		if err != nil {
-			return mapSQLiteErr(err, "get dialog for cancel")
-		}
-		// Once an answer has started, the delivery result owns the dialog outcome.
-		if dlgRow.State != string(domain.DialogStatePending) {
-			return nil
-		}
-
-		now := s.now()
-		nowStr := formatTime(now)
-		if _, err := q.UpdateDialogResolved(ctx, db.UpdateDialogResolvedParams{
-			State:      string(domain.DialogStateCancelled),
-			ResolvedAt: sql.NullString{String: nowStr, Valid: true},
-			RequestID:  requestID,
-		}); err != nil {
-			return mapSQLiteErr(err, "cancel dialog")
-		}
-
-		updatedRow, err := q.GetDialogByRequestID(ctx, requestID)
-		if err != nil {
-			return mapSQLiteErr(err, "reload cancelled dialog")
-		}
-		dlg, err := dialogFromRow(updatedRow)
-		if err != nil {
-			return err
-		}
-
-		ev, err = s.appendEventTx(ctx, q, dlgRow.SessionID, dlg.StreamID, "", domain.StreamEventKindDialog, domain.DialogEventPayload{
-			Kind:   domain.StreamEventKindDialog,
-			Dialog: dlg,
-		}, now)
-		if err != nil {
-			return err
-		}
-
-		return mapSQLiteErr(q.TouchSessionUpdatedAt(ctx, db.TouchSessionUpdatedAtParams{
-			UpdatedAt: nowStr,
-			ID:        dlgRow.SessionID,
-		}), "touch session updated_at")
+		var err error
+		ev, err = s.cancelPendingDialogTx(ctx, q, "", requestID, s.now())
+		return err
 	})
 	return ev, err
+}
+
+func (s *Store) cancelPendingDialogTx(ctx context.Context, q *db.Queries, sessionID, requestID string, now time.Time) (domain.StreamEvent, error) {
+	dlgRow, err := q.GetDialogByRequestID(ctx, requestID)
+	if err != nil {
+		return domain.StreamEvent{}, mapSQLiteErr(err, "get dialog for cancel")
+	}
+	// Once an answer has started, the delivery result owns the dialog outcome.
+	if (sessionID != "" && dlgRow.SessionID != sessionID) || dlgRow.State != string(domain.DialogStatePending) {
+		return domain.StreamEvent{}, nil
+	}
+
+	dlg, err := dialogFromRow(dlgRow)
+	if err != nil {
+		return domain.StreamEvent{}, err
+	}
+	dlg.State = domain.DialogStateCancelled
+	dlg.ResolvedAt = &now
+	if _, err := q.UpdateDialogResolved(ctx, db.UpdateDialogResolvedParams{
+		State:      string(dlg.State),
+		ResolvedAt: ptrTimeToNull(dlg.ResolvedAt),
+		RequestID:  requestID,
+	}); err != nil {
+		return domain.StreamEvent{}, mapSQLiteErr(err, "cancel dialog")
+	}
+
+	ev, err := s.appendEventTx(ctx, q, dlg.SessionID, dlg.StreamID, "", domain.StreamEventKindDialog, domain.DialogEventPayload{
+		Kind: domain.StreamEventKindDialog, Dialog: dlg,
+	}, now)
+	if err != nil {
+		return domain.StreamEvent{}, err
+	}
+	return ev, mapSQLiteErr(q.TouchSessionUpdatedAt(ctx, db.TouchSessionUpdatedAtParams{
+		UpdatedAt: formatTime(now),
+		ID:        dlg.SessionID,
+	}), "touch session updated_at")
+}
+
+func (s *Store) cancelPendingDialogsTx(ctx context.Context, q *db.Queries, sessionID string, ids []string, now time.Time) ([]domain.StreamEvent, error) {
+	var events []domain.StreamEvent
+	for _, id := range ids {
+		event, err := s.cancelPendingDialogTx(ctx, q, sessionID, id, now)
+		if errors.Is(err, domain.ErrNotFound) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		if event.SessionID != "" {
+			events = append(events, event)
+		}
+	}
+	return events, nil
 }
 
 func (s *Store) dialogReceiptStateTx(

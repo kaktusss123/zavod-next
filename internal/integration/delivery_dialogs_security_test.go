@@ -413,6 +413,14 @@ func runIntegrationFakeCodex(scenario string) {
 						},
 					})
 
+				case "sigkill_hold_after_ack":
+					writeFrame(map[string]any{
+						"id": msg.ID,
+						"result": map[string]any{
+							"turn": map[string]any{"id": "acked-turn", "status": "inProgress"},
+						},
+					})
+
 				case "sigkill_hold_no_reply":
 					// Intentionally never respond to turn/start so the owner process stays blocked
 					// right after writing turn/start to stdin until it receives SIGKILL.

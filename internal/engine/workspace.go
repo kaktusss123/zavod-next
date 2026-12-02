@@ -27,7 +27,7 @@ func (e *Engine) AttachProject(ctx context.Context, sessionID, rawPath string) (
 	}
 
 	e.commitPublishMu.Lock()
-	attached, ev, err := e.store.AttachProject(ctx, sessionID, ref)
+	attached, ev, err := e.store.AttachProject(ctx, sessionID, ref, e.hasReservedLaunch(sessionID))
 	if err != nil {
 		e.commitPublishMu.Unlock()
 		return domain.ProjectRef{}, err
@@ -61,7 +61,7 @@ func (e *Engine) DetachProject(ctx context.Context, sessionID, projectName strin
 	}
 
 	e.commitPublishMu.Lock()
-	ev, err := e.store.DetachProject(ctx, sessionID, projectName)
+	ev, err := e.store.DetachProject(ctx, sessionID, projectName, e.hasReservedLaunch(sessionID))
 	if err != nil {
 		e.commitPublishMu.Unlock()
 		return err
@@ -84,11 +84,18 @@ func (e *Engine) DetachProject(ctx context.Context, sessionID, projectName strin
 	return nil
 }
 
+func (e *Engine) hasReservedLaunch(sessionID string) bool {
+	rt := e.getOrCreateRuntime(sessionID)
+	rt.mu.Lock()
+	defer rt.mu.Unlock()
+	return rt.activeLaunchID > 0 || rt.closingLaunchID > 0 || rt.unconfirmedExit
+}
+
 func (e *Engine) markSandboxRestartIfLive(sessionID string) bool {
 	rt := e.getOrCreateRuntime(sessionID)
 	rt.mu.Lock()
 	defer rt.mu.Unlock()
-	if rt.driverSession != nil || rt.launching {
+	if rt.activeLaunchID > 0 || rt.closingLaunchID > 0 || rt.unconfirmedExit {
 		rt.sandboxRestartRequired = true
 	}
 	return rt.sandboxRestartRequired

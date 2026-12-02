@@ -182,7 +182,7 @@ func TestDeleteSessionCascadesAllDependentTables(t *testing.T) {
 			Name:          "proj-" + id,
 			CanonicalPath: "/repos/" + id,
 			Kind:          domain.ProjectKindRepo,
-		}); err != nil {
+		}, false); err != nil {
 			t.Fatalf("AttachProject %s: %v", id, err)
 		}
 
@@ -400,7 +400,7 @@ func TestPatchRuntimeProjectsEventsAndMarkInflightUncertain(t *testing.T) {
 		Name:          "repo-a",
 		CanonicalPath: "/tmp/repo-a",
 		Kind:          domain.ProjectKindRepo,
-	})
+	}, false)
 	if err != nil {
 		t.Fatalf("AttachProject: %v", err)
 	}
@@ -417,7 +417,7 @@ func TestPatchRuntimeProjectsEventsAndMarkInflightUncertain(t *testing.T) {
 		t.Fatalf("unexpected projects: %+v err=%v", projs, err)
 	}
 
-	if _, err := s.DetachProject(ctx, "sess-1", "repo-a"); err != nil {
+	if _, err := s.DetachProject(ctx, "sess-1", "repo-a", false); err != nil {
 		t.Fatalf("DetachProject: %v", err)
 	}
 	projs, err = s.ListProjects(ctx, "sess-1")

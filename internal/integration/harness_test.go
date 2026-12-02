@@ -111,6 +111,7 @@ func (d *scriptedDriver) Start(
 		nativeID:  nativeID,
 		pid:       pid,
 		sink:      sink,
+		projects:  spec.Projects,
 	}
 
 	d.mu.Lock()
@@ -139,6 +140,7 @@ type scriptedSession struct {
 	nativeID  string
 	pid       int
 	sink      domain.DriverEventSink
+	projects  []domain.ProjectRef
 
 	mu            sync.Mutex
 	sentInputs    []domain.TurnInput

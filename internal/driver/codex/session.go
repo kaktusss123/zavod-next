@@ -246,6 +246,13 @@ func (s *Session) Steer(ctx context.Context, input domain.TurnInput, guard domai
 	if res.Err != nil {
 		return classifyCallFailure(res)
 	}
+	var resp struct {
+		TurnID string `json:"turnId"`
+	}
+	if err := json.Unmarshal(res.Result, &resp); err != nil || resp.TurnID != expectedTurnID {
+		err := errors.New("invalid turn/steer response: expected matching turnId")
+		return domain.DeliveryOutcome{State: domain.DeliveryStateUncertain, ErrorCode: "invalid_response", Err: err}
+	}
 	return domain.DeliveryOutcome{State: domain.DeliveryStateDelivered}
 }
 

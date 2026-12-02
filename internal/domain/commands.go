@@ -79,6 +79,15 @@ type QueuedDispatchLease struct {
 	MessageEvent *StreamEvent
 }
 
+// RuntimeFinalization contains changes owned by a single retiring driver generation.
+type RuntimeFinalization struct {
+	SessionID       string
+	DialogIDs       []string
+	Terminal        *NewStreamEvent
+	Status          SessionStatus
+	ConfirmedLaunch int64 // Zero leaves the lease available for a later exit confirmation.
+}
+
 type BeginDialogAnswerReq struct {
 	CommandID  string
 	BodyHash   string

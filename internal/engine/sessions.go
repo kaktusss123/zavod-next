@@ -153,6 +153,8 @@ func (e *Engine) DeleteSession(ctx context.Context, sessionID string) error {
 		rt.driverSession = nil
 		rt.turnActive = false
 		rt.turnID = ""
+		clear(rt.openDialogs)
+		rt.closingTurnID = ""
 		rt.sandboxRestartRequired = false
 		if ds != nil {
 			stopDone = make(chan struct{})

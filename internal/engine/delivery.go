@@ -407,7 +407,7 @@ func (e *Engine) submitDirectSend(ctx context.Context, cmd domain.SubmitInputCmd
 		},
 	}
 
-	// Keep turnActive owned by turn completion once we enter the driver call; if delivery is not Delivered we release below.
+	// A possibly delivered start continues to own the turn until a terminal event or process exit.
 	releaseTurn = false
 	outcome := ds.SendInput(ctx, domain.TurnInput{
 		TurnID:      turnID,
@@ -415,30 +415,25 @@ func (e *Engine) submitDirectSend(ctx context.Context, cmd domain.SubmitInputCmd
 		Attachments: cmd.Attachments,
 	}, guard)
 
-	if err := e.hitFailpoint(ctx, FailpointAfterDriverSend, cmd.SessionID); err != nil {
-		rt.releaseTurn(turnID)
-		return domain.SubmitInputResult{}, err
-	}
-
 	state := normalizeDeliveryState(outcome.State)
 	finCtx, cancelFin := newFinalizationContext()
 	defer cancelFin()
+	if state == domain.DeliveryStateNotSent {
+		defer e.handleUnsentTurn(finCtx, rt, launchID, stopGen, turnID)
+	}
+
+	if err := e.hitFailpoint(ctx, FailpointAfterDriverSend, cmd.SessionID); err != nil {
+		return domain.SubmitInputResult{}, err
+	}
 
 	e.commitPublishMu.Lock()
 	finEv, err := e.store.FinishDelivery(finCtx, lease.Attempt.AttemptID, state, outcome.ErrorCode)
 	if err != nil {
 		e.commitPublishMu.Unlock()
-		if state != domain.DeliveryStateDelivered {
-			rt.releaseTurn(turnID)
-		}
 		return domain.SubmitInputResult{}, err
 	}
 	e.publishSessionAndShell(finCtx, finEv, nil)
 	e.commitPublishMu.Unlock()
-
-	if state != domain.DeliveryStateDelivered {
-		e.handleFailedDeliveryTransition(finCtx, rt, launchID, stopGen, turnID, state)
-	}
 
 	return domain.SubmitInputResult{
 		CommandID:         cmd.CommandID,
@@ -588,7 +583,7 @@ func (e *Engine) markSessionRunningIfCurrent(ctx context.Context, rt *sessionRun
 	}
 }
 
-func (e *Engine) handleFailedDeliveryTransition(ctx context.Context, rt *sessionRuntime, launchID int64, stopGen uint64, turnID string, state domain.DeliveryState) {
+func (e *Engine) handleUnsentTurn(ctx context.Context, rt *sessionRuntime, launchID int64, stopGen uint64, turnID string) {
 	e.commitPublishMu.Lock()
 	defer e.commitPublishMu.Unlock()
 
@@ -598,15 +593,9 @@ func (e *Engine) handleFailedDeliveryTransition(ctx context.Context, rt *session
 	if shouldUpdate {
 		rt.turnActive = false
 		rt.turnID = ""
-		switch state {
-		case domain.DeliveryStateNotSent:
-			if rt.queuePaused {
-				nextStatus = domain.SessionStatusInterrupted
-			} else {
-				nextStatus = domain.SessionStatusIdle
-			}
-		default:
-			nextStatus = domain.SessionStatusError
+		nextStatus = domain.SessionStatusIdle
+		if rt.queuePaused {
+			nextStatus = domain.SessionStatusInterrupted
 		}
 		rt.status = nextStatus
 	}

@@ -46,11 +46,15 @@ func TestHelperCrashOwnerProcess(t *testing.T) {
 		os.Exit(2)
 	}
 
+	scenario := "sigkill_hold_no_reply"
+	if mode == "after_ack" {
+		scenario = "sigkill_hold_after_ack"
+	}
 	drv := codex.New(codex.Config{
 		BinaryPath: os.Args[0],
 		BaseArgs:   []string{"-test.run=^TestHelperIntegrationCodexProcess$"},
 		ExtraEnv: map[string]string{
-			"ZAVOD_INTEGRATION_CODEX_SCENARIO":      "sigkill_hold_no_reply",
+			"ZAVOD_INTEGRATION_CODEX_SCENARIO":      scenario,
 			"ZAVOD_INTEGRATION_PID_FILE":            pidFile,
 			"ZAVOD_INTEGRATION_DESCENDANT_PID_FILE": descendantPIDFile,
 			"ZAVOD_INTEGRATION_STDIN_LOG":           stdinLog,
@@ -113,13 +117,21 @@ func TestHelperCrashOwnerProcess(t *testing.T) {
 
 	// For "before_stdin": blocks inside FailpointBeforeDriverSend after BeginDirectInput(dispatching).
 	// For "after_stdin": writes turn/start to fake CLI stdin and blocks waiting for response.
-	_, _ = eng.SubmitInput(ctx, domain.SubmitInputCmd{
+	out, err := eng.SubmitInput(ctx, domain.SubmitInputCmd{
 		CommandID: "sigkill-send-" + mode,
 		SessionID: created.Session.ID,
 		Mode:      domain.InputModeSend,
 		Text:      "sigkill-payload-" + mode,
 	})
-	// Should be killed by SIGKILL before reaching here.
+	if mode == "after_ack" && err == nil && out.DeliveryState == domain.DeliveryStateDelivered {
+		if err := os.WriteFile(readyFile, []byte("delivered"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		for {
+			time.Sleep(time.Second)
+		}
+	}
+	// The parent should kill the owner while its turn is in progress.
 	os.Exit(9)
 }
 
@@ -535,4 +547,73 @@ func assertUncertainDeliveryInSnapshot(t *testing.T, st *store.Store, sessionID 
 		}
 	}
 	t.Fatalf("snapshot lacks recovered delivery for attempt %q (turn %q)", attemptID, turnID)
+}
+
+func TestRealSIGKILLAfterDeliveredACKTerminatesRecoveredTurn(t *testing.T) {
+	ctx := context.Background()
+	dataDir := t.TempDir()
+	aux := t.TempDir()
+	readyFile := filepath.Join(aux, "owner.ready")
+	sessionIDFile := filepath.Join(aux, "session.id")
+	owner := startCrashOwnerSubprocess(t, "after_ack", dataDir, readyFile,
+		filepath.Join(aux, "cli.pid"), filepath.Join(aux, "cli.stdin.log"), sessionIDFile)
+
+	waitUntil(t, 8*time.Second, "delivered ACK committed before SIGKILL", func() bool {
+		state, _ := readTrimmedFile(readyFile)
+		return state == "delivered"
+	})
+	id, ok := readTrimmedFile(sessionIDFile)
+	if !ok {
+		t.Fatal("missing session ID")
+	}
+	dbPath := filepath.Join(dataDir, "zavod.sqlite")
+	if states := queryDeliveryAttemptStates(t, dbPath, id); len(states) != 1 || states[0] != "delivered" {
+		t.Fatalf("before SIGKILL: delivery attempts = %v", states)
+	}
+	if err := owner.Process.Kill(); err != nil {
+		t.Fatal(err)
+	}
+	_ = owner.Wait()
+
+	st, err := store.Open(ctx, dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = st.Close() }()
+	eng, err := engine.New(engine.Config{
+		Store: st,
+		ProcessKiller: &engine.UnixProcessKiller{
+			IdentityFunc: drivertransport.InspectProcessIdentity,
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := eng.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = eng.Shutdown(ctx) }()
+	if err := eng.Start(ctx); err != nil {
+		t.Fatalf("repeated recovery: %v", err)
+	}
+	snap, err := st.ReadSessionSnapshot(ctx, id)
+	if err != nil || snap.Session.Status != domain.SessionStatusInterrupted {
+		t.Fatalf("recovered session = %+v, %v", snap.Session, err)
+	}
+	var startedTurn string
+	for _, event := range snap.Events {
+		if event.Kind != domain.StreamEventKindTurn {
+			continue
+		}
+		var payload domain.TurnEventPayload
+		if json.Unmarshal(event.PayloadJSON, &payload) == nil && payload.DeliveryState == domain.DeliveryStateDelivered {
+			startedTurn = event.TurnID
+		}
+	}
+	if got := terminalStatuses(snap.Events, startedTurn); startedTurn == "" || len(got) != 1 || got[0] != domain.TurnStatusInterrupted {
+		t.Fatalf("recovered turn = %q, terminal statuses = %v", startedTurn, got)
+	}
+	if states := queryDeliveryAttemptStates(t, dbPath, id); len(states) != 1 || states[0] != "delivered" {
+		t.Fatalf("after recovery: delivery attempts = %v", states)
+	}
 }

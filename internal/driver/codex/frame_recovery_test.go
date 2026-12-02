@@ -295,14 +295,14 @@ type gatedLeaseStore struct {
 	release  chan struct{}
 }
 
-func (s *gatedLeaseStore) ClearRuntimeLease(ctx context.Context, sessionID string, launchID int64) error {
-	if s.first.CompareAndSwap(false, true) {
+func (s *gatedLeaseStore) FinalizeRuntime(ctx context.Context, req domain.RuntimeFinalization) ([]domain.StreamEvent, error) {
+	if req.ConfirmedLaunch != 0 && s.first.CompareAndSwap(false, true) {
 		close(s.clearing)
 		select {
 		case <-s.release:
 		case <-ctx.Done():
-			return ctx.Err()
+			return nil, ctx.Err()
 		}
 	}
-	return s.Store.ClearRuntimeLease(ctx, sessionID, launchID)
+	return s.Store.FinalizeRuntime(ctx, req)
 }

@@ -18,12 +18,14 @@ type sessionRuntime struct {
 	sessionID   string
 	initialized bool
 
-	activeLaunchID int64
-	driverSession  domain.DriverSession
-	launching      bool
-	launchDone     chan struct{}
-	stopDone       chan struct{}
-	stopGen        uint64
+	activeLaunchID  int64
+	driverSession   domain.DriverSession
+	launching       bool
+	launchDone      chan struct{}
+	stopDone        chan struct{}
+	stopGen         uint64
+	closingLaunchID int64
+	closingTurnID   string
 
 	exitedLaunchID      int64
 	unconfirmedExit     bool
@@ -44,13 +46,13 @@ type sessionRuntime struct {
 	queuePending   bool
 
 	sandboxRestartRequired bool
-	openDialogs            map[string]struct{}
+	openDialogs            map[string]int64
 }
 
 func newSessionRuntime(sessionID string) *sessionRuntime {
 	return &sessionRuntime{
 		sessionID:   sessionID,
-		openDialogs: make(map[string]struct{}),
+		openDialogs: make(map[string]int64),
 	}
 }
 
@@ -228,41 +230,46 @@ func (e *Engine) Shutdown(ctx context.Context) error {
 
 func (e *Engine) closeShutdownProcesses(ctx context.Context, runtimes []*sessionRuntime) error {
 	type activeProc struct {
-		rt        *sessionRuntime
-		launchID  int64
-		ds        domain.DriverSession
-		wasActive bool
+		rt       *sessionRuntime
+		launchID int64
+		ds       domain.DriverSession
+		status   domain.SessionStatus
 	}
 
 	var procs []activeProc
+	e.commitPublishMu.Lock()
 	for _, rt := range runtimes {
 		rt.mu.Lock()
 		if rt.driverSession != nil {
+			var status domain.SessionStatus
+			switch {
+			case rt.turnActive, rt.status == domain.SessionStatusRunning,
+				rt.status == domain.SessionStatusStopping, rt.status == domain.SessionStatusWaitingInput:
+				status = domain.SessionStatusInterrupted
+			case rt.sandboxRestartRequired:
+				status = rt.status
+			}
 			procs = append(procs, activeProc{
-				rt:       rt,
-				launchID: rt.activeLaunchID,
-				ds:       rt.driverSession,
-				wasActive: rt.turnActive || rt.status == domain.SessionStatusRunning || rt.status == domain.SessionStatusStopping ||
-					rt.status == domain.SessionStatusWaitingInput,
+				rt: rt, launchID: rt.activeLaunchID, ds: rt.driverSession, status: status,
 			})
+			rt.rememberClosingTurnLocked(rt.activeLaunchID)
 			rt.driverSession = nil
 			rt.activeLaunchID = 0
 			rt.turnActive = false
 			rt.turnID = ""
 			rt.stopping = true
-			rt.sandboxRestartRequired = false
 		} else if rt.unconfirmedExit && rt.unconfirmedDS != nil {
 			procs = append(procs, activeProc{
-				rt:        rt,
-				launchID:  rt.unconfirmedLaunchID,
-				ds:        rt.unconfirmedDS,
-				wasActive: false,
+				rt:       rt,
+				launchID: rt.unconfirmedLaunchID,
+				ds:       rt.unconfirmedDS,
 			})
 			rt.unconfirmedDS = nil
 			rt.stopping = true
 		}
 		rt.mu.Unlock()
 	}
+	e.commitPublishMu.Unlock()
 
 	var closeWG sync.WaitGroup
 	var errMu sync.Mutex
@@ -276,7 +283,6 @@ func (e *Engine) closeShutdownProcesses(ctx context.Context, runtimes []*session
 			e.commitPublishMu.Lock()
 			proc.rt.mu.Lock()
 			confirmed := closeErr == nil || proc.rt.exitedLaunchID == proc.launchID
-			proc.rt.stopping = false
 			if confirmed {
 				proc.rt.unconfirmedExit = false
 				proc.rt.unconfirmedLaunchID = 0
@@ -285,22 +291,36 @@ func (e *Engine) closeShutdownProcesses(ctx context.Context, runtimes []*session
 				proc.rt.unconfirmedLaunchID = proc.launchID
 				proc.rt.unconfirmedDS = proc.ds
 			}
+			status := proc.status
+			if !confirmed && !proc.rt.deleted {
+				status = domain.SessionStatusError
+			}
+			if proc.rt.deleted {
+				status = ""
+			}
+			req := proc.rt.closingFinalizationLocked(proc.launchID, status, confirmed)
 			proc.rt.mu.Unlock()
-			if confirmed && proc.launchID > 0 {
-				finCtx, cancelFin := newFinalizationContext()
-				_ = e.store.ClearRuntimeLease(finCtx, proc.rt.sessionID, proc.launchID)
-				cancelFin()
+
+			finCtx, cancelFin := newFinalizationContext()
+			finErr := e.finalizeRuntimeLocked(finCtx, req)
+			cancelFin()
+			proc.rt.mu.Lock()
+			if finErr == nil {
+				proc.rt.clearClosingLocked(proc.launchID, req)
+			} else {
+				proc.rt.unconfirmedExit = true
+				proc.rt.unconfirmedLaunchID = proc.launchID
+				proc.rt.unconfirmedDS = proc.ds
 			}
-			if proc.wasActive {
-				_, _, _ = e.updateSessionRuntimeLocked(ctx, proc.rt.sessionID, domain.SessionStatusInterrupted)
-			}
+			proc.rt.stopping = false
+			proc.rt.mu.Unlock()
 			e.forgetDeletedRuntime(proc.rt)
 			e.commitPublishMu.Unlock()
 
-			if !confirmed {
+			if finErr != nil || !confirmed {
 				errMu.Lock()
 				if firstErr == nil {
-					firstErr = closeErr
+					firstErr = errors.Join(finErr, closeErr)
 				}
 				errMu.Unlock()
 			}

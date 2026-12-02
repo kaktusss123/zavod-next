@@ -22,7 +22,8 @@ type Store interface {
 	// launchAttemptId + runtime_leases (guards Resume vs Stop/Delete and crashes between spawn & native open)
 	ReserveLaunch(ctx context.Context, sessionID string) (LaunchReservation, error)
 	RecordRuntimeLease(ctx context.Context, res LaunchReservation, lease RuntimeLease) (stillValid bool, err error)
-	RevokeLaunchAndPause(ctx context.Context, sessionID string) (StreamEvent, error) // 1 tx: queue_paused=true + revoke active_launch_id + stopping + event
+	RevokeLaunchAndPause(ctx context.Context, sessionID string, dialogIDs []string) ([]StreamEvent, error)
+	FinalizeRuntime(ctx context.Context, req RuntimeFinalization) ([]StreamEvent, error)
 	ClearRuntimeLease(ctx context.Context, sessionID string, launchID int64) error
 	ListStaleLeases(ctx context.Context) ([]RuntimeLease, error)
 
@@ -56,8 +57,8 @@ type Store interface {
 	ReadEventsAfter(ctx context.Context, sessionID string, afterSeq int64, limit int) ([]StreamEvent, bool, error)
 
 	// Projects (sole trust boundary; every mutation appends a StreamEvent and advances seq)
-	AttachProject(ctx context.Context, sessionID string, p ProjectRef) (ProjectRef, StreamEvent, error)
-	DetachProject(ctx context.Context, sessionID, projectName string) (StreamEvent, error)
+	AttachProject(ctx context.Context, sessionID string, p ProjectRef, preparingLaunch bool) (ProjectRef, StreamEvent, error)
+	DetachProject(ctx context.Context, sessionID, projectName string, preparingLaunch bool) (StreamEvent, error)
 	ListProjects(ctx context.Context, sessionID string) ([]ProjectRef, error)
 }
 

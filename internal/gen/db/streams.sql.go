@@ -10,6 +10,55 @@ import (
 	"database/sql"
 )
 
+const getLatestRootTurnToInterrupt = `-- name: GetLatestRootTurnToInterrupt :one
+WITH last_turn AS (
+    SELECT turn_id
+    FROM stream_events
+    WHERE session_id = ?1
+      AND stream_id = ?2
+      AND turn_id <> ''
+      AND kind = 'message'
+      AND json_extract(payload_json, '$.role') = 'user'
+      AND json_extract(payload_json, '$.deliveryAttemptId') IS NOT NULL
+    ORDER BY seq DESC
+    LIMIT 1
+)
+SELECT se.turn_id
+FROM stream_events se
+WHERE se.session_id = ?1
+  AND se.stream_id = ?2
+  AND se.turn_id = (SELECT last_turn.turn_id FROM last_turn)
+  AND se.kind = 'turn'
+  AND json_extract(se.payload_json, '$.status') = 'started'
+  AND (
+      json_extract(se.payload_json, '$.deliveryAttemptId') IS NULL
+      OR json_extract(se.payload_json, '$.deliveryState') = 'delivered'
+  )
+  AND NOT EXISTS (
+      SELECT 1
+      FROM stream_events terminal
+      WHERE terminal.session_id = se.session_id
+        AND terminal.stream_id = se.stream_id
+        AND terminal.turn_id = se.turn_id
+        AND terminal.kind = 'turn'
+        AND json_extract(terminal.payload_json, '$.deliveryAttemptId') IS NULL
+        AND json_extract(terminal.payload_json, '$.status') IN ('completed', 'interrupted', 'failed', 'uncertain')
+  )
+LIMIT 1
+`
+
+type GetLatestRootTurnToInterruptParams struct {
+	SessionID string
+	StreamID  string
+}
+
+func (q *Queries) GetLatestRootTurnToInterrupt(ctx context.Context, arg GetLatestRootTurnToInterruptParams) (string, error) {
+	row := q.db.QueryRowContext(ctx, getLatestRootTurnToInterrupt, arg.SessionID, arg.StreamID)
+	var turn_id string
+	err := row.Scan(&turn_id)
+	return turn_id, err
+}
+
 const getMessageEventTurnByAttempt = `-- name: GetMessageEventTurnByAttempt :one
 SELECT stream_id, turn_id, payload_json
 FROM stream_events

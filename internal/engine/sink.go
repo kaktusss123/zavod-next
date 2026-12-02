@@ -3,6 +3,7 @@ package engine
 import (
 	"context"
 	"encoding/json"
+	"slices"
 	"time"
 
 	"github.com/kaktusss123/zavod-next/internal/domain"
@@ -29,10 +30,7 @@ func newDriverSink(engine *Engine, rt *sessionRuntime, launchAttemptID int64) *d
 func (s *driverSink) isStale() bool {
 	s.rt.mu.Lock()
 	defer s.rt.mu.Unlock()
-	if s.rt.deleted {
-		return true
-	}
-	return s.rt.activeLaunchID != 0 && s.rt.activeLaunchID != s.launchAttemptID
+	return s.rt.deleted || s.rt.activeLaunchID != s.launchAttemptID
 }
 
 func (s *driverSink) OnStreamUpsert(ctx context.Context, stream domain.Stream) error {
@@ -49,11 +47,10 @@ func (s *driverSink) OnStreamUpsert(ctx context.Context, stream domain.Stream) e
 func (s *driverSink) OnEvent(ctx context.Context, event domain.NewStreamEvent) error {
 	s.engine.commitPublishMu.Lock()
 	defer s.engine.commitPublishMu.Unlock()
-	if s.isStale() {
-		return nil
-	}
-
 	event.StreamID = normalizeStreamID(s.sessionID, event.StreamID)
+	if s.isStale() {
+		return s.recordClosingTurn(ctx, event)
+	}
 	if event.CreatedAt.IsZero() {
 		event.CreatedAt = time.Now().UTC()
 	}
@@ -68,6 +65,45 @@ func (s *driverSink) OnEvent(ctx context.Context, event domain.NewStreamEvent) e
 
 	if event.Kind == domain.StreamEventKindTurn && event.StreamID == rootStreamID(s.sessionID) {
 		s.handleRootTurnEvent(ctx, event.TurnID, event.PayloadJSON)
+	}
+	return nil
+}
+
+// A revoked driver can finish the interrupted turn until its close owner
+// commits a fallback terminal. Other callbacks from that generation are stale.
+func (s *driverSink) recordClosingTurn(ctx context.Context, event domain.NewStreamEvent) error {
+	if event.Kind != domain.StreamEventKindTurn || event.StreamID != rootStreamID(s.sessionID) {
+		return nil
+	}
+	var payload domain.TurnEventPayload
+	if err := json.Unmarshal(event.PayloadJSON, &payload); err != nil || payload.DeliveryAttemptID != "" {
+		return nil
+	}
+	switch payload.Status {
+	case domain.TurnStatusCompleted, domain.TurnStatusInterrupted, domain.TurnStatusFailed, domain.TurnStatusUncertain:
+	default:
+		return nil
+	}
+
+	s.rt.mu.Lock()
+	turnID := s.rt.closingTurnID
+	ownsTurn := !s.rt.deleted && s.rt.closingLaunchID == s.launchAttemptID &&
+		turnID != "" && (event.TurnID == "" || turnID == event.TurnID)
+	s.rt.mu.Unlock()
+	if !ownsTurn {
+		return nil
+	}
+
+	event.TurnID = turnID
+	events, err := s.engine.store.AppendEvents(ctx, s.sessionID, []domain.NewStreamEvent{event})
+	if err != nil {
+		return err
+	}
+	s.rt.mu.Lock()
+	s.rt.closingTurnID = ""
+	s.rt.mu.Unlock()
+	for _, ev := range events {
+		s.engine.broker.PublishSessionEvent(ev)
 	}
 	return nil
 }
@@ -153,7 +189,7 @@ func (s *driverSink) OnDialogOpen(ctx context.Context, dialog domain.Dialog) err
 	}
 
 	s.rt.mu.Lock()
-	s.rt.openDialogs[dialog.RequestID] = struct{}{}
+	s.rt.openDialogs[dialog.RequestID] = s.launchAttemptID
 	shouldWait := !s.rt.deleted && !s.rt.stopping && s.rt.status != domain.SessionStatusWaitingInput
 	if shouldWait {
 		s.rt.status = domain.SessionStatusWaitingInput
@@ -171,7 +207,11 @@ func (s *driverSink) OnDialogOpen(ctx context.Context, dialog domain.Dialog) err
 func (s *driverSink) OnDialogCancel(ctx context.Context, requestID string) error {
 	s.engine.commitPublishMu.Lock()
 	defer s.engine.commitPublishMu.Unlock()
-	if s.isStale() {
+	s.rt.mu.Lock()
+	ownsDialog := !s.rt.deleted && s.rt.activeLaunchID == s.launchAttemptID &&
+		s.rt.openDialogs[requestID] == s.launchAttemptID
+	s.rt.mu.Unlock()
+	if !ownsDialog {
 		return nil
 	}
 
@@ -206,11 +246,6 @@ func (s *driverSink) OnDialogCancel(ctx context.Context, requestID string) error
 }
 
 func (s *driverSink) OnProcessExit(_ context.Context, launchAttemptID int64, exitErr error) {
-	finCtx, cancelFin := newFinalizationContext()
-	defer cancelFin()
-	s.engine.commitPublishMu.Lock()
-	defer s.engine.commitPublishMu.Unlock()
-
 	if launchAttemptID <= 0 {
 		launchAttemptID = s.launchAttemptID
 	}
@@ -218,101 +253,124 @@ func (s *driverSink) OnProcessExit(_ context.Context, launchAttemptID int64, exi
 		return
 	}
 
-	s.rt.mu.Lock()
-	if launchAttemptID < s.rt.exitedLaunchID {
-		s.rt.mu.Unlock()
+	finCtx, cancelFin := newFinalizationContext()
+	defer cancelFin()
+	s.engine.commitPublishMu.Lock()
+	defer s.engine.commitPublishMu.Unlock()
+
+	rt := s.rt
+	rt.mu.Lock()
+	if launchAttemptID < rt.exitedLaunchID {
+		rt.mu.Unlock()
 		return
 	}
-	s.rt.exitedLaunchID = launchAttemptID
-	isUnconfirmed := !s.rt.stopping && s.rt.unconfirmedExit && s.rt.unconfirmedLaunchID == launchAttemptID
-	isCurrent := !s.rt.deleted && !s.rt.stopping && s.rt.activeLaunchID == launchAttemptID
-	var exitedTurnID string
-	var nextStatus domain.SessionStatus
-	shouldUpdate := false
+	rt.exitedLaunchID = launchAttemptID
+	isUnconfirmed := !rt.stopping && rt.unconfirmedExit && rt.unconfirmedLaunchID == launchAttemptID
+	isCurrent := !rt.deleted && !rt.stopping && rt.activeLaunchID == launchAttemptID
+	req := domain.RuntimeFinalization{SessionID: s.sessionID, ConfirmedLaunch: launchAttemptID}
 	shouldDispatch := false
 	if isUnconfirmed {
-		s.rt.unconfirmedExit = false
-		s.rt.unconfirmedLaunchID = 0
-		s.rt.unconfirmedDS = nil
-		if !s.rt.deleted {
-			nextStatus = domain.SessionStatusInterrupted
-			s.rt.status = nextStatus
-			shouldUpdate = true
-			shouldDispatch = !s.rt.queuePaused
+		var status domain.SessionStatus
+		if !rt.deleted {
+			status = domain.SessionStatusInterrupted
+			shouldDispatch = !rt.queuePaused
 		}
+		req = rt.closingFinalizationLocked(launchAttemptID, status, true)
 	} else if isCurrent {
-		wasAttached := s.rt.driverSession != nil
-		wasTurnActive := s.rt.turnActive
-		s.rt.driverSession = nil
-		s.rt.activeLaunchID = 0
-		s.rt.sandboxRestartRequired = false
-		if wasAttached {
-			if wasTurnActive && s.rt.turnID == s.rt.recordedTurnID {
-				exitedTurnID = s.rt.turnID
-			}
-			s.rt.turnActive = false
-			s.rt.turnID = ""
-		}
-
+		wasAttached := rt.driverSession != nil
 		switch {
 		case wasAttached && exitErr != nil && !s.engine.isShuttingDown():
-			nextStatus = domain.SessionStatusError
-			shouldUpdate = true
-		case wasAttached && wasTurnActive:
-			nextStatus = domain.SessionStatusInterrupted
-			shouldUpdate = true
+			req.Status = domain.SessionStatusError
+		case (wasAttached && rt.turnActive) || rt.status == domain.SessionStatusWaitingInput:
+			req.Status = domain.SessionStatusInterrupted
+		case rt.sandboxRestartRequired:
+			req.Status = rt.status
 		}
-		if shouldUpdate {
-			s.rt.status = nextStatus
+		if wasAttached && rt.turnActive && rt.turnID == rt.recordedTurnID {
+			req.Terminal = runtimeTerminal(rt.turnID, req.Status, exitErr)
 		}
 	}
-	s.rt.mu.Unlock()
+	req.DialogIDs = rt.dialogIDsLocked(launchAttemptID)
+	rt.mu.Unlock()
 
 	if !isUnconfirmed && !isCurrent {
-		// stopDriverAsync / DeleteSession / Shutdown owns lease cleanup and status transitions.
+		// Stop, Delete and Shutdown settle their own retiring generations.
+		return
+	}
+	if err := s.engine.finalizeRuntimeLocked(finCtx, req); err != nil {
 		return
 	}
 
-	leaseErr := s.engine.store.ClearRuntimeLease(finCtx, s.sessionID, launchAttemptID)
-	s.engine.forgetDeletedRuntime(s.rt)
-	if leaseErr == nil && exitedTurnID != "" {
-		s.recordExitedTurn(finCtx, exitedTurnID, nextStatus, exitErr)
+	rt.mu.Lock()
+	rt.clearClosingLocked(launchAttemptID, req)
+	if isUnconfirmed {
+		rt.unconfirmedExit = false
+		rt.unconfirmedLaunchID = 0
+		rt.unconfirmedDS = nil
+	} else {
+		wasAttached := rt.driverSession != nil
+		rt.driverSession = nil
+		rt.activeLaunchID = 0
+		if wasAttached {
+			rt.turnActive = false
+			rt.turnID = ""
+		}
 	}
+	rt.mu.Unlock()
 
-	if shouldUpdate {
-		_, _, _ = s.engine.updateSessionRuntimeLocked(finCtx, s.sessionID, nextStatus)
-	}
+	s.engine.forgetDeletedRuntime(rt)
 	if shouldDispatch && !s.engine.isShuttingDown() {
 		s.engine.triggerQueueDispatch(s.sessionID)
 	}
 }
 
-// recordExitedTurn persists a known active turn after its process and lease
-// are gone. It publishes the event without requesting queue dispatch.
-func (s *driverSink) recordExitedTurn(ctx context.Context, turnID string, status domain.SessionStatus, exitErr error) {
-	payload := domain.TurnEventPayload{
-		Kind:   domain.StreamEventKindTurn,
-		Status: domain.TurnStatusInterrupted,
+func (rt *sessionRuntime) dialogIDsLocked(launchID int64) []string {
+	var ids []string
+	for id, generation := range rt.openDialogs {
+		if generation == launchID {
+			ids = append(ids, id)
+		}
 	}
-	if status == domain.SessionStatusError {
+	slices.Sort(ids)
+	return ids
+}
+
+func (rt *sessionRuntime) clearDialogsLocked(launchID int64) {
+	for id, generation := range rt.openDialogs {
+		if generation == launchID {
+			delete(rt.openDialogs, id)
+		}
+	}
+}
+
+func runtimeTerminal(turnID string, status domain.SessionStatus, exitErr error) *domain.NewStreamEvent {
+	if turnID == "" {
+		return nil
+	}
+	payload := domain.TurnEventPayload{
+		Kind: domain.StreamEventKindTurn, Status: domain.TurnStatusInterrupted,
+	}
+	if status == domain.SessionStatusError && exitErr != nil {
 		payload.Status = domain.TurnStatusFailed
 		payload.ErrorCode = "process_exited"
 		payload.ErrorMessage = exitErr.Error()
 	}
-	raw, err := json.Marshal(payload)
+	raw, _ := json.Marshal(payload)
+	return &domain.NewStreamEvent{TurnID: turnID, Kind: domain.StreamEventKindTurn, PayloadJSON: raw}
+}
+
+func (e *Engine) finalizeRuntimeLocked(ctx context.Context, req domain.RuntimeFinalization) error {
+	events, err := e.store.FinalizeRuntime(ctx, req)
 	if err != nil {
-		return
+		e.cfg.Logger.Error("finalize driver runtime", "sessionId", req.SessionID, "err", err)
+		return err
 	}
-	events, err := s.engine.store.AppendEvents(ctx, s.sessionID, []domain.NewStreamEvent{{
-		StreamID:    rootStreamID(s.sessionID),
-		TurnID:      turnID,
-		Kind:        domain.StreamEventKindTurn,
-		PayloadJSON: raw,
-		CreatedAt:   time.Now().UTC(),
-	}})
-	if err == nil {
-		for _, event := range events {
-			s.engine.broker.PublishSessionEvent(event)
+	for _, event := range events {
+		if event.Kind == domain.StreamEventKindTurn {
+			e.broker.PublishSessionEvent(event)
+		} else {
+			e.publishSessionAndShell(ctx, event, nil)
 		}
 	}
+	return nil
 }

@@ -44,8 +44,11 @@ func (*stubStore) ReserveLaunch(context.Context, string) (domain.LaunchReservati
 func (*stubStore) RecordRuntimeLease(context.Context, domain.LaunchReservation, domain.RuntimeLease) (bool, error) {
 	return true, nil
 }
-func (*stubStore) RevokeLaunchAndPause(context.Context, string) (domain.StreamEvent, error) {
-	return domain.StreamEvent{}, nil
+func (*stubStore) RevokeLaunchAndPause(context.Context, string, []string) ([]domain.StreamEvent, error) {
+	return nil, nil
+}
+func (*stubStore) FinalizeRuntime(context.Context, domain.RuntimeFinalization) ([]domain.StreamEvent, error) {
+	return nil, nil
 }
 func (*stubStore) ClearRuntimeLease(context.Context, string, int64) error { return nil }
 func (*stubStore) ListStaleLeases(context.Context) ([]domain.RuntimeLease, error) {
@@ -101,10 +104,10 @@ func (*stubStore) ReadSessionSnapshot(context.Context, string) (domain.SessionSn
 func (*stubStore) ReadEventsAfter(context.Context, string, int64, int) ([]domain.StreamEvent, bool, error) {
 	return nil, false, nil
 }
-func (*stubStore) AttachProject(context.Context, string, domain.ProjectRef) (domain.ProjectRef, domain.StreamEvent, error) {
+func (*stubStore) AttachProject(context.Context, string, domain.ProjectRef, bool) (domain.ProjectRef, domain.StreamEvent, error) {
 	return domain.ProjectRef{}, domain.StreamEvent{}, nil
 }
-func (*stubStore) DetachProject(context.Context, string, string) (domain.StreamEvent, error) {
+func (*stubStore) DetachProject(context.Context, string, string, bool) (domain.StreamEvent, error) {
 	return domain.StreamEvent{}, nil
 }
 func (*stubStore) ListProjects(context.Context, string) ([]domain.ProjectRef, error) { return nil, nil }

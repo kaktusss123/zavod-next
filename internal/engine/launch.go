@@ -129,11 +129,6 @@ func (e *Engine) launchDriverSession(ctx context.Context, rt *sessionRuntime, se
 		return nil, 0, domain.ErrNotFound
 	}
 
-	projects, err := e.store.ListProjects(ctx, sess.ID)
-	if err != nil {
-		return nil, 0, err
-	}
-
 	var allowMissingNativeSession bool
 	if freshSess.NativeSessionID != "" {
 		allowMissingNativeSession, err = e.store.CanReplaceMissingNativeSession(ctx, sess.ID, preWriteAttemptID)
@@ -151,6 +146,13 @@ func (e *Engine) launchDriverSession(ctx context.Context, rt *sessionRuntime, se
 		return nil, 0, domain.ErrLaunchSuperseded
 	}
 
+	// Attach and Detach share this lock. The roots and the new generation
+	// become visible together, so later mutations mark this launch stale.
+	projects, err := e.store.ListProjects(ctx, sess.ID)
+	if err != nil {
+		e.commitPublishMu.Unlock()
+		return nil, 0, err
+	}
 	res, err := e.store.ReserveLaunch(ctx, sess.ID)
 	if err != nil {
 		e.commitPublishMu.Unlock()
@@ -162,6 +164,7 @@ func (e *Engine) launchDriverSession(ctx context.Context, rt *sessionRuntime, se
 	e.commitPublishMu.Unlock()
 
 	if err := e.hitFailpoint(ctx, FailpointAfterReserveLaunch, sess.ID); err != nil {
+		e.cleanupFailedLaunch(rt, res.LaunchAttemptID, nil, err)
 		return nil, 0, err
 	}
 
@@ -235,7 +238,6 @@ func (e *Engine) launchDriverSession(ctx context.Context, rt *sessionRuntime, se
 	if err == nil {
 		rt.mu.Lock()
 		rt.driverSession = ds
-		rt.sandboxRestartRequired = false
 		rt.mu.Unlock()
 	}
 	e.commitPublishMu.Unlock()
@@ -261,14 +263,36 @@ func (e *Engine) cleanupFailedLaunch(rt *sessionRuntime, launchID int64, ds doma
 		return
 	}
 
+	finCtx, cancelFin := newFinalizationContext()
+	defer cancelFin()
+	e.commitPublishMu.Lock()
+	defer e.commitPublishMu.Unlock()
+
+	rt.mu.Lock()
+	req := domain.RuntimeFinalization{
+		SessionID: rt.sessionID, DialogIDs: rt.dialogIDsLocked(launchID), ConfirmedLaunch: launchID,
+	}
+	if !rt.deleted {
+		if rt.status == domain.SessionStatusWaitingInput {
+			req.Status = domain.SessionStatusInterrupted
+		} else if rt.sandboxRestartRequired {
+			req.Status = rt.status
+		}
+	}
+	rt.mu.Unlock()
+	if err := e.finalizeRuntimeLocked(finCtx, req); err != nil {
+		return
+	}
 	rt.mu.Lock()
 	if rt.activeLaunchID == launchID {
 		rt.activeLaunchID = 0
 	}
+	rt.clearDialogsLocked(launchID)
+	rt.sandboxRestartRequired = false
+	if req.Status != "" {
+		rt.status = req.Status
+	}
 	rt.mu.Unlock()
-	ctx, cancel := newFinalizationContext()
-	defer cancel()
-	_ = e.store.ClearRuntimeLease(ctx, rt.sessionID, launchID)
 }
 
 func nonBlockingStopStatus(prev domain.SessionStatus) domain.SessionStatus {
@@ -305,9 +329,11 @@ func (e *Engine) StopSession(ctx context.Context, sessionID string) error {
 	wasStopping := rt.stopping
 	rt.stopping = true
 	rt.stopGen++
+	revokedLaunchID := rt.activeLaunchID
+	dialogIDs := rt.dialogIDsLocked(revokedLaunchID)
 	rt.mu.Unlock()
 
-	ev, err := e.store.RevokeLaunchAndPause(ctx, sessionID)
+	events, err := e.store.RevokeLaunchAndPause(ctx, sessionID, dialogIDs)
 	if err != nil {
 		rt.mu.Lock()
 		rt.stopping = wasStopping
@@ -330,8 +356,11 @@ func (e *Engine) StopSession(ctx context.Context, sessionID string) error {
 	rt.initialized = true
 	rt.activeLaunchID = 0
 	rt.driverSession = nil
-	rt.sandboxRestartRequired = false
+	rt.clearDialogsLocked(revokedLaunchID)
 	rt.queuePaused = true
+	if ds != nil {
+		rt.rememberClosingTurnLocked(oldLaunchID)
+	}
 	rt.turnActive = false
 	rt.turnID = ""
 
@@ -358,7 +387,9 @@ func (e *Engine) StopSession(ctx context.Context, sessionID string) error {
 	rt.mu.Unlock()
 
 	finCtx, cancelFin := newFinalizationContext()
-	e.publishSessionAndShell(finCtx, ev, nil)
+	for _, ev := range events {
+		e.publishSessionAndShell(finCtx, ev, nil)
+	}
 	if finalizeStatus != "" {
 		if curSess, gErr := e.store.GetSession(finCtx, sessionID); gErr == nil && curSess.Status != finalizeStatus {
 			if updated, finEv, uErr := e.store.UpdateSessionRuntime(finCtx, sessionID, finalizeStatus, nil); uErr == nil {
@@ -397,16 +428,23 @@ func (e *Engine) markUnconfirmedExit(rt *sessionRuntime, launchID int64, ds doma
 	rt.unconfirmedLaunchID = launchID
 	rt.unconfirmedDS = ds
 	rt.stopping = false
-	notDeleted := !rt.deleted
-	if notDeleted {
-		rt.status = domain.SessionStatusError
+	req := domain.RuntimeFinalization{
+		SessionID: rt.sessionID, DialogIDs: rt.dialogIDsLocked(launchID),
+	}
+	if !rt.deleted && !e.isShuttingDown() {
+		req.Status = domain.SessionStatusError
 	}
 	rt.mu.Unlock()
 
 	e.cfg.Logger.Warn("driver close failed after launch error; keeping runtime lease until exit",
 		"sessionId", rt.sessionID, "launchId", launchID, "err", closeErr)
-	if notDeleted && !e.isShuttingDown() {
-		_, _, _ = e.updateSessionRuntimeLocked(finCtx, rt.sessionID, domain.SessionStatusError)
+	if err := e.finalizeRuntimeLocked(finCtx, req); err == nil {
+		rt.mu.Lock()
+		rt.clearDialogsLocked(launchID)
+		if req.Status != "" {
+			rt.status = req.Status
+		}
+		rt.mu.Unlock()
 	}
 }
 
@@ -455,19 +493,19 @@ func (e *Engine) stopDriverAsync(sessionID string, rt *sessionRuntime, ds domain
 			shouldDispatch = !rt.queuePaused
 		}
 	}
-	// Keep the stop barrier installed until the lease and status are settled.
+	// Keep the stop barrier installed until the retiring generation is settled.
+	req := rt.closingFinalizationLocked(oldLaunchID, nextStatus, !exitUnconfirmed)
 	rt.mu.Unlock()
 
-	if !exitUnconfirmed && oldLaunchID > 0 {
-		_ = e.store.ClearRuntimeLease(finCtx, sessionID, oldLaunchID)
-	}
-	if nextStatus != "" {
-		_, _, _ = e.updateSessionRuntimeLocked(finCtx, sessionID, nextStatus)
-	}
-
+	finErr := e.finalizeRuntimeLocked(finCtx, req)
 	rt.mu.Lock()
-	if nextStatus != "" {
-		rt.status = nextStatus
+	if finErr == nil {
+		rt.clearClosingLocked(oldLaunchID, req)
+	} else {
+		// Keep the generation isolated if SQLite still holds its lease or pending state.
+		rt.unconfirmedExit = true
+		rt.unconfirmedLaunchID = oldLaunchID
+		rt.unconfirmedDS = ds
 	}
 	rt.stopping = false
 	if rt.stopDone == stopDone {
@@ -478,7 +516,43 @@ func (e *Engine) stopDriverAsync(sessionID string, rt *sessionRuntime, ds domain
 	close(stopDone)
 	e.commitPublishMu.Unlock()
 
-	if shouldDispatch {
+	if finErr == nil && shouldDispatch {
 		e.triggerQueueDispatch(sessionID)
+	}
+}
+
+func (rt *sessionRuntime) rememberClosingTurnLocked(launchID int64) {
+	rt.closingLaunchID = launchID
+	if rt.turnActive && rt.turnID == rt.recordedTurnID {
+		rt.closingTurnID = rt.turnID
+	}
+}
+
+func (rt *sessionRuntime) closingFinalizationLocked(launchID int64, status domain.SessionStatus, confirmed bool) domain.RuntimeFinalization {
+	req := domain.RuntimeFinalization{
+		SessionID: rt.sessionID,
+		DialogIDs: rt.dialogIDsLocked(launchID),
+		Status:    status,
+	}
+	if confirmed {
+		req.ConfirmedLaunch = launchID
+		if !rt.deleted && rt.closingLaunchID == launchID {
+			req.Terminal = runtimeTerminal(rt.closingTurnID, status, nil)
+		}
+	}
+	return req
+}
+
+func (rt *sessionRuntime) clearClosingLocked(launchID int64, req domain.RuntimeFinalization) {
+	rt.clearDialogsLocked(launchID)
+	if req.ConfirmedLaunch != 0 {
+		if rt.closingLaunchID == launchID {
+			rt.closingLaunchID = 0
+			rt.closingTurnID = ""
+		}
+		rt.sandboxRestartRequired = false
+	}
+	if req.Status != "" {
+		rt.status = req.Status
 	}
 }

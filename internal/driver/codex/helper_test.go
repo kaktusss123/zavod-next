@@ -158,9 +158,20 @@ func runFakeCodexServer(scenario string) {
 						},
 					})
 				} else {
+					var params struct {
+						ExpectedTurnID string `json:"expectedTurnId"`
+					}
+					_ = json.Unmarshal(req.Params, &params)
+					turnID := params.ExpectedTurnID
+					switch scenario {
+					case "mismatched_steer_ack":
+						turnID = "unrelated-turn"
+					case "empty_steer_ack":
+						turnID = ""
+					}
 					writeFrame(map[string]any{
 						"id":     req.ID,
-						"result": map[string]any{"turnId": "turn-1"},
+						"result": map[string]any{"turnId": turnID},
 					})
 				}
 
