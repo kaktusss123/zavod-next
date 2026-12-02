@@ -1,0 +1,396 @@
+import {
+  createApiClient,
+  type ApiClient,
+  type AttachmentRef,
+  type ErrorCode,
+  type ErrorResponse,
+  type FileContent,
+  type QueuedMessage,
+  type Schemas,
+  type Session,
+  type WorkspaceDiff,
+  type WorkspaceView,
+} from "../gen/client.js";
+
+export type ApiErrorCode = ErrorCode | "network_error";
+
+export class ApiError extends Error {
+  readonly status: number;
+  readonly code: ApiErrorCode;
+  readonly details?: Record<string, unknown>;
+
+  constructor(
+    status: number,
+    code: ApiErrorCode,
+    message: string,
+    details?: Record<string, unknown>,
+  ) {
+    super(message);
+    this.name = "ApiError";
+    this.status = status;
+    this.code = code;
+    this.details = details;
+  }
+
+  get isUncertain(): boolean {
+    return (
+      this.status === 502 ||
+      this.code === "peer_outcome_uncertain" ||
+      this.code === "network_error"
+    );
+  }
+
+  get isNodeOffline(): boolean {
+    return this.status === 503 || this.code === "node_offline";
+  }
+
+  get isConflict(): boolean {
+    return this.status === 409 || this.code === "conflict";
+  }
+}
+
+export interface ZavodApi {
+  listNodes(): Promise<Schemas["ListNodesResponse"]>;
+  createSession(
+    nodeId: string,
+    idempotencyKey: string,
+    body: Schemas["CreateSessionRequest"],
+  ): Promise<Schemas["CreateSessionResponse"]>;
+  patchSession(
+    nodeId: string,
+    sessionId: string,
+    body: Schemas["PatchSessionRequest"],
+  ): Promise<Session>;
+  deleteSession(
+    nodeId: string,
+    sessionId: string,
+  ): Promise<Schemas["DeleteSessionResponse"]>;
+  submitInput(
+    nodeId: string,
+    sessionId: string,
+    idempotencyKey: string,
+    body: Schemas["SubmitInputRequest"],
+  ): Promise<Schemas["SubmitInputResponse"]>;
+  updateQueuedMessage(
+    nodeId: string,
+    sessionId: string,
+    msgId: string,
+    text: string,
+  ): Promise<QueuedMessage>;
+  deleteQueuedMessage(
+    nodeId: string,
+    sessionId: string,
+    msgId: string,
+  ): Promise<Schemas["AckResponse"]>;
+  resumeQueue(nodeId: string, sessionId: string): Promise<Schemas["AckResponse"]>;
+  stopSession(nodeId: string, sessionId: string): Promise<Schemas["AckResponse"]>;
+  respondDialog(
+    nodeId: string,
+    sessionId: string,
+    requestId: string,
+    idempotencyKey: string,
+    answer: Record<string, unknown>,
+  ): Promise<Schemas["RespondDialogResponse"]>;
+  attachProject(
+    nodeId: string,
+    sessionId: string,
+    path: string,
+  ): Promise<Schemas["ProjectMutationResponse"]>;
+  detachProject(
+    nodeId: string,
+    sessionId: string,
+    name: string,
+  ): Promise<Schemas["DetachProjectResponse"]>;
+  inspectWorkspace(nodeId: string, sessionId: string): Promise<WorkspaceView>;
+  getLocalDiff(
+    nodeId: string,
+    sessionId: string,
+    opts?: { project?: string; cursor?: string; limit?: number },
+  ): Promise<WorkspaceDiff>;
+  readSessionFile(
+    nodeId: string,
+    sessionId: string,
+    path: string,
+  ): Promise<FileContent>;
+  uploadSessionFile(
+    nodeId: string,
+    sessionId: string,
+    file: File,
+  ): Promise<AttachmentRef>;
+}
+
+function toApiError(
+  error: ErrorResponse | undefined,
+  response?: Response,
+): ApiError {
+  const status = response?.status ?? 0;
+  if (error && typeof error === "object" && "code" in error) {
+    return new ApiError(status, error.code, error.message, error.details);
+  }
+  if (status === 502) {
+    return new ApiError(
+      502,
+      "peer_outcome_uncertain",
+      "Peer outcome uncertain: connection dropped before confirmation.",
+    );
+  }
+  if (status === 503) {
+    return new ApiError(503, "node_offline", "Target node is offline.");
+  }
+  if (status === 409) {
+    return new ApiError(409, "conflict", "Conflict with current state or idempotency key.");
+  }
+  return new ApiError(
+    status,
+    status === 0 ? "network_error" : "internal_error",
+    response?.statusText || "Request failed",
+  );
+}
+
+function wrapNetworkError(err: unknown): ApiError {
+  if (err instanceof ApiError) {
+    return err;
+  }
+  const message =
+    err instanceof Error ? err.message : "Network error while contacting server";
+  return new ApiError(0, "network_error", message);
+}
+
+function unwrap<T>(res: {
+  data?: T;
+  error?: ErrorResponse;
+  response: Response;
+}): T {
+  if (res.error !== undefined || !res.response.ok || res.data === undefined) {
+    throw toApiError(res.error, res.response);
+  }
+  return res.data;
+}
+
+export function createZavodApi(
+  client: ApiClient = createApiClient(),
+  baseUrl = "",
+): ZavodApi {
+  return {
+    async listNodes() {
+      try {
+        return unwrap(await client.GET("/api/nodes"));
+      } catch (err) {
+        throw wrapNetworkError(err);
+      }
+    },
+
+    async createSession(nodeId, idempotencyKey, body) {
+      try {
+        return unwrap(
+          await client.POST("/api/nodes/{nodeId}/sessions", {
+            params: {
+              path: { nodeId },
+              header: { "Idempotency-Key": idempotencyKey },
+            },
+            body,
+          }),
+        );
+      } catch (err) {
+        throw wrapNetworkError(err);
+      }
+    },
+
+    async patchSession(nodeId, sessionId, body) {
+      try {
+        return unwrap(
+          await client.PATCH("/api/nodes/{nodeId}/sessions/{id}", {
+            params: { path: { nodeId, id: sessionId } },
+            body,
+          }),
+        );
+      } catch (err) {
+        throw wrapNetworkError(err);
+      }
+    },
+
+    async deleteSession(nodeId, sessionId) {
+      try {
+        return unwrap(
+          await client.DELETE("/api/nodes/{nodeId}/sessions/{id}", {
+            params: { path: { nodeId, id: sessionId } },
+          }),
+        );
+      } catch (err) {
+        throw wrapNetworkError(err);
+      }
+    },
+
+    async submitInput(nodeId, sessionId, idempotencyKey, body) {
+      try {
+        return unwrap(
+          await client.POST("/api/nodes/{nodeId}/sessions/{id}/input", {
+            params: {
+              path: { nodeId, id: sessionId },
+              header: { "Idempotency-Key": idempotencyKey },
+            },
+            body,
+          }),
+        );
+      } catch (err) {
+        throw wrapNetworkError(err);
+      }
+    },
+
+    async updateQueuedMessage(nodeId, sessionId, msgId, text) {
+      try {
+        return unwrap(
+          await client.PATCH("/api/nodes/{nodeId}/sessions/{id}/queue/{msgId}", {
+            params: { path: { nodeId, id: sessionId, msgId } },
+            body: { text },
+          }),
+        );
+      } catch (err) {
+        throw wrapNetworkError(err);
+      }
+    },
+
+    async deleteQueuedMessage(nodeId, sessionId, msgId) {
+      try {
+        return unwrap(
+          await client.DELETE("/api/nodes/{nodeId}/sessions/{id}/queue/{msgId}", {
+            params: { path: { nodeId, id: sessionId, msgId } },
+          }),
+        );
+      } catch (err) {
+        throw wrapNetworkError(err);
+      }
+    },
+
+    async resumeQueue(nodeId, sessionId) {
+      try {
+        return unwrap(
+          await client.POST("/api/nodes/{nodeId}/sessions/{id}/queue/resume", {
+            params: { path: { nodeId, id: sessionId } },
+          }),
+        );
+      } catch (err) {
+        throw wrapNetworkError(err);
+      }
+    },
+
+    async stopSession(nodeId, sessionId) {
+      try {
+        return unwrap(
+          await client.POST("/api/nodes/{nodeId}/sessions/{id}/stop", {
+            params: { path: { nodeId, id: sessionId } },
+          }),
+        );
+      } catch (err) {
+        throw wrapNetworkError(err);
+      }
+    },
+
+    async respondDialog(nodeId, sessionId, requestId, idempotencyKey, answer) {
+      try {
+        return unwrap(
+          await client.POST("/api/nodes/{nodeId}/sessions/{id}/dialogs/{requestId}", {
+            params: {
+              path: { nodeId, id: sessionId, requestId },
+              header: { "Idempotency-Key": idempotencyKey },
+            },
+            body: { answer },
+          }),
+        );
+      } catch (err) {
+        throw wrapNetworkError(err);
+      }
+    },
+
+    async attachProject(nodeId, sessionId, path) {
+      try {
+        return unwrap(
+          await client.POST("/api/nodes/{nodeId}/sessions/{id}/projects", {
+            params: { path: { nodeId, id: sessionId } },
+            body: { path },
+          }),
+        );
+      } catch (err) {
+        throw wrapNetworkError(err);
+      }
+    },
+
+    async detachProject(nodeId, sessionId, name) {
+      try {
+        return unwrap(
+          await client.DELETE("/api/nodes/{nodeId}/sessions/{id}/projects", {
+            params: { path: { nodeId, id: sessionId }, query: { name } },
+          }),
+        );
+      } catch (err) {
+        throw wrapNetworkError(err);
+      }
+    },
+
+    async inspectWorkspace(nodeId, sessionId) {
+      try {
+        return unwrap(
+          await client.GET("/api/nodes/{nodeId}/sessions/{id}/workspace", {
+            params: { path: { nodeId, id: sessionId } },
+          }),
+        );
+      } catch (err) {
+        throw wrapNetworkError(err);
+      }
+    },
+
+    async getLocalDiff(nodeId, sessionId, opts) {
+      try {
+        return unwrap(
+          await client.GET("/api/nodes/{nodeId}/sessions/{id}/diff", {
+            params: {
+              path: { nodeId, id: sessionId },
+              query: opts,
+            },
+          }),
+        );
+      } catch (err) {
+        throw wrapNetworkError(err);
+      }
+    },
+
+    async readSessionFile(nodeId, sessionId, path) {
+      try {
+        return unwrap(
+          await client.GET("/api/nodes/{nodeId}/sessions/{id}/file", {
+            params: {
+              path: { nodeId, id: sessionId },
+              query: { path },
+            },
+          }),
+        );
+      } catch (err) {
+        throw wrapNetworkError(err);
+      }
+    },
+
+    async uploadSessionFile(nodeId, sessionId, file) {
+      const formData = new FormData();
+      formData.append("file", file);
+      const url = `${baseUrl}/api/nodes/${encodeURIComponent(nodeId)}/sessions/${encodeURIComponent(sessionId)}/uploads`;
+      try {
+        const response = await fetch(url, {
+          method: "POST",
+          body: formData,
+        });
+        if (!response.ok) {
+          let errBody: ErrorResponse | undefined;
+          try {
+            errBody = (await response.json()) as ErrorResponse;
+          } catch {
+            errBody = undefined;
+          }
+          throw toApiError(errBody, response);
+        }
+        return (await response.json()) as AttachmentRef;
+      } catch (err) {
+        throw wrapNetworkError(err);
+      }
+    },
+  };
+}

@@ -1,0 +1,285 @@
+<script lang="ts">
+  import {
+    AlertTriangle,
+    FolderGit2,
+    FolderPlus,
+    GitBranch,
+    RefreshCw,
+    Square,
+    Trash2,
+  } from "lucide-svelte";
+  import type { WorkspaceView } from "../../gen/client.js";
+  import type { SessionStore } from "../../stores/session.svelte.js";
+  import Badge from "../ui/Badge.svelte";
+  import Button from "../ui/Button.svelte";
+
+  interface Props {
+    session: SessionStore;
+    nodeOnline: boolean;
+  }
+
+  let { session, nodeOnline }: Props = $props();
+
+  let workspace = $state<WorkspaceView | null>(null);
+  let loading = $state(false);
+  let error = $state<string | null>(null);
+  let attachPath = $state("");
+  let mutating = $state(false);
+  let stopping = $state(false);
+
+  async function refresh(): Promise<void> {
+    if (!session.activeNodeId || !session.activeSessionId) {
+      workspace = null;
+      return;
+    }
+    loading = true;
+    error = null;
+    try {
+      workspace = await session.inspectWorkspace();
+    } catch (err) {
+      error = err instanceof Error ? err.message : "Failed to inspect workspace";
+    } finally {
+      loading = false;
+    }
+  }
+
+  $effect(() => {
+    const key = `${session.activeNodeId ?? ""}:${session.activeSessionId ?? ""}:${session.projects.length}`;
+    if (key) {
+      void refresh();
+    }
+  });
+
+  async function handleAttach(event: SubmitEvent): Promise<void> {
+    event.preventDefault();
+    const raw = attachPath.trim();
+    if (!raw || mutating || !nodeOnline) return;
+    mutating = true;
+    error = null;
+    try {
+      await session.attachProject(raw);
+      attachPath = "";
+      await refresh();
+    } catch (err) {
+      error = err instanceof Error ? err.message : "Failed to attach project";
+    } finally {
+      mutating = false;
+    }
+  }
+
+  async function handleDetach(name: string): Promise<void> {
+    if (mutating || !nodeOnline) return;
+    mutating = true;
+    error = null;
+    try {
+      await session.detachProject(name);
+      await refresh();
+    } catch (err) {
+      error = err instanceof Error ? err.message : "Failed to detach project";
+    } finally {
+      mutating = false;
+    }
+  }
+
+  async function handleStopForRestart(): Promise<void> {
+    if (stopping || !nodeOnline) return;
+    stopping = true;
+    try {
+      await session.stop();
+    } finally {
+      stopping = false;
+    }
+  }
+
+  let restartRequired = $derived(
+    session.sandboxRestartRequired || Boolean(workspace?.sandboxRestartRequired),
+  );
+</script>
+
+<div class="flex h-full flex-col overflow-y-auto p-3 space-y-3">
+  <div class="flex items-center justify-between">
+    <span class="text-[11px] font-medium uppercase tracking-wider text-text-muted">
+      Attached projects
+    </span>
+    <Button variant="ghost" size="xs" onclick={refresh} disabled={loading}>
+      <RefreshCw class="h-3 w-3 {loading ? 'animate-spin' : ''}" />
+      Refresh
+    </Button>
+  </div>
+
+  {#if restartRequired}
+    <div class="rounded-md border border-status-warning/35 bg-status-warning-soft p-2.5 text-xs text-status-warning">
+      <div class="flex items-start gap-2">
+        <AlertTriangle class="mt-0.5 h-3.5 w-3.5 shrink-0" />
+        <div class="space-y-1.5">
+          <p class="font-medium">Sandbox restart required</p>
+          <p class="text-[11px] text-status-warning/90">
+            The active CLI process retains its previous OS sandbox write roots until restarted.
+            ZAVOD file reads and diffs already reflect the updated project list.
+          </p>
+          {#if nodeOnline}
+            <Button
+              variant="warning"
+              size="xs"
+              onclick={handleStopForRestart}
+              disabled={stopping}
+            >
+              <Square class="h-3 w-3" />
+              {stopping ? "Stopping..." : "Stop active process"}
+            </Button>
+          {/if}
+        </div>
+      </div>
+    </div>
+  {/if}
+
+  {#if workspace?.sessionDir}
+    <div class="rounded-md border border-border-subtle bg-bg-surface px-2.5 py-2">
+      <div class="text-[10px] uppercase tracking-wider text-text-muted">Session workspace</div>
+      <div class="mt-0.5 truncate font-mono text-[11px] text-text-secondary" title={workspace.sessionDir}>
+        {workspace.sessionDir}
+      </div>
+    </div>
+  {/if}
+
+  {#if error}
+    <div class="rounded-md border border-status-danger/30 bg-status-danger-soft px-2.5 py-2 text-xs text-status-danger">
+      {error}
+    </div>
+  {/if}
+
+  <!-- Project cards -->
+  {#if workspace && workspace.projects.length > 0}
+    <div class="space-y-2">
+      {#each workspace.projects as item (item.project.name)}
+        <div class="rounded-md border border-border-subtle bg-bg-surface p-2.5">
+          <div class="flex items-start justify-between gap-2">
+            <div class="min-w-0">
+              <div class="flex items-center gap-1.5">
+                <FolderGit2 class="h-3.5 w-3.5 shrink-0 text-accent" />
+                <span class="truncate text-xs font-medium text-text-primary">
+                  {item.project.name}
+                </span>
+                <Badge tone="neutral" mono>{item.project.kind}</Badge>
+              </div>
+              <div
+                class="mt-1 truncate font-mono text-[11px] text-text-muted"
+                title={item.project.canonicalPath}
+              >
+                {item.project.canonicalPath}
+              </div>
+            </div>
+
+            <Button
+              variant="ghost"
+              size="xs"
+              disabled={!nodeOnline || mutating}
+              onclick={() => handleDetach(item.project.name)}
+              title="Detach project"
+            >
+              <Trash2 class="h-3 w-3 text-status-danger" />
+            </Button>
+          </div>
+
+          <div class="mt-2 flex flex-wrap items-center gap-1.5">
+            {#if item.branch}
+              <Badge tone="accent" mono>
+                <GitBranch class="h-2.5 w-2.5" />
+                {item.branch}
+              </Badge>
+            {/if}
+            {#if item.headSha}
+              <Badge tone="neutral" mono>{item.headSha.slice(0, 7)}</Badge>
+            {/if}
+            {#if item.dirty}
+              <Badge tone="warning">dirty</Badge>
+            {:else}
+              <Badge tone="online">clean</Badge>
+            {/if}
+            {#if item.stagedCount > 0}
+              <Badge tone="online" mono>+{item.stagedCount} staged</Badge>
+            {/if}
+            {#if item.unstagedCount > 0}
+              <Badge tone="warning" mono>~{item.unstagedCount} unstaged</Badge>
+            {/if}
+            {#if item.untrackedCount > 0}
+              <Badge tone="neutral" mono>?{item.untrackedCount} untracked</Badge>
+            {/if}
+            {#if item.agentKitTaskRef ?? item.project.agentKitTaskRef}
+              <Badge tone="waiting" mono>
+                task:{item.agentKitTaskRef ?? item.project.agentKitTaskRef}
+              </Badge>
+            {/if}
+          </div>
+
+          {#if item.error}
+            <div class="mt-1.5 text-[11px] text-status-danger">{item.error}</div>
+          {/if}
+        </div>
+      {/each}
+    </div>
+  {:else if session.projects.length > 0}
+    <div class="space-y-2">
+      {#each session.projects as proj (proj.name)}
+        <div class="rounded-md border border-border-subtle bg-bg-surface p-2.5">
+          <div class="flex items-center justify-between gap-2">
+            <div class="min-w-0">
+              <div class="flex items-center gap-1.5">
+                <FolderGit2 class="h-3.5 w-3.5 shrink-0 text-accent" />
+                <span class="truncate text-xs font-medium text-text-primary">{proj.name}</span>
+                <Badge tone="neutral" mono>{proj.kind}</Badge>
+              </div>
+              <div class="mt-1 truncate font-mono text-[11px] text-text-muted">
+                {proj.canonicalPath}
+              </div>
+            </div>
+            <Button
+              variant="ghost"
+              size="xs"
+              disabled={!nodeOnline || mutating}
+              onclick={() => handleDetach(proj.name)}
+              title="Detach project"
+            >
+              <Trash2 class="h-3 w-3 text-status-danger" />
+            </Button>
+          </div>
+          {#if proj.agentKitTaskRef}
+            <div class="mt-1.5">
+              <Badge tone="waiting" mono>task:{proj.agentKitTaskRef}</Badge>
+            </div>
+          {/if}
+        </div>
+      {/each}
+    </div>
+  {:else}
+    <div class="rounded-md border border-dashed border-border-default px-3 py-6 text-center text-xs text-text-muted">
+      No projects attached to this session yet.
+    </div>
+  {/if}
+
+  <!-- Attach form -->
+  <form onsubmit={handleAttach} class="border-t border-border-subtle pt-3 space-y-2">
+    <label class="block text-[11px] font-medium text-text-secondary" for="attach-project-path">
+      Attach project path
+    </label>
+    <div class="flex gap-1.5">
+      <input
+        id="attach-project-path"
+        type="text"
+        bind:value={attachPath}
+        disabled={!nodeOnline || mutating}
+        placeholder="/path/to/repo-or-worktree"
+        class="min-w-0 flex-1 rounded-md border border-border-default bg-bg-surface px-2.5 py-1.5 font-mono text-xs text-text-primary placeholder:text-text-faint focus:border-accent focus:outline-none disabled:opacity-50"
+      />
+      <Button
+        type="submit"
+        variant="secondary"
+        size="sm"
+        disabled={!nodeOnline || mutating || !attachPath.trim()}
+      >
+        <FolderPlus class="h-3.5 w-3.5" />
+        Attach
+      </Button>
+    </div>
+  </form>
+</div>
