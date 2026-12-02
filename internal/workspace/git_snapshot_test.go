@@ -13,6 +13,15 @@ import (
 )
 
 func TestVerifiedGitSnapshotRetainsLinkedWorktreeChangesAndIgnoreRules(t *testing.T) {
+	for _, refFormat := range []string{"files", "reftable"} {
+		t.Run(refFormat, func(t *testing.T) {
+			testVerifiedGitSnapshot(t, refFormat)
+		})
+	}
+}
+
+func testVerifiedGitSnapshot(t *testing.T, refFormat string) {
+	t.Helper()
 	gitBin, err := exec.LookPath("git")
 	if err != nil {
 		t.Skip("Git unavailable")
@@ -36,10 +45,20 @@ func TestVerifiedGitSnapshotRetainsLinkedWorktreeChangesAndIgnoreRules(t *testin
 		}
 	}
 
-	run(workDir, "init", "-b", "main", repo)
+	initArgs := []string{"init", "-b", "main"}
+	if refFormat == "reftable" {
+		help, _ := exec.Command(gitBin, "init", "-h").CombinedOutput()
+		if !strings.Contains(string(help), "--ref-format") {
+			t.Skip("Git does not support reftable")
+		}
+		initArgs = append(initArgs, "--ref-format=reftable")
+	}
+	run(workDir, append(initArgs, repo)...)
 	write(filepath.Join(repo, "tracked"), "committed\n")
 	run(repo, "add", "tracked")
 	run(repo, "-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-m", "Initial")
+	run(repo, "repack", "-a", "-d")
+	run(repo, "multi-pack-index", "write")
 	run(repo, "worktree", "add", "-b", "side", wt)
 	head := exec.Command(gitBin, "rev-parse", "HEAD")
 	head.Dir = wt
@@ -77,6 +96,9 @@ func TestVerifiedGitSnapshotRetainsLinkedWorktreeChangesAndIgnoreRules(t *testin
 	}
 	snapshotDir := snapshot.path
 	defer snapshot.close()
+	if _, err := os.Stat(filepath.Join(snapshot.common, "objects", "pack", "multi-pack-index")); !os.IsNotExist(err) {
+		t.Fatalf("snapshot unexpectedly included the multi-pack index: %v", err)
+	}
 
 	check := func(want string, args ...string) {
 		t.Helper()

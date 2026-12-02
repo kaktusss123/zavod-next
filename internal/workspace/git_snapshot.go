@@ -121,6 +121,9 @@ func (i *Inspector) snapshotGitProject(ctx context.Context, vp *verifiedProject)
 		}
 	}
 	for _, configDir := range configDirs {
+		if err := validateSnapshotReftable(configDir); err != nil {
+			return nil, err
+		}
 		for _, name := range []string{"config", "config.worktree"} {
 			if err := i.sanitizeSnapshotConfig(ctx, filepath.Join(configDir, name)); err != nil {
 				return nil, err
@@ -159,7 +162,11 @@ func worktreeGitEntry(name string) snapshotEntryPolicy {
 }
 
 func commonGitEntry(name string) snapshotEntryPolicy {
-	if strings.EqualFold(name, "objects/info/alternates") || strings.EqualFold(name, "objects/info/http-alternates") {
+	switch strings.ToLower(name) {
+	case "objects/info/alternates", "objects/info/http-alternates",
+		"objects/pack/multi-pack-index", "objects/pack/multi-pack-index.d":
+		// Alternate object stores and multi-pack indexes contain paths.
+		// Git can inspect the repository using the standalone pack indexes.
 		return snapshotEntryPolicy{}
 	}
 	first, _, _ := strings.Cut(name, string(filepath.Separator))
@@ -276,6 +283,33 @@ func (c *snapshotCopier) copyEntry(dirFD int, name, dst, rel string, policy func
 	closeErr := dstFile.Close()
 	c.bytesLeft -= size
 	return errors.Join(err, closeErr)
+}
+
+var snapshotReftableName = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]*\.ref$`)
+
+func validateSnapshotReftable(gitDir string) error {
+	file, err := os.Open(filepath.Join(gitDir, "reftable", "tables.list"))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	defer func() { _ = file.Close() }()
+	raw, err := io.ReadAll(io.LimitReader(file, maxSnapshotConfigBytes+1))
+	if err != nil {
+		return err
+	}
+	if len(raw) > maxSnapshotConfigBytes {
+		return fmt.Errorf("%w: reftable list exceeds snapshot size limit", domain.ErrPayloadTooLarge)
+	}
+	for name := range bytes.Lines(raw) {
+		name = bytes.TrimSpace(name)
+		if len(name) > 0 && !snapshotReftableName.Match(name) {
+			return fmt.Errorf("%w: invalid Git reftable file name", domain.ErrForbidden)
+		}
+	}
+	return nil
 }
 
 var snapshotConfigValue = regexp.MustCompile(`^[a-zA-Z0-9]+$`)
