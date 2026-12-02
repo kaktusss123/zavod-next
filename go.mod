@@ -2,6 +2,8 @@ module github.com/kaktusss123/zavod-next
 
 go 1.27.4
 
+ignore ./web/node_modules
+
 require (
 	github.com/coder/websocket v1.8.15
 	github.com/go-chi/chi/v5 v5.5.0

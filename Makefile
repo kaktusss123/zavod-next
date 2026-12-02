@@ -5,7 +5,12 @@ OAPI_CODEGEN_VER := v2.9.0
 GOLANGCI_LINT_VER := v2.15.0
 GOLANGCI_LINT ?= $(shell command -v golangci-lint 2>/dev/null || echo ./bin/golangci-lint)
 
-.PHONY: gen gen-go gen-web check-gen test vet lint
+.PHONY: gen gen-go gen-web check-gen build test vet lint
+
+build:
+	$(NPM) --prefix web run build
+	mkdir -p bin
+	$(GO) build -o bin/zavod ./cmd/zavod
 
 gen: gen-go gen-web
 
