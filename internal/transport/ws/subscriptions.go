@@ -5,11 +5,26 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"time"
 
 	"github.com/kaktusss123/zavod-next/internal/domain"
 	"github.com/kaktusss123/zavod-next/internal/gen/api"
 	"github.com/kaktusss123/zavod-next/internal/transport/peer"
 )
+
+const (
+	peerShellRetryMaxAttempts = 5
+	peerShellRetryBaseDelay   = 100 * time.Millisecond
+	peerShellRetryMaxDelay    = 2 * time.Second
+)
+
+func isStaleShellSnapshot(st *peerShellState, snap domain.ShellSnapshot) bool {
+	return st != nil &&
+		st.phase == peerShellLive &&
+		st.epoch != "" &&
+		snap.NodeEpoch == st.epoch &&
+		snap.Seq < st.lastSeq
+}
 
 func (c *client) handleSubscribeShell() {
 	subCtx, cancel := context.WithCancel(c.ctx)
@@ -39,7 +54,23 @@ func (c *client) handleSubscribeShell() {
 			c.peerShellActive = true
 			c.peerShellGen++
 			peerGen = c.peerShellGen
-			c.peerShells = make(map[string]*peerShellState)
+			if c.peerShells == nil {
+				c.peerShells = make(map[string]*peerShellState)
+			} else {
+				for nodeID, st := range c.peerShells {
+					if st == nil {
+						delete(c.peerShells, nodeID)
+						continue
+					}
+					if st.retryCancel != nil {
+						st.retryCancel()
+						st.retryCancel = nil
+					}
+					if st.phase != peerShellLive {
+						delete(c.peerShells, nodeID)
+					}
+				}
+			}
 		}
 		c.peerShellMu.Unlock()
 	}
@@ -125,81 +156,188 @@ func (c *client) sendInitialPeerShells(ctx context.Context, gen uint64) {
 
 		// Phase 1: buffer incoming live shell.delta frames for nodeID before FetchShellSnapshot
 		// so no delta can overtake the snapshot or be dropped in the fetch window.
+		// If the node is already live, preserve its live state across the snapshot refresh.
 		c.peerShellMu.Lock()
 		if !c.peerShellActive || c.peerShellGen != gen {
 			c.peerShellMu.Unlock()
 			return
 		}
 		st := c.peerShells[node.NodeID]
-		if st == nil {
-			st = &peerShellState{}
-			c.peerShells[node.NodeID] = st
+		wasLive := st != nil && st.phase == peerShellLive
+		var initGen uint64
+		if !wasLive {
+			if st == nil {
+				st = &peerShellState{}
+				c.peerShells[node.NodeID] = st
+			}
+			if st.retryCancel != nil {
+				st.retryCancel()
+				st.retryCancel = nil
+			}
+			st.initGen++
+			initGen = st.initGen
+			st.phase = peerShellBuffering
+			st.buffered = nil
 		}
-		st.initGen++
-		initGen := st.initGen
-		st.phase = peerShellBuffering
-		st.buffered = nil
 		c.peerShellMu.Unlock()
 
 		snap, err := c.h.peers.FetchShellSnapshot(ctx, node.NodeID)
 		if err != nil {
-			c.peerShellMu.Lock()
-			if c.peerShellGen == gen {
-				if cur := c.peerShells[node.NodeID]; cur != nil && cur.phase == peerShellBuffering && cur.initGen == initGen {
-					delete(c.peerShells, node.NodeID)
-				}
+			if !wasLive {
+				c.schedulePeerShellRetry(ctx, gen, node, initGen)
 			}
-			c.peerShellMu.Unlock()
 			continue
 		}
 
-		epoch := snap.NodeEpoch
-		if epoch == "" {
-			epoch = node.NodeEpoch
-		}
-		rawStatus, statusErr := encodeNodeStatus(node.NodeID, domain.NodeStateOnline, epoch)
-		rawSnap, snapErr := encodeShellSnapshot(snap)
-		if statusErr != nil || snapErr != nil {
-			c.peerShellMu.Lock()
-			if c.peerShellGen == gen {
-				if cur := c.peerShells[node.NodeID]; cur != nil && cur.phase == peerShellBuffering && cur.initGen == initGen {
-					delete(c.peerShells, node.NodeID)
-				}
-			}
-			c.peerShellMu.Unlock()
-			continue
-		}
-
-		// Phase 2: emit node.status + shell.snapshot, flush buffered deltas with
+		// Phase 2: emit node.status + shell.snapshot (unless stale), flush buffered deltas with
 		// epoch == snap.NodeEpoch && seq > snap.Seq in ascending seq order, then go live.
-		c.peerShellMu.Lock()
-		if !c.peerShellActive || c.peerShellGen != gen || ctx.Err() != nil {
-			c.peerShellMu.Unlock()
+		if !c.applyFetchedShellSnapshot(ctx, gen, node, initGen, snap) {
 			return
 		}
-		cur := c.peerShells[node.NodeID]
-		if cur == nil || cur.phase != peerShellBuffering || cur.initGen != initGen {
+	}
+}
+
+func (c *client) applyFetchedShellSnapshot(
+	ctx context.Context,
+	gen uint64,
+	node domain.NodeInfo,
+	initGen uint64,
+	snap domain.ShellSnapshot,
+) bool {
+	epoch := snap.NodeEpoch
+	if epoch == "" {
+		epoch = node.NodeEpoch
+	}
+	rawStatus, statusErr := encodeNodeStatus(node.NodeID, domain.NodeStateOnline, epoch)
+	rawSnap, snapErr := encodeShellSnapshot(snap)
+	if statusErr != nil || snapErr != nil {
+		return true
+	}
+
+	c.peerShellMu.Lock()
+	if !c.peerShellActive || c.peerShellGen != gen || ctx.Err() != nil {
+		c.peerShellMu.Unlock()
+		return false
+	}
+	cur := c.peerShells[node.NodeID]
+	if cur == nil {
+		c.peerShellMu.Unlock()
+		return true
+	}
+
+	switch cur.phase {
+	case peerShellLive:
+		if isStaleShellSnapshot(cur, snap) {
 			c.peerShellMu.Unlock()
-			continue
+			return true
 		}
 		if !c.enqueue(rawStatus, nil) {
 			c.peerShellMu.Unlock()
-			return
+			return false
 		}
 		if !c.enqueue(rawSnap, nil) {
 			c.peerShellMu.Unlock()
-			return
+			return false
+		}
+		cur.initGen++
+		cur.epoch = snap.NodeEpoch
+		cur.lastSeq = snap.Seq
+		c.peerShellMu.Unlock()
+		return true
+
+	case peerShellBuffering:
+		if cur.initGen != initGen {
+			c.peerShellMu.Unlock()
+			return true
+		}
+		if !c.enqueue(rawStatus, nil) {
+			c.peerShellMu.Unlock()
+			return false
+		}
+		if !c.enqueue(rawSnap, nil) {
+			c.peerShellMu.Unlock()
+			return false
 		}
 		lastSeq, ok := c.flushBufferedShellDeltasLocked(snap, cur.buffered)
 		if !ok {
 			c.peerShellMu.Unlock()
-			return
+			return false
+		}
+		if cur.retryCancel != nil {
+			cur.retryCancel()
+			cur.retryCancel = nil
 		}
 		cur.phase = peerShellLive
 		cur.epoch = snap.NodeEpoch
 		cur.lastSeq = lastSeq
 		cur.buffered = nil
 		c.peerShellMu.Unlock()
+		return true
+
+	default:
+		c.peerShellMu.Unlock()
+		return true
+	}
+}
+
+func (c *client) schedulePeerShellRetry(ctx context.Context, gen uint64, node domain.NodeInfo, initGen uint64) {
+	c.peerShellMu.Lock()
+	if !c.peerShellActive || c.peerShellGen != gen || ctx.Err() != nil {
+		c.peerShellMu.Unlock()
+		return
+	}
+	cur := c.peerShells[node.NodeID]
+	if cur == nil || cur.phase != peerShellBuffering || cur.initGen != initGen {
+		c.peerShellMu.Unlock()
+		return
+	}
+	if cur.retryCancel != nil {
+		cur.retryCancel()
+	}
+	retryCtx, retryCancel := context.WithCancel(ctx)
+	cur.retryCancel = retryCancel
+	c.wg.Add(1)
+	c.peerShellMu.Unlock()
+
+	go func() {
+		defer c.wg.Done()
+		defer retryCancel()
+		c.runPeerShellRetry(retryCtx, gen, node, initGen)
+	}()
+}
+
+func (c *client) runPeerShellRetry(ctx context.Context, gen uint64, node domain.NodeInfo, initGen uint64) {
+	delay := peerShellRetryBaseDelay
+	for attempt := 0; attempt < peerShellRetryMaxAttempts; attempt++ {
+		timer := time.NewTimer(delay)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return
+		case <-timer.C:
+		}
+
+		c.peerShellMu.Lock()
+		cur := c.peerShells[node.NodeID]
+		stillNeeded := c.peerShellActive &&
+			c.peerShellGen == gen &&
+			ctx.Err() == nil &&
+			cur != nil &&
+			cur.phase == peerShellBuffering &&
+			cur.initGen == initGen
+		c.peerShellMu.Unlock()
+		if !stillNeeded {
+			return
+		}
+
+		snap, err := c.h.peers.FetchShellSnapshot(ctx, node.NodeID)
+		if err != nil {
+			delay = min(delay*2, peerShellRetryMaxDelay)
+			continue
+		}
+
+		c.applyFetchedShellSnapshot(ctx, gen, node, initGen, snap)
+		return
 	}
 }
 
@@ -392,7 +530,7 @@ func (c *client) launchSessionSub(subCtx context.Context, entry *activeSessionSu
 }
 
 // handleHubEvent handles asynchronous peer node online/offline and shell fan-out events,
-// including F2 automatic recovery of open session subscriptions without browser WS reconnect.
+// including automatic recovery of open session subscriptions without browser WS reconnect.
 func (c *client) handleHubEvent(ev peer.HubEvent) {
 	if c.ctx.Err() != nil {
 		return
@@ -402,6 +540,9 @@ func (c *client) handleHubEvent(ev peer.HubEvent) {
 	case peer.HubEventPeerOffline:
 		raw, err := encodeNodeStatus(ev.NodeID, domain.NodeStateOffline, "")
 		c.peerShellMu.Lock()
+		if st := c.peerShells[ev.NodeID]; st != nil && st.retryCancel != nil {
+			st.retryCancel()
+		}
 		delete(c.peerShells, ev.NodeID)
 		if err == nil {
 			c.enqueue(raw, nil)
@@ -411,6 +552,9 @@ func (c *client) handleHubEvent(ev peer.HubEvent) {
 	case peer.HubEventPeerOnline:
 		raw, err := encodeNodeStatus(ev.NodeID, domain.NodeStateOnline, ev.NodeEpoch)
 		c.peerShellMu.Lock()
+		if st := c.peerShells[ev.NodeID]; st != nil && st.retryCancel != nil {
+			st.retryCancel()
+		}
 		delete(c.peerShells, ev.NodeID)
 		ok := true
 		if err == nil {
@@ -437,6 +581,10 @@ func (c *client) handleHubEvent(ev peer.HubEvent) {
 			return
 		}
 		st := c.peerShells[ev.NodeID]
+		if isStaleShellSnapshot(st, snap) {
+			c.peerShellMu.Unlock()
+			return
+		}
 		var buffered []domain.ShellDelta
 		if st == nil {
 			st = &peerShellState{}
@@ -452,6 +600,10 @@ func (c *client) handleHubEvent(ev peer.HubEvent) {
 		if !ok {
 			c.peerShellMu.Unlock()
 			return
+		}
+		if st.retryCancel != nil {
+			st.retryCancel()
+			st.retryCancel = nil
 		}
 		st.initGen++
 		st.phase = peerShellLive
