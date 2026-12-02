@@ -17,6 +17,116 @@ import (
 	"github.com/kaktusss123/zavod-next/internal/store"
 )
 
+func TestInvalidTurnStartAcknowledgementPersistsUncertainDelivery(t *testing.T) {
+	for _, tc := range []struct{ name, response string }{
+		{"missing result and error", `{}`},
+		{"both result and error", `{"result":{"turn":{"id":"a"}},"error":{"code":1,"message":"contradiction"}}`},
+		{"error with missing code", `{"error":{"message":"missing code"}}`},
+		{"null result", `{"result":null}`},
+		{"empty result", `{"result":{}}`},
+		{"non-string turn ID", `{"result":{"turn":{"id":12}}}`},
+		{"empty turn ID", `{"result":{"turn":{"id":""}}}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
+			defer cancel()
+			dir := t.TempDir()
+			st, err := store.Open(ctx, filepath.Join(dir, "test.db"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = st.Close() }()
+			releasePath := filepath.Join(dir, "release")
+			logPath := filepath.Join(dir, "rpc.log")
+			drv := fakeDriver("invalid_turn_start_response", map[string]string{
+				"ZAVOD_CODEX_RELEASE_FILE":        releasePath,
+				"ZAVOD_CODEX_LOG_FILE":            logPath,
+				"ZAVOD_CODEX_TURN_START_RESPONSE": tc.response,
+			})
+			eng, err := engine.New(engine.Config{Store: st, Drivers: map[string]domain.HarnessDriver{"codex": drv}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := eng.Start(ctx); err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = eng.Shutdown(context.Background()) }()
+			created, err := eng.CreateSession(ctx, domain.CreateSessionCmd{CommandID: "create", Harness: "codex"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			sessionID := created.Session.ID
+			cmd := domain.SubmitInputCmd{SessionID: sessionID, CommandID: "first", Mode: domain.InputModeSend, Text: "invalid-ack-turn"}
+			type sendResult struct {
+				response domain.SubmitInputResult
+				err      error
+			}
+			first := make(chan sendResult, 1)
+			go func() {
+				response, err := eng.SubmitInput(ctx, cmd)
+				first <- sendResult{response, err}
+			}()
+			rpcLog := func() []byte {
+				raw, _ := os.ReadFile(logPath)
+				return raw
+			}
+			waitUntil(t, 3*time.Second, func() bool { return bytes.Contains(rpcLog(), []byte("invalid-ack-turn")) })
+			queued, err := eng.SubmitInput(ctx, domain.SubmitInputCmd{
+				SessionID: sessionID, CommandID: "next", Mode: domain.InputModeQueue, Text: "next-queued-turn",
+			})
+			if err != nil || queued.QueuedMessage == nil {
+				t.Fatalf("queue: %+v (%v)", queued, err)
+			}
+			if err := os.WriteFile(releasePath, []byte("send acknowledgement"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			select {
+			case got := <-first:
+				if got.err != nil || !got.response.Accepted || got.response.DeliveryState != domain.DeliveryStateUncertain {
+					t.Fatalf("send with invalid acknowledgement: %+v (%v)", got.response, got.err)
+				}
+			case <-ctx.Done():
+				t.Fatal("send did not return after invalid acknowledgement")
+			}
+			replayed, err := eng.SubmitInput(ctx, cmd)
+			if err != nil || !replayed.Replayed || replayed.DeliveryState != domain.DeliveryStateUncertain {
+				t.Fatalf("replay should return persisted uncertain delivery: %+v (%v)", replayed, err)
+			}
+			waitUntil(t, 3*time.Second, func() bool {
+				leases, err := st.ListStaleLeases(ctx)
+				return err == nil && len(leases) == 0
+			})
+			if raw := rpcLog(); bytes.Count(raw, []byte(`"method":"turn/start"`)) != 1 {
+				t.Fatalf("unknown outcome advanced the queue: %s", raw)
+			}
+			if err := eng.ResumeQueue(ctx, sessionID); err != nil {
+				t.Fatal(err)
+			}
+			waitUntil(t, 3*time.Second, func() bool {
+				raw := rpcLog()
+				return bytes.Count(raw, []byte(`"method":"initialize"`)) == 2 && bytes.Contains(raw, []byte("next-queued-turn"))
+			})
+		})
+	}
+}
+
+func TestCodexAcceptsNullInterruptResult(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	drv := fakeDriver("null_interrupt_result", nil)
+	sess, err := drv.Start(ctx, domain.LaunchSpec{SessionID: "session", LaunchAttemptID: 1, WorkspaceDir: t.TempDir()}, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = sess.Close(ctx) }()
+	if outcome := sess.SendInput(ctx, domain.TurnInput{TurnID: "local", Text: "turn"}, domain.DeliveryGuard{}); outcome.State != domain.DeliveryStateDelivered {
+		t.Fatalf("valid turn/start: %+v", outcome)
+	}
+	if err := sess.StopTurn(ctx); err != nil {
+		t.Fatalf("turn/interrupt with null result: %v", err)
+	}
+}
+
 func TestUnreadableCodexFramePreservesQueueUntilProcessExit(t *testing.T) {
 	for _, scenario := range []string{"malformed_frame", "oversized_frame"} {
 		t.Run(scenario, func(t *testing.T) {

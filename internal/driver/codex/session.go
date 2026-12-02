@@ -161,12 +161,16 @@ func (s *Session) SendInput(ctx context.Context, input domain.TurnInput, guard d
 		}
 	}
 
-	seq, acquired := s.beginTurnLaunch(input.TurnID)
-	if !acquired {
+	seq, err := s.beginTurnLaunch(input.TurnID)
+	if err != nil {
+		code := "turn_in_flight"
+		if errors.Is(err, transport.ErrTransportClosed) {
+			code = "transport_closed"
+		}
 		return domain.DeliveryOutcome{
 			State:     domain.DeliveryStateNotSent,
-			ErrorCode: "turn_in_flight",
-			Err:       domain.ErrConflict,
+			ErrorCode: code,
+			Err:       err,
 		}
 	}
 	res := tr.Call(ctx, "turn/start", params, guard.BeforeWrite)
@@ -179,9 +183,13 @@ func (s *Session) SendInput(ctx context.Context, input domain.TurnInput, guard d
 	}
 
 	var resp turnStartResponse
-	if len(res.Result) > 0 && json.Unmarshal(res.Result, &resp) == nil && resp.Turn.ID != "" {
-		s.observeTurnID(resp.Turn.ID, seq)
+	if err := json.Unmarshal(res.Result, &resp); err != nil || resp.Turn.ID == "" {
+		// The request was written, so a missing turn ID cannot prove it was rejected.
+		err := errors.New("invalid turn/start response: expected a nonempty string turn.id")
+		s.triggerBackgroundClose(err)
+		return domain.DeliveryOutcome{State: domain.DeliveryStateUncertain, ErrorCode: "invalid_response", Err: err}
 	}
+	s.observeTurnID(resp.Turn.ID, seq)
 
 	return domain.DeliveryOutcome{State: domain.DeliveryStateDelivered}
 }
@@ -383,9 +391,7 @@ func (s *Session) StopTurn(ctx context.Context) error {
 
 // Close idempotently terminates the Codex process.
 func (s *Session) Close(ctx context.Context) error {
-	s.closeOnce.Do(func() {
-		close(s.closeCh)
-	})
+	s.signalClosing()
 
 	if tr := s.tr.Load(); tr != nil {
 		return tr.Close(ctx)
@@ -393,11 +399,20 @@ func (s *Session) Close(ctx context.Context) error {
 	return nil
 }
 
-func (s *Session) beginTurnLaunch(localTurnID string) (uint64, bool) {
+func (s *Session) signalClosing() {
+	s.closeOnce.Do(func() { close(s.closeCh) })
+}
+
+func (s *Session) beginTurnLaunch(localTurnID string) (uint64, error) {
 	s.turnMu.Lock()
 	defer s.turnMu.Unlock()
+	select {
+	case <-s.closeCh:
+		return 0, transport.ErrTransportClosed
+	default:
+	}
 	if s.turnInFlight {
-		return 0, false
+		return 0, domain.ErrConflict
 	}
 	s.turnSeq++
 	s.turnInFlight = true
@@ -408,7 +423,7 @@ func (s *Session) beginTurnLaunch(localTurnID string) (uint64, bool) {
 	s.interruptDone = nil
 	s.interruptErr = nil
 	s.notifyTurnStateLocked()
-	return s.turnSeq, true
+	return s.turnSeq, nil
 }
 
 func (s *Session) abortTurnLaunch(seq uint64) {

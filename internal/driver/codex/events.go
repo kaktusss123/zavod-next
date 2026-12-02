@@ -157,6 +157,7 @@ func (s *Session) triggerBackgroundClose(reason error) {
 		}
 		s.metaMu.Unlock()
 	}
+	s.signalClosing()
 	go func() {
 		closeCtx, cancel := context.WithTimeout(context.Background(), s.cfg.CloseGrace+time.Second)
 		defer cancel()
@@ -182,6 +183,13 @@ func hasSecretUserInputQuestion(rawParams json.RawMessage) bool {
 }
 
 func (s *Session) handleProcessExit(err error) {
+	s.signalClosing()
+	s.turnMu.Lock()
+	s.turnInFlight = false
+	s.activeTurnID = ""
+	s.pendingLocalTurnID = ""
+	s.turnMu.Unlock()
+
 	s.metaMu.RLock()
 	closeReason := s.closeReasonErr
 	s.metaMu.RUnlock()

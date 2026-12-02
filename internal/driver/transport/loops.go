@@ -78,10 +78,14 @@ func (t *JsonRpcStdioTransport) dispatchFrame(line []byte) error {
 			t.onNotification(env.Method, params)
 		}
 	case hasID:
-		t.deliverResponse(idKey, rpcResponse{
-			result: append(json.RawMessage(nil), env.Result...),
-			rpcErr: env.Error,
-		})
+		resp, err := env.response()
+		if err != nil {
+			if !t.closeOnFrameError {
+				t.deliverResponse(idKey, rpcResponse{transportErr: err})
+			}
+			return err
+		}
+		t.deliverResponse(idKey, resp)
 	default:
 		return fmt.Errorf("unrecognized json-rpc frame")
 	}

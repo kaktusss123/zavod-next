@@ -165,9 +165,13 @@ func runFakeCodexServer(scenario string) {
 				}
 
 			case "turn/interrupt":
+				var result any = map[string]any{}
+				if scenario == "null_interrupt_result" {
+					result = nil
+				}
 				writeFrame(map[string]any{
 					"id":     req.ID,
-					"result": map[string]any{},
+					"result": result,
 				})
 				writeFrame(map[string]any{
 					"method": "turn/completed",
@@ -214,6 +218,27 @@ func handleFakeTurnStart(
 	writeFrame func(any),
 ) {
 	switch scenario {
+	case "invalid_turn_start_response":
+		if bytes.Contains(req.Params, []byte("invalid-ack-turn")) {
+			for {
+				if _, err := os.Stat(releasePath); err == nil {
+					break
+				}
+				time.Sleep(10 * time.Millisecond)
+			}
+			var response map[string]json.RawMessage
+			if err := json.Unmarshal([]byte(os.Getenv("ZAVOD_CODEX_TURN_START_RESPONSE")), &response); err != nil {
+				os.Exit(2)
+			}
+			response["id"] = req.ID
+			writeFrame(response)
+		} else {
+			writeFakeTurnStartResult(writeFrame, req.ID, "turn-replacement")
+			writeFakeTurnNotification(writeFrame, "turn/completed", threadID, "turn-replacement", "completed")
+		}
+	case "null_interrupt_result":
+		writeFakeTurnStartResult(writeFrame, req.ID, "turn-delayed-1")
+
 	case "malformed_frame", "oversized_frame":
 		writeFakeTurnStartResult(writeFrame, req.ID, "turn-1")
 		writeFakeTurnNotification(writeFrame, "turn/started", threadID, "turn-1", "inProgress")
