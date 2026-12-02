@@ -7,22 +7,9 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"os/exec"
 	"strings"
 	"syscall"
 )
-
-func useWatchdogByDefault() bool {
-	return false
-}
-
-func configureDirectProcAttr(cmd *exec.Cmd) (*procWatchdog, error) {
-	cmd.SysProcAttr = &syscall.SysProcAttr{
-		Setpgid:   true,
-		Pdeathsig: syscall.SIGKILL,
-	}
-	return nil, nil
-}
 
 // InspectProcessIdentity returns a PID-reuse-resistant identity string for pid
 // on Linux derived from /proc/<pid>/stat ("linux:<starttime>:<comm>").

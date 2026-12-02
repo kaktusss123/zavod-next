@@ -48,7 +48,7 @@ func TestHelperTransportProcess(t *testing.T) {
 		os.Exit(0)
 
 	case "sleep_ignore_sigterm":
-		// Ignore SIGTERM and never read stdin so only SIGKILL/Pdeathsig/watchdog terminates this process.
+		// Ignore SIGTERM and never read stdin so only SIGKILL terminates this process.
 		signal.Ignore(syscall.SIGTERM)
 		if selfPIDFile := os.Getenv("ZAVOD_TEST_SELF_PID_FILE"); selfPIDFile != "" {
 			_ = os.WriteFile(selfPIDFile, []byte(strconv.Itoa(os.Getpid())), 0o600)
@@ -108,20 +108,18 @@ func TestHelperTransportProcess(t *testing.T) {
 		})
 		os.Exit(0)
 
-	case "owner_sigkill_race_watchdog":
-		// Same stall between cmd.Start() and lease persistence, but using ForceWatchdog: true
-		// to test the macOS/non-Linux watchdog process mechanism on Linux.
+	case "owner_sigkill_race_with_descendant":
+		// Stall lease persistence while the supervised CLI starts a descendant.
 		childBin := os.Args[0]
 		pidFile := os.Getenv("ZAVOD_TEST_CHILD_PID_FILE")
 		grandchildPIDFile := os.Getenv("ZAVOD_TEST_GRANDCHILD_PID_FILE")
 		identityFile := os.Getenv("ZAVOD_TEST_IDENTITY_FILE")
 		_, _ = transport.Start(context.Background(), transport.Config{
-			Binary:        childBin,
-			Args:          []string{"-test.run=^TestHelperTransportProcess$"},
-			ForceWatchdog: true,
+			Binary: childBin,
+			Args:   []string{"-test.run=^TestHelperTransportProcess$"},
 			ExtraEnv: map[string]string{
-				"ZAVOD_TEST_HELPER_MODE":   "sleep_ignore_sigterm",
-				"ZAVOD_TEST_SELF_PID_FILE": grandchildPIDFile,
+				"ZAVOD_TEST_HELPER_MODE":         "leader_with_descendant",
+				"ZAVOD_TEST_GRANDCHILD_PID_FILE": grandchildPIDFile,
 			},
 			OnSpawned: func(lease domain.RuntimeLease) error {
 				if identityFile != "" {
@@ -327,10 +325,6 @@ func TestOnSpawnedErrorKillsProcessBeforeAnyStdinWrite(t *testing.T) {
 }
 
 func TestOwnerSIGKILLBetweenSpawnAndLeaseKillsChild(t *testing.T) {
-	if runtime.GOOS != "linux" {
-		t.Skip("Pdeathsig kernel guarantee test runs on Linux")
-	}
-
 	dir := t.TempDir()
 	pidFile := filepath.Join(dir, "child.pid")
 
@@ -376,7 +370,7 @@ func TestOwnerSIGKILLBetweenSpawnAndLeaseKillsChild(t *testing.T) {
 	}
 	_ = ownerCmd.Wait()
 
-	// Child must terminate automatically via Pdeathsig: SIGKILL and not linger.
+	// The watchdog pipe closes on owner death, even before a lease was recorded.
 	killDeadline := time.Now().Add(3 * time.Second)
 	for time.Now().Before(killDeadline) {
 		if !processAlive(childPID) {
@@ -385,7 +379,7 @@ func TestOwnerSIGKILLBetweenSpawnAndLeaseKillsChild(t *testing.T) {
 		time.Sleep(25 * time.Millisecond)
 	}
 	_ = syscall.Kill(childPID, syscall.SIGKILL)
-	t.Fatalf("child PID %d survived owner SIGKILL (Pdeathsig did not terminate orphan)", childPID)
+	t.Fatalf("child PID %d survived owner SIGKILL", childPID)
 }
 
 func TestFrameExceeding4MiBRejectedOnWriteAndRead(t *testing.T) {
@@ -601,7 +595,7 @@ func TestWriteFrameContextDeadlineInterruptsStalledWrite(t *testing.T) {
 	}
 }
 
-func TestForceWatchdogOwnerSIGKILLKillsChildAndPopulatesProcessIdentity(t *testing.T) {
+func TestOwnerSIGKILLKillsCLIDescendantAndPopulatesProcessIdentity(t *testing.T) {
 	dir := t.TempDir()
 	pidFile := filepath.Join(dir, "watchdog.pid")
 	grandchildPIDFile := filepath.Join(dir, "grandchild.pid")
@@ -609,7 +603,7 @@ func TestForceWatchdogOwnerSIGKILLKillsChildAndPopulatesProcessIdentity(t *testi
 
 	ownerCmd := exec.Command(os.Args[0], "-test.run=^TestHelperTransportProcess$")
 	ownerCmd.Env = append(os.Environ(),
-		"ZAVOD_TEST_HELPER_MODE=owner_sigkill_race_watchdog",
+		"ZAVOD_TEST_HELPER_MODE=owner_sigkill_race_with_descendant",
 		"ZAVOD_TEST_CHILD_PID_FILE="+pidFile,
 		"ZAVOD_TEST_GRANDCHILD_PID_FILE="+grandchildPIDFile,
 		"ZAVOD_TEST_IDENTITY_FILE="+identityFile,
@@ -650,11 +644,18 @@ func TestForceWatchdogOwnerSIGKILLKillsChildAndPopulatesProcessIdentity(t *testi
 	if identity == "" {
 		t.Fatalf("expected non-empty RuntimeLease.ProcessIdentity")
 	}
-	if runtime.GOOS == "linux" && !strings.HasPrefix(identity, "linux:") {
-		t.Fatalf("expected linux ProcessIdentity prefix, got %q", identity)
+	if runtime.GOOS == "linux" {
+		raw, err := os.ReadFile("/proc/sys/kernel/random/boot_id")
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := "linux-boot-v1:" + strings.TrimSpace(string(raw)) + ":" + transport.ProcessIdentity(watchdogPID)
+		if identity != want {
+			t.Fatalf("runtime lease identity = %q, want %q", identity, want)
+		}
 	}
 
-	// Confirm both watchdog and target grandchild are alive before owner SIGKILL.
+	// Confirm both watchdog and the CLI's descendant are alive before owner SIGKILL.
 	if !processAlive(watchdogPID) {
 		t.Fatalf("expected watchdog PID %d to be alive", watchdogPID)
 	}

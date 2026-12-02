@@ -108,7 +108,6 @@ func (d *Driver) Start(
 		ExtraEnv:           d.cfg.ExtraEnv,
 		MaxFrameBytes:      d.cfg.MaxFrameBytes,
 		CloseGrace:         d.cfg.CloseGrace,
-		ForceWatchdog:      d.cfg.ForceWatchdog,
 		SessionID:          spec.SessionID,
 		LaunchAttemptID:    spec.LaunchAttemptID,
 		OnSpawned:          onSpawned,
@@ -119,10 +118,15 @@ func (d *Driver) Start(
 	}
 
 	tr, err := transport.Start(ctx, trCfg)
+	if tr != nil {
+		sess.tr.Store(tr)
+	}
 	if err != nil {
+		if tr != nil {
+			return sess, err
+		}
 		return nil, err
 	}
-	sess.tr.Store(tr)
 
 	initCtx, cancel := context.WithTimeout(ctx, d.cfg.InitTimeout)
 	defer cancel()
@@ -133,6 +137,9 @@ func (d *Driver) Start(
 		closeCancel()
 		if closeErr != nil {
 			return sess, fmt.Errorf("codex handshake (%w); %w: %w", err, domain.ErrCloseFailed, closeErr)
+		}
+		if startErr := tr.ProcessStartError(); startErr != nil {
+			return nil, startErr
 		}
 		return nil, err
 	}

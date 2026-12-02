@@ -114,6 +114,20 @@ func NewUnixProcessKiller(grace time.Duration) *UnixProcessKiller {
 }
 
 func (k *UnixProcessKiller) KillProcessGroup(ctx context.Context, lease domain.RuntimeLease) error {
+	bootID, leaseIdentity := process.DecodeLeaseIdentity(lease.ProcessIdentity)
+	var bootErr error
+	if bootID != "" {
+		var currentBoot string
+		currentBoot, bootErr = process.BootID()
+		if bootErr == nil && currentBoot != "" && currentBoot != bootID {
+			// A numeric PID or PGID from an earlier boot can belong to any process.
+			return nil
+		}
+		if bootErr == nil && currentBoot == "" {
+			bootErr = errors.New("kernel boot ID unavailable")
+		}
+	}
+
 	pid := lease.PID
 	if pid <= 0 {
 		pid = lease.PGID
@@ -161,6 +175,9 @@ func (k *UnixProcessKiller) KillProcessGroup(ctx context.Context, lease domain.R
 	if err != nil || !running {
 		return err
 	}
+	if bootErr != nil {
+		return fmt.Errorf("verify boot for live runtime lease pid=%d: %w", pid, bootErr)
+	}
 	// Capture the signal capability before inspecting the identity. BindSignal
 	// can fail on platforms without pidfds. A kernel can also reject group signalling.
 	signal, release, bindErr := process.BindSignal(pid, lease.PGID)
@@ -168,7 +185,7 @@ func (k *UnixProcessKiller) KillProcessGroup(ctx context.Context, lease domain.R
 		defer release()
 	}
 
-	if lease.ProcessIdentity == "" {
+	if leaseIdentity == "" {
 		return fmt.Errorf("unverified runtime lease (session=%s launch=%d pid=%d pgid=%d) still alive without process identity",
 			lease.SessionID, lease.LaunchAttemptID, lease.PID, lease.PGID)
 	}
@@ -182,8 +199,8 @@ func (k *UnixProcessKiller) KillProcessGroup(ctx context.Context, lease domain.R
 		return fmt.Errorf("leader pid=%d exited while pgid=%d still has live members", pid, lease.PGID)
 	case err != nil:
 		return fmt.Errorf("inspect process identity for pid=%d: %w", pid, err)
-	case current != lease.ProcessIdentity:
-		return fmt.Errorf("runtime lease pid=%d identity mismatch (have %q, want %q) while group is alive", pid, current, lease.ProcessIdentity)
+	case current != leaseIdentity:
+		return fmt.Errorf("runtime lease pid=%d identity mismatch (have %q, want %q) while group is alive", pid, current, leaseIdentity)
 	}
 	if bindErr != nil {
 		return k.waitWithoutSignal(wait, grace, bindErr)
@@ -204,7 +221,7 @@ func (k *UnixProcessKiller) KillProcessGroup(ctx context.Context, lease domain.R
 	// or unreadable identity does prevent escalation.
 	current, err = identity(pid)
 	switch {
-	case err == nil && current != lease.ProcessIdentity:
+	case err == nil && current != leaseIdentity:
 		return fmt.Errorf("runtime lease pid=%d identity mismatch during escalation", pid)
 	case err != nil && !errors.Is(err, os.ErrNotExist):
 		return fmt.Errorf("inspect process identity for pid=%d during escalation: %w", pid, err)

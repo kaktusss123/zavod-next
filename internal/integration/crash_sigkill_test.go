@@ -9,7 +9,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"strconv"
 	"strings"
 	"syscall"
@@ -37,6 +36,7 @@ func TestHelperCrashOwnerProcess(t *testing.T) {
 	dataDir := os.Getenv("ZAVOD_INTEGRATION_DATA_DIR")
 	readyFile := os.Getenv("ZAVOD_INTEGRATION_READY_FILE")
 	pidFile := os.Getenv("ZAVOD_INTEGRATION_PID_FILE")
+	descendantPIDFile := os.Getenv("ZAVOD_INTEGRATION_DESCENDANT_PID_FILE")
 	stdinLog := os.Getenv("ZAVOD_INTEGRATION_STDIN_LOG")
 	sessionIDFile := os.Getenv("ZAVOD_INTEGRATION_SESSION_ID_FILE")
 
@@ -50,12 +50,12 @@ func TestHelperCrashOwnerProcess(t *testing.T) {
 		BinaryPath: os.Args[0],
 		BaseArgs:   []string{"-test.run=^TestHelperIntegrationCodexProcess$"},
 		ExtraEnv: map[string]string{
-			"ZAVOD_INTEGRATION_CODEX_SCENARIO": "sigkill_hold_no_reply",
-			"ZAVOD_INTEGRATION_PID_FILE":       pidFile,
-			"ZAVOD_INTEGRATION_STDIN_LOG":      stdinLog,
+			"ZAVOD_INTEGRATION_CODEX_SCENARIO":      "sigkill_hold_no_reply",
+			"ZAVOD_INTEGRATION_PID_FILE":            pidFile,
+			"ZAVOD_INTEGRATION_DESCENDANT_PID_FILE": descendantPIDFile,
+			"ZAVOD_INTEGRATION_STDIN_LOG":           stdinLog,
 		},
 		CloseGrace:       200 * time.Millisecond,
-		ForceWatchdog:    os.Getenv("ZAVOD_INTEGRATION_FORCE_WATCHDOG") == "1",
 		InitTimeout:      5 * time.Second,
 		InterruptTimeout: 500 * time.Millisecond,
 	})
@@ -123,7 +123,7 @@ func TestHelperCrashOwnerProcess(t *testing.T) {
 	os.Exit(9)
 }
 
-func startCrashOwnerSubprocess(t *testing.T, mode, dataDir, readyFile, pidFile, stdinLog, sessionIDFile string, forceWatchdog bool) *exec.Cmd {
+func startCrashOwnerSubprocess(t *testing.T, mode, dataDir, readyFile, pidFile, stdinLog, sessionIDFile string) *exec.Cmd {
 	t.Helper()
 	cmd := exec.Command(os.Args[0], "-test.run=^TestHelperCrashOwnerProcess$")
 	cmd.Env = append(os.Environ(),
@@ -134,8 +134,8 @@ func startCrashOwnerSubprocess(t *testing.T, mode, dataDir, readyFile, pidFile, 
 		"ZAVOD_INTEGRATION_STDIN_LOG="+stdinLog,
 		"ZAVOD_INTEGRATION_SESSION_ID_FILE="+sessionIDFile,
 	)
-	if forceWatchdog {
-		cmd.Env = append(cmd.Env, "ZAVOD_INTEGRATION_FORCE_WATCHDOG=1")
+	if mode == "after_stdin" {
+		cmd.Env = append(cmd.Env, "ZAVOD_INTEGRATION_DESCENDANT_PID_FILE="+pidFile+".descendant")
 	}
 	cmd.Stderr = os.Stderr
 	if err := cmd.Start(); err != nil {
@@ -143,7 +143,7 @@ func startCrashOwnerSubprocess(t *testing.T, mode, dataDir, readyFile, pidFile, 
 	}
 	t.Cleanup(func() {
 		if cmd.Process != nil {
-			_ = syscall.Kill(cmd.Process.Pid, syscall.SIGKILL)
+			_ = cmd.Process.Kill()
 		}
 		_ = cmd.Wait()
 	})
@@ -191,13 +191,6 @@ func queryDeliveryAttemptStates(t *testing.T, dbPath, sessionID string) []string
 }
 
 func TestRealSIGKILLBeforeStdinWriteRecoversAsUncertain(t *testing.T) {
-	t.Run("platform_default", func(t *testing.T) { testRealSIGKILLBeforeStdinWriteRecoversAsUncertain(t, false) })
-	if runtime.GOOS == "linux" {
-		t.Run("watchdog", func(t *testing.T) { testRealSIGKILLBeforeStdinWriteRecoversAsUncertain(t, true) })
-	}
-}
-
-func testRealSIGKILLBeforeStdinWriteRecoversAsUncertain(t *testing.T, forceWatchdog bool) {
 	ctx := context.Background()
 	dataDir := t.TempDir()
 	auxDir := t.TempDir()
@@ -206,7 +199,7 @@ func testRealSIGKILLBeforeStdinWriteRecoversAsUncertain(t *testing.T, forceWatch
 	stdinLog := filepath.Join(auxDir, "cli.stdin.log")
 	sessionIDFile := filepath.Join(auxDir, "session.id")
 
-	owner := startCrashOwnerSubprocess(t, "before_stdin", dataDir, readyFile, pidFile, stdinLog, sessionIDFile, forceWatchdog)
+	owner := startCrashOwnerSubprocess(t, "before_stdin", dataDir, readyFile, pidFile, stdinLog, sessionIDFile)
 
 	// Wait until owner has committed BeginDirectInput(dispatching) and parked at FailpointBeforeDriverSend.
 	var sessID string
@@ -233,9 +226,8 @@ func testRealSIGKILLBeforeStdinWriteRecoversAsUncertain(t *testing.T, forceWatch
 	if groupErr != nil || leaderPID <= 0 {
 		t.Fatalf("inspect CLI process %d group: %d, %v", fakePID, leaderPID, groupErr)
 	}
-	withWatchdog := runtime.GOOS != "linux" || forceWatchdog
-	if withWatchdog != (leaderPID != fakePID) {
-		t.Fatalf("withWatchdog=%v, CLI PID=%d, group leader PID=%d", withWatchdog, fakePID, leaderPID)
+	if leaderPID == fakePID {
+		t.Fatalf("CLI PID %d is the group leader, want a watchdog", fakePID)
 	}
 
 	// Deliver real OS SIGKILL to the owner process.
@@ -331,13 +323,6 @@ func testRealSIGKILLBeforeStdinWriteRecoversAsUncertain(t *testing.T, forceWatch
 }
 
 func TestRealSIGKILLAfterStdinWriteRecoversAsUncertain(t *testing.T) {
-	t.Run("platform_default", func(t *testing.T) { testRealSIGKILLAfterStdinWriteRecoversAsUncertain(t, false) })
-	if runtime.GOOS == "linux" {
-		t.Run("watchdog", func(t *testing.T) { testRealSIGKILLAfterStdinWriteRecoversAsUncertain(t, true) })
-	}
-}
-
-func testRealSIGKILLAfterStdinWriteRecoversAsUncertain(t *testing.T, forceWatchdog bool) {
 	ctx := context.Background()
 	dataDir := t.TempDir()
 	auxDir := t.TempDir()
@@ -346,7 +331,7 @@ func testRealSIGKILLAfterStdinWriteRecoversAsUncertain(t *testing.T, forceWatchd
 	stdinLog := filepath.Join(auxDir, "cli.stdin.log")
 	sessionIDFile := filepath.Join(auxDir, "session.id")
 
-	owner := startCrashOwnerSubprocess(t, "after_stdin", dataDir, readyFile, pidFile, stdinLog, sessionIDFile, forceWatchdog)
+	owner := startCrashOwnerSubprocess(t, "after_stdin", dataDir, readyFile, pidFile, stdinLog, sessionIDFile)
 
 	// Wait until turn/start has REALLY been written to fake CLI stdin and logged on disk.
 	var sessID string
@@ -378,10 +363,27 @@ func testRealSIGKILLAfterStdinWriteRecoversAsUncertain(t *testing.T, forceWatchd
 	if groupErr != nil || leaderPID <= 0 {
 		t.Fatalf("inspect CLI process %d group: %d, %v", fakePID, leaderPID, groupErr)
 	}
-	withWatchdog := runtime.GOOS != "linux" || forceWatchdog
-	if withWatchdog != (leaderPID != fakePID) {
-		t.Fatalf("withWatchdog=%v, CLI PID=%d, group leader PID=%d", withWatchdog, fakePID, leaderPID)
+	if leaderPID == fakePID {
+		t.Fatalf("CLI PID %d is the group leader, want a watchdog", fakePID)
 	}
+	descendantText, ok := readTrimmedFile(pidFile + ".descendant")
+	descendantPID, err := strconv.Atoi(descendantText)
+	if !ok || err != nil || descendantPID <= 0 {
+		t.Fatalf("expected CLI descendant PID before crash, got %q", descendantText)
+	}
+	descendantGroup, err := syscall.Getpgid(descendantPID)
+	if err != nil || descendantGroup != leaderPID {
+		t.Fatalf("descendant's group = %d, %v, want %d", descendantGroup, err, leaderPID)
+	}
+	descendantIdentity, err := drivertransport.InspectProcessIdentity(descendantPID)
+	if err != nil {
+		t.Fatalf("CLI descendant must be alive before crash: %v", err)
+	}
+	t.Cleanup(func() {
+		if identity, err := drivertransport.InspectProcessIdentity(descendantPID); err == nil && identity == descendantIdentity {
+			_ = syscall.Kill(descendantPID, syscall.SIGKILL)
+		}
+	})
 
 	// Deliver real OS SIGKILL to the owner process BEFORE fake CLI sends any response.
 	if err := syscall.Kill(owner.Process.Pid, syscall.SIGKILL); err != nil {
@@ -449,11 +451,12 @@ func testRealSIGKILLAfterStdinWriteRecoversAsUncertain(t *testing.T, forceWatchd
 		t.Fatalf("expected exactly 1 turn/start in fake CLI stdin log, got %d:\n%s", got, string(rawLog))
 	}
 
-	// (b) Neither the CLI nor its group leader may remain live.
-	waitUntil(t, 3*time.Second, "fake CLI dead after restart", func() bool {
+	// (b) The watchdog, CLI and its descendant must all be dead.
+	waitUntil(t, 3*time.Second, "fake CLI, descendant and watchdog dead after restart", func() bool {
 		_, cliErr := drivertransport.InspectProcessIdentity(fakePID)
 		_, leaderErr := drivertransport.InspectProcessIdentity(leaderPID)
-		return errors.Is(cliErr, os.ErrNotExist) && errors.Is(leaderErr, os.ErrNotExist)
+		_, descendantErr := drivertransport.InspectProcessIdentity(descendantPID)
+		return errors.Is(cliErr, os.ErrNotExist) && errors.Is(leaderErr, os.ErrNotExist) && errors.Is(descendantErr, os.ErrNotExist)
 	})
 
 	// (c) runtime_leases cleared only after confirmed process exit.

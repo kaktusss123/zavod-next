@@ -116,7 +116,7 @@ func (t *JsonRpcStdioTransport) waitLoop() {
 	// A descendant can close or inherit the CLI pipes independently of the
 	// leader. Observe the actual child exit, preserving its PID until close.
 	observeErr := process.WaitChildExit(t.pid)
-	t.startClose(observeErr != nil)
+	t.startClose(observeErr != nil, false)
 	<-t.groupDone
 
 	// Drain any buffered records. A process outside the group can still hold

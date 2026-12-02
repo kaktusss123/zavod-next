@@ -13,6 +13,7 @@ import (
 	"net/http/httptest"
 	"net/textproto"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -52,6 +53,22 @@ func runIntegrationFakeCodex(scenario string) {
 	pidFile := os.Getenv("ZAVOD_INTEGRATION_PID_FILE")
 	stdinMarker := os.Getenv("ZAVOD_INTEGRATION_STDIN_MARKER")
 	turnStdinLogPath := os.Getenv("ZAVOD_INTEGRATION_STDIN_LOG")
+
+	if path := os.Getenv("ZAVOD_INTEGRATION_DESCENDANT_PID_FILE"); path != "" {
+		descendant := exec.Command("sleep", "60")
+		if err := descendant.Start(); err != nil {
+			_, _ = fmt.Fprintf(os.Stderr, "start CLI descendant: %v\n", err)
+			return
+		}
+		defer func() {
+			_ = descendant.Process.Kill()
+			_ = descendant.Wait()
+		}()
+		if err := os.WriteFile(path, []byte(fmt.Sprint(descendant.Process.Pid)), 0o600); err != nil {
+			_, _ = fmt.Fprintf(os.Stderr, "record CLI descendant: %v\n", err)
+			return
+		}
+	}
 
 	var logFile *os.File
 	if logDir != "" {

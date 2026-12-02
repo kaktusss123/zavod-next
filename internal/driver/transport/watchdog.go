@@ -15,6 +15,9 @@ import (
 )
 
 const (
+	watchdogStartFailed      = 127
+	watchdogStartErrorPrefix = "zavod watchdog launch: "
+
 	// WatchdogModeEnv activates the parent-death watchdog supervisor when set to "1".
 	WatchdogModeEnv = "ZAVOD_WATCHDOG_MODE"
 
@@ -167,8 +170,8 @@ func MaybeRunWatchdog() {
 	mu.Unlock()
 
 	if startErr != nil {
-		_, _ = fmt.Fprintf(os.Stderr, "watchdog start %s: %v\n", targetBin, startErr)
-		os.Exit(127)
+		_, _ = fmt.Fprintf(os.Stderr, "%s%q\n", watchdogStartErrorPrefix, startErr.Error())
+		os.Exit(watchdogStartFailed)
 	}
 	if shouldTerm {
 		_ = signalProcessGroup(pgid, syscall.SIGTERM)

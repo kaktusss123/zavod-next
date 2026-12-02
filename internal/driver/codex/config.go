@@ -39,9 +39,6 @@ type Config struct {
 	// CloseGrace sets SIGTERM -> SIGKILL grace period (defaults to 500ms).
 	CloseGrace time.Duration
 
-	// ForceWatchdog selects the parent-death watchdog on Linux for integration tests.
-	ForceWatchdog bool
-
 	// InitTimeout bounds the initialize + thread/start|resume handshake (defaults to 15s).
 	InitTimeout time.Duration
 

@@ -298,9 +298,13 @@ func TestStopSessionWithStalled1MiBStdinAndKnownTurnID(t *testing.T) {
 		return true
 	})
 
+	leaderPID, err := syscall.Getpgid(fakePID)
+	if err != nil || leaderPID <= 0 || leaderPID == fakePID {
+		t.Fatalf("CLI PID %d group = %d, %v, want watchdog group", fakePID, leaderPID, err)
+	}
 	leasesBefore, err := st.ListStaleLeases(ctx)
-	if err != nil || len(leasesBefore) != 1 || leasesBefore[0].PID != fakePID {
-		t.Fatalf("expected 1 runtime lease for pid=%d before stop, got %+v (err=%v)", fakePID, leasesBefore, err)
+	if err != nil || len(leasesBefore) != 1 || leasesBefore[0].PID != leaderPID || leasesBefore[0].PGID != leaderPID {
+		t.Fatalf("expected 1 runtime lease for group leader %d before stop, got %+v (err=%v)", leaderPID, leasesBefore, err)
 	}
 
 	// Send a 1 MiB Steer frame so the driver wedges inside stdin.Write holding writeSem.
@@ -332,7 +336,9 @@ func TestStopSessionWithStalled1MiBStdinAndKnownTurnID(t *testing.T) {
 
 	// StopTurn must not hang on writeSem; ds.Close must kill the CLI, confirm exit, and clear runtime_leases.
 	waitUntil(t, 5*time.Second, "fake CLI killed and runtime_leases cleared", func() bool {
-		if !errors.Is(syscall.Kill(fakePID, 0), syscall.ESRCH) {
+		_, cliErr := drivertransport.InspectProcessIdentity(fakePID)
+		_, watchdogErr := drivertransport.InspectProcessIdentity(leaderPID)
+		if !errors.Is(cliErr, os.ErrNotExist) || !errors.Is(watchdogErr, os.ErrNotExist) {
 			return false
 		}
 		leases, lErr := st.ListStaleLeases(ctx)
@@ -349,6 +355,83 @@ func TestStopSessionWithStalled1MiBStdinAndKnownTurnID(t *testing.T) {
 		s, gErr := st.GetSession(ctx, sessID)
 		return gErr == nil && s.Status == domain.SessionStatusInterrupted && s.QueuePaused
 	})
+}
+
+func TestFailedCLIExecReportsCauseAndClearsConfirmedLease(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		create bool
+		cause  string
+	}{
+		{name: "missing", cause: "no such file or directory"},
+		{name: "not executable", create: true, cause: "permission denied"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			dataDir := t.TempDir()
+			binary := filepath.Join(dataDir, "codex-fixture")
+			if tc.create {
+				if err := os.WriteFile(binary, []byte("test fixture"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			st, err := store.Open(ctx, filepath.Join(dataDir, "zavod.sqlite"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = st.Close() }()
+
+			drv := codex.New(codex.Config{BinaryPath: binary})
+			var watchdogPID int
+			eng, err := engine.New(engine.Config{
+				NodeName:  "failed-exec",
+				NodeRole:  domain.NodeRoleLocal,
+				Store:     st,
+				Workspace: workspace.New(dataDir),
+				Drivers:   map[string]domain.HarnessDriver{drv.Name(): drv},
+				Failpoint: func(ctx context.Context, point engine.FailpointPoint, _ string) error {
+					if point == engine.FailpointAfterRecordLease {
+						leases, err := st.ListStaleLeases(ctx)
+						if err != nil || len(leases) != 1 || leases[0].PID <= 0 {
+							return fmt.Errorf("watchdog lease was not recorded: %+v, %v", leases, err)
+						}
+						watchdogPID = leases[0].PID
+					}
+					return nil
+				},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = eng.Shutdown(ctx) }()
+			if err := eng.Start(ctx); err != nil {
+				t.Fatal(err)
+			}
+			created, err := eng.CreateSession(ctx, domain.CreateSessionCmd{
+				Title: "Failed CLI exec", Harness: "codex",
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = eng.SubmitInput(ctx, domain.SubmitInputCmd{
+				CommandID: "start-invalid-cli",
+				SessionID: created.Session.ID,
+				Mode:      domain.InputModeSend,
+				Text:      "start",
+			})
+			if err == nil || !strings.Contains(err.Error(), binary) || !strings.Contains(err.Error(), tc.cause) {
+				t.Fatalf("launch error = %v, want %q and %q", err, binary, tc.cause)
+			}
+			leases, err := st.ListStaleLeases(ctx)
+			if err != nil || len(leases) != 0 || watchdogPID <= 0 {
+				t.Fatalf("watchdog PID = %d, remaining leases = %+v, %v", watchdogPID, leases, err)
+			}
+			if _, err := drivertransport.InspectProcessIdentity(watchdogPID); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("watchdog still live after failed exec: %v", err)
+			}
+		})
+	}
 }
 
 func TestFailedCloseBlocksNextSubmitAndPreservesLease(t *testing.T) {

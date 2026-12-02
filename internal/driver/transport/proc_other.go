@@ -4,20 +4,8 @@ package transport
 
 import (
 	"errors"
-	"os/exec"
 	"syscall"
 )
-
-func useWatchdogByDefault() bool {
-	return true
-}
-
-func configureDirectProcAttr(cmd *exec.Cmd) (*procWatchdog, error) {
-	cmd.SysProcAttr = &syscall.SysProcAttr{
-		Setpgid: true,
-	}
-	return nil, nil
-}
 
 func signalProcessGroup(pgid int, sig syscall.Signal) error {
 	if pgid <= 0 {
