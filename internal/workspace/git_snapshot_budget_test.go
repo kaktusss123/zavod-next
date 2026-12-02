@@ -13,12 +13,13 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/kaktusss123/zavod-next/internal/domain"
 )
 
 func TestSnapshotDiffBudgetsLargeTrackedFiles(t *testing.T) {
-	for _, scenario := range []string{"clean", "same-size edit", "size change", "large loose object", "unrelated attributes", "binary attributes", "eol attributes"} {
+	for _, scenario := range []string{"clean", "mtime change", "same-size edit", "size change", "large loose object", "unrelated attributes", "binary attributes", "eol attributes"} {
 		t.Run(scenario, func(t *testing.T) { testSnapshotDiffBudget(t, scenario) })
 	}
 }
@@ -83,6 +84,11 @@ func testSnapshotDiffBudget(t *testing.T, scenario string) {
 	run(repo, "add", "a-edited", "b-mode", "z-large")
 	run(repo, "-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-m", "Initial")
 	switch scenario {
+	case "mtime change":
+		mtime := time.Now().Add(-time.Hour)
+		if err := os.Chtimes(large, mtime, mtime); err != nil {
+			t.Fatal(err)
+		}
 	case "same-size edit", "binary attributes":
 		file, err := os.OpenFile(large, os.O_WRONLY, 0)
 		if err != nil {

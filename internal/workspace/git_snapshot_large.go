@@ -5,8 +5,12 @@ package workspace
 import (
 	"bytes"
 	"context"
+	"crypto/sha1"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
+	"hash"
 	"io"
 	"os"
 	"strconv"
@@ -58,13 +62,20 @@ func (s *gitSnapshot) classifyLargeTracked(gitBin string, file *os.File, before 
 	}
 	changed := oldSize != before.Size
 	if !changed {
-		if delta {
-			changed, err = s.largeTrackedHashChanged(gitBin, file, entry)
-		} else {
-			changed, err = s.largeTrackedContentChanged(gitBin, file, oldSize, entry.oid)
-		}
+		changed, err = blobDigestChanged(ctx, file, oldSize, entry.oid)
 		if err != nil {
 			return err
+		}
+		if !changed {
+			// Confirm equality through Git after the cheap rejection path.
+			if delta {
+				changed, err = s.largeTrackedHashChanged(gitBin, file, entry)
+			} else {
+				changed, err = s.largeTrackedContentChanged(gitBin, file, oldSize, entry.oid)
+			}
+			if err != nil {
+				return err
+			}
 		}
 	}
 	if !changed && entry.executableChanged(before) {
@@ -126,6 +137,37 @@ func (s *gitSnapshot) indexedBlobInfo(gitBin string, entry snapshotIndexEntry) (
 		return 0, false, fmt.Errorf("read index blob metadata for %q: invalid blob size %q", entry.name, fields[1])
 	}
 	return size, strings.Trim(fields[2], "0") != "", nil
+}
+
+func blobDigestChanged(ctx context.Context, file *os.File, size int64, oid string) (bool, error) {
+	var digest hash.Hash
+	switch len(oid) {
+	case 2 * sha1.Size:
+		digest = sha1.New()
+	case 2 * sha256.Size:
+		digest = sha256.New()
+	default:
+		return false, fmt.Errorf("unsupported Git blob object ID %q", oid)
+	}
+	if _, err := fmt.Fprintf(digest, "blob %d\x00", size); err != nil {
+		return false, err
+	}
+	reader := io.NewSectionReader(file, 0, size)
+	var buf [128 << 10]byte
+	for left := size; left > 0; {
+		if err := ctx.Err(); err != nil {
+			return false, err
+		}
+		chunk := min(left, int64(len(buf)))
+		if _, err := io.ReadFull(reader, buf[:chunk]); err != nil {
+			return false, err
+		}
+		if _, err := digest.Write(buf[:chunk]); err != nil {
+			return false, err
+		}
+		left -= chunk
+	}
+	return hex.EncodeToString(digest.Sum(nil)) != oid, nil
 }
 
 func (s *gitSnapshot) largeTrackedHashChanged(gitBin string, file *os.File, entry snapshotIndexEntry) (bool, error) {
