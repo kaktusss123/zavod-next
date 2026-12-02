@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"path/filepath"
 	"testing"
 	"time"
@@ -11,6 +12,7 @@ import (
 	"github.com/pressly/goose/v3"
 
 	"github.com/kaktusss123/zavod-next/internal/domain"
+	"github.com/kaktusss123/zavod-next/internal/gen/db"
 	"github.com/kaktusss123/zavod-next/migrations"
 )
 
@@ -59,12 +61,7 @@ func TestUpgradeRecoversOnlyProvenLegacyNativeOrigins(t *testing.T) {
 		{id: "historical-message", alter: "history"},
 	}
 	for _, tc := range cases {
-		created, err := legacy.CreateSession(ctx, domain.CreateSessionCmd{
-			CommandID: "create-" + tc.id, SessionID: tc.id, Harness: "codex",
-		})
-		if err != nil {
-			t.Fatal(err)
-		}
+		created := seedLegacyCreate(t, ctx, legacy, tc.id)
 		if _, err := legacy.ReserveLaunch(ctx, tc.id); err != nil {
 			t.Fatal(err)
 		}
@@ -94,7 +91,7 @@ func TestUpgradeRecoversOnlyProvenLegacyNativeOrigins(t *testing.T) {
 		switch tc.alter {
 		case "initial":
 			_, err = writer.ExecContext(ctx, `UPDATE stream_events
-				SET payload_json = json_set(payload_json, '$.session.NativeSessionID', ?) WHERE seq = ?`, nativeID, created.Event.Seq)
+				SET payload_json = json_set(payload_json, '$.session.NativeSessionID', ?) WHERE seq = ?`, nativeID, created.Seq)
 		case "missing-open":
 			_, err = writer.ExecContext(ctx, "DELETE FROM stream_events WHERE seq = ?", opened.Seq)
 		case "different-id":
@@ -127,4 +124,64 @@ func TestUpgradeRecoversOnlyProvenLegacyNativeOrigins(t *testing.T) {
 			}
 		})
 	}
+
+	// Existing creation receipts remain valid through the upgrade. Deleting a
+	// legacy session via the upgraded Store reserves its original command key.
+	const legacyID = "crash-before-intake"
+	const legacyCommand = "create-" + legacyID
+	replay, err := upgraded.LookupCreateReplay(ctx, legacyCommand, "")
+	if err != nil || replay == nil || replay.Created || replay.Session.ID != legacyID {
+		t.Fatalf("replayed legacy creation = %+v, %v", replay, err)
+	}
+	if _, err := upgraded.DeleteSession(ctx, legacyID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := upgraded.LookupCreateReplay(ctx, legacyCommand, ""); !errors.Is(err, domain.ErrNotFound) {
+		t.Fatalf("replay deleted legacy creation = %v, want not found", err)
+	}
+	if _, err := upgraded.CreateSession(ctx, domain.CreateSessionCmd{CommandID: legacyCommand, Harness: "codex"}); !errors.Is(err, domain.ErrNotFound) {
+		t.Fatalf("recreate deleted legacy session = %v, want not found", err)
+	}
+
+}
+
+func seedLegacyCreate(t *testing.T, ctx context.Context, st *Store, id string) domain.StreamEvent {
+	t.Helper()
+	var created domain.StreamEvent
+	err := st.withWriterTx(ctx, func(q *db.Queries) error {
+		now := st.now()
+		stamp := formatTime(now)
+		// The v2 database only had the session, root stream, event and receipt.
+		// Build those records without the current command lookup tables.
+		if err := q.InsertSession(ctx, db.InsertSessionParams{
+			ID: id, Harness: "codex", Status: string(domain.SessionStatusIdle), CreatedAt: stamp, UpdatedAt: stamp,
+		}); err != nil {
+			return err
+		}
+		if err := q.UpsertStream(ctx, db.UpsertStreamParams{
+			ID: rootStreamID(id), SessionID: id, Role: string(domain.StreamRoleRoot), Harness: "codex",
+			Status: string(domain.StreamStatusRunning), StartedAt: stamp,
+		}); err != nil {
+			return err
+		}
+		sess, err := getSessionTx(ctx, q, id)
+		if err != nil {
+			return err
+		}
+		created, err = st.appendSessionUpdateTx(ctx, q, id, now)
+		if err != nil {
+			return err
+		}
+		raw, err := json.Marshal(sess)
+		if err != nil {
+			return err
+		}
+		return q.InsertCommandReceipt(ctx, db.InsertCommandReceiptParams{
+			CommandID: "create-" + id, SessionID: id, Operation: "create_session", ResultJson: string(raw), CreatedAt: stamp,
+		})
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return created
 }
