@@ -69,18 +69,14 @@ func (e *Engine) CreateSession(ctx context.Context, cmd domain.CreateSessionCmd)
 		cmd.WorkspaceDir = dir
 	}
 
+	e.commitPublishMu.Lock()
 	res, err := e.store.CreateSession(ctx, cmd)
 	if err != nil {
+		e.commitPublishMu.Unlock()
 		return domain.CreateSessionResult{}, err
 	}
 
 	if res.Created {
-		if e.workspace != nil && res.Session.WorkspaceDir != "" {
-			if err := e.workspace.SyncAgentManifest(res.Session.WorkspaceDir, cmd.Projects); err != nil {
-				return res, err
-			}
-		}
-
 		rt := e.getOrCreateRuntime(res.Session.ID)
 		rt.mu.Lock()
 		rt.initialized = true
@@ -90,7 +86,16 @@ func (e *Engine) CreateSession(ctx context.Context, cmd domain.CreateSessionCmd)
 		rt.mu.Unlock()
 
 		if res.Event != nil {
-			e.publishSessionAndShell(ctx, *res.Event, &res.Session)
+			finCtx, cancelFin := newFinalizationContext()
+			e.publishSessionAndShell(finCtx, *res.Event, &res.Session)
+			cancelFin()
+		}
+	}
+	e.commitPublishMu.Unlock()
+
+	if res.Created && e.workspace != nil && res.Session.WorkspaceDir != "" {
+		if err := e.workspace.SyncAgentManifest(res.Session.WorkspaceDir, cmd.Projects); err != nil {
+			return res, err
 		}
 	}
 
@@ -101,6 +106,9 @@ func (e *Engine) PatchSession(ctx context.Context, cmd domain.PatchSessionCmd) (
 	if cmd.SessionID == "" {
 		return domain.Session{}, fmt.Errorf("%w: sessionId is required", domain.ErrBadRequest)
 	}
+	e.commitPublishMu.Lock()
+	defer e.commitPublishMu.Unlock()
+
 	sess, ev, err := e.store.PatchSession(ctx, cmd)
 	if err != nil {
 		return domain.Session{}, err
@@ -115,8 +123,10 @@ func (e *Engine) DeleteSession(ctx context.Context, sessionID string) error {
 		return fmt.Errorf("%w: sessionId is required", domain.ErrBadRequest)
 	}
 
+	e.commitPublishMu.Lock()
 	res, err := e.store.DeleteSession(ctx, sessionID)
 	if err != nil {
+		e.commitPublishMu.Unlock()
 		return err
 	}
 
@@ -129,6 +139,7 @@ func (e *Engine) DeleteSession(ctx context.Context, sessionID string) error {
 
 	var ds domain.DriverSession
 	var oldLaunchID int64
+	var stopDone chan struct{}
 	if ok {
 		rt.mu.Lock()
 		oldLaunchID = rt.activeLaunchID
@@ -139,12 +150,17 @@ func (e *Engine) DeleteSession(ctx context.Context, sessionID string) error {
 		rt.driverSession = nil
 		rt.turnActive = false
 		rt.sandboxRestartRequired = false
+		if ds != nil {
+			stopDone = make(chan struct{})
+			rt.stopDone = stopDone
+		}
 		rt.mu.Unlock()
 	}
 
 	if res.Deleted {
 		e.broker.CloseSessionSubscribers(sessionID)
-		if meta, mErr := e.nodeMeta(ctx); mErr == nil {
+		finCtx, cancelFin := newFinalizationContext()
+		if meta, mErr := e.nodeMeta(finCtx); mErr == nil {
 			e.broker.PublishShell(domain.ShellDelta{
 				NodeID:     meta.NodeID,
 				NodeEpoch:  meta.NodeEpoch,
@@ -152,18 +168,15 @@ func (e *Engine) DeleteSession(ctx context.Context, sessionID string) error {
 				RemovedIDs: []string{sessionID},
 			})
 		}
+		cancelFin()
 	}
+	e.commitPublishMu.Unlock()
 
 	if ds != nil {
 		e.wg.Add(1)
 		go func() {
 			defer e.wg.Done()
-			closeCtx, cancel := context.WithTimeout(e.baseCtx, e.cfg.StopGraceTimeout)
-			defer cancel()
-			_ = ds.Close(closeCtx)
-			if oldLaunchID > 0 {
-				_ = e.store.ClearRuntimeLease(context.Background(), sessionID, oldLaunchID)
-			}
+			e.stopDriverAsync(sessionID, rt, ds, oldLaunchID, stopDone)
 		}()
 	}
 

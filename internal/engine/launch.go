@@ -23,6 +23,16 @@ func (e *Engine) ensureDriverSession(ctx context.Context, rt *sessionRuntime, se
 			rt.mu.Unlock()
 			return nil, 0, domain.ErrNotFound
 		}
+		if rt.stopDone != nil {
+			waitCh := rt.stopDone
+			rt.mu.Unlock()
+			select {
+			case <-waitCh:
+				continue
+			case <-ctx.Done():
+				return nil, 0, ctx.Err()
+			}
+		}
 		if rt.stopping {
 			rt.mu.Unlock()
 			return nil, 0, domain.ErrLaunchSuperseded
@@ -64,9 +74,9 @@ func (e *Engine) ensureDriverSession(ctx context.Context, rt *sessionRuntime, se
 		close(launchDone)
 
 		if finishStop {
-			if updated, ev, uErr := e.store.UpdateSessionRuntime(context.Background(), sess.ID, domain.SessionStatusInterrupted, nil); uErr == nil {
-				e.publishSessionAndShell(context.Background(), ev, &updated)
-			}
+			finCtx, cancelFin := newFinalizationContext()
+			_, _, _ = e.updateSessionRuntimeAndPublish(finCtx, sess.ID, domain.SessionStatusInterrupted, nil)
+			cancelFin()
 		}
 
 		return ds, launchID, err
@@ -149,7 +159,6 @@ func (e *Engine) launchDriverSession(ctx context.Context, rt *sessionRuntime, se
 		supersededAfter := rt.deleted || rt.stopping || rt.activeLaunchID != res.LaunchAttemptID
 		rt.mu.Unlock()
 		if supersededAfter {
-			_ = e.store.ClearRuntimeLease(context.Background(), res.SessionID, res.LaunchAttemptID)
 			return domain.ErrLaunchSuperseded
 		}
 
@@ -158,18 +167,31 @@ func (e *Engine) launchDriverSession(ctx context.Context, rt *sessionRuntime, se
 
 	ds, err := drv.Start(ctx, spec, onSpawned, sink)
 	if err != nil {
+		var closeErr error
 		if ds != nil {
-			_ = ds.Close(context.Background())
+			closeCtx, cancelClose := context.WithTimeout(context.Background(), closeFallbackTimeout)
+			closeErr = ds.Close(closeCtx)
+			cancelClose()
 		}
-		_ = e.store.ClearRuntimeLease(context.Background(), res.SessionID, res.LaunchAttemptID)
+		if closeErr == nil {
+			finCtx, cancelFin := newFinalizationContext()
+			_ = e.store.ClearRuntimeLease(finCtx, res.SessionID, res.LaunchAttemptID)
+			cancelFin()
+		}
 		return nil, 0, err
 	}
 
 	rt.mu.Lock()
 	if rt.deleted || rt.stopping || rt.activeLaunchID != res.LaunchAttemptID {
 		rt.mu.Unlock()
-		_ = ds.Close(context.Background())
-		_ = e.store.ClearRuntimeLease(context.Background(), res.SessionID, res.LaunchAttemptID)
+		closeCtx, cancelClose := context.WithTimeout(context.Background(), closeFallbackTimeout)
+		closeErr := ds.Close(closeCtx)
+		cancelClose()
+		if closeErr == nil {
+			finCtx, cancelFin := newFinalizationContext()
+			_ = e.store.ClearRuntimeLease(finCtx, res.SessionID, res.LaunchAttemptID)
+			cancelFin()
+		}
 		return nil, 0, domain.ErrLaunchSuperseded
 	}
 	rt.driverSession = ds
@@ -177,12 +199,19 @@ func (e *Engine) launchDriverSession(ctx context.Context, rt *sessionRuntime, se
 	rt.mu.Unlock()
 
 	if nativeID := ds.NativeSessionID(); nativeID != "" && nativeID != freshSess.NativeSessionID {
-		if updated, ev, uErr := e.store.UpdateSessionRuntime(ctx, freshSess.ID, freshSess.Status, &nativeID); uErr == nil {
-			e.publishSessionAndShell(ctx, ev, &updated)
-		}
+		_, _, _ = e.updateSessionRuntimeAndPublish(ctx, freshSess.ID, freshSess.Status, &nativeID)
 	}
 
 	return ds, res.LaunchAttemptID, nil
+}
+
+func nonBlockingStopStatus(prev domain.SessionStatus) domain.SessionStatus {
+	switch prev {
+	case domain.SessionStatusIdle, domain.SessionStatusInterrupted, domain.SessionStatusError:
+		return prev
+	default:
+		return domain.SessionStatusInterrupted
+	}
 }
 
 // StopSession immediately pauses the queue, revokes activeLaunchID in SQLite and memory,
@@ -193,16 +222,25 @@ func (e *Engine) StopSession(ctx context.Context, sessionID string) error {
 		return fmt.Errorf("%w: sessionId is required", domain.ErrBadRequest)
 	}
 
+	prevSess, err := e.store.GetSession(ctx, sessionID)
+	if err != nil {
+		return err
+	}
+
+	e.commitPublishMu.Lock()
 	ev, err := e.store.RevokeLaunchAndPause(ctx, sessionID)
 	if err != nil {
+		e.commitPublishMu.Unlock()
 		return err
 	}
 
 	rt := e.getOrCreateRuntime(sessionID)
 	rt.mu.Lock()
+	rt.syncFromStoreLocked(prevSess)
 	oldLaunchID := rt.activeLaunchID
 	ds := rt.driverSession
 	wasLaunching := rt.launching
+	existingStopDone := rt.stopDone
 
 	rt.initialized = true
 	rt.activeLaunchID = 0
@@ -210,57 +248,101 @@ func (e *Engine) StopSession(ctx context.Context, sessionID string) error {
 	rt.sandboxRestartRequired = false
 	rt.queuePaused = true
 	rt.turnActive = false
-	if ds != nil || wasLaunching {
+	rt.stopGen++
+
+	var stopDone chan struct{}
+	var finalizeStatus domain.SessionStatus
+	switch {
+	case ds != nil:
+		stopDone = make(chan struct{})
+		rt.stopDone = stopDone
 		rt.stopping = true
 		rt.status = domain.SessionStatusStopping
-	} else {
+	case wasLaunching || existingStopDone != nil:
+		rt.stopping = true
+		rt.status = domain.SessionStatusStopping
+	default:
 		rt.stopping = false
-		rt.status = domain.SessionStatusInterrupted
+		finalizeStatus = nonBlockingStopStatus(prevSess.Status)
+		rt.status = finalizeStatus
 	}
 	rt.mu.Unlock()
 
-	e.publishSessionAndShell(ctx, ev, nil)
+	finCtx, cancelFin := newFinalizationContext()
+	e.publishSessionAndShell(finCtx, ev, nil)
+	if finalizeStatus != "" {
+		if curSess, gErr := e.store.GetSession(finCtx, sessionID); gErr == nil && curSess.Status != finalizeStatus {
+			if updated, finEv, uErr := e.store.UpdateSessionRuntime(finCtx, sessionID, finalizeStatus, nil); uErr == nil {
+				e.publishSessionAndShell(finCtx, finEv, &updated)
+			}
+		}
+	}
+	cancelFin()
+	e.commitPublishMu.Unlock()
 
 	if ds != nil {
 		e.wg.Add(1)
 		go func() {
 			defer e.wg.Done()
-			e.stopDriverAsync(sessionID, rt, ds, oldLaunchID)
+			e.stopDriverAsync(sessionID, rt, ds, oldLaunchID, stopDone)
 		}()
 	}
 
 	return nil
 }
 
-func (e *Engine) stopDriverAsync(sessionID string, rt *sessionRuntime, ds domain.DriverSession, oldLaunchID int64) {
+func (e *Engine) stopDriverAsync(sessionID string, rt *sessionRuntime, ds domain.DriverSession, oldLaunchID int64, stopDone chan struct{}) {
 	stopCtx, cancelStop := context.WithTimeout(e.baseCtx, e.cfg.StopGraceTimeout)
 	_ = ds.StopTurn(stopCtx)
 	cancelStop()
 
-	closeCtx, cancelClose := context.WithTimeout(e.baseCtx, closeFallbackTimeout)
-	_ = ds.Close(closeCtx)
+	closeCtx, cancelClose := context.WithTimeout(context.Background(), closeFallbackTimeout)
+	closeErr := ds.Close(closeCtx)
 	cancelClose()
 
-	if oldLaunchID > 0 {
-		_ = e.store.ClearRuntimeLease(context.Background(), sessionID, oldLaunchID)
+	finCtx, cancelFin := newFinalizationContext()
+	defer cancelFin()
+
+	if closeErr == nil {
+		if oldLaunchID > 0 {
+			_ = e.store.ClearRuntimeLease(finCtx, sessionID, oldLaunchID)
+		}
+	} else {
+		e.cfg.Logger.Warn("driver close failed; keeping runtime lease for recovery",
+			"sessionId", sessionID, "launchId", oldLaunchID, "err", closeErr)
 	}
 
-	rt.mu.Lock()
-	stillStopping := rt.stopping && !rt.deleted && rt.activeLaunchID == 0
-	shouldDispatch := false
-	if stillStopping {
-		rt.stopping = false
-		rt.status = domain.SessionStatusInterrupted
-		shouldDispatch = !rt.queuePaused
-	}
-	rt.mu.Unlock()
+	var shouldDispatch bool
+	for {
+		rt.mu.Lock()
+		gen := rt.stopGen
+		stillStopping := rt.stopping && !rt.deleted && rt.activeLaunchID == 0
+		rt.mu.Unlock()
 
-	if stillStopping && !e.isShuttingDown() {
-		if updated, ev, err := e.store.UpdateSessionRuntime(context.Background(), sessionID, domain.SessionStatusInterrupted, nil); err == nil {
-			e.publishSessionAndShell(context.Background(), ev, &updated)
+		if stillStopping && !e.isShuttingDown() {
+			_, _, _ = e.updateSessionRuntimeAndPublish(finCtx, sessionID, domain.SessionStatusInterrupted, nil)
 		}
-		if shouldDispatch {
-			e.triggerQueueDispatch(sessionID)
+
+		rt.mu.Lock()
+		if stillStopping && !rt.deleted && rt.activeLaunchID == 0 && rt.stopGen != gen && !e.isShuttingDown() {
+			rt.mu.Unlock()
+			continue
 		}
+		if rt.stopDone == stopDone {
+			rt.stopDone = nil
+		}
+		if rt.stopping && !rt.deleted && rt.activeLaunchID == 0 {
+			rt.stopping = false
+			rt.status = domain.SessionStatusInterrupted
+			shouldDispatch = !rt.queuePaused
+		}
+		rt.mu.Unlock()
+		break
+	}
+
+	close(stopDone)
+
+	if shouldDispatch && !e.isShuttingDown() {
+		e.triggerQueueDispatch(sessionID)
 	}
 }

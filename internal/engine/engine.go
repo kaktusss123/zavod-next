@@ -22,6 +22,8 @@ type sessionRuntime struct {
 	driverSession  domain.DriverSession
 	launching      bool
 	launchDone     chan struct{}
+	stopDone       chan struct{}
+	stopGen        uint64
 
 	status      domain.SessionStatus
 	queuePaused bool
@@ -69,6 +71,12 @@ type Engine struct {
 
 	stateMu      sync.RWMutex
 	shuttingDown bool
+
+	// commitPublishMu serializes fast local Store writes with their immediate non-blocking
+	// broker fan-out so ShellDelta and StreamEvent arrive strictly in committed seq order.
+	// It is NEVER held across driver, network, or workspace filesystem I/O.
+	// Lock hierarchy: commitPublishMu -> sessionsMu -> rt.mu -> metaMu -> stateMu -> broker.mu.
+	commitPublishMu sync.Mutex
 
 	sessionsMu sync.Mutex
 	sessions   map[string]*sessionRuntime
@@ -191,14 +199,16 @@ func (e *Engine) Shutdown(ctx context.Context) error {
 		closeWG.Add(1)
 		go func(proc activeProc) {
 			defer closeWG.Done()
-			if err := proc.ds.Close(ctx); err != nil {
+			closeErr := proc.ds.Close(ctx)
+			if closeErr != nil {
 				errMu.Lock()
 				if firstErr == nil {
-					firstErr = err
+					firstErr = closeErr
 				}
 				errMu.Unlock()
+			} else if proc.launchID > 0 {
+				_ = e.store.ClearRuntimeLease(ctx, proc.sessionID, proc.launchID)
 			}
-			_ = e.store.ClearRuntimeLease(ctx, proc.sessionID, proc.launchID)
 			if proc.wasActive {
 				_, _, _ = e.store.UpdateSessionRuntime(ctx, proc.sessionID, domain.SessionStatusInterrupted, nil)
 			}
@@ -318,6 +328,27 @@ func (e *Engine) isSandboxRestartRequired(sessionID string) bool {
 	rt.mu.Lock()
 	defer rt.mu.Unlock()
 	return rt.sandboxRestartRequired
+}
+
+func newFinalizationContext() (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.Background(), finalizationTimeout)
+}
+
+func (e *Engine) updateSessionRuntimeAndPublish(
+	ctx context.Context,
+	sessionID string,
+	status domain.SessionStatus,
+	nativeSessionID *string,
+) (domain.Session, domain.StreamEvent, error) {
+	e.commitPublishMu.Lock()
+	defer e.commitPublishMu.Unlock()
+
+	updated, ev, err := e.store.UpdateSessionRuntime(ctx, sessionID, status, nativeSessionID)
+	if err != nil {
+		return domain.Session{}, domain.StreamEvent{}, err
+	}
+	e.publishSessionAndShell(ctx, ev, &updated)
+	return updated, ev, nil
 }
 
 // publishSessionAndShell broadcasts a committed StreamEvent to session subscribers and

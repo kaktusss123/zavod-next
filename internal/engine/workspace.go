@@ -26,10 +26,16 @@ func (e *Engine) AttachProject(ctx context.Context, sessionID, rawPath string) (
 		return domain.ProjectRef{}, err
 	}
 
+	e.commitPublishMu.Lock()
 	attached, ev, err := e.store.AttachProject(ctx, sessionID, ref)
 	if err != nil {
+		e.commitPublishMu.Unlock()
 		return domain.ProjectRef{}, err
 	}
+	restartRequired := e.markSandboxRestartIfLive(sessionID)
+	ev = enrichSandboxRestartEvent(ev, restartRequired)
+	e.publishSessionAndShell(ctx, ev, &sess)
+	e.commitPublishMu.Unlock()
 
 	projects, err := e.store.ListProjects(ctx, sessionID)
 	if err != nil {
@@ -41,9 +47,6 @@ func (e *Engine) AttachProject(ctx context.Context, sessionID, rawPath string) (
 		}
 	}
 
-	restartRequired := e.markSandboxRestartIfLive(sessionID)
-	ev = enrichSandboxRestartEvent(ev, restartRequired)
-	e.publishSessionAndShell(ctx, ev, &sess)
 	return attached, nil
 }
 
@@ -57,10 +60,16 @@ func (e *Engine) DetachProject(ctx context.Context, sessionID, projectName strin
 		return err
 	}
 
+	e.commitPublishMu.Lock()
 	ev, err := e.store.DetachProject(ctx, sessionID, projectName)
 	if err != nil {
+		e.commitPublishMu.Unlock()
 		return err
 	}
+	restartRequired := e.markSandboxRestartIfLive(sessionID)
+	ev = enrichSandboxRestartEvent(ev, restartRequired)
+	e.publishSessionAndShell(ctx, ev, &sess)
+	e.commitPublishMu.Unlock()
 
 	if e.workspace != nil && sess.WorkspaceDir != "" {
 		projects, listErr := e.store.ListProjects(ctx, sessionID)
@@ -72,9 +81,6 @@ func (e *Engine) DetachProject(ctx context.Context, sessionID, projectName strin
 		}
 	}
 
-	restartRequired := e.markSandboxRestartIfLive(sessionID)
-	ev = enrichSandboxRestartEvent(ev, restartRequired)
-	e.publishSessionAndShell(ctx, ev, &sess)
 	return nil
 }
 

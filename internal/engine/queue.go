@@ -11,6 +11,9 @@ func (e *Engine) UpdateQueuedMessage(ctx context.Context, sessionID, msgID, text
 	if sessionID == "" || msgID == "" {
 		return domain.QueuedMessage{}, fmt.Errorf("%w: sessionId and msgId are required", domain.ErrBadRequest)
 	}
+	e.commitPublishMu.Lock()
+	defer e.commitPublishMu.Unlock()
+
 	msg, ev, err := e.store.UpdateQueuedMessage(ctx, sessionID, msgID, text)
 	if err != nil {
 		return domain.QueuedMessage{}, err
@@ -23,6 +26,9 @@ func (e *Engine) DeleteQueuedMessage(ctx context.Context, sessionID, msgID strin
 	if sessionID == "" || msgID == "" {
 		return fmt.Errorf("%w: sessionId and msgId are required", domain.ErrBadRequest)
 	}
+	e.commitPublishMu.Lock()
+	defer e.commitPublishMu.Unlock()
+
 	ev, err := e.store.DeleteQueuedMessage(ctx, sessionID, msgID)
 	if err != nil {
 		return err
@@ -35,8 +41,10 @@ func (e *Engine) ResumeQueue(ctx context.Context, sessionID string) error {
 	if sessionID == "" {
 		return fmt.Errorf("%w: sessionId is required", domain.ErrBadRequest)
 	}
+	e.commitPublishMu.Lock()
 	ev, err := e.store.SetQueuePaused(ctx, sessionID, false)
 	if err != nil {
+		e.commitPublishMu.Unlock()
 		return err
 	}
 
@@ -47,6 +55,8 @@ func (e *Engine) ResumeQueue(ctx context.Context, sessionID string) error {
 	rt.mu.Unlock()
 
 	e.publishSessionAndShell(ctx, ev, nil)
+	e.commitPublishMu.Unlock()
+
 	e.triggerQueueDispatch(sessionID)
 	return nil
 }
@@ -127,21 +137,42 @@ func (e *Engine) dispatchOneQueued(rt *sessionRuntime) {
 		}
 	}()
 
+	e.commitPublishMu.Lock()
 	lease, err := e.store.ClaimNextQueuedForDispatch(ctx, rt.sessionID)
 	if err != nil || lease == nil {
+		e.commitPublishMu.Unlock()
 		return
 	}
-	e.publishSessionAndShell(ctx, lease.Event, nil)
+	pubCtx, cancelPub := newFinalizationContext()
+	if lease.MessageEvent != nil {
+		if lease.MessageEvent.Seq < lease.Event.Seq {
+			e.publishSessionAndShell(pubCtx, *lease.MessageEvent, nil)
+			e.publishSessionAndShell(pubCtx, lease.Event, nil)
+		} else {
+			e.publishSessionAndShell(pubCtx, lease.Event, nil)
+			e.publishSessionAndShell(pubCtx, *lease.MessageEvent, nil)
+		}
+	} else {
+		e.publishSessionAndShell(pubCtx, lease.Event, nil)
+	}
+	cancelPub()
+	e.commitPublishMu.Unlock()
 
 	ds, launchID, err := e.ensureDriverSession(ctx, rt, sess)
 	if err != nil {
-		if finEv, finErr := e.store.FinishDelivery(context.Background(), lease.AttemptID, domain.DeliveryStateNotSent, "launch_failed"); finErr == nil {
-			e.publishSessionAndShell(context.Background(), finEv, nil)
+		finCtx, cancelFin := newFinalizationContext()
+		e.commitPublishMu.Lock()
+		if finEv, finErr := e.store.FinishDelivery(finCtx, lease.AttemptID, domain.DeliveryStateNotSent, "launch_failed"); finErr == nil {
+			e.publishSessionAndShell(finCtx, finEv, nil)
 		}
+		e.commitPublishMu.Unlock()
+		cancelFin()
 		return
 	}
 
-	e.markSessionRunningIfCurrent(ctx, rt, launchID)
+	runCtx, cancelRun := newFinalizationContext()
+	e.markSessionRunningIfCurrent(runCtx, rt, launchID)
+	cancelRun()
 
 	if err := e.hitFailpoint(ctx, FailpointBeforeDriverSend, rt.sessionID); err != nil {
 		return
@@ -163,9 +194,17 @@ func (e *Engine) dispatchOneQueued(rt *sessionRuntime) {
 		},
 	}
 
+	turnID := lease.TurnID
+	if turnID == "" {
+		turnID = lease.AttemptID
+	}
+	if turnID == "" {
+		turnID = newID()
+	}
+
 	releaseTurn = false
 	outcome := ds.SendInput(ctx, domain.TurnInput{
-		TurnID:      newID(),
+		TurnID:      turnID,
 		Text:        lease.Message.Text,
 		Attachments: lease.Message.Attachments,
 	}, guard)
@@ -178,11 +217,16 @@ func (e *Engine) dispatchOneQueued(rt *sessionRuntime) {
 	}
 
 	state := normalizeDeliveryState(outcome.State)
-	finEv, err := e.store.FinishDelivery(context.Background(), lease.AttemptID, state, outcome.ErrorCode)
+	finCtx, cancelFin := newFinalizationContext()
+	defer cancelFin()
+
+	e.commitPublishMu.Lock()
+	finEv, err := e.store.FinishDelivery(finCtx, lease.AttemptID, state, outcome.ErrorCode)
 	if err == nil {
-		e.publishSessionAndShell(context.Background(), finEv, nil)
+		e.publishSessionAndShell(finCtx, finEv, nil)
 	}
+	e.commitPublishMu.Unlock()
 	if state != domain.DeliveryStateDelivered {
-		e.handleFailedDeliveryTransition(context.Background(), rt, launchID, state)
+		e.handleFailedDeliveryTransition(finCtx, rt, launchID, state)
 	}
 }
