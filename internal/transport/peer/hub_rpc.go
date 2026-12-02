@@ -1,0 +1,256 @@
+package peer
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+
+	"github.com/google/uuid"
+
+	"github.com/kaktusss123/zavod-next/internal/domain"
+)
+
+// FetchShellSnapshot requests a fresh stateless shell snapshot from an online peer.
+func (h *Hub) FetchShellSnapshot(ctx context.Context, nodeID string) (domain.ShellSnapshot, error) {
+	var snap domain.ShellSnapshot
+	if err := h.callRPC(ctx, nodeID, MethodShellSnapshot, nil, &snap); err != nil {
+		return domain.ShellSnapshot{}, err
+	}
+	return normalizeShellSnapshot(nodeID, snap), nil
+}
+
+// SubscribeSession opens a remote SessionSubscription over the peer tunnel.
+func (h *Hub) SubscribeSession(ctx context.Context, nodeID, sessionID, afterEpoch string, afterSeq int64) (domain.SessionSubscription, error) {
+	pc, ok := h.getPeer(nodeID)
+	if !ok {
+		return nil, domain.ErrNodeOffline
+	}
+
+	subID := uuid.NewString()
+	sub := newRemoteSessionSub(subID, nodeID, pc, defaultRemoteSubBufSize)
+
+	if !pc.registerSessionSub(sub) {
+		return nil, domain.ErrNodeOffline
+	}
+
+	payload, err := marshalPayload(subSessionStartReq{
+		SessionID:  sessionID,
+		AfterEpoch: afterEpoch,
+		AfterSeq:   afterSeq,
+	})
+	if err != nil {
+		pc.removeSessionSub(subID, false)
+		return nil, err
+	}
+
+	sent, err := pc.writeChecked(ctx, Envelope{
+		Type:    FrameSubSessionStart,
+		ID:      subID,
+		Payload: payload,
+	})
+	if err != nil {
+		pc.removeSessionSub(subID, false)
+		sub.closeLocal(err)
+		if !sent {
+			return nil, domain.ErrNodeOffline
+		}
+		return nil, domain.ErrPeerUncertain
+	}
+
+	waitCtx, cancel := context.WithTimeout(ctx, h.rpcTimeout)
+	defer cancel()
+
+	select {
+	case res := <-sub.initCh:
+		if res.err != nil {
+			pc.removeSessionSub(subID, false)
+			sub.closeLocal(res.err)
+			return nil, res.err
+		}
+		return sub, nil
+	case <-waitCtx.Done():
+		pc.removeSessionSub(subID, true)
+		sub.closeLocal(domain.ErrPeerUncertain)
+		return nil, domain.ErrPeerUncertain
+	}
+}
+
+func (h *Hub) CreateSession(ctx context.Context, nodeID string, cmd domain.CreateSessionCmd) (domain.CreateSessionResult, error) {
+	var res domain.CreateSessionResult
+	err := h.callRPC(ctx, nodeID, MethodCreateSession, cmd, &res)
+	return res, err
+}
+
+func (h *Hub) PatchSession(ctx context.Context, nodeID string, cmd domain.PatchSessionCmd) (domain.Session, error) {
+	var res domain.Session
+	err := h.callRPC(ctx, nodeID, MethodPatchSession, cmd, &res)
+	return res, err
+}
+
+func (h *Hub) DeleteSession(ctx context.Context, nodeID, sessionID string) error {
+	return h.callRPC(ctx, nodeID, MethodDeleteSession, sessionIDReq{SessionID: sessionID}, nil)
+}
+
+func (h *Hub) SubmitInput(ctx context.Context, nodeID string, cmd domain.SubmitInputCmd) (domain.SubmitInputResult, error) {
+	var res domain.SubmitInputResult
+	err := h.callRPC(ctx, nodeID, MethodSubmitInput, cmd, &res)
+	return res, err
+}
+
+func (h *Hub) UpdateQueuedMessage(ctx context.Context, nodeID, sessionID, msgID, text string) (domain.QueuedMessage, error) {
+	var res domain.QueuedMessage
+	err := h.callRPC(ctx, nodeID, MethodUpdateQueuedMessage, updateQueuedReq{
+		SessionID: sessionID,
+		MsgID:     msgID,
+		Text:      text,
+	}, &res)
+	return res, err
+}
+
+func (h *Hub) DeleteQueuedMessage(ctx context.Context, nodeID, sessionID, msgID string) error {
+	return h.callRPC(ctx, nodeID, MethodDeleteQueuedMessage, deleteQueuedReq{
+		SessionID: sessionID,
+		MsgID:     msgID,
+	}, nil)
+}
+
+func (h *Hub) ResumeQueue(ctx context.Context, nodeID, sessionID string) error {
+	return h.callRPC(ctx, nodeID, MethodResumeQueue, sessionIDReq{SessionID: sessionID}, nil)
+}
+
+func (h *Hub) StopSession(ctx context.Context, nodeID, sessionID string) error {
+	return h.callRPC(ctx, nodeID, MethodStopSession, sessionIDReq{SessionID: sessionID}, nil)
+}
+
+func (h *Hub) RespondDialog(ctx context.Context, nodeID string, cmd domain.RespondDialogCmd) (domain.RespondDialogResult, error) {
+	var res domain.RespondDialogResult
+	err := h.callRPC(ctx, nodeID, MethodRespondDialog, cmd, &res)
+	return res, err
+}
+
+func (h *Hub) AttachProject(ctx context.Context, nodeID, sessionID, rawPath string) (domain.ProjectRef, error) {
+	var res domain.ProjectRef
+	err := h.callRPC(ctx, nodeID, MethodAttachProject, attachProjectReq{
+		SessionID: sessionID,
+		RawPath:   rawPath,
+	}, &res)
+	return res, err
+}
+
+func (h *Hub) DetachProject(ctx context.Context, nodeID, sessionID, projectName string) error {
+	return h.callRPC(ctx, nodeID, MethodDetachProject, detachProjectReq{
+		SessionID:   sessionID,
+		ProjectName: projectName,
+	}, nil)
+}
+
+func (h *Hub) InspectWorkspace(ctx context.Context, nodeID, sessionID string) (domain.WorkspaceView, error) {
+	var res domain.WorkspaceView
+	err := h.callRPC(ctx, nodeID, MethodInspectWorkspace, sessionIDReq{SessionID: sessionID}, &res)
+	return res, err
+}
+
+func (h *Hub) LocalDiff(ctx context.Context, nodeID, sessionID string, opts domain.DiffOpts) (domain.WorkspaceDiff, error) {
+	var res domain.WorkspaceDiff
+	err := h.callRPC(ctx, nodeID, MethodLocalDiff, localDiffReq{
+		SessionID: sessionID,
+		Opts:      opts,
+	}, &res)
+	return res, err
+}
+
+func (h *Hub) ReadFile(ctx context.Context, nodeID, sessionID, reqPath string) (domain.FileContent, error) {
+	var res domain.FileContent
+	err := h.callRPC(ctx, nodeID, MethodReadFile, readFileReq{
+		SessionID: sessionID,
+		ReqPath:   reqPath,
+	}, &res)
+	return res, err
+}
+
+func (h *Hub) SaveUpload(ctx context.Context, nodeID, sessionID, filename, mimeType string, content io.Reader) (domain.AttachmentRef, error) {
+	if _, ok := h.getPeer(nodeID); !ok {
+		return domain.AttachmentRef{}, domain.ErrNodeOffline
+	}
+	limited := io.LimitReader(content, h.maxUploadBytes+1)
+	data, err := io.ReadAll(limited)
+	if err != nil {
+		return domain.AttachmentRef{}, fmt.Errorf("%w: read upload: %w", domain.ErrBadRequest, err)
+	}
+	if int64(len(data)) > h.maxUploadBytes {
+		return domain.AttachmentRef{}, domain.ErrPayloadTooLarge
+	}
+	var res domain.AttachmentRef
+	err = h.callRPC(ctx, nodeID, MethodSaveUpload, saveUploadReq{
+		SessionID: sessionID,
+		Filename:  filename,
+		MimeType:  mimeType,
+		Data:      data,
+	}, &res)
+	return res, err
+}
+
+func (h *Hub) getPeer(nodeID string) (*peerConn, bool) {
+	h.mu.RLock()
+	pc, ok := h.peers[nodeID]
+	h.mu.RUnlock()
+	if !ok || pc == nil || pc.isClosed() {
+		return nil, false
+	}
+	return pc, true
+}
+
+func (h *Hub) callRPC(ctx context.Context, nodeID, method string, reqPayload any, respOut any) error {
+	pc, ok := h.getPeer(nodeID)
+	if !ok {
+		return domain.ErrNodeOffline
+	}
+
+	rawReq, err := marshalPayload(reqPayload)
+	if err != nil {
+		return fmt.Errorf("%w: marshal rpc request: %w", domain.ErrBadRequest, err)
+	}
+
+	reqID := uuid.NewString()
+	respCh := make(chan rpcResult, 1)
+	if !pc.registerPendingRPC(reqID, respCh) {
+		return domain.ErrNodeOffline
+	}
+
+	sent, writeErr := pc.writeChecked(ctx, Envelope{
+		Type:    FrameRPCRequest,
+		ID:      reqID,
+		Method:  method,
+		Payload: rawReq,
+	})
+	if writeErr != nil {
+		pc.removePendingRPC(reqID)
+		if !sent {
+			return domain.ErrNodeOffline
+		}
+		return domain.ErrPeerUncertain
+	}
+
+	waitCtx, cancel := context.WithTimeout(ctx, h.rpcTimeout)
+	defer cancel()
+
+	select {
+	case res := <-respCh:
+		if res.disconnected {
+			return domain.ErrPeerUncertain
+		}
+		if res.err != nil {
+			return res.err
+		}
+		if respOut != nil && len(res.payload) > 0 {
+			if err := json.Unmarshal(res.payload, respOut); err != nil {
+				return fmt.Errorf("decode rpc response %s: %w", method, err)
+			}
+		}
+		return nil
+	case <-waitCtx.Done():
+		pc.removePendingRPC(reqID)
+		return domain.ErrPeerUncertain
+	}
+}

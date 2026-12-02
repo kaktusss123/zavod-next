@@ -1,0 +1,59 @@
+package httpapi
+
+import (
+	"io/fs"
+	"net/http"
+	"path"
+	"strings"
+
+	"github.com/kaktusss123/zavod-next/internal/domain"
+	"github.com/kaktusss123/zavod-next/internal/transport/convert"
+)
+
+// NewSPAHandler serves static assets from staticFS and falls back to index.html for client-side routes.
+// Requests under /api or /api/ are never served by the SPA fallback and return a JSON 404.
+func NewSPAHandler(staticFS fs.FS) http.Handler {
+	var fileServer http.Handler
+	if staticFS != nil {
+		fileServer = http.FileServer(http.FS(staticFS))
+	}
+
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api" || strings.HasPrefix(r.URL.Path, "/api/") {
+			convert.WriteError(w, domain.ErrNotFound)
+			return
+		}
+		if staticFS == nil {
+			http.NotFound(w, r)
+			return
+		}
+
+		cleanPath := strings.TrimPrefix(path.Clean("/"+r.URL.Path), "/")
+		if cleanPath == "" || cleanPath == "." {
+			serveIndexHTML(w, r, staticFS)
+			return
+		}
+
+		if info, err := fs.Stat(staticFS, cleanPath); err == nil && !info.IsDir() {
+			fileServer.ServeHTTP(w, r)
+			return
+		}
+
+		serveIndexHTML(w, r, staticFS)
+	})
+}
+
+func serveIndexHTML(w http.ResponseWriter, r *http.Request, staticFS fs.FS) {
+	data, err := fs.ReadFile(staticFS, "index.html")
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	if r.Method == http.MethodHead {
+		w.WriteHeader(http.StatusOK)
+		return
+	}
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(data)
+}

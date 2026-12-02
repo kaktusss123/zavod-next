@@ -1,0 +1,215 @@
+package peer
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+
+	"github.com/kaktusss123/zavod-next/internal/domain"
+)
+
+// FrameType identifies the kind of control or data frame sent over /api/peer/connect.
+type FrameType string
+
+const (
+	FrameHello           FrameType = "hello"
+	FrameHelloAck        FrameType = "hello.ack"
+	FrameRPCRequest      FrameType = "rpc.req"
+	FrameRPCResponse     FrameType = "rpc.resp"
+	FrameSubShellStart   FrameType = "sub.shell.start"
+	FrameSubShellStop    FrameType = "sub.shell.stop"
+	FrameShellSnapshot   FrameType = "shell.snapshot"
+	FrameShellDelta      FrameType = "shell.delta"
+	FrameSubSessionStart FrameType = "sub.session.start"
+	FrameSubSessionStop  FrameType = "sub.session.stop"
+	FrameSessionSnapshot FrameType = "session.snapshot"
+	FrameSessionEvents   FrameType = "session.events"
+	FrameSessionResync   FrameType = "session.resync"
+	FrameSessionClosed   FrameType = "session.closed"
+	FrameSessionError    FrameType = "session.error"
+)
+
+// RPC method names proxied from Hub to remote Node EngineService.
+const (
+	MethodNodeInfo            = "node_info"
+	MethodShellSnapshot       = "shell_snapshot"
+	MethodCreateSession       = "create_session"
+	MethodPatchSession        = "patch_session"
+	MethodDeleteSession       = "delete_session"
+	MethodSubmitInput         = "submit_input"
+	MethodUpdateQueuedMessage = "update_queued_message"
+	MethodDeleteQueuedMessage = "delete_queued_message"
+	MethodResumeQueue         = "resume_queue"
+	MethodStopSession         = "stop_session"
+	MethodRespondDialog       = "respond_dialog"
+	MethodAttachProject       = "attach_project"
+	MethodDetachProject       = "detach_project"
+	MethodInspectWorkspace    = "inspect_workspace"
+	MethodLocalDiff           = "local_diff"
+	MethodReadFile            = "read_file"
+	MethodSaveUpload          = "save_upload"
+)
+
+// Envelope is the JSON frame exchanged over the peer WebSocket tunnel.
+type Envelope struct {
+	Type    FrameType       `json:"type"`
+	ID      string          `json:"id,omitempty"`
+	Method  string          `json:"method,omitempty"`
+	Payload json.RawMessage `json:"payload,omitempty"`
+	Error   *RPCError       `json:"error,omitempty"`
+}
+
+// RPCError preserves domain error categories across the peer tunnel.
+type RPCError struct {
+	Code    string `json:"code"`
+	Message string `json:"message"`
+}
+
+type helloPayload struct {
+	NodeInfo domain.NodeInfo `json:"nodeInfo"`
+}
+
+type helloAckPayload struct {
+	PeerID    string `json:"peerId"`
+	HubNodeID string `json:"hubNodeId,omitempty"`
+}
+
+type sessionIDReq struct {
+	SessionID string `json:"sessionId"`
+}
+
+type updateQueuedReq struct {
+	SessionID string `json:"sessionId"`
+	MsgID     string `json:"msgId"`
+	Text      string `json:"text"`
+}
+
+type deleteQueuedReq struct {
+	SessionID string `json:"sessionId"`
+	MsgID     string `json:"msgId"`
+}
+
+type attachProjectReq struct {
+	SessionID string `json:"sessionId"`
+	RawPath   string `json:"rawPath"`
+}
+
+type detachProjectReq struct {
+	SessionID   string `json:"sessionId"`
+	ProjectName string `json:"projectName"`
+}
+
+type localDiffReq struct {
+	SessionID string          `json:"sessionId"`
+	Opts      domain.DiffOpts `json:"opts"`
+}
+
+type readFileReq struct {
+	SessionID string `json:"sessionId"`
+	ReqPath   string `json:"reqPath"`
+}
+
+type saveUploadReq struct {
+	SessionID string `json:"sessionId"`
+	Filename  string `json:"filename"`
+	MimeType  string `json:"mimeType"`
+	Data      []byte `json:"data"`
+}
+
+type subSessionStartReq struct {
+	SessionID  string `json:"sessionId"`
+	AfterEpoch string `json:"afterEpoch,omitempty"`
+	AfterSeq   int64  `json:"afterSeq,omitempty"`
+}
+
+type sessionEventsPayload struct {
+	NodeID    string               `json:"nodeId"`
+	NodeEpoch string               `json:"nodeEpoch"`
+	Events    []domain.StreamEvent `json:"events"`
+}
+
+type sessionResyncPayload struct {
+	NodeID    string              `json:"nodeId"`
+	NodeEpoch string              `json:"nodeEpoch"`
+	Reason    domain.ResyncReason `json:"reason"`
+}
+
+func encodeRPCError(err error) *RPCError {
+	if err == nil {
+		return nil
+	}
+	code := "internal_error"
+	switch {
+	case errors.Is(err, domain.ErrBadRequest):
+		code = "bad_request"
+	case errors.Is(err, domain.ErrUnsupportedCapability):
+		code = "unsupported_capability"
+	case errors.Is(err, domain.ErrUnauthorized):
+		code = "unauthorized"
+	case errors.Is(err, domain.ErrForbidden):
+		code = "forbidden"
+	case errors.Is(err, domain.ErrNotFound):
+		code = "not_found"
+	case errors.Is(err, domain.ErrConflict):
+		code = "conflict"
+	case errors.Is(err, domain.ErrQueuePaused):
+		code = "queue_paused"
+	case errors.Is(err, domain.ErrLaunchSuperseded):
+		code = "launch_superseded"
+	case errors.Is(err, domain.ErrPayloadTooLarge):
+		code = "payload_too_large"
+	case errors.Is(err, domain.ErrNodeOffline):
+		code = "node_offline"
+	case errors.Is(err, domain.ErrPeerUncertain):
+		code = "peer_outcome_uncertain"
+	}
+	return &RPCError{Code: code, Message: err.Error()}
+}
+
+func decodeRPCError(e *RPCError) error {
+	if e == nil {
+		return nil
+	}
+	var sentinel error
+	switch e.Code {
+	case "bad_request":
+		sentinel = domain.ErrBadRequest
+	case "unsupported_capability":
+		sentinel = domain.ErrUnsupportedCapability
+	case "unauthorized":
+		sentinel = domain.ErrUnauthorized
+	case "forbidden":
+		sentinel = domain.ErrForbidden
+	case "not_found":
+		sentinel = domain.ErrNotFound
+	case "conflict":
+		sentinel = domain.ErrConflict
+	case "queue_paused":
+		sentinel = domain.ErrQueuePaused
+	case "launch_superseded":
+		sentinel = domain.ErrLaunchSuperseded
+	case "payload_too_large":
+		sentinel = domain.ErrPayloadTooLarge
+	case "node_offline":
+		sentinel = domain.ErrNodeOffline
+	case "peer_outcome_uncertain":
+		sentinel = domain.ErrPeerUncertain
+	default:
+		return errors.New(e.Message)
+	}
+	if e.Message == "" || e.Message == sentinel.Error() {
+		return sentinel
+	}
+	return fmt.Errorf("%w: %s", sentinel, e.Message)
+}
+
+func marshalPayload(v any) (json.RawMessage, error) {
+	if v == nil {
+		return nil, nil
+	}
+	raw, err := json.Marshal(v)
+	if err != nil {
+		return nil, err
+	}
+	return json.RawMessage(raw), nil
+}
