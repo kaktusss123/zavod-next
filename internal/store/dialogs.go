@@ -1,11 +1,15 @@
 package store
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"reflect"
+	"slices"
+	"strings"
 
 	"github.com/google/uuid"
 
@@ -110,8 +114,28 @@ func (s *Store) BeginDialogAnswer(
 			}
 		}
 
+		// Step 1.5: Load dialog, verify pending state, and validate answer against schema/payload
+		// BEFORE transitioning pending -> answering or writing any receipt.
+		existingRow, err := q.GetDialogByRequestAndSession(ctx, db.GetDialogByRequestAndSessionParams{
+			RequestID: req.RequestID,
+			SessionID: req.SessionID,
+		})
+		if err != nil {
+			return mapSQLiteErr(err, "get dialog for answer")
+		}
+		existingDlg, err := dialogFromRow(existingRow)
+		if err != nil {
+			return err
+		}
+		if existingDlg.State != domain.DialogStatePending {
+			return fmt.Errorf("dialog %q is not pending: %w", req.RequestID, domain.ErrConflict)
+		}
+		if err := validateDialogAnswer(existingDlg, req.AnswerJSON); err != nil {
+			return err
+		}
+
 		// Step 2: Atomic pending -> answering transition.
-		answerStr := normalizeJSONObject(req.AnswerJSON)
+		answerStr := string(bytes.TrimSpace(req.AnswerJSON))
 		affected, err := q.MarkDialogAnswering(ctx, db.MarkDialogAnsweringParams{
 			AnswerJson: sql.NullString{String: answerStr, Valid: true},
 			RequestID:  req.RequestID,
@@ -121,12 +145,6 @@ func (s *Store) BeginDialogAnswer(
 			return mapSQLiteErr(err, "mark dialog answering")
 		}
 		if affected == 0 {
-			if _, lookupErr := q.GetDialogByRequestAndSession(ctx, db.GetDialogByRequestAndSessionParams{
-				RequestID: req.RequestID,
-				SessionID: req.SessionID,
-			}); lookupErr != nil {
-				return mapSQLiteErr(lookupErr, "dialog lookup after failed transition")
-			}
 			return fmt.Errorf("dialog %q is not pending: %w", req.RequestID, domain.ErrConflict)
 		}
 
@@ -415,4 +433,241 @@ func deliveryStateForDialog(state domain.DialogState) domain.DeliveryState {
 	default:
 		return domain.DeliveryStateUncertain
 	}
+}
+
+func validateDialogAnswer(dlg domain.Dialog, rawAnswer json.RawMessage) error {
+	trimmed := bytes.TrimSpace(rawAnswer)
+	if len(trimmed) == 0 {
+		return fmt.Errorf("dialog answer must be a JSON object: %w", domain.ErrBadRequest)
+	}
+	var answer map[string]any
+	if err := json.Unmarshal(trimmed, &answer); err != nil || answer == nil {
+		return fmt.Errorf("dialog answer must be a JSON object: %w", domain.ErrBadRequest)
+	}
+
+	schema := decodeOptionalJSONObject(dlg.SchemaJSON)
+	payload := decodeOptionalJSONObject(dlg.PayloadJSON)
+	requiredFields := stringSliceField(schema, "required")
+
+	for _, field := range requiredFields {
+		val, exists := answer[field]
+		if !exists || val == nil {
+			return fmt.Errorf("dialog answer missing required field %q: %w", field, domain.ErrBadRequest)
+		}
+	}
+
+	kind := strings.ToLower(strings.TrimSpace(dlg.Kind))
+	switch {
+	case kind == "user_input" || slices.Contains(requiredFields, "answers"):
+		return validateUserInputAnswer(answer, payload)
+	case kind == "permissions":
+		return validatePermissionsAnswer(answer, schema)
+	case kind == "confirm" || kind == "approval" || strings.Contains(kind, "approval"):
+		return validateApprovalAnswer(answer, schema, payload)
+	default:
+		return nil
+	}
+}
+
+func validateUserInputAnswer(answer, payload map[string]any) error {
+	answersRaw, ok := answer["answers"]
+	if !ok {
+		return fmt.Errorf("user_input dialog answer requires answers object: %w", domain.ErrBadRequest)
+	}
+	answersMap, ok := answersRaw.(map[string]any)
+	if !ok || answersMap == nil {
+		return fmt.Errorf("user_input dialog answer.answers must be a JSON object: %w", domain.ErrBadRequest)
+	}
+
+	for qID, entry := range answersMap {
+		if err := validateUserInputAnswerEntry(qID, entry); err != nil {
+			return err
+		}
+	}
+
+	if questions, ok := payload["questions"].([]any); ok && len(questions) > 0 {
+		sawQuestionID := false
+		for _, qItem := range questions {
+			qID := extractQuestionID(qItem)
+			if qID == "" {
+				continue
+			}
+			sawQuestionID = true
+			entry, exists := answersMap[qID]
+			if !exists {
+				return fmt.Errorf("user_input dialog answer missing answer for question %q: %w", qID, domain.ErrBadRequest)
+			}
+			if err := validateUserInputAnswerEntry(qID, entry); err != nil {
+				return err
+			}
+		}
+		if !sawQuestionID && len(answersMap) == 0 {
+			return fmt.Errorf("user_input dialog answer requires at least one answered question: %w", domain.ErrBadRequest)
+		}
+	}
+
+	return nil
+}
+
+func validateUserInputAnswerEntry(qID string, entry any) error {
+	entryObj, ok := entry.(map[string]any)
+	if !ok || entryObj == nil {
+		return fmt.Errorf("user_input answer for %q must be an object with non-empty answers array: %w", qID, domain.ErrBadRequest)
+	}
+	valsRaw, ok := entryObj["answers"]
+	if !ok {
+		return fmt.Errorf("user_input answer for %q missing answers array: %w", qID, domain.ErrBadRequest)
+	}
+	vals, ok := valsRaw.([]any)
+	if !ok || len(vals) == 0 {
+		return fmt.Errorf("user_input answer for %q must contain at least one non-empty string: %w", qID, domain.ErrBadRequest)
+	}
+	for _, item := range vals {
+		s, ok := item.(string)
+		if !ok || strings.TrimSpace(s) == "" {
+			return fmt.Errorf("user_input answer for %q must contain only non-empty strings: %w", qID, domain.ErrBadRequest)
+		}
+	}
+	return nil
+}
+
+func validatePermissionsAnswer(answer, schema map[string]any) error {
+	permsRaw, ok := answer["permissions"]
+	if !ok {
+		return fmt.Errorf("permissions dialog answer requires permissions object: %w", domain.ErrBadRequest)
+	}
+	permsObj, ok := permsRaw.(map[string]any)
+	if !ok || permsObj == nil {
+		return fmt.Errorf("permissions dialog answer.permissions must be a JSON object: %w", domain.ErrBadRequest)
+	}
+
+	scopeRaw, ok := answer["scope"]
+	if !ok {
+		return fmt.Errorf("permissions dialog answer requires scope: %w", domain.ErrBadRequest)
+	}
+	scope, ok := scopeRaw.(string)
+	if !ok || strings.TrimSpace(scope) == "" {
+		return fmt.Errorf("permissions dialog answer.scope must be a non-empty string: %w", domain.ErrBadRequest)
+	}
+
+	if allowedScopes := schemaPropertyEnum(schema, "scope"); len(allowedScopes) > 0 {
+		if !matchesAnyJSONValue(scope, allowedScopes) {
+			return fmt.Errorf("permissions dialog answer.scope %q is not allowed: %w", scope, domain.ErrBadRequest)
+		}
+		return nil
+	}
+	if scope != "turn" && scope != "session" {
+		return fmt.Errorf("permissions dialog answer.scope must be \"turn\" or \"session\": %w", domain.ErrBadRequest)
+	}
+	return nil
+}
+
+func validateApprovalAnswer(answer, schema, payload map[string]any) error {
+	decisionVal, ok := answer["decision"]
+	if !ok || decisionVal == nil {
+		return fmt.Errorf("approval dialog answer requires decision field: %w", domain.ErrBadRequest)
+	}
+	if s, ok := decisionVal.(string); ok && strings.TrimSpace(s) == "" {
+		return fmt.Errorf("approval dialog answer.decision must not be empty: %w", domain.ErrBadRequest)
+	}
+
+	if avail, ok := payload["availableDecisions"].([]any); ok && len(avail) > 0 {
+		if !matchesAnyJSONValue(decisionVal, avail) {
+			return fmt.Errorf("approval dialog decision is not in availableDecisions: %w", domain.ErrBadRequest)
+		}
+		return nil
+	}
+
+	if allowed := schemaPropertyEnum(schema, "decision"); len(allowed) > 0 {
+		if !matchesAnyJSONValue(decisionVal, allowed) {
+			return fmt.Errorf("approval dialog decision is not in schema enum: %w", domain.ErrBadRequest)
+		}
+		return nil
+	}
+
+	switch v := decisionVal.(type) {
+	case string:
+		if strings.TrimSpace(v) == "" {
+			return fmt.Errorf("approval dialog answer.decision must not be empty: %w", domain.ErrBadRequest)
+		}
+		return nil
+	case map[string]any:
+		if len(v) == 0 {
+			return fmt.Errorf("approval dialog answer.decision object must not be empty: %w", domain.ErrBadRequest)
+		}
+		return nil
+	default:
+		return fmt.Errorf("approval dialog answer.decision must be a string or policy object: %w", domain.ErrBadRequest)
+	}
+}
+
+func decodeOptionalJSONObject(raw json.RawMessage) map[string]any {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 {
+		return nil
+	}
+	var obj map[string]any
+	if err := json.Unmarshal(trimmed, &obj); err != nil {
+		return nil
+	}
+	return obj
+}
+
+func stringSliceField(obj map[string]any, key string) []string {
+	if obj == nil {
+		return nil
+	}
+	raw, ok := obj[key].([]any)
+	if !ok || len(raw) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(raw))
+	for _, item := range raw {
+		if s, ok := item.(string); ok && s != "" {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+func schemaPropertyEnum(schema map[string]any, prop string) []any {
+	if schema == nil {
+		return nil
+	}
+	props, ok := schema["properties"].(map[string]any)
+	if !ok || props == nil {
+		return nil
+	}
+	propSchema, ok := props[prop].(map[string]any)
+	if !ok || propSchema == nil {
+		return nil
+	}
+	enumVals, ok := propSchema["enum"].([]any)
+	if !ok || len(enumVals) == 0 {
+		return nil
+	}
+	return enumVals
+}
+
+func extractQuestionID(qItem any) string {
+	switch v := qItem.(type) {
+	case map[string]any:
+		if id, ok := v["id"].(string); ok {
+			return strings.TrimSpace(id)
+		}
+		return ""
+	case string:
+		return strings.TrimSpace(v)
+	default:
+		return ""
+	}
+}
+
+func matchesAnyJSONValue(val any, allowed []any) bool {
+	for _, candidate := range allowed {
+		if reflect.DeepEqual(val, candidate) {
+			return true
+		}
+	}
+	return false
 }

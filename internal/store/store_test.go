@@ -172,6 +172,7 @@ func TestDeleteSessionCascadesAllDependentTables(t *testing.T) {
 			LaunchAttemptID: res.LaunchAttemptID,
 			PID:             1234,
 			PGID:            1234,
+			ProcessIdentity: "start-time-" + id,
 		})
 		if err != nil || !valid {
 			t.Fatalf("RecordRuntimeLease %s: valid=%v err=%v", id, valid, err)
@@ -257,13 +258,13 @@ func TestDeleteSessionCascadesAllDependentTables(t *testing.T) {
 		t.Fatalf("unexpected DeleteResult: %+v (before seq=%d)", delRes, shellBefore.Seq)
 	}
 
-	// Verify 0 rows for sess-a across all dependent tables.
+	// Verify 0 rows for sess-a across all cascaded dependent tables,
+	// while runtime_leases is preserved until explicit ClearRuntimeLease (F3).
 	tables := []struct {
 		table string
 		col   string
 	}{
 		{"sessions", "id"},
-		{"runtime_leases", "session_id"},
 		{"session_projects", "session_id"},
 		{"streams", "session_id"},
 		{"stream_events", "session_id"},
@@ -289,6 +290,38 @@ func TestDeleteSessionCascadesAllDependentTables(t *testing.T) {
 		if countB == 0 {
 			t.Fatalf("expected surviving rows in %s for sess-b, got 0", tc.table)
 		}
+	}
+
+	// runtime_leases must survive DeleteSession until explicit ClearRuntimeLease.
+	leasesAfterDelete, err := s.ListStaleLeases(ctx)
+	if err != nil {
+		t.Fatalf("ListStaleLeases after delete: %v", err)
+	}
+	if len(leasesAfterDelete) != 2 {
+		t.Fatalf("expected both runtime leases to survive DeleteSession until ClearRuntimeLease, got %+v", leasesAfterDelete)
+	}
+	var foundLeaseA bool
+	for _, l := range leasesAfterDelete {
+		if l.SessionID == "sess-a" {
+			foundLeaseA = true
+			if l.ProcessIdentity != "start-time-sess-a" {
+				t.Fatalf("expected preserved ProcessIdentity for sess-a, got %+v", l)
+			}
+		}
+	}
+	if !foundLeaseA {
+		t.Fatalf("expected sess-a lease to survive DeleteSession, got %+v", leasesAfterDelete)
+	}
+
+	if err := s.ClearRuntimeLease(ctx, "sess-a", 0); err != nil {
+		t.Fatalf("ClearRuntimeLease(sess-a) after delete: %v", err)
+	}
+	leasesAfterClear, err := s.ListStaleLeases(ctx)
+	if err != nil {
+		t.Fatalf("ListStaleLeases after clear: %v", err)
+	}
+	if len(leasesAfterClear) != 1 || leasesAfterClear[0].SessionID != "sess-b" || leasesAfterClear[0].ProcessIdentity != "start-time-sess-b" {
+		t.Fatalf("expected only sess-b lease after ClearRuntimeLease(sess-a), got %+v", leasesAfterClear)
 	}
 
 	shellAfter, err := s.ListShellSnapshot(ctx)
@@ -464,7 +497,7 @@ func TestPatchRuntimeProjectsEventsAndMarkInflightUncertain(t *testing.T) {
 		BodyHash:   "ah-1",
 		SessionID:  "sess-1",
 		RequestID:  "dlg-inflight",
-		AnswerJSON: json.RawMessage(`{"ok":true}`),
+		AnswerJSON: json.RawMessage(`{"decision":"accept"}`),
 	}); err != nil {
 		t.Fatalf("BeginDialogAnswer: %v", err)
 	}

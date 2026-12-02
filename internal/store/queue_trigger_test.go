@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"testing"
@@ -246,5 +247,86 @@ func TestQueueEditReplayClaimAndAllFinishDeliveryBranches(t *testing.T) {
 	// Operator can explicitly delete an uncertain row.
 	if _, err := s.DeleteQueuedMessage(ctx, "sess-q", msgU.ID); err != nil {
 		t.Fatalf("DeleteQueuedMessage uncertain: %v", err)
+	}
+}
+
+func TestHardeningF9_ClaimNextQueuedCreatesTurnAndUserMessageEvent(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	s := openTestStore(t)
+
+	if _, err := s.CreateSession(ctx, domain.CreateSessionCmd{
+		SessionID: "sess-f9",
+		Title:     "Queue Message Event",
+		Harness:   "codex",
+	}); err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+
+	attachments := []domain.AttachmentRef{
+		{ID: "att-1", Name: "main.go", RelativePath: "src/main.go", MimeType: "text/plain", SizeBytes: 42},
+	}
+	msg, _, _, err := s.EnqueueMessage(ctx, domain.EnqueueCmd{
+		CommandID:   "cmd-f9-1",
+		BodyHash:    "hash-f9-1",
+		SessionID:   "sess-f9",
+		Text:        "run tests please",
+		Attachments: attachments,
+	})
+	if err != nil {
+		t.Fatalf("EnqueueMessage: %v", err)
+	}
+
+	lease, err := s.ClaimNextQueuedForDispatch(ctx, "sess-f9")
+	if err != nil || lease == nil {
+		t.Fatalf("ClaimNextQueuedForDispatch: lease=%+v err=%v", lease, err)
+	}
+	if lease.Message.ID != msg.ID {
+		t.Fatalf("unexpected claimed message id: got %q want %q", lease.Message.ID, msg.ID)
+	}
+	if lease.TurnID == "" {
+		t.Fatalf("expected non-empty TurnID on QueuedDispatchLease")
+	}
+	if lease.Event.Kind != domain.StreamEventKindQueue {
+		t.Fatalf("expected queue event on lease.Event, got %+v", lease.Event)
+	}
+	if lease.MessageEvent == nil {
+		t.Fatalf("expected non-nil MessageEvent on QueuedDispatchLease")
+	}
+	if lease.MessageEvent.Kind != domain.StreamEventKindMessage ||
+		lease.MessageEvent.TurnID != lease.TurnID ||
+		lease.MessageEvent.StreamID != "sess-f9:root" ||
+		lease.MessageEvent.Seq != lease.Event.Seq+1 {
+		t.Fatalf("unexpected MessageEvent metadata: msgEv=%+v queueEv=%+v turnID=%q", lease.MessageEvent, lease.Event, lease.TurnID)
+	}
+
+	var payload domain.MessageEventPayload
+	if err := json.Unmarshal(lease.MessageEvent.PayloadJSON, &payload); err != nil {
+		t.Fatalf("unmarshal MessageEvent payload: %v", err)
+	}
+	if payload.Kind != domain.StreamEventKindMessage ||
+		payload.Role != "user" ||
+		payload.Text != "run tests please" ||
+		payload.DeliveryAttemptID != lease.AttemptID ||
+		payload.DeliveryState != domain.DeliveryStateDispatching ||
+		len(payload.Attachments) != 1 ||
+		payload.Attachments[0].RelativePath != "src/main.go" ||
+		payload.Attachments[0].ID != "att-1" {
+		t.Fatalf("unexpected MessageEvent payload: %+v", payload)
+	}
+
+	// Verify both events are durably persisted in SQLite.
+	events, _, err := s.ReadEventsAfter(ctx, "sess-f9", lease.Event.Seq-1, 10)
+	if err != nil {
+		t.Fatalf("ReadEventsAfter: %v", err)
+	}
+	if len(events) != 2 {
+		t.Fatalf("expected 2 persisted events (queue + message), got %d: %+v", len(events), events)
+	}
+	if events[0].Seq != lease.Event.Seq || events[0].Kind != domain.StreamEventKindQueue {
+		t.Fatalf("unexpected first persisted event: %+v", events[0])
+	}
+	if events[1].Seq != lease.MessageEvent.Seq || events[1].Kind != domain.StreamEventKindMessage || events[1].TurnID != lease.TurnID {
+		t.Fatalf("unexpected second persisted event: %+v", events[1])
 	}
 }

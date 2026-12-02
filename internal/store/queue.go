@@ -354,6 +354,7 @@ func (s *Store) ClaimNextQueuedForDispatch(
 		msg.UpdatedAt = now
 
 		attemptID := uuid.NewString()
+		turnID := uuid.NewString()
 		if err := q.InsertDeliveryAttempt(ctx, db.InsertDeliveryAttemptParams{
 			AttemptID:     attemptID,
 			SessionID:     sessionID,
@@ -367,12 +368,24 @@ func (s *Store) ClaimNextQueuedForDispatch(
 			return mapSQLiteErr(err, "insert queue delivery attempt")
 		}
 
-		ev, err := s.appendEventTx(ctx, q, sessionID, rootStreamID(sessionID), "", domain.StreamEventKindQueue, domain.QueueEventPayload{
+		queueEv, err := s.appendEventTx(ctx, q, sessionID, rootStreamID(sessionID), "", domain.StreamEventKindQueue, domain.QueueEventPayload{
 			Kind:        domain.StreamEventKindQueue,
 			Action:      domain.QueueActionDispatched,
 			QueuePaused: false,
 			Message:     &msg,
 			MessageID:   msg.ID,
+		}, now)
+		if err != nil {
+			return err
+		}
+
+		msgEv, err := s.appendEventTx(ctx, q, sessionID, rootStreamID(sessionID), turnID, domain.StreamEventKindMessage, domain.MessageEventPayload{
+			Kind:              domain.StreamEventKindMessage,
+			Role:              "user",
+			Text:              msg.Text,
+			Attachments:       msg.Attachments,
+			DeliveryAttemptID: attemptID,
+			DeliveryState:     domain.DeliveryStateDispatching,
 		}, now)
 		if err != nil {
 			return err
@@ -386,9 +399,11 @@ func (s *Store) ClaimNextQueuedForDispatch(
 		}
 
 		lease = &domain.QueuedDispatchLease{
-			Message:   msg,
-			AttemptID: attemptID,
-			Event:     ev,
+			Message:      msg,
+			AttemptID:    attemptID,
+			TurnID:       turnID,
+			Event:        queueEv,
+			MessageEvent: &msgEv,
 		}
 		return nil
 	})

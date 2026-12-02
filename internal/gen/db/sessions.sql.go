@@ -225,7 +225,7 @@ func (q *Queries) InsertSession(ctx context.Context, arg InsertSessionParams) er
 }
 
 const listRuntimeLeases = `-- name: ListRuntimeLeases :many
-SELECT session_id, launch_attempt_id, pid, pgid, started_at
+SELECT session_id, launch_attempt_id, pid, pgid, process_identity, started_at
 FROM runtime_leases
 ORDER BY started_at ASC, session_id ASC
 `
@@ -244,6 +244,7 @@ func (q *Queries) ListRuntimeLeases(ctx context.Context) ([]RuntimeLease, error)
 			&i.LaunchAttemptID,
 			&i.Pid,
 			&i.Pgid,
+			&i.ProcessIdentity,
 			&i.StartedAt,
 		); err != nil {
 			return nil, err
@@ -337,7 +338,7 @@ func (q *Queries) ListShellSessions(ctx context.Context) ([]ListShellSessionsRow
 const markActiveSessionsInterrupted = `-- name: MarkActiveSessionsInterrupted :execrows
 UPDATE sessions
 SET status = 'interrupted', updated_at = ?
-WHERE status IN ('running', 'stopping') AND deleted_at IS NULL
+WHERE status IN ('running', 'stopping', 'waiting_input') AND deleted_at IS NULL
 `
 
 func (q *Queries) MarkActiveSessionsInterrupted(ctx context.Context, updatedAt string) (int64, error) {
@@ -372,7 +373,12 @@ UPDATE sessions
 SET
     active_launch_id = active_launch_id + 1,
     queue_paused = 1,
-    status = 'stopping',
+    status = CASE
+        WHEN status IN ('running', 'stopping', 'waiting_input')
+          OR EXISTS (SELECT 1 FROM runtime_leases rl WHERE rl.session_id = sessions.id)
+        THEN 'stopping'
+        ELSE status
+    END,
     updated_at = ?
 WHERE id = ? AND deleted_at IS NULL
 `
@@ -511,12 +517,13 @@ func (q *Queries) UpdateSessionRuntime(ctx context.Context, arg UpdateSessionRun
 }
 
 const upsertRuntimeLease = `-- name: UpsertRuntimeLease :exec
-INSERT INTO runtime_leases (session_id, launch_attempt_id, pid, pgid, started_at)
-VALUES (?, ?, ?, ?, ?)
+INSERT INTO runtime_leases (session_id, launch_attempt_id, pid, pgid, process_identity, started_at)
+VALUES (?, ?, ?, ?, ?, ?)
 ON CONFLICT(session_id) DO UPDATE SET
     launch_attempt_id = excluded.launch_attempt_id,
     pid = excluded.pid,
     pgid = excluded.pgid,
+    process_identity = excluded.process_identity,
     started_at = excluded.started_at
 `
 
@@ -525,6 +532,7 @@ type UpsertRuntimeLeaseParams struct {
 	LaunchAttemptID int64
 	Pid             int64
 	Pgid            int64
+	ProcessIdentity string
 	StartedAt       string
 }
 
@@ -534,6 +542,7 @@ func (q *Queries) UpsertRuntimeLease(ctx context.Context, arg UpsertRuntimeLease
 		arg.LaunchAttemptID,
 		arg.Pid,
 		arg.Pgid,
+		arg.ProcessIdentity,
 		arg.StartedAt,
 	)
 	return err

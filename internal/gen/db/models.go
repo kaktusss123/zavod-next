@@ -96,6 +96,7 @@ type RuntimeLease struct {
 	LaunchAttemptID int64
 	Pid             int64
 	Pgid            int64
+	ProcessIdentity string
 	StartedAt       string
 }
 

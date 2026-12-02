@@ -180,6 +180,20 @@ func (q *Queries) MarkDialogAnswering(ctx context.Context, arg MarkDialogAnsweri
 	return result.RowsAffected()
 }
 
+const markPendingDialogsExpired = `-- name: MarkPendingDialogsExpired :execrows
+UPDATE dialogs
+SET state = 'expired', resolved_at = ?
+WHERE state = 'pending'
+`
+
+func (q *Queries) MarkPendingDialogsExpired(ctx context.Context, resolvedAt sql.NullString) (int64, error) {
+	result, err := q.db.ExecContext(ctx, markPendingDialogsExpired, resolvedAt)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
 const updateDialogResolved = `-- name: UpdateDialogResolved :execrows
 UPDATE dialogs
 SET state = ?, resolved_at = ?

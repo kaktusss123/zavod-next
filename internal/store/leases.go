@@ -60,6 +60,7 @@ func (s *Store) RecordRuntimeLease(
 			LaunchAttemptID: res.LaunchAttemptID,
 			Pid:             int64(lease.PID),
 			Pgid:            int64(lease.PGID),
+			ProcessIdentity: lease.ProcessIdentity,
 			StartedAt:       formatTime(startedAt),
 		}); err != nil {
 			return mapSQLiteErr(err, "upsert runtime lease")
@@ -158,6 +159,7 @@ func (s *Store) ListStaleLeases(ctx context.Context) ([]domain.RuntimeLease, err
 			LaunchAttemptID: r.LaunchAttemptID,
 			PID:             int(r.Pid),
 			PGID:            int(r.Pgid),
+			ProcessIdentity: r.ProcessIdentity,
 			StartedAt:       startedAt,
 		})
 	}

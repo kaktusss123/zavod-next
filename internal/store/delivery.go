@@ -214,12 +214,16 @@ func (s *Store) MarkInflightUncertain(ctx context.Context) (int64, error) {
 		if err != nil {
 			return fmt.Errorf("mark answering dialogs uncertain: %w", err)
 		}
-		n4, err := q.MarkActiveSessionsInterrupted(ctx, nowStr)
+		n4, err := q.MarkPendingDialogsExpired(ctx, nowNull)
+		if err != nil {
+			return fmt.Errorf("mark pending dialogs expired: %w", err)
+		}
+		n5, err := q.MarkActiveSessionsInterrupted(ctx, nowStr)
 		if err != nil {
 			return fmt.Errorf("mark active sessions interrupted: %w", err)
 		}
 
-		total = n1 + n2 + n3 + n4
+		total = n1 + n2 + n3 + n4 + n5
 		if total > 0 {
 			if _, err := q.IncrementLastSeq(ctx); err != nil {
 				return fmt.Errorf("increment seq after mark inflight uncertain: %w", err)

@@ -40,3 +40,8 @@ WHERE request_id = ?;
 UPDATE dialogs
 SET state = 'uncertain', resolved_at = ?
 WHERE state = 'answering';
+
+-- name: MarkPendingDialogsExpired :execrows
+UPDATE dialogs
+SET state = 'expired', resolved_at = ?
+WHERE state = 'pending';
