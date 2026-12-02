@@ -3,7 +3,6 @@ package codex
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -64,15 +63,13 @@ func (d *Driver) Capabilities(_ context.Context) (domain.Capabilities, error) {
 // of the configured model and native session ID, which can be sized as-is.
 const maxNativeInputIDBytes = 256
 
-// ValidateInput checks a prepared user message before the engine accepts it.
-func (d *Driver) ValidateInput(input domain.TurnInput, spec domain.LaunchSpec, mode domain.InputMode) error {
-	items, err := buildUserInputs(input, spec.WorkspaceDir)
-	if err != nil {
-		return err
-	}
+// CheckInputSize returns a per-attachment check to run on trusted metadata
+// before reading any inline bytes.
+func (d *Driver) CheckInputSize(text string, hasAttachments bool, spec domain.LaunchSpec, mode domain.InputMode) (func(domain.AttachmentRef) error, error) {
 	// The CLI can assign these IDs when launch or a turn starts. '<' encodes
 	// as six bytes in a JSON string and is a worst case per raw byte.
 	nativeID := strings.Repeat("<", maxNativeInputIDBytes)
+	items := []userInput{}
 	var params any
 	method := "turn/start"
 	if mode == domain.InputModeSteer {
@@ -83,11 +80,22 @@ func (d *Driver) ValidateInput(input domain.TurnInput, spec domain.LaunchSpec, m
 	} else {
 		params = newTurnStartParams(spec, items, nativeID, nativeID, nativeID)
 	}
-	err = transport.CheckRequestFrameSize(method, params, d.cfg.MaxFrameBytes)
-	if errors.Is(err, domain.ErrPayloadTooLarge) {
-		return fmt.Errorf("%w: message and attachments exceed the Codex request size limit; shorten the message or remove attachments", err)
+	budget, err := newInputFrameBudget(method, params, d.cfg.MaxFrameBytes)
+	if err != nil {
+		return nil, err
 	}
-	return err
+	if text != "" || !hasAttachments {
+		if err := budget.add(textUserInput(text), 0); err != nil {
+			return nil, err
+		}
+	}
+	return func(att domain.AttachmentRef) error {
+		item, encodedSize, err := attachmentUserInput(att, spec.WorkspaceDir)
+		if err != nil || item.Type == "" {
+			return err
+		}
+		return budget.add(item, encodedSize)
+	}, nil
 }
 
 // Start spawns codex app-server, calls onSpawned before any protocol frames,
@@ -107,6 +115,7 @@ func (d *Driver) Start(
 		AllowedEnvPrefixes: []string{"CODEX_", "OPENAI_"},
 		ExtraEnv:           d.cfg.ExtraEnv,
 		MaxFrameBytes:      d.cfg.MaxFrameBytes,
+		CloseOnFrameError:  true,
 		CloseGrace:         d.cfg.CloseGrace,
 		SessionID:          spec.SessionID,
 		LaunchAttemptID:    spec.LaunchAttemptID,

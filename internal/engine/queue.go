@@ -16,16 +16,12 @@ func (e *Engine) UpdateQueuedMessage(ctx context.Context, sessionID, msgID, text
 	if err != nil {
 		return domain.QueuedMessage{}, err
 	}
-	if _, ok := e.drivers[sess.Harness].(inputValidator); ok {
+	if _, ok := e.drivers[sess.Harness].(inputSizer); ok {
 		msg, err := e.store.GetQueuedMessage(ctx, sessionID, msgID)
 		if err != nil {
 			return domain.QueuedMessage{}, err
 		}
-		attachments, err := e.verifyAttachments(ctx, sess.WorkspaceDir, msg.Attachments)
-		if err != nil {
-			return domain.QueuedMessage{}, err
-		}
-		if err := e.validateInputSize(ctx, sess, domain.InputModeSend, text, attachments); err != nil {
+		if _, err := e.prepareInput(ctx, sess, domain.InputModeSend, text, msg.Attachments); err != nil {
 			return domain.QueuedMessage{}, err
 		}
 	}
@@ -221,24 +217,16 @@ func (e *Engine) dispatchOneQueued(rt *sessionRuntime) {
 	cancelPub()
 	e.commitPublishMu.Unlock()
 
-	var resolvedAttachments []domain.AttachmentRef
-	if len(lease.Message.Attachments) > 0 {
-		var attErr error
-		resolvedAttachments, attErr = e.verifyAttachments(ctx, sess.WorkspaceDir, lease.Message.Attachments)
-		if attErr != nil {
-			finCtx, cancelFin := newFinalizationContext()
-			_ = e.finishAndPublishQueuedDelivery(finCtx, rt.sessionID, lease.AttemptID, domain.DeliveryStateNotSent, "attachment_verification_failed", lastPublishedSeq)
-			cancelFin()
-			return
-		}
-	}
-
-	if err := e.validateInputSize(ctx, sess, domain.InputModeSend, lease.Message.Text, resolvedAttachments); err != nil {
+	resolvedAttachments, err := e.prepareInput(ctx, sess, domain.InputModeSend, lease.Message.Text, lease.Message.Attachments)
+	if err != nil {
 		finCtx, cancelFin := newFinalizationContext()
 		defer cancelFin()
 		code := "invalid_input"
-		if errors.Is(err, domain.ErrPayloadTooLarge) {
+		switch {
+		case errors.Is(err, domain.ErrPayloadTooLarge):
 			code = "payload_too_large"
+		case errors.Is(err, domain.ErrForbidden):
+			code = "attachment_verification_failed"
 		}
 		_ = e.finishAndPublishQueuedDelivery(finCtx, rt.sessionID, lease.AttemptID, domain.DeliveryStateNotSent, code, lastPublishedSeq)
 		return

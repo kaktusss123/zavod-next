@@ -24,6 +24,26 @@ func (e *Engine) SubmitInput(ctx context.Context, cmd domain.SubmitInputCmd) (do
 		return domain.SubmitInputResult{}, fmt.Errorf("%w: unsupported input mode %q", domain.ErrBadRequest, cmd.Mode)
 	}
 
+	// Bind fresh direct input to the runtime observed at intake. Receipt replay
+	// below remains valid even when Stop has since superseded that runtime.
+	var rt *sessionRuntime
+	var target directInputTarget
+	if cmd.Mode != domain.InputModeQueue {
+		e.sessionsMu.Lock()
+		rt = e.sessions[cmd.SessionID]
+		e.sessionsMu.Unlock()
+		if rt != nil {
+			rt.mu.Lock()
+			target = directInputTarget{
+				stopGen:  rt.stopGen,
+				launchID: rt.activeLaunchID,
+				turnID:   rt.turnID,
+				driver:   rt.driverSession,
+			}
+			rt.mu.Unlock()
+		}
+	}
+
 	bodyHash, err := cmd.RequestBodyHash()
 	if err != nil {
 		return domain.SubmitInputResult{}, fmt.Errorf("%w: invalid input request: %w", domain.ErrBadRequest, err)
@@ -47,23 +67,30 @@ func (e *Engine) SubmitInput(ctx context.Context, cmd domain.SubmitInputCmd) (do
 	if err != nil {
 		return domain.SubmitInputResult{}, err
 	}
-	verified, err := e.verifyAttachments(ctx, sess.WorkspaceDir, cmd.Attachments)
+	verified, err := e.prepareInput(ctx, sess, cmd.Mode, cmd.Text, cmd.Attachments)
 	if err != nil {
 		return domain.SubmitInputResult{}, err
 	}
 	cmd.Attachments = verified
-	if err := e.validateInputSize(ctx, sess, cmd.Mode, cmd.Text, verified); err != nil {
-		return domain.SubmitInputResult{}, err
-	}
 
 	switch cmd.Mode {
 	case domain.InputModeQueue:
 		return e.submitQueuedInput(ctx, cmd, bodyHash, finishIntake)
 	case domain.InputModeSend:
-		return e.submitDirectSend(ctx, cmd, bodyHash, finishIntake)
+		if rt == nil {
+			rt = e.getOrCreateRuntime(cmd.SessionID)
+		}
+		return e.submitDirectSend(ctx, cmd, bodyHash, rt, target.stopGen, finishIntake)
 	default:
-		return e.submitSteerInput(ctx, cmd, bodyHash, finishIntake)
+		return e.submitSteerInput(ctx, cmd, bodyHash, sess, rt, target, finishIntake)
 	}
+}
+
+type directInputTarget struct {
+	stopGen  uint64
+	launchID int64
+	turnID   string
+	driver   domain.DriverSession
 }
 
 type inputIntakeKey struct {
@@ -102,56 +129,63 @@ func (e *Engine) claimInputIntake(ctx context.Context, key inputIntakeKey) (func
 	}
 }
 
-type inputValidator interface {
-	ValidateInput(domain.TurnInput, domain.LaunchSpec, domain.InputMode) error
+type inputSizer interface {
+	CheckInputSize(string, bool, domain.LaunchSpec, domain.InputMode) (func(domain.AttachmentRef) error, error)
 }
 
-func (e *Engine) validateInputSize(ctx context.Context, sess domain.Session, mode domain.InputMode, text string, attachments []domain.AttachmentRef) error {
-	validator, ok := e.drivers[sess.Harness].(inputValidator)
-	if !ok {
-		return nil
+func (e *Engine) prepareInput(ctx context.Context, sess domain.Session, mode domain.InputMode, text string, attachments []domain.AttachmentRef) ([]domain.AttachmentRef, error) {
+	var checkAttachmentSize func(domain.AttachmentRef) error
+	if sizer, ok := e.drivers[sess.Harness].(inputSizer); ok {
+		projects, err := e.store.ListProjects(ctx, sess.ID)
+		if err != nil {
+			return nil, err
+		}
+		spec := domain.LaunchSpec{
+			WorkspaceDir:   sess.WorkspaceDir,
+			ModelID:        sess.ModelID,
+			ThinkingLevel:  sess.ThinkingLevel,
+			PermissionMode: sess.PermissionMode,
+			Projects:       projects,
+		}
+		checkAttachmentSize, err = sizer.CheckInputSize(text, len(attachments) > 0, spec, mode)
+		if err != nil {
+			return nil, err
+		}
 	}
-	projects, err := e.store.ListProjects(ctx, sess.ID)
-	if err != nil {
-		return err
-	}
-	spec := domain.LaunchSpec{
-		WorkspaceDir:   sess.WorkspaceDir,
-		ModelID:        sess.ModelID,
-		ThinkingLevel:  sess.ThinkingLevel,
-		PermissionMode: sess.PermissionMode,
-		Projects:       projects,
-	}
-	return validator.ValidateInput(domain.TurnInput{Text: text, Attachments: attachments}, spec, mode)
-}
 
-func (e *Engine) verifyAttachments(ctx context.Context, sessionDir string, attachments []domain.AttachmentRef) ([]domain.AttachmentRef, error) {
 	if len(attachments) == 0 {
 		return nil, nil
 	}
-	if e.workspace == nil || strings.TrimSpace(sessionDir) == "" {
+	if e.workspace == nil || strings.TrimSpace(sess.WorkspaceDir) == "" {
 		return nil, fmt.Errorf("%w: workspace inspector is required to verify attachments", domain.ErrForbidden)
 	}
 
-	verified := make([]domain.AttachmentRef, 0, len(attachments))
+	var verified []domain.AttachmentRef
 	for _, att := range attachments {
 		if !isSafeAttachmentID(att.ID) {
 			return nil, fmt.Errorf("%w: invalid attachment id", domain.ErrForbidden)
 		}
-		ref, data, err := e.workspace.ResolveUpload(ctx, sessionDir, att.ID)
+		ref, data, err := e.workspace.ResolveUpload(ctx, sess.WorkspaceDir, att.ID, func(ref domain.AttachmentRef) (bool, error) {
+			if ref.ID != att.ID || !isSafeUploadRelativePath(ref.RelativePath) {
+				return false, fmt.Errorf("%w: attachment metadata mismatch", domain.ErrForbidden)
+			}
+			if checkAttachmentSize != nil {
+				if err := checkAttachmentSize(ref); err != nil {
+					return false, err
+				}
+			}
+			return ref.IsImage(), nil
+		})
 		if err != nil {
 			if ctx.Err() != nil {
 				return nil, ctx.Err()
 			}
-			if errors.Is(err, domain.ErrForbidden) {
+			if errors.Is(err, domain.ErrForbidden) || errors.Is(err, domain.ErrPayloadTooLarge) {
 				return nil, err
 			}
 			return nil, fmt.Errorf("%w: attachment verification failed: %w", domain.ErrForbidden, err)
 		}
-		if ref.ID != att.ID || !isSafeUploadRelativePath(ref.RelativePath) {
-			return nil, fmt.Errorf("%w: attachment metadata mismatch", domain.ErrForbidden)
-		}
-		ref.Data = append([]byte(nil), data...)
+		ref.Data = data
 		verified = append(verified, ref)
 	}
 	return verified, nil
@@ -164,22 +198,6 @@ func stripAttachmentData(attachments []domain.AttachmentRef) []domain.Attachment
 	out := make([]domain.AttachmentRef, len(attachments))
 	for i, att := range attachments {
 		att.Data = nil
-		out[i] = att
-	}
-	return out
-}
-
-func cloneAttachmentsWithData(attachments []domain.AttachmentRef) []domain.AttachmentRef {
-	if len(attachments) == 0 {
-		return nil
-	}
-	out := make([]domain.AttachmentRef, len(attachments))
-	for i, att := range attachments {
-		if len(att.Data) > 0 {
-			att.Data = append([]byte(nil), att.Data...)
-		} else {
-			att.Data = nil
-		}
 		out[i] = att
 	}
 	return out
@@ -254,12 +272,10 @@ func (e *Engine) submitQueuedInput(ctx context.Context, cmd domain.SubmitInputCm
 	return res, nil
 }
 
-func (e *Engine) submitDirectSend(ctx context.Context, cmd domain.SubmitInputCmd, bodyHash string, finishIntake func()) (domain.SubmitInputResult, error) {
+func (e *Engine) submitDirectSend(ctx context.Context, cmd domain.SubmitInputCmd, bodyHash string, rt *sessionRuntime, stopGen uint64, finishIntake func()) (domain.SubmitInputResult, error) {
 	var (
 		sess             domain.Session
-		rt               *sessionRuntime
 		wasPausedAtStart bool
-		stopGen          uint64
 		turnID           = newID()
 		err              error
 	)
@@ -269,12 +285,15 @@ func (e *Engine) submitDirectSend(ctx context.Context, cmd domain.SubmitInputCmd
 			return domain.SubmitInputResult{}, err
 		}
 
-		rt = e.getOrCreateRuntime(cmd.SessionID)
 		rt.mu.Lock()
 		rt.syncFromStoreLocked(sess)
 		if rt.deleted {
 			rt.mu.Unlock()
 			return domain.SubmitInputResult{}, domain.ErrNotFound
+		}
+		if rt.stopGen != stopGen {
+			rt.mu.Unlock()
+			return domain.SubmitInputResult{}, domain.ErrLaunchSuperseded
 		}
 		if rt.stopDone != nil {
 			stopCh := rt.stopDone
@@ -311,7 +330,6 @@ func (e *Engine) submitDirectSend(ctx context.Context, cmd domain.SubmitInputCmd
 		}
 		rt.turnActive = true
 		rt.turnID = turnID
-		stopGen = rt.stopGen
 		wasPausedAtStart = rt.queuePaused
 		rt.mu.Unlock()
 		break
@@ -391,7 +409,7 @@ func (e *Engine) submitDirectSend(ctx context.Context, cmd domain.SubmitInputCmd
 	outcome := ds.SendInput(ctx, domain.TurnInput{
 		TurnID:      turnID,
 		Text:        cmd.Text,
-		Attachments: cloneAttachmentsWithData(cmd.Attachments),
+		Attachments: cmd.Attachments,
 	}, guard)
 
 	if err := e.hitFailpoint(ctx, FailpointAfterDriverSend, cmd.SessionID); err != nil {
@@ -430,12 +448,7 @@ func (e *Engine) submitDirectSend(ctx context.Context, cmd domain.SubmitInputCmd
 	}, nil
 }
 
-func (e *Engine) submitSteerInput(ctx context.Context, cmd domain.SubmitInputCmd, bodyHash string, finishIntake func()) (domain.SubmitInputResult, error) {
-	sess, err := e.store.GetSession(ctx, cmd.SessionID)
-	if err != nil {
-		return domain.SubmitInputResult{}, err
-	}
-
+func (e *Engine) submitSteerInput(ctx context.Context, cmd domain.SubmitInputCmd, bodyHash string, sess domain.Session, rt *sessionRuntime, target directInputTarget, finishIntake func()) (domain.SubmitInputResult, error) {
 	drv, ok := e.drivers[sess.Harness]
 	if !ok {
 		return domain.SubmitInputResult{}, fmt.Errorf("%w: unknown harness %q", domain.ErrUnsupportedCapability, sess.Harness)
@@ -448,26 +461,8 @@ func (e *Engine) submitSteerInput(ctx context.Context, cmd domain.SubmitInputCmd
 		return domain.SubmitInputResult{}, fmt.Errorf("%w: harness %q does not support steer", domain.ErrUnsupportedCapability, sess.Harness)
 	}
 
-	rt := e.getOrCreateRuntime(cmd.SessionID)
-	rt.mu.Lock()
-	rt.syncFromStoreLocked(sess)
-	if rt.deleted {
-		rt.mu.Unlock()
-		return domain.SubmitInputResult{}, domain.ErrNotFound
-	}
-	if rt.unconfirmedExit {
-		unconfirmedLaunchID := rt.unconfirmedLaunchID
-		rt.mu.Unlock()
-		return domain.SubmitInputResult{}, fmt.Errorf("%w: previous process exit unconfirmed (launch=%d)", domain.ErrConflict, unconfirmedLaunchID)
-	}
-	ds := rt.driverSession
-	launchID := rt.activeLaunchID
-	stopGen := rt.stopGen
-	turnID := rt.turnID
-	stopping := rt.stopping
-	rt.mu.Unlock()
-
-	if stopping || ds == nil || launchID == 0 || turnID == "" {
+	ds, launchID, stopGen, turnID := target.driver, target.launchID, target.stopGen, target.turnID
+	if ds == nil || launchID == 0 || turnID == "" {
 		return domain.SubmitInputResult{}, fmt.Errorf("%w: no active session process to steer", domain.ErrConflict)
 	}
 
@@ -523,7 +518,7 @@ func (e *Engine) submitSteerInput(ctx context.Context, cmd domain.SubmitInputCmd
 	outcome := ds.Steer(ctx, domain.TurnInput{
 		TurnID:      turnID,
 		Text:        cmd.Text,
-		Attachments: cloneAttachmentsWithData(cmd.Attachments),
+		Attachments: cmd.Attachments,
 	}, guard)
 
 	if err := e.hitFailpoint(ctx, FailpointAfterDriverSend, cmd.SessionID); err != nil {

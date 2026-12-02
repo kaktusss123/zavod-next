@@ -426,7 +426,7 @@ func TestPrivateUploadRegistryAndServerMimeDetection(t *testing.T) {
 			}
 
 			// ResolveUpload returns authoritative AttachmentRef and exact original bytes.
-			resolvedRef, resolvedBlob, err := ins.ResolveUpload(ctx, sessionDir, att.ID)
+			resolvedRef, resolvedBlob, err := ins.ResolveUpload(ctx, sessionDir, att.ID, nil)
 			if err != nil {
 				t.Fatalf("ResolveUpload: %v", err)
 			}
@@ -498,7 +498,7 @@ func TestSessionUploadTamperAndRegistryIsolation(t *testing.T) {
 	}
 
 	// ResolveUpload MUST ignore sessionDir uploads/ completely and return original server metadata & immutable bytes.
-	gotRef, gotBlob, err := ins.ResolveUpload(ctx, sessionDirA, att.ID)
+	gotRef, gotBlob, err := ins.ResolveUpload(ctx, sessionDirA, att.ID, nil)
 	if err != nil {
 		t.Fatalf("ResolveUpload after tamper: %v", err)
 	}
@@ -513,7 +513,7 @@ func TestSessionUploadTamperAndRegistryIsolation(t *testing.T) {
 	if err := os.Remove(userUploadAbs); err != nil {
 		t.Fatalf("remove uploaded copy: %v", err)
 	}
-	gotRef2, gotBlob2, err := ins.ResolveUpload(ctx, sessionDirA, att.ID)
+	gotRef2, gotBlob2, err := ins.ResolveUpload(ctx, sessionDirA, att.ID, nil)
 	if err != nil {
 		t.Fatalf("ResolveUpload after deletion of uploads copy: %v", err)
 	}
@@ -565,7 +565,7 @@ func TestSessionUploadTamperAndRegistryIsolation(t *testing.T) {
 	}
 
 	// 4. ResolveUpload rejects foreign session, forged/unknown ID, traversal IDs, and invalid sessionDir.
-	if _, _, err := ins.ResolveUpload(ctx, sessionDirB, att.ID); !errors.Is(err, domain.ErrForbidden) {
+	if _, _, err := ins.ResolveUpload(ctx, sessionDirB, att.ID, nil); !errors.Is(err, domain.ErrForbidden) {
 		t.Fatalf("ResolveUpload cross-session error = %v, want ErrForbidden", err)
 	}
 
@@ -581,13 +581,13 @@ func TestSessionUploadTamperAndRegistryIsolation(t *testing.T) {
 		"00000000-0000-0000-0000-000000000000",
 	}
 	for _, badID := range badIDs {
-		if _, _, err := ins.ResolveUpload(ctx, sessionDirA, badID); !errors.Is(err, domain.ErrForbidden) {
+		if _, _, err := ins.ResolveUpload(ctx, sessionDirA, badID, nil); !errors.Is(err, domain.ErrForbidden) {
 			t.Errorf("ResolveUpload(id=%q) error = %v, want ErrForbidden", badID, err)
 		}
 	}
 
 	outsideSessionDir := t.TempDir()
-	if _, _, err := ins.ResolveUpload(ctx, outsideSessionDir, att.ID); !errors.Is(err, domain.ErrForbidden) {
+	if _, _, err := ins.ResolveUpload(ctx, outsideSessionDir, att.ID, nil); !errors.Is(err, domain.ErrForbidden) {
 		t.Fatalf("ResolveUpload outside sessionDir error = %v, want ErrForbidden", err)
 	}
 	if _, err := ins.SaveUpload(ctx, outsideSessionDir, "x.txt", "text/plain", strings.NewReader("nope")); !errors.Is(err, domain.ErrForbidden) {
@@ -609,7 +609,7 @@ func TestSessionUploadTamperAndRegistryIsolation(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(sessionDirA, "uploads", forgedID+".meta.json"), forgedOnlyMeta, 0o600); err != nil {
 		t.Fatalf("write forged meta: %v", err)
 	}
-	if _, _, err := ins.ResolveUpload(ctx, sessionDirA, forgedID); !errors.Is(err, domain.ErrForbidden) {
+	if _, _, err := ins.ResolveUpload(ctx, sessionDirA, forgedID, nil); !errors.Is(err, domain.ErrForbidden) {
 		t.Fatalf("ResolveUpload for agent-forged session upload error = %v, want ErrForbidden", err)
 	}
 }

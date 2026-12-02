@@ -25,28 +25,35 @@ func (t *JsonRpcStdioTransport) readLoop() {
 			if errors.Is(err, io.EOF) || (errors.Is(err, os.ErrDeadlineExceeded) && t.closing.Load()) {
 				return
 			}
-			if t.onFrameError != nil {
-				t.onFrameError(err)
+			if t.reportFrameError(err) || !errors.Is(err, domain.ErrPayloadTooLarge) {
+				return
 			}
-			if errors.Is(err, domain.ErrPayloadTooLarge) {
-				continue
-			}
-			return
-		}
-		if len(line) == 0 {
 			continue
 		}
-		t.dispatchFrame(line)
+		if len(line) != 0 {
+			if err := t.dispatchFrame(line); err != nil && t.reportFrameError(err) {
+				return
+			}
+		}
 	}
 }
 
-func (t *JsonRpcStdioTransport) dispatchFrame(line []byte) {
+func (t *JsonRpcStdioTransport) reportFrameError(err error) bool {
+	if t.closeOnFrameError {
+		t.frameErr = err
+		t.closing.Store(true)
+		t.startClose(true, false)
+	}
+	if t.onFrameError != nil {
+		t.onFrameError(err)
+	}
+	return t.closeOnFrameError
+}
+
+func (t *JsonRpcStdioTransport) dispatchFrame(line []byte) error {
 	var env rawEnvelope
 	if err := json.Unmarshal(line, &env); err != nil {
-		if t.onFrameError != nil {
-			t.onFrameError(fmt.Errorf("decode json-rpc frame: %w", err))
-		}
-		return
+		return fmt.Errorf("decode json-rpc frame: %w", err)
 	}
 
 	idKey, hasID := NormalizeIDKey(env.ID)
@@ -74,10 +81,9 @@ func (t *JsonRpcStdioTransport) dispatchFrame(line []byte) {
 			rpcErr: env.Error,
 		})
 	default:
-		if t.onFrameError != nil {
-			t.onFrameError(fmt.Errorf("unrecognized json-rpc frame"))
-		}
+		return fmt.Errorf("unrecognized json-rpc frame")
 	}
+	return nil
 }
 
 func (t *JsonRpcStdioTransport) stderrLoop() {
@@ -129,7 +135,7 @@ func (t *JsonRpcStdioTransport) waitLoop() {
 		_ = pipe.SetReadDeadline(deadline)
 	}
 	t.ioWG.Wait()
-	waitErr := t.cmd.Wait()
+	waitErr := errors.Join(t.cmd.Wait(), t.frameErr)
 	t.watchdog.closeParent()
 
 	t.stateMu.Lock()

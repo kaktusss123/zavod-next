@@ -2,6 +2,7 @@ package domain
 
 import (
 	"encoding/json"
+	"strings"
 	"time"
 )
 
@@ -233,6 +234,10 @@ type AttachmentRef struct {
 	SizeBytes    int64
 	CreatedAt    time.Time
 	Data         []byte `json:"-"`
+}
+
+func (a AttachmentRef) IsImage() bool {
+	return strings.HasPrefix(strings.ToLower(strings.TrimSpace(a.MimeType)), "image/")
 }
 
 type QueuedMessage struct {

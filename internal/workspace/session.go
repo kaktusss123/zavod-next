@@ -263,6 +263,7 @@ func (i *Inspector) SaveUpload(
 func (i *Inspector) ResolveUpload(
 	ctx context.Context,
 	sessionDir, attachmentID string,
+	prepare func(domain.AttachmentRef) (bool, error),
 ) (domain.AttachmentRef, []byte, error) {
 	if err := ctx.Err(); err != nil {
 		return domain.AttachmentRef{}, nil, err
@@ -303,12 +304,30 @@ func (i *Inspector) ResolveUpload(
 	}
 
 	blobName := attachmentID + ".blob"
-	blob, err := readPrivateRegistryFile(ctx, registryRoot, blobName, i.maxUploadBytes)
+	blobFile, size, err := openPrivateRegistryFile(ctx, registryRoot, blobName)
 	if err != nil {
 		return domain.AttachmentRef{}, nil, err
 	}
-	if int64(len(blob)) != ref.SizeBytes {
+	defer func() { _ = blobFile.Close() }()
+	if size != ref.SizeBytes {
 		return domain.AttachmentRef{}, nil, fmt.Errorf("%w: upload blob size mismatch", domain.ErrForbidden)
+	}
+	if prepare != nil {
+		read, err := prepare(ref)
+		if err != nil {
+			return domain.AttachmentRef{}, nil, err
+		}
+		if !read {
+			return ref, nil, nil
+		}
+	}
+
+	blob, err := readPrivateUploadBlob(ctx, blobFile, ref.SizeBytes)
+	if err != nil {
+		return domain.AttachmentRef{}, nil, err
+	}
+	if ref.IsImage() && resolveUploadMimeType("", blob) != ref.MimeType {
+		return domain.AttachmentRef{}, nil, fmt.Errorf("%w: upload blob image type mismatch", domain.ErrForbidden)
 	}
 
 	return ref, blob, nil
@@ -439,24 +458,33 @@ func openUploadRegistryRootReadOnly(canonicalDataDir, sessionID string) (*os.Roo
 	return registryRoot, nil
 }
 
-func readPrivateRegistryFile(ctx context.Context, root *os.Root, name string, limit int64) ([]byte, error) {
+func openPrivateRegistryFile(ctx context.Context, root *os.Root, name string) (*os.File, int64, error) {
 	if err := ctx.Err(); err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	info, err := root.Lstat(name)
 	if err != nil || info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
-		return nil, fmt.Errorf("%w: private upload entry %s not accessible", domain.ErrForbidden, name)
+		return nil, 0, fmt.Errorf("%w: private upload entry %s not accessible", domain.ErrForbidden, name)
 	}
 	f, err := root.Open(name)
 	if err != nil {
-		return nil, fmt.Errorf("%w: open private upload entry %s", domain.ErrForbidden, name)
+		return nil, 0, fmt.Errorf("%w: open private upload entry %s", domain.ErrForbidden, name)
+	}
+	fInfo, err := f.Stat()
+	if err != nil || !fInfo.Mode().IsRegular() || !os.SameFile(info, fInfo) {
+		_ = f.Close()
+		return nil, 0, fmt.Errorf("%w: private upload entry %s identity mismatch", domain.ErrForbidden, name)
+	}
+	return f, fInfo.Size(), nil
+}
+
+func readPrivateRegistryFile(ctx context.Context, root *os.Root, name string, limit int64) ([]byte, error) {
+	f, _, err := openPrivateRegistryFile(ctx, root, name)
+	if err != nil {
+		return nil, err
 	}
 	defer func() { _ = f.Close() }()
 
-	fInfo, err := f.Stat()
-	if err != nil || !fInfo.Mode().IsRegular() || !os.SameFile(info, fInfo) {
-		return nil, fmt.Errorf("%w: private upload entry %s identity mismatch", domain.ErrForbidden, name)
-	}
 	data, truncated, err := readBoundedWithContext(ctx, f, limit)
 	if err != nil {
 		if ctx.Err() != nil {
@@ -468,6 +496,30 @@ func readPrivateRegistryFile(ctx context.Context, root *os.Root, name string, li
 		return nil, fmt.Errorf("%w: private upload entry %s exceeds size limit", domain.ErrForbidden, name)
 	}
 	return data, nil
+}
+
+func readPrivateUploadBlob(ctx context.Context, file *os.File, size int64) ([]byte, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	// Read one extra byte to detect growth after the file was opened, without
+	// dynamically expanding a buffer proportional to unverified input.
+	data := make([]byte, size+1)
+	for offset := 0; offset < int(size); {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		chunkEnd := min(offset+(32<<10), int(size))
+		n, err := io.ReadFull(file, data[offset:chunkEnd])
+		offset += n
+		if err != nil {
+			return nil, fmt.Errorf("%w: read private upload blob: %w", domain.ErrForbidden, err)
+		}
+	}
+	if n, err := file.Read(data[size:]); n != 0 || !errors.Is(err, io.EOF) {
+		return nil, fmt.Errorf("%w: upload blob size mismatch", domain.ErrForbidden)
+	}
+	return data[:size], nil
 }
 
 func validateAttachmentID(attachmentID string) error {

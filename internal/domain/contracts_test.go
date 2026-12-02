@@ -223,7 +223,7 @@ func (*stubWorkspace) ReadAuthorizedFile(context.Context, string, []domain.Proje
 func (*stubWorkspace) SaveUpload(context.Context, string, string, string, io.Reader) (domain.AttachmentRef, error) {
 	return domain.AttachmentRef{}, nil
 }
-func (*stubWorkspace) ResolveUpload(context.Context, string, string) (domain.AttachmentRef, []byte, error) {
+func (*stubWorkspace) ResolveUpload(context.Context, string, string, func(domain.AttachmentRef) (bool, error)) (domain.AttachmentRef, []byte, error) {
 	return domain.AttachmentRef{}, nil, nil
 }
 

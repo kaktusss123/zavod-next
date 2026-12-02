@@ -143,7 +143,16 @@ func (s *Session) SendInput(ctx context.Context, input domain.TurnInput, guard d
 		}
 	}
 
-	userInputs, err := buildUserInputs(input, s.spec.WorkspaceDir)
+	s.metaMu.RLock()
+	threadID := s.nativeSessionID
+	modelID := s.modelID
+	s.metaMu.RUnlock()
+
+	params := newTurnStartParams(s.spec, []userInput{}, threadID, input.TurnID, modelID)
+	budget, err := newInputFrameBudget("turn/start", params, s.cfg.MaxFrameBytes)
+	if err == nil {
+		params.Input, err = buildUserInputs(input, s.spec.WorkspaceDir, budget)
+	}
 	if err != nil {
 		return domain.DeliveryOutcome{
 			State:     domain.DeliveryStateNotSent,
@@ -151,13 +160,6 @@ func (s *Session) SendInput(ctx context.Context, input domain.TurnInput, guard d
 			Err:       err,
 		}
 	}
-
-	s.metaMu.RLock()
-	threadID := s.nativeSessionID
-	modelID := s.modelID
-	s.metaMu.RUnlock()
-
-	params := newTurnStartParams(s.spec, userInputs, threadID, input.TurnID, modelID)
 
 	seq, acquired := s.beginTurnLaunch(input.TurnID)
 	if !acquired {
@@ -214,20 +216,22 @@ func (s *Session) Steer(ctx context.Context, input domain.TurnInput, guard domai
 		}
 	}
 
-	userInputs, err := buildUserInputs(input, s.spec.WorkspaceDir)
+	params := turnSteerParams{
+		ThreadID:            s.NativeSessionID(),
+		ClientUserMessageID: guard.DeliveryAttemptID,
+		Input:               []userInput{},
+		ExpectedTurnID:      expectedTurnID,
+	}
+	budget, err := newInputFrameBudget("turn/steer", params, s.cfg.MaxFrameBytes)
+	if err == nil {
+		params.Input, err = buildUserInputs(input, s.spec.WorkspaceDir, budget)
+	}
 	if err != nil {
 		return domain.DeliveryOutcome{
 			State:     domain.DeliveryStateNotSent,
 			ErrorCode: classifyWriteErrCode(err),
 			Err:       err,
 		}
-	}
-
-	params := turnSteerParams{
-		ThreadID:            s.NativeSessionID(),
-		ClientUserMessageID: guard.DeliveryAttemptID,
-		Input:               userInputs,
-		ExpectedTurnID:      expectedTurnID,
 	}
 
 	res := tr.Call(ctx, "turn/steer", params, guard.BeforeWrite)

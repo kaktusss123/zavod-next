@@ -39,6 +39,7 @@ type Config struct {
 	AllowedEnvPrefixes []string
 	ExtraEnv           map[string]string
 	MaxFrameBytes      int
+	CloseOnFrameError  bool // Discard the connection after an unreadable incoming frame.
 	CloseGrace         time.Duration
 	signalGroup        func(int, syscall.Signal) error
 
@@ -94,11 +95,13 @@ type JsonRpcStdioTransport struct {
 	maxFrameBytes int
 	closeGrace    time.Duration
 
-	onNotification  func(method string, params json.RawMessage)
-	onServerRequest func(req IncomingRequest)
-	onFrameError    func(err error)
-	onStderr        func(line string)
-	onExit          func(err error)
+	onNotification    func(method string, params json.RawMessage)
+	onServerRequest   func(req IncomingRequest)
+	onFrameError      func(err error)
+	closeOnFrameError bool
+	frameErr          error // Written by readLoop, observed after ioWG.Wait.
+	onStderr          func(line string)
+	onExit            func(err error)
 
 	writeSem chan struct{}
 	closing  atomic.Bool
@@ -207,27 +210,28 @@ func Start(_ context.Context, cfg Config) (*JsonRpcStdioTransport, error) {
 	writeSem <- struct{}{}
 
 	t := &JsonRpcStdioTransport{
-		cmd:             cmd,
-		stdin:           stdin,
-		stdout:          stdout,
-		stderr:          stderr,
-		watchdog:        watchdog,
-		signalGroup:     signalGroup,
-		pid:             pid,
-		pgid:            pgid,
-		maxFrameBytes:   maxFrame,
-		closeGrace:      closeGrace,
-		onNotification:  cfg.OnNotification,
-		onServerRequest: cfg.OnServerRequest,
-		onFrameError:    cfg.OnFrameError,
-		onStderr:        cfg.OnStderr,
-		onExit:          cfg.OnExit,
-		writeSem:        writeSem,
-		closeCh:         make(chan struct{}),
-		pending:         make(map[string]chan rpcResponse),
-		doneCh:          make(chan struct{}),
-		closeRequests:   make(chan *closeAttempt, 1),
-		groupDone:       make(chan struct{}),
+		cmd:               cmd,
+		stdin:             stdin,
+		stdout:            stdout,
+		stderr:            stderr,
+		watchdog:          watchdog,
+		signalGroup:       signalGroup,
+		pid:               pid,
+		pgid:              pgid,
+		maxFrameBytes:     maxFrame,
+		closeGrace:        closeGrace,
+		onNotification:    cfg.OnNotification,
+		onServerRequest:   cfg.OnServerRequest,
+		onFrameError:      cfg.OnFrameError,
+		closeOnFrameError: cfg.CloseOnFrameError,
+		onStderr:          cfg.OnStderr,
+		onExit:            cfg.OnExit,
+		writeSem:          writeSem,
+		closeCh:           make(chan struct{}),
+		pending:           make(map[string]chan rpcResponse),
+		doneCh:            make(chan struct{}),
+		closeRequests:     make(chan *closeAttempt, 1),
+		groupDone:         make(chan struct{}),
 	}
 
 	// Run OnSpawned before the read loops can accept protocol messages.
@@ -401,20 +405,14 @@ func (t *JsonRpcStdioTransport) WriteFrame(ctx context.Context, frame []byte, be
 	return true, nil
 }
 
-// CheckRequestFrameSize checks the same JSON encoding as Call, with room for
-// the longest possible JSON-RPC request identifier and its terminating newline.
-func CheckRequestFrameSize(method string, params any, maxFrame int) error {
-	if maxFrame <= 0 {
-		maxFrame = DefaultMaxFrameBytes
-	}
+// RequestFrameSize measures the encoding used by Call, reserving room for
+// the longest JSON-RPC request identifier and its terminating newline.
+func RequestFrameSize(method string, params any) (int, error) {
 	raw, err := marshalRequest(-1<<63, method, params)
 	if err != nil {
-		return err
+		return 0, err
 	}
-	if len(raw)+1 > maxFrame {
-		return domain.ErrPayloadTooLarge
-	}
-	return nil
+	return len(raw) + 1, nil
 }
 
 func marshalRequest(id int64, method string, params any) ([]byte, error) {

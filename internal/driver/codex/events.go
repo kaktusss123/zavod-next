@@ -185,11 +185,12 @@ func (s *Session) handleFrameError(err error) {
 	if s.sink == nil || err == nil {
 		return
 	}
-	s.emitEvent(context.Background(), "root", "", domain.StreamEventKindTurn, domain.TurnEventPayload{
-		Kind:         domain.StreamEventKindTurn,
-		Status:       domain.TurnStatusFailed,
-		ErrorCode:    classifyWriteErrCode(err),
-		ErrorMessage: err.Error(),
+	// A discarded frame may carry the only turn completion or response. The
+	// transport closes the process, and OnProcessExit settles the active turn.
+	s.emitEvent(context.Background(), "root", "", domain.StreamEventKindMessage, domain.MessageEventPayload{
+		Kind: domain.StreamEventKindMessage,
+		Role: "system",
+		Text: "Unreadable Codex response: " + err.Error(),
 	})
 }
 

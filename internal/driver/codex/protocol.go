@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/kaktusss123/zavod-next/internal/domain"
+	"github.com/kaktusss123/zavod-next/internal/driver/transport"
 )
 
 // JSON-RPC request/response wire models matching codex-cli 0.166.0 app-server protocol.
@@ -278,78 +279,135 @@ type serverRequestThreadHint struct {
 	TurnID   string `json:"turnId"`
 }
 
-func buildUserInputs(input domain.TurnInput, workspaceDir string) ([]userInput, error) {
-	items := make([]userInput, 0, 1+len(input.Attachments))
+type inputFrameBudget struct {
+	remaining int
+	hasItems  bool
+}
+
+func newInputFrameBudget(method string, params any, limit int) (inputFrameBudget, error) {
+	if limit <= 0 {
+		limit = transport.DefaultMaxFrameBytes
+	}
+	size, err := transport.RequestFrameSize(method, params)
+	if err != nil {
+		return inputFrameBudget{}, err
+	}
+	if size > limit {
+		return inputFrameBudget{}, inputFrameTooLarge()
+	}
+	return inputFrameBudget{remaining: limit - size}, nil
+}
+
+func (b *inputFrameBudget) add(item userInput, base64Bytes int) error {
+	// Account for JSON escaping in text, path and data URL metadata. The
+	// base64 alphabet itself needs no JSON escaping.
+	if len(item.Text) > b.remaining || base64Bytes > b.remaining {
+		return inputFrameTooLarge()
+	}
+	raw, err := json.Marshal(item)
+	if err != nil {
+		return err
+	}
+	size := len(raw) + base64Bytes
+	if b.hasItems {
+		size++ // The array's brackets are already included in the envelope.
+	}
+	if size > b.remaining {
+		return inputFrameTooLarge()
+	}
+	b.remaining -= size
+	b.hasItems = true
+	return nil
+}
+
+func inputFrameTooLarge() error {
+	return fmt.Errorf("%w: message and attachments exceed the Codex request size limit; shorten the message or remove attachments", domain.ErrPayloadTooLarge)
+}
+
+func textUserInput(text string) userInput {
+	return userInput{Type: "text", Text: text}
+}
+
+func buildUserInputs(input domain.TurnInput, workspaceDir string, budget inputFrameBudget) ([]userInput, error) {
+	items := make([]userInput, 0)
 	if input.Text != "" || len(input.Attachments) == 0 {
-		items = append(items, userInput{
-			Type:         "text",
-			Text:         input.Text,
-			TextElements: []any{},
-		})
+		item := textUserInput(input.Text)
+		if err := budget.add(item, 0); err != nil {
+			return nil, err
+		}
+		items = append(items, item)
 	}
 
-	var root *os.Root
-	defer func() {
-		if root != nil {
-			_ = root.Close()
-		}
-	}()
-
 	for _, att := range input.Attachments {
-		if strings.HasPrefix(strings.ToLower(strings.TrimSpace(att.MimeType)), "image/") {
-			if att.RelativePath != "" {
-				if _, err := validateAttachmentRelativePath(att.RelativePath); err != nil {
-					return nil, err
-				}
-			}
-			if len(att.Data) > domain.MaxInlineImageBytes {
-				return nil, fmt.Errorf("%w: image attachments are limited to %d bytes", domain.ErrPayloadTooLarge, domain.MaxInlineImageBytes)
-			}
+		if att.IsImage() {
+			// The driver can also be called directly. Size the actual bytes
+			// and detected MIME type before building the full data URL.
+			detectedMime := http.DetectContentType(att.Data)
 			if len(att.Data) == 0 {
 				return nil, fmt.Errorf("%w: image attachment %q missing verified image bytes", domain.ErrForbidden, att.RelativePath)
 			}
-			detectedMime := http.DetectContentType(att.Data)
-			mediaType := strings.TrimSpace(strings.Split(detectedMime, ";")[0])
-			if !strings.HasPrefix(strings.ToLower(mediaType), "image/") {
+			if !strings.HasPrefix(detectedMime, "image/") {
 				return nil, fmt.Errorf("%w: image attachment %q content type %q is not an image", domain.ErrForbidden, att.RelativePath, detectedMime)
 			}
-			items = append(items, userInput{
-				Type: "image",
-				URL:  "data:" + mediaType + ";base64," + base64.StdEncoding.EncodeToString(att.Data),
-			})
-			continue
+			att.MimeType = detectedMime
+			att.SizeBytes = int64(len(att.Data))
 		}
-
-		if att.RelativePath == "" {
-			continue
-		}
-		cleaned, err := validateAttachmentRelativePath(att.RelativePath)
+		item, encodedSize, err := attachmentUserInput(att, workspaceDir)
 		if err != nil {
 			return nil, err
 		}
-		if workspaceDir == "" {
-			return nil, fmt.Errorf("%w: workspace directory required for attachment %q", domain.ErrForbidden, att.RelativePath)
+		if item.Type == "" {
+			continue
 		}
-		if root == nil {
-			opened, openErr := os.OpenRoot(workspaceDir)
-			if openErr != nil {
-				return nil, fmt.Errorf("%w: open workspace root: %w", domain.ErrForbidden, openErr)
-			}
-			root = opened
+		if err := budget.add(item, encodedSize); err != nil {
+			return nil, err
 		}
-		info, statErr := root.Stat(cleaned)
-		if statErr != nil || info.IsDir() {
-			return nil, fmt.Errorf("%w: attachment %q is not an accessible file inside uploads/", domain.ErrForbidden, att.RelativePath)
+		if encodedSize != 0 {
+			item.URL += base64.StdEncoding.EncodeToString(att.Data)
 		}
-
-		absPath := filepath.Join(workspaceDir, filepath.FromSlash(cleaned))
-		items = append(items, userInput{
-			Type:         "text",
-			Text:         "[Attachment: " + absPath + "]",
-			TextElements: []any{},
-		})
+		items = append(items, item)
 	}
 	return items, nil
+}
+
+func attachmentUserInput(att domain.AttachmentRef, workspaceDir string) (userInput, int, error) {
+	var cleaned string
+	if att.RelativePath != "" {
+		var err error
+		cleaned, err = validateAttachmentRelativePath(att.RelativePath)
+		if err != nil {
+			return userInput{}, 0, err
+		}
+	}
+
+	if att.IsImage() {
+		if att.SizeBytes > domain.MaxInlineImageBytes {
+			return userInput{}, 0, fmt.Errorf("%w: image attachments are limited to %d bytes", domain.ErrPayloadTooLarge, domain.MaxInlineImageBytes)
+		}
+		if att.SizeBytes <= 0 {
+			return userInput{}, 0, fmt.Errorf("%w: image attachment %q missing verified image bytes", domain.ErrForbidden, att.RelativePath)
+		}
+		return userInput{Type: "image", URL: "data:" + att.MimeType + ";base64,"},
+			base64.StdEncoding.EncodedLen(int(att.SizeBytes)), nil
+	}
+
+	if cleaned == "" {
+		return userInput{}, 0, nil
+	}
+	if workspaceDir == "" {
+		return userInput{}, 0, fmt.Errorf("%w: workspace directory required for attachment %q", domain.ErrForbidden, att.RelativePath)
+	}
+	root, err := os.OpenRoot(workspaceDir)
+	if err != nil {
+		return userInput{}, 0, fmt.Errorf("%w: open workspace root: %w", domain.ErrForbidden, err)
+	}
+	defer func() { _ = root.Close() }()
+	info, err := root.Stat(cleaned)
+	if err != nil || info.IsDir() {
+		return userInput{}, 0, fmt.Errorf("%w: attachment %q is not an accessible file inside uploads/", domain.ErrForbidden, att.RelativePath)
+	}
+	absPath := filepath.Join(workspaceDir, filepath.FromSlash(cleaned))
+	return textUserInput("[Attachment: " + absPath + "]"), 0, nil
 }
 
 func validateAttachmentRelativePath(raw string) (string, error) {

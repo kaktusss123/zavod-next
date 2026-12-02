@@ -2,6 +2,7 @@ package codex_test
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"os"
@@ -213,6 +214,25 @@ func handleFakeTurnStart(
 	writeFrame func(any),
 ) {
 	switch scenario {
+	case "malformed_frame", "oversized_frame":
+		writeFakeTurnStartResult(writeFrame, req.ID, "turn-1")
+		writeFakeTurnNotification(writeFrame, "turn/started", threadID, "turn-1", "inProgress")
+		if bytes.Contains(req.Params, []byte("active-turn")) {
+			for {
+				if _, err := os.Stat(releasePath); err == nil {
+					break
+				}
+				time.Sleep(10 * time.Millisecond)
+			}
+			frame := []byte("{broken json}\n")
+			if scenario == "oversized_frame" {
+				frame = append(bytes.Repeat([]byte("x"), transport.DefaultMaxFrameBytes), '\n')
+			}
+			_, _ = os.Stdout.Write(frame)
+		} else {
+			writeFakeTurnNotification(writeFrame, "turn/completed", threadID, "turn-1", "completed")
+		}
+
 	case "crash_after_turn_start":
 		if markerPath != "" {
 			_ = os.WriteFile(markerPath, []byte("received"), 0o600)

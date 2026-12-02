@@ -1101,16 +1101,29 @@ func (w *mockWorkspace) SaveUpload(_ context.Context, _, filename, mimeType stri
 	return ref, nil
 }
 
-func (w *mockWorkspace) ResolveUpload(ctx context.Context, sessionDir, attachmentID string) (domain.AttachmentRef, []byte, error) {
+func (w *mockWorkspace) ResolveUpload(ctx context.Context, sessionDir, attachmentID string, prepare func(domain.AttachmentRef) (bool, error)) (domain.AttachmentRef, []byte, error) {
 	w.resolveCalls.Add(1)
+	var rec mockUploadRecord
 	if w.resolveHook != nil {
-		return w.resolveHook(ctx, sessionDir, attachmentID)
+		ref, data, err := w.resolveHook(ctx, sessionDir, attachmentID)
+		if err != nil {
+			return domain.AttachmentRef{}, nil, err
+		}
+		rec = mockUploadRecord{ref: ref, data: data}
+	} else {
+		w.mu.Lock()
+		upload, ok := w.uploads[attachmentID]
+		w.mu.Unlock()
+		if !ok {
+			return domain.AttachmentRef{}, nil, domain.ErrForbidden
+		}
+		rec = upload
 	}
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	rec, ok := w.uploads[attachmentID]
-	if !ok {
-		return domain.AttachmentRef{}, nil, domain.ErrForbidden
+	if prepare != nil {
+		read, err := prepare(rec.ref)
+		if err != nil || !read {
+			return rec.ref, nil, err
+		}
 	}
 	return rec.ref, append([]byte(nil), rec.data...), nil
 }
