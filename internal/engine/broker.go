@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"sort"
 	"sync"
 
 	"github.com/kaktusss123/zavod-next/internal/domain"
@@ -129,13 +130,18 @@ func (b *EventBroker) activateShellSub(sub *shellSubscription, snap domain.Shell
 	}
 	pending := sub.pending
 	sub.pending = nil
+	sort.SliceStable(pending, func(i, j int) bool {
+		return pending[i].Seq < pending[j].Seq
+	})
 	for _, delta := range pending {
-		if delta.Seq <= sub.lastSeq {
+		if delta.Seq > 0 && delta.Seq <= sub.lastSeq {
 			continue
 		}
 		select {
 		case sub.events <- delta:
-			sub.lastSeq = delta.Seq
+			if delta.Seq > sub.lastSeq {
+				sub.lastSeq = delta.Seq
+			}
 		default:
 			b.closeShellSubLocked(sub)
 			return
@@ -207,13 +213,18 @@ func (b *EventBroker) activateSessionSub(sub *sessionSubscription, lastSeq int64
 	}
 	pending := sub.pending
 	sub.pending = nil
+	sort.SliceStable(pending, func(i, j int) bool {
+		return pending[i].Seq < pending[j].Seq
+	})
 	for _, ev := range pending {
-		if ev.Seq <= sub.lastSeq {
+		if ev.Seq > 0 && ev.Seq <= sub.lastSeq {
 			continue
 		}
 		select {
 		case sub.events <- ev:
-			sub.lastSeq = ev.Seq
+			if ev.Seq > sub.lastSeq {
+				sub.lastSeq = ev.Seq
+			}
 		default:
 			b.triggerBackpressureLocked(sub)
 			return

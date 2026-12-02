@@ -21,6 +21,7 @@ const (
 	defaultEventReplayLimit = 1000
 	defaultStopGraceTimeout = 5 * time.Second
 	defaultKillGraceTimeout = 500 * time.Millisecond
+	finalizationTimeout     = 10 * time.Second
 )
 
 // ProcessKiller terminates orphaned CLI process groups recorded in runtime_leases on startup recovery.
@@ -91,6 +92,10 @@ func (c Config) withDefaults() Config {
 // UnixProcessKiller terminates Unix process groups with SIGTERM -> grace -> SIGKILL.
 type UnixProcessKiller struct {
 	grace time.Duration
+	// IdentityFunc returns a stable OS process identity string for pid (or "" if the process
+	// does not exist or cannot be inspected). Defaults to defaultProcessIdentity on Linux;
+	// on non-Linux platforms callers such as cmd/zavod may inject a platform-specific helper.
+	IdentityFunc func(pid int) string
 }
 
 // NewUnixProcessKiller constructs a UnixProcessKiller with the given SIGTERM grace period.
@@ -98,15 +103,35 @@ func NewUnixProcessKiller(grace time.Duration) *UnixProcessKiller {
 	if grace <= 0 {
 		grace = defaultKillGraceTimeout
 	}
-	return &UnixProcessKiller{grace: grace}
+	return &UnixProcessKiller{
+		grace:        grace,
+		IdentityFunc: defaultProcessIdentity,
+	}
 }
 
 func (k *UnixProcessKiller) KillProcessGroup(ctx context.Context, lease domain.RuntimeLease) error {
-	target := -lease.PGID
-	if lease.PGID <= 0 {
-		if lease.PID <= 0 {
+	if lease.PID <= 0 && lease.PGID <= 0 {
+		return nil
+	}
+
+	if lease.ProcessIdentity != "" {
+		checkPID := lease.PID
+		if checkPID <= 0 {
+			checkPID = lease.PGID
+		}
+		identityFn := k.IdentityFunc
+		if identityFn == nil {
+			identityFn = defaultProcessIdentity
+		}
+		cur := identityFn(checkPID)
+		if cur == "" || cur != lease.ProcessIdentity {
+			// Process no longer exists or PID was reused by a different process; do not signal.
 			return nil
 		}
+	}
+
+	target := -lease.PGID
+	if lease.PGID <= 0 {
 		target = lease.PID
 	}
 

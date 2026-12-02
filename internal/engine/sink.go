@@ -54,13 +54,16 @@ func (s *driverSink) OnEvent(ctx context.Context, event domain.NewStreamEvent) e
 		event.CreatedAt = time.Now().UTC()
 	}
 
+	s.engine.commitPublishMu.Lock()
 	committed, err := s.engine.store.AppendEvents(ctx, s.sessionID, []domain.NewStreamEvent{event})
 	if err != nil {
+		s.engine.commitPublishMu.Unlock()
 		return err
 	}
 	for _, ev := range committed {
 		s.engine.broker.PublishSessionEvent(ev)
 	}
+	s.engine.commitPublishMu.Unlock()
 
 	if event.Kind == domain.StreamEventKindTurn && event.StreamID == rootStreamID(s.sessionID) {
 		s.handleRootTurnEvent(ctx, event.PayloadJSON)
@@ -88,9 +91,7 @@ func (s *driverSink) handleRootTurnEvent(ctx context.Context, raw json.RawMessag
 		}
 		s.rt.mu.Unlock()
 		if updateToRunning {
-			if updated, ev, err := s.engine.store.UpdateSessionRuntime(ctx, s.sessionID, domain.SessionStatusRunning, nil); err == nil {
-				s.engine.publishSessionAndShell(ctx, ev, &updated)
-			}
+			_, _, _ = s.engine.updateSessionRuntimeAndPublish(ctx, s.sessionID, domain.SessionStatusRunning, nil)
 		}
 
 	case domain.TurnStatusCompleted, domain.TurnStatusInterrupted, domain.TurnStatusFailed, domain.TurnStatusUncertain:
@@ -105,20 +106,17 @@ func (s *driverSink) handleRootTurnEvent(ctx context.Context, raw json.RawMessag
 		}
 
 		s.rt.mu.Lock()
-		applicable := !s.rt.deleted && (s.rt.activeLaunchID == s.launchAttemptID || (s.rt.activeLaunchID == 0 && s.rt.stopping))
+		applicable := !s.rt.deleted && !s.rt.stopping && s.rt.activeLaunchID == s.launchAttemptID
 		var shouldDispatch bool
 		if applicable {
 			s.rt.turnActive = false
-			s.rt.stopping = false
 			s.rt.status = nextStatus
 			shouldDispatch = !s.rt.queuePaused
 		}
 		s.rt.mu.Unlock()
 
 		if applicable {
-			if updated, ev, err := s.engine.store.UpdateSessionRuntime(ctx, s.sessionID, nextStatus, nil); err == nil {
-				s.engine.publishSessionAndShell(ctx, ev, &updated)
-			}
+			_, _, _ = s.engine.updateSessionRuntimeAndPublish(ctx, s.sessionID, nextStatus, nil)
 		}
 		if shouldDispatch {
 			s.engine.triggerQueueDispatch(s.sessionID)
@@ -140,8 +138,10 @@ func (s *driverSink) OnDialogOpen(ctx context.Context, dialog domain.Dialog) err
 		dialog.CreatedAt = time.Now().UTC()
 	}
 
+	s.engine.commitPublishMu.Lock()
 	ev, err := s.engine.store.OpenDialog(ctx, dialog)
 	if err != nil {
+		s.engine.commitPublishMu.Unlock()
 		return err
 	}
 
@@ -154,11 +154,10 @@ func (s *driverSink) OnDialogOpen(ctx context.Context, dialog domain.Dialog) err
 	s.rt.mu.Unlock()
 
 	s.engine.publishSessionAndShell(ctx, ev, nil)
+	s.engine.commitPublishMu.Unlock()
 
 	if shouldWait {
-		if updated, statusEv, uErr := s.engine.store.UpdateSessionRuntime(ctx, s.sessionID, domain.SessionStatusWaitingInput, nil); uErr == nil {
-			s.engine.publishSessionAndShell(ctx, statusEv, &updated)
-		}
+		_, _, _ = s.engine.updateSessionRuntimeAndPublish(ctx, s.sessionID, domain.SessionStatusWaitingInput, nil)
 	}
 	return nil
 }
@@ -168,8 +167,10 @@ func (s *driverSink) OnDialogCancel(ctx context.Context, requestID string) error
 		return nil
 	}
 
+	s.engine.commitPublishMu.Lock()
 	ev, err := s.engine.store.CancelDialog(ctx, requestID)
 	if err != nil {
+		s.engine.commitPublishMu.Unlock()
 		return err
 	}
 
@@ -190,38 +191,31 @@ func (s *driverSink) OnDialogCancel(ctx context.Context, requestID string) error
 	s.rt.mu.Unlock()
 
 	s.engine.publishSessionAndShell(ctx, ev, nil)
+	s.engine.commitPublishMu.Unlock()
 
 	if shouldUpdate {
-		if updated, statusEv, uErr := s.engine.store.UpdateSessionRuntime(ctx, s.sessionID, nextStatus, nil); uErr == nil {
-			s.engine.publishSessionAndShell(ctx, statusEv, &updated)
-		}
+		_, _, _ = s.engine.updateSessionRuntimeAndPublish(ctx, s.sessionID, nextStatus, nil)
 	}
 	return nil
 }
 
-func (s *driverSink) OnProcessExit(ctx context.Context, launchAttemptID int64, exitErr error) {
+func (s *driverSink) OnProcessExit(_ context.Context, launchAttemptID int64, exitErr error) {
 	if launchAttemptID <= 0 {
 		launchAttemptID = s.launchAttemptID
 	}
-	_ = s.engine.store.ClearRuntimeLease(context.Background(), s.sessionID, launchAttemptID)
 
 	s.rt.mu.Lock()
-	isCurrent := !s.rt.deleted && s.rt.activeLaunchID == launchAttemptID
+	isCurrent := !s.rt.deleted && !s.rt.stopping && s.rt.activeLaunchID == launchAttemptID
 	var nextStatus domain.SessionStatus
 	shouldUpdate := false
 	if isCurrent {
 		wasTurnActive := s.rt.turnActive
-		wasStopping := s.rt.stopping
 		s.rt.driverSession = nil
 		s.rt.activeLaunchID = 0
 		s.rt.sandboxRestartRequired = false
 		s.rt.turnActive = false
-		s.rt.stopping = false
 
 		switch {
-		case wasStopping:
-			nextStatus = domain.SessionStatusInterrupted
-			shouldUpdate = true
 		case exitErr != nil:
 			nextStatus = domain.SessionStatusError
 			shouldUpdate = true
@@ -235,9 +229,16 @@ func (s *driverSink) OnProcessExit(ctx context.Context, launchAttemptID int64, e
 	}
 	s.rt.mu.Unlock()
 
+	if !isCurrent {
+		// stopDriverAsync / DeleteSession / Shutdown owns lease cleanup and status transitions.
+		return
+	}
+
+	finCtx, cancelFin := newFinalizationContext()
+	defer cancelFin()
+	_ = s.engine.store.ClearRuntimeLease(finCtx, s.sessionID, launchAttemptID)
+
 	if shouldUpdate && !s.engine.isShuttingDown() {
-		if updated, ev, err := s.engine.store.UpdateSessionRuntime(ctx, s.sessionID, nextStatus, nil); err == nil {
-			s.engine.publishSessionAndShell(ctx, ev, &updated)
-		}
+		_, _, _ = s.engine.updateSessionRuntimeAndPublish(finCtx, s.sessionID, nextStatus, nil)
 	}
 }
