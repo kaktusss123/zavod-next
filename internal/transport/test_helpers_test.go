@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"net"
-	"net/http"
 	"net/http/httptest"
 	"path/filepath"
 	"sync"
@@ -223,64 +222,76 @@ func dialBrowserWS(t *testing.T, httpServer *httptest.Server) *websocket.Conn {
 	return conn
 }
 
-type smallWriteBufListener struct {
+type observedWSListener struct {
 	net.Listener
-	writeBufBytes int
+	accepted chan *observedWSConn
 }
 
-func (l *smallWriteBufListener) Accept() (net.Conn, error) {
+func (l *observedWSListener) Accept() (net.Conn, error) {
 	conn, err := l.Listener.Accept()
 	if err != nil {
 		return nil, err
 	}
-	if tc, ok := conn.(*net.TCPConn); ok {
-		_ = tc.SetWriteBuffer(l.writeBufBytes)
-	}
-	return conn, nil
+	observed := &observedWSConn{Conn: conn, hold: make(chan heldWSWrite, 1)}
+	l.accepted <- observed
+	return observed, nil
 }
 
-func newSmallWriteBufHTTPServer(t *testing.T, handler http.Handler, writeBufBytes int) *httptest.Server {
-	t.Helper()
-	srv := httptest.NewUnstartedServer(handler)
-	srv.Listener = &smallWriteBufListener{
-		Listener:      srv.Listener,
-		writeBufBytes: writeBufBytes,
-	}
-	srv.Start()
-	t.Cleanup(srv.Close)
-	return srv
+type observedWSConn struct {
+	net.Conn
+	hold chan heldWSWrite
 }
 
-func dialSlowBrowserWS(t *testing.T, httpServer *httptest.Server) *websocket.Conn {
-	t.Helper()
-	wsURL := "ws" + httpServer.URL[len("http"):] + "/api/ws"
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
+type heldWSWrite struct {
+	ctx     context.Context
+	started chan struct{}
+	release chan struct{}
+}
 
-	dialer := &net.Dialer{Timeout: 5 * time.Second}
-	tr := &http.Transport{
-		DialContext: func(dCtx context.Context, network, addr string) (net.Conn, error) {
-			nc, err := dialer.DialContext(dCtx, network, addr)
-			if err != nil {
-				return nil, err
-			}
-			if tc, ok := nc.(*net.TCPConn); ok {
-				_ = tc.SetReadBuffer(8 * 1024)
-			}
-			return nc, nil
-		},
+func (c *observedWSConn) Write(p []byte) (int, error) {
+	select {
+	case gate := <-c.hold:
+		close(gate.started)
+		select {
+		case <-gate.release:
+		case <-gate.ctx.Done():
+			return 0, gate.ctx.Err()
+		}
+	default:
 	}
-	t.Cleanup(tr.CloseIdleConnections)
+	return c.Conn.Write(p)
+}
 
-	conn, _, err := websocket.Dial(ctx, wsURL, &websocket.DialOptions{
-		HTTPClient: &http.Client{Transport: tr},
-	})
+type observedSessionEngine struct {
+	domain.EngineService
+	closed chan struct{}
+	mu     sync.Mutex
+	count  int
+}
+
+func (e *observedSessionEngine) SubscribeSession(ctx context.Context, sessionID, afterEpoch string, afterSeq int64) (domain.SessionSubscription, error) {
+	sub, err := e.EngineService.SubscribeSession(ctx, sessionID, afterEpoch, afterSeq)
 	if err != nil {
-		t.Fatalf("dial slow browser ws: %v", err)
+		return nil, err
 	}
-	conn.SetReadLimit(16 << 20)
-	t.Cleanup(func() { _ = conn.Close(websocket.StatusNormalClosure, "test done") })
-	return conn
+	e.mu.Lock()
+	e.count++
+	slow := e.count == 2
+	e.mu.Unlock()
+	if slow {
+		return &observedSessionSub{SessionSubscription: sub, closed: e.closed}, nil
+	}
+	return sub, nil
+}
+
+type observedSessionSub struct {
+	domain.SessionSubscription
+	closed chan struct{}
+}
+
+func (s *observedSessionSub) Close() {
+	s.SessionSubscription.Close()
+	close(s.closed)
 }
 
 func waitHubPeerOnline(t *testing.T, hub *peer.Hub, nodeID string) {

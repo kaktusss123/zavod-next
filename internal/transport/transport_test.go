@@ -547,9 +547,10 @@ func TestHubToPeerErrorSemantics503Vs502(t *testing.T) {
 // a stalled slow client is closed by backpressure without blocking or stalling a fast client.
 func TestSlowBrowserWSBackpressureDoesNotBlockFastClient(t *testing.T) {
 	node := newTestNode(t, "local-node", "Local", domain.NodeRoleLocal)
+	engine := &observedSessionEngine{EngineService: node.engine, closed: make(chan struct{})}
 
 	srv, err := transport.NewServer(transport.Config{
-		Engine:           node.engine,
+		Engine:           engine,
 		AuthStore:        node.store,
 		WSSendBufferSize: 4,
 		WSWriteTimeout:   5 * time.Second,
@@ -559,7 +560,11 @@ func TestSlowBrowserWSBackpressureDoesNotBlockFastClient(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = srv.Close() })
 
-	httpSrv := newSmallWriteBufHTTPServer(t, srv, 8*1024)
+	httpSrv := httptest.NewUnstartedServer(srv)
+	listener := &observedWSListener{Listener: httpSrv.Listener, accepted: make(chan *observedWSConn, 2)}
+	httpSrv.Listener = listener
+	httpSrv.Start()
+	t.Cleanup(httpSrv.Close)
 
 	created, err := node.engine.CreateSession(context.Background(), domain.CreateSessionCmd{
 		CommandID: "cmd-bp-sess",
@@ -577,7 +582,9 @@ func TestSlowBrowserWSBackpressureDoesNotBlockFastClient(t *testing.T) {
 	}
 
 	fastWS := dialBrowserWS(t, httpSrv)
-	slowWS := dialSlowBrowserWS(t, httpSrv)
+	<-listener.accepted
+	slowWS := dialBrowserWS(t, httpSrv)
+	slowConn := <-listener.accepted
 
 	var subFast, subSlow api.WSClientFrame
 	_ = subFast.FromSubscribeSessionFrame(api.SubscribeSessionFrame{
@@ -592,20 +599,21 @@ func TestSlowBrowserWSBackpressureDoesNotBlockFastClient(t *testing.T) {
 		NodeId:    "local",
 		SessionId: sessionID,
 	})
-	writeWSClientFrame(t, fastWS, subFast)
-	writeWSClientFrame(t, slowWS, subSlow)
-
-	// Drain initial snapshot on both fast and slow clients.
-	initCtx, cancelInit := context.WithTimeout(context.Background(), 5*time.Second)
+	// Subscribe in order so the recorder observes the slow subscription's Close.
+	initCtx, cancelInit := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancelInit()
+	writeWSClientFrame(t, fastWS, subFast)
 	if disc, _, err := readWSServerFrame(initCtx, fastWS); err != nil || disc != "session.snapshot" {
 		t.Fatalf("fast initial snapshot: disc=%q err=%v", disc, err)
 	}
+	writeWSClientFrame(t, slowWS, subSlow)
 	if disc, _, err := readWSServerFrame(initCtx, slowWS); err != nil || disc != "session.snapshot" {
 		t.Fatalf("slow initial snapshot: disc=%q err=%v", disc, err)
 	}
 
 	// Fast client continuously reads frames.
+	const burstSize = 8
+	fastGotBurst := make(chan struct{}, burstSize)
 	fastGotMarker := make(chan struct{})
 	fastErrCh := make(chan error, 1)
 	fastCtx, cancelFast := context.WithCancel(context.Background())
@@ -620,7 +628,14 @@ func TestSlowBrowserWSBackpressureDoesNotBlockFastClient(t *testing.T) {
 			if disc == "session.events" {
 				ef, _ := frame.AsSessionEventsFrame()
 				for _, ev := range ef.Events {
-					if qp, err := ev.Payload.AsQueueEventPayload(); err == nil && qp.Message != nil && qp.Message.Text == "FINAL_MARKER" {
+					qp, err := ev.Payload.AsQueueEventPayload()
+					if err != nil || qp.Message == nil {
+						continue
+					}
+					switch qp.Message.Text {
+					case "queued input":
+						fastGotBurst <- struct{}{}
+					case "FINAL_MARKER":
 						close(fastGotMarker)
 						return
 					}
@@ -629,22 +644,40 @@ func TestSlowBrowserWSBackpressureDoesNotBlockFastClient(t *testing.T) {
 		}
 	}()
 
-	// Slow client intentionally stops reading while a burst saturates its TCP buffer + 4-slot queue.
-	bigPayload := strings.Repeat("X", 32*1024)
-	for i := 0; i < 30; i++ {
-		_, err := node.engine.SubmitInput(context.Background(), domain.SubmitInputCmd{
-			CommandID: "cmd-burst-" + time.Now().Format("150405.000000000") + "-" + string(rune('a'+(i%26))),
+	// Keep one write blocked until the slow client's queue overflows and the fast
+	// client receives its marker. This does not depend on filling TCP buffers.
+	burstCtx, cancelBurst := context.WithTimeout(t.Context(), 4*time.Second)
+	defer cancelBurst()
+	gate := heldWSWrite{ctx: burstCtx, started: make(chan struct{}), release: make(chan struct{})}
+	slowConn.hold <- gate
+	for i := range burstSize {
+		_, err := node.engine.SubmitInput(burstCtx, domain.SubmitInputCmd{
+			CommandID: "cmd-burst-" + string(rune('a'+i)),
 			SessionID: sessionID,
 			Mode:      domain.InputModeQueue,
-			Text:      bigPayload,
+			Text:      "queued input",
 		})
 		if err != nil {
 			t.Fatalf("burst SubmitInput %d: %v", i, err)
 		}
+		if i == 0 {
+			select {
+			case <-gate.started:
+			case <-burstCtx.Done():
+				t.Fatalf("wait for slow client's blocked write: %v", burstCtx.Err())
+			}
+		}
+		select {
+		case <-fastGotBurst:
+		case err := <-fastErrCh:
+			t.Fatalf("fast client failed during burst: %v", err)
+		case <-burstCtx.Done():
+			t.Fatalf("fast client stalled during burst: %v", burstCtx.Err())
+		}
 	}
 
 	// Publish final marker after burst -> fast client MUST receive it without blocking.
-	if _, err := node.engine.SubmitInput(context.Background(), domain.SubmitInputCmd{
+	if _, err := node.engine.SubmitInput(burstCtx, domain.SubmitInputCmd{
 		CommandID: "cmd-final-marker",
 		SessionID: sessionID,
 		Mode:      domain.InputModeQueue,
@@ -657,9 +690,15 @@ func TestSlowBrowserWSBackpressureDoesNotBlockFastClient(t *testing.T) {
 	case <-fastGotMarker:
 	case err := <-fastErrCh:
 		t.Fatalf("fast client unexpectedly failed: %v", err)
-	case <-time.After(5 * time.Second):
-		t.Fatal("fast client stalled or missed final marker")
+	case <-burstCtx.Done():
+		t.Fatalf("fast client stalled or missed final marker: %v", burstCtx.Err())
 	}
+	select {
+	case <-engine.closed:
+	case <-burstCtx.Done():
+		t.Fatalf("slow subscription did not hit backpressure: %v", burstCtx.Err())
+	}
+	close(gate.release)
 
 	// Slow client MUST receive explicit backpressure notification and server-side
 	// StatusPolicyViolation close frame with reason "backpressure" (NOT test context timeout).
