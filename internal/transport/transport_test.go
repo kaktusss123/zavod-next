@@ -773,6 +773,10 @@ func TestPairingInviteJoinConnectRevoke401(t *testing.T) {
 		t.Fatalf("WaitConnected: %v", err)
 	}
 	waitHubPeerOnline(t, hubSrv.PeerHub, "work-mac")
+	workInfo, err := workNode.engine.NodeInfo(t.Context())
+	if err != nil {
+		t.Fatalf("read work-mac epoch: %v", err)
+	}
 
 	// Wait for the browser to subscribe before revoking the peer. The WebSocket
 	// upgrade alone does not mean the browser will receive the offline event.
@@ -787,23 +791,20 @@ func TestPairingInviteJoinConnectRevoke401(t *testing.T) {
 	writeWSClientFrame(t, browserWS, subShellFrame)
 	shellCtx, cancelShell := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancelShell()
-	var workOnline, workShell bool
-	for !workOnline || !workShell {
+	for {
 		disc, frame, err := readWSServerFrame(shellCtx, browserWS)
 		if err != nil {
-			t.Fatalf("wait for work-mac shell (online=%t, snapshot=%t): %v", workOnline, workShell, err)
+			t.Fatalf("wait for work-mac shell in epoch %q: %v", workInfo.NodeEpoch, err)
 		}
-		switch disc {
-		case "node.status":
-			status, _ := frame.AsNodeStatusFrame()
-			if status.NodeId == "work-mac" {
-				workOnline = status.State == api.NodeStateOnline
-			}
-		case "shell.snapshot":
-			snapshot, _ := frame.AsShellSnapshotFrame()
-			if snapshot.NodeId == "work-mac" {
-				workShell = true
-			}
+		if disc != "shell.snapshot" {
+			continue
+		}
+		snapshot, err := frame.AsShellSnapshotFrame()
+		if err != nil {
+			t.Fatalf("decode shell snapshot: %v", err)
+		}
+		if snapshot.NodeId == "work-mac" && snapshot.NodeEpoch == workInfo.NodeEpoch {
+			break
 		}
 	}
 
