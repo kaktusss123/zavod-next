@@ -420,6 +420,8 @@ func TestDeleteSessionLeaseClearedOnlyAfterConfirmedClose(t *testing.T) {
 	t.Run("close_error_preserves_lease", func(t *testing.T) {
 		store := newMockStore("node-1", "epoch-1")
 		closeCalled := make(chan struct{})
+		signalClose := sync.OnceFunc(func() { close(closeCalled) })
+		closeErr := errors.New("still alive")
 		drv := &mockDriver{
 			name: "codex",
 			caps: domain.Capabilities{Harness: "codex"},
@@ -432,8 +434,8 @@ func TestDeleteSessionLeaseClearedOnlyAfterConfirmedClose(t *testing.T) {
 					return nil, err
 				}
 				ds.closeHook = func(context.Context) error {
-					close(closeCalled)
-					return errors.New("still alive")
+					signalClose()
+					return closeErr
 				}
 				return ds, nil
 			},
@@ -465,8 +467,8 @@ func TestDeleteSessionLeaseClearedOnlyAfterConfirmedClose(t *testing.T) {
 			t.Fatalf("DeleteSession: %v", err)
 		}
 		<-closeCalled
-		if err := eng.Shutdown(context.Background()); err != nil {
-			t.Fatalf("Shutdown: %v", err)
+		if err := eng.Shutdown(context.Background()); !errors.Is(err, closeErr) {
+			t.Fatalf("Shutdown = %v, want %v", err, closeErr)
 		}
 
 		leases, _ := store.ListStaleLeases(context.Background())

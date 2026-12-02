@@ -103,6 +103,7 @@ func (e *Engine) ensureDriverSession(ctx context.Context, rt *sessionRuntime, se
 			cancelFin()
 		}
 
+		e.forgetDeletedRuntime(rt)
 		e.commitPublishMu.Unlock()
 		if shouldDispatch {
 			e.triggerQueueDispatch(sess.ID)
@@ -473,6 +474,7 @@ func (e *Engine) stopDriverAsync(sessionID string, rt *sessionRuntime, ds domain
 		rt.stopDone = nil
 	}
 	rt.mu.Unlock()
+	e.forgetDeletedRuntime(rt)
 	close(stopDone)
 	e.commitPublishMu.Unlock()
 

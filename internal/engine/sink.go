@@ -274,6 +274,7 @@ func (s *driverSink) OnProcessExit(_ context.Context, launchAttemptID int64, exi
 	}
 
 	leaseErr := s.engine.store.ClearRuntimeLease(finCtx, s.sessionID, launchAttemptID)
+	s.engine.forgetDeletedRuntime(s.rt)
 	if leaseErr == nil && exitedTurnID != "" {
 		s.recordExitedTurn(finCtx, exitedTurnID, nextStatus, exitErr)
 	}

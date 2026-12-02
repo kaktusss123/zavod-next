@@ -87,8 +87,9 @@ type Engine struct {
 	// Lock hierarchy: commitPublishMu -> sessionsMu -> rt.mu -> metaMu -> stateMu -> broker.mu.
 	commitPublishMu sync.Mutex
 
-	sessionsMu sync.Mutex
-	sessions   map[string]*sessionRuntime
+	sessionsMu      sync.Mutex
+	sessions        map[string]*sessionRuntime
+	deletedRuntimes map[*sessionRuntime]struct{} // Process cleanup outlives the session row.
 
 	inputIntakeMu sync.Mutex
 	inputIntakes  map[inputIntakeKey]chan struct{}
@@ -118,16 +119,17 @@ func New(cfg Config) (*Engine, error) {
 
 	baseCtx, baseCancel := context.WithCancel(context.Background())
 	return &Engine{
-		cfg:          cfg,
-		store:        cfg.Store,
-		workspace:    cfg.Workspace,
-		drivers:      drivers,
-		killer:       cfg.ProcessKiller,
-		broker:       NewEventBroker(cfg.ShellSubscriberBuffer, cfg.SessionSubscriberBuffer),
-		sessions:     make(map[string]*sessionRuntime),
-		inputIntakes: make(map[inputIntakeKey]chan struct{}),
-		baseCtx:      baseCtx,
-		baseCancel:   baseCancel,
+		cfg:             cfg,
+		store:           cfg.Store,
+		workspace:       cfg.Workspace,
+		drivers:         drivers,
+		killer:          cfg.ProcessKiller,
+		broker:          NewEventBroker(cfg.ShellSubscriberBuffer, cfg.SessionSubscriberBuffer),
+		sessions:        make(map[string]*sessionRuntime),
+		deletedRuntimes: make(map[*sessionRuntime]struct{}),
+		inputIntakes:    make(map[inputIntakeKey]chan struct{}),
+		baseCtx:         baseCtx,
+		baseCancel:      baseCancel,
 	}, nil
 }
 
@@ -174,19 +176,63 @@ func (e *Engine) Shutdown(ctx context.Context) error {
 
 	e.baseCancel()
 
-	type activeProc struct {
-		rt        *sessionRuntime
-		launchID  int64
-		ds        domain.DriverSession
-		wasActive bool
-	}
-
 	e.sessionsMu.Lock()
 	runtimes := make([]*sessionRuntime, 0, len(e.sessions))
 	for _, rt := range e.sessions {
 		runtimes = append(runtimes, rt)
 	}
 	e.sessionsMu.Unlock()
+
+	firstErr := e.closeShutdownProcesses(ctx, runtimes)
+
+	done := make(chan struct{})
+	go func() {
+		e.wg.Wait()
+		close(done)
+	}()
+
+	select {
+	case <-done:
+		// A Delete may have handed its process to the launch or stop worker.
+		// Retry any still-unconfirmed closes once that worker has finished.
+		e.sessionsMu.Lock()
+		deleted := make([]*sessionRuntime, 0, len(e.deletedRuntimes))
+		for rt := range e.deletedRuntimes {
+			deleted = append(deleted, rt)
+		}
+		e.sessionsMu.Unlock()
+
+		if err := e.closeShutdownProcesses(ctx, deleted); firstErr == nil {
+			firstErr = err
+		}
+		if firstErr == nil {
+			for _, rt := range append(runtimes, deleted...) {
+				rt.mu.Lock()
+				unconfirmed, launchID := rt.unconfirmedExit, rt.unconfirmedLaunchID
+				rt.mu.Unlock()
+				if unconfirmed {
+					firstErr = fmt.Errorf("%w: session %s launch %d exit unconfirmed", domain.ErrCloseFailed, rt.sessionID, launchID)
+					break
+				}
+			}
+		}
+	case <-ctx.Done():
+		if firstErr == nil {
+			firstErr = ctx.Err()
+		}
+	}
+
+	e.broker.CloseAll()
+	return firstErr
+}
+
+func (e *Engine) closeShutdownProcesses(ctx context.Context, runtimes []*sessionRuntime) error {
+	type activeProc struct {
+		rt        *sessionRuntime
+		launchID  int64
+		ds        domain.DriverSession
+		wasActive bool
+	}
 
 	var procs []activeProc
 	for _, rt := range runtimes {
@@ -241,11 +287,14 @@ func (e *Engine) Shutdown(ctx context.Context) error {
 			}
 			proc.rt.mu.Unlock()
 			if confirmed && proc.launchID > 0 {
-				_ = e.store.ClearRuntimeLease(ctx, proc.rt.sessionID, proc.launchID)
+				finCtx, cancelFin := newFinalizationContext()
+				_ = e.store.ClearRuntimeLease(finCtx, proc.rt.sessionID, proc.launchID)
+				cancelFin()
 			}
 			if proc.wasActive {
 				_, _, _ = e.updateSessionRuntimeLocked(ctx, proc.rt.sessionID, domain.SessionStatusInterrupted)
 			}
+			e.forgetDeletedRuntime(proc.rt)
 			e.commitPublishMu.Unlock()
 
 			if !confirmed {
@@ -258,33 +307,6 @@ func (e *Engine) Shutdown(ctx context.Context) error {
 		}(p)
 	}
 	closeWG.Wait()
-
-	done := make(chan struct{})
-	go func() {
-		e.wg.Wait()
-		close(done)
-	}()
-
-	select {
-	case <-done:
-		if firstErr == nil {
-			for _, rt := range runtimes {
-				rt.mu.Lock()
-				unconfirmed, launchID := rt.unconfirmedExit, rt.unconfirmedLaunchID
-				rt.mu.Unlock()
-				if unconfirmed {
-					firstErr = fmt.Errorf("%w: session %s launch %d exit unconfirmed", domain.ErrCloseFailed, rt.sessionID, launchID)
-					break
-				}
-			}
-		}
-	case <-ctx.Done():
-		if firstErr == nil {
-			firstErr = ctx.Err()
-		}
-	}
-
-	e.broker.CloseAll()
 	return firstErr
 }
 

@@ -134,17 +134,12 @@ func (e *Engine) DeleteSession(ctx context.Context, sessionID string) error {
 		return err
 	}
 
-	e.sessionsMu.Lock()
-	rt, ok := e.sessions[sessionID]
-	if ok {
-		delete(e.sessions, sessionID)
-	}
-	e.sessionsMu.Unlock()
-
 	var ds domain.DriverSession
 	var oldLaunchID int64
 	var stopDone chan struct{}
-	if ok {
+	e.sessionsMu.Lock()
+	rt := e.sessions[sessionID]
+	if rt != nil {
 		rt.mu.Lock()
 		oldLaunchID = rt.activeLaunchID
 		ds = rt.driverSession
@@ -154,7 +149,6 @@ func (e *Engine) DeleteSession(ctx context.Context, sessionID string) error {
 			rt.unconfirmedDS = nil
 		}
 		rt.deleted = true
-		rt.stopping = true
 		rt.activeLaunchID = 0
 		rt.driverSession = nil
 		rt.turnActive = false
@@ -164,8 +158,14 @@ func (e *Engine) DeleteSession(ctx context.Context, sessionID string) error {
 			stopDone = make(chan struct{})
 			rt.stopDone = stopDone
 		}
+		rt.stopping = rt.stopDone != nil
+		if rt.hasPendingProcessCleanupLocked() {
+			e.deletedRuntimes[rt] = struct{}{}
+		}
+		delete(e.sessions, sessionID)
 		rt.mu.Unlock()
 	}
+	e.sessionsMu.Unlock()
 
 	if res.Deleted {
 		e.broker.CloseSessionSubscribers(sessionID)
@@ -190,4 +190,22 @@ func (e *Engine) DeleteSession(ctx context.Context, sessionID string) error {
 
 	e.commitPublishMu.Unlock()
 	return nil
+}
+
+func (rt *sessionRuntime) hasPendingProcessCleanupLocked() bool {
+	return rt.launching || rt.stopDone != nil || rt.unconfirmedExit
+}
+
+// forgetDeletedRuntime drops a deleted session's runtime after its last process
+// owner has finished. The caller holds commitPublishMu.
+func (e *Engine) forgetDeletedRuntime(rt *sessionRuntime) {
+	e.sessionsMu.Lock()
+	defer e.sessionsMu.Unlock()
+	if _, tracked := e.deletedRuntimes[rt]; tracked {
+		rt.mu.Lock()
+		if !rt.hasPendingProcessCleanupLocked() {
+			delete(e.deletedRuntimes, rt)
+		}
+		rt.mu.Unlock()
+	}
 }
