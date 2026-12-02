@@ -6,7 +6,9 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
+	"os"
 	"syscall"
 	"time"
 
@@ -21,6 +23,7 @@ const (
 	defaultEventReplayLimit = 1000
 	defaultStopGraceTimeout = 5 * time.Second
 	defaultKillGraceTimeout = 500 * time.Millisecond
+	sigkillConfirmTimeout   = 2 * time.Second
 	finalizationTimeout     = 10 * time.Second
 )
 
@@ -92,10 +95,10 @@ func (c Config) withDefaults() Config {
 // UnixProcessKiller terminates Unix process groups with SIGTERM -> grace -> SIGKILL.
 type UnixProcessKiller struct {
 	grace time.Duration
-	// IdentityFunc returns a stable OS process identity string for pid (or "" if the process
-	// does not exist or cannot be inspected). Defaults to defaultProcessIdentity on Linux;
-	// on non-Linux platforms callers such as cmd/zavod may inject a platform-specific helper.
-	IdentityFunc func(pid int) string
+	// IdentityFunc inspects the OS process identity for pid.
+	// It returns ("", os.ErrNotExist) when the process is confirmed gone or a zombie,
+	// or a non-nil error if process identity cannot be inspected.
+	IdentityFunc func(pid int) (string, error)
 }
 
 // NewUnixProcessKiller constructs a UnixProcessKiller with the given SIGTERM grace period.
@@ -105,7 +108,7 @@ func NewUnixProcessKiller(grace time.Duration) *UnixProcessKiller {
 	}
 	return &UnixProcessKiller{
 		grace:        grace,
-		IdentityFunc: defaultProcessIdentity,
+		IdentityFunc: defaultInspectProcessIdentity,
 	}
 }
 
@@ -114,25 +117,45 @@ func (k *UnixProcessKiller) KillProcessGroup(ctx context.Context, lease domain.R
 		return nil
 	}
 
-	if lease.ProcessIdentity != "" {
-		checkPID := lease.PID
-		if checkPID <= 0 {
-			checkPID = lease.PGID
-		}
-		identityFn := k.IdentityFunc
-		if identityFn == nil {
-			identityFn = defaultProcessIdentity
-		}
-		cur := identityFn(checkPID)
-		if cur == "" || cur != lease.ProcessIdentity {
-			// Process no longer exists or PID was reused by a different process; do not signal.
-			return nil
-		}
-	}
-
 	target := -lease.PGID
 	if lease.PGID <= 0 {
 		target = lease.PID
+	}
+
+	if lease.ProcessIdentity == "" {
+		if err := syscall.Kill(target, 0); errors.Is(err, syscall.ESRCH) {
+			return nil
+		}
+		return fmt.Errorf("unverified runtime lease (session=%s launch=%d pid=%d pgid=%d) still alive without process identity",
+			lease.SessionID, lease.LaunchAttemptID, lease.PID, lease.PGID)
+	}
+
+	checkPID := lease.PID
+	if checkPID <= 0 {
+		checkPID = lease.PGID
+	}
+	identityFn := k.IdentityFunc
+	if identityFn == nil {
+		identityFn = defaultInspectProcessIdentity
+	}
+
+	cur, err := identityFn(checkPID)
+	switch {
+	case err == nil && cur == lease.ProcessIdentity:
+		// Confirmed identity match: proceed with SIGTERM -> grace -> SIGKILL.
+	case err == nil && cur != lease.ProcessIdentity:
+		if probeErr := syscall.Kill(target, 0); errors.Is(probeErr, syscall.ESRCH) {
+			return nil
+		}
+		return fmt.Errorf("runtime lease pid=%d identity mismatch (have %q, want %q) while target=%d is alive",
+			checkPID, cur, lease.ProcessIdentity, target)
+	case errors.Is(err, os.ErrNotExist):
+		if probeErr := syscall.Kill(target, 0); errors.Is(probeErr, syscall.ESRCH) {
+			return nil
+		}
+		return fmt.Errorf("leader pid=%d exited while pgid=%d still has live members", checkPID, lease.PGID)
+	default:
+		return fmt.Errorf("inspect process identity for pid=%d: %w", checkPID, err)
 	}
 
 	if err := syscall.Kill(target, syscall.SIGTERM); err != nil {
@@ -157,10 +180,38 @@ func (k *UnixProcessKiller) KillProcessGroup(ctx context.Context, lease domain.R
 			_ = syscall.Kill(target, syscall.SIGKILL)
 			return ctx.Err()
 		case <-deadline.C:
-			if err := syscall.Kill(target, syscall.SIGKILL); err != nil && !errors.Is(err, syscall.ESRCH) {
+			if err := syscall.Kill(target, syscall.SIGKILL); err != nil {
+				if errors.Is(err, syscall.ESRCH) {
+					return nil
+				}
 				return err
 			}
-			return nil
+			return waitProcessGroupGone(ctx, target, sigkillConfirmTimeout)
+		case <-ticker.C:
+			if err := syscall.Kill(target, 0); errors.Is(err, syscall.ESRCH) {
+				return nil
+			}
+		}
+	}
+}
+
+func waitProcessGroupGone(ctx context.Context, target int, timeout time.Duration) error {
+	if err := syscall.Kill(target, 0); errors.Is(err, syscall.ESRCH) {
+		return nil
+	}
+	deadline := time.NewTimer(timeout)
+	defer deadline.Stop()
+	ticker := time.NewTicker(10 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-deadline.C:
+			if err := syscall.Kill(target, 0); errors.Is(err, syscall.ESRCH) {
+				return nil
+			}
+			return fmt.Errorf("process target %d still alive after SIGKILL", target)
 		case <-ticker.C:
 			if err := syscall.Kill(target, 0); errors.Is(err, syscall.ESRCH) {
 				return nil

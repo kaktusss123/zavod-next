@@ -42,9 +42,9 @@ func emitTurnCompleted(t *testing.T, sink domain.DriverEventSink, sessionID stri
 	}
 }
 
-// TestBeforeWriteGuardBlocksStdinOnStop verifies F1.2:
-// holding mockDriver.SendInput before guard.BeforeWrite, calling StopSession, then releasing the driver
-// produces 0 stdin writes and finalizes the delivery attempt as not_sent.
+// TestBeforeWriteGuardBlocksStdinOnStop verifies that holding mockDriver.SendInput before
+// guard.BeforeWrite, calling StopSession, then releasing the driver produces 0 stdin writes
+// and finalizes the delivery attempt as not_sent.
 func TestBeforeWriteGuardBlocksStdinOnStop(t *testing.T) {
 	store := newMockStore("node-1", "epoch-1")
 	ws := &mockWorkspace{}
@@ -251,9 +251,8 @@ func TestStopSessionNonBlockingUnderBlockedDriver(t *testing.T) {
 	}
 }
 
-// TestResumeVsDeleteAndStopInOnSpawnedWindow verifies F1.1:
-// when StopSession or DeleteSession races during Start/onSpawned, onSpawned returns ErrLaunchSuperseded
-// and the late child process receives Close().
+// TestResumeVsDeleteAndStopInOnSpawnedWindow verifies that when StopSession or DeleteSession
+// races during Start/onSpawned, onSpawned returns ErrLaunchSuperseded and the late child receives Close().
 func TestResumeVsDeleteAndStopInOnSpawnedWindow(t *testing.T) {
 	cases := []struct {
 		name   string

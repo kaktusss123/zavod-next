@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -32,6 +33,11 @@ func (e *Engine) ensureDriverSession(ctx context.Context, rt *sessionRuntime, se
 			case <-ctx.Done():
 				return nil, 0, ctx.Err()
 			}
+		}
+		if rt.unconfirmedExit {
+			unconfirmedLaunchID := rt.unconfirmedLaunchID
+			rt.mu.Unlock()
+			return nil, 0, fmt.Errorf("%w: previous process exit unconfirmed (launch=%d)", domain.ErrConflict, unconfirmedLaunchID)
 		}
 		if rt.stopping {
 			rt.mu.Unlock()
@@ -64,11 +70,14 @@ func (e *Engine) ensureDriverSession(ctx context.Context, rt *sessionRuntime, se
 		rt.mu.Lock()
 		rt.launching = false
 		rt.launchDone = nil
-		// If StopSession arrived while launching and no driver session attached, finish stopping cleanly.
-		finishStop := err != nil && rt.stopping && rt.driverSession == nil && rt.activeLaunchID == 0 && !rt.deleted
+		// If StopSession arrived while launching and no driver session attached, finish stopping cleanly,
+		// unless launch failed with an unconfirmed exit (which owns Error status and blocks new launches).
+		finishStop := err != nil && rt.stopping && rt.driverSession == nil && rt.activeLaunchID == 0 && !rt.deleted && !rt.unconfirmedExit
 		if finishStop {
 			rt.stopping = false
 			rt.status = domain.SessionStatusInterrupted
+		} else if err != nil && rt.unconfirmedExit {
+			rt.stopping = false
 		}
 		rt.mu.Unlock()
 		close(launchDone)
@@ -173,7 +182,21 @@ func (e *Engine) launchDriverSession(ctx context.Context, rt *sessionRuntime, se
 			closeErr = ds.Close(closeCtx)
 			cancelClose()
 		}
-		if closeErr == nil {
+		switch {
+		case closeErr != nil:
+			e.cfg.Logger.Warn("driver close failed after start error; keeping runtime lease",
+				"sessionId", res.SessionID, "launchId", res.LaunchAttemptID, "err", closeErr)
+			e.markUnconfirmedExit(rt, res.LaunchAttemptID, ds)
+		case ds == nil && errors.Is(err, domain.ErrCloseFailed):
+			e.cfg.Logger.Warn("driver start returned ErrCloseFailed; keeping runtime lease",
+				"sessionId", res.SessionID, "launchId", res.LaunchAttemptID, "err", err)
+			e.markUnconfirmedExit(rt, res.LaunchAttemptID, nil)
+		default:
+			rt.mu.Lock()
+			if rt.activeLaunchID == res.LaunchAttemptID {
+				rt.activeLaunchID = 0
+			}
+			rt.mu.Unlock()
 			finCtx, cancelFin := newFinalizationContext()
 			_ = e.store.ClearRuntimeLease(finCtx, res.SessionID, res.LaunchAttemptID)
 			cancelFin()
@@ -187,7 +210,16 @@ func (e *Engine) launchDriverSession(ctx context.Context, rt *sessionRuntime, se
 		closeCtx, cancelClose := context.WithTimeout(context.Background(), closeFallbackTimeout)
 		closeErr := ds.Close(closeCtx)
 		cancelClose()
-		if closeErr == nil {
+		if closeErr != nil {
+			e.cfg.Logger.Warn("driver close failed for superseded launch; keeping runtime lease",
+				"sessionId", res.SessionID, "launchId", res.LaunchAttemptID, "err", closeErr)
+			e.markUnconfirmedExit(rt, res.LaunchAttemptID, ds)
+		} else {
+			rt.mu.Lock()
+			if rt.activeLaunchID == res.LaunchAttemptID {
+				rt.activeLaunchID = 0
+			}
+			rt.mu.Unlock()
 			finCtx, cancelFin := newFinalizationContext()
 			_ = e.store.ClearRuntimeLease(finCtx, res.SessionID, res.LaunchAttemptID)
 			cancelFin()
@@ -241,6 +273,11 @@ func (e *Engine) StopSession(ctx context.Context, sessionID string) error {
 	ds := rt.driverSession
 	wasLaunching := rt.launching
 	existingStopDone := rt.stopDone
+	if ds == nil && rt.unconfirmedExit && rt.unconfirmedDS != nil {
+		ds = rt.unconfirmedDS
+		oldLaunchID = rt.unconfirmedLaunchID
+		rt.unconfirmedDS = nil
+	}
 
 	rt.initialized = true
 	rt.activeLaunchID = 0
@@ -261,6 +298,10 @@ func (e *Engine) StopSession(ctx context.Context, sessionID string) error {
 	case wasLaunching || existingStopDone != nil:
 		rt.stopping = true
 		rt.status = domain.SessionStatusStopping
+	case rt.unconfirmedExit:
+		rt.stopping = false
+		finalizeStatus = domain.SessionStatusError
+		rt.status = finalizeStatus
 	default:
 		rt.stopping = false
 		finalizeStatus = nonBlockingStopStatus(prevSess.Status)
@@ -291,9 +332,61 @@ func (e *Engine) StopSession(ctx context.Context, sessionID string) error {
 	return nil
 }
 
+func (e *Engine) markUnconfirmedExit(rt *sessionRuntime, launchID int64, ds domain.DriverSession) {
+	rt.mu.Lock()
+	if rt.activeLaunchID == launchID {
+		rt.activeLaunchID = 0
+	}
+	notDeleted := !rt.deleted
+	if notDeleted {
+		rt.unconfirmedExit = true
+		rt.unconfirmedLaunchID = launchID
+		rt.unconfirmedDS = ds
+		rt.stopping = false
+		rt.status = domain.SessionStatusError
+	} else {
+		rt.unconfirmedExit = true
+		rt.unconfirmedLaunchID = launchID
+		rt.unconfirmedDS = nil
+		rt.stopping = false
+	}
+	rt.mu.Unlock()
+
+	if notDeleted && !e.isShuttingDown() {
+		finCtx, cancelFin := newFinalizationContext()
+		e.persistUnconfirmedExitError(finCtx, rt, launchID)
+		cancelFin()
+	}
+}
+
+func (e *Engine) persistUnconfirmedExitError(ctx context.Context, rt *sessionRuntime, launchID int64) {
+	e.commitPublishMu.Lock()
+	defer e.commitPublishMu.Unlock()
+
+	rt.mu.Lock()
+	stillUnconfirmed := !rt.deleted && !rt.stopping && rt.unconfirmedExit && rt.unconfirmedLaunchID == launchID
+	rt.mu.Unlock()
+	if !stillUnconfirmed {
+		return
+	}
+
+	updated, ev, err := e.store.UpdateSessionRuntime(ctx, rt.sessionID, domain.SessionStatusError, nil)
+	if err == nil {
+		e.publishSessionAndShell(ctx, ev, &updated)
+	}
+}
+
 func (e *Engine) stopDriverAsync(sessionID string, rt *sessionRuntime, ds domain.DriverSession, oldLaunchID int64, stopDone chan struct{}) {
 	stopCtx, cancelStop := context.WithTimeout(e.baseCtx, e.cfg.StopGraceTimeout)
-	_ = ds.StopTurn(stopCtx)
+	stopTurnDone := make(chan struct{})
+	go func() {
+		defer close(stopTurnDone)
+		_ = ds.StopTurn(stopCtx)
+	}()
+	select {
+	case <-stopTurnDone:
+	case <-stopCtx.Done():
+	}
 	cancelStop()
 
 	closeCtx, cancelClose := context.WithTimeout(context.Background(), closeFallbackTimeout)
@@ -303,13 +396,39 @@ func (e *Engine) stopDriverAsync(sessionID string, rt *sessionRuntime, ds domain
 	finCtx, cancelFin := newFinalizationContext()
 	defer cancelFin()
 
-	if closeErr == nil {
-		if oldLaunchID > 0 {
-			_ = e.store.ClearRuntimeLease(finCtx, sessionID, oldLaunchID)
-		}
-	} else {
+	if closeErr != nil {
 		e.cfg.Logger.Warn("driver close failed; keeping runtime lease for recovery",
 			"sessionId", sessionID, "launchId", oldLaunchID, "err", closeErr)
+
+		rt.mu.Lock()
+		notDeleted := !rt.deleted && rt.activeLaunchID == 0
+		if notDeleted {
+			rt.unconfirmedExit = true
+			rt.unconfirmedLaunchID = oldLaunchID
+			rt.unconfirmedDS = ds
+			rt.stopping = false
+			rt.status = domain.SessionStatusError
+		} else {
+			rt.unconfirmedExit = true
+			rt.unconfirmedLaunchID = oldLaunchID
+			rt.unconfirmedDS = nil
+			rt.stopping = false
+		}
+		if rt.stopDone == stopDone {
+			rt.stopDone = nil
+		}
+		rt.mu.Unlock()
+
+		if notDeleted && !e.isShuttingDown() {
+			e.persistUnconfirmedExitError(finCtx, rt, oldLaunchID)
+		}
+
+		close(stopDone)
+		return
+	}
+
+	if oldLaunchID > 0 {
+		_ = e.store.ClearRuntimeLease(finCtx, sessionID, oldLaunchID)
 	}
 
 	var shouldDispatch bool
@@ -328,13 +447,18 @@ func (e *Engine) stopDriverAsync(sessionID string, rt *sessionRuntime, ds domain
 			rt.mu.Unlock()
 			continue
 		}
+		if rt.unconfirmedExit && rt.unconfirmedLaunchID == oldLaunchID {
+			rt.unconfirmedExit = false
+			rt.unconfirmedLaunchID = 0
+			rt.unconfirmedDS = nil
+		}
 		if rt.stopDone == stopDone {
 			rt.stopDone = nil
 		}
 		if rt.stopping && !rt.deleted && rt.activeLaunchID == 0 {
 			rt.stopping = false
 			rt.status = domain.SessionStatusInterrupted
-			shouldDispatch = !rt.queuePaused
+			shouldDispatch = !rt.queuePaused && !rt.unconfirmedExit
 		}
 		rt.mu.Unlock()
 		break

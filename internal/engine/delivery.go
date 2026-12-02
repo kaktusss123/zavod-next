@@ -3,6 +3,7 @@ package engine
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"path"
 	"strings"
@@ -68,34 +69,51 @@ func (e *Engine) verifyAttachments(ctx context.Context, sessionDir string, attac
 		if !isSafeAttachmentID(att.ID) {
 			return nil, fmt.Errorf("%w: invalid attachment id", domain.ErrForbidden)
 		}
-		metaPath := "uploads/" + att.ID + ".meta.json"
-		metaFile, err := e.workspace.ReadAuthorizedFile(ctx, sessionDir, nil, metaPath)
+		ref, data, err := e.workspace.ResolveUpload(ctx, sessionDir, att.ID)
 		if err != nil {
 			if ctx.Err() != nil {
 				return nil, ctx.Err()
 			}
-			return nil, fmt.Errorf("%w: attachment metadata missing or unauthorized", domain.ErrForbidden)
-		}
-		if metaFile.Binary || metaFile.Truncated {
-			return nil, fmt.Errorf("%w: invalid attachment metadata", domain.ErrForbidden)
-		}
-
-		var ref domain.AttachmentRef
-		if err := json.Unmarshal([]byte(metaFile.Content), &ref); err != nil {
-			return nil, fmt.Errorf("%w: malformed attachment metadata", domain.ErrForbidden)
+			if errors.Is(err, domain.ErrForbidden) {
+				return nil, err
+			}
+			return nil, fmt.Errorf("%w: attachment verification failed: %w", domain.ErrForbidden, err)
 		}
 		if ref.ID != att.ID || !isSafeUploadRelativePath(ref.RelativePath) {
 			return nil, fmt.Errorf("%w: attachment metadata mismatch", domain.ErrForbidden)
 		}
-		if _, err := e.workspace.ReadAuthorizedFile(ctx, sessionDir, nil, ref.RelativePath); err != nil {
-			if ctx.Err() != nil {
-				return nil, ctx.Err()
-			}
-			return nil, fmt.Errorf("%w: attachment file missing or unauthorized", domain.ErrForbidden)
-		}
+		ref.Data = append([]byte(nil), data...)
 		verified = append(verified, ref)
 	}
 	return verified, nil
+}
+
+func stripAttachmentData(attachments []domain.AttachmentRef) []domain.AttachmentRef {
+	if len(attachments) == 0 {
+		return nil
+	}
+	out := make([]domain.AttachmentRef, len(attachments))
+	for i, att := range attachments {
+		att.Data = nil
+		out[i] = att
+	}
+	return out
+}
+
+func cloneAttachmentsWithData(attachments []domain.AttachmentRef) []domain.AttachmentRef {
+	if len(attachments) == 0 {
+		return nil
+	}
+	out := make([]domain.AttachmentRef, len(attachments))
+	for i, att := range attachments {
+		if len(att.Data) > 0 {
+			att.Data = append([]byte(nil), att.Data...)
+		} else {
+			att.Data = nil
+		}
+		out[i] = att
+	}
+	return out
 }
 
 func isSafeAttachmentID(id string) bool {
@@ -134,7 +152,7 @@ func (e *Engine) submitQueuedInput(ctx context.Context, cmd domain.SubmitInputCm
 		SessionID:   cmd.SessionID,
 		MessageID:   newID(),
 		Text:        cmd.Text,
-		Attachments: cmd.Attachments,
+		Attachments: stripAttachmentData(cmd.Attachments),
 	})
 	if err != nil {
 		e.commitPublishMu.Unlock()
@@ -196,6 +214,11 @@ func (e *Engine) submitDirectSend(ctx context.Context, cmd domain.SubmitInputCmd
 				return domain.SubmitInputResult{}, ctx.Err()
 			}
 		}
+		if rt.unconfirmedExit {
+			unconfirmedLaunchID := rt.unconfirmedLaunchID
+			rt.mu.Unlock()
+			return domain.SubmitInputResult{}, fmt.Errorf("%w: previous process exit unconfirmed (launch=%d)", domain.ErrConflict, unconfirmedLaunchID)
+		}
 		if rt.claiming && rt.claimDone != nil {
 			claimCh := rt.claimDone
 			rt.mu.Unlock()
@@ -251,7 +274,7 @@ func (e *Engine) submitDirectSend(ctx context.Context, cmd domain.SubmitInputCmd
 		AttemptID:   attemptID,
 		Mode:        domain.InputModeSend,
 		Text:        cmd.Text,
-		Attachments: cmd.Attachments,
+		Attachments: stripAttachmentData(cmd.Attachments),
 	})
 	if err != nil {
 		e.commitPublishMu.Unlock()
@@ -297,7 +320,7 @@ func (e *Engine) submitDirectSend(ctx context.Context, cmd domain.SubmitInputCmd
 	outcome := ds.SendInput(ctx, domain.TurnInput{
 		TurnID:      turnID,
 		Text:        cmd.Text,
-		Attachments: cmd.Attachments,
+		Attachments: cloneAttachmentsWithData(cmd.Attachments),
 	}, guard)
 
 	if err := e.hitFailpoint(ctx, FailpointAfterDriverSend, cmd.SessionID); err != nil {
@@ -365,6 +388,11 @@ func (e *Engine) submitSteerInput(ctx context.Context, cmd domain.SubmitInputCmd
 		rt.mu.Unlock()
 		return domain.SubmitInputResult{}, domain.ErrNotFound
 	}
+	if rt.unconfirmedExit {
+		unconfirmedLaunchID := rt.unconfirmedLaunchID
+		rt.mu.Unlock()
+		return domain.SubmitInputResult{}, fmt.Errorf("%w: previous process exit unconfirmed (launch=%d)", domain.ErrConflict, unconfirmedLaunchID)
+	}
 	ds := rt.driverSession
 	launchID := rt.activeLaunchID
 	stopping := rt.stopping
@@ -390,7 +418,7 @@ func (e *Engine) submitSteerInput(ctx context.Context, cmd domain.SubmitInputCmd
 		AttemptID:   newID(),
 		Mode:        domain.InputModeSteer,
 		Text:        cmd.Text,
-		Attachments: cmd.Attachments,
+		Attachments: stripAttachmentData(cmd.Attachments),
 	})
 	if err != nil {
 		e.commitPublishMu.Unlock()
@@ -427,7 +455,7 @@ func (e *Engine) submitSteerInput(ctx context.Context, cmd domain.SubmitInputCmd
 	outcome := ds.Steer(ctx, domain.TurnInput{
 		TurnID:      turnID,
 		Text:        cmd.Text,
-		Attachments: cmd.Attachments,
+		Attachments: cloneAttachmentsWithData(cmd.Attachments),
 	}, guard)
 
 	if err := e.hitFailpoint(ctx, FailpointAfterDriverSend, cmd.SessionID); err != nil {
