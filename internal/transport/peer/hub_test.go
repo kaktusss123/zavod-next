@@ -54,7 +54,7 @@ func (g *helloAckGate) Write(p []byte) (int, error) {
 		select {
 		case err := <-g.release:
 			if err != nil {
-				_ = g.Conn.Close()
+				_ = g.Close()
 				return 0, err
 			}
 		case <-g.ctx.Done():
