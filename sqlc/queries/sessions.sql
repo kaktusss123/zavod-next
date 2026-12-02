@@ -42,29 +42,12 @@ FROM sessions s
 WHERE s.id = ? AND s.deleted_at IS NULL;
 
 -- name: ListShellSessions :many
-SELECT
-    s.id,
-    s.title,
-    s.harness,
-    s.status,
-    s.queue_paused,
-    s.archived_at,
-    s.created_at,
-    s.updated_at,
-    CAST(
-        CASE WHEN EXISTS (
-            SELECT 1 FROM delivery_attempts da WHERE da.session_id = s.id AND da.state = 'uncertain'
-        ) OR EXISTS (
-            SELECT 1 FROM queued_messages qm WHERE qm.session_id = s.id AND qm.state = 'uncertain'
-        ) OR EXISTS (
-            SELECT 1 FROM dialogs d WHERE d.session_id = s.id AND d.state = 'uncertain'
-        ) THEN 1 ELSE 0 END
-    AS INTEGER) AS has_uncertain,
-    CAST((SELECT COUNT(*) FROM dialogs d WHERE d.session_id = s.id AND d.state = 'pending') AS INTEGER) AS pending_dialogs_count,
-    CAST((SELECT COUNT(*) FROM queued_messages qm WHERE qm.session_id = s.id) AS INTEGER) AS queued_count
-FROM sessions s
-WHERE s.deleted_at IS NULL
-ORDER BY s.updated_at DESC, s.id ASC;
+SELECT * FROM shell_session_summaries
+ORDER BY updated_at DESC, id ASC;
+
+-- name: GetShellSession :one
+SELECT * FROM shell_session_summaries
+WHERE id = ?;
 
 -- name: UpdateSessionMeta :execrows
 UPDATE sessions
@@ -110,19 +93,19 @@ SELECT active_launch_id
 FROM sessions
 WHERE id = ? AND deleted_at IS NULL;
 
--- name: RevokeSessionLaunchAndPause :execrows
+-- name: RevokeSessionLaunch :execrows
 UPDATE sessions
 SET
     active_launch_id = active_launch_id + 1,
-    queue_paused = 1,
+    queue_paused = CASE WHEN sqlc.arg(pause_queue) THEN 1 ELSE queue_paused END,
     status = CASE
         WHEN status IN ('running', 'stopping', 'waiting_input')
           OR EXISTS (SELECT 1 FROM runtime_leases rl WHERE rl.session_id = sessions.id)
         THEN 'stopping'
         ELSE status
     END,
-    updated_at = ?
-WHERE id = ? AND deleted_at IS NULL;
+    updated_at = sqlc.arg(updated_at)
+WHERE id = sqlc.arg(id) AND deleted_at IS NULL;
 
 -- name: SetSessionQueuePaused :execrows
 UPDATE sessions
@@ -177,3 +160,12 @@ RETURNING id;
 INSERT INTO native_session_origins (session_id, native_session_id)
 VALUES (?, ?)
 ON CONFLICT(session_id) DO UPDATE SET native_session_id = excluded.native_session_id;
+
+-- name: PreserveDeletedCreateCommands :exec
+INSERT INTO deleted_create_commands (command_id, body_hash)
+SELECT command_id, body_hash
+FROM command_receipts
+WHERE session_id = ? AND operation = 'create_session' AND target_id = '';
+
+-- name: GetDeletedCreateCommandHash :one
+SELECT body_hash FROM deleted_create_commands WHERE command_id = ?;

@@ -85,13 +85,12 @@ func (s *mockStore) CreateSession(_ context.Context, cmd domain.CreateSessionCmd
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	if r, ok := s.receipts[cmd.CommandID]; ok {
-		if r.BodyHash != cmd.BodyHash {
-			return domain.CreateSessionResult{}, domain.ErrConflict
-		}
-		var sess domain.Session
-		_ = json.Unmarshal(r.ResultJSON, &sess)
-		return domain.CreateSessionResult{CommandID: cmd.CommandID, Created: false, Session: sess}, nil
+	replay, err := s.lookupCreateReplayLocked(cmd.CommandID, cmd.BodyHash)
+	if err != nil {
+		return domain.CreateSessionResult{}, err
+	}
+	if replay != nil {
+		return *replay, nil
 	}
 
 	now := time.Now().UTC()
@@ -135,6 +134,27 @@ func (s *mockStore) CreateSession(_ context.Context, cmd domain.CreateSessionCmd
 	return domain.CreateSessionResult{CommandID: cmd.CommandID, Created: true, Session: sess, Event: &ev}, nil
 }
 
+func (s *mockStore) LookupCreateReplay(_ context.Context, commandID, bodyHash string) (*domain.CreateSessionResult, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.lookupCreateReplayLocked(commandID, bodyHash)
+}
+
+func (s *mockStore) lookupCreateReplayLocked(commandID, bodyHash string) (*domain.CreateSessionResult, error) {
+	r, ok := s.receipts[commandID]
+	if !ok || r.Operation != "create_session" {
+		return nil, nil
+	}
+	if r.BodyHash != bodyHash {
+		return nil, domain.ErrConflict
+	}
+	sess, ok := s.sessions[r.SessionID]
+	if !ok || sess.DeletedAt != nil {
+		return nil, domain.ErrNotFound
+	}
+	return &domain.CreateSessionResult{CommandID: commandID, Session: sess}, nil
+}
+
 func (s *mockStore) GetSession(_ context.Context, sessionID string) (domain.Session, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -160,29 +180,45 @@ func (s *mockStore) ListShellSnapshot(context.Context) (domain.ShellSnapshot, er
 	defer s.mu.Unlock()
 	items := make([]domain.SessionSummary, 0, len(s.sessions))
 	for _, sess := range s.sessions {
-		pendingDialogs := 0
-		for _, d := range s.dialogs {
-			if d.SessionID == sess.ID && d.State == domain.DialogStatePending {
-				pendingDialogs++
-			}
+		if sess.DeletedAt == nil {
+			items = append(items, s.shellSessionLocked(s.meta.NodeID, sess))
 		}
-		items = append(items, domain.SessionSummary{
-			ID:                  sess.ID,
-			NodeID:              s.meta.NodeID,
-			Title:               sess.Title,
-			Harness:             sess.Harness,
-			Status:              sess.Status,
-			QueuePaused:         sess.QueuePaused,
-			HasUncertain:        s.hasUncertainLocked(sess.ID),
-			PendingDialogsCount: pendingDialogs,
-			QueuedCount:         len(s.queue[sess.ID]),
-			ArchivedAt:          sess.ArchivedAt,
-			CreatedAt:           sess.CreatedAt,
-			UpdatedAt:           sess.UpdatedAt,
-		})
 	}
 	sort.Slice(items, func(i, j int) bool { return items[i].ID < items[j].ID })
 	return domain.ShellSnapshot{NodeID: s.meta.NodeID, NodeEpoch: s.meta.NodeEpoch, Seq: s.seq, Items: items}, nil
+}
+
+func (s *mockStore) GetShellSession(_ context.Context, nodeID, sessionID string) (domain.SessionSummary, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	sess, ok := s.sessions[sessionID]
+	if !ok || sess.DeletedAt != nil {
+		return domain.SessionSummary{}, domain.ErrNotFound
+	}
+	return s.shellSessionLocked(nodeID, sess), nil
+}
+
+func (s *mockStore) shellSessionLocked(nodeID string, sess domain.Session) domain.SessionSummary {
+	pendingDialogs := 0
+	for _, d := range s.dialogs {
+		if d.SessionID == sess.ID && d.State == domain.DialogStatePending {
+			pendingDialogs++
+		}
+	}
+	return domain.SessionSummary{
+		ID:                  sess.ID,
+		NodeID:              nodeID,
+		Title:               sess.Title,
+		Harness:             sess.Harness,
+		Status:              sess.Status,
+		QueuePaused:         sess.QueuePaused,
+		HasUncertain:        s.hasUncertainLocked(sess.ID),
+		PendingDialogsCount: pendingDialogs,
+		QueuedCount:         len(s.queue[sess.ID]),
+		ArchivedAt:          sess.ArchivedAt,
+		CreatedAt:           sess.CreatedAt,
+		UpdatedAt:           sess.UpdatedAt,
+	}
 }
 
 func (s *mockStore) PatchSession(_ context.Context, cmd domain.PatchSessionCmd) (domain.Session, domain.StreamEvent, error) {
@@ -289,7 +325,7 @@ func (s *mockStore) RecordRuntimeLease(_ context.Context, res domain.LaunchReser
 	return true, nil
 }
 
-func (s *mockStore) RevokeLaunchAndPause(_ context.Context, sessionID string, dialogIDs []string) ([]domain.StreamEvent, error) {
+func (s *mockStore) RevokeLaunch(_ context.Context, sessionID string, dialogIDs []string, pauseQueue bool) ([]domain.StreamEvent, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	sess, ok := s.sessions[sessionID]
@@ -298,7 +334,7 @@ func (s *mockStore) RevokeLaunchAndPause(_ context.Context, sessionID string, di
 	}
 	s.launchSeq++
 	sess.ActiveLaunchID = -s.launchSeq // revoked
-	sess.QueuePaused = true
+	sess.QueuePaused = sess.QueuePaused || pauseQueue
 	sess.Status = domain.SessionStatusStopping
 	sess.UpdatedAt = time.Now().UTC()
 	s.sessions[sessionID] = sess
@@ -310,7 +346,7 @@ func (s *mockStore) RevokeLaunchAndPause(_ context.Context, sessionID string, di
 		}
 	}
 	ev := s.appendEventLocked(sessionID, "", "", domain.StreamEventKindQueue, domain.QueueEventPayload{
-		Kind: domain.StreamEventKindQueue, Action: domain.QueueActionPaused, QueuePaused: true,
+		Kind: domain.StreamEventKindQueue, Action: domain.QueueActionPaused, QueuePaused: sess.QueuePaused,
 	})
 	return append(events, ev), nil
 }

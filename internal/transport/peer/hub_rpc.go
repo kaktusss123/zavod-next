@@ -125,6 +125,10 @@ func (h *Hub) StopSession(ctx context.Context, nodeID, sessionID string) error {
 	return h.callRPC(ctx, nodeID, MethodStopSession, sessionIDReq{SessionID: sessionID}, nil)
 }
 
+func (h *Hub) RestartSession(ctx context.Context, nodeID, sessionID string) error {
+	return h.callRPC(ctx, nodeID, MethodRestartSession, sessionIDReq{SessionID: sessionID}, nil)
+}
+
 func (h *Hub) RespondDialog(ctx context.Context, nodeID string, cmd domain.RespondDialogCmd) (domain.RespondDialogResult, error) {
 	var res domain.RespondDialogResult
 	err := h.callRPC(ctx, nodeID, MethodRespondDialog, cmd, &res)

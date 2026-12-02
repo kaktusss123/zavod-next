@@ -308,38 +308,50 @@ func nonBlockingStopStatus(prev domain.SessionStatus) domain.SessionStatus {
 // publishes the committed event, and asynchronously interrupts/closes the driver process
 // without ever blocking on an in-flight SendInput.
 func (e *Engine) StopSession(ctx context.Context, sessionID string) error {
+	_, _, err := e.retireSessionProcess(ctx, sessionID, false)
+	return err
+}
+
+func (e *Engine) retireSessionProcess(ctx context.Context, sessionID string, restart bool) (*sessionRuntime, uint64, error) {
 	if sessionID == "" {
-		return fmt.Errorf("%w: sessionId is required", domain.ErrBadRequest)
+		return nil, 0, fmt.Errorf("%w: sessionId is required", domain.ErrBadRequest)
 	}
 
 	e.commitPublishMu.Lock()
 	defer e.commitPublishMu.Unlock()
 	if e.isShuttingDown() {
-		return domain.ErrLaunchSuperseded
+		return nil, 0, domain.ErrLaunchSuperseded
 	}
 	prevSess, err := e.store.GetSession(ctx, sessionID)
 	if err != nil {
-		return err
+		return nil, 0, err
 	}
 
 	rt := e.getOrCreateRuntime(sessionID)
 	rt.mu.Lock()
 	rt.syncFromStoreLocked(prevSess)
 	// Close the write guard before writing the revocation to SQLite.
-	wasStopping := rt.stopping
+	if restart && rt.restarting {
+		rt.mu.Unlock()
+		return nil, 0, fmt.Errorf("%w: session restart in progress", domain.ErrConflict)
+	}
+	wasStopping, wasRestarting := rt.stopping, rt.restarting
 	rt.stopping = true
+	rt.restarting = restart
 	rt.stopGen++
+	stopGen := rt.stopGen
 	revokedLaunchID := rt.activeLaunchID
 	dialogIDs := rt.dialogIDsLocked(revokedLaunchID)
 	rt.mu.Unlock()
 
-	events, err := e.store.RevokeLaunchAndPause(ctx, sessionID, dialogIDs)
+	events, err := e.store.RevokeLaunch(ctx, sessionID, dialogIDs, !restart)
 	if err != nil {
 		rt.mu.Lock()
 		rt.stopping = wasStopping
+		rt.restarting = wasRestarting
 		rt.stopGen--
 		rt.mu.Unlock()
-		return err
+		return nil, 0, err
 	}
 
 	rt.mu.Lock()
@@ -357,7 +369,7 @@ func (e *Engine) StopSession(ctx context.Context, sessionID string) error {
 	rt.activeLaunchID = 0
 	rt.driverSession = nil
 	rt.clearDialogsLocked(revokedLaunchID)
-	rt.queuePaused = true
+	rt.queuePaused = rt.queuePaused || !restart
 	if ds != nil {
 		rt.rememberClosingTurnLocked(oldLaunchID)
 	}
@@ -406,7 +418,7 @@ func (e *Engine) StopSession(ctx context.Context, sessionID string) error {
 		}()
 	}
 
-	return nil
+	return rt, stopGen, nil
 }
 
 func (e *Engine) markUnconfirmedExit(rt *sessionRuntime, launchID int64, ds domain.DriverSession, closeErr error) {

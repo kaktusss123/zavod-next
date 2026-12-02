@@ -49,7 +49,8 @@
 
   let canStop = $derived(
     writeEnabled &&
-      (session.status === "running" ||
+      (sessionStore.restarting ||
+        session.status === "running" ||
         session.status === "stopping" ||
         session.status === "waiting_input"),
   );

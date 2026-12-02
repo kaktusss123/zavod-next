@@ -8,14 +8,6 @@ import (
 )
 
 func (e *Engine) CreateSession(ctx context.Context, cmd domain.CreateSessionCmd) (domain.CreateSessionResult, error) {
-	if cmd.Harness == "" {
-		return domain.CreateSessionResult{}, fmt.Errorf("%w: harness is required", domain.ErrBadRequest)
-	}
-	if len(e.drivers) > 0 {
-		if _, ok := e.drivers[cmd.Harness]; !ok {
-			return domain.CreateSessionResult{}, fmt.Errorf("%w: unknown harness %q", domain.ErrUnsupportedCapability, cmd.Harness)
-		}
-	}
 	if cmd.CommandID == "" {
 		cmd.CommandID = newID()
 	}
@@ -35,6 +27,31 @@ func (e *Engine) CreateSession(ctx context.Context, cmd domain.CreateSessionCmd)
 			PermissionMode: cmd.PermissionMode,
 			ProjectPaths:   cmd.ProjectPaths,
 		})
+	}
+	// Create command IDs are scoped to the node. Inputs always have a
+	// nonempty session ID and use the same gate with a session scope.
+	finishIntake, err := e.claimInputIntake(ctx, inputIntakeKey{commandID: cmd.CommandID})
+	if err != nil {
+		return domain.CreateSessionResult{}, err
+	}
+	defer finishIntake()
+
+	replay, err := e.store.LookupCreateReplay(ctx, cmd.CommandID, cmd.BodyHash)
+	if err != nil {
+		return domain.CreateSessionResult{}, err
+	}
+	if replay != nil {
+		finishIntake()
+		return *replay, e.syncAgentManifest(replay.Session.ID)
+	}
+
+	if cmd.Harness == "" {
+		return domain.CreateSessionResult{}, fmt.Errorf("%w: harness is required", domain.ErrBadRequest)
+	}
+	if len(e.drivers) > 0 {
+		if _, ok := e.drivers[cmd.Harness]; !ok {
+			return domain.CreateSessionResult{}, fmt.Errorf("%w: unknown harness %q", domain.ErrUnsupportedCapability, cmd.Harness)
+		}
 	}
 	if cmd.SessionID == "" {
 		cmd.SessionID = newID()
@@ -93,13 +110,8 @@ func (e *Engine) CreateSession(ctx context.Context, cmd domain.CreateSessionCmd)
 	}
 	e.commitPublishMu.Unlock()
 
-	if res.Created && e.workspace != nil && res.Session.WorkspaceDir != "" {
-		if err := e.workspace.SyncAgentManifest(res.Session.WorkspaceDir, cmd.Projects); err != nil {
-			return res, err
-		}
-	}
-
-	return res, nil
+	finishIntake()
+	return res, e.syncAgentManifest(res.Session.ID)
 }
 
 func (e *Engine) PatchSession(ctx context.Context, cmd domain.PatchSessionCmd) (domain.Session, error) {

@@ -2288,6 +2288,9 @@ type ServerInterface interface {
 	// UpdateQueuedMessage Edit a queued message text (increments version without altering intakeCommandId)
 	// (PATCH /api/nodes/{nodeId}/sessions/{id}/queue/{msgId})
 	UpdateQueuedMessage(w http.ResponseWriter, r *http.Request, nodeId NodeId, id SessionId, msgId MessageId)
+	// RestartSession Replace the CLI with the current project roots while preserving the queue pause setting
+	// (POST /api/nodes/{nodeId}/sessions/{id}/restart)
+	RestartSession(w http.ResponseWriter, r *http.Request, nodeId NodeId, id SessionId)
 	// StopSession Immediately pause queue, revoke active launch, and interrupt active turn
 	// (POST /api/nodes/{nodeId}/sessions/{id}/stop)
 	StopSession(w http.ResponseWriter, r *http.Request, nodeId NodeId, id SessionId)
@@ -2377,6 +2380,12 @@ func (_ Unimplemented) DeleteQueuedMessage(w http.ResponseWriter, r *http.Reques
 // UpdateQueuedMessage Edit a queued message text (increments version without altering intakeCommandId)
 // (PATCH /api/nodes/{nodeId}/sessions/{id}/queue/{msgId})
 func (_ Unimplemented) UpdateQueuedMessage(w http.ResponseWriter, r *http.Request, nodeId NodeId, id SessionId, msgId MessageId) {
+	w.WriteHeader(http.StatusNotImplemented)
+}
+
+// RestartSession Replace the CLI with the current project roots while preserving the queue pause setting
+// (POST /api/nodes/{nodeId}/sessions/{id}/restart)
+func (_ Unimplemented) RestartSession(w http.ResponseWriter, r *http.Request, nodeId NodeId, id SessionId) {
 	w.WriteHeader(http.StatusNotImplemented)
 }
 
@@ -3017,6 +3026,41 @@ func (siw *ServerInterfaceWrapper) UpdateQueuedMessage(w http.ResponseWriter, r 
 	handler.ServeHTTP(w, r)
 }
 
+// RestartSession operation middleware
+func (siw *ServerInterfaceWrapper) RestartSession(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "nodeId" -------------
+	var nodeId NodeId
+
+	err = runtime.BindStyledParameterWithOptions("simple", "nodeId", chi.URLParam(r, "nodeId"), &nodeId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: r.URL.RawPath == ""})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "nodeId", Err: err})
+		return
+	}
+
+	// ------------- Path parameter "id" -------------
+	var id SessionId
+
+	err = runtime.BindStyledParameterWithOptions("simple", "id", chi.URLParam(r, "id"), &id, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: r.URL.RawPath == ""})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "id", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.RestartSession(w, r, nodeId, id)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
 // StopSession operation middleware
 func (siw *ServerInterfaceWrapper) StopSession(w http.ResponseWriter, r *http.Request) {
 
@@ -3264,6 +3308,9 @@ func HandlerWithOptions(si ServerInterface, options ChiServerOptions) http.Handl
 		r.Post(options.BaseURL+"/api/nodes/{nodeId}/sessions/{id}/stop", wrapper.StopSession)
 	})
 	r.Group(func(r chi.Router) {
+		r.Post(options.BaseURL+"/api/nodes/{nodeId}/sessions/{id}/restart", wrapper.RestartSession)
+	})
+	r.Group(func(r chi.Router) {
 		r.Post(options.BaseURL+"/api/nodes/{nodeId}/sessions/{id}/dialogs/{requestId}", wrapper.RespondDialog)
 	})
 	r.Group(func(r chi.Router) {
@@ -3401,6 +3448,20 @@ func (response CreateSession401JSONResponse) VisitCreateSessionResponse(w http.R
 	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CreateSession404JSONResponse struct{ NotFoundJSONResponse }
+
+func (response CreateSession404JSONResponse) VisitCreateSessionResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.NotFoundJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(404)
 	_, err := buf.WriteTo(w)
 	return err
 }
@@ -4605,6 +4666,101 @@ func (response UpdateQueuedMessage503JSONResponse) VisitUpdateQueuedMessageRespo
 	return err
 }
 
+type RestartSessionRequestObject struct {
+	NodeId NodeId    `json:"nodeId"`
+	Id     SessionId `json:"id"`
+}
+
+type RestartSessionResponseObject interface {
+	VisitRestartSessionResponse(w http.ResponseWriter) error
+}
+
+type RestartSession200JSONResponse AckResponse
+
+func (response RestartSession200JSONResponse) VisitRestartSessionResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type RestartSession401JSONResponse struct{ UnauthorizedJSONResponse }
+
+func (response RestartSession401JSONResponse) VisitRestartSessionResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnauthorizedJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type RestartSession404JSONResponse struct{ NotFoundJSONResponse }
+
+func (response RestartSession404JSONResponse) VisitRestartSessionResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.NotFoundJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type RestartSession409JSONResponse struct{ ConflictJSONResponse }
+
+func (response RestartSession409JSONResponse) VisitRestartSessionResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ConflictJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(409)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type RestartSession502JSONResponse struct {
+	PeerOutcomeUncertainJSONResponse
+}
+
+func (response RestartSession502JSONResponse) VisitRestartSessionResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.PeerOutcomeUncertainJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(502)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type RestartSession503JSONResponse struct{ NodeOfflineJSONResponse }
+
+func (response RestartSession503JSONResponse) VisitRestartSessionResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.NodeOfflineJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(503)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
 type StopSessionRequestObject struct {
 	NodeId NodeId    `json:"nodeId"`
 	Id     SessionId `json:"id"`
@@ -4918,6 +5074,9 @@ type StrictServerInterface interface {
 	// UpdateQueuedMessage Edit a queued message text (increments version without altering intakeCommandId)
 	// (PATCH /api/nodes/{nodeId}/sessions/{id}/queue/{msgId})
 	UpdateQueuedMessage(ctx context.Context, request UpdateQueuedMessageRequestObject) (UpdateQueuedMessageResponseObject, error)
+	// RestartSession Replace the CLI with the current project roots while preserving the queue pause setting
+	// (POST /api/nodes/{nodeId}/sessions/{id}/restart)
+	RestartSession(ctx context.Context, request RestartSessionRequestObject) (RestartSessionResponseObject, error)
 	// StopSession Immediately pause queue, revoke active launch, and interrupt active turn
 	// (POST /api/nodes/{nodeId}/sessions/{id}/stop)
 	StopSession(ctx context.Context, request StopSessionRequestObject) (StopSessionResponseObject, error)
@@ -5362,6 +5521,33 @@ func (sh *strictHandler) UpdateQueuedMessage(w http.ResponseWriter, r *http.Requ
 		sh.options.ResponseErrorHandlerFunc(w, r, err)
 	} else if validResponse, ok := response.(UpdateQueuedMessageResponseObject); ok {
 		if err := validResponse.VisitUpdateQueuedMessageResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// RestartSession operation middleware
+func (sh *strictHandler) RestartSession(w http.ResponseWriter, r *http.Request, nodeId NodeId, id SessionId) {
+	var request RestartSessionRequestObject
+
+	request.NodeId = nodeId
+	request.Id = id
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.RestartSession(ctx, request.(RestartSessionRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "RestartSession")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(RestartSessionResponseObject); ok {
+		if err := validResponse.VisitRestartSessionResponse(w); err != nil {
 			sh.options.ResponseErrorHandlerFunc(w, r, err)
 		}
 	} else if response != nil {

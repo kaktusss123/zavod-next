@@ -47,6 +47,8 @@ export class SessionStore {
   dialogs = $state<Dialog[]>([]);
   projects = $state<ProjectRef[]>([]);
   sandboxRestartRequired = $state(false);
+  restarting = $state(false);
+  restartError = $state<string | null>(null);
 
   loading = $state(false);
   resyncing = $state(false);
@@ -298,6 +300,22 @@ export class SessionStore {
     await this.runActiveRequest((api, nodeId, sessionId) => api.stopSession(nodeId, sessionId));
   }
 
+  async restart(): Promise<void> {
+    if (this.restarting || !this.activeNodeId || !this.activeSessionId) return;
+    const generation = this.generation;
+    this.restarting = true;
+    this.restartError = null;
+    try {
+      await this.runActiveRequest((api, nodeId, sessionId) => api.restartSession(nodeId, sessionId));
+    } catch (error) {
+      if (this.generation === generation) {
+        this.restartError = error instanceof Error ? error.message : "Request failed";
+      }
+    } finally {
+      if (this.generation === generation) this.restarting = false;
+    }
+  }
+
   async resumeQueue(): Promise<void> {
     await this.runActiveRequest((api, nodeId, sessionId) => api.resumeQueue(nodeId, sessionId));
   }
@@ -341,7 +359,6 @@ export class SessionStore {
       (api, nodeId, sessionId) => api.attachProject(nodeId, sessionId, path),
       (res) => {
         this.upsertProject(res.project);
-        this.sandboxRestartRequired = res.sandboxRestartRequired;
       },
     );
   }
@@ -351,18 +368,12 @@ export class SessionStore {
       (api, nodeId, sessionId) => api.detachProject(nodeId, sessionId, name),
       (res) => {
         this.projects = this.projects.filter((p) => p.name !== res.projectName);
-        this.sandboxRestartRequired = res.sandboxRestartRequired;
       },
     );
   }
 
   inspectWorkspace(): Promise<WorkspaceView | null> {
-    return this.runActiveRequest(
-      (api, nodeId, sessionId) => api.inspectWorkspace(nodeId, sessionId),
-      (view) => {
-        this.sandboxRestartRequired = view.sandboxRestartRequired;
-      },
-    );
+    return this.runActiveRequest((api, nodeId, sessionId) => api.inspectWorkspace(nodeId, sessionId));
   }
 
   getLocalDiff(opts?: {
@@ -451,6 +462,8 @@ export class SessionStore {
     this.dialogs = [];
     this.projects = [];
     this.sandboxRestartRequired = false;
+    this.restarting = false;
+    this.restartError = null;
     this.loading = false;
     this.resyncing = false;
     this.lastResyncReason = null;

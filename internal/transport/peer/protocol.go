@@ -43,6 +43,7 @@ const (
 	MethodDeleteQueuedMessage = "delete_queued_message"
 	MethodResumeQueue         = "resume_queue"
 	MethodStopSession         = "stop_session"
+	MethodRestartSession      = "restart_session"
 	MethodRespondDialog       = "respond_dialog"
 	MethodAttachProject       = "attach_project"
 	MethodDetachProject       = "detach_project"

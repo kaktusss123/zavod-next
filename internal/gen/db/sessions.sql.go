@@ -54,6 +54,17 @@ func (q *Queries) DeleteSessionByID(ctx context.Context, id string) (int64, erro
 	return result.RowsAffected()
 }
 
+const getDeletedCreateCommandHash = `-- name: GetDeletedCreateCommandHash :one
+SELECT body_hash FROM deleted_create_commands WHERE command_id = ?
+`
+
+func (q *Queries) GetDeletedCreateCommandHash(ctx context.Context, commandID string) (string, error) {
+	row := q.db.QueryRowContext(ctx, getDeletedCreateCommandHash, commandID)
+	var body_hash string
+	err := row.Scan(&body_hash)
+	return body_hash, err
+}
+
 const getRuntimeLeaseLaunchBySession = `-- name: GetRuntimeLeaseLaunchBySession :one
 SELECT launch_attempt_id
 FROM runtime_leases
@@ -169,6 +180,30 @@ func (q *Queries) GetSessionQueuePaused(ctx context.Context, id string) (int64, 
 	return queue_paused, err
 }
 
+const getShellSession = `-- name: GetShellSession :one
+SELECT id, title, harness, status, queue_paused, archived_at, created_at, updated_at, has_uncertain, pending_dialogs_count, queued_count FROM shell_session_summaries
+WHERE id = ?
+`
+
+func (q *Queries) GetShellSession(ctx context.Context, id string) (ShellSessionSummary, error) {
+	row := q.db.QueryRowContext(ctx, getShellSession, id)
+	var i ShellSessionSummary
+	err := row.Scan(
+		&i.ID,
+		&i.Title,
+		&i.Harness,
+		&i.Status,
+		&i.QueuePaused,
+		&i.ArchivedAt,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.HasUncertain,
+		&i.PendingDialogsCount,
+		&i.QueuedCount,
+	)
+	return i, err
+}
+
 const hasRuntimeLease = `-- name: HasRuntimeLease :one
 SELECT CAST(
     CASE WHEN EXISTS (SELECT 1 FROM runtime_leases WHERE session_id = ?) THEN 1 ELSE 0 END
@@ -274,54 +309,19 @@ func (q *Queries) ListRuntimeLeases(ctx context.Context) ([]RuntimeLease, error)
 }
 
 const listShellSessions = `-- name: ListShellSessions :many
-SELECT
-    s.id,
-    s.title,
-    s.harness,
-    s.status,
-    s.queue_paused,
-    s.archived_at,
-    s.created_at,
-    s.updated_at,
-    CAST(
-        CASE WHEN EXISTS (
-            SELECT 1 FROM delivery_attempts da WHERE da.session_id = s.id AND da.state = 'uncertain'
-        ) OR EXISTS (
-            SELECT 1 FROM queued_messages qm WHERE qm.session_id = s.id AND qm.state = 'uncertain'
-        ) OR EXISTS (
-            SELECT 1 FROM dialogs d WHERE d.session_id = s.id AND d.state = 'uncertain'
-        ) THEN 1 ELSE 0 END
-    AS INTEGER) AS has_uncertain,
-    CAST((SELECT COUNT(*) FROM dialogs d WHERE d.session_id = s.id AND d.state = 'pending') AS INTEGER) AS pending_dialogs_count,
-    CAST((SELECT COUNT(*) FROM queued_messages qm WHERE qm.session_id = s.id) AS INTEGER) AS queued_count
-FROM sessions s
-WHERE s.deleted_at IS NULL
-ORDER BY s.updated_at DESC, s.id ASC
+SELECT id, title, harness, status, queue_paused, archived_at, created_at, updated_at, has_uncertain, pending_dialogs_count, queued_count FROM shell_session_summaries
+ORDER BY updated_at DESC, id ASC
 `
 
-type ListShellSessionsRow struct {
-	ID                  string
-	Title               string
-	Harness             string
-	Status              string
-	QueuePaused         int64
-	ArchivedAt          sql.NullString
-	CreatedAt           string
-	UpdatedAt           string
-	HasUncertain        int64
-	PendingDialogsCount int64
-	QueuedCount         int64
-}
-
-func (q *Queries) ListShellSessions(ctx context.Context) ([]ListShellSessionsRow, error) {
+func (q *Queries) ListShellSessions(ctx context.Context) ([]ShellSessionSummary, error) {
 	rows, err := q.db.QueryContext(ctx, listShellSessions)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	items := []ListShellSessionsRow{}
+	items := []ShellSessionSummary{}
 	for rows.Next() {
-		var i ListShellSessionsRow
+		var i ShellSessionSummary
 		if err := rows.Scan(
 			&i.ID,
 			&i.Title,
@@ -378,6 +378,18 @@ func (q *Queries) MarkActiveSessionsInterrupted(ctx context.Context, updatedAt s
 	return items, nil
 }
 
+const preserveDeletedCreateCommands = `-- name: PreserveDeletedCreateCommands :exec
+INSERT INTO deleted_create_commands (command_id, body_hash)
+SELECT command_id, body_hash
+FROM command_receipts
+WHERE session_id = ? AND operation = 'create_session' AND target_id = ''
+`
+
+func (q *Queries) PreserveDeletedCreateCommands(ctx context.Context, sessionID string) error {
+	_, err := q.db.ExecContext(ctx, preserveDeletedCreateCommands, sessionID)
+	return err
+}
+
 const recordOpenedNativeSession = `-- name: RecordOpenedNativeSession :exec
 INSERT INTO native_session_origins (session_id, native_session_id)
 VALUES (?, ?)
@@ -413,28 +425,29 @@ func (q *Queries) ReserveSessionLaunch(ctx context.Context, arg ReserveSessionLa
 	return active_launch_id, err
 }
 
-const revokeSessionLaunchAndPause = `-- name: RevokeSessionLaunchAndPause :execrows
+const revokeSessionLaunch = `-- name: RevokeSessionLaunch :execrows
 UPDATE sessions
 SET
     active_launch_id = active_launch_id + 1,
-    queue_paused = 1,
+    queue_paused = CASE WHEN ?1 THEN 1 ELSE queue_paused END,
     status = CASE
         WHEN status IN ('running', 'stopping', 'waiting_input')
           OR EXISTS (SELECT 1 FROM runtime_leases rl WHERE rl.session_id = sessions.id)
         THEN 'stopping'
         ELSE status
     END,
-    updated_at = ?
-WHERE id = ? AND deleted_at IS NULL
+    updated_at = ?2
+WHERE id = ?3 AND deleted_at IS NULL
 `
 
-type RevokeSessionLaunchAndPauseParams struct {
-	UpdatedAt string
-	ID        string
+type RevokeSessionLaunchParams struct {
+	PauseQueue int64
+	UpdatedAt  string
+	ID         string
 }
 
-func (q *Queries) RevokeSessionLaunchAndPause(ctx context.Context, arg RevokeSessionLaunchAndPauseParams) (int64, error) {
-	result, err := q.db.ExecContext(ctx, revokeSessionLaunchAndPause, arg.UpdatedAt, arg.ID)
+func (q *Queries) RevokeSessionLaunch(ctx context.Context, arg RevokeSessionLaunchParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, revokeSessionLaunch, arg.PauseQueue, arg.UpdatedAt, arg.ID)
 	if err != nil {
 		return 0, err
 	}

@@ -131,6 +131,9 @@
             resyncing={app.session.resyncing}
             lastResyncReason={app.session.lastResyncReason}
             sandboxRestartRequired={app.session.sandboxRestartRequired}
+            restarting={app.session.restarting}
+            restartError={app.session.restartError}
+            onRestart={sessionWritable ? () => void app.session.restart() : undefined}
             onResync={() => app.session.resubscribe(true)}
             onOpenWorkspace={handleOpenWorkspace}
           />

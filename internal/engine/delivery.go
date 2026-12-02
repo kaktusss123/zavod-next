@@ -320,7 +320,7 @@ func (e *Engine) submitDirectSend(ctx context.Context, cmd domain.SubmitInputCmd
 				return domain.SubmitInputResult{}, ctx.Err()
 			}
 		}
-		busy := rt.stopping || rt.turnActive || rt.claiming ||
+		busy := rt.stopping || rt.restarting || rt.turnActive || rt.claiming ||
 			rt.status == domain.SessionStatusRunning ||
 			rt.status == domain.SessionStatusStopping ||
 			rt.status == domain.SessionStatusWaitingInput

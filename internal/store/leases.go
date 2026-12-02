@@ -83,19 +83,20 @@ func (s *Store) RecordRuntimeLease(
 	return stillValid, err
 }
 
-func (s *Store) RevokeLaunchAndPause(ctx context.Context, sessionID string, dialogIDs []string) ([]domain.StreamEvent, error) {
+func (s *Store) RevokeLaunch(ctx context.Context, sessionID string, dialogIDs []string, pauseQueue bool) ([]domain.StreamEvent, error) {
 	var events []domain.StreamEvent
 	err := s.withWriterTx(ctx, func(q *db.Queries) error {
 		now := s.now()
-		affected, err := q.RevokeSessionLaunchAndPause(ctx, db.RevokeSessionLaunchAndPauseParams{
-			UpdatedAt: formatTime(now),
-			ID:        sessionID,
+		affected, err := q.RevokeSessionLaunch(ctx, db.RevokeSessionLaunchParams{
+			PauseQueue: boolToInt64(pauseQueue),
+			UpdatedAt:  formatTime(now),
+			ID:         sessionID,
 		})
 		if err != nil {
-			return mapSQLiteErr(err, "revoke launch and pause")
+			return mapSQLiteErr(err, "revoke launch")
 		}
 		if affected == 0 {
-			return fmt.Errorf("revoke launch and pause %q: %w", sessionID, domain.ErrNotFound)
+			return fmt.Errorf("revoke launch %q: %w", sessionID, domain.ErrNotFound)
 		}
 		events, err = s.cancelPendingDialogsTx(ctx, q, sessionID, dialogIDs, now)
 		if err != nil {

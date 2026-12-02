@@ -3,8 +3,10 @@ package engine
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"sync"
 
 	"github.com/kaktusss123/zavod-next/internal/domain"
 )
@@ -37,14 +39,8 @@ func (e *Engine) AttachProject(ctx context.Context, sessionID, rawPath string) (
 	e.publishSessionAndShell(ctx, ev, &sess)
 	e.commitPublishMu.Unlock()
 
-	projects, err := e.store.ListProjects(ctx, sessionID)
-	if err != nil {
+	if err := e.syncAgentManifest(sessionID); err != nil {
 		return domain.ProjectRef{}, err
-	}
-	if sess.WorkspaceDir != "" {
-		if err := e.workspace.SyncAgentManifest(sess.WorkspaceDir, projects); err != nil {
-			return domain.ProjectRef{}, err
-		}
 	}
 
 	return attached, nil
@@ -71,17 +67,58 @@ func (e *Engine) DetachProject(ctx context.Context, sessionID, projectName strin
 	e.publishSessionAndShell(ctx, ev, &sess)
 	e.commitPublishMu.Unlock()
 
-	if e.workspace != nil && sess.WorkspaceDir != "" {
-		projects, listErr := e.store.ListProjects(ctx, sessionID)
-		if listErr != nil {
-			return listErr
-		}
-		if err := e.workspace.SyncAgentManifest(sess.WorkspaceDir, projects); err != nil {
-			return err
-		}
-	}
+	return e.syncAgentManifest(sessionID)
+}
 
-	return nil
+type manifestSync struct {
+	mu   sync.Mutex
+	refs int
+}
+
+// Read SQLite under the same per-session lock as the filesystem write. A
+// writer delayed after committing an earlier mutation must see newer projects.
+func (e *Engine) syncAgentManifest(sessionID string) error {
+	if e.workspace == nil {
+		return nil
+	}
+	e.manifestMu.Lock()
+	lock := e.manifests[sessionID]
+	if lock == nil {
+		lock = &manifestSync{}
+		e.manifests[sessionID] = lock
+	}
+	lock.refs++
+	e.manifestMu.Unlock()
+
+	lock.mu.Lock()
+	defer func() {
+		lock.mu.Unlock()
+		e.manifestMu.Lock()
+		lock.refs--
+		if lock.refs == 0 {
+			delete(e.manifests, sessionID)
+		}
+		e.manifestMu.Unlock()
+	}()
+
+	ctx, cancel := newFinalizationContext()
+	defer cancel()
+	sess, err := e.store.GetSession(ctx, sessionID)
+	if errors.Is(err, domain.ErrNotFound) {
+		// A historical create receipt can survive without a live workspace.
+		return nil
+	}
+	if err != nil || sess.WorkspaceDir == "" {
+		return err
+	}
+	projects, err := e.store.ListProjects(ctx, sessionID)
+	if errors.Is(err, domain.ErrNotFound) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	return e.workspace.SyncAgentManifest(sess.WorkspaceDir, projects)
 }
 
 func (e *Engine) hasReservedLaunch(sessionID string) bool {

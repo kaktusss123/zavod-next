@@ -23,8 +23,14 @@ func (*stubStore) NodeMeta(context.Context) (domain.NodeMeta, error) { return do
 func (*stubStore) CreateSession(context.Context, domain.CreateSessionCmd) (domain.CreateSessionResult, error) {
 	return domain.CreateSessionResult{}, nil
 }
+func (*stubStore) LookupCreateReplay(context.Context, string, string) (*domain.CreateSessionResult, error) {
+	return nil, nil
+}
 func (*stubStore) GetSession(context.Context, string) (domain.Session, error) {
 	return domain.Session{}, nil
+}
+func (*stubStore) GetShellSession(context.Context, string, string) (domain.SessionSummary, error) {
+	return domain.SessionSummary{}, nil
 }
 func (*stubStore) ListShellSnapshot(context.Context) (domain.ShellSnapshot, error) {
 	return domain.ShellSnapshot{}, nil
@@ -44,7 +50,7 @@ func (*stubStore) ReserveLaunch(context.Context, string) (domain.LaunchReservati
 func (*stubStore) RecordRuntimeLease(context.Context, domain.LaunchReservation, domain.RuntimeLease) (bool, error) {
 	return true, nil
 }
-func (*stubStore) RevokeLaunchAndPause(context.Context, string, []string) ([]domain.StreamEvent, error) {
+func (*stubStore) RevokeLaunch(context.Context, string, []string, bool) ([]domain.StreamEvent, error) {
 	return nil, nil
 }
 func (*stubStore) FinalizeRuntime(context.Context, domain.RuntimeFinalization) ([]domain.StreamEvent, error) {
@@ -161,6 +167,7 @@ func (*stubEngine) UpdateQueuedMessage(context.Context, string, string, string) 
 }
 func (*stubEngine) DeleteQueuedMessage(context.Context, string, string) error { return nil }
 func (*stubEngine) ResumeQueue(context.Context, string) error                 { return nil }
+func (*stubEngine) RestartSession(context.Context, string) error              { return nil }
 func (*stubEngine) StopSession(context.Context, string) error                 { return nil }
 func (*stubEngine) RespondDialog(context.Context, domain.RespondDialogCmd) (domain.RespondDialogResult, error) {
 	return domain.RespondDialogResult{}, nil

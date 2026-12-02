@@ -164,18 +164,18 @@ func TestLaunchReservationAndRuntimeLeaseInvalidation(t *testing.T) {
 		t.Fatalf("expected 0 leases after ClearRuntimeLease, got %+v err=%v", leases, err)
 	}
 
-	// RevokeLaunchAndPause invalidates in-flight LaunchReservation,
+	// RevokeLaunch invalidates in-flight LaunchReservation,
 	// and on an idle session with NO lease keeps status=idle.
 	res2, err := s.ReserveLaunch(ctx, "sess-lease")
 	if err != nil {
 		t.Fatalf("ReserveLaunch #2: %v", err)
 	}
-	stopEvents, err := s.RevokeLaunchAndPause(ctx, "sess-lease", nil)
+	stopEvents, err := s.RevokeLaunch(ctx, "sess-lease", nil, true)
 	if err != nil {
-		t.Fatalf("RevokeLaunchAndPause: %v", err)
+		t.Fatalf("RevokeLaunch: %v", err)
 	}
 	if len(stopEvents) != 1 || stopEvents[0].Kind != domain.StreamEventKindSession {
-		t.Fatalf("expected session event from RevokeLaunchAndPause, got %+v", stopEvents)
+		t.Fatalf("expected session event from RevokeLaunch, got %+v", stopEvents)
 	}
 
 	sess, err := s.GetSession(ctx, "sess-lease")
@@ -183,7 +183,7 @@ func TestLaunchReservationAndRuntimeLeaseInvalidation(t *testing.T) {
 		t.Fatalf("GetSession: %v", err)
 	}
 	if !sess.QueuePaused || sess.Status != domain.SessionStatusIdle || sess.ActiveLaunchID == res2.LaunchAttemptID {
-		t.Fatalf("unexpected idle session after RevokeLaunchAndPause without lease: %+v", sess)
+		t.Fatalf("unexpected idle session after RevokeLaunch without lease: %+v", sess)
 	}
 
 	valid, err = s.RecordRuntimeLease(ctx, res2, domain.RuntimeLease{
@@ -193,7 +193,7 @@ func TestLaunchReservationAndRuntimeLeaseInvalidation(t *testing.T) {
 		PGID:            4243,
 	})
 	if err != nil || valid {
-		t.Fatalf("expected stillValid=false after RevokeLaunchAndPause, got valid=%v err=%v", valid, err)
+		t.Fatalf("expected stillValid=false after RevokeLaunch, got valid=%v err=%v", valid, err)
 	}
 
 	// DeleteSession invalidates in-flight LaunchReservation.
@@ -216,12 +216,12 @@ func TestLaunchReservationAndRuntimeLeaseInvalidation(t *testing.T) {
 	}
 }
 
-func TestRevokeLaunchAndPauseAndCrashRecovery(t *testing.T) {
+func TestRevokeLaunchAndCrashRecovery(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	s := openTestStore(t)
 
-	// 1. Non-blocking statuses without a lease must keep their status on RevokeLaunchAndPause.
+	// 1. Non-blocking statuses without a lease must keep their status on RevokeLaunch.
 	for _, tc := range []struct {
 		id     string
 		status domain.SessionStatus
@@ -247,8 +247,8 @@ func TestRevokeLaunchAndPauseAndCrashRecovery(t *testing.T) {
 		if err != nil {
 			t.Fatalf("GetSession before %s: %v", tc.id, err)
 		}
-		if _, err := s.RevokeLaunchAndPause(ctx, tc.id, nil); err != nil {
-			t.Fatalf("RevokeLaunchAndPause %s: %v", tc.id, err)
+		if _, err := s.RevokeLaunch(ctx, tc.id, nil, true); err != nil {
+			t.Fatalf("RevokeLaunch %s: %v", tc.id, err)
 		}
 		after, err := s.GetSession(ctx, tc.id)
 		if err != nil {
@@ -281,8 +281,8 @@ func TestRevokeLaunchAndPauseAndCrashRecovery(t *testing.T) {
 	}); err != nil || !valid {
 		t.Fatalf("RecordRuntimeLease: valid=%v err=%v", valid, err)
 	}
-	if _, err := s.RevokeLaunchAndPause(ctx, "sess-idle-with-lease", nil); err != nil {
-		t.Fatalf("RevokeLaunchAndPause with lease: %v", err)
+	if _, err := s.RevokeLaunch(ctx, "sess-idle-with-lease", nil, true); err != nil {
+		t.Fatalf("RevokeLaunch with lease: %v", err)
 	}
 	withLeaseAfter, err := s.GetSession(ctx, "sess-idle-with-lease")
 	if err != nil {

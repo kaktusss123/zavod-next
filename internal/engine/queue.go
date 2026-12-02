@@ -81,7 +81,7 @@ func (e *Engine) triggerQueueDispatch(sessionID string) {
 	}
 	rt := e.getOrCreateRuntime(sessionID)
 	rt.mu.Lock()
-	if rt.deleted || rt.stopping || rt.unconfirmedExit || rt.queuePaused || rt.turnActive {
+	if rt.deleted || rt.stopping || rt.restarting || rt.unconfirmedExit || rt.queuePaused || rt.turnActive {
 		rt.mu.Unlock()
 		return
 	}
@@ -109,7 +109,7 @@ func (e *Engine) runQueueDispatch(rt *sessionRuntime) {
 		e.dispatchOneQueued(rt)
 
 		rt.mu.Lock()
-		if !rt.queuePending || rt.deleted || rt.stopping || rt.unconfirmedExit || rt.queuePaused || rt.turnActive || rt.claiming || e.isShuttingDown() {
+		if !rt.queuePending || rt.deleted || rt.stopping || rt.restarting || rt.unconfirmedExit || rt.queuePaused || rt.turnActive || rt.claiming || e.isShuttingDown() {
 			rt.queuePending = false
 			rt.dispatching = false
 			rt.mu.Unlock()
@@ -133,7 +133,7 @@ func (e *Engine) dispatchOneQueued(rt *sessionRuntime) {
 
 	rt.mu.Lock()
 	rt.syncFromStoreLocked(sess)
-	if rt.deleted || rt.stopping || rt.unconfirmedExit || rt.queuePaused || rt.turnActive || rt.claiming ||
+	if rt.deleted || rt.stopping || rt.restarting || rt.unconfirmedExit || rt.queuePaused || rt.turnActive || rt.claiming ||
 		rt.status == domain.SessionStatusRunning ||
 		rt.status == domain.SessionStatusStopping ||
 		rt.status == domain.SessionStatusWaitingInput {
@@ -169,7 +169,7 @@ func (e *Engine) dispatchOneQueued(rt *sessionRuntime) {
 
 	e.commitPublishMu.Lock()
 	rt.mu.Lock()
-	superseded := rt.stopGen != stopGen || rt.deleted || rt.stopping || rt.queuePaused || e.isShuttingDown()
+	superseded := rt.stopGen != stopGen || rt.deleted || rt.stopping || rt.restarting || rt.queuePaused || e.isShuttingDown()
 	rt.mu.Unlock()
 	if superseded {
 		e.commitPublishMu.Unlock()

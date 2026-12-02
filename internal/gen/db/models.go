@@ -27,6 +27,11 @@ type CommandReceipt struct {
 	CreatedAt  string
 }
 
+type DeletedCreateCommand struct {
+	CommandID string
+	BodyHash  string
+}
+
 type DeliveryAttempt struct {
 	AttemptID     string
 	SessionID     string
@@ -131,6 +136,20 @@ type SessionProject struct {
 	Kind            string
 	AgentKitTaskRef string
 	AddedAt         string
+}
+
+type ShellSessionSummary struct {
+	ID                  string
+	Title               string
+	Harness             string
+	Status              string
+	QueuePaused         int64
+	ArchivedAt          sql.NullString
+	CreatedAt           string
+	UpdatedAt           string
+	HasUncertain        int64
+	PendingDialogsCount int64
+	QueuedCount         int64
 }
 
 type Stream struct {

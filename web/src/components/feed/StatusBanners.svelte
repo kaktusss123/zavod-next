@@ -10,6 +10,9 @@
     resyncing: boolean;
     lastResyncReason: ResyncReason | null;
     sandboxRestartRequired: boolean;
+    restarting: boolean;
+    restartError: string | null;
+    onRestart?: () => void;
     onResync?: () => void;
     onOpenWorkspace?: () => void;
   }
@@ -21,6 +24,9 @@
     resyncing,
     lastResyncReason,
     sandboxRestartRequired,
+    restarting,
+    restartError,
+    onRestart,
     onResync,
     onOpenWorkspace,
   }: Props = $props();
@@ -74,7 +80,13 @@
     </div>
   {/if}
 
-  {#if sandboxRestartRequired}
+  {#if restartError}
+    <div role="alert" class="rounded-md border border-status-danger/30 bg-status-danger-soft px-3 py-1.5 text-xs text-status-danger">
+      Could not restart session. {restartError}
+    </div>
+  {/if}
+
+  {#if sandboxRestartRequired || restarting}
     <div
       role="status"
       class="flex items-center justify-between gap-2 rounded-md border border-status-warning/30 bg-status-warning-soft px-3 py-1.5 text-xs text-status-warning"
@@ -82,14 +94,24 @@
       <div class="flex items-center gap-2">
         <ShieldAlert class="h-3.5 w-3.5 shrink-0" />
         <span>
-          Project sandbox changed while CLI is running — restart active process for updated write access.
+          {#if restarting}
+            Restarting the process with the current project roots.
+          {:else}
+            The active process retains its previous write access until restarted.
+          {/if}
         </span>
       </div>
-      {#if onOpenWorkspace}
-        <Button variant="warning" size="xs" onclick={onOpenWorkspace}>
-          Workspace
-        </Button>
-      {/if}
+      <div class="flex items-center gap-1">
+        {#if onRestart}
+          <Button variant="warning" size="xs" onclick={onRestart} disabled={restarting}>
+            <RefreshCw class="h-3 w-3" />
+            Restart session
+          </Button>
+        {/if}
+        {#if onOpenWorkspace}
+          <Button variant="ghost" size="xs" onclick={onOpenWorkspace}>Workspace</Button>
+        {/if}
+      </div>
     </div>
   {/if}
 </div>

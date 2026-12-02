@@ -85,6 +85,10 @@ func (s *stubTransportServer) StopSession(context.Context, api.StopSessionReques
 	return api.StopSession200JSONResponse{Ok: true}, nil
 }
 
+func (s *stubTransportServer) RestartSession(context.Context, api.RestartSessionRequestObject) (api.RestartSessionResponseObject, error) {
+	return api.RestartSession200JSONResponse{Ok: true}, nil
+}
+
 func (s *stubTransportServer) UploadSessionFile(context.Context, api.UploadSessionFileRequestObject) (api.UploadSessionFileResponseObject, error) {
 	return api.UploadSessionFile201JSONResponse{}, nil
 }

@@ -152,6 +152,13 @@ func (s *clientSession) dispatchRPC(ctx context.Context, method string, raw json
 		}
 		return nil, eng.StopSession(ctx, req.SessionID)
 
+	case MethodRestartSession:
+		var req sessionIDReq
+		if err := json.Unmarshal(raw, &req); err != nil {
+			return nil, fmt.Errorf("%w: %w", domain.ErrBadRequest, err)
+		}
+		return nil, eng.RestartSession(ctx, req.SessionID)
+
 	case MethodRespondDialog:
 		var cmd domain.RespondDialogCmd
 		if err := json.Unmarshal(raw, &cmd); err != nil {

@@ -5,7 +5,6 @@
     FolderPlus,
     GitBranch,
     RefreshCw,
-    Square,
     Trash2,
   } from "lucide-svelte";
   import type { WorkspaceView } from "../../gen/client.js";
@@ -25,7 +24,6 @@
   let error = $state<string | null>(null);
   let attachPath = $state("");
   let mutating = $state(false);
-  let stopping = $state(false);
 
   async function refresh(): Promise<void> {
     if (!session.activeNodeId || !session.activeSessionId) {
@@ -85,19 +83,6 @@
     }
   }
 
-  async function handleStopForRestart(): Promise<void> {
-    if (stopping || !nodeOnline) return;
-    stopping = true;
-    try {
-      await session.stop();
-    } finally {
-      stopping = false;
-    }
-  }
-
-  let restartRequired = $derived(
-    session.sandboxRestartRequired || Boolean(workspace?.sandboxRestartRequired),
-  );
 </script>
 
 <div class="flex h-full flex-col overflow-y-auto p-3 space-y-3">
@@ -111,7 +96,7 @@
     </Button>
   </div>
 
-  {#if restartRequired}
+  {#if session.sandboxRestartRequired || session.restarting}
     <div class="rounded-md border border-status-warning/35 bg-status-warning-soft p-2.5 text-xs text-status-warning">
       <div class="flex items-start gap-2">
         <AlertTriangle class="mt-0.5 h-3.5 w-3.5 shrink-0" />
@@ -125,11 +110,11 @@
             <Button
               variant="warning"
               size="xs"
-              onclick={handleStopForRestart}
-              disabled={stopping}
+              onclick={() => void session.restart()}
+              disabled={session.restarting}
             >
-              <Square class="h-3 w-3" />
-              {stopping ? "Stopping..." : "Stop active process"}
+              <RefreshCw class="h-3 w-3" />
+              {session.restarting ? "Restarting..." : "Restart session"}
             </Button>
           {/if}
         </div>

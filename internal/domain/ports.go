@@ -12,7 +12,9 @@ type Store interface {
 
 	// Sessions, snapshots, and runtime transitions
 	CreateSession(ctx context.Context, cmd CreateSessionCmd) (CreateSessionResult, error)
+	LookupCreateReplay(ctx context.Context, commandID, bodyHash string) (*CreateSessionResult, error)
 	GetSession(ctx context.Context, sessionID string) (Session, error)
+	GetShellSession(ctx context.Context, nodeID, sessionID string) (SessionSummary, error)
 	ListShellSnapshot(ctx context.Context) (ShellSnapshot, error) // 1 read-tx: items + maxSeq + nodeEpoch
 	PatchSession(ctx context.Context, cmd PatchSessionCmd) (Session, StreamEvent, error)
 	UpdateSessionRuntime(ctx context.Context, sessionID string, status SessionStatus, nativeSessionID *string) (Session, StreamEvent, error)
@@ -22,7 +24,7 @@ type Store interface {
 	// launchAttemptId + runtime_leases (guards Resume vs Stop/Delete and crashes between spawn & native open)
 	ReserveLaunch(ctx context.Context, sessionID string) (LaunchReservation, error)
 	RecordRuntimeLease(ctx context.Context, res LaunchReservation, lease RuntimeLease) (stillValid bool, err error)
-	RevokeLaunchAndPause(ctx context.Context, sessionID string, dialogIDs []string) ([]StreamEvent, error)
+	RevokeLaunch(ctx context.Context, sessionID string, dialogIDs []string, pauseQueue bool) ([]StreamEvent, error)
 	FinalizeRuntime(ctx context.Context, req RuntimeFinalization) ([]StreamEvent, error)
 	ClearRuntimeLease(ctx context.Context, sessionID string, launchID int64) error
 	ListStaleLeases(ctx context.Context) ([]RuntimeLease, error)
@@ -104,6 +106,7 @@ type EngineService interface {
 	DeleteQueuedMessage(ctx context.Context, sessionID, msgID string) error
 	ResumeQueue(ctx context.Context, sessionID string) error
 	StopSession(ctx context.Context, sessionID string) error
+	RestartSession(ctx context.Context, sessionID string) error
 	RespondDialog(ctx context.Context, cmd RespondDialogCmd) (RespondDialogResult, error)
 	AttachProject(ctx context.Context, sessionID, rawPath string) (ProjectRef, error)
 	DetachProject(ctx context.Context, sessionID, projectName string) error

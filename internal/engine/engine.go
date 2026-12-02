@@ -24,6 +24,7 @@ type sessionRuntime struct {
 	launchDone      chan struct{}
 	stopDone        chan struct{}
 	stopGen         uint64
+	restarting      bool
 	closingLaunchID int64
 	closingTurnID   string
 
@@ -93,6 +94,9 @@ type Engine struct {
 	sessions        map[string]*sessionRuntime
 	deletedRuntimes map[*sessionRuntime]struct{} // Process cleanup outlives the session row.
 
+	manifestMu sync.Mutex
+	manifests  map[string]*manifestSync
+
 	inputIntakeMu sync.Mutex
 	inputIntakes  map[inputIntakeKey]chan struct{}
 
@@ -129,6 +133,7 @@ func New(cfg Config) (*Engine, error) {
 		broker:          NewEventBroker(cfg.ShellSubscriberBuffer, cfg.SessionSubscriberBuffer),
 		sessions:        make(map[string]*sessionRuntime),
 		deletedRuntimes: make(map[*sessionRuntime]struct{}),
+		manifests:       make(map[string]*manifestSync),
 		inputIntakes:    make(map[inputIntakeKey]chan struct{}),
 		baseCtx:         baseCtx,
 		baseCancel:      baseCancel,
@@ -485,21 +490,16 @@ func (e *Engine) publishShellUpsert(ctx context.Context, sessionID string, seq i
 }
 
 func (e *Engine) buildSessionSummary(ctx context.Context, nodeID, sessionID string, sessHint *domain.Session) (domain.SessionSummary, bool) {
-	if snap, err := e.store.ListShellSnapshot(ctx); err == nil {
-		for _, item := range snap.Items {
-			if item.ID == sessionID {
-				if item.NodeID == "" {
-					item.NodeID = nodeID
-				}
-				return item, true
-			}
-		}
+	if summary, err := e.store.GetShellSession(ctx, nodeID, sessionID); err == nil {
+		return summary, true
+	} else if errors.Is(err, domain.ErrNotFound) {
+		return domain.SessionSummary{}, false
 	}
 
 	var sess domain.Session
 	if s, err := e.store.GetSession(ctx, sessionID); err == nil {
 		sess = s
-	} else if sessHint != nil {
+	} else if sessHint != nil && sessHint.ID == sessionID && sessHint.DeletedAt == nil {
 		if errors.Is(err, domain.ErrNotFound) {
 			return domain.SessionSummary{}, false
 		}
