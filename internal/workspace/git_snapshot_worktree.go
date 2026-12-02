@@ -300,7 +300,7 @@ func snapshotGitOutput(cmd *exec.Cmd, exitOneOK bool) ([]byte, error) {
 	cmd.Stderr = stderr
 	err := cmd.Run()
 	var exitErr *exec.ExitError
-	if err != nil && !(exitOneOK && errors.As(err, &exitErr) && exitErr.ExitCode() == 1) {
+	if err != nil && (!exitOneOK || !errors.As(err, &exitErr) || exitErr.ExitCode() != 1) {
 		return nil, fmt.Errorf("read Git snapshot paths: %w: %s", err, strings.TrimSpace(stderr.buf.String()))
 	}
 	if out.buf.Len() > maxSnapshotPathsBytes {

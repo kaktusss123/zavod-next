@@ -131,7 +131,7 @@ func (i *Inspector) snapshotGitProject(ctx context.Context, vp *verifiedProject)
 	if err != nil {
 		return nil, err
 	}
-	snapshot.copier.dstDevice = snapshotDevice(tempInfo)
+	snapshot.copier.dstStat, _ = tempInfo.Sys().(*syscall.Stat_t)
 
 	if err := os.Mkdir(snapshot.workTree, 0o700); err != nil {
 		return nil, err
@@ -247,14 +247,7 @@ type snapshotCopier struct {
 	ctx         context.Context
 	entriesLeft int
 	bytesLeft   int64
-	dstDevice   uint64
-}
-
-func snapshotDevice(info os.FileInfo) uint64 {
-	if st, ok := info.Sys().(*syscall.Stat_t); ok {
-		return uint64(st.Dev)
-	}
-	return 0
+	dstStat     *syscall.Stat_t
 }
 
 func (c *snapshotCopier) countEntry() error {
@@ -334,8 +327,9 @@ func (c *snapshotCopier) copyEntry(dirFD int, name, dst, rel string, policy func
 		return nil
 	}
 
-	srcDevice := snapshotDevice(info)
-	if srcDevice == 0 || c.dstDevice == 0 || srcDevice == c.dstDevice {
+	srcStat, _ := info.Sys().(*syscall.Stat_t)
+	dstStat := c.dstStat
+	if srcStat == nil || dstStat == nil || srcStat.Dev == 0 || dstStat.Dev == 0 || srcStat.Dev == dstStat.Dev {
 		cloned, err := cloneGitSnapshotFile(file, dst, info)
 		if err != nil || cloned {
 			return err

@@ -781,11 +781,12 @@ exec %q "$@"
 		if filepath.Dir(snapshot) != dataDir || gitDir != filepath.Join(snapshot, "git") || workTree != filepath.Join(snapshot, "work") {
 			t.Fatalf("Git did not use private snapshot paths: %q", line)
 		}
-		if commonDir == "" && commondir == "" {
+		switch {
+		case commonDir == "" && commondir == "":
 			sawRepo = true
-		} else if commonDir == filepath.Join(snapshot, "common") && commondir == "../common" {
+		case commonDir == filepath.Join(snapshot, "common") && commondir == "../common":
 			sawWT = true
-		} else {
+		default:
 			t.Fatalf("Git did not use the private common directory: %q", line)
 		}
 	}
