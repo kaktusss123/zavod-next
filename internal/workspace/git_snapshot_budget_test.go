@@ -29,6 +29,60 @@ func TestSnapshotDiffBudgetsLargeTrackedFiles(t *testing.T) {
 	}
 }
 
+func TestLargeTrackedStreamChecksIndexOID(t *testing.T) {
+	gitBin, err := exec.LookPath("git")
+	if err != nil {
+		t.Skip("Git unavailable")
+	}
+	dir := t.TempDir()
+	run := func(args ...string) string {
+		t.Helper()
+		cmd := exec.CommandContext(t.Context(), gitBin, args...)
+		cmd.Dir = dir
+		cmd.Env = sanitizedGitEnv()
+		out, err := snapshotGitOutput(cmd, false)
+		if err != nil {
+			t.Fatalf("git %v: %v", args, err)
+		}
+		return string(out)
+	}
+	run("init", "-b", "main")
+	const contents = "binary\x00payload"
+	name := filepath.Join(dir, "asset")
+	if err := os.WriteFile(name, []byte(contents), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	file, err := os.Open(name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = file.Close() }()
+	oid := strings.TrimSpace(run("hash-object", "-w", "--", "asset"))
+	wrongOID := strings.Repeat("a", len(oid))
+	gitDir := filepath.Join(dir, ".git")
+	objectPath := func(id string) string { return filepath.Join(gitDir, "objects", id[:2], id[2:]) }
+	object, err := os.ReadFile(objectPath(oid))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(objectPath(wrongOID)), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(objectPath(wrongOID), object, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := run("cat-file", "blob", wrongOID); got != contents {
+		t.Fatalf("Git returned %q for the corrupt object", got)
+	}
+	snapshot := gitSnapshot{gitDir: gitDir, workTree: dir, copier: snapshotCopier{ctx: t.Context()}}
+	for _, id := range []string{oid, wrongOID} {
+		changed, err := snapshot.largeTrackedContentChanged(gitBin, file, int64(len(contents)), id, true)
+		if want := id == wrongOID; err != nil || changed != want {
+			t.Errorf("blob %s: changed = %t, want %t (error %v)", id, changed, want, err)
+		}
+	}
+}
+
 func TestGitConversionBinaryMatchesGitEOL(t *testing.T) {
 	gitBin, err := exec.LookPath("git")
 	if err != nil {

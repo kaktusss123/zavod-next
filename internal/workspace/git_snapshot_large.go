@@ -130,20 +130,21 @@ func (s *gitSnapshot) classifyLargeTracked(gitBin string, file *os.File, before 
 	}
 	changed := oldSize != before.Size
 	if !changed {
-		changed, err = blobDigestChanged(ctx, file, oldSize, entry.oid)
-		if err != nil {
-			return err
+		// Matching stat data predicts a clean file even when conversion makes
+		// it insufficient proof. Otherwise, try the digest before inflating a blob.
+		verifyWhileComparing := !delta && entry.matches(before, s.copier.indexTime)
+		if !verifyWhileComparing {
+			changed, err = blobDigestChanged(ctx, file, oldSize, entry.oid)
 		}
-		if !changed {
-			// Confirm equality through Git after the cheap rejection path.
+		if err == nil && !changed {
 			if delta {
 				changed, err = s.largeTrackedHashChanged(gitBin, file, entry)
 			} else {
-				changed, err = s.largeTrackedContentChanged(gitBin, file, oldSize, entry.oid)
+				changed, err = s.largeTrackedContentChanged(gitBin, file, oldSize, entry.oid, verifyWhileComparing)
 			}
-			if err != nil {
-				return err
-			}
+		}
+		if err != nil {
+			return err
 		}
 	}
 	if !changed && entry.executableChanged(before) {
@@ -215,7 +216,7 @@ func (s *gitSnapshot) indexedBlobInfo(gitBin string, entry snapshotIndexEntry) (
 	return size, strings.Trim(fields[2], "0") != "", nil
 }
 
-func blobDigestChanged(ctx context.Context, file *os.File, size int64, oid string) (bool, error) {
+func blobDigest(size int64, oid string) (hash.Hash, error) {
 	var digest hash.Hash
 	switch len(oid) {
 	case 2 * sha1.Size:
@@ -223,9 +224,17 @@ func blobDigestChanged(ctx context.Context, file *os.File, size int64, oid strin
 	case 2 * sha256.Size:
 		digest = sha256.New()
 	default:
-		return false, fmt.Errorf("unsupported Git blob object ID %q", oid)
+		return nil, fmt.Errorf("unsupported Git blob object ID %q", oid)
 	}
 	if _, err := fmt.Fprintf(digest, "blob %d\x00", size); err != nil {
+		return nil, err
+	}
+	return digest, nil
+}
+
+func blobDigestChanged(ctx context.Context, file *os.File, size int64, oid string) (bool, error) {
+	digest, err := blobDigest(size, oid)
+	if err != nil {
 		return false, err
 	}
 	reader := io.NewSectionReader(file, 0, size)
@@ -261,8 +270,19 @@ func (s *gitSnapshot) largeTrackedHashChanged(gitBin string, file *os.File, entr
 	return oid != entry.oid, nil
 }
 
-func (s *gitSnapshot) largeTrackedContentChanged(gitBin string, file *os.File, size int64, oid string) (bool, error) {
+func (s *gitSnapshot) largeTrackedContentChanged(gitBin string, file *os.File, size int64, oid string, verifyDigest bool) (bool, error) {
 	ctx := s.copier.ctx
+	var current io.Reader = io.NewSectionReader(file, 0, size)
+	var digest hash.Hash
+	if verifyDigest {
+		var err error
+		digest, err = blobDigest(size, oid)
+		if err != nil {
+			return false, err
+		}
+		// A corrupt object can contain matching bytes under another OID.
+		current = io.TeeReader(current, digest)
+	}
 	cmdCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	cmd := s.command(cmdCtx, gitBin, []string{"-c", "core.bigFileThreshold=1", "cat-file", "blob", oid})
@@ -277,7 +297,10 @@ func (s *gitSnapshot) largeTrackedContentChanged(gitBin string, file *os.File, s
 	if err := cmd.Start(); err != nil {
 		return false, err
 	}
-	changed, err := compareBlobContents(ctx, old, file, size)
+	changed, err := compareBlobContents(ctx, old, current, size)
+	if !changed && err == nil && verifyDigest {
+		changed = hex.EncodeToString(digest.Sum(nil)) != oid
+	}
 	if changed || err != nil {
 		cancel()
 		_ = old.Close()
@@ -287,6 +310,14 @@ func (s *gitSnapshot) largeTrackedContentChanged(gitBin string, file *os.File, s
 		return false, ctx.Err()
 	}
 	if err != nil || (!changed && waitErr != nil) {
+		// A changed digest is sufficient even if Git cannot read the old bytes.
+		if verifyDigest {
+			changed, digestErr := blobDigestChanged(ctx, file, size, oid)
+			if changed {
+				return true, nil
+			}
+			err = errors.Join(err, digestErr)
+		}
 		return false, fmt.Errorf("compare Git blob %s: %w: %s", oid, errors.Join(err, waitErr), strings.TrimSpace(stderr.buf.String()))
 	}
 	return changed, nil
