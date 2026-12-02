@@ -203,7 +203,7 @@ func openVerifiedRootWithRawError(dir string) (*os.Root, os.FileInfo, error) {
 		_ = root.Close()
 		return nil, nil, fmt.Errorf("%w: root directory identity changed", domain.ErrForbidden)
 	}
-	if err := verifyOpenRootPath(root, cleanDir); err != nil {
+	if err := checkOpenRootPath(root, cleanDir); err != nil {
 		_ = root.Close()
 		return nil, nil, err
 	}
