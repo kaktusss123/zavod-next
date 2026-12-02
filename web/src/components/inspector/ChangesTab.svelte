@@ -15,10 +15,19 @@
   let { session }: Props = $props();
 
   let projectFilter = $state<string>("");
+  // Cursor offsets depend on the attached projects included in the diff.
+  let diffProjects = $derived(
+    JSON.stringify(
+      session.projects
+        .filter((project) => !projectFilter || project.name === projectFilter)
+        .map(({ name, canonicalPath, kind }) => [name, canonicalPath, kind]),
+    ),
+  );
   let diffScope = $derived({
     nodeId: session.activeNodeId,
     sessionId: session.activeSessionId,
     project: projectFilter,
+    projects: diffProjects,
   });
   let loadedDiff = $state.raw<{ scope: typeof diffScope; data: WorkspaceDiff } | null>(null);
   let currentDiff = $derived(loadedDiff?.scope === diffScope ? loadedDiff.data : null);
