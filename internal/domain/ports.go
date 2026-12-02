@@ -156,4 +156,7 @@ type WorkspaceInspector interface {
 	LocalDiff(ctx context.Context, projects []ProjectRef, opts DiffOpts) (WorkspaceDiff, error)
 	ReadAuthorizedFile(ctx context.Context, sessionDir string, projects []ProjectRef, reqPath string) (FileContent, error) // via os.OpenRoot (Go 1.24+)
 	SaveUpload(ctx context.Context, sessionDir, filename, mimeType string, content io.Reader) (AttachmentRef, error)
+	// ResolveUpload verifies attachmentID against server-private upload metadata outside sessionDir
+	// and returns the authoritative AttachmentRef along with immutable file bytes when needed.
+	ResolveUpload(ctx context.Context, sessionDir, attachmentID string) (AttachmentRef, []byte, error)
 }

@@ -228,6 +228,7 @@ type AttachmentRef struct {
 	MimeType     string
 	SizeBytes    int64
 	CreatedAt    time.Time
+	Data         []byte `json:"-"`
 }
 
 type QueuedMessage struct {

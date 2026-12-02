@@ -37,4 +37,8 @@ var (
 
 	// ErrUnsupportedCapability indicates the selected harness does not support the requested operation.
 	ErrUnsupportedCapability = errors.New("unsupported capability")
+
+	// ErrCloseFailed indicates terminating a spawned CLI process did not confirm exit;
+	// its runtime lease must be preserved and new launches blocked until exit is confirmed.
+	ErrCloseFailed = errors.New("driver close failed")
 )

@@ -220,6 +220,9 @@ func (*stubWorkspace) ReadAuthorizedFile(context.Context, string, []domain.Proje
 func (*stubWorkspace) SaveUpload(context.Context, string, string, string, io.Reader) (domain.AttachmentRef, error) {
 	return domain.AttachmentRef{}, nil
 }
+func (*stubWorkspace) ResolveUpload(context.Context, string, string) (domain.AttachmentRef, []byte, error) {
+	return domain.AttachmentRef{}, nil, nil
+}
 
 func TestSentinelErrorsDistinct(t *testing.T) {
 	errs := []error{
@@ -234,6 +237,7 @@ func TestSentinelErrorsDistinct(t *testing.T) {
 		domain.ErrLaunchSuperseded,
 		domain.ErrQueuePaused,
 		domain.ErrUnsupportedCapability,
+		domain.ErrCloseFailed,
 	}
 	for i := range errs {
 		for j := i + 1; j < len(errs); j++ {
