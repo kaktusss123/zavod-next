@@ -36,6 +36,7 @@ type Store interface {
 
 	// Input queue (atomic versioned claim + pause check in 1 tx)
 	EnqueueMessage(ctx context.Context, cmd EnqueueCmd) (QueuedMessage, *CommandReceipt, *StreamEvent, error)
+	GetQueuedMessage(ctx context.Context, sessionID, msgID string) (QueuedMessage, error)
 	UpdateQueuedMessage(ctx context.Context, sessionID, msgID, text string) (QueuedMessage, StreamEvent, error)
 	DeleteQueuedMessage(ctx context.Context, sessionID, msgID string) (StreamEvent, error)
 	SetQueuePaused(ctx context.Context, sessionID string, paused bool) (StreamEvent, error)

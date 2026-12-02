@@ -57,6 +57,24 @@ func TestHelperTransportProcess(t *testing.T) {
 		time.Sleep(60 * time.Second)
 		os.Exit(0)
 
+	case "leader_with_descendant":
+		child := exec.Command(os.Args[0], "-test.run=^TestHelperTransportProcess$")
+		child.Env = append(os.Environ(),
+			"ZAVOD_TEST_HELPER_MODE=sleep_ignore_sigterm",
+			"ZAVOD_TEST_SELF_PID_FILE="+os.Getenv("ZAVOD_TEST_GRANDCHILD_PID_FILE"),
+		)
+		// The descendant has no CLI pipes and is still in the leader's group.
+		if err := child.Start(); err != nil {
+			os.Exit(2)
+		}
+		release := os.Getenv("ZAVOD_TEST_RELEASE_FILE")
+		for {
+			if _, err := os.Stat(release); err == nil {
+				os.Exit(0)
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+
 	case "echo_rpc":
 		runEchoRPCHelper()
 		os.Exit(0)
@@ -83,7 +101,9 @@ func TestHelperTransportProcess(t *testing.T) {
 			OnSpawned: func(lease domain.RuntimeLease) error {
 				_ = os.WriteFile(pidFile, []byte(strconv.Itoa(lease.PID)), 0o600)
 				// Block indefinitely simulating a stall between cmd.Start() and DB lease write.
-				select {}
+				for {
+					time.Sleep(time.Hour)
+				}
 			},
 		})
 		os.Exit(0)
@@ -108,7 +128,9 @@ func TestHelperTransportProcess(t *testing.T) {
 					_ = os.WriteFile(identityFile, []byte(lease.ProcessIdentity), 0o600)
 				}
 				_ = os.WriteFile(pidFile, []byte(strconv.Itoa(lease.PID)), 0o600)
-				select {}
+				for {
+					time.Sleep(time.Hour)
+				}
 			},
 		})
 		os.Exit(0)
@@ -344,8 +366,8 @@ func TestOwnerSIGKILLBetweenSpawnAndLeaseKillsChild(t *testing.T) {
 	}
 
 	// Confirm the child process is currently alive.
-	if err := syscall.Kill(childPID, 0); err != nil {
-		t.Fatalf("expected child PID %d to be alive before owner SIGKILL, got %v", childPID, err)
+	if !processAlive(childPID) {
+		t.Fatalf("expected child PID %d to be alive before owner SIGKILL", childPID)
 	}
 
 	// Simulate abrupt SIGKILL of the zavod owner before lease persistence completes.
@@ -830,5 +852,71 @@ func TestRespondErrorWritesJSONRPCErrorFrame(t *testing.T) {
 	s := string(raw)
 	if !strings.Contains(s, `"id":42`) || !strings.Contains(s, `"code":-32000`) || !strings.Contains(s, `"message":"secret blocked"`) {
 		t.Fatalf("unexpected RespondError frame: %s", s)
+	}
+}
+
+func TestCloseAndOnExitWaitForDescendantsWithoutCLIPipes(t *testing.T) {
+	for _, spontaneous := range []bool{false, true} {
+		name := "close"
+		if spontaneous {
+			name = "natural_exit"
+		}
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			pidFile := filepath.Join(dir, "descendant.pid")
+			release := filepath.Join(dir, "leader.exit")
+			processExit := make(chan struct{})
+			cfg := helperConfig("leader_with_descendant", map[string]string{
+				"ZAVOD_TEST_GRANDCHILD_PID_FILE": pidFile,
+				"ZAVOD_TEST_RELEASE_FILE":        release,
+			})
+			cfg.CloseGrace = 80 * time.Millisecond
+			cfg.OnExit = func(error) { close(processExit) }
+			tr, err := transport.Start(context.Background(), cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			t.Cleanup(func() {
+				closeCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+				defer cancel()
+				_ = tr.Close(closeCtx)
+			})
+
+			var pid int
+			for pid == 0 {
+				raw, err := os.ReadFile(pidFile)
+				if err == nil {
+					pid, _ = strconv.Atoi(strings.TrimSpace(string(raw)))
+				}
+				if ctx.Err() != nil {
+					t.Fatal("descendant did not start")
+				}
+				time.Sleep(10 * time.Millisecond)
+			}
+			if !processAlive(pid) {
+				t.Fatalf("descendant %d must be live before termination", pid)
+			}
+
+			if spontaneous {
+				if err := os.WriteFile(release, nil, 0o600); err != nil {
+					t.Fatal(err)
+				}
+			} else if err := tr.Close(ctx); err != nil {
+				t.Fatal(err)
+			} else if processAlive(pid) {
+				t.Fatalf("Close returned before descendant %d exited", pid)
+			}
+
+			select {
+			case <-processExit:
+				if processAlive(pid) {
+					t.Fatalf("OnExit ran before descendant %d exited", pid)
+				}
+			case <-ctx.Done():
+				t.Fatal("OnExit did not confirm group termination")
+			}
+		})
 	}
 }

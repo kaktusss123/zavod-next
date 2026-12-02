@@ -3976,6 +3976,20 @@ func (response SubmitInput409JSONResponse) VisitSubmitInputResponse(w http.Respo
 	return err
 }
 
+type SubmitInput413JSONResponse struct{ PayloadTooLargeJSONResponse }
+
+func (response SubmitInput413JSONResponse) VisitSubmitInputResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.PayloadTooLargeJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(413)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
 type SubmitInput502JSONResponse struct {
 	PeerOutcomeUncertainJSONResponse
 }
@@ -4480,6 +4494,20 @@ func (response UpdateQueuedMessage409JSONResponse) VisitUpdateQueuedMessageRespo
 	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(409)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type UpdateQueuedMessage413JSONResponse struct{ PayloadTooLargeJSONResponse }
+
+func (response UpdateQueuedMessage413JSONResponse) VisitUpdateQueuedMessageResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.PayloadTooLargeJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(413)
 	_, err := buf.WriteTo(w)
 	return err
 }

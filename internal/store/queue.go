@@ -142,6 +142,16 @@ func (s *Store) EnqueueMessage(
 	return msg, receipt, ev, err
 }
 
+func (s *Store) GetQueuedMessage(ctx context.Context, sessionID, msgID string) (domain.QueuedMessage, error) {
+	row, err := db.New(s.readers).GetQueuedMessage(ctx, db.GetQueuedMessageParams{
+		ID: msgID, SessionID: sessionID,
+	})
+	if err != nil {
+		return domain.QueuedMessage{}, mapSQLiteErr(err, "get queued message")
+	}
+	return queuedMessageFromRow(row)
+}
+
 func (s *Store) UpdateQueuedMessage(
 	ctx context.Context,
 	sessionID, msgID, text string,

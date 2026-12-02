@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	"github.com/kaktusss123/zavod-next/internal/domain"
@@ -10,6 +11,23 @@ import (
 func (e *Engine) UpdateQueuedMessage(ctx context.Context, sessionID, msgID, text string) (domain.QueuedMessage, error) {
 	if sessionID == "" || msgID == "" {
 		return domain.QueuedMessage{}, fmt.Errorf("%w: sessionId and msgId are required", domain.ErrBadRequest)
+	}
+	sess, err := e.store.GetSession(ctx, sessionID)
+	if err != nil {
+		return domain.QueuedMessage{}, err
+	}
+	if _, ok := e.drivers[sess.Harness].(inputValidator); ok {
+		msg, err := e.store.GetQueuedMessage(ctx, sessionID, msgID)
+		if err != nil {
+			return domain.QueuedMessage{}, err
+		}
+		attachments, err := e.verifyAttachments(ctx, sess.WorkspaceDir, msg.Attachments)
+		if err != nil {
+			return domain.QueuedMessage{}, err
+		}
+		if err := e.validateInputSize(ctx, sess, domain.InputModeSend, text, attachments); err != nil {
+			return domain.QueuedMessage{}, err
+		}
 	}
 	e.commitPublishMu.Lock()
 	defer e.commitPublishMu.Unlock()
@@ -213,6 +231,17 @@ func (e *Engine) dispatchOneQueued(rt *sessionRuntime) {
 			cancelFin()
 			return
 		}
+	}
+
+	if err := e.validateInputSize(ctx, sess, domain.InputModeSend, lease.Message.Text, resolvedAttachments); err != nil {
+		finCtx, cancelFin := newFinalizationContext()
+		defer cancelFin()
+		code := "invalid_input"
+		if errors.Is(err, domain.ErrPayloadTooLarge) {
+			code = "payload_too_large"
+		}
+		_ = e.finishAndPublishQueuedDelivery(finCtx, rt.sessionID, lease.AttemptID, domain.DeliveryStateNotSent, code, lastPublishedSeq)
+		return
 	}
 
 	ds, launchID, err := e.ensureDriverSession(ctx, rt, sess, stopGen, lease.AttemptID)

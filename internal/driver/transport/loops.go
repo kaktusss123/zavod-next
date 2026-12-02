@@ -7,9 +7,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"strings"
+	"time"
 
 	"github.com/kaktusss123/zavod-next/internal/domain"
+	"github.com/kaktusss123/zavod-next/internal/process"
 )
 
 func (t *JsonRpcStdioTransport) readLoop() {
@@ -19,7 +22,7 @@ func (t *JsonRpcStdioTransport) readLoop() {
 	for {
 		line, err := ReadNDJSONFrame(reader, t.maxFrameBytes)
 		if err != nil {
-			if errors.Is(err, io.EOF) {
+			if errors.Is(err, io.EOF) || (errors.Is(err, os.ErrDeadlineExceeded) && t.closing.Load()) {
 				return
 			}
 			if t.onFrameError != nil {
@@ -110,10 +113,23 @@ func (t *JsonRpcStdioTransport) appendStderr(line string) {
 }
 
 func (t *JsonRpcStdioTransport) waitLoop() {
-	// Wait for stdout/stderr readers to drain before calling cmd.Wait() per os/exec contract.
+	// A descendant can close or inherit the CLI pipes independently of the
+	// leader. Observe the actual child exit, preserving its PID until close.
+	observeErr := process.WaitChildExit(t.pid)
+	t.startClose(observeErr != nil)
+	<-t.groupDone
+
+	// Drain any buffered records. A process outside the group can still hold
+	// an inherited pipe, so put a bound on how long an idle read can wait.
+	deadline := time.Now().Add(defaultCloseGrace)
+	if pipe, ok := t.stdout.(interface{ SetReadDeadline(time.Time) error }); ok {
+		_ = pipe.SetReadDeadline(deadline)
+	}
+	if pipe, ok := t.stderr.(interface{ SetReadDeadline(time.Time) error }); ok {
+		_ = pipe.SetReadDeadline(deadline)
+	}
 	t.ioWG.Wait()
 	waitErr := t.cmd.Wait()
-
 	t.watchdog.closeParent()
 
 	t.stateMu.Lock()

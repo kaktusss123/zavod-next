@@ -525,6 +525,17 @@ func (s *mockStore) EnqueueMessage(_ context.Context, cmd domain.EnqueueCmd) (do
 	return msg, &rec, &ev, nil
 }
 
+func (s *mockStore) GetQueuedMessage(_ context.Context, sessionID, msgID string) (domain.QueuedMessage, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, msg := range s.queue[sessionID] {
+		if msg.ID == msgID {
+			return msg, nil
+		}
+	}
+	return domain.QueuedMessage{}, domain.ErrNotFound
+}
+
 func (s *mockStore) UpdateQueuedMessage(_ context.Context, sessionID, msgID, text string) (domain.QueuedMessage, domain.StreamEvent, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()

@@ -157,17 +157,7 @@ func (s *Session) SendInput(ctx context.Context, input domain.TurnInput, guard d
 	modelID := s.modelID
 	s.metaMu.RUnlock()
 
-	approvalPolicy, _, policy := resolveApprovalAndSandbox(s.spec.PermissionMode, s.spec.WorkspaceDir, s.spec.Projects)
-	params := turnStartParams{
-		ThreadID:            threadID,
-		ClientUserMessageID: input.TurnID,
-		Input:               userInputs,
-		Cwd:                 s.spec.WorkspaceDir,
-		ApprovalPolicy:      approvalPolicy,
-		SandboxPolicy:       policy,
-		Model:               modelID,
-		Effort:              s.spec.ThinkingLevel,
-	}
+	params := newTurnStartParams(s.spec, userInputs, threadID, input.TurnID, modelID)
 
 	seq, acquired := s.beginTurnLaunch(input.TurnID)
 	if !acquired {
@@ -213,6 +203,14 @@ func (s *Session) Steer(ctx context.Context, input domain.TurnInput, guard domai
 			State:     domain.DeliveryStateNotSent,
 			ErrorCode: "no_active_turn",
 			Err:       domain.ErrConflict,
+		}
+	}
+
+	if len(expectedTurnID) > maxNativeInputIDBytes {
+		return domain.DeliveryOutcome{
+			State:     domain.DeliveryStateNotSent,
+			ErrorCode: "invalid_turn_id",
+			Err:       fmt.Errorf("codex turn ID exceeds %d bytes", maxNativeInputIDBytes),
 		}
 	}
 

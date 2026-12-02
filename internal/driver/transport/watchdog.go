@@ -10,6 +10,8 @@ import (
 	"strings"
 	"sync"
 	"syscall"
+
+	"github.com/kaktusss123/zavod-next/internal/process"
 )
 
 const (
@@ -103,7 +105,7 @@ func MaybeRunWatchdog() {
 		os.Exit(127)
 	}
 
-	pgid := resolvePGID(os.Getpid())
+	pgid := os.Getpid()
 
 	var mu sync.Mutex
 	parentDead := false
@@ -173,6 +175,11 @@ func MaybeRunWatchdog() {
 	}
 
 	waitErr := child.Wait()
+	// The wrapper remains the group leader even when the CLI exits first.
+	// Keep parent death covered for any descendants that outlive the CLI.
+	if live, err := process.GroupAlive(pgid, os.Getpid()); err != nil || live {
+		_ = signalProcessGroup(pgid, syscall.SIGKILL)
+	}
 	if waitErr == nil {
 		os.Exit(0)
 	}

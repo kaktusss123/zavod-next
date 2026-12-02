@@ -19,15 +19,15 @@ func (e *Engine) SubmitInput(ctx context.Context, cmd domain.SubmitInputCmd) (do
 		return domain.SubmitInputResult{}, fmt.Errorf("%w: commandId is required", domain.ErrBadRequest)
 	}
 
+	sess, err := e.store.GetSession(ctx, cmd.SessionID)
+	if err != nil {
+		return domain.SubmitInputResult{}, err
+	}
+	verified, err := e.verifyAttachments(ctx, sess.WorkspaceDir, cmd.Attachments)
+	if err != nil {
+		return domain.SubmitInputResult{}, err
+	}
 	if len(cmd.Attachments) > 0 {
-		sess, err := e.store.GetSession(ctx, cmd.SessionID)
-		if err != nil {
-			return domain.SubmitInputResult{}, err
-		}
-		verified, err := e.verifyAttachments(ctx, sess.WorkspaceDir, cmd.Attachments)
-		if err != nil {
-			return domain.SubmitInputResult{}, err
-		}
 		cmd.Attachments = verified
 	}
 
@@ -44,6 +44,16 @@ func (e *Engine) SubmitInput(ctx context.Context, cmd domain.SubmitInputCmd) (do
 		})
 	}
 
+	if err := e.validateInputSize(ctx, sess, cmd.Mode, cmd.Text, verified); err != nil {
+		if errors.Is(err, domain.ErrPayloadTooLarge) {
+			res, found, lookupErr := e.lookupOversizedInputReplay(ctx, cmd, bodyHash)
+			if lookupErr != nil || found {
+				return res, lookupErr
+			}
+		}
+		return domain.SubmitInputResult{}, err
+	}
+
 	switch cmd.Mode {
 	case domain.InputModeQueue:
 		return e.submitQueuedInput(ctx, cmd, bodyHash)
@@ -54,6 +64,51 @@ func (e *Engine) SubmitInput(ctx context.Context, cmd domain.SubmitInputCmd) (do
 	default:
 		return domain.SubmitInputResult{}, fmt.Errorf("%w: unsupported input mode %q", domain.ErrBadRequest, cmd.Mode)
 	}
+}
+
+// A command accepted before the current frame limit still has a durable receipt.
+func (e *Engine) lookupOversizedInputReplay(ctx context.Context, cmd domain.SubmitInputCmd, bodyHash string) (domain.SubmitInputResult, bool, error) {
+	switch cmd.Mode {
+	case domain.InputModeSend, domain.InputModeSteer:
+		return e.lookupDirectInputReplay(ctx, cmd, bodyHash)
+	case domain.InputModeQueue:
+		receipt, err := e.store.LookupReceipt(ctx, cmd.CommandID, "enqueue_message", cmd.SessionID, bodyHash)
+		if receipt == nil || err != nil {
+			return domain.SubmitInputResult{}, false, err
+		}
+		var msg domain.QueuedMessage
+		if err := json.Unmarshal(receipt.ResultJSON, &msg); err != nil {
+			return domain.SubmitInputResult{}, false, err
+		}
+		return domain.SubmitInputResult{
+			CommandID: cmd.CommandID, Mode: cmd.Mode, Accepted: true, Replayed: true, QueuedMessage: &msg,
+		}, true, nil
+	default:
+		return domain.SubmitInputResult{}, false, nil
+	}
+}
+
+type inputValidator interface {
+	ValidateInput(domain.TurnInput, domain.LaunchSpec, domain.InputMode) error
+}
+
+func (e *Engine) validateInputSize(ctx context.Context, sess domain.Session, mode domain.InputMode, text string, attachments []domain.AttachmentRef) error {
+	validator, ok := e.drivers[sess.Harness].(inputValidator)
+	if !ok {
+		return nil
+	}
+	projects, err := e.store.ListProjects(ctx, sess.ID)
+	if err != nil {
+		return err
+	}
+	spec := domain.LaunchSpec{
+		WorkspaceDir:   sess.WorkspaceDir,
+		ModelID:        sess.ModelID,
+		ThinkingLevel:  sess.ThinkingLevel,
+		PermissionMode: sess.PermissionMode,
+		Projects:       projects,
+	}
+	return validator.ValidateInput(domain.TurnInput{Text: text, Attachments: attachments}, spec, mode)
 }
 
 func (e *Engine) verifyAttachments(ctx context.Context, sessionDir string, attachments []domain.AttachmentRef) ([]domain.AttachmentRef, error) {

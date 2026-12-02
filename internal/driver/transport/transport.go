@@ -17,10 +17,12 @@ import (
 	"time"
 
 	"github.com/kaktusss123/zavod-next/internal/domain"
+	"github.com/kaktusss123/zavod-next/internal/process"
 )
 
 const (
 	defaultCloseGrace = 500 * time.Millisecond
+	groupKillTimeout  = 2 * time.Second
 	maxStderrBytes    = 8 * 1024
 )
 
@@ -91,11 +93,9 @@ type JsonRpcStdioTransport struct {
 	onStderr        func(line string)
 	onExit          func(err error)
 
-	writeSem       chan struct{}
-	closing        atomic.Bool
-	closeCh        chan struct{}
-	closeChOnce    sync.Once
-	stdinCloseOnce sync.Once
+	writeSem chan struct{}
+	closing  atomic.Bool
+	closeCh  chan struct{}
 
 	pendingMu sync.Mutex
 	pending   map[string]chan rpcResponse
@@ -108,6 +108,7 @@ type JsonRpcStdioTransport struct {
 	nextID atomic.Int64
 
 	ioWG      sync.WaitGroup
+	groupDone chan struct{}
 	doneCh    chan struct{}
 	closeOnce sync.Once
 	closeDone chan struct{}
@@ -192,49 +193,8 @@ func Start(_ context.Context, cfg Config) (*JsonRpcStdioTransport, error) {
 	watchdog.afterStart()
 
 	pid := cmd.Process.Pid
-	pgid := resolvePGID(pid)
+	pgid := pid // Setpgid creates a group whose ID is the launch leader PID.
 	procIdentity := ProcessIdentity(pid)
-
-	// Run OnSpawned synchronously right after cmd.Start() and BEFORE any protocol traffic.
-	if cfg.OnSpawned != nil {
-		lease := domain.RuntimeLease{
-			SessionID:       cfg.SessionID,
-			LaunchAttemptID: cfg.LaunchAttemptID,
-			PID:             pid,
-			PGID:            pgid,
-			ProcessIdentity: procIdentity,
-			StartedAt:       startedAt,
-		}
-		if cbErr := cfg.OnSpawned(lease); cbErr != nil {
-			_ = stdin.Close()
-			watchdog.closeParent()
-			killErr := signalProcessGroup(pgid, syscall.SIGKILL)
-			_ = stdout.Close()
-			_ = stderr.Close()
-
-			waitDone := make(chan struct{})
-			go func() {
-				_ = cmd.Wait()
-				close(waitDone)
-			}()
-
-			timer := time.NewTimer(closeGrace + time.Second)
-			defer timer.Stop()
-
-			select {
-			case <-waitDone:
-				if killErr != nil {
-					return nil, fmt.Errorf("onSpawned (%w); %w: %w", cbErr, domain.ErrCloseFailed, killErr)
-				}
-				return nil, cbErr
-			case <-timer.C:
-				if killErr != nil {
-					return nil, fmt.Errorf("onSpawned (%w); %w: kill=%w; timed out waiting for pid %d exit", cbErr, domain.ErrCloseFailed, killErr, pid)
-				}
-				return nil, fmt.Errorf("onSpawned (%w); %w: timed out waiting for pid %d exit", cbErr, domain.ErrCloseFailed, pid)
-			}
-		}
-	}
 
 	writeSem := make(chan struct{}, 1)
 	writeSem <- struct{}{}
@@ -259,6 +219,31 @@ func Start(_ context.Context, cfg Config) (*JsonRpcStdioTransport, error) {
 		pending:         make(map[string]chan rpcResponse),
 		doneCh:          make(chan struct{}),
 		closeDone:       make(chan struct{}),
+		groupDone:       make(chan struct{}),
+	}
+
+	// Run OnSpawned before the read loops can accept protocol messages.
+	if cfg.OnSpawned != nil {
+		lease := domain.RuntimeLease{
+			SessionID:       cfg.SessionID,
+			LaunchAttemptID: cfg.LaunchAttemptID,
+			PID:             pid,
+			PGID:            pgid,
+			ProcessIdentity: procIdentity,
+			StartedAt:       startedAt,
+		}
+		if err := cfg.OnSpawned(lease); err != nil {
+			_ = stdout.Close()
+			_ = stderr.Close()
+			t.startClose(true)
+			go t.waitLoop()
+			<-t.closeDone
+			if t.closeErr != nil {
+				return nil, fmt.Errorf("onSpawned (%w); %w: %w", err, domain.ErrCloseFailed, t.closeErr)
+			}
+			<-t.doneCh
+			return nil, err
+		}
 	}
 
 	t.ioWG.Add(2)
@@ -387,17 +372,37 @@ func (t *JsonRpcStdioTransport) WriteFrame(ctx context.Context, frame []byte, be
 	return true, nil
 }
 
-// Call sends a JSON-RPC 2.0 request and waits for the correlated response.
-func (t *JsonRpcStdioTransport) Call(ctx context.Context, method string, params any, beforeWrite func() error) CallResult {
-	id := t.nextID.Add(1)
-	idKey := strconv.FormatInt(id, 10)
+// CheckRequestFrameSize checks the same JSON encoding as Call, with room for
+// the longest possible JSON-RPC request identifier and its terminating newline.
+func CheckRequestFrameSize(method string, params any, maxFrame int) error {
+	if maxFrame <= 0 {
+		maxFrame = DefaultMaxFrameBytes
+	}
+	raw, err := marshalRequest(-1<<63, method, params)
+	if err != nil {
+		return err
+	}
+	if len(raw)+1 > maxFrame {
+		return domain.ErrPayloadTooLarge
+	}
+	return nil
+}
 
-	raw, err := json.Marshal(outgoingRequest{
+func marshalRequest(id int64, method string, params any) ([]byte, error) {
+	return json.Marshal(outgoingRequest{
 		JSONRPC: "2.0",
 		ID:      id,
 		Method:  method,
 		Params:  params,
 	})
+}
+
+// Call sends a JSON-RPC 2.0 request and waits for the correlated response.
+func (t *JsonRpcStdioTransport) Call(ctx context.Context, method string, params any, beforeWrite func() error) CallResult {
+	id := t.nextID.Add(1)
+	idKey := strconv.FormatInt(id, 10)
+
+	raw, err := marshalRequest(id, method, params)
 	if err != nil {
 		return CallResult{Written: false, Err: fmt.Errorf("marshal request %s: %w", method, err)}
 	}
@@ -485,48 +490,76 @@ func (t *JsonRpcStdioTransport) RespondError(
 // Close gracefully terminates the process group (SIGTERM -> grace -> SIGKILL),
 // reaps the child process, and is safe to call concurrently and repeatedly.
 func (t *JsonRpcStdioTransport) Close(ctx context.Context) error {
-	t.closeOnce.Do(func() {
-		go t.runCloseSequence()
-	})
+	t.startClose(false)
 
 	select {
 	case <-t.closeDone:
-		return t.closeErr
+		if t.closeErr != nil {
+			return t.closeErr
+		}
+		select {
+		case <-t.doneCh:
+			return nil
+		case <-ctx.Done():
+			return ctx.Err()
+		}
 	case <-ctx.Done():
 		return ctx.Err()
 	}
 }
 
-func (t *JsonRpcStdioTransport) runCloseSequence() {
-	defer close(t.closeDone)
-	defer t.watchdog.closeParent()
-
-	t.closing.Store(true)
-	t.closeChOnce.Do(func() {
-		close(t.closeCh)
+func (t *JsonRpcStdioTransport) startClose(immediate bool) {
+	t.closeOnce.Do(func() {
+		go t.runCloseSequence(immediate)
 	})
+}
+
+func (t *JsonRpcStdioTransport) runCloseSequence(immediate bool) {
+	t.closing.Store(true)
+	close(t.closeCh)
 	if dl, ok := t.stdin.(writeDeadliner); ok {
 		_ = dl.SetWriteDeadline(time.Now())
 	}
-	t.stdinCloseOnce.Do(func() {
-		_ = t.stdin.Close()
-	})
+	_ = t.stdin.Close()
 
-	if !t.hasExited() {
-		if err := signalProcessGroup(t.pgid, syscall.SIGTERM); err != nil {
-			t.closeErr = err
-		}
-
-		timer := time.NewTimer(t.closeGrace)
-		select {
-		case <-t.doneCh:
-			timer.Stop()
-		case <-timer.C:
-			t.watchdog.closeParent()
-			if err := signalProcessGroup(t.pgid, syscall.SIGKILL); err != nil && t.closeErr == nil {
-				t.closeErr = err
+	t.closeErr = t.terminateGroup(immediate)
+	close(t.closeDone)
+	if t.closeErr != nil {
+		// Keep the unreaped leader and the lease until positive confirmation.
+		// Wait through transient inspection errors without losing a late exit.
+		for {
+			if err := process.WaitGroupExit(context.Background(), t.pgid); err == nil {
+				break
 			}
-			<-t.doneCh
+			time.Sleep(100 * time.Millisecond)
 		}
 	}
+	close(t.groupDone)
+}
+
+func (t *JsonRpcStdioTransport) terminateGroup(immediate bool) error {
+	// cmd.Wait cannot reap this child before groupDone. Its reserved PID
+	// prevents numeric group-ID reuse for both signals, even after it exits.
+	if !immediate {
+		if err := signalProcessGroup(t.pgid, syscall.SIGTERM); err != nil {
+			return err
+		}
+		grace, cancel := context.WithTimeout(context.Background(), t.closeGrace)
+		err := process.WaitGroupExit(grace, t.pgid)
+		cancel()
+		if err == nil {
+			return nil
+		}
+	}
+
+	t.watchdog.closeParent()
+	if err := signalProcessGroup(t.pgid, syscall.SIGKILL); err != nil {
+		return err
+	}
+	confirm, cancel := context.WithTimeout(context.Background(), groupKillTimeout)
+	defer cancel()
+	if err := process.WaitGroupExit(confirm, t.pgid); err != nil {
+		return fmt.Errorf("confirm termination of process group %d: %w", t.pgid, err)
+	}
+	return nil
 }

@@ -95,6 +95,20 @@ type turnStartParams struct {
 	Effort              string         `json:"effort,omitempty"`
 }
 
+func newTurnStartParams(spec domain.LaunchSpec, items []userInput, threadID, messageID, model string) turnStartParams {
+	approvalPolicy, _, policy := resolveApprovalAndSandbox(spec.PermissionMode, spec.WorkspaceDir, spec.Projects)
+	return turnStartParams{
+		ThreadID:            threadID,
+		ClientUserMessageID: messageID,
+		Input:               items,
+		Cwd:                 spec.WorkspaceDir,
+		ApprovalPolicy:      approvalPolicy,
+		SandboxPolicy:       policy,
+		Model:               model,
+		Effort:              spec.ThinkingLevel,
+	}
+}
+
 type turnWire struct {
 	ID     string         `json:"id"`
 	Status string         `json:"status"`
@@ -287,6 +301,9 @@ func buildUserInputs(input domain.TurnInput, workspaceDir string) ([]userInput, 
 				if _, err := validateAttachmentRelativePath(att.RelativePath); err != nil {
 					return nil, err
 				}
+			}
+			if len(att.Data) > domain.MaxInlineImageBytes {
+				return nil, fmt.Errorf("%w: image attachments are limited to %d bytes", domain.ErrPayloadTooLarge, domain.MaxInlineImageBytes)
 			}
 			if len(att.Data) == 0 {
 				return nil, fmt.Errorf("%w: image attachment %q missing verified image bytes", domain.ErrForbidden, att.RelativePath)

@@ -154,6 +154,8 @@ paths:
           $ref: '#/components/responses/NotFound'
         '409':
           $ref: '#/components/responses/Conflict'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
         '502':
           $ref: '#/components/responses/PeerOutcomeUncertain'
         '503':
@@ -188,6 +190,8 @@ paths:
           $ref: '#/components/responses/NotFound'
         '409':
           $ref: '#/components/responses/Conflict'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
         '502':
           $ref: '#/components/responses/PeerOutcomeUncertain'
         '503':
@@ -581,7 +585,7 @@ components:
           schema:
             $ref: '#/components/schemas/ErrorResponse'
     PayloadTooLarge:
-      description: Upload exceeds configured size limit
+      description: Request exceeds the configured size limit
       content:
         application/json:
           schema:

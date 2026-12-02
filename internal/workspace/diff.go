@@ -298,6 +298,10 @@ func (i *Inspector) collectUntrackedDiffStreaming(
 		pag.truncated = true
 	}
 
+	workRoot := vp.root
+	if vp.snapshot != nil {
+		workRoot = vp.snapshot.workRoot
+	}
 	counts := parsePorcelainV1Z(statusRes.stdout)
 	sort.Strings(counts.untracked)
 	for _, relPath := range counts.untracked {
@@ -305,7 +309,7 @@ func (i *Inspector) collectUntrackedDiffStreaming(
 			return err
 		}
 		// Validate path containment and regular-file eligibility without opening or reading file contents.
-		if !isEligibleUntrackedFile(vp.root, relPath) {
+		if !isEligibleUntrackedFile(workRoot, relPath) {
 			continue
 		}
 		decision := pag.classifyNext()
@@ -318,7 +322,7 @@ func (i *Inspector) collectUntrackedDiffStreaming(
 
 		df, ok, err := buildUntrackedDiffFile(
 			ctx,
-			vp.root,
+			workRoot,
 			projectName,
 			relPath,
 			i.singleFileUntrackedReadLimit(pag),

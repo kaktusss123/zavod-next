@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/kaktusss123/zavod-next/internal/domain"
 )
@@ -200,7 +201,7 @@ func decodeRPCError(e *RPCError) error {
 	if e.Message == "" || e.Message == sentinel.Error() {
 		return sentinel
 	}
-	return fmt.Errorf("%w: %s", sentinel, e.Message)
+	return fmt.Errorf("%w: %s", sentinel, strings.TrimPrefix(e.Message, sentinel.Error()+": "))
 }
 
 func marshalPayload(v any) (json.RawMessage, error) {

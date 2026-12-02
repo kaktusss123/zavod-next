@@ -14,7 +14,7 @@ import (
 	"github.com/kaktusss123/zavod-next/internal/gen/api"
 )
 
-// Compile-time + runtime smoke stub for the transport consumer (Wave 2: internal/transport).
+// Compile-time + runtime smoke stub for the transport consumer (internal/transport).
 type stubTransportServer struct {
 	inputHandler func(ctx context.Context, req api.SubmitInputRequestObject) (api.SubmitInputResponseObject, error)
 }

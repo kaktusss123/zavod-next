@@ -221,6 +221,10 @@ type Stream struct {
 	FinishedAt       *time.Time
 }
 
+// MaxInlineImageBytes bounds one image sent over a 4 MiB NDJSON frame.
+// Three million bytes become four million base64 bytes, leaving space for the request.
+const MaxInlineImageBytes = 3_000_000
+
 type AttachmentRef struct {
 	ID           string
 	Name         string

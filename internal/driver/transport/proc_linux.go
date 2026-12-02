@@ -75,19 +75,12 @@ func parseLinuxProcStat(data []byte) (string, error) {
 	return "linux:" + startTime + ":" + comm, nil
 }
 
-func resolvePGID(pid int) int {
-	if pgid, err := syscall.Getpgid(pid); err == nil && pgid > 0 {
-		return pgid
-	}
-	return pid
-}
-
 func signalProcessGroup(pgid int, sig syscall.Signal) error {
 	if pgid <= 0 {
 		return nil
 	}
 	err := syscall.Kill(-pgid, sig)
-	if err == nil || errors.Is(err, syscall.ESRCH) || errors.Is(err, syscall.EPERM) {
+	if err == nil || errors.Is(err, syscall.ESRCH) {
 		return nil
 	}
 	return err

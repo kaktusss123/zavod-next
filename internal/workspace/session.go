@@ -207,6 +207,10 @@ func (i *Inspector) SaveUpload(
 	if err != nil {
 		return domain.AttachmentRef{}, err
 	}
+	resolvedMime := resolveUploadMimeType(mimeType, sniffHead)
+	if strings.HasPrefix(resolvedMime, "image/") && sizeBytes > domain.MaxInlineImageBytes {
+		return domain.AttachmentRef{}, fmt.Errorf("%w: image attachments are limited to %d bytes", domain.ErrPayloadTooLarge, domain.MaxInlineImageBytes)
+	}
 	if err := dstUpload.Sync(); err != nil {
 		return domain.AttachmentRef{}, fmt.Errorf("sync upload file: %w", err)
 	}
@@ -227,8 +231,6 @@ func (i *Inspector) SaveUpload(
 		return domain.AttachmentRef{}, fmt.Errorf("close private upload blob: %w", err)
 	}
 	dstBlob = nil
-
-	resolvedMime := resolveUploadMimeType(mimeType, sniffHead)
 
 	att := domain.AttachmentRef{
 		ID:           attachmentID,

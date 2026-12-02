@@ -3,7 +3,9 @@ package codex
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/kaktusss123/zavod-next/internal/domain"
@@ -58,6 +60,36 @@ func (d *Driver) Capabilities(_ context.Context) (domain.Capabilities, error) {
 	}, nil
 }
 
+// Codex thread, model and turn IDs read from the CLI are limited independently
+// of the configured model and native session ID, which can be sized as-is.
+const maxNativeInputIDBytes = 256
+
+// ValidateInput checks a prepared user message before the engine accepts it.
+func (d *Driver) ValidateInput(input domain.TurnInput, spec domain.LaunchSpec, mode domain.InputMode) error {
+	items, err := buildUserInputs(input, spec.WorkspaceDir)
+	if err != nil {
+		return err
+	}
+	// The CLI can assign these IDs when launch or a turn starts. '<' encodes
+	// as six bytes in a JSON string and is a worst case per raw byte.
+	nativeID := strings.Repeat("<", maxNativeInputIDBytes)
+	var params any
+	method := "turn/start"
+	if mode == domain.InputModeSteer {
+		method = "turn/steer"
+		params = turnSteerParams{
+			ThreadID: nativeID, ClientUserMessageID: nativeID, Input: items, ExpectedTurnID: nativeID,
+		}
+	} else {
+		params = newTurnStartParams(spec, items, nativeID, nativeID, nativeID)
+	}
+	err = transport.CheckRequestFrameSize(method, params, d.cfg.MaxFrameBytes)
+	if errors.Is(err, domain.ErrPayloadTooLarge) {
+		return fmt.Errorf("%w: message and attachments exceed the Codex request size limit; shorten the message or remove attachments", err)
+	}
+	return err
+}
+
 // Start spawns codex app-server, calls onSpawned before any protocol frames,
 // performs initialize + thread/start (or thread/resume), and returns a live Session.
 func (d *Driver) Start(
@@ -76,6 +108,7 @@ func (d *Driver) Start(
 		ExtraEnv:           d.cfg.ExtraEnv,
 		MaxFrameBytes:      d.cfg.MaxFrameBytes,
 		CloseGrace:         d.cfg.CloseGrace,
+		ForceWatchdog:      d.cfg.ForceWatchdog,
 		SessionID:          spec.SessionID,
 		LaunchAttemptID:    spec.LaunchAttemptID,
 		OnSpawned:          onSpawned,
@@ -184,6 +217,10 @@ func (d *Driver) handshake(
 	modelID := opened.Model
 	if modelID == "" {
 		modelID = spec.ModelID
+	}
+
+	if len(threadID) > maxNativeInputIDBytes || len(modelID) > maxNativeInputIDBytes {
+		return fmt.Errorf("codex thread or model ID exceeds %d bytes", maxNativeInputIDBytes)
 	}
 
 	sess.setNativeThread(threadID, modelID)

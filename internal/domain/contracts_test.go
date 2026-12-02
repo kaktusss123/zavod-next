@@ -64,6 +64,9 @@ func (*stubStore) MarkInflightUncertain(context.Context) (int64, error) { return
 func (*stubStore) EnqueueMessage(context.Context, domain.EnqueueCmd) (domain.QueuedMessage, *domain.CommandReceipt, *domain.StreamEvent, error) {
 	return domain.QueuedMessage{}, nil, nil, nil
 }
+func (*stubStore) GetQueuedMessage(context.Context, string, string) (domain.QueuedMessage, error) {
+	return domain.QueuedMessage{}, nil
+}
 func (*stubStore) UpdateQueuedMessage(context.Context, string, string, string) (domain.QueuedMessage, domain.StreamEvent, error) {
 	return domain.QueuedMessage{}, domain.StreamEvent{}, nil
 }
