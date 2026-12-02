@@ -89,6 +89,9 @@ type Engine struct {
 	sessionsMu sync.Mutex
 	sessions   map[string]*sessionRuntime
 
+	inputIntakeMu sync.Mutex
+	inputIntakes  map[inputIntakeKey]chan struct{}
+
 	baseCtx    context.Context
 	baseCancel context.CancelFunc
 	wg         sync.WaitGroup
@@ -114,15 +117,16 @@ func New(cfg Config) (*Engine, error) {
 
 	baseCtx, baseCancel := context.WithCancel(context.Background())
 	return &Engine{
-		cfg:        cfg,
-		store:      cfg.Store,
-		workspace:  cfg.Workspace,
-		drivers:    drivers,
-		killer:     cfg.ProcessKiller,
-		broker:     NewEventBroker(cfg.ShellSubscriberBuffer, cfg.SessionSubscriberBuffer),
-		sessions:   make(map[string]*sessionRuntime),
-		baseCtx:    baseCtx,
-		baseCancel: baseCancel,
+		cfg:          cfg,
+		store:        cfg.Store,
+		workspace:    cfg.Workspace,
+		drivers:      drivers,
+		killer:       cfg.ProcessKiller,
+		broker:       NewEventBroker(cfg.ShellSubscriberBuffer, cfg.SessionSubscriberBuffer),
+		sessions:     make(map[string]*sessionRuntime),
+		inputIntakes: make(map[inputIntakeKey]chan struct{}),
+		baseCtx:      baseCtx,
+		baseCancel:   baseCancel,
 	}, nil
 }
 

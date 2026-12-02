@@ -31,19 +31,16 @@ func (s *Store) EnqueueMessage(
 		queuePaused := queuePausedInt != 0
 
 		if cmd.CommandID != "" {
-			existing, err := lookupReceiptTx(ctx, q, cmd.CommandID, opEnqueueMessage, cmd.SessionID, cmd.BodyHash)
+			existing, err := lookupInputReceiptTx(ctx, q, domain.SubmitInputCmd{
+				CommandID: cmd.CommandID, SessionID: cmd.SessionID, Mode: domain.InputModeQueue,
+			}, cmd.BodyHash, false)
 			if err != nil {
 				return err
 			}
 			if existing != nil {
-				var orig domain.QueuedMessage
-				if err := json.Unmarshal(existing.ResultJSON, &orig); err != nil {
-					return fmt.Errorf("unmarshal enqueue receipt: %w", err)
-				}
-				msg = orig
+				msg, err = queuedMessageFromReceipt(existing)
 				receipt = existing
-				ev = nil
-				return nil
+				return err
 			}
 		}
 
@@ -140,6 +137,14 @@ func (s *Store) EnqueueMessage(
 		return nil
 	})
 	return msg, receipt, ev, err
+}
+
+func queuedMessageFromReceipt(receipt *domain.CommandReceipt) (domain.QueuedMessage, error) {
+	var message domain.QueuedMessage
+	if err := json.Unmarshal(receipt.ResultJSON, &message); err != nil {
+		return domain.QueuedMessage{}, fmt.Errorf("unmarshal enqueue receipt: %w", err)
+	}
+	return message, nil
 }
 
 func (s *Store) GetQueuedMessage(ctx context.Context, sessionID, msgID string) (domain.QueuedMessage, error) {

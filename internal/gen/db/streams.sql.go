@@ -11,7 +11,7 @@ import (
 )
 
 const getMessageEventTurnByAttempt = `-- name: GetMessageEventTurnByAttempt :one
-SELECT stream_id, turn_id
+SELECT stream_id, turn_id, payload_json
 FROM stream_events
 WHERE session_id = ?
   AND kind = 'message'
@@ -26,14 +26,15 @@ type GetMessageEventTurnByAttemptParams struct {
 }
 
 type GetMessageEventTurnByAttemptRow struct {
-	StreamID string
-	TurnID   string
+	StreamID    string
+	TurnID      string
+	PayloadJson string
 }
 
 func (q *Queries) GetMessageEventTurnByAttempt(ctx context.Context, arg GetMessageEventTurnByAttemptParams) (GetMessageEventTurnByAttemptRow, error) {
 	row := q.db.QueryRowContext(ctx, getMessageEventTurnByAttempt, arg.SessionID, arg.AttemptID)
 	var i GetMessageEventTurnByAttemptRow
-	err := row.Scan(&i.StreamID, &i.TurnID)
+	err := row.Scan(&i.StreamID, &i.TurnID, &i.PayloadJson)
 	return i, err
 }
 

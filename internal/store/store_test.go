@@ -586,7 +586,7 @@ func TestCanReplaceMissingNativeSessionOnlyWithKnownEmptyHistory(t *testing.T) {
 		want    bool
 	}{
 		{name: "unknown_old_thread"},
-		{name: "legacy_not_sent", attempt: domain.DeliveryStateNotSent, want: true},
+		{name: "unknown_old_thread_with_not_sent", attempt: domain.DeliveryStateNotSent},
 		{name: "legacy_history_with_not_sent", attempt: domain.DeliveryStateNotSent, legacy: true},
 		{name: "new_thread_without_attempt", origin: true, want: true},
 		{name: "new_thread_with_not_sent", origin: true, attempt: domain.DeliveryStateNotSent, want: true},

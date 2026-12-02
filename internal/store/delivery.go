@@ -21,6 +21,111 @@ func (s *Store) LookupReceipt(
 	return lookupReceiptTx(ctx, db.New(s.readers), commandID, op, targetID, bodyHash)
 }
 
+func (s *Store) LookupInputReplay(ctx context.Context, cmd domain.SubmitInputCmd, bodyHash string) (*domain.SubmitInputResult, error) {
+	var result *domain.SubmitInputResult
+	err := s.withReaderTx(ctx, func(q *db.Queries) error {
+		receipt, err := lookupInputReceiptTx(ctx, q, cmd, bodyHash, true)
+		if receipt == nil || err != nil {
+			return err
+		}
+		replay := domain.SubmitInputResult{
+			CommandID: cmd.CommandID, Mode: cmd.Mode, Accepted: true, Replayed: true,
+		}
+		if cmd.Mode == domain.InputModeQueue {
+			msg, err := queuedMessageFromReceipt(receipt)
+			if err != nil {
+				return err
+			}
+			replay.QueuedMessage = &msg
+		} else {
+			attempt, err := attemptFromReceiptTx(ctx, q, receipt)
+			if err != nil {
+				return err
+			}
+			replay.DeliveryAttemptID = attempt.AttemptID
+			replay.DeliveryState = attempt.State
+		}
+		result = &replay
+		return nil
+	})
+	return result, err
+}
+
+// All modes share the input endpoint's command scope. Keep the persisted
+// operation names so a previously accepted command can still be found.
+func lookupInputReceiptTx(
+	ctx context.Context,
+	q *db.Queries,
+	cmd domain.SubmitInputCmd,
+	bodyHash string,
+	allowLegacyHash bool,
+) (*domain.CommandReceipt, error) {
+	operations := []string{opSubmitInput, "direct_input", opEnqueueMessage}
+	if cmd.Mode == domain.InputModeQueue {
+		operations = []string{opEnqueueMessage, opSubmitInput, "direct_input"}
+	}
+	for _, op := range operations {
+		receipt, err := findReceiptTx(ctx, q, cmd.CommandID, op, cmd.SessionID)
+		if err != nil {
+			return nil, err
+		}
+		if receipt == nil {
+			continue
+		}
+		if (op == opEnqueueMessage) == (cmd.Mode == domain.InputModeQueue) {
+			if receipt.BodyHash == bodyHash {
+				return receipt, nil
+			}
+			if allowLegacyHash && cmd.BodyHash == "" && domain.UsesLegacyInputBodyHash(receipt.BodyHash) {
+				matches, err := matchesLegacyInputReceipt(ctx, q, cmd, receipt)
+				if err != nil {
+					return nil, err
+				}
+				if matches {
+					return receipt, nil
+				}
+			}
+		}
+		return nil, receiptConflict(cmd.CommandID)
+	}
+	return nil, nil
+}
+
+func matchesLegacyInputReceipt(ctx context.Context, q *db.Queries, cmd domain.SubmitInputCmd, receipt *domain.CommandReceipt) (bool, error) {
+	if len(cmd.Attachments) == 0 {
+		return cmd.MatchesLegacyBodyHash(receipt.BodyHash, nil) ||
+			cmd.MatchesLegacyBodyHash(receipt.BodyHash, []domain.AttachmentRef{}), nil
+	}
+	var saved []domain.AttachmentRef
+	if cmd.Mode == domain.InputModeQueue {
+		message, err := queuedMessageFromReceipt(receipt)
+		if err != nil {
+			return false, err
+		}
+		saved = message.Attachments
+	} else {
+		attempt, err := attemptFromReceiptTx(ctx, q, receipt)
+		if err != nil {
+			return false, err
+		}
+		event, err := q.GetMessageEventTurnByAttempt(ctx, db.GetMessageEventTurnByAttemptParams{
+			SessionID: cmd.SessionID, AttemptID: attempt.AttemptID,
+		})
+		if errors.Is(err, sql.ErrNoRows) {
+			return false, nil
+		}
+		if err != nil {
+			return false, fmt.Errorf("load input receipt message: %w", err)
+		}
+		var payload domain.MessageEventPayload
+		if err := json.Unmarshal([]byte(event.PayloadJson), &payload); err != nil {
+			return false, fmt.Errorf("unmarshal input receipt message: %w", err)
+		}
+		saved = payload.Attachments
+	}
+	return cmd.MatchesLegacyBodyHash(receipt.BodyHash, saved), nil
+}
+
 func (s *Store) BeginDirectInput(
 	ctx context.Context,
 	req domain.BeginDirectInputReq,
@@ -33,7 +138,9 @@ func (s *Store) BeginDirectInput(
 		}
 
 		if req.CommandID != "" {
-			receipt, err := lookupReceiptTx(ctx, q, req.CommandID, opSubmitInput, req.SessionID, req.BodyHash)
+			receipt, err := lookupInputReceiptTx(ctx, q, domain.SubmitInputCmd{
+				CommandID: req.CommandID, SessionID: req.SessionID, Mode: req.Mode,
+			}, req.BodyHash, false)
 			if err != nil {
 				return err
 			}
@@ -426,6 +533,22 @@ func lookupReceiptTx(
 	q *db.Queries,
 	commandID, op, targetID, bodyHash string,
 ) (*domain.CommandReceipt, error) {
+	receipt, err := findReceiptTx(ctx, q, commandID, op, targetID)
+	if receipt != nil && receipt.BodyHash != bodyHash {
+		return nil, receiptConflict(commandID)
+	}
+	return receipt, err
+}
+
+func receiptConflict(commandID string) error {
+	return fmt.Errorf("command receipt body_hash mismatch for %q: %w", commandID, domain.ErrConflict)
+}
+
+func findReceiptTx(
+	ctx context.Context,
+	q *db.Queries,
+	commandID, op, targetID string,
+) (*domain.CommandReceipt, error) {
 	row, err := q.GetCommandReceipt(ctx, db.GetCommandReceiptParams{
 		CommandID: commandID,
 		Operation: op,
@@ -436,9 +559,6 @@ func lookupReceiptTx(
 			return nil, nil
 		}
 		return nil, fmt.Errorf("get command receipt: %w", err)
-	}
-	if row.BodyHash != bodyHash {
-		return nil, fmt.Errorf("command receipt body_hash mismatch for %q: %w", commandID, domain.ErrConflict)
 	}
 	createdAt, err := parseTime(row.CreatedAt)
 	if err != nil {
@@ -460,20 +580,25 @@ func attemptFromReceiptTx(
 	q *db.Queries,
 	receipt *domain.CommandReceipt,
 ) (domain.DeliveryAttempt, error) {
-	var saved domain.DeliveryAttempt
+	var saved struct {
+		AttemptID         string
+		DeliveryAttemptID string
+	}
 	if err := json.Unmarshal(receipt.ResultJSON, &saved); err != nil {
 		return domain.DeliveryAttempt{}, fmt.Errorf("unmarshal delivery attempt receipt: %w", err)
 	}
-	if saved.AttemptID != "" {
-		row, err := q.GetDeliveryAttempt(ctx, saved.AttemptID)
-		if err == nil {
-			return deliveryAttemptFromRow(row)
-		}
-		if !errors.Is(err, sql.ErrNoRows) {
-			return domain.DeliveryAttempt{}, fmt.Errorf("reload delivery attempt: %w", err)
-		}
+	attemptID := saved.AttemptID
+	if attemptID == "" {
+		attemptID = saved.DeliveryAttemptID
 	}
-	return saved, nil
+	row, err := q.GetDeliveryAttempt(ctx, attemptID)
+	if err != nil {
+		return domain.DeliveryAttempt{}, fmt.Errorf("reload delivery attempt: %w", err)
+	}
+	if row.SessionID != receipt.SessionID || row.SourceKind != string(domain.DeliverySourceInput) || row.SourceID != receipt.CommandID {
+		return domain.DeliveryAttempt{}, fmt.Errorf("delivery attempt does not match command receipt %q", receipt.CommandID)
+	}
+	return deliveryAttemptFromRow(row)
 }
 
 func deliveryAttemptFromRow(r db.DeliveryAttempt) (domain.DeliveryAttempt, error) {

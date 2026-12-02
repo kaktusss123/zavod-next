@@ -51,7 +51,7 @@ func (*stubStore) ClearRuntimeLease(context.Context, string, int64) error { retu
 func (*stubStore) ListStaleLeases(context.Context) ([]domain.RuntimeLease, error) {
 	return nil, nil
 }
-func (*stubStore) LookupReceipt(context.Context, string, string, string, string) (*domain.CommandReceipt, error) {
+func (*stubStore) LookupInputReplay(context.Context, domain.SubmitInputCmd, string) (*domain.SubmitInputResult, error) {
 	return nil, nil
 }
 func (*stubStore) BeginDirectInput(context.Context, domain.BeginDirectInputReq) (domain.DirectInputLease, error) {

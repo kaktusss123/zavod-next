@@ -331,18 +331,35 @@ func (s *mockStore) ListStaleLeases(context.Context) ([]domain.RuntimeLease, err
 	return out, nil
 }
 
-func (s *mockStore) LookupReceipt(_ context.Context, commandID, op, targetID, bodyHash string) (*domain.CommandReceipt, error) {
+func (s *mockStore) LookupInputReplay(_ context.Context, cmd domain.SubmitInputCmd, bodyHash string) (*domain.SubmitInputResult, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	r, ok := s.receipts[commandID]
-	if !ok || (op != "" && r.Operation != op) || (targetID != "" && r.TargetID != targetID) {
+	receipt, ok := s.receipts[cmd.CommandID]
+	if !ok || receipt.TargetID != cmd.SessionID || (receipt.Operation != "submit_input" && receipt.Operation != "enqueue_message") {
 		return nil, nil
 	}
-	if r.BodyHash != bodyHash {
+	if receipt.BodyHash != bodyHash || (receipt.Operation == "enqueue_message") != (cmd.Mode == domain.InputModeQueue) {
 		return nil, domain.ErrConflict
 	}
-	cp := r
-	return &cp, nil
+	result := &domain.SubmitInputResult{
+		CommandID: cmd.CommandID, Mode: cmd.Mode, Accepted: true, Replayed: true,
+	}
+	if cmd.Mode == domain.InputModeQueue {
+		var message domain.QueuedMessage
+		if err := json.Unmarshal(receipt.ResultJSON, &message); err != nil {
+			return nil, err
+		}
+		result.QueuedMessage = &message
+	} else {
+		var saved domain.DeliveryAttempt
+		if err := json.Unmarshal(receipt.ResultJSON, &saved); err != nil {
+			return nil, err
+		}
+		attempt := s.attempts[saved.AttemptID]
+		result.DeliveryAttemptID = attempt.AttemptID
+		result.DeliveryState = attempt.State
+	}
+	return result, nil
 }
 
 func (s *mockStore) BeginDirectInput(_ context.Context, req domain.BeginDirectInputReq) (domain.DirectInputLease, error) {
@@ -355,7 +372,11 @@ func (s *mockStore) BeginDirectInput(_ context.Context, req domain.BeginDirectIn
 		if r.BodyHash != req.BodyHash {
 			return domain.DirectInputLease{}, domain.ErrConflict
 		}
-		return domain.DirectInputLease{Replayed: true, Receipt: r}, nil
+		var saved domain.DeliveryAttempt
+		if err := json.Unmarshal(r.ResultJSON, &saved); err != nil {
+			return domain.DirectInputLease{}, err
+		}
+		return domain.DirectInputLease{Replayed: true, Receipt: r, Attempt: s.attempts[saved.AttemptID]}, nil
 	}
 	now := time.Now().UTC()
 	att := domain.DeliveryAttempt{
@@ -372,9 +393,9 @@ func (s *mockStore) BeginDirectInput(_ context.Context, req domain.BeginDirectIn
 		Kind: domain.StreamEventKindMessage, Role: "user", Text: req.Text,
 		Attachments: req.Attachments, DeliveryAttemptID: att.AttemptID, DeliveryState: att.State,
 	})
-	raw, _ := json.Marshal(map[string]any{"deliveryAttemptId": att.AttemptID, "deliveryState": att.State, "seq": ev.Seq})
+	raw, _ := json.Marshal(att)
 	rec := domain.CommandReceipt{
-		CommandID: req.CommandID, SessionID: req.SessionID, Operation: "direct_input",
+		CommandID: req.CommandID, SessionID: req.SessionID, Operation: "submit_input",
 		TargetID: req.SessionID, BodyHash: req.BodyHash, ResultJSON: raw, CreatedAt: now,
 	}
 	s.receipts[req.CommandID] = rec
@@ -514,7 +535,7 @@ func (s *mockStore) EnqueueMessage(_ context.Context, cmd domain.EnqueueCmd) (do
 	s.queue[cmd.SessionID] = append(s.queue[cmd.SessionID], msg)
 	raw, _ := json.Marshal(msg)
 	rec := domain.CommandReceipt{
-		CommandID: cmd.CommandID, SessionID: cmd.SessionID, Operation: "enqueue",
+		CommandID: cmd.CommandID, SessionID: cmd.SessionID, Operation: "enqueue_message",
 		TargetID: cmd.SessionID, BodyHash: cmd.BodyHash, ResultJSON: raw, CreatedAt: now,
 	}
 	s.receipts[cmd.CommandID] = rec

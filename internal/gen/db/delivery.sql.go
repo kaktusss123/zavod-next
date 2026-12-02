@@ -16,17 +16,10 @@ WITH args AS (
            CAST(?2 AS TEXT) AS pre_write_attempt_id
 )
 SELECT
-    (
-        EXISTS (
-            SELECT 1 FROM native_session_origins origin
-            JOIN sessions s ON s.id = origin.session_id AND s.native_session_id = origin.native_session_id
-            WHERE s.id = args.session_id
-        )
-        OR EXISTS (
-            SELECT 1 FROM delivery_attempts
-            WHERE delivery_attempts.session_id = args.session_id
-              AND source_kind IN ('input', 'queue') AND state = 'not_sent'
-        )
+    EXISTS (
+        SELECT 1 FROM native_session_origins origin
+        JOIN sessions s ON s.id = origin.session_id AND s.native_session_id = origin.native_session_id
+        WHERE s.id = args.session_id
     )
     AND NOT EXISTS (
         SELECT 1 FROM delivery_attempts

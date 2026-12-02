@@ -50,7 +50,7 @@ ORDER BY seq ASC
 LIMIT ?;
 
 -- name: GetMessageEventTurnByAttempt :one
-SELECT stream_id, turn_id
+SELECT stream_id, turn_id, payload_json
 FROM stream_events
 WHERE session_id = ?
   AND kind = 'message'

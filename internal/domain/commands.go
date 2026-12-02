@@ -1,6 +1,11 @@
 package domain
 
-import "encoding/json"
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"strings"
+)
 
 type CreateSessionCmd struct {
 	CommandID      string
@@ -98,6 +103,60 @@ type SubmitInputCmd struct {
 	Mode        InputMode
 	Text        string
 	Attachments []AttachmentRef
+}
+
+const inputRequestHashPrefix = "input-v2:"
+
+// RequestBodyHash identifies the original request independently of upload storage.
+func (cmd SubmitInputCmd) RequestBodyHash() (string, error) {
+	if cmd.BodyHash != "" {
+		return cmd.BodyHash, nil
+	}
+	attachments := cmd.Attachments
+	if len(attachments) == 0 {
+		attachments = nil
+	}
+	hash, err := cmd.hashWithAttachments(attachments)
+	if err != nil {
+		return "", err
+	}
+	return inputRequestHashPrefix + hash, nil
+}
+
+// UsesLegacyInputBodyHash reports whether a stored hash may depend on the verified
+// references that older versions used when recording the receipt.
+func UsesLegacyInputBodyHash(hash string) bool {
+	return !strings.HasPrefix(hash, inputRequestHashPrefix)
+}
+
+// MatchesLegacyBodyHash compares the saved verified references with the original
+// request. Older versions only took ordered attachment IDs from the client.
+func (cmd SubmitInputCmd) MatchesLegacyBodyHash(hash string, saved []AttachmentRef) bool {
+	if len(saved) != len(cmd.Attachments) {
+		return false
+	}
+	for i, attachment := range saved {
+		if attachment.ID != cmd.Attachments[i].ID {
+			return false
+		}
+	}
+	actual, err := cmd.hashWithAttachments(saved)
+	return err == nil && hash == actual
+}
+
+func (cmd SubmitInputCmd) hashWithAttachments(attachments []AttachmentRef) (string, error) {
+	raw, err := json.Marshal(struct {
+		Mode        InputMode
+		Text        string
+		Attachments []AttachmentRef
+	}{
+		Mode: cmd.Mode, Text: cmd.Text, Attachments: attachments,
+	})
+	if err != nil {
+		return "", err
+	}
+	sum := sha256.Sum256(raw)
+	return hex.EncodeToString(sum[:]), nil
 }
 
 type SubmitInputResult struct {

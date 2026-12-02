@@ -2,7 +2,6 @@ package engine
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"path"
@@ -19,6 +18,31 @@ func (e *Engine) SubmitInput(ctx context.Context, cmd domain.SubmitInputCmd) (do
 		return domain.SubmitInputResult{}, fmt.Errorf("%w: commandId is required", domain.ErrBadRequest)
 	}
 
+	switch cmd.Mode {
+	case domain.InputModeQueue, domain.InputModeSend, domain.InputModeSteer:
+	default:
+		return domain.SubmitInputResult{}, fmt.Errorf("%w: unsupported input mode %q", domain.ErrBadRequest, cmd.Mode)
+	}
+
+	bodyHash, err := cmd.RequestBodyHash()
+	if err != nil {
+		return domain.SubmitInputResult{}, fmt.Errorf("%w: invalid input request: %w", domain.ErrBadRequest, err)
+	}
+
+	finishIntake, err := e.claimInputIntake(ctx, inputIntakeKey{sessionID: cmd.SessionID, commandID: cmd.CommandID})
+	if err != nil {
+		return domain.SubmitInputResult{}, err
+	}
+	defer finishIntake()
+
+	replay, err := e.store.LookupInputReplay(ctx, cmd, bodyHash)
+	if err != nil {
+		return domain.SubmitInputResult{}, err
+	}
+	if replay != nil {
+		return *replay, nil
+	}
+
 	sess, err := e.store.GetSession(ctx, cmd.SessionID)
 	if err != nil {
 		return domain.SubmitInputResult{}, err
@@ -27,64 +51,54 @@ func (e *Engine) SubmitInput(ctx context.Context, cmd domain.SubmitInputCmd) (do
 	if err != nil {
 		return domain.SubmitInputResult{}, err
 	}
-	if len(cmd.Attachments) > 0 {
-		cmd.Attachments = verified
-	}
-
-	bodyHash := cmd.BodyHash
-	if bodyHash == "" {
-		bodyHash = computeBodyHash(struct {
-			Mode        domain.InputMode
-			Text        string
-			Attachments []domain.AttachmentRef
-		}{
-			Mode:        cmd.Mode,
-			Text:        cmd.Text,
-			Attachments: cmd.Attachments,
-		})
-	}
-
+	cmd.Attachments = verified
 	if err := e.validateInputSize(ctx, sess, cmd.Mode, cmd.Text, verified); err != nil {
-		if errors.Is(err, domain.ErrPayloadTooLarge) {
-			res, found, lookupErr := e.lookupOversizedInputReplay(ctx, cmd, bodyHash)
-			if lookupErr != nil || found {
-				return res, lookupErr
-			}
-		}
 		return domain.SubmitInputResult{}, err
 	}
 
 	switch cmd.Mode {
 	case domain.InputModeQueue:
-		return e.submitQueuedInput(ctx, cmd, bodyHash)
+		return e.submitQueuedInput(ctx, cmd, bodyHash, finishIntake)
 	case domain.InputModeSend:
-		return e.submitDirectSend(ctx, cmd, bodyHash)
-	case domain.InputModeSteer:
-		return e.submitSteerInput(ctx, cmd, bodyHash)
+		return e.submitDirectSend(ctx, cmd, bodyHash, finishIntake)
 	default:
-		return domain.SubmitInputResult{}, fmt.Errorf("%w: unsupported input mode %q", domain.ErrBadRequest, cmd.Mode)
+		return e.submitSteerInput(ctx, cmd, bodyHash, finishIntake)
 	}
 }
 
-// A command accepted before the current frame limit still has a durable receipt.
-func (e *Engine) lookupOversizedInputReplay(ctx context.Context, cmd domain.SubmitInputCmd, bodyHash string) (domain.SubmitInputResult, bool, error) {
-	switch cmd.Mode {
-	case domain.InputModeSend, domain.InputModeSteer:
-		return e.lookupDirectInputReplay(ctx, cmd, bodyHash)
-	case domain.InputModeQueue:
-		receipt, err := e.store.LookupReceipt(ctx, cmd.CommandID, "enqueue_message", cmd.SessionID, bodyHash)
-		if receipt == nil || err != nil {
-			return domain.SubmitInputResult{}, false, err
+type inputIntakeKey struct {
+	sessionID string
+	commandID string
+}
+
+// A concurrent retry waits only until the original request records its receipt
+// or leaves intake. The driver acknowledgement is outside this reservation.
+func (e *Engine) claimInputIntake(ctx context.Context, key inputIntakeKey) (func(), error) {
+	for {
+		e.inputIntakeMu.Lock()
+		inProgress := e.inputIntakes[key]
+		if inProgress == nil {
+			done := make(chan struct{})
+			e.inputIntakes[key] = done
+			e.inputIntakeMu.Unlock()
+			return func() {
+				if done == nil {
+					return
+				}
+				e.inputIntakeMu.Lock()
+				delete(e.inputIntakes, key)
+				close(done)
+				done = nil
+				e.inputIntakeMu.Unlock()
+			}, nil
 		}
-		var msg domain.QueuedMessage
-		if err := json.Unmarshal(receipt.ResultJSON, &msg); err != nil {
-			return domain.SubmitInputResult{}, false, err
+		e.inputIntakeMu.Unlock()
+
+		select {
+		case <-inProgress:
+		case <-ctx.Done():
+			return nil, ctx.Err()
 		}
-		return domain.SubmitInputResult{
-			CommandID: cmd.CommandID, Mode: cmd.Mode, Accepted: true, Replayed: true, QueuedMessage: &msg,
-		}, true, nil
-	default:
-		return domain.SubmitInputResult{}, false, nil
 	}
 }
 
@@ -199,7 +213,7 @@ func isSafeUploadRelativePath(rel string) bool {
 	return path.Clean(rel) == rel
 }
 
-func (e *Engine) submitQueuedInput(ctx context.Context, cmd domain.SubmitInputCmd, bodyHash string) (domain.SubmitInputResult, error) {
+func (e *Engine) submitQueuedInput(ctx context.Context, cmd domain.SubmitInputCmd, bodyHash string, finishIntake func()) (domain.SubmitInputResult, error) {
 	e.commitPublishMu.Lock()
 	msg, receipt, ev, err := e.store.EnqueueMessage(ctx, domain.EnqueueCmd{
 		CommandID:   cmd.CommandID,
@@ -232,6 +246,7 @@ func (e *Engine) submitQueuedInput(ctx context.Context, cmd domain.SubmitInputCm
 		cancelFin()
 	}
 	e.commitPublishMu.Unlock()
+	finishIntake()
 
 	if !replayed {
 		e.triggerQueueDispatch(cmd.SessionID)
@@ -239,7 +254,7 @@ func (e *Engine) submitQueuedInput(ctx context.Context, cmd domain.SubmitInputCm
 	return res, nil
 }
 
-func (e *Engine) submitDirectSend(ctx context.Context, cmd domain.SubmitInputCmd, bodyHash string) (domain.SubmitInputResult, error) {
+func (e *Engine) submitDirectSend(ctx context.Context, cmd domain.SubmitInputCmd, bodyHash string, finishIntake func()) (domain.SubmitInputResult, error) {
 	var (
 		sess             domain.Session
 		rt               *sessionRuntime
@@ -292,11 +307,6 @@ func (e *Engine) submitDirectSend(ctx context.Context, cmd domain.SubmitInputCmd
 			rt.status == domain.SessionStatusWaitingInput
 		if busy {
 			rt.mu.Unlock()
-			if replayed, ok, rErr := e.lookupDirectInputReplay(ctx, cmd, bodyHash); rErr != nil {
-				return domain.SubmitInputResult{}, rErr
-			} else if ok {
-				return replayed, nil
-			}
 			return domain.SubmitInputResult{}, fmt.Errorf("%w: session is busy", domain.ErrConflict)
 		}
 		rt.turnActive = true
@@ -350,6 +360,7 @@ func (e *Engine) submitDirectSend(ctx context.Context, cmd domain.SubmitInputCmd
 		cancelPub()
 	}
 	e.commitPublishMu.Unlock()
+	finishIntake()
 
 	runCtx, cancelRun := newFinalizationContext()
 	e.markSessionRunningIfCurrent(runCtx, rt, launchID, stopGen, turnID)
@@ -419,7 +430,7 @@ func (e *Engine) submitDirectSend(ctx context.Context, cmd domain.SubmitInputCmd
 	}, nil
 }
 
-func (e *Engine) submitSteerInput(ctx context.Context, cmd domain.SubmitInputCmd, bodyHash string) (domain.SubmitInputResult, error) {
+func (e *Engine) submitSteerInput(ctx context.Context, cmd domain.SubmitInputCmd, bodyHash string, finishIntake func()) (domain.SubmitInputResult, error) {
 	sess, err := e.store.GetSession(ctx, cmd.SessionID)
 	if err != nil {
 		return domain.SubmitInputResult{}, err
@@ -457,11 +468,6 @@ func (e *Engine) submitSteerInput(ctx context.Context, cmd domain.SubmitInputCmd
 	rt.mu.Unlock()
 
 	if stopping || ds == nil || launchID == 0 || turnID == "" {
-		if replayed, found, rErr := e.lookupDirectInputReplay(ctx, cmd, bodyHash); rErr != nil {
-			return domain.SubmitInputResult{}, rErr
-		} else if found {
-			return replayed, nil
-		}
 		return domain.SubmitInputResult{}, fmt.Errorf("%w: no active session process to steer", domain.ErrConflict)
 	}
 
@@ -495,6 +501,7 @@ func (e *Engine) submitSteerInput(ctx context.Context, cmd domain.SubmitInputCmd
 		cancelPub()
 	}
 	e.commitPublishMu.Unlock()
+	finishIntake()
 
 	if err := e.hitFailpoint(ctx, FailpointBeforeDriverSend, cmd.SessionID); err != nil {
 		return domain.SubmitInputResult{}, err
@@ -612,67 +619,14 @@ func (e *Engine) handleFailedDeliveryTransition(ctx context.Context, rt *session
 	}
 }
 
-func (e *Engine) lookupDirectInputReplay(ctx context.Context, cmd domain.SubmitInputCmd, bodyHash string) (domain.SubmitInputResult, bool, error) {
-	for _, op := range []string{"direct_input", "submit_input"} {
-		receipt, err := e.store.LookupReceipt(ctx, cmd.CommandID, op, cmd.SessionID, bodyHash)
-		if err != nil {
-			return domain.SubmitInputResult{}, false, err
-		}
-		if receipt != nil {
-			res := domain.SubmitInputResult{
-				CommandID: cmd.CommandID,
-				Mode:      cmd.Mode,
-				Accepted:  true,
-				Replayed:  true,
-			}
-			applyReceiptJSONToInputResult(receipt.ResultJSON, &res)
-			return res, true, nil
-		}
-	}
-	return domain.SubmitInputResult{}, false, nil
-}
-
 func decodeDirectInputReplay(commandID string, mode domain.InputMode, lease domain.DirectInputLease) domain.SubmitInputResult {
-	res := domain.SubmitInputResult{
+	return domain.SubmitInputResult{
 		CommandID:         commandID,
 		Mode:              mode,
 		Accepted:          true,
 		Replayed:          true,
 		DeliveryAttemptID: lease.Attempt.AttemptID,
 		DeliveryState:     lease.Attempt.State,
-	}
-	if lease.Event != nil {
-		res.Seq = lease.Event.Seq
-	}
-	applyReceiptJSONToInputResult(lease.Receipt.ResultJSON, &res)
-	return res
-}
-
-func applyReceiptJSONToInputResult(raw json.RawMessage, res *domain.SubmitInputResult) {
-	if len(raw) == 0 {
-		return
-	}
-	var saved struct {
-		DeliveryAttemptID string               `json:"deliveryAttemptId"`
-		AttemptID         string               `json:"attemptId"`
-		DeliveryState     domain.DeliveryState `json:"deliveryState"`
-		Seq               int64                `json:"seq"`
-	}
-	if err := json.Unmarshal(raw, &saved); err != nil {
-		return
-	}
-	if res.DeliveryAttemptID == "" {
-		if saved.DeliveryAttemptID != "" {
-			res.DeliveryAttemptID = saved.DeliveryAttemptID
-		} else if saved.AttemptID != "" {
-			res.DeliveryAttemptID = saved.AttemptID
-		}
-	}
-	if res.DeliveryState == "" && saved.DeliveryState != "" {
-		res.DeliveryState = saved.DeliveryState
-	}
-	if res.Seq == 0 && saved.Seq > 0 {
-		res.Seq = saved.Seq
 	}
 }
 
