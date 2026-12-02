@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"syscall"
 
 	"golang.org/x/sys/unix"
 
@@ -20,17 +21,25 @@ import (
 )
 
 const (
-	maxSnapshotEntries     = 250_000
+	maxSnapshotEntries = 250_000
+	// Applies to the total Git data that needs a byte copy when cloning is unavailable.
 	maxSnapshotCopyBytes   = 1 << 30
 	maxSnapshotConfigBytes = 128 << 10
 )
 
 type gitSnapshot struct {
-	path     string
-	workTree string
-	gitDir   string
-	common   string
-	workRoot *os.Root
+	path           string
+	workTree       string
+	gitDir         string
+	common         string
+	workRoot       *os.Root
+	workSource     *os.File
+	copier         snapshotCopier
+	attributes     map[string]bool
+	objectsReady   bool
+	trackedReady   bool
+	untrackedReady bool
+	gitlinks       map[string]bool
 }
 
 func (s *gitSnapshot) close() {
@@ -40,13 +49,30 @@ func (s *gitSnapshot) close() {
 	_ = os.RemoveAll(s.path)
 }
 
+func (i *Inspector) prepareGitCommand(ctx context.Context, vp *verifiedProject, args []string) (*exec.Cmd, error) {
+	if vp.snapshot == nil {
+		snapshot, err := i.snapshotGitProject(ctx, vp)
+		if err != nil {
+			return nil, err
+		}
+		vp.snapshot = snapshot
+	}
+	if err := vp.snapshot.prepare(ctx, i.gitBin, vp, args); err != nil {
+		return nil, err
+	}
+	return vp.snapshot.command(ctx, i.gitBin, args), nil
+}
+
 func (s *gitSnapshot) command(ctx context.Context, gitBin string, args []string) *exec.Cmd {
 	fullArgs := []string{
-		"--literal-pathspecs", "--git-dir=" + s.gitDir, "--work-tree=" + s.workTree,
+		"--git-dir=" + s.gitDir, "--work-tree=" + s.workTree,
 		"-c", "core.quotepath=false",
 		"-c", "color.ui=never",
 		"-c", "submodule.recurse=false",
 		"-c", "diff.ignoreSubmodules=dirty",
+	}
+	if len(args) > 0 && args[0] != "check-ignore" {
+		fullArgs = append(fullArgs, "--literal-pathspecs")
 	}
 	if len(args) > 0 && args[0] == "status" {
 		fullArgs = append(fullArgs, "status", "--ignore-submodules=dirty")
@@ -63,9 +89,9 @@ func (s *gitSnapshot) command(ctx context.Context, gitBin string, args []string)
 	return cmd
 }
 
-// snapshotGitProject gives Git private filesystem paths derived only from
-// verified directory descriptors. The snapshot is reused for every command in
-// one project inspection or diff. Source symlinks are never traversed.
+// snapshotGitProject starts a private snapshot with only Git administrative
+// metadata. Commands that need objects or working tree entries populate them
+// from the verified directory descriptors. Source symlinks are never traversed.
 func (i *Inspector) snapshotGitProject(ctx context.Context, vp *verifiedProject) (*gitSnapshot, error) {
 	tempBase, err := filepath.Abs(i.dataDir)
 	if err != nil {
@@ -88,7 +114,12 @@ func (i *Inspector) snapshotGitProject(ctx context.Context, vp *verifiedProject)
 	if err != nil {
 		return nil, err
 	}
-	snapshot := &gitSnapshot{path: dir, workTree: filepath.Join(dir, "work"), gitDir: filepath.Join(dir, "git")}
+	snapshot := &gitSnapshot{
+		path: dir, workTree: filepath.Join(dir, "work"), gitDir: filepath.Join(dir, "git"),
+		workSource: vp.workTreeFile,
+		copier:     snapshotCopier{ctx: ctx, entriesLeft: maxSnapshotEntries, bytesLeft: maxSnapshotCopyBytes},
+		attributes: make(map[string]bool),
+	}
 	ok := false
 	defer func() {
 		if !ok {
@@ -96,9 +127,18 @@ func (i *Inspector) snapshotGitProject(ctx context.Context, vp *verifiedProject)
 		}
 	}()
 
-	copySource := snapshotCopier{ctx: ctx, entriesLeft: maxSnapshotEntries, bytesLeft: maxSnapshotCopyBytes}
-	if err := copySource.copyDir(vp.workTreeFile, snapshot.workTree, ".", workTreeEntry); err != nil {
-		return nil, fmt.Errorf("snapshot Git work tree: %w", err)
+	tempInfo, err := os.Stat(dir)
+	if err != nil {
+		return nil, err
+	}
+	snapshot.copier.dstDevice = snapshotDevice(tempInfo)
+
+	if err := os.Mkdir(snapshot.workTree, 0o700); err != nil {
+		return nil, err
+	}
+	snapshot.workRoot, err = os.OpenRoot(snapshot.workTree)
+	if err != nil {
+		return nil, err
 	}
 
 	adminPolicy := commonGitEntry
@@ -107,11 +147,11 @@ func (i *Inspector) snapshotGitProject(ctx context.Context, vp *verifiedProject)
 		adminPolicy = worktreeGitEntry
 		snapshot.common = filepath.Join(dir, "common")
 		configDirs = append(configDirs, snapshot.common)
-		if err := copySource.copyDir(vp.commonDirFile, snapshot.common, ".", commonGitEntry); err != nil {
+		if err := snapshot.copier.copyDir(vp.commonDirFile, snapshot.common, ".", commonGitEntry); err != nil {
 			return nil, fmt.Errorf("snapshot common Git directory: %w", err)
 		}
 	}
-	if err := copySource.copyDir(vp.gitDirFile, snapshot.gitDir, ".", adminPolicy); err != nil {
+	if err := snapshot.copier.copyDir(vp.gitDirFile, snapshot.gitDir, ".", adminPolicy); err != nil {
 		return nil, fmt.Errorf("snapshot Git directory: %w", err)
 	}
 	if snapshot.common != "" {
@@ -131,8 +171,8 @@ func (i *Inspector) snapshotGitProject(ctx context.Context, vp *verifiedProject)
 		}
 	}
 
-	snapshot.workRoot, err = os.OpenRoot(snapshot.workTree)
-	if err != nil {
+	// Git requires this directory to recognize the repository even for ref queries.
+	if err := os.Mkdir(filepath.Join(snapshot.objectDir(), "objects"), 0o700); err != nil {
 		return nil, err
 	}
 	if err := vp.verifyUnchanged(); err != nil {
@@ -142,37 +182,62 @@ func (i *Inspector) snapshotGitProject(ctx context.Context, vp *verifiedProject)
 	return snapshot, nil
 }
 
-type snapshotEntryPolicy struct {
-	copy      bool
-	copyLinks bool
+func (s *gitSnapshot) objectDir() string {
+	if s.common != "" {
+		return s.common
+	}
+	return s.gitDir
 }
 
-func workTreeEntry(name string) snapshotEntryPolicy {
-	return snapshotEntryPolicy{copy: !strings.EqualFold(filepath.Base(name), ".git"), copyLinks: true}
-}
-
-func worktreeGitEntry(name string) snapshotEntryPolicy {
-	first, _, _ := strings.Cut(name, string(filepath.Separator))
+func worktreeGitEntry(name string) bool {
+	first, tail, nested := strings.Cut(name, string(filepath.Separator))
 	switch first {
-	case "HEAD", "index", "config.worktree", "refs", "reftable", "info":
-		return snapshotEntryPolicy{copy: true}
+	case "HEAD", "index", "config.worktree":
+		return !nested
+	case "refs", "reftable":
+		return true
+	case "info":
+		return !nested || tail == "exclude" || tail == "attributes" || tail == "sparse-checkout"
 	default:
-		return snapshotEntryPolicy{copy: strings.HasPrefix(first, "sharedindex.")}
+		oid, splitIndex := strings.CutPrefix(first, "sharedindex.")
+		return !nested && splitIndex && gitObjectID(oid)
 	}
 }
 
-func commonGitEntry(name string) snapshotEntryPolicy {
-	switch strings.ToLower(name) {
-	case "objects/info/alternates", "objects/info/http-alternates",
-		"objects/pack/multi-pack-index", "objects/pack/multi-pack-index.d":
-		// Alternate object stores and multi-pack indexes contain paths.
-		// Git can inspect the repository using the standalone pack indexes.
-		return snapshotEntryPolicy{}
+func objectGitEntry(name string) bool {
+	_, rel, _ := strings.Cut(name, "/")
+	dir, tail, nested := strings.Cut(rel, "/")
+	if dir == "pack" {
+		if !nested {
+			return true
+		}
+		stem, ext, _ := strings.Cut(tail, ".")
+		oid, ok := strings.CutPrefix(stem, "pack-")
+		return ok && gitObjectID(oid) && (ext == "pack" || ext == "idx" || ext == "rev")
 	}
-	first, _, _ := strings.Cut(name, string(filepath.Separator))
+	// Only loose objects and standalone pack data are needed. Object-store
+	// auxiliaries such as alternates and multi-pack indexes can specify paths.
+	return len(dir) == 2 && gitHex(dir) && (!nested || gitObjectID(dir+tail))
+}
+
+func gitObjectID(name string) bool {
+	return (len(name) == 40 || len(name) == 64) && gitHex(name)
+}
+
+func gitHex(name string) bool {
+	for _, c := range name {
+		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
+			return false
+		}
+	}
+	return true
+}
+
+func commonGitEntry(name string) bool {
+	first, _, nested := strings.Cut(name, string(filepath.Separator))
 	switch first {
-	case "config", "objects", "packed-refs", "shallow":
-		return snapshotEntryPolicy{copy: true}
+	case "config", "packed-refs", "shallow":
+		return !nested
 	default:
 		return worktreeGitEntry(name)
 	}
@@ -182,22 +247,40 @@ type snapshotCopier struct {
 	ctx         context.Context
 	entriesLeft int
 	bytesLeft   int64
+	dstDevice   uint64
 }
 
-func (c *snapshotCopier) copyDir(src *os.File, dst, rel string, policy func(string) snapshotEntryPolicy) error {
+func snapshotDevice(info os.FileInfo) uint64 {
+	if st, ok := info.Sys().(*syscall.Stat_t); ok {
+		return uint64(st.Dev)
+	}
+	return 0
+}
+
+func (c *snapshotCopier) countEntry() error {
 	if err := c.ctx.Err(); err != nil {
 		return err
 	}
-	if err := os.Mkdir(dst, 0o700); err != nil {
+	c.entriesLeft--
+	if c.entriesLeft < 0 {
+		return fmt.Errorf("%w: Git snapshot contains too many entries", domain.ErrPayloadTooLarge)
+	}
+	return nil
+}
+
+func (c *snapshotCopier) copyDir(src *os.File, dst, rel string, policy func(string) bool) error {
+	if err := c.ctx.Err(); err != nil {
+		return err
+	}
+	if err := makeSnapshotDir(dst); err != nil {
 		return err
 	}
 	dirFD := int(src.Fd())
 	// A new directory handle also gives each snapshot its own enumeration offset.
-	fd, err := unix.Openat(dirFD, ".", unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
+	dir, err := openSnapshotDirAt(src, ".")
 	if err != nil {
 		return err
 	}
-	dir := os.NewFile(uintptr(fd), src.Name())
 	defer func() { _ = dir.Close() }()
 
 	for {
@@ -209,34 +292,14 @@ func (c *snapshotCopier) copyDir(src *os.File, dst, rel string, policy func(stri
 			return err
 		}
 		for _, entry := range entries {
-			if err := c.ctx.Err(); err != nil {
+			if err := c.countEntry(); err != nil {
 				return err
 			}
-			c.entriesLeft--
-			if c.entriesLeft < 0 {
-				return fmt.Errorf("%w: Git snapshot contains too many entries", domain.ErrPayloadTooLarge)
-			}
 			entryRel := filepath.Join(rel, entry.Name())
-			rule := policy(entryRel)
-			if !rule.copy {
+			if !policy(entryRel) {
 				continue
 			}
 			dest := filepath.Join(dst, entry.Name())
-			if entry.Type()&os.ModeSymlink != 0 && rule.copyLinks {
-				target := make([]byte, 4096)
-				n, err := unix.Readlinkat(dirFD, entry.Name(), target)
-				if err != nil {
-					return err
-				}
-				if n == len(target) {
-					return fmt.Errorf("%w: Git snapshot symlink target is too long", domain.ErrForbidden)
-				}
-				// Git records the symlink's text as data. It does not open its target.
-				if err := os.Symlink(string(target[:n]), dest); err != nil {
-					return err
-				}
-				continue
-			}
 			if !entry.Type().IsRegular() && !entry.Type().IsDir() {
 				if entry.Type()&os.ModeSymlink != 0 {
 					return fmt.Errorf("%w: symbolic link in Git metadata: %s", domain.ErrForbidden, entryRel)
@@ -250,7 +313,7 @@ func (c *snapshotCopier) copyDir(src *os.File, dst, rel string, policy func(stri
 	}
 }
 
-func (c *snapshotCopier) copyEntry(dirFD int, name, dst, rel string, policy func(string) snapshotEntryPolicy) error {
+func (c *snapshotCopier) copyEntry(dirFD int, name, dst, rel string, policy func(string) bool) error {
 	fd, err := unix.Openat(dirFD, name, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
 	if err != nil {
 		return mapRootError(err)
@@ -262,15 +325,21 @@ func (c *snapshotCopier) copyEntry(dirFD int, name, dst, rel string, policy func
 		return err
 	}
 	if info.IsDir() {
+		if policy == nil {
+			return nil
+		}
 		return c.copyDir(file, dst, rel, policy)
 	}
 	if !info.Mode().IsRegular() {
 		return nil
 	}
 
-	cloned, err := cloneGitSnapshotFile(file, dst)
-	if err != nil || cloned {
-		return err
+	srcDevice := snapshotDevice(info)
+	if srcDevice == 0 || c.dstDevice == 0 || srcDevice == c.dstDevice {
+		cloned, err := cloneGitSnapshotFile(file, dst, info)
+		if err != nil || cloned {
+			return err
+		}
 	}
 	if info.Size() > c.bytesLeft {
 		return fmt.Errorf("%w: Git snapshot copy exceeds %d bytes", domain.ErrPayloadTooLarge, maxSnapshotCopyBytes)
@@ -344,6 +413,7 @@ func (i *Inspector) sanitizeSnapshotConfig(ctx context.Context, config string) e
 		switch string(key) {
 		case "core.repositoryformatversion", "core.filemode", "core.symlinks",
 			"core.ignorecase", "core.precomposeunicode", "core.sparsecheckout", "core.sparsecheckoutcone",
+			"core.autocrlf", "core.eol",
 			"extensions.objectformat", "extensions.refstorage", "extensions.worktreeconfig":
 			if len(value) == 0 {
 				value = []byte("true")

@@ -10,6 +10,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/kaktusss123/zavod-next/internal/domain"
 )
 
 func TestVerifiedGitSnapshotRetainsLinkedWorktreeChangesAndIgnoreRules(t *testing.T) {
@@ -55,7 +57,17 @@ func testVerifiedGitSnapshot(t *testing.T, refFormat string) {
 	}
 	run(workDir, append(initArgs, repo)...)
 	write(filepath.Join(repo, "tracked"), "committed\n")
-	run(repo, "add", "tracked")
+	write(filepath.Join(repo, ".gitignore"), "/ignored-dir/\n")
+	if err := os.Mkdir(filepath.Join(repo, "ignored-dir"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	write(filepath.Join(repo, "ignored-dir", "forced"), "committed\n")
+	link := filepath.Join(repo, "link")
+	if err := os.Symlink("/before", link); err != nil {
+		t.Fatal(err)
+	}
+	run(repo, "add", "tracked", ".gitignore", "link")
+	run(repo, "add", "-f", "ignored-dir/forced")
 	run(repo, "-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-m", "Initial")
 	run(repo, "repack", "-a", "-d")
 	run(repo, "multi-pack-index", "write")
@@ -74,9 +86,39 @@ func testVerifiedGitSnapshot(t *testing.T, refFormat string) {
 	write(filepath.Join(wt, "tracked"), "staged\n")
 	run(wt, "add", "tracked")
 	write(filepath.Join(wt, "tracked"), "unstaged\n")
+	write(filepath.Join(wt, "ignored-dir", "forced"), "changed\n")
+	if err := os.Remove(filepath.Join(wt, "link")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("/after", filepath.Join(wt, "link")); err != nil {
+		t.Fatal(err)
+	}
 	write(filepath.Join(wt, "untracked"), "untracked\n")
-	write(filepath.Join(wt, "ignored"), "ignored\n")
-	write(filepath.Join(repo, ".git", "info", "exclude"), "ignored\n")
+	if err := os.Mkdir(filepath.Join(wt, "nested"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	write(filepath.Join(wt, "nested", ".gitignore"), "/omitted/\n/visible/\n!/visible/\n")
+	for _, name := range []string{"omitted", "visible"} {
+		if err := os.Mkdir(filepath.Join(wt, "nested", name), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(filepath.Join(wt, "nested", "visible", "file"), "visible\n")
+	write(filepath.Join(repo, ".git", "info", "exclude"), "ignored\ntracked\n")
+	for _, name := range []string{"ignored", "zz-off-page", "ignored-dir/.gitignore", "nested/omitted/.gitignore"} {
+		path := filepath.Join(wt, name)
+		write(path, "")
+		if err := os.Truncate(path, maxSnapshotCopyBytes+1); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, name := range []string{"info/unused", "objects/info/unused", "objects/pack/unused"} {
+		path := filepath.Join(repo, ".git", name)
+		write(path, "")
+		if err := os.Truncate(path, maxSnapshotCopyBytes+1); err != nil {
+			t.Fatal(err)
+		}
+	}
 
 	i := New(t.TempDir())
 	ref, err := i.CanonicalizeProject(wt)
@@ -95,13 +137,16 @@ func testVerifiedGitSnapshot(t *testing.T, refFormat string) {
 		t.Fatal(err)
 	}
 	snapshotDir := snapshot.path
-	defer snapshot.close()
+	vp.snapshot = snapshot
 	if _, err := os.Stat(filepath.Join(snapshot.common, "objects", "pack", "multi-pack-index")); !os.IsNotExist(err) {
 		t.Fatalf("snapshot unexpectedly included the multi-pack index: %v", err)
 	}
 
 	check := func(want string, args ...string) {
 		t.Helper()
+		if err := snapshot.prepare(ctx, gitBin, vp, args); err != nil {
+			t.Fatal(err)
+		}
 		out, err := snapshot.command(ctx, gitBin, args).CombinedOutput()
 		if err != nil || !strings.Contains(string(out), want) || strings.Contains(string(out), "?? ignored") {
 			t.Fatalf("git %v: want %q, got %q (%v)", args, want, out, err)
@@ -109,13 +154,65 @@ func testVerifiedGitSnapshot(t *testing.T, refFormat string) {
 	}
 	check("side", "symbolic-ref", "--short", "HEAD")
 	check(snapshot.common, "rev-parse", "--git-common-dir")
-	check("committed", "show", "HEAD:tracked")
+	check(strings.TrimSpace(string(commit)), "rev-parse", "--verify", "HEAD")
+	assertSnapshotDirEmpty(t, snapshot.workTree)
+	assertSnapshotDirEmpty(t, filepath.Join(snapshot.common, "objects"))
+
 	check("+staged", "diff", "--cached", "--", "tracked")
+	assertSnapshotDirEmpty(t, snapshot.workTree)
+	check("committed", "show", "HEAD:tracked")
 	check("160000", "diff", "--cached", "--", "linked")
 	check("+unstaged", "diff", "--", "tracked")
-	check("MM tracked\n?? untracked", "status", "--porcelain=v1", "--untracked-files=all")
+	check("+changed", "diff", "--", "ignored-dir/forced")
+	check("+/after", "diff", "--", "link")
+	assertSnapshotAbsent(t, filepath.Join(snapshot.workTree, "untracked"))
+	check(" M ignored-dir/forced\n M link\nA  linked\nMM tracked\n?? nested/.gitignore\n?? nested/visible/file\n?? untracked\n?? zz-off-page",
+		"status", "--porcelain=v1", "--untracked-files=all")
+	assertSnapshotAbsent(t, filepath.Join(snapshot.workTree, "ignored-dir", ".gitignore"))
+	assertSnapshotAbsent(t, filepath.Join(snapshot.workTree, "nested", "omitted"))
+	marker, err := os.Stat(filepath.Join(snapshot.workTree, "zz-off-page"))
+	if err != nil || marker.Size() != 0 {
+		t.Fatalf("want empty marker for out-of-page file, got %v (%v)", marker, err)
+	}
+	projects := []domain.ProjectRef{ref}
+	view, err := i.InspectWorkspace(ctx, projects)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if status := view.Projects[0]; status.Error != "" || status.Branch != "side" || status.HeadSHA != strings.TrimSpace(string(commit)) ||
+		status.StagedCount != 2 || status.UnstagedCount != 3 || status.UntrackedCount != 4 {
+		t.Fatalf("want linked worktree status, got %+v", status)
+	}
+	page, err := i.LocalDiff(ctx, projects, domain.DiffOpts{Cursor: "7", Limit: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(page.Files) != 1 || page.Files[0].Path != "untracked" || !strings.Contains(page.Files[0].Patch, "+untracked\n") || page.NextCursor != "8" {
+		t.Fatalf("want first page with untracked contents, got %+v", page)
+	}
+	page, err = i.LocalDiff(ctx, projects, domain.DiffOpts{Cursor: page.NextCursor, Limit: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(page.Files) != 1 || page.Files[0].Path != "zz-off-page" || !page.Files[0].Binary || page.NextCursor != "" {
+		t.Fatalf("want the sparse binary on the next page, got %+v", page)
+	}
 	snapshot.close()
-	if _, err := os.Stat(snapshotDir); !os.IsNotExist(err) {
-		t.Fatalf("snapshot was not removed: %v", err)
+	vp.snapshot = nil
+	assertSnapshotAbsent(t, snapshotDir)
+}
+
+func assertSnapshotDirEmpty(t *testing.T, path string) {
+	t.Helper()
+	entries, err := os.ReadDir(path)
+	if err != nil || len(entries) != 0 {
+		t.Fatalf("want empty directory %q, got %v (%v)", path, entries, err)
+	}
+}
+
+func assertSnapshotAbsent(t *testing.T, path string) {
+	t.Helper()
+	if _, err := os.Lstat(path); !os.IsNotExist(err) {
+		t.Fatalf("snapshot unexpectedly included %q: %v", path, err)
 	}
 }

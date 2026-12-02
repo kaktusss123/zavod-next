@@ -298,9 +298,9 @@ func (i *Inspector) collectUntrackedDiffStreaming(
 		pag.truncated = true
 	}
 
-	workRoot := vp.root
+	var workRoot untrackedDiffSource = vp.root
 	if vp.snapshot != nil {
-		workRoot = vp.snapshot.workRoot
+		workRoot = vp.snapshot
 	}
 	counts := parsePorcelainV1Z(statusRes.stdout)
 	sort.Strings(counts.untracked)
@@ -469,7 +469,12 @@ func parseNameStatusZ(raw []byte, rawTruncated bool) []diffNameStatusEntry {
 	return entries
 }
 
-func isEligibleUntrackedFile(root *os.Root, relPath string) bool {
+type untrackedDiffSource interface {
+	Stat(name string) (os.FileInfo, error)
+	Open(name string) (*os.File, error)
+}
+
+func isEligibleUntrackedFile(root untrackedDiffSource, relPath string) bool {
 	if relPath == "" || hasTraversalSegment(relPath) {
 		return false
 	}
@@ -482,7 +487,7 @@ func isEligibleUntrackedFile(root *os.Root, relPath string) bool {
 
 func buildUntrackedDiffFile(
 	ctx context.Context,
-	root *os.Root,
+	root untrackedDiffSource,
 	projectName, relPath string,
 	readLimitBytes, maxPatchBytes int,
 ) (domain.DiffFile, bool, error) {

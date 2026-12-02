@@ -142,11 +142,10 @@ func (i *Inspector) runGit(ctx context.Context, vp *verifiedProject, maxOutBytes
 	cmdCtx, cancel := context.WithTimeout(ctx, i.gitTimeout)
 	defer cancel()
 
-	cmd, closeExtra, err := i.prepareGitCommand(cmdCtx, vp, args)
+	cmd, err := i.prepareGitCommand(cmdCtx, vp, args)
 	if err != nil {
 		return gitRunResult{}, err
 	}
-	defer closeExtra()
 
 	stdoutPipe, err := cmd.StdoutPipe()
 	if err != nil {
@@ -156,11 +155,8 @@ func (i *Inspector) runGit(ctx context.Context, vp *verifiedProject, maxOutBytes
 	cmd.Stderr = stderrBuf
 
 	if err := cmd.Start(); err != nil {
-		closeExtra()
 		return gitRunResult{}, fmt.Errorf("start git: %w", err)
 	}
-	// Release parent-side duplicated ExtraFiles immediately after the child starts.
-	closeExtra()
 
 	stdout, truncated, readErr := readBoundedStdout(stdoutPipe, maxOutBytes)
 	if truncated {
