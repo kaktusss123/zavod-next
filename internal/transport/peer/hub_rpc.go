@@ -35,11 +35,11 @@ func (h *Hub) SupportsSessionHistory(nodeID string) bool {
 
 // StreamSessionHistory uses pages on capable tunnels and falls back to the
 // existing subscription contract when the other side lacks this capability.
-func (h *Hub) StreamSessionHistory(ctx context.Context, nodeID, sessionID, afterEpoch string, afterSeq int64, send func(domain.SessionHistoryPage) error) (domain.SessionSubscription, error) {
+func (h *Hub) StreamSessionHistory(ctx context.Context, nodeID, sessionID, afterEpoch string, afterSeq int64, send func(context.Context, domain.SessionHistoryPage) error) (domain.SessionSubscription, error) {
 	return h.subscribeSession(ctx, nodeID, sessionID, afterEpoch, afterSeq, send)
 }
 
-func (h *Hub) subscribeSession(ctx context.Context, nodeID, sessionID, afterEpoch string, afterSeq int64, send func(domain.SessionHistoryPage) error) (domain.SessionSubscription, error) {
+func (h *Hub) subscribeSession(ctx context.Context, nodeID, sessionID, afterEpoch string, afterSeq int64, send func(context.Context, domain.SessionHistoryPage) error) (domain.SessionSubscription, error) {
 	pc, ok := h.getPeer(nodeID)
 	if !ok {
 		return nil, domain.ErrNodeOffline
@@ -48,7 +48,12 @@ func (h *Hub) subscribeSession(ctx context.Context, nodeID, sessionID, afterEpoc
 	subID := uuid.NewString()
 	sub := newRemoteSessionSub(subID, nodeID, pc, defaultRemoteSubBufSize)
 	paged := send != nil && pc.historyPages
+	historyCtx := ctx
 	if paged {
+		var cancel context.CancelCauseFunc
+		historyCtx, cancel = context.WithCancelCause(ctx)
+		defer cancel(nil)
+		sub.cancelHistory = cancel
 		sub.historyCh = make(chan json.RawMessage, 1)
 	}
 
@@ -82,7 +87,11 @@ func (h *Hub) subscribeSession(ctx context.Context, nodeID, sessionID, afterEpoc
 	}
 
 	if paged {
-		if err := h.receiveSessionHistory(ctx, sub, send); err != nil {
+		err := h.receiveSessionHistory(historyCtx, sub, send)
+		if cause := context.Cause(historyCtx); cause != nil {
+			err = cause
+		}
+		if err != nil {
 			sub.Close()
 			return nil, err
 		}

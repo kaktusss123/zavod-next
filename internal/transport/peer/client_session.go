@@ -349,26 +349,36 @@ func (s *clientSession) runSessionSub(subCtx context.Context, entry *clientSubEn
 	var err error
 	if req.HistoryPages && s.historyPages {
 		source := s.client.engine.(domain.SessionHistorySource)
-		sub, err = source.StreamSessionHistory(subCtx, req.SessionID, req.AfterEpoch, req.AfterSeq, func(page domain.SessionHistoryPage) error {
-			return entry.historyAck.Wait(subCtx, page.Index, max(30*time.Second, 3*s.client.writeTimeout), func() error {
-				return s.writeHistoryPage(subCtx, env.ID, page)
+		sub, err = source.StreamSessionHistory(subCtx, req.SessionID, req.AfterEpoch, req.AfterSeq, func(pageCtx context.Context, page domain.SessionHistoryPage) error {
+			return entry.historyAck.Wait(pageCtx, page.Index, max(30*time.Second, 3*s.client.writeTimeout), func() error {
+				return s.writeHistoryPage(pageCtx, env.ID, page)
 			})
 		})
 	} else {
 		sub, err = s.client.engine.SubscribeSession(subCtx, req.SessionID, req.AfterEpoch, req.AfterSeq)
 	}
-	if err != nil {
-		if subCtx.Err() != nil {
-			return
-		}
+	sendError := func(err error) {
 		_ = s.writeEnvelope(subCtx, Envelope{
 			Type:  FrameSessionError,
 			ID:    env.ID,
 			Error: encodeRPCError(err),
 		})
+	}
+	if err != nil {
+		sendError(err)
 		return
 	}
 	defer sub.Close()
+	defer func() {
+		if terminalErr := sub.Err(); terminalErr != nil {
+			sendError(terminalErr)
+		} else if err != nil {
+			sendError(err)
+		}
+	}()
+	if sub.Err() != nil {
+		return
+	}
 
 	init := sub.Initial()
 	nodeID, nodeEpoch := init.NodeID, init.NodeEpoch
@@ -385,8 +395,7 @@ func (s *clientSession) runSessionSub(subCtx context.Context, entry *clientSubEn
 		return
 	}
 	if !req.HistoryPages || !s.historyPages {
-		if err := s.writeSessionInitial(subCtx, env.ID, init); err != nil {
-			_ = s.writeEnvelope(subCtx, Envelope{Type: FrameSessionError, ID: env.ID, Error: encodeRPCError(err)})
+		if err = s.writeSessionInitial(subCtx, env.ID, init); err != nil {
 			return
 		}
 	}
@@ -402,7 +411,7 @@ func (s *clientSession) runSessionSub(subCtx context.Context, entry *clientSubEn
 			return
 		case ev, ok := <-sub.Events():
 			if !ok {
-				if subCtx.Err() != nil {
+				if subCtx.Err() != nil || sub.Err() != nil {
 					return
 				}
 				select {

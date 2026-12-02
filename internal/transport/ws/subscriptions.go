@@ -416,20 +416,31 @@ func (c *client) launchSessionSub(subCtx context.Context, entry *activeSessionSu
 		}
 
 		streamed := false
-		send := func(page domain.SessionHistoryPage) error {
+		send := func(pageCtx context.Context, page domain.SessionHistoryPage) error {
 			streamed = true
-			return c.sendSessionHistory(subCtx, entry, page, hint)
+			return c.sendSessionHistory(pageCtx, entry, page, hint)
 		}
 		sub, err = c.openSessionSub(subCtx, entry, afterEpoch, afterSeq, send)
 
-		if err != nil {
+		sendError := func(err error) {
 			_, response := convert.MapError(err)
-			if raw, encErr := encodeSessionSubscriptionError(entry.subID, entry.clientNodeID, entry.sessionID, response.Code); encErr == nil {
+			if raw, encErr := encodeSessionSubscriptionError(hint.subID, hint.nodeID, hint.sessionID, response.Code); encErr == nil {
 				c.enqueueSubscription(subCtx, raw, hint)
 			}
+		}
+		if err != nil {
+			sendError(err)
 			return
 		}
 		defer sub.Close()
+		defer func() {
+			if err := sub.Err(); err != nil {
+				sendError(err)
+			}
+		}()
+		if sub.Err() != nil {
+			return
+		}
 
 		init := sub.Initial()
 		nodeEpoch := init.NodeEpoch

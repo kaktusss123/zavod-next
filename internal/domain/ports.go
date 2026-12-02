@@ -93,6 +93,8 @@ type SessionSubscription interface {
 	Initial() SessionSyncInit
 	Events() <-chan StreamEvent
 	Resync() <-chan ResyncReason
+	// Err reports a terminal subscription failure, if any.
+	Err() error
 	Close()
 }
 

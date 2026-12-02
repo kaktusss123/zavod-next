@@ -118,6 +118,91 @@ func TestWebSocketSessionSubscriptionErrorsAndRecovery(t *testing.T) {
 		writeWSClientFrame(t, ws, unsubscribe)
 	}
 
+	for _, nodeID := range []string{"hub", "peer"} {
+		for _, mode := range []string{"snapshot", "live", "awaiting_ack"} {
+			t.Run(nodeID+"/"+mode, func(t *testing.T) {
+				ws := dialBrowserWS(t, hubHTTP)
+				id := create(nodeID, "delete-"+nodeID+"-"+mode)
+				paged := mode != "snapshot"
+				// Local subscriptions may address the same node by its alias.
+				address := nodeID
+				if nodeID == "hub" {
+					address = "local"
+				}
+				var request api.WSClientFrame
+				if err := request.FromSubscribeSessionFrame(api.SubscribeSessionFrame{
+					Type:  api.SubscribeSessionFrameTypeSubscribeSession,
+					SubId: mode, NodeId: address, SessionId: id, HistoryPages: &paged,
+				}); err != nil {
+					t.Fatal(err)
+				}
+				writeWSClientFrame(t, ws, request)
+
+				ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+				defer cancel()
+				for {
+					kind, frame, err := readWSServerFrame(ctx, ws)
+					if err != nil {
+						t.Fatalf("wait for initial session state: %v", err)
+					}
+					if kind == "node.status" {
+						continue
+					}
+					if kind == "session.snapshot" && !paged {
+						break
+					}
+					if kind != "session.history" || !paged {
+						t.Fatalf("unexpected initialization frame %s", kind)
+					}
+					page, err := frame.AsSessionHistoryFrame()
+					if err != nil || page.SubId != mode || page.NodeId != address || page.SessionId != id {
+						t.Fatalf("unexpected history page %+v, decode err=%v", page, err)
+					}
+					if mode == "awaiting_ack" {
+						if page.Index != 0 || page.Done {
+							t.Fatalf("expected first page with no completion, got %+v", page)
+						}
+						// No ACK is sent, even after successful DELETE.
+						break
+					}
+					var ack api.WSClientFrame
+					if err := ack.FromSessionHistoryAckFrame(api.SessionHistoryAckFrame{
+						Type: api.SessionHistoryAckFrameTypeSessionHistoryAck, SubId: mode, Index: page.Index,
+					}); err != nil {
+						t.Fatal(err)
+					}
+					writeWSClientFrame(t, ws, ack)
+					if page.Done {
+						break
+					}
+				}
+
+				status, body := httpJSON(t, http.MethodDelete, hubHTTP.URL+"/api/nodes/"+nodeID+"/sessions/"+id, nil, nil)
+				if status != http.StatusOK {
+					t.Fatalf("delete session: %d %s", status, body)
+				}
+				for {
+					kind, frame, err := readWSServerFrame(ctx, ws)
+					if err != nil {
+						t.Fatalf("wait for addressed not_found after DELETE: %v", err)
+					}
+					if kind == "node.status" {
+						continue
+					}
+					if kind != "session.subscription_error" {
+						t.Fatalf("expected terminal subscription error, got %s", kind)
+					}
+					failure, err := frame.AsSessionSubscriptionErrorFrame()
+					if err != nil || failure.Code != api.ErrorCodeNotFound ||
+						failure.SubId != mode || failure.NodeId != address || failure.SessionId != id {
+						t.Fatalf("unexpected terminal subscription error %+v, decode err=%v", failure, err)
+					}
+					break
+				}
+			})
+		}
+	}
+
 	id := create("peer", "survives-offline")
 	stopTunnel()
 	statusFrame := read("node.status")

@@ -13,10 +13,10 @@ import (
 
 type remoteHistorySource interface {
 	SupportsSessionHistory(nodeID string) bool
-	StreamSessionHistory(ctx context.Context, nodeID, sessionID, afterEpoch string, afterSeq int64, send func(domain.SessionHistoryPage) error) (domain.SessionSubscription, error)
+	StreamSessionHistory(ctx context.Context, nodeID, sessionID, afterEpoch string, afterSeq int64, send func(context.Context, domain.SessionHistoryPage) error) (domain.SessionSubscription, error)
 }
 
-func (c *client) openSessionSub(ctx context.Context, entry *activeSessionSub, afterEpoch string, afterSeq int64, send func(domain.SessionHistoryPage) error) (domain.SessionSubscription, error) {
+func (c *client) openSessionSub(ctx context.Context, entry *activeSessionSub, afterEpoch string, afterSeq int64, send func(context.Context, domain.SessionHistoryPage) error) (domain.SessionSubscription, error) {
 	if entry.isLocal && c.h.engine != nil {
 		if source, ok := c.h.engine.(domain.SessionHistorySource); entry.historyPages && ok {
 			sub, err := source.StreamSessionHistory(ctx, entry.sessionID, afterEpoch, afterSeq, send)

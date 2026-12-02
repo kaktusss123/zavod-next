@@ -9,7 +9,7 @@ import (
 
 var _ domain.SessionHistorySource = (*Engine)(nil)
 
-func (e *Engine) StreamSessionHistory(ctx context.Context, sessionID, afterEpoch string, afterSeq int64, send func(domain.SessionHistoryPage) error) (domain.SessionSubscription, error) {
+func (e *Engine) StreamSessionHistory(ctx context.Context, sessionID, afterEpoch string, afterSeq int64, send func(context.Context, domain.SessionHistoryPage) error) (domain.SessionSubscription, error) {
 	if sessionID == "" {
 		return nil, fmt.Errorf("%w: sessionId is required", domain.ErrBadRequest)
 	}
@@ -20,10 +20,12 @@ func (e *Engine) StreamSessionHistory(ctx context.Context, sessionID, afterEpoch
 
 	// Register before opening the SQLite snapshot. Events committed after the
 	// cut remain in the broker's bounded buffer until the baseline arrives.
-	sub := e.broker.prepareSessionSub(sessionID)
+	historyCtx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+	sub := e.broker.prepareSessionSub(sessionID, cancel)
 	var header domain.SessionHistoryPage
 	var index int64
-	err := reader.ReadSessionHistory(ctx, sessionID, afterEpoch, afterSeq, func(page domain.SessionHistoryPage) error {
+	err := reader.ReadSessionHistory(historyCtx, sessionID, afterEpoch, afterSeq, func(page domain.SessionHistoryPage) error {
 		if index == 0 {
 			header = domain.SessionHistoryPage{NodeEpoch: page.NodeEpoch, BaseSeq: page.BaseSeq, Seq: page.Seq}
 			page.Session.SandboxRestartRequired = e.isSandboxRestartRequired(sessionID)
@@ -31,19 +33,20 @@ func (e *Engine) StreamSessionHistory(ctx context.Context, sessionID, afterEpoch
 		page.NodeEpoch, page.BaseSeq, page.Seq = header.NodeEpoch, header.BaseSeq, header.Seq
 		page.Index = index
 		index++
-		return send(page)
+		return send(historyCtx, page)
 	})
+	if err == nil {
+		header.Index = index
+		header.Done = true
+		err = send(historyCtx, header)
+	}
+	if cause := context.Cause(historyCtx); cause != nil {
+		err = cause
+	}
 	if err != nil {
 		sub.Close()
 		return nil, err
 	}
-
 	e.broker.activateSessionSub(sub, header.Seq, domain.SessionSyncInit{NodeEpoch: header.NodeEpoch})
-	header.Index = index
-	header.Done = true
-	if err := send(header); err != nil {
-		sub.Close()
-		return nil, err
-	}
 	return sub, nil
 }

@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"context"
 	"sort"
 	"sync"
 
@@ -81,6 +82,9 @@ type sessionSubscription struct {
 	overflowed bool
 	lastSeq    int64
 	pending    []domain.StreamEvent
+
+	cancelHistory context.CancelCauseFunc
+	err           error
 }
 
 func (s *sessionSubscription) Initial() domain.SessionSyncInit {
@@ -93,6 +97,12 @@ func (s *sessionSubscription) Events() <-chan domain.StreamEvent {
 
 func (s *sessionSubscription) Resync() <-chan domain.ResyncReason {
 	return s.resync
+}
+
+func (s *sessionSubscription) Err() error {
+	s.broker.mu.Lock()
+	defer s.broker.mu.Unlock()
+	return s.err
 }
 
 func (s *sessionSubscription) Close() {
@@ -175,7 +185,7 @@ func (b *EventBroker) closeShellSubLocked(sub *shellSubscription) {
 	close(sub.events)
 }
 
-func (b *EventBroker) prepareSessionSub(sessionID string) *sessionSubscription {
+func (b *EventBroker) prepareSessionSub(sessionID string, cancelHistory context.CancelCauseFunc) *sessionSubscription {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 
@@ -186,6 +196,8 @@ func (b *EventBroker) prepareSessionSub(sessionID string) *sessionSubscription {
 		broker:    b,
 		events:    make(chan domain.StreamEvent, b.sessionBuf),
 		resync:    make(chan domain.ResyncReason, 1),
+
+		cancelHistory: cancelHistory,
 	}
 	if b.brokerClosed {
 		sub.closed = true
@@ -364,6 +376,10 @@ func (b *EventBroker) CloseSessionSubscribers(sessionID string) {
 
 	subs := b.sessionSubs[sessionID]
 	for _, sub := range subs {
+		sub.err = domain.ErrNotFound
+		if sub.cancelHistory != nil {
+			sub.cancelHistory(sub.err)
+		}
 		b.closeSessionSubLocked(sub)
 	}
 }

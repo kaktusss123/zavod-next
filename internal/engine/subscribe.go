@@ -34,7 +34,7 @@ func (e *Engine) SubscribeSession(ctx context.Context, sessionID, afterEpoch str
 	}
 
 	// Register in broker BEFORE reading SQLite so no post-commit events can be missed in the gap.
-	sub := e.broker.prepareSessionSub(sessionID)
+	sub := e.broker.prepareSessionSub(sessionID, nil)
 
 	meta, err := e.nodeMeta(ctx)
 	if err != nil {

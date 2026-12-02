@@ -9,7 +9,7 @@ import (
 	"github.com/kaktusss123/zavod-next/internal/domain"
 )
 
-func (h *Hub) receiveSessionHistory(ctx context.Context, sub *remoteSessionSub, send func(domain.SessionHistoryPage) error) error {
+func (h *Hub) receiveSessionHistory(ctx context.Context, sub *remoteSessionSub, send func(context.Context, domain.SessionHistoryPage) error) error {
 	var index int64
 	var first domain.SessionHistoryPage
 	timer := time.NewTimer(h.rpcTimeout)
@@ -29,7 +29,7 @@ func (h *Hub) receiveSessionHistory(ctx context.Context, sub *remoteSessionSub, 
 			}
 			return errors.New("unexpected peer session history initialization")
 		case raw := <-sub.historyCh:
-			page, err := h.forwardSessionHistoryPage(raw, index, &first, send)
+			page, err := h.forwardSessionHistoryPage(ctx, raw, index, &first, send)
 			if err != nil {
 				return err
 			}
@@ -53,7 +53,7 @@ func (h *Hub) receiveSessionHistory(ctx context.Context, sub *remoteSessionSub, 
 	}
 }
 
-func (h *Hub) forwardSessionHistoryPage(raw json.RawMessage, index int64, first *domain.SessionHistoryPage, send func(domain.SessionHistoryPage) error) (domain.SessionHistoryPage, error) {
+func (h *Hub) forwardSessionHistoryPage(ctx context.Context, raw json.RawMessage, index int64, first *domain.SessionHistoryPage, send func(context.Context, domain.SessionHistoryPage) error) (domain.SessionHistoryPage, error) {
 	defer h.sessionInitBytes.Add(-int64(len(raw)))
 	var page domain.SessionHistoryPage
 	if err := json.Unmarshal(raw, &page); err != nil {
@@ -70,5 +70,5 @@ func (h *Hub) forwardSessionHistoryPage(raw json.RawMessage, index int64, first 
 	} else if page.Session != nil || page.Seq != first.Seq || page.NodeEpoch != first.NodeEpoch || page.BaseSeq != first.BaseSeq {
 		return page, errors.New("unexpected peer session history baseline")
 	}
-	return page, send(page)
+	return page, send(ctx, page)
 }

@@ -20,9 +20,10 @@ type SessionHistoryPage struct {
 }
 
 // SessionHistorySource sends acknowledged initial pages before returning the
-// live subscription. A failed send aborts the read and closes the subscription.
+// live subscription. The send context also ends when the session is deleted,
+// so a receiver can stop waiting for credit immediately.
 type SessionHistorySource interface {
-	StreamSessionHistory(ctx context.Context, sessionID, afterEpoch string, afterSeq int64, send func(SessionHistoryPage) error) (SessionSubscription, error)
+	StreamSessionHistory(ctx context.Context, sessionID, afterEpoch string, afterSeq int64, send func(context.Context, SessionHistoryPage) error) (SessionSubscription, error)
 }
 
 // SessionHistoryReader reads a consistent baseline and event suffix at the same

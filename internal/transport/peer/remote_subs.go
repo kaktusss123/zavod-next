@@ -1,6 +1,7 @@
 package peer
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -47,7 +48,10 @@ type remoteSessionSub struct {
 	events    chan domain.StreamEvent
 	resync    chan domain.ResyncReason
 
+	cancelHistory context.CancelCauseFunc
+
 	mu           sync.Mutex
+	err          error
 	initDone     bool
 	initPartKind FrameType
 	initParts    []byte
@@ -81,6 +85,12 @@ func (s *remoteSessionSub) Events() <-chan domain.StreamEvent {
 
 func (s *remoteSessionSub) Resync() <-chan domain.ResyncReason {
 	return s.resync
+}
+
+func (s *remoteSessionSub) Err() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.err
 }
 
 func (s *remoteSessionSub) Close() {
@@ -220,6 +230,12 @@ func (s *remoteSessionSub) deliverResync(reason domain.ResyncReason) {
 
 func (s *remoteSessionSub) closeLocal(initErr error) {
 	s.mu.Lock()
+	if !s.closed && errors.Is(initErr, domain.ErrNotFound) {
+		s.err = initErr
+		if s.cancelHistory != nil {
+			s.cancelHistory(initErr)
+		}
+	}
 	if !s.initDone {
 		s.initDone = true
 		if initErr == nil {

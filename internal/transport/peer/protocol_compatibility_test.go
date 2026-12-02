@@ -143,6 +143,7 @@ type fixedPeerInitial struct {
 func (s fixedPeerInitial) Initial() domain.SessionSyncInit  { return s.init }
 func (fixedPeerInitial) Events() <-chan domain.StreamEvent  { return nil }
 func (fixedPeerInitial) Resync() <-chan domain.ResyncReason { return nil }
+func (fixedPeerInitial) Err() error                         { return nil }
 func (fixedPeerInitial) Close()                             {}
 
 func TestLegacyHubKeepsJSONAndOversizeHistoryFailsOneSubscription(t *testing.T) {

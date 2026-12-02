@@ -133,6 +133,7 @@ type sessionSnapshot struct {
 func (s sessionSnapshot) Initial() domain.SessionSyncInit  { return s.init() }
 func (sessionSnapshot) Events() <-chan domain.StreamEvent  { return nil }
 func (sessionSnapshot) Resync() <-chan domain.ResyncReason { return nil }
+func (sessionSnapshot) Err() error                         { return nil }
 func (sessionSnapshot) Close()                             {}
 
 func TestReissueDiscardsLateSessionSnapshotForSameBrowserSubID(t *testing.T) {
