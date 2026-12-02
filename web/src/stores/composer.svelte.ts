@@ -283,6 +283,9 @@ export class ComposerStore {
           : null,
     };
 
+    const preserveOldUncertain =
+      !isSameAsPending && existingPending !== null && existingUncertain;
+
     try {
       const res = await this.api.submitInput(nodeId, sessionId, commandId, {
         mode,
@@ -290,7 +293,6 @@ export class ComposerStore {
         ...(attachments.length > 0 ? { attachments } : {}),
       });
 
-      const preserveOldUncertain = !isSameAsPending && existingPending !== null && existingUncertain;
       this.sessionDrafts[key] = {
         ...defaultSessionDraft(),
         mode,
@@ -303,6 +305,19 @@ export class ComposerStore {
     } catch (err) {
       const parsed = normalizeError(err);
       const latest = this.sessionDrafts[key] ?? current;
+
+      if (preserveOldUncertain) {
+        this.sessionDrafts[key] = {
+          ...latest,
+          pendingSubmission: existingPending,
+          submitting: false,
+          error: parsed.message,
+          errorCode: parsed.code,
+          outcomeUncertain: true,
+        };
+        return null;
+      }
+
       const shouldStorePending =
         parsed.isUncertain || parsed.code === "node_offline";
 
@@ -312,15 +327,15 @@ export class ComposerStore {
           ? submission
           : isSameAsPending
             ? existingPending
-            : existingUncertain
-              ? existingPending
-              : null,
+            : null,
         submitting: false,
         error: parsed.message,
         errorCode: parsed.code,
-        outcomeUncertain: shouldStorePending
-          ? parsed.isUncertain
-          : Boolean(existingUncertain && existingPending),
+        outcomeUncertain: isSameAsPending
+          ? existingUncertain || parsed.isUncertain
+          : shouldStorePending
+            ? parsed.isUncertain
+            : false,
       };
       return null;
     }

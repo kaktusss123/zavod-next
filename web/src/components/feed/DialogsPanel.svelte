@@ -18,8 +18,11 @@
     extractConfirmDecisions,
     extractDialogPrompt,
     extractPermissionsRequest,
-    extractUserInputQuestions,
+    hasSecretUserInputQuestion,
+    inspectUserInputDialog,
+    isUserInputSecretBlocked,
     parseRawDialogAnswer,
+    SECRET_INPUT_BLOCKED_MESSAGE,
     validateUserInputAnswers,
     type ConfirmDecisionValue,
     type PermissionsDecisionAction,
@@ -61,6 +64,9 @@
     questionId: string,
     patch: Partial<UserInputDraftValue>,
   ): void {
+    if (hasSecretUserInputQuestion(questions)) {
+      return;
+    }
     const reqId = dialog.requestId;
     const prevReq = userInputStateByRequest[reqId] ?? {};
     const nextReq: Record<string, UserInputDraftValue> = {
@@ -88,6 +94,13 @@
     dialog: Dialog,
     questions: readonly UserInputQuestion[],
   ): Promise<void> {
+    if (hasSecretUserInputQuestion(questions)) {
+      formErrorByRequest = {
+        ...formErrorByRequest,
+        [dialog.requestId]: SECRET_INPUT_BLOCKED_MESSAGE,
+      };
+      return;
+    }
     if (!nodeOnline) return;
     const reqId = dialog.requestId;
     const values = userInputStateByRequest[reqId] ?? {};
@@ -141,6 +154,13 @@
   }
 
   async function submitRawJson(dialog: Dialog): Promise<void> {
+    if (isUserInputSecretBlocked(dialog)) {
+      formErrorByRequest = {
+        ...formErrorByRequest,
+        [dialog.requestId]: SECRET_INPUT_BLOCKED_MESSAGE,
+      };
+      return;
+    }
     if (!nodeOnline) return;
     const reqId = dialog.requestId;
     const raw =
@@ -159,6 +179,9 @@
   }
 
   function toggleRawMode(dialog: Dialog): void {
+    if (isUserInputSecretBlocked(dialog)) {
+      return;
+    }
     const reqId = dialog.requestId;
     const next = !rawModeByRequest[reqId];
     rawModeByRequest = { ...rawModeByRequest, [reqId]: next };
@@ -188,13 +211,17 @@
       {#each dialogs as dialog (dialog.requestId)}
         {@const draft = composer.getDialogDraft(nodeId, sessionId, dialog.requestId)}
         {@const formKind = classifyDialog(dialog)}
-        {@const questions = formKind === "user_input" ? extractUserInputQuestions(dialog) : []}
+        {@const userInputSpec =
+          formKind === "user_input" ? inspectUserInputDialog(dialog) : null}
+        {@const questions = userInputSpec ? userInputSpec.questions : []}
+        {@const secretBlocked = Boolean(userInputSpec?.secretBlocked)}
         {@const permissionsReq = formKind === "permissions" ? extractPermissionsRequest(dialog) : null}
         {@const confirmDecisions = formKind === "confirm" ? extractConfirmDecisions(dialog) : []}
         {@const effectiveRawMode =
-          Boolean(rawModeByRequest[dialog.requestId]) ||
-          formKind === "raw" ||
-          (formKind === "user_input" && questions.length === 0)}
+          !secretBlocked &&
+          (Boolean(rawModeByRequest[dialog.requestId]) ||
+            formKind === "raw" ||
+            (formKind === "user_input" && questions.length === 0))}
         <div
           data-dialog-id={dialog.requestId}
           class="rounded-md border border-status-waiting/35 bg-bg-surface p-3"
@@ -219,7 +246,7 @@
               <p class="text-xs text-text-primary">{extractDialogPrompt(dialog)}</p>
             </div>
 
-            {#if formKind !== "raw" && !(formKind === "user_input" && questions.length === 0)}
+            {#if !secretBlocked && formKind !== "raw" && !(formKind === "user_input" && questions.length === 0)}
               <button
                 type="button"
                 onclick={() => toggleRawMode(dialog)}
@@ -269,6 +296,38 @@
                   <Send class="h-3 w-3" />
                   Submit JSON answer
                 </Button>
+              </div>
+            {:else if formKind === "user_input" && secretBlocked}
+              <div
+                role="alert"
+                data-secret-blocked="true"
+                class="space-y-2 rounded-md border border-status-danger/40 bg-status-danger-soft p-2.5 text-xs text-status-danger"
+              >
+                <div class="flex items-start gap-2">
+                  <AlertTriangle class="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                  <div class="space-y-1">
+                    <p class="font-medium">
+                      {userInputSpec?.blockedReason ?? SECRET_INPUT_BLOCKED_MESSAGE}
+                    </p>
+                    <p class="text-[11px] opacity-90">
+                      Plaintext submission is disabled for dialogs containing secret questions.
+                    </p>
+                  </div>
+                </div>
+
+                {#if questions.length > 0}
+                  <ul class="space-y-1 pl-5 text-[11px] text-text-secondary">
+                    {#each questions as q (q.id)}
+                      <li class="flex flex-wrap items-center gap-1.5">
+                        <span class="font-medium text-text-primary">{q.header ?? q.id}:</span>
+                        <span>{q.question}</span>
+                        {#if q.isSecret}
+                          <Badge tone="danger">secret</Badge>
+                        {/if}
+                      </li>
+                    {/each}
+                  </ul>
+                {/if}
               </div>
             {:else if formKind === "user_input"}
               <form
@@ -332,7 +391,7 @@
                             </label>
                             {#if qDraft.useOther}
                               <input
-                                type={q.isSecret ? "password" : "text"}
+                                type="text"
                                 value={qDraft.otherText ?? ""}
                                 oninput={(e) =>
                                   updateQuestionDraft(dialog, questions, q.id, {
@@ -349,14 +408,14 @@
                       </div>
                     {:else}
                       <input
-                        type={q.isSecret ? "password" : "text"}
+                        type="text"
                         value={qDraft.otherText ?? qDraft.selected ?? ""}
                         oninput={(e) =>
                           updateQuestionDraft(dialog, questions, q.id, {
                             otherText: e.currentTarget.value,
                           })}
                         disabled={!nodeOnline || draft.submitting}
-                        placeholder={q.isSecret ? "Enter secret value..." : "Enter response..."}
+                        placeholder="Enter response..."
                         class="w-full rounded-md border border-border-default bg-bg-surface px-2.5 py-1 text-xs text-text-primary placeholder:text-text-faint focus:border-accent focus:outline-none"
                       />
                     {/if}
@@ -432,9 +491,9 @@
                     disabled={!nodeOnline || draft.submitting}
                     onclick={() => submitConfirm(dialog, opt.value)}
                   >
-                    {#if opt.value === "accept"}
+                    {#if opt.value === "accept" || opt.value === "approved"}
                       <Check class="h-3 w-3" />
-                    {:else if opt.value === "decline"}
+                    {:else if opt.value === "decline" || opt.value === "denied" || (typeof opt.value === "object" && opt.value !== null && "denied" in opt.value)}
                       <X class="h-3 w-3" />
                     {/if}
                     {opt.label}

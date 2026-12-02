@@ -2,13 +2,17 @@ import { describe, expect, it } from "vitest";
 import type { Dialog } from "../../gen/client.js";
 import {
   buildConfirmAnswer,
+  buildDefaultRawDialogAnswer,
   buildPermissionsAnswer,
   buildUserInputAnswer,
   classifyDialog,
   extractConfirmDecisions,
   extractPermissionsRequest,
   extractUserInputQuestions,
+  inspectUserInputDialog,
+  isUserInputSecretBlocked,
   parseRawDialogAnswer,
+  SECRET_INPUT_BLOCKED_MESSAGE,
   validateUserInputAnswers,
 } from "../dialogs.js";
 
@@ -26,9 +30,9 @@ function makeDialog(overrides: Partial<Dialog>): Dialog {
   };
 }
 
-describe("dialogs helpers (F7)", () => {
+describe("dialogs helpers", () => {
   describe("user_input dialogs", () => {
-    it("extracts questions and builds exact { answers: { [id]: { answers: [value] } } } payload", () => {
+    it("extracts non-secret questions and builds exact { answers: { [id]: { answers: [value] } } } payload", () => {
       const dialog = makeDialog({
         kind: "user_input",
         schemaJson: {
@@ -55,16 +59,20 @@ describe("dialogs helpers (F7)", () => {
               isOther: true,
             },
             {
-              id: "token",
-              header: "API Token",
-              question: "Provide deploy token",
-              isSecret: true,
+              id: "note",
+              header: "Release note",
+              question: "Provide a short deploy note",
             },
           ],
         },
       });
 
       expect(classifyDialog(dialog)).toBe("user_input");
+      expect(isUserInputSecretBlocked(dialog)).toBe(false);
+
+      const spec = inspectUserInputDialog(dialog);
+      expect(spec.secretBlocked).toBe(false);
+      expect(spec.blockedReason).toBeUndefined();
 
       const questions = extractUserInputQuestions(dialog);
       expect(questions).toHaveLength(3);
@@ -79,7 +87,7 @@ describe("dialogs helpers (F7)", () => {
         isSecret: false,
       });
       expect(questions[1].isOther).toBe(true);
-      expect(questions[2].isSecret).toBe(true);
+      expect(questions[2].isSecret).toBe(false);
 
       // Missing answers fail validation
       expect(
@@ -91,7 +99,7 @@ describe("dialogs helpers (F7)", () => {
       const values = {
         env: { selected: "staging", useOther: false },
         region: { selected: "us-east-1", useOther: true, otherText: "ap-south-1" },
-        token: { otherText: "s3cr3t-token" },
+        note: { otherText: "hotfix rollout" },
       };
 
       expect(validateUserInputAnswers(questions, values)).toBeNull();
@@ -101,11 +109,58 @@ describe("dialogs helpers (F7)", () => {
         answers: {
           env: { answers: ["staging"] },
           region: { answers: ["ap-south-1"] },
-          token: { answers: ["s3cr3t-token"] },
+          note: { answers: ["hotfix rollout"] },
         },
       });
       expect("value" in answer).toBe(false);
       expect("text" in answer).toBe(false);
+    });
+
+    it("blocks user_input dialogs containing any isSecret question from plaintext submission", () => {
+      const dialog = makeDialog({
+        kind: "user_input",
+        schemaJson: {
+          type: "object",
+          required: ["answers"],
+          properties: { answers: { type: "object" } },
+        },
+        payloadJson: {
+          questions: [
+            {
+              id: "env",
+              header: "Environment",
+              question: "Which environment?",
+              options: [{ label: "staging" }],
+            },
+            {
+              id: "token",
+              header: "API Token",
+              question: "Provide deploy token",
+              isSecret: true,
+            },
+          ],
+        },
+      });
+
+      expect(classifyDialog(dialog)).toBe("user_input");
+      expect(isUserInputSecretBlocked(dialog)).toBe(true);
+
+      const spec = inspectUserInputDialog(dialog);
+      expect(spec.secretBlocked).toBe(true);
+      expect(spec.blockedReason).toBe(SECRET_INPUT_BLOCKED_MESSAGE);
+      expect(spec.questions[1].isSecret).toBe(true);
+
+      const values = {
+        env: { selected: "staging" },
+        token: { otherText: "s3cr3t-token" },
+      };
+      expect(validateUserInputAnswers(spec.questions, values)).toBe(
+        "Secret questions require a protected input surface",
+      );
+      expect(() => buildUserInputAnswer(spec.questions, values)).toThrow(
+        "Secret questions require a protected input surface",
+      );
+      expect(buildDefaultRawDialogAnswer(dialog)).toEqual({});
     });
   });
 
@@ -245,6 +300,90 @@ describe("dialogs helpers (F7)", () => {
         "acceptForSession",
         "decline",
         "cancel",
+      ]);
+    });
+
+    it("recognizes, labels, and preserves legacy ReviewDecision variants from availableDecisions and schemaJson", () => {
+      const deniedDecision = {
+        denied: {
+          rejection: "Command not permitted in production",
+        },
+      };
+
+      const fromPayload = makeDialog({
+        kind: "confirm",
+        payloadJson: {
+          command: "rm -rf build",
+          availableDecisions: [
+            "approved",
+            "approved_for_session",
+            deniedDecision,
+            "abort",
+          ],
+        },
+      });
+
+      const payloadOptions = extractConfirmDecisions(fromPayload);
+      expect(payloadOptions.map((o) => o.label)).toEqual([
+        "Allow once",
+        "Allow for session",
+        "Deny",
+        "Abort",
+      ]);
+      expect(payloadOptions[2].description).toBe(
+        "Command not permitted in production",
+      );
+      expect(payloadOptions.map((o) => o.value)).toEqual([
+        "approved",
+        "approved_for_session",
+        deniedDecision,
+        "abort",
+      ]);
+      expect(buildConfirmAnswer(payloadOptions[0].value)).toEqual({
+        decision: "approved",
+      });
+      expect(buildConfirmAnswer(payloadOptions[1].value)).toEqual({
+        decision: "approved_for_session",
+      });
+      expect(buildConfirmAnswer(payloadOptions[2].value)).toEqual({
+        decision: deniedDecision,
+      });
+      expect(buildConfirmAnswer(payloadOptions[3].value)).toEqual({
+        decision: "abort",
+      });
+
+      // Also works when supplied solely via schemaJson.properties.decision.enum
+      const fromSchema = makeDialog({
+        kind: "confirm",
+        schemaJson: {
+          type: "object",
+          required: ["decision"],
+          properties: {
+            decision: {
+              enum: [
+                "approved",
+                "approved_for_session",
+                deniedDecision,
+                "abort",
+              ],
+            },
+          },
+        },
+        payloadJson: { command: "git push" },
+      });
+
+      const schemaOptions = extractConfirmDecisions(fromSchema);
+      expect(schemaOptions.map((o) => o.label)).toEqual([
+        "Allow once",
+        "Allow for session",
+        "Deny",
+        "Abort",
+      ]);
+      expect(schemaOptions.map((o) => buildConfirmAnswer(o.value))).toEqual([
+        { decision: "approved" },
+        { decision: "approved_for_session" },
+        { decision: deniedDecision },
+        { decision: "abort" },
       ]);
     });
 
