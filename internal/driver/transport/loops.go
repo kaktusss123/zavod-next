@@ -1,0 +1,187 @@
+package transport
+
+import (
+	"bufio"
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"strings"
+
+	"github.com/kaktusss123/zavod-next/internal/domain"
+)
+
+func (t *JsonRpcStdioTransport) readLoop() {
+	defer t.ioWG.Done()
+	reader := bufio.NewReaderSize(t.stdout, 64*1024)
+
+	for {
+		line, err := ReadNDJSONFrame(reader, t.maxFrameBytes)
+		if err != nil {
+			if errors.Is(err, io.EOF) {
+				return
+			}
+			if t.onFrameError != nil {
+				t.onFrameError(err)
+			}
+			if errors.Is(err, domain.ErrPayloadTooLarge) {
+				continue
+			}
+			return
+		}
+		if len(line) == 0 {
+			continue
+		}
+		t.dispatchFrame(line)
+	}
+}
+
+func (t *JsonRpcStdioTransport) dispatchFrame(line []byte) {
+	var env rawEnvelope
+	if err := json.Unmarshal(line, &env); err != nil {
+		if t.onFrameError != nil {
+			t.onFrameError(fmt.Errorf("decode json-rpc frame: %w", err))
+		}
+		return
+	}
+
+	idKey, hasID := NormalizeIDKey(env.ID)
+
+	switch {
+	case env.Method != "" && hasID:
+		if t.onServerRequest != nil {
+			rawID := append(json.RawMessage(nil), bytes.TrimSpace(env.ID)...)
+			params := append(json.RawMessage(nil), env.Params...)
+			t.onServerRequest(IncomingRequest{
+				RawID:  rawID,
+				IDKey:  idKey,
+				Method: env.Method,
+				Params: params,
+			})
+		}
+	case env.Method != "":
+		if t.onNotification != nil {
+			params := append(json.RawMessage(nil), env.Params...)
+			t.onNotification(env.Method, params)
+		}
+	case hasID:
+		t.deliverResponse(idKey, rpcResponse{
+			result: append(json.RawMessage(nil), env.Result...),
+			rpcErr: env.Error,
+		})
+	default:
+		if t.onFrameError != nil {
+			t.onFrameError(fmt.Errorf("unrecognized json-rpc frame"))
+		}
+	}
+}
+
+func (t *JsonRpcStdioTransport) stderrLoop() {
+	defer t.ioWG.Done()
+	reader := bufio.NewReaderSize(t.stderr, 8*1024)
+
+	for {
+		line, err := reader.ReadString('\n')
+		if len(line) > 0 {
+			trimmed := strings.TrimRight(line, "\r\n")
+			t.appendStderr(trimmed)
+			if t.onStderr != nil {
+				t.onStderr(trimmed)
+			}
+		}
+		if err != nil {
+			return
+		}
+	}
+}
+
+func (t *JsonRpcStdioTransport) appendStderr(line string) {
+	t.stateMu.Lock()
+	defer t.stateMu.Unlock()
+	if t.stderrBuf.Len() > 0 {
+		t.stderrBuf.WriteByte('\n')
+	}
+	t.stderrBuf.WriteString(line)
+	if t.stderrBuf.Len() > maxStderrBytes {
+		excess := t.stderrBuf.Len() - maxStderrBytes
+		t.stderrBuf.Next(excess)
+	}
+}
+
+func (t *JsonRpcStdioTransport) waitLoop() {
+	// Wait for stdout/stderr readers to drain before calling cmd.Wait() per os/exec contract.
+	t.ioWG.Wait()
+	waitErr := t.cmd.Wait()
+
+	t.watchdog.closeParent()
+
+	t.stateMu.Lock()
+	t.exited = true
+	t.exitErr = waitErr
+	t.stateMu.Unlock()
+
+	failErr := waitErr
+	if failErr == nil {
+		failErr = ErrTransportClosed
+	}
+	t.failAllPending(failErr)
+	close(t.doneCh)
+
+	if t.onExit != nil {
+		t.onExit(waitErr)
+	}
+}
+
+func (t *JsonRpcStdioTransport) registerPending(idKey string, ch chan rpcResponse) bool {
+	t.pendingMu.Lock()
+	defer t.pendingMu.Unlock()
+	if t.hasExited() {
+		return false
+	}
+	t.pending[idKey] = ch
+	return true
+}
+
+func (t *JsonRpcStdioTransport) removePending(idKey string) {
+	t.pendingMu.Lock()
+	defer t.pendingMu.Unlock()
+	delete(t.pending, idKey)
+}
+
+func (t *JsonRpcStdioTransport) deliverResponse(idKey string, resp rpcResponse) {
+	t.pendingMu.Lock()
+	ch, ok := t.pending[idKey]
+	if ok {
+		delete(t.pending, idKey)
+	}
+	t.pendingMu.Unlock()
+	if ok {
+		ch <- resp
+	}
+}
+
+func (t *JsonRpcStdioTransport) failAllPending(err error) {
+	t.pendingMu.Lock()
+	defer t.pendingMu.Unlock()
+	for idKey, ch := range t.pending {
+		ch <- rpcResponse{transportErr: err}
+		delete(t.pending, idKey)
+	}
+}
+
+func (t *JsonRpcStdioTransport) hasExited() bool {
+	t.stateMu.RLock()
+	defer t.stateMu.RUnlock()
+	return t.exited
+}
+
+func (t *JsonRpcStdioTransport) closedOrExitErr() error {
+	t.stateMu.RLock()
+	exitErr := t.exitErr
+	t.stateMu.RUnlock()
+	if exitErr != nil {
+		return fmt.Errorf("%w: %w", ErrTransportClosed, exitErr)
+	}
+	return ErrTransportClosed
+}
