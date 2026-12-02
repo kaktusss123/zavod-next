@@ -4,8 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"reflect"
 	"strings"
 	"time"
+
+	"github.com/google/uuid"
 
 	"github.com/kaktusss123/zavod-next/internal/domain"
 	"github.com/kaktusss123/zavod-next/internal/driver/transport"
@@ -49,22 +52,22 @@ func (s *Session) handleServerRequest(req transport.IncomingRequest) {
 	_ = json.Unmarshal(req.Params, &hint)
 	streamID := s.streamIDForThread(hint.ThreadID)
 
-	kind, schema := dialogKindAndSchema(req.Method)
-	payload := req.Params
-	if len(payload) == 0 {
-		payload = json.RawMessage(`{}`)
-	}
+	dialogID := uuid.NewString()
+	kind, schema, payload := buildDialogSpec(req.Method, req.Params)
 
 	s.eventMu.Lock()
-	s.pendingDialogs[req.IDKey] = pendingDialog{
-		rawID:  req.RawID,
+	s.pendingDialogs[dialogID] = pendingDialog{
+		rawID:  append(json.RawMessage(nil), req.RawID...),
+		idKey:  req.IDKey,
 		method: req.Method,
+		params: append(json.RawMessage(nil), payload...),
 	}
+	s.pendingByRPCID[req.IDKey] = dialogID
 	s.eventMu.Unlock()
 
 	if s.sink != nil {
-		_ = s.sink.OnDialogOpen(ctx, domain.Dialog{
-			RequestID:   req.IDKey,
+		if err := s.sink.OnDialogOpen(ctx, domain.Dialog{
+			RequestID:   dialogID,
 			SessionID:   s.spec.SessionID,
 			StreamID:    streamID,
 			Kind:        kind,
@@ -72,7 +75,21 @@ func (s *Session) handleServerRequest(req transport.IncomingRequest) {
 			PayloadJSON: payload,
 			State:       domain.DialogStatePending,
 			CreatedAt:   time.Now().UTC(),
-		})
+		}); err != nil {
+			s.eventMu.Lock()
+			delete(s.pendingDialogs, dialogID)
+			if s.pendingByRPCID[req.IDKey] == dialogID {
+				delete(s.pendingByRPCID, req.IDKey)
+			}
+			s.eventMu.Unlock()
+
+			s.emitEvent(ctx, streamID, hint.TurnID, domain.StreamEventKindTurn, domain.TurnEventPayload{
+				Kind:         domain.StreamEventKindTurn,
+				Status:       domain.TurnStatusFailed,
+				ErrorCode:    "dialog_open_failed",
+				ErrorMessage: fmt.Sprintf("open dialog %s: %v", req.Method, err),
+			})
+		}
 	}
 }
 
@@ -231,18 +248,25 @@ func (s *Session) onServerRequestResolved(ctx context.Context, params json.RawMe
 	if err := json.Unmarshal(params, &n); err != nil {
 		return
 	}
-	reqID, ok := transport.NormalizeIDKey(n.RequestID)
+	reqIDKey, ok := transport.NormalizeIDKey(n.RequestID)
 	if !ok {
 		return
 	}
 
 	s.eventMu.Lock()
-	_, stillPending := s.pendingDialogs[reqID]
-	delete(s.pendingDialogs, reqID)
+	dialogID, hasMapping := s.pendingByRPCID[reqIDKey]
+	stillPending := false
+	if hasMapping {
+		delete(s.pendingByRPCID, reqIDKey)
+		if _, exists := s.pendingDialogs[dialogID]; exists {
+			stillPending = true
+			delete(s.pendingDialogs, dialogID)
+		}
+	}
 	s.eventMu.Unlock()
 
 	if stillPending && s.sink != nil {
-		_ = s.sink.OnDialogCancel(ctx, reqID)
+		_ = s.sink.OnDialogCancel(ctx, dialogID)
 	}
 }
 
@@ -331,48 +355,242 @@ func (s *Session) emitEvent(ctx context.Context, streamID, turnID string, kind d
 	}
 	_ = s.sink.OnEvent(ctx, domain.NewStreamEvent{
 		StreamID:    streamID,
-		TurnID:      turnID,
+		TurnID:      s.canonicalTurnID(turnID),
 		Kind:        kind,
 		PayloadJSON: raw,
 		CreatedAt:   time.Now().UTC(),
 	})
 }
 
-func dialogKindAndSchema(method string) (string, json.RawMessage) {
+func buildDialogSpec(method string, rawParams json.RawMessage) (string, json.RawMessage, json.RawMessage) {
+	payload := rawParams
+	if len(payload) == 0 {
+		payload = json.RawMessage(`{}`)
+	}
+
 	switch method {
 	case "item/tool/requestUserInput":
-		return "user_input", json.RawMessage(`{"type":"object","required":["answers"],"properties":{"answers":{"type":"object"}}}`)
+		return "user_input",
+			json.RawMessage(`{"type":"object","required":["answers"],"properties":{"answers":{"type":"object","additionalProperties":{"type":"object","required":["answers"],"properties":{"answers":{"type":"array","items":{"type":"string"}}}}}}}`),
+			payload
+
 	case "item/permissions/requestApproval":
-		return "permissions", json.RawMessage(`{"type":"object","properties":{"permissions":{"type":"object"},"scope":{"type":"string","enum":["turn","session"]}}}`)
+		return "permissions",
+			json.RawMessage(`{"type":"object","required":["permissions","scope"],"properties":{"permissions":{"type":"object"},"scope":{"type":"string","enum":["turn","session"]}}}`),
+			payload
+
 	default:
-		return "confirm", json.RawMessage(`{"type":"object","properties":{"decision":{"type":"string","enum":["accept","acceptForSession","decline","cancel"]},"approved":{"type":"boolean"}}}`)
+		var payloadObj map[string]any
+		if err := json.Unmarshal(payload, &payloadObj); err != nil || payloadObj == nil {
+			payloadObj = map[string]any{}
+		}
+		avail := extractAvailableDecisions(payloadObj)
+		payloadObj["availableDecisions"] = avail
+		if normalizedPayload, err := json.Marshal(payloadObj); err == nil {
+			payload = normalizedPayload
+		}
+
+		decisionProp := map[string]any{
+			"enum": avail,
+		}
+		allStrings := true
+		for _, item := range avail {
+			if _, ok := item.(string); !ok {
+				allStrings = false
+				break
+			}
+		}
+		if allStrings {
+			decisionProp["type"] = "string"
+		}
+		schemaObj := map[string]any{
+			"type":     "object",
+			"required": []string{"decision"},
+			"properties": map[string]any{
+				"decision": decisionProp,
+			},
+		}
+		schemaBytes, err := json.Marshal(schemaObj)
+		if err != nil {
+			schemaBytes = json.RawMessage(`{"type":"object","required":["decision"],"properties":{"decision":{"type":"string","enum":["accept","decline"]}}}`)
+		}
+		return "confirm", schemaBytes, payload
 	}
 }
 
-func buildDialogResponse(method string, answer []byte) (any, error) {
+func extractAvailableDecisions(payloadObj map[string]any) []any {
+	if raw, ok := payloadObj["availableDecisions"]; ok {
+		if list, ok := raw.([]any); ok && len(list) > 0 {
+			out := make([]any, len(list))
+			copy(out, list)
+			return out
+		}
+	}
+	return []any{"accept", "decline"}
+}
+
+func extractAvailableDecisionsFromRaw(rawParams json.RawMessage) []any {
+	var payloadObj map[string]any
+	if err := json.Unmarshal(rawParams, &payloadObj); err != nil || payloadObj == nil {
+		return []any{"accept", "decline"}
+	}
+	return extractAvailableDecisions(payloadObj)
+}
+
+func buildDialogResponse(dlg pendingDialog, answer []byte) (any, error) {
 	if len(answer) == 0 {
-		return nil, fmt.Errorf("empty dialog answer")
+		return nil, fmt.Errorf("%w: empty dialog answer", domain.ErrBadRequest)
 	}
 	var obj map[string]any
-	if err := json.Unmarshal(answer, &obj); err != nil {
-		return nil, fmt.Errorf("decode dialog answer json: %w", err)
+	if err := json.Unmarshal(answer, &obj); err != nil || obj == nil {
+		return nil, fmt.Errorf("%w: dialog answer must be a JSON object", domain.ErrBadRequest)
 	}
 
-	switch method {
+	switch dlg.method {
 	case "item/commandExecution/requestApproval", "item/fileChange/requestApproval", "execCommandApproval", "applyPatchApproval":
-		if _, ok := obj["decision"]; ok {
-			return obj, nil
+		decision, ok := obj["decision"]
+		if !ok {
+			return nil, fmt.Errorf("%w: approval answer requires decision field", domain.ErrBadRequest)
 		}
-		if approved, ok := obj["approved"].(bool); ok {
-			if approved {
-				return map[string]string{"decision": "accept"}, nil
-			}
-			return map[string]string{"decision": "decline"}, nil
+		avail := extractAvailableDecisionsFromRaw(dlg.params)
+		matched, err := matchApprovalDecision(decision, avail)
+		if err != nil {
+			return nil, err
 		}
-		return nil, fmt.Errorf("approval answer requires decision or approved field")
+		return map[string]any{"decision": matched}, nil
+
+	case "item/permissions/requestApproval":
+		perms, ok := obj["permissions"].(map[string]any)
+		if !ok || perms == nil {
+			return nil, fmt.Errorf("%w: permissions answer requires permissions object", domain.ErrBadRequest)
+		}
+		scope, ok := obj["scope"].(string)
+		if !ok || (scope != "turn" && scope != "session") {
+			return nil, fmt.Errorf("%w: permissions answer requires scope \"turn\" or \"session\"", domain.ErrBadRequest)
+		}
+		return map[string]any{
+			"permissions": perms,
+			"scope":       scope,
+		}, nil
+
+	case "item/tool/requestUserInput":
+		return buildUserInputResponse(dlg.params, obj)
+
 	default:
 		return obj, nil
 	}
+}
+
+func isAllowedDecisionString(s string) bool {
+	switch s {
+	case "accept", "acceptForSession", "decline", "cancel":
+		return true
+	default:
+		return false
+	}
+}
+
+func isAllowedPolicyDecisionObject(m map[string]any) bool {
+	if len(m) != 1 {
+		return false
+	}
+	if v, ok := m["acceptWithExecpolicyAmendment"]; ok {
+		sub, isObj := v.(map[string]any)
+		return isObj && sub != nil
+	}
+	if v, ok := m["applyNetworkPolicyAmendment"]; ok {
+		sub, isObj := v.(map[string]any)
+		return isObj && sub != nil
+	}
+	return false
+}
+
+func matchApprovalDecision(decision any, available []any) (any, error) {
+	switch d := decision.(type) {
+	case string:
+		if !isAllowedDecisionString(d) {
+			return nil, fmt.Errorf("%w: unsupported approval decision %q", domain.ErrBadRequest, d)
+		}
+		for _, candidate := range available {
+			if cs, ok := candidate.(string); ok && cs == d {
+				return cs, nil
+			}
+		}
+		return nil, fmt.Errorf("%w: decision %q is not in availableDecisions", domain.ErrBadRequest, d)
+
+	case map[string]any:
+		if !isAllowedPolicyDecisionObject(d) {
+			return nil, fmt.Errorf("%w: unsupported policy decision object", domain.ErrBadRequest)
+		}
+		for _, candidate := range available {
+			if cm, ok := candidate.(map[string]any); ok && reflect.DeepEqual(d, cm) {
+				return cm, nil
+			}
+		}
+		return nil, fmt.Errorf("%w: policy decision is not in availableDecisions", domain.ErrBadRequest)
+
+	default:
+		return nil, fmt.Errorf("%w: approval decision must be a string or policy object", domain.ErrBadRequest)
+	}
+}
+
+func buildUserInputResponse(reqParams json.RawMessage, obj map[string]any) (any, error) {
+	rawAnswers, ok := obj["answers"].(map[string]any)
+	if !ok || rawAnswers == nil {
+		return nil, fmt.Errorf("%w: user_input answer requires answers object", domain.ErrBadRequest)
+	}
+
+	var parsedReq struct {
+		Questions []struct {
+			ID string `json:"id"`
+		} `json:"questions"`
+	}
+	_ = json.Unmarshal(reqParams, &parsedReq)
+
+	expectedIDs := make(map[string]struct{}, len(parsedReq.Questions))
+	for _, q := range parsedReq.Questions {
+		if q.ID != "" {
+			expectedIDs[q.ID] = struct{}{}
+		}
+	}
+
+	normalized := make(map[string]map[string][]string, len(rawAnswers))
+	for qID, rawEntry := range rawAnswers {
+		if len(expectedIDs) > 0 {
+			if _, known := expectedIDs[qID]; !known {
+				return nil, fmt.Errorf("%w: unknown question id %q", domain.ErrBadRequest, qID)
+			}
+		}
+		entryObj, ok := rawEntry.(map[string]any)
+		if !ok || entryObj == nil {
+			return nil, fmt.Errorf("%w: answer for question %q must be an object with answers array", domain.ErrBadRequest, qID)
+		}
+		rawList, hasList := entryObj["answers"]
+		if !hasList {
+			return nil, fmt.Errorf("%w: answer for question %q missing answers array", domain.ErrBadRequest, qID)
+		}
+		listSlice, ok := rawList.([]any)
+		if !ok {
+			return nil, fmt.Errorf("%w: answers for question %q must be an array of strings", domain.ErrBadRequest, qID)
+		}
+		vals := make([]string, 0, len(listSlice))
+		for _, elem := range listSlice {
+			s, isStr := elem.(string)
+			if !isStr {
+				return nil, fmt.Errorf("%w: answers for question %q must contain only strings", domain.ErrBadRequest, qID)
+			}
+			vals = append(vals, s)
+		}
+		normalized[qID] = map[string][]string{"answers": vals}
+	}
+
+	for qID := range expectedIDs {
+		if _, present := normalized[qID]; !present {
+			return nil, fmt.Errorf("%w: missing answer for question %q", domain.ErrBadRequest, qID)
+		}
+	}
+
+	return map[string]any{"answers": normalized}, nil
 }
 
 func mapTurnStatus(status string) domain.TurnStatus {

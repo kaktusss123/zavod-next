@@ -136,7 +136,7 @@ func (t *JsonRpcStdioTransport) waitLoop() {
 func (t *JsonRpcStdioTransport) registerPending(idKey string, ch chan rpcResponse) bool {
 	t.pendingMu.Lock()
 	defer t.pendingMu.Unlock()
-	if t.hasExited() {
+	if t.closing.Load() || t.hasExited() {
 		return false
 	}
 	t.pending[idKey] = ch

@@ -2,6 +2,9 @@ package codex
 
 import (
 	"encoding/json"
+	"fmt"
+	"os"
+	"path"
 	"path/filepath"
 	"strings"
 
@@ -256,9 +259,10 @@ type threadItemWire struct {
 
 type serverRequestThreadHint struct {
 	ThreadID string `json:"threadId"`
+	TurnID   string `json:"turnId"`
 }
 
-func buildUserInputs(input domain.TurnInput, workspaceDir string) []userInput {
+func buildUserInputs(input domain.TurnInput, workspaceDir string) ([]userInput, error) {
 	items := make([]userInput, 0, 1+len(input.Attachments))
 	if input.Text != "" || len(input.Attachments) == 0 {
 		items = append(items, userInput{
@@ -267,14 +271,38 @@ func buildUserInputs(input domain.TurnInput, workspaceDir string) []userInput {
 			TextElements: []any{},
 		})
 	}
+
+	var root *os.Root
+	defer func() {
+		if root != nil {
+			_ = root.Close()
+		}
+	}()
+
 	for _, att := range input.Attachments {
 		if att.RelativePath == "" {
 			continue
 		}
-		absPath := att.RelativePath
-		if workspaceDir != "" && !filepath.IsAbs(absPath) {
-			absPath = filepath.Join(workspaceDir, absPath)
+		cleaned, err := validateAttachmentRelativePath(att.RelativePath)
+		if err != nil {
+			return nil, err
 		}
+		if workspaceDir == "" {
+			return nil, fmt.Errorf("%w: workspace directory required for attachment %q", domain.ErrForbidden, att.RelativePath)
+		}
+		if root == nil {
+			opened, openErr := os.OpenRoot(workspaceDir)
+			if openErr != nil {
+				return nil, fmt.Errorf("%w: open workspace root: %w", domain.ErrForbidden, openErr)
+			}
+			root = opened
+		}
+		info, statErr := root.Stat(cleaned)
+		if statErr != nil || info.IsDir() {
+			return nil, fmt.Errorf("%w: attachment %q is not an accessible file inside uploads/", domain.ErrForbidden, att.RelativePath)
+		}
+
+		absPath := filepath.Join(workspaceDir, filepath.FromSlash(cleaned))
 		if strings.HasPrefix(strings.ToLower(att.MimeType), "image/") {
 			items = append(items, userInput{
 				Type: "localImage",
@@ -288,7 +316,30 @@ func buildUserInputs(input domain.TurnInput, workspaceDir string) []userInput {
 			})
 		}
 	}
-	return items
+	return items, nil
+}
+
+func validateAttachmentRelativePath(raw string) (string, error) {
+	if strings.ContainsRune(raw, 0) || strings.Contains(raw, "\\") {
+		return "", fmt.Errorf("%w: invalid attachment path %q", domain.ErrForbidden, raw)
+	}
+	if filepath.IsAbs(raw) || strings.HasPrefix(raw, "/") {
+		return "", fmt.Errorf("%w: absolute attachment path not allowed: %q", domain.ErrForbidden, raw)
+	}
+	segments := strings.Split(raw, "/")
+	if len(segments) < 2 || segments[0] != "uploads" {
+		return "", fmt.Errorf("%w: attachment path must be under uploads/: %q", domain.ErrForbidden, raw)
+	}
+	for _, seg := range segments {
+		if seg == "" || seg == "." || seg == ".." {
+			return "", fmt.Errorf("%w: path traversal not allowed in attachment path: %q", domain.ErrForbidden, raw)
+		}
+	}
+	cleaned := path.Clean(raw)
+	if !strings.HasPrefix(cleaned, "uploads/") || cleaned == "uploads" {
+		return "", fmt.Errorf("%w: attachment path escaped uploads/: %q", domain.ErrForbidden, raw)
+	}
+	return cleaned, nil
 }
 
 func resolveApprovalAndSandbox(mode string, workspaceDir string, projects []domain.ProjectRef) (string, string, *sandboxPolicy) {

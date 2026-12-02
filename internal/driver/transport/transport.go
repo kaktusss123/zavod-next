@@ -37,6 +37,7 @@ type Config struct {
 	ExtraEnv           map[string]string
 	MaxFrameBytes      int
 	CloseGrace         time.Duration
+	ForceWatchdog      bool
 
 	SessionID       string
 	LaunchAttemptID int64
@@ -68,6 +69,10 @@ type rpcResponse struct {
 	transportErr error
 }
 
+type writeDeadliner interface {
+	SetWriteDeadline(t time.Time) error
+}
+
 // JsonRpcStdioTransport manages a single NDJSON JSON-RPC 2.0 child process over stdio.
 type JsonRpcStdioTransport struct {
 	cmd           *exec.Cmd
@@ -86,8 +91,11 @@ type JsonRpcStdioTransport struct {
 	onStderr        func(line string)
 	onExit          func(err error)
 
-	writeMu sync.Mutex
-	closing bool
+	writeMu        sync.Mutex
+	closing        atomic.Bool
+	closeCh        chan struct{}
+	closeChOnce    sync.Once
+	stdinCloseOnce sync.Once
 
 	pendingMu sync.Mutex
 	pending   map[string]chan rpcResponse
@@ -122,7 +130,21 @@ func Start(_ context.Context, cfg Config) (*JsonRpcStdioTransport, error) {
 		closeGrace = defaultCloseGrace
 	}
 
-	cmd := exec.Command(cfg.Binary, cfg.Args...)
+	useWatchdog := useWatchdogByDefault() || cfg.ForceWatchdog
+
+	var cmd *exec.Cmd
+	if useWatchdog {
+		exePath, err := os.Executable()
+		if err != nil {
+			return nil, fmt.Errorf("resolve watchdog executable: %w", err)
+		}
+		wdArgs := make([]string, 0, 2+len(cfg.Args))
+		wdArgs = append(wdArgs, "--", cfg.Binary)
+		wdArgs = append(wdArgs, cfg.Args...)
+		cmd = exec.Command(exePath, wdArgs...)
+	} else {
+		cmd = exec.Command(cfg.Binary, cfg.Args...)
+	}
 	cmd.Dir = cfg.Dir
 	if cfg.Env != nil {
 		cmd.Env = append([]string(nil), cfg.Env...)
@@ -146,7 +168,12 @@ func Start(_ context.Context, cfg Config) (*JsonRpcStdioTransport, error) {
 		return nil, fmt.Errorf("create stderr pipe: %w", err)
 	}
 
-	watchdog, err := configureProcAttr(cmd)
+	var watchdog *procWatchdog
+	if useWatchdog {
+		watchdog, err = configureWatchdogProcAttr(cmd)
+	} else {
+		watchdog, err = configureDirectProcAttr(cmd)
+	}
 	if err != nil {
 		_ = stdin.Close()
 		_ = stdout.Close()
@@ -166,6 +193,7 @@ func Start(_ context.Context, cfg Config) (*JsonRpcStdioTransport, error) {
 
 	pid := cmd.Process.Pid
 	pgid := resolvePGID(pid)
+	procIdentity := ProcessIdentity(pid)
 
 	// F1.1: Run OnSpawned synchronously right after cmd.Start() and BEFORE any protocol traffic.
 	if cfg.OnSpawned != nil {
@@ -174,6 +202,7 @@ func Start(_ context.Context, cfg Config) (*JsonRpcStdioTransport, error) {
 			LaunchAttemptID: cfg.LaunchAttemptID,
 			PID:             pid,
 			PGID:            pgid,
+			ProcessIdentity: procIdentity,
 			StartedAt:       startedAt,
 		}
 		if cbErr := cfg.OnSpawned(lease); cbErr != nil {
@@ -202,6 +231,7 @@ func Start(_ context.Context, cfg Config) (*JsonRpcStdioTransport, error) {
 		onFrameError:    cfg.OnFrameError,
 		onStderr:        cfg.OnStderr,
 		onExit:          cfg.OnExit,
+		closeCh:         make(chan struct{}),
 		pending:         make(map[string]chan rpcResponse),
 		doneCh:          make(chan struct{}),
 		closeDone:       make(chan struct{}),
@@ -256,7 +286,7 @@ func (t *JsonRpcStdioTransport) WriteFrame(ctx context.Context, frame []byte, be
 	t.writeMu.Lock()
 	defer t.writeMu.Unlock()
 
-	if t.closing || t.hasExited() {
+	if t.closing.Load() || t.hasExited() {
 		return false, t.closedOrExitErr()
 	}
 	if err := ctx.Err(); err != nil {
@@ -269,12 +299,53 @@ func (t *JsonRpcStdioTransport) WriteFrame(ctx context.Context, frame []byte, be
 		}
 	}
 
+	// Re-check close/cancel state strictly before entering stdin.Write.
+	if t.closing.Load() || t.hasExited() {
+		return false, t.closedOrExitErr()
+	}
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
+
+	var interruptedByCtx atomic.Bool
+	var interruptedByClose atomic.Bool
+	if dl, ok := t.stdin.(writeDeadliner); ok {
+		watchDone := make(chan struct{})
+		var watchWG sync.WaitGroup
+		watchWG.Add(1)
+		go func() {
+			defer watchWG.Done()
+			select {
+			case <-watchDone:
+				return
+			case <-ctx.Done():
+				interruptedByCtx.Store(true)
+				_ = dl.SetWriteDeadline(time.Now())
+			case <-t.closeCh:
+				interruptedByClose.Store(true)
+				_ = dl.SetWriteDeadline(time.Now())
+			}
+		}()
+		defer func() {
+			close(watchDone)
+			watchWG.Wait()
+			_ = dl.SetWriteDeadline(time.Time{})
+		}()
+	}
+
 	totalWritten := 0
 	for totalWritten < len(payload) {
 		n, err := t.stdin.Write(payload[totalWritten:])
 		totalWritten += n
 		if err != nil {
-			return totalWritten > 0, fmt.Errorf("write stdin frame: %w", err)
+			uncertain := totalWritten > 0 || errors.Is(err, os.ErrDeadlineExceeded)
+			if interruptedByCtx.Load() && errors.Is(err, os.ErrDeadlineExceeded) {
+				return uncertain, fmt.Errorf("write stdin frame: %w (%w)", ctx.Err(), err)
+			}
+			if interruptedByClose.Load() && (errors.Is(err, os.ErrDeadlineExceeded) || errors.Is(err, os.ErrClosed)) {
+				return uncertain, fmt.Errorf("write stdin frame: %w (%w)", t.closedOrExitErr(), err)
+			}
+			return uncertain, fmt.Errorf("write stdin frame: %w", err)
 		}
 	}
 
@@ -371,13 +442,18 @@ func (t *JsonRpcStdioTransport) Close(ctx context.Context) error {
 
 func (t *JsonRpcStdioTransport) runCloseSequence() {
 	defer close(t.closeDone)
+	defer t.watchdog.closeParent()
 
-	t.writeMu.Lock()
-	t.closing = true
-	_ = t.stdin.Close()
-	t.writeMu.Unlock()
-
-	t.watchdog.closeParent()
+	t.closing.Store(true)
+	t.closeChOnce.Do(func() {
+		close(t.closeCh)
+	})
+	if dl, ok := t.stdin.(writeDeadliner); ok {
+		_ = dl.SetWriteDeadline(time.Now())
+	}
+	t.stdinCloseOnce.Do(func() {
+		_ = t.stdin.Close()
+	})
 
 	if !t.hasExited() {
 		if err := signalProcessGroup(t.pgid, syscall.SIGTERM); err != nil {
@@ -389,6 +465,7 @@ func (t *JsonRpcStdioTransport) runCloseSequence() {
 		case <-t.doneCh:
 			timer.Stop()
 		case <-timer.C:
+			t.watchdog.closeParent()
 			if err := signalProcessGroup(t.pgid, syscall.SIGKILL); err != nil && t.closeErr == nil {
 				t.closeErr = err
 			}
