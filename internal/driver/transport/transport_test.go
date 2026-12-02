@@ -6,7 +6,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"os"
 	"os/exec"
@@ -367,22 +366,6 @@ func TestOwnerSIGKILLBetweenSpawnAndLeaseKillsChild(t *testing.T) {
 	t.Fatalf("child PID %d survived owner SIGKILL (Pdeathsig did not terminate orphan)", childPID)
 }
 
-func processAlive(pid int) bool {
-	if err := syscall.Kill(pid, 0); errors.Is(err, syscall.ESRCH) {
-		return false
-	}
-	// On Linux, a zombie awaiting reap by PID 1 may briefly answer kill(0); treat 'Z' state as dead.
-	stat, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))
-	if err != nil {
-		return false
-	}
-	idx := bytes.LastIndexByte(stat, ')')
-	if idx > 0 && idx+2 < len(stat) && stat[idx+2] == 'Z' {
-		return false
-	}
-	return true
-}
-
 func TestFrameExceeding4MiBRejectedOnWriteAndRead(t *testing.T) {
 	frameErrCh := make(chan error, 4)
 
@@ -692,5 +675,152 @@ func TestProcessIdentityNonEmptyAndWellFormed(t *testing.T) {
 	}
 	if transport.ProcessIdentity(0) != "" || transport.ProcessIdentity(-1) != "" {
 		t.Fatalf("expected empty ProcessIdentity for invalid pid")
+	}
+}
+
+func TestInspectProcessIdentityReportsNotExistForMissingPID(t *testing.T) {
+	id, err := transport.InspectProcessIdentity(os.Getpid())
+	if err != nil || id == "" {
+		t.Fatalf("InspectProcessIdentity(self) = (%q, %v), want non-empty nil err", id, err)
+	}
+
+	if _, err := transport.InspectProcessIdentity(0); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("InspectProcessIdentity(0) err = %v, want os.ErrNotExist", err)
+	}
+	if _, err := transport.InspectProcessIdentity(-42); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("InspectProcessIdentity(-42) err = %v, want os.ErrNotExist", err)
+	}
+
+	// Spawn a short-lived process, reap it, and confirm InspectProcessIdentity returns os.ErrNotExist.
+	cfg := helperConfig("record_stdin", map[string]string{
+		"ZAVOD_TEST_STDIN_LOG": filepath.Join(t.TempDir(), "stdin.log"),
+	})
+	tr, err := transport.Start(context.Background(), cfg)
+	if err != nil {
+		t.Fatalf("Start failed: %v", err)
+	}
+	deadPID := tr.PID()
+	closeCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	if err := tr.Close(closeCtx); err != nil {
+		t.Fatalf("Close failed: %v", err)
+	}
+
+	if _, err := transport.InspectProcessIdentity(deadPID); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("InspectProcessIdentity(dead=%d) err = %v, want os.ErrNotExist", deadPID, err)
+	}
+}
+
+func TestConcurrentWriteCancelsPromptlyWhenWriteSemHeld(t *testing.T) {
+	readyCh := make(chan struct{}, 1)
+	cfg := helperConfig("sleep_ignore_sigterm", nil)
+	cfg.CloseGrace = 60 * time.Millisecond
+	cfg.OnNotification = func(method string, _ json.RawMessage) {
+		if method == "helper/ready" {
+			select {
+			case readyCh <- struct{}{}:
+			default:
+			}
+		}
+	}
+
+	tr, err := transport.Start(context.Background(), cfg)
+	if err != nil {
+		t.Fatalf("Start failed: %v", err)
+	}
+	select {
+	case <-readyCh:
+	case <-time.After(3 * time.Second):
+		t.Fatalf("timed out waiting for helper readiness")
+	}
+
+	bigFrame := []byte(`{"jsonrpc":"2.0","method":"big","params":{"blob":"` + strings.Repeat("z", 1024*1024) + `"}}`)
+	writeDone := make(chan error, 1)
+	go func() {
+		_, wErr := tr.WriteFrame(context.Background(), bigFrame, nil)
+		writeDone <- wErr
+	}()
+
+	// Allow the 1 MiB write to acquire writeSem and block on the full stdin pipe.
+	time.Sleep(50 * time.Millisecond)
+
+	// A second writer (like turn/interrupt) must NOT block indefinitely on writeSem;
+	// it must exit on its context deadline with written=false.
+	start := time.Now()
+	secondCtx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+	written, err := tr.WriteFrame(secondCtx, []byte(`{"jsonrpc":"2.0","method":"turn/interrupt"}`), nil)
+	elapsed := time.Since(start)
+	if written {
+		t.Fatalf("expected written=false when writeSem acquisition times out")
+	}
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("expected DeadlineExceeded, got %v", err)
+	}
+	if elapsed < 70*time.Millisecond || elapsed > 500*time.Millisecond {
+		t.Fatalf("expected second WriteFrame to exit in ~100ms, took %v", elapsed)
+	}
+
+	// Close must still immediately terminate the process and unblock the first write.
+	closeCtx, closeCancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+	defer closeCancel()
+	if err := tr.Close(closeCtx); err != nil {
+		t.Fatalf("Close failed: %v", err)
+	}
+	select {
+	case wErr := <-writeDone:
+		if wErr == nil {
+			t.Fatalf("expected stalled 1 MiB write to fail on Close")
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatalf("stalled 1 MiB write did not unblock after Close")
+	}
+}
+
+func TestRespondErrorWritesJSONRPCErrorFrame(t *testing.T) {
+	dir := t.TempDir()
+	stdinLog := filepath.Join(dir, "stdin.log")
+	readyCh := make(chan struct{}, 1)
+
+	cfg := helperConfig("record_stdin", map[string]string{
+		"ZAVOD_TEST_STDIN_LOG": stdinLog,
+	})
+	cfg.OnNotification = func(method string, _ json.RawMessage) {
+		if method == "helper/ready" {
+			select {
+			case readyCh <- struct{}{}:
+			default:
+			}
+		}
+	}
+
+	tr, err := transport.Start(context.Background(), cfg)
+	if err != nil {
+		t.Fatalf("Start failed: %v", err)
+	}
+	select {
+	case <-readyCh:
+	case <-time.After(3 * time.Second):
+		t.Fatalf("timed out waiting for helper readiness")
+	}
+
+	written, err := tr.RespondError(context.Background(), json.RawMessage(`42`), -32000, "secret blocked", nil)
+	if !written || err != nil {
+		t.Fatalf("RespondError failed: written=%v err=%v", written, err)
+	}
+
+	closeCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	if err := tr.Close(closeCtx); err != nil {
+		t.Fatalf("Close failed: %v", err)
+	}
+
+	raw, err := os.ReadFile(stdinLog)
+	if err != nil {
+		t.Fatalf("read stdin log: %v", err)
+	}
+	s := string(raw)
+	if !strings.Contains(s, `"id":42`) || !strings.Contains(s, `"code":-32000`) || !strings.Contains(s, `"message":"secret blocked"`) {
+		t.Fatalf("unexpected RespondError frame: %s", s)
 	}
 }

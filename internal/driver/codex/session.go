@@ -43,6 +43,7 @@ type Session struct {
 	metaMu          sync.RWMutex
 	nativeSessionID string
 	modelID         string
+	closeReasonErr  error
 
 	// turnMu protects turn/stop coordination and turn ID mapping; NEVER held across stdio I/O.
 	turnMu                sync.Mutex

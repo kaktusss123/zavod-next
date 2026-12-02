@@ -27,7 +27,7 @@ func NewRegistry(drivers ...domain.HarnessDriver) *Registry {
 	return reg
 }
 
-// NewDefaultRegistry creates a Registry preloaded with the Gate 1 Codex driver.
+// NewDefaultRegistry creates a Registry preloaded with the Codex driver.
 func NewDefaultRegistry(codexCfg codex.Config) *Registry {
 	return NewRegistry(codex.New(codexCfg))
 }
