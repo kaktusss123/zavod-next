@@ -213,7 +213,7 @@ export class ComposerStore {
   discardPendingSubmission(nodeId: string, sessionId: string): void {
     const key = makeSessionKey(nodeId, sessionId);
     const current = this.sessionDrafts[key];
-    if (!current) return;
+    if (!current || current.submitting) return;
     this.sessionDrafts[key] = {
       ...current,
       pendingSubmission: null,
@@ -252,142 +252,63 @@ export class ComposerStore {
       return null;
     }
 
-    const existingPending = current.pendingSubmission;
-    const existingUncertain = current.outcomeUncertain;
-    const existingError = current.error;
-    const existingErrorCode = current.errorCode;
-
-    const isSameAsPending =
-      existingPending !== null &&
-      matchesPendingSubmission(existingPending, mode, text, attachments);
-
-    // Reuse pendingSubmission.commandId ONLY when the draft is an exact match;
-    // never mix a new edited draft with an older pendingSubmission's commandId.
-    const commandId = isSameAsPending
-      ? existingPending.commandId
-      : this.generateId();
-
-    const submission = isSameAsPending
-      ? existingPending
-      : freezePendingSubmission(commandId, mode, text, attachments);
-
-    this.sessionDrafts[key] = {
-      ...current,
-      mode,
-      submitting: true,
-      error: isSameAsPending ? null : existingUncertain ? existingError : null,
-      errorCode: isSameAsPending
-        ? null
-        : existingUncertain
-          ? existingErrorCode
-          : null,
-    };
-
-    const preserveOldUncertain =
-      !isSameAsPending && existingPending !== null && existingUncertain;
-
-    try {
-      const res = await this.api.submitInput(nodeId, sessionId, commandId, {
-        mode,
-        text,
-        ...(attachments.length > 0 ? { attachments } : {}),
-      });
-
-      this.sessionDrafts[key] = {
-        ...defaultSessionDraft(),
-        mode,
-        pendingSubmission: preserveOldUncertain ? existingPending : null,
-        error: preserveOldUncertain ? existingError : null,
-        errorCode: preserveOldUncertain ? existingErrorCode : null,
-        outcomeUncertain: preserveOldUncertain,
-      };
-      return res;
-    } catch (err) {
-      const parsed = normalizeError(err);
-      const latest = this.sessionDrafts[key] ?? current;
-
-      if (preserveOldUncertain) {
-        this.sessionDrafts[key] = {
-          ...latest,
-          pendingSubmission: existingPending,
-          submitting: false,
-          error: parsed.message,
-          errorCode: parsed.code,
-          outcomeUncertain: true,
-        };
-        return null;
-      }
-
-      const shouldStorePending =
-        parsed.isUncertain || parsed.code === "node_offline";
-
-      this.sessionDrafts[key] = {
-        ...latest,
-        pendingSubmission: shouldStorePending
-          ? submission
-          : isSameAsPending
-            ? existingPending
-            : null,
-        submitting: false,
-        error: parsed.message,
-        errorCode: parsed.code,
-        outcomeUncertain: isSameAsPending
-          ? existingUncertain || parsed.isUncertain
-          : shouldStorePending
-            ? parsed.isUncertain
-            : false,
-      };
+    const pending = current.pendingSubmission;
+    if (pending && matchesPendingSubmission(pending, mode, text, attachments)) {
+      return this.retryInput(nodeId, sessionId);
+    }
+    if (pending && current.outcomeUncertain) {
       return null;
     }
+
+    const submission = freezePendingSubmission(this.generateId(), mode, text, attachments);
+    this.sessionDrafts[key] = { ...current, mode };
+    return this.sendInput(nodeId, sessionId, submission);
   }
 
-  /**
-   * Retries the immutable `pendingSubmission` with its EXACT original `commandId`
-   * and payload (`mode`, `text`, `attachments`), regardless of any edits made to
-   * the composer draft after the failure. Never generates a new UUID.
-   */
   async retryInput(
     nodeId: string,
     sessionId: string,
   ): Promise<Schemas["SubmitInputResponse"] | null> {
-    const key = makeSessionKey(nodeId, sessionId);
-    const current = this.sessionDrafts[key] ?? defaultSessionDraft();
-    const pending = current.pendingSubmission;
-    if (!pending || current.submitting) {
+    const current = this.getDraft(nodeId, sessionId);
+    if (!current.pendingSubmission || current.submitting) {
       return null;
     }
 
-    const wasUncertain = current.outcomeUncertain;
+    return this.sendInput(nodeId, sessionId, current.pendingSubmission);
+  }
 
+  private async sendInput(
+    nodeId: string,
+    sessionId: string,
+    submission: PendingSubmission,
+  ): Promise<Schemas["SubmitInputResponse"] | null> {
+    const key = makeSessionKey(nodeId, sessionId);
+    const current = this.getDraft(nodeId, sessionId);
+    const wasUncertain = current.outcomeUncertain;
     this.sessionDrafts[key] = {
       ...current,
+      pendingSubmission: submission,
       submitting: true,
       error: null,
       errorCode: null,
     };
 
     try {
-      const res = await this.api.submitInput(
-        nodeId,
-        sessionId,
-        pending.commandId,
-        {
-          mode: pending.mode,
-          text: pending.text,
-          ...(pending.attachments.length > 0
-            ? { attachments: pending.attachments.map((att) => ({ ...att })) }
-            : {}),
-        },
-      );
+      const res = await this.api.submitInput(nodeId, sessionId, submission.commandId, {
+        mode: submission.mode,
+        text: submission.text,
+        ...(submission.attachments.length > 0
+          ? { attachments: submission.attachments.map((att) => ({ ...att })) }
+          : {}),
+      });
 
-      const latest = this.sessionDrafts[key] ?? current;
+      const latest = this.getDraft(nodeId, sessionId);
       const draftUnchanged = matchesPendingSubmission(
-        pending,
+        submission,
         latest.mode,
         latest.text,
         latest.attachments,
       );
-
       this.sessionDrafts[key] = {
         ...latest,
         text: draftUnchanged ? "" : latest.text,
@@ -401,14 +322,14 @@ export class ComposerStore {
       return res;
     } catch (err) {
       const parsed = normalizeError(err);
-      const latest = this.sessionDrafts[key] ?? current;
+      const outcomeUncertain = wasUncertain || parsed.isUncertain;
       this.sessionDrafts[key] = {
-        ...latest,
-        pendingSubmission: pending,
+        ...this.getDraft(nodeId, sessionId),
+        pendingSubmission: outcomeUncertain || parsed.code === "node_offline" ? submission : null,
         submitting: false,
         error: parsed.message,
         errorCode: parsed.code,
-        outcomeUncertain: wasUncertain || parsed.isUncertain,
+        outcomeUncertain,
       };
       return null;
     }

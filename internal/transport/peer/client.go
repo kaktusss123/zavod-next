@@ -214,7 +214,11 @@ func (c *Client) connectAndServe(ctx context.Context) error {
 		_ = conn.Close(websocket.StatusNormalClosure, "client closing")
 	}()
 
+	connCtx, connCancel := context.WithCancel(ctx)
+	defer connCancel()
+
 	sess := &clientSession{
+		ctx:         connCtx,
 		client:      c,
 		conn:        conn,
 		sessionSubs: make(map[string]*clientSubEntry),
@@ -245,7 +249,6 @@ func (c *Client) connectAndServe(ctx context.Context) error {
 
 	c.setConnected(conn, true)
 
-	connCtx, connCancel := context.WithCancel(ctx)
 	var wg sync.WaitGroup
 	defer wg.Wait()
 	defer func() {
@@ -273,21 +276,13 @@ func (c *Client) connectAndServe(ctx context.Context) error {
 			}(env)
 
 		case FrameSubShellStart:
-			wg.Add(1)
-			go func() {
-				defer wg.Done()
-				sess.startShellSub(connCtx)
-			}()
+			sess.startShellSub(connCtx, &wg)
 
 		case FrameSubShellStop:
 			sess.stopShellSub()
 
 		case FrameSubSessionStart:
-			wg.Add(1)
-			go func(req Envelope) {
-				defer wg.Done()
-				sess.startSessionSub(connCtx, req)
-			}(env)
+			sess.startSessionSub(connCtx, env, &wg)
 
 		case FrameSubSessionStop:
 			sess.stopSessionSub(env.ID)

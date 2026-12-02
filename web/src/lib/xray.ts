@@ -211,8 +211,9 @@ export function projectStreamTurns(
         const shouldStartNew =
           payload.role === "user" && !payload.delta && hasTurnContent();
         const turn = resolveTurn(ev, shouldStartNew);
-        if (payload.deliveryAttemptId) {
+        if (payload.role === "user" && payload.deliveryAttemptId) {
           turnByAttemptId.set(payload.deliveryAttemptId, turn);
+          turn.deliveryAttemptId ??= payload.deliveryAttemptId;
         }
 
         const list =
@@ -372,17 +373,21 @@ export function projectStreamTurns(
 
         if (payload.deliveryAttemptId) {
           turnByAttemptId.set(payload.deliveryAttemptId, turn);
-          turn.deliveryAttemptId = payload.deliveryAttemptId;
-        }
-        if (payload.deliveryState !== undefined) {
-          turn.deliveryState = payload.deliveryState;
-          if (payload.deliveryAttemptId) {
+          if (payload.deliveryState !== undefined) {
             for (const msg of turn.userMessages) {
               if (msg.deliveryAttemptId === payload.deliveryAttemptId) {
                 msg.deliveryState = payload.deliveryState;
               }
             }
           }
+          // Later deliveries to the same turn describe individual steer messages.
+          if (turn.deliveryAttemptId && turn.deliveryAttemptId !== payload.deliveryAttemptId) {
+            break;
+          }
+          turn.deliveryAttemptId = payload.deliveryAttemptId;
+        }
+        if (payload.deliveryState !== undefined) {
+          turn.deliveryState = payload.deliveryState;
         }
         if (
           !(payload.status === "started" && isTerminalTurnStatus(turn.status))

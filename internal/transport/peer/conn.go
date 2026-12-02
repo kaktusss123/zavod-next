@@ -26,6 +26,10 @@ type peerConn struct {
 	ctx    context.Context
 	cancel context.CancelFunc
 
+	// Protected by hub.mu until hello.ack commits the replacement.
+	handshaking bool
+	previous    *peerConn
+
 	writeMu sync.Mutex
 
 	mu          sync.Mutex
@@ -60,15 +64,6 @@ func (pc *peerConn) nodeInfoSnapshot() domain.NodeInfo {
 	pc.mu.Lock()
 	defer pc.mu.Unlock()
 	return pc.info
-}
-
-func (pc *peerConn) snapshotIfOpen() (domain.NodeInfo, bool) {
-	pc.mu.Lock()
-	defer pc.mu.Unlock()
-	if pc.closed {
-		return domain.NodeInfo{}, false
-	}
-	return pc.info, true
 }
 
 func (pc *peerConn) registerPendingRPC(reqID string, ch chan rpcResult) bool {
@@ -226,8 +221,7 @@ func (pc *peerConn) handleIncoming(env Envelope) {
 			return
 		}
 		snap = normalizeShellSnapshot(pc.peerID, snap)
-		pc.updateEpoch(snap.NodeEpoch)
-		pc.hub.broadcastEvent(HubEvent{
+		pc.hub.broadcastPeerEvent(pc, HubEvent{
 			Type:          HubEventShellSnapshot,
 			NodeID:        pc.peerID,
 			NodeEpoch:     snap.NodeEpoch,
@@ -240,8 +234,7 @@ func (pc *peerConn) handleIncoming(env Envelope) {
 			return
 		}
 		delta = normalizeShellDelta(pc.peerID, delta)
-		pc.updateEpoch(delta.NodeEpoch)
-		pc.hub.broadcastEvent(HubEvent{
+		pc.hub.broadcastPeerEvent(pc, HubEvent{
 			Type:       HubEventShellDelta,
 			NodeID:     pc.peerID,
 			NodeEpoch:  delta.NodeEpoch,
@@ -325,27 +318,22 @@ func (pc *peerConn) handleIncoming(env Envelope) {
 	}
 }
 
-func (pc *peerConn) updateEpoch(epoch string) {
-	if epoch == "" {
-		return
-	}
-	now := time.Now().UTC()
+func (pc *peerConn) updateEpoch(epoch string) domain.NodeInfo {
 	pc.mu.Lock()
-	pc.info.NodeEpoch = epoch
-	pc.info.LastSeenAt = &now
-	info := pc.info
-	pc.mu.Unlock()
-
-	pc.hub.mu.Lock()
-	pc.hub.lastInfo[pc.peerID] = info
-	pc.hub.mu.Unlock()
+	defer pc.mu.Unlock()
+	if epoch != "" {
+		now := time.Now().UTC()
+		pc.info.NodeEpoch = epoch
+		pc.info.LastSeenAt = &now
+	}
+	return pc.info
 }
 
-func (pc *peerConn) closeWithReason(code websocket.StatusCode, reason string, emitOffline bool) {
+func (pc *peerConn) stop() bool {
 	pc.mu.Lock()
 	if pc.closed {
 		pc.mu.Unlock()
-		return
+		return false
 	}
 	pc.closed = true
 	pending := pc.pendingRPC
@@ -354,32 +342,35 @@ func (pc *peerConn) closeWithReason(code websocket.StatusCode, reason string, em
 	pc.sessionSubs = nil
 	pc.mu.Unlock()
 
-	// Fail in-flight RPCs, subscriptions, and Hub registration immediately before the WS close handshake.
-	// Every in-flight RPC that was already forwarded becomes 502 peer_outcome_uncertain.
+	// Requests already written to the tunnel have an uncertain outcome.
 	for _, ch := range pending {
 		ch <- rpcResult{disconnected: true}
 	}
 	for _, sub := range subs {
 		sub.closeLocal(domain.ErrPeerUncertain)
 	}
+	return true
+}
 
-	removedCurrent := false
+func (pc *peerConn) closeWithReason(code websocket.StatusCode, reason string, emitOffline bool) {
+	if !pc.stop() {
+		return
+	}
 	pc.hub.mu.Lock()
-	if pc.hub.peers[pc.peerID] == pc {
+	removedCurrent := pc.hub.peers[pc.peerID] == pc
+	if removedCurrent {
 		delete(pc.hub.peers, pc.peerID)
-		removedCurrent = true
 	}
 	pc.hub.mu.Unlock()
 
 	if emitOffline && removedCurrent {
-		pc.hub.broadcastEvent(HubEvent{
-			Type:   HubEventPeerOffline,
-			NodeID: pc.peerID,
-		})
+		pc.hub.broadcastPeerEvent(pc, HubEvent{Type: HubEventPeerOffline, NodeID: pc.peerID})
 	}
+	pc.finishClose(code, reason)
+}
 
-	// Close the WebSocket BEFORE cancelling pc.ctx so readLoop's context cancellation
-	// does not race and abort the TCP socket before the RFC 6455 Close frame hits the wire.
+func (pc *peerConn) finishClose(code websocket.StatusCode, reason string) {
+	// Send the RFC 6455 Close frame before cancelling the reader's context.
 	_ = pc.conn.Close(code, reason)
 	pc.cancel()
 }

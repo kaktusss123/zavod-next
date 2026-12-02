@@ -51,6 +51,7 @@
   let canSubmit = $derived(
     nodeOnline &&
       !draft.submitting &&
+      !draft.outcomeUncertain &&
       (draft.text.trim().length > 0 || draft.attachments.length > 0),
   );
 
@@ -111,7 +112,7 @@
 
 <footer class="border-t border-border-subtle bg-bg-panel px-4 py-3">
   <div class="mx-auto max-w-4xl space-y-2">
-    {#if draft.error || pending}
+    {#if draft.error || (pending && draft.outcomeUncertain)}
       <div
         role="alert"
         class="flex flex-wrap items-start justify-between gap-2 rounded-md border px-3 py-2 text-xs {draft.outcomeUncertain
@@ -151,9 +152,9 @@
           {#if draft.outcomeUncertain && pending}
             <p class="pl-5 text-[11px] opacity-90">
               {#if draftDiffersFromPending}
-                Outcome of the previous submission is uncertain. "Retry (same ID)" resends the original pending payload above, not your edited draft. Dismiss it if you want to abandon the retry.
+                Retry or dismiss the previous submission before sending your draft. Retrying sends the original message and keeps your edits.
               {:else}
-                Outcome is uncertain — retry with the same command ID to avoid duplicates, or Dismiss to abandon this attempt.
+                Retry with the same command ID to avoid duplicates, or dismiss to abandon the retry.
               {/if}
             </p>
           {/if}
@@ -215,13 +216,13 @@
         oninput={(e) =>
           composer.setDraftText(nodeId, session.id, e.currentTarget.value)}
         onkeydown={handleKeydown}
-        disabled={!nodeOnline || draft.submitting}
+        disabled={draft.submitting}
         placeholder={nodeOnline
           ? isBusySession
             ? "Session is running — queue next instruction" +
               (supportsSteer ? " or steer active turn..." : "...")
             : "Send instruction to session (Ctrl/Cmd+Enter)..."
-          : "Node is offline — composer disabled"}
+          : "Node is offline. You can edit your draft."}
         class="w-full resize-none bg-transparent px-3 pt-2.5 pb-1.5 text-[13px] text-text-primary placeholder:text-text-faint focus:outline-none disabled:opacity-50"
       ></textarea>
 

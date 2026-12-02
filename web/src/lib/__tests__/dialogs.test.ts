@@ -167,7 +167,13 @@ describe("dialogs helpers", () => {
   describe("permissions dialogs", () => {
     it("builds allow_turn, allow_session, and deny answers strictly as { permissions, scope }", () => {
       const requested = {
-        fileSystem: { write: ["/workspace/app"] },
+        fileSystem: {
+          entries: [
+            { access: "read", path: { type: "path", path: "/workspace/app" } },
+            { access: "deny", path: { type: "glob_pattern", pattern: "/workspace/app/**/.env" } },
+          ],
+          globScanMaxDepth: 3,
+        },
         network: { enabled: true },
       };
       const dialog = makeDialog({

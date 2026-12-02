@@ -234,7 +234,7 @@ export class SessionStore {
         let highestSeq = minSeq;
         for (const ev of incoming) {
           nextEvents.push(ev);
-          this.applyEventPayload(ev);
+          this.applyEventPayload(ev, nextEvents);
           if (ev.seq > highestSeq) {
             highestSeq = ev.seq;
           }
@@ -409,7 +409,7 @@ export class SessionStore {
     this.selectedSubagentStreamId = null;
   }
 
-  private applyEventPayload(ev: StreamEvent): void {
+  private applyEventPayload(ev: StreamEvent, events: readonly StreamEvent[]): void {
     const payload = ev.payload;
     switch (payload.kind) {
       case "stream": {
@@ -485,8 +485,20 @@ export class SessionStore {
 
       case "turn": {
         if (!this.session) return;
+        const firstAttempt = payload.deliveryAttemptId && ev.turnId
+          ? events.find((event) =>
+              event.turnId === ev.turnId &&
+              event.payload.kind === "message" &&
+              event.payload.role === "user" &&
+              event.payload.deliveryAttemptId,
+            )?.payload
+          : undefined;
+        const isSteerDelivery = firstAttempt?.kind === "message" &&
+          firstAttempt.deliveryAttemptId !== payload.deliveryAttemptId;
         const nextStatus =
-          payload.status === "started"
+          isSteerDelivery
+            ? this.session.status
+            : payload.status === "started"
             ? "running"
             : payload.status === "completed"
               ? "idle"

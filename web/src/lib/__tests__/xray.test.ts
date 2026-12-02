@@ -4,6 +4,41 @@ import { uuidv7 } from "../uuidv7.js";
 import { projectStreamTurns } from "../xray.js";
 
 describe("projectStreamTurns (Inline X-Ray)", () => {
+  it("shows each steer delivery on its own message after the shared turn completes", () => {
+    const events = ([
+      { kind: "message", role: "user", text: "Start", deliveryAttemptId: "primary", deliveryState: "delivered" },
+      { kind: "message", role: "user", text: "Steer once", deliveryAttemptId: "steer-1", deliveryState: "dispatching" },
+      { kind: "message", role: "user", text: "Steer again", deliveryAttemptId: "steer-2", deliveryState: "dispatching" },
+      { kind: "message", role: "assistant", text: "Done" },
+      { kind: "turn", status: "completed" },
+      { kind: "turn", status: "started", deliveryAttemptId: "steer-1", deliveryState: "delivered" },
+      { kind: "turn", status: "uncertain", deliveryAttemptId: "steer-2", deliveryState: "uncertain", errorCode: "process_restarted" },
+    ] satisfies StreamEvent["payload"][]).map((payload, index): StreamEvent => ({
+      seq: index + 1,
+      sessionId: "s1",
+      streamId: index < 5 ? "root" : "",
+      turnId: "t1",
+      createdAt: "2026-01-01T00:00:00Z",
+      payload,
+    }));
+
+    const turns = projectStreamTurns(events, "root");
+
+    expect(turns).toHaveLength(1);
+    expect(turns[0]).toMatchObject({
+      turnId: "t1",
+      status: "completed",
+      deliveryAttemptId: "primary",
+      assistantMessages: [{ text: "Done" }],
+      userMessages: [
+        { text: "Start", deliveryState: "delivered" },
+        { text: "Steer once", deliveryState: "delivered" },
+        { text: "Steer again", deliveryState: "uncertain" },
+      ],
+    });
+    expect(turns[0].errorCode).toBeUndefined();
+  });
+
   it("groups thinking, merged tool calls, deltas, and subagent links into compact turns", () => {
     const events: StreamEvent[] = [
       {

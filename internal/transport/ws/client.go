@@ -20,18 +20,25 @@ const (
 type peerShellPhase int
 
 const (
-	_ peerShellPhase = iota
+	peerShellAwaiting peerShellPhase = iota
 	peerShellBuffering
 	peerShellLive
+	peerShellOffline
 )
 
 type peerShellState struct {
-	phase       peerShellPhase
-	initGen     uint64
-	epoch       string
-	lastSeq     int64
-	buffered    []domain.ShellDelta
-	retryCancel context.CancelFunc
+	phase          peerShellPhase
+	announcedEpoch string
+	initGen        uint64
+	epoch          string
+	lastSeq        int64
+	buffered       []domain.ShellDelta
+	retryCancel    context.CancelFunc
+}
+
+type outboundFrame struct {
+	raw    []byte
+	subCtx context.Context
 }
 
 type resyncHint struct {
@@ -46,7 +53,6 @@ type activeSessionSub struct {
 	targetNodeID string
 	isLocal      bool
 	sessionID    string
-	generation   uint64
 	cancel       context.CancelFunc
 }
 
@@ -60,23 +66,22 @@ type client struct {
 	drainCtx    context.Context
 	drainCancel context.CancelFunc
 
-	sendCh chan []byte
+	sendCh chan outboundFrame
 
 	bpOnce  sync.Once
 	bpCh    chan struct{}
 	bpMu    sync.Mutex
 	bpFrame []byte
 
-	mu             sync.Mutex
-	closing        bool
-	localShellStop context.CancelFunc
-	nextGen        uint64
-	sessionSubs    map[string]*activeSessionSub
+	mu          sync.Mutex
+	closing     bool
+	shellStop   context.CancelFunc
+	sessionSubs map[string]*activeSessionSub
 
-	peerShellMu     sync.Mutex
-	peerShellActive bool
-	peerShellGen    uint64
-	peerShells      map[string]*peerShellState
+	peerShellMu  sync.Mutex
+	peerShellCtx context.Context
+	peerShellGen uint64
+	peerShells   map[string]*peerShellState
 
 	wg sync.WaitGroup
 }
@@ -91,7 +96,7 @@ func newClient(h *Handler, conn *websocket.Conn) *client {
 		cancel:      cancel,
 		drainCtx:    drainCtx,
 		drainCancel: drainCancel,
-		sendCh:      make(chan []byte, h.sendBufferSize),
+		sendCh:      make(chan outboundFrame, h.sendBufferSize),
 		bpCh:        make(chan struct{}),
 		sessionSubs: make(map[string]*activeSessionSub),
 		peerShells:  make(map[string]*peerShellState),
@@ -176,15 +181,18 @@ func (c *client) writeLoop() {
 		case <-c.ctx.Done():
 			_ = c.conn.Close(websocket.StatusNormalClosure, "closed")
 			return
-		case raw := <-c.sendCh:
+		case frame := <-c.sendCh:
 			select {
 			case <-c.bpCh:
 				c.finishBackpressure(false)
 				return
 			default:
 			}
+			if frame.subCtx != nil && frame.subCtx.Err() != nil {
+				continue
+			}
 			wCtx, cancel := context.WithTimeout(c.drainCtx, c.h.writeTimeout)
-			err := c.conn.Write(wCtx, websocket.MessageText, raw)
+			err := c.conn.Write(wCtx, websocket.MessageText, frame.raw)
 			cancel()
 			if err != nil {
 				select {
@@ -217,7 +225,15 @@ func (c *client) finishBackpressure(writeFailed bool) {
 }
 
 func (c *client) enqueue(raw []byte, hint *resyncHint) bool {
-	if c.ctx.Err() != nil {
+	return c.enqueueFrame(outboundFrame{raw: raw}, hint)
+}
+
+func (c *client) enqueueSubscription(subCtx context.Context, raw []byte, hint *resyncHint) bool {
+	return c.enqueueFrame(outboundFrame{raw: raw, subCtx: subCtx}, hint)
+}
+
+func (c *client) enqueueFrame(frame outboundFrame, hint *resyncHint) bool {
+	if c.ctx.Err() != nil || (frame.subCtx != nil && frame.subCtx.Err() != nil) {
 		return false
 	}
 	select {
@@ -225,7 +241,7 @@ func (c *client) enqueue(raw []byte, hint *resyncHint) bool {
 		return false
 	case <-c.ctx.Done():
 		return false
-	case c.sendCh <- raw:
+	case c.sendCh <- frame:
 		return true
 	default:
 		c.triggerBackpressure(hint)
@@ -265,9 +281,9 @@ func (c *client) firstActiveSessionHint() *resyncHint {
 func (c *client) stopAllSubscriptions() {
 	c.mu.Lock()
 	c.closing = true
-	if c.localShellStop != nil {
-		c.localShellStop()
-		c.localShellStop = nil
+	if c.shellStop != nil {
+		c.shellStop()
+		c.shellStop = nil
 	}
 	for id, entry := range c.sessionSubs {
 		if entry.cancel != nil {
@@ -278,7 +294,7 @@ func (c *client) stopAllSubscriptions() {
 	c.mu.Unlock()
 
 	c.peerShellMu.Lock()
-	c.peerShellActive = false
+	c.peerShellCtx = nil
 	for _, st := range c.peerShells {
 		if st != nil && st.retryCancel != nil {
 			st.retryCancel()

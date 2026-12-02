@@ -84,6 +84,11 @@ describe("WSStore reconnect & stale socket isolation", () => {
     sock1.emitClose();
     expect(ws.status).toBe("reconnecting");
 
+    sock1.emitMessage({ type: "node.status", nodeId: "ghost-node", state: "offline" });
+    savedOnClose1?.(new CloseEvent("close"));
+    expect(frames).toHaveLength(0);
+    expect(ws.reconnectAttempt).toBe(1);
+
     vi.advanceTimersByTime(200);
     expect(FakeWebSocket.instances).toHaveLength(2);
     const sock2 = FakeWebSocket.instances[1];

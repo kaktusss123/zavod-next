@@ -7,7 +7,8 @@ import type {
   StreamEvent,
   WSClientFrame,
 } from "../../gen/client.js";
-import { ApiError, type ZavodApi } from "../../lib/api.js";
+import { createApiClient } from "../../gen/client.js";
+import { ApiError, createZavodApi, type ZavodApi } from "../../lib/api.js";
 import { ComposerStore } from "../composer.svelte.js";
 import { SessionStore } from "../session.svelte.js";
 import { ShellStore } from "../shell.svelte.js";
@@ -273,6 +274,40 @@ describe("ShellStore & SessionStore cursor isolation and WS lifecycle", () => {
     expect(session.activeSubId).toBe(subB);
     expect(session.events).toHaveLength(0);
     expect(session.resyncing).toBe(false);
+  });
+
+  it("keeps a completed session idle when a steer delivery finishes or becomes uncertain", () => {
+    const session = new SessionStore(createFakeTransport());
+    const sessionId = "sess-steer";
+    const subId = session.open("work-mac", sessionId);
+    session.handleFrame({
+      type: "session.snapshot",
+      subId, nodeId: "work-mac", sessionId, nodeEpoch: "e1", seq: 10,
+      state: makeSnapshotState(sessionId),
+    });
+
+    const events = ([
+      { kind: "message", role: "user", text: "Start", deliveryAttemptId: "primary" },
+      { kind: "message", role: "user", text: "Steer once", deliveryAttemptId: "steer-1" },
+      { kind: "message", role: "user", text: "Steer again", deliveryAttemptId: "steer-2" },
+      { kind: "turn", status: "completed" },
+      { kind: "turn", status: "started", deliveryAttemptId: "steer-1", deliveryState: "delivered" },
+      { kind: "turn", status: "uncertain", deliveryAttemptId: "steer-2", deliveryState: "uncertain" },
+    ] satisfies StreamEvent["payload"][]).map((payload, index): StreamEvent => ({
+      seq: 11 + index,
+      sessionId,
+      streamId: `stream-${sessionId}`,
+      turnId: "turn",
+      createdAt: "2026-01-01T00:00:00Z",
+      payload,
+    }));
+    session.handleFrame({
+      type: "session.events",
+      subId, nodeId: "work-mac", sessionId, nodeEpoch: "e1", events,
+    });
+
+    expect(session.session?.status).toBe("idle");
+    expect(session.hasUncertain).toBe(true);
   });
 
   it("shell.snapshot(nodeId=mac) updates ONLY mac slice and leaves home-vm untouched", () => {
@@ -568,198 +603,137 @@ describe("ComposerStore idempotency & dialog addressing", () => {
     expect(afterRetry.attachments.map((a) => a.id)).toEqual(["att-2"]);
   });
 
-  it("discardPendingSubmission clears uncertain retry state and submitting a new draft never mixes commandIds", async () => {
-    const calls: Array<{ commandId: string; text: string; mode: string }> = [];
-    let attempt = 0;
-
+  it("holds an edited draft until A is confirmed and keeps each uncertain command ID", async () => {
+    const calls: Array<{ commandId: string; mode: string; text: string }> = [];
     const submitInputMock = vi.fn<ZavodApi["submitInput"]>(
-      async (_nodeId, _sessionId, idempotencyKey, body) => {
-        calls.push({ commandId: idempotencyKey, text: body.text, mode: body.mode });
-        attempt += 1;
-        if (attempt === 1) {
-          throw new Error("socket hang up");
+      async (_nodeId, _sessionId, commandId, body) => {
+        calls.push({ commandId, mode: body.mode, text: body.text });
+        if (calls.length === 2) {
+          throw new ApiError(503, "node_offline", "Target node is offline");
+        }
+        if (calls.length === 1 || calls.length === 4) {
+          throw new ApiError(502, "peer_outcome_uncertain", "Tunnel dropped");
         }
         return {
-          commandId: idempotencyKey,
-          mode: body.mode,
-          accepted: true,
-          replayed: false,
-          deliveryState: "delivered",
-          seq: 30,
+          commandId, mode: body.mode, accepted: true, replayed: true,
+          deliveryState: "delivered", seq: 42,
         };
       },
     );
-
     let generatedCount = 0;
     const composer = new ComposerStore(
       createMockApi({ submitInput: submitInputMock }),
       () => `cmd-${++generatedCount}`,
+    );
+    const draft = () => composer.getDraft("work-mac", "sess-3");
+
+    composer.setDraftText("work-mac", "sess-3", "Command A");
+    await composer.submitInput("work-mac", "sess-3");
+    expect(draft().pendingSubmission?.commandId).toBe("cmd-1");
+
+    composer.setDraftText("work-mac", "sess-3", "Draft B");
+    composer.setDraftMode("work-mac", "sess-3", "queue");
+    expect(await composer.submitInput("work-mac", "sess-3")).toBeNull();
+    expect(calls).toHaveLength(1);
+    expect(generatedCount).toBe(1);
+
+    await composer.retryInput("work-mac", "sess-3");
+    expect(draft().outcomeUncertain).toBe(true);
+    expect(draft().errorCode).toBe("node_offline");
+    expect(draft().pendingSubmission?.commandId).toBe("cmd-1");
+    expect((await composer.retryInput("work-mac", "sess-3"))?.commandId).toBe("cmd-1");
+    expect(draft().text).toBe("Draft B");
+    expect(draft().mode).toBe("queue");
+    expect(draft().pendingSubmission).toBeNull();
+
+    await composer.submitInput("work-mac", "sess-3");
+    expect(draft().pendingSubmission?.commandId).toBe("cmd-2");
+    expect((await composer.retryInput("work-mac", "sess-3"))?.commandId).toBe("cmd-2");
+    expect(calls).toEqual([
+      { commandId: "cmd-1", mode: "send", text: "Command A" },
+      { commandId: "cmd-1", mode: "send", text: "Command A" },
+      { commandId: "cmd-1", mode: "send", text: "Command A" },
+      { commandId: "cmd-2", mode: "queue", text: "Draft B" },
+      { commandId: "cmd-2", mode: "queue", text: "Draft B" },
+    ]);
+  });
+
+  it("allows an edited draft to be sent with a new ID after explicit dismissal", async () => {
+    const submitInput = vi.fn<ZavodApi["submitInput"]>()
+      .mockRejectedValueOnce(new Error("socket hang up"))
+      .mockResolvedValueOnce({
+        commandId: "cmd-2", mode: "send", accepted: true, replayed: false,
+        deliveryState: "delivered", seq: 30,
+      });
+    let count = 0;
+    const composer = new ComposerStore(
+      createMockApi({ submitInput }),
+      () => `cmd-${++count}`,
     );
 
     composer.setDraftText("work-mac", "sess-2", "First attempt");
-    await composer.submitInput("work-mac", "sess-2", "send");
-
-    expect(composer.getDraft("work-mac", "sess-2").outcomeUncertain).toBe(true);
-    expect(composer.getDraft("work-mac", "sess-2").pendingSubmission?.commandId).toBe("cmd-1");
-
-    // Submitting a different edited draft without retryInput MUST use a brand-new commandId
-    // and preserve the un-dismissed uncertain pendingSubmission.
-    composer.setDraftText("work-mac", "sess-2", "Separate second draft");
-    composer.setDraftMode("work-mac", "sess-2", "queue");
-    const secondRes = await composer.submitInput("work-mac", "sess-2");
-    expect(secondRes?.commandId).toBe("cmd-2");
-    expect(calls).toEqual([
-      { commandId: "cmd-1", text: "First attempt", mode: "send" },
-      { commandId: "cmd-2", text: "Separate second draft", mode: "queue" },
-    ]);
-    expect(composer.getDraft("work-mac", "sess-2").pendingSubmission?.commandId).toBe("cmd-1");
-    expect(composer.getDraft("work-mac", "sess-2").outcomeUncertain).toBe(true);
-
-    // Operator explicitly dismisses the pending submission
+    await composer.submitInput("work-mac", "sess-2");
+    composer.setDraftText("work-mac", "sess-2", "Edited draft");
     composer.discardPendingSubmission("work-mac", "sess-2");
-    const afterDismiss = composer.getDraft("work-mac", "sess-2");
-    expect(afterDismiss.pendingSubmission).toBeNull();
-    expect(afterDismiss.outcomeUncertain).toBe(false);
-    expect(afterDismiss.error).toBeNull();
+
+    expect(composer.getDraft("work-mac", "sess-2").outcomeUncertain).toBe(false);
+    expect((await composer.submitInput("work-mac", "sess-2"))?.commandId).toBe("cmd-2");
+    expect(submitInput).toHaveBeenNthCalledWith(
+      2, "work-mac", "sess-2", "cmd-2", { mode: "send", text: "Edited draft" },
+    );
   });
 
-  it("preserves uncertain pendingSubmission A when submitting edited draft B fails with 503 node_offline", async () => {
-    const calls: Array<{ commandId: string; mode: string; text: string }> = [];
-    let attempt = 0;
-
-    const submitInputMock = vi.fn<ZavodApi["submitInput"]>(
-      async (_nodeId, _sessionId, idempotencyKey, body) => {
-        calls.push({
-          commandId: idempotencyKey,
-          mode: body.mode,
-          text: body.text,
-        });
-        attempt += 1;
-        if (attempt === 1) {
-          throw new ApiError(
-            502,
-            "peer_outcome_uncertain",
-            "Peer tunnel dropped after forwarding command A",
-          );
-        }
-        if (attempt === 2) {
-          throw new ApiError(
-            503,
-            "node_offline",
-            "Target node is offline",
-          );
-        }
-        return {
-          commandId: idempotencyKey,
-          mode: body.mode,
-          accepted: true,
-          replayed: true,
-          deliveryState: "delivered",
-          seq: 42,
-        };
-      },
-    );
-
-    let generatedCount = 0;
+  it("shows the server's request limit and accepts the corrected draft", async () => {
+    const message = "payload too large: message and attachments exceed the Codex request size limit; shorten the message or remove attachments";
+    const fetch = vi.fn<(request: Request) => Promise<Response>>()
+      .mockResolvedValueOnce(Response.json(
+        { code: "payload_too_large", message },
+        { status: 413 },
+      ))
+      .mockResolvedValueOnce(Response.json({
+        commandId: "cmd-2", mode: "send", accepted: true, replayed: false,
+        deliveryState: "delivered", seq: 42,
+      }));
+    let count = 0;
     const composer = new ComposerStore(
-      createMockApi({ submitInput: submitInputMock }),
-      () => `cmd-${++generatedCount}`,
+      createZavodApi(createApiClient({ baseUrl: "https://hub.example", fetch })),
+      () => `cmd-${++count}`,
     );
 
-    // 1. Command A fails with 502 peer_outcome_uncertain
-    composer.setDraftText("work-mac", "sess-3", "Command A payload");
-    composer.setDraftMode("work-mac", "sess-3", "send");
-    const resA = await composer.submitInput("work-mac", "sess-3");
-    expect(resA).toBeNull();
-
-    const afterA = composer.getDraft("work-mac", "sess-3");
-    expect(afterA.outcomeUncertain).toBe(true);
-    expect(afterA.pendingSubmission).toEqual({
-      commandId: "cmd-1",
-      mode: "send",
-      text: "Command A payload",
-      attachments: [],
+    composer.setDraftText("work-mac", "sess-1", "Draft with attachments");
+    await composer.submitInput("work-mac", "sess-1");
+    expect(composer.getDraft("work-mac", "sess-1")).toMatchObject({
+      text: "Draft with attachments",
+      error: message,
+      errorCode: "payload_too_large",
+      outcomeUncertain: false,
+      pendingSubmission: null,
     });
 
-    // 2. Operator edits draft to B and submits; B fails with 503 node_offline
-    composer.setDraftText("work-mac", "sess-3", "Draft B payload");
-    composer.setDraftMode("work-mac", "sess-3", "queue");
-    const resB = await composer.submitInput("work-mac", "sess-3");
-    expect(resB).toBeNull();
-
-    // pendingSubmission MUST still hold A (original commandId and body) with outcomeUncertain === true
-    const afterB = composer.getDraft("work-mac", "sess-3");
-    expect(afterB.outcomeUncertain).toBe(true);
-    expect(afterB.errorCode).toBe("node_offline");
-    expect(afterB.pendingSubmission).toEqual({
-      commandId: "cmd-1",
-      mode: "send",
-      text: "Command A payload",
-      attachments: [],
-    });
-    expect(afterB.text).toBe("Draft B payload");
-
-    // 3. Subsequent retryInput MUST send A with its original commandId and body
-    const retryRes = await composer.retryInput("work-mac", "sess-3");
-    expect(retryRes).not.toBeNull();
-    expect(retryRes?.commandId).toBe("cmd-1");
-    expect(calls).toEqual([
-      { commandId: "cmd-1", mode: "send", text: "Command A payload" },
-      { commandId: "cmd-2", mode: "queue", text: "Draft B payload" },
-      { commandId: "cmd-1", mode: "send", text: "Command A payload" },
-    ]);
-
-    const afterRetry = composer.getDraft("work-mac", "sess-3");
-    expect(afterRetry.pendingSubmission).toBeNull();
-    expect(afterRetry.outcomeUncertain).toBe(false);
-    expect(afterRetry.text).toBe("Draft B payload");
+    composer.setDraftText("work-mac", "sess-1", "Shorter draft");
+    expect((await composer.submitInput("work-mac", "sess-1"))?.commandId).toBe("cmd-2");
+    const correctedRequest = fetch.mock.calls[1][0];
+    expect(correctedRequest.headers.get("Idempotency-Key")).toBe("cmd-2");
+    expect(await correctedRequest.json()).toEqual({ mode: "send", text: "Shorter draft" });
+    expect(composer.getDraft("work-mac", "sess-1").error).toBeNull();
   });
 
-  it("keeps uncertain pendingSubmission A pinned across arbitrary new-draft errors until retry or discard", async () => {
-    let attempt = 0;
-    const submitInputMock = vi.fn<ZavodApi["submitInput"]>(async () => {
-      attempt += 1;
-      if (attempt === 1) {
-        throw new ApiError(502, "peer_outcome_uncertain", "Tunnel dropped");
-      }
-      if (attempt === 2) {
-        throw new ApiError(502, "peer_outcome_uncertain", "Second draft also uncertain");
-      }
-      throw new ApiError(400, "bad_request", "Invalid draft");
-    });
-
-    let generatedCount = 0;
-    const composer = new ComposerStore(
-      createMockApi({ submitInput: submitInputMock }),
-      () => `cmd-${++generatedCount}`,
-    );
-
-    composer.setDraftText("work-mac", "sess-4", "Original A");
-    await composer.submitInput("work-mac", "sess-4", "send");
-
-    // New draft B fails with 502 peer_outcome_uncertain -> A must NOT be overwritten
-    composer.setDraftText("work-mac", "sess-4", "Draft B");
-    await composer.submitInput("work-mac", "sess-4", "queue");
-    expect(composer.getDraft("work-mac", "sess-4").pendingSubmission).toEqual({
-      commandId: "cmd-1",
-      mode: "send",
-      text: "Original A",
-      attachments: [],
-    });
-    expect(composer.getDraft("work-mac", "sess-4").outcomeUncertain).toBe(true);
-
-    // New draft C fails with 400 bad_request -> A still pinned
-    composer.setDraftText("work-mac", "sess-4", "Draft C");
-    await composer.submitInput("work-mac", "sess-4", "send");
-    expect(composer.getDraft("work-mac", "sess-4").pendingSubmission?.commandId).toBe(
-      "cmd-1",
-    );
-    expect(composer.getDraft("work-mac", "sess-4").outcomeUncertain).toBe(true);
-
-    // Only explicit discard releases A
-    composer.discardPendingSubmission("work-mac", "sess-4");
-    expect(composer.getDraft("work-mac", "sess-4").pendingSubmission).toBeNull();
-    expect(composer.getDraft("work-mac", "sess-4").outcomeUncertain).toBe(false);
+  it("preserves the server's image size limit on upload", async () => {
+    const message = "payload too large: image attachments are limited to 3000000 bytes";
+    vi.stubGlobal("fetch", vi.fn(() => Promise.resolve(Response.json(
+      { code: "payload_too_large", message },
+      { status: 413 },
+    ))));
+    try {
+      const composer = new ComposerStore(createZavodApi());
+      const file = new File(["image"], "example.png", { type: "image/png" });
+      await expect(composer.uploadAttachment("work-mac", "sess-1", file)).rejects.toMatchObject({
+        status: 413, code: "payload_too_large", message,
+      });
+      expect(composer.getDraft("work-mac", "sess-1").attachments).toEqual([]);
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it("answering dialog requestId-A does NOT touch simultaneously open requestId-B", async () => {

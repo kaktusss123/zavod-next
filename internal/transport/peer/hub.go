@@ -49,6 +49,7 @@ type Hub struct {
 	logger         *slog.Logger
 
 	revokeMu  sync.Mutex
+	eventMu   sync.Mutex
 	mu        sync.RWMutex
 	peers     map[string]*peerConn
 	lastInfo  map[string]domain.NodeInfo
@@ -108,13 +109,36 @@ func (h *Hub) SubscribeHubEvents(fn HubEventListener) func() {
 	}
 }
 
-func (h *Hub) broadcastEvent(ev HubEvent) {
-	h.mu.RLock()
+// Peer events are ordered before invoking listeners. A reader from a replaced
+// tunnel may still be unwinding after the new connection is visible in h.peers.
+func (h *Hub) broadcastPeerEvent(pc *peerConn, ev HubEvent) {
+	h.eventMu.Lock()
+	defer h.eventMu.Unlock()
+
+	h.mu.Lock()
+	current := h.peers[pc.peerID]
+	if ev.Type == HubEventPeerOffline {
+		if current != nil {
+			h.mu.Unlock()
+			return
+		}
+	} else {
+		if current != nil && current.handshaking {
+			current = current.previous
+		}
+		if current != pc || pc.isClosed() {
+			h.mu.Unlock()
+			return
+		}
+		if ev.Type == HubEventShellSnapshot || ev.Type == HubEventShellDelta {
+			h.lastInfo[pc.peerID] = pc.updateEpoch(ev.NodeEpoch)
+		}
+	}
 	listeners := make([]HubEventListener, 0, len(h.listeners))
 	for _, fn := range h.listeners {
 		listeners = append(listeners, fn)
 	}
-	h.mu.RUnlock()
+	h.mu.Unlock()
 
 	for _, fn := range listeners {
 		fn(ev)
@@ -207,12 +231,16 @@ func (h *Hub) ListPeerNodes(ctx context.Context) ([]domain.NodeInfo, error) {
 // DisconnectPeer immediately terminates any active tunnel for peerID (e.g. on RevokePeer).
 func (h *Hub) DisconnectPeer(peerID string) {
 	h.revokeMu.Lock()
-	h.mu.RLock()
-	pc := h.peers[peerID]
-	h.mu.RUnlock()
+	h.mu.Lock()
+	pc, stopped := h.detachPeerLocked(peerID)
+	h.mu.Unlock()
 	h.revokeMu.Unlock()
+
 	if pc != nil {
-		pc.closeWithReason(websocket.StatusPolicyViolation, "peer revoked", true)
+		h.broadcastPeerEvent(pc, HubEvent{Type: HubEventPeerOffline, NodeID: peerID})
+	}
+	for _, tunnel := range stopped {
+		go tunnel.finishClose(websocket.StatusPolicyViolation, "peer revoked")
 	}
 }
 
@@ -220,17 +248,35 @@ func (h *Hub) DisconnectPeer(peerID string) {
 func (h *Hub) Close() error {
 	h.mu.Lock()
 	h.closed = true
-	conns := make([]*peerConn, 0, len(h.peers))
-	for _, pc := range h.peers {
-		conns = append(conns, pc)
+	var stopped []*peerConn
+	for id := range h.peers {
+		_, tunnels := h.detachPeerLocked(id)
+		stopped = append(stopped, tunnels...)
 	}
-	h.peers = make(map[string]*peerConn)
 	h.mu.Unlock()
 
-	for _, pc := range conns {
-		pc.closeWithReason(websocket.StatusGoingAway, "hub shutting down", false)
+	for _, pc := range stopped {
+		pc.finishClose(websocket.StatusGoingAway, "hub shutting down")
 	}
 	return nil
+}
+
+// Remove both candidates from routing and stop new work before releasing h.mu.
+// The caller closes their sockets separately so it never waits on the wire here.
+func (h *Hub) detachPeerLocked(peerID string) (*peerConn, []*peerConn) {
+	pc := h.peers[peerID]
+	if pc == nil {
+		return nil, nil
+	}
+	delete(h.peers, peerID)
+	var stopped []*peerConn
+	if pc.previous != nil && pc.previous.stop() {
+		stopped = append(stopped, pc.previous)
+	}
+	if pc.stop() {
+		stopped = append(stopped, pc)
+	}
+	return pc, stopped
 }
 
 // HandlePeerConnect authenticates a remote node via peer credential and upgrades /api/peer/connect.
@@ -335,38 +381,36 @@ func (h *Hub) servePeerConn(ctx context.Context, conn *websocket.Conn, peerRecor
 		return
 	}
 	prev := h.peers[peerRecord.PeerID]
+	if prev != nil && prev.handshaking {
+		h.mu.Unlock()
+		h.revokeMu.Unlock()
+		pc.writeMu.Unlock()
+		_ = conn.Close(websocket.StatusTryAgainLater, "peer handshake in progress")
+		return
+	}
+	pc.handshaking = true
+	pc.previous = prev
 	h.peers[peerRecord.PeerID] = pc
-	h.lastInfo[peerRecord.PeerID] = info
 	h.mu.Unlock()
 	h.revokeMu.Unlock()
 
-	if pc.isClosed() {
+	ackErr := pc.writeEnvelopeLocked(ctx, Envelope{Type: FrameHelloAck, Payload: ackPayload})
+	published, retired := h.finishHandshake(pc, ackErr)
+	if !published {
+		stopped := pc.stop()
 		pc.writeMu.Unlock()
-		return
-	}
-	if err := pc.writeEnvelopeLocked(ctx, Envelope{Type: FrameHelloAck, Payload: ackPayload}); err != nil {
-		h.mu.Lock()
-		if h.peers[peerRecord.PeerID] == pc {
-			if !h.closed && !pc.isClosed() && prev != nil {
-				if prevInfo, ok := prev.snapshotIfOpen(); ok {
-					h.peers[peerRecord.PeerID] = prev
-					h.lastInfo[peerRecord.PeerID] = prevInfo
-				} else {
-					delete(h.peers, peerRecord.PeerID)
-				}
-			} else {
-				delete(h.peers, peerRecord.PeerID)
-			}
+		if retired != nil {
+			h.broadcastPeerEvent(retired, HubEvent{Type: HubEventPeerOffline, NodeID: retired.peerID})
 		}
-		h.mu.Unlock()
-		pc.closeWithReason(websocket.StatusInternalError, "hello ack write failed", false)
-		pc.writeMu.Unlock()
+		if stopped {
+			pc.finishClose(websocket.StatusInternalError, "hello ack write failed")
+		}
 		return
 	}
 	pc.writeMu.Unlock()
 
-	if prev != nil {
-		prev.closeWithReason(websocket.StatusNormalClosure, "replaced by new tunnel", false)
+	if retired != nil {
+		go retired.finishClose(websocket.StatusNormalClosure, "replaced by new tunnel")
 	}
 
 	_ = h.auth.TouchPeer(ctx, peerRecord.PeerID)
@@ -376,7 +420,7 @@ func (h *Hub) servePeerConn(ctx context.Context, conn *websocket.Conn, peerRecor
 	}
 
 	// Notify browser WS listeners that peer is online so open session feeds can immediately re-subscribe.
-	h.broadcastEvent(HubEvent{
+	h.broadcastPeerEvent(pc, HubEvent{
 		Type:      HubEventPeerOnline,
 		NodeID:    peerRecord.PeerID,
 		NodeEpoch: info.NodeEpoch,
@@ -397,4 +441,33 @@ func (h *Hub) servePeerConn(ctx context.Context, conn *websocket.Conn, peerRecor
 	pc.readLoop()
 	pc.closeWithReason(websocket.StatusNormalClosure, "tunnel closed", true)
 	<-pingDone
+}
+
+// Complete or roll back the registration together with the routing map update.
+// Revocation detaches both tunnels first, so it cannot race with a rollback.
+// Retired is the previous tunnel to close after success, or to report offline
+// after failure if it disconnected while the handshake was in progress.
+func (h *Hub) finishHandshake(pc *peerConn, ackErr error) (published bool, retired *peerConn) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.peers[pc.peerID] != pc {
+		return false, nil
+	}
+	previous := pc.previous
+	pc.previous = nil
+	pc.handshaking = false
+	if ackErr == nil && !pc.isClosed() {
+		h.lastInfo[pc.peerID] = pc.nodeInfoSnapshot()
+		if previous != nil && previous.stop() {
+			retired = previous
+		}
+		return true, retired
+	}
+
+	if previous != nil && !previous.isClosed() {
+		h.peers[pc.peerID] = previous
+		return false, nil
+	}
+	delete(h.peers, pc.peerID)
+	return false, previous
 }

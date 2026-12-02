@@ -17,6 +17,7 @@ type clientSubEntry struct {
 }
 
 type clientSession struct {
+	ctx     context.Context
 	client  *Client
 	conn    *websocket.Conn
 	writeMu sync.Mutex
@@ -41,7 +42,9 @@ func (s *clientSession) writeEnvelope(ctx context.Context, env Envelope) error {
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
-	wCtx, cancel := context.WithTimeout(ctx, s.client.writeTimeout)
+	// A subscription may be canceled while its write is in flight. Its context
+	// fences new writes, while only the connection context can abort the socket.
+	wCtx, cancel := context.WithTimeout(s.ctx, s.client.writeTimeout)
 	defer cancel()
 	return s.conn.Write(wCtx, websocket.MessageText, raw)
 }
@@ -190,7 +193,7 @@ func (s *clientSession) dispatchRPC(ctx context.Context, method string, raw json
 	}
 }
 
-func (s *clientSession) startShellSub(parentCtx context.Context) {
+func (s *clientSession) startShellSub(parentCtx context.Context, wg *sync.WaitGroup) {
 	subCtx, cancel := context.WithCancel(parentCtx)
 	entry := &clientSubEntry{cancel: cancel}
 	s.subMu.Lock()
@@ -204,8 +207,16 @@ func (s *clientSession) startShellSub(parentCtx context.Context) {
 	}
 	s.shellSub = entry
 	s.subMu.Unlock()
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		s.runShellSub(subCtx, entry)
+	}()
+}
+
+func (s *clientSession) runShellSub(subCtx context.Context, entry *clientSubEntry) {
 	defer func() {
-		cancel()
+		entry.cancel()
 		s.subMu.Lock()
 		if s.shellSub == entry {
 			s.shellSub = nil
@@ -261,17 +272,7 @@ func (s *clientSession) stopShellSub() {
 	s.subMu.Unlock()
 }
 
-func (s *clientSession) startSessionSub(parentCtx context.Context, env Envelope) {
-	var req subSessionStartReq
-	if err := json.Unmarshal(env.Payload, &req); err != nil {
-		_ = s.writeEnvelope(parentCtx, Envelope{
-			Type:  FrameSessionError,
-			ID:    env.ID,
-			Error: encodeRPCError(fmt.Errorf("%w: %w", domain.ErrBadRequest, err)),
-		})
-		return
-	}
-
+func (s *clientSession) startSessionSub(parentCtx context.Context, env Envelope, wg *sync.WaitGroup) {
 	subCtx, cancel := context.WithCancel(parentCtx)
 	entry := &clientSubEntry{cancel: cancel}
 	s.subMu.Lock()
@@ -285,14 +286,32 @@ func (s *clientSession) startSessionSub(parentCtx context.Context, env Envelope)
 	}
 	s.sessionSubs[env.ID] = entry
 	s.subMu.Unlock()
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		s.runSessionSub(subCtx, entry, env)
+	}()
+}
+
+func (s *clientSession) runSessionSub(subCtx context.Context, entry *clientSubEntry, env Envelope) {
 	defer func() {
-		cancel()
+		entry.cancel()
 		s.subMu.Lock()
 		if s.sessionSubs[env.ID] == entry {
 			delete(s.sessionSubs, env.ID)
 		}
 		s.subMu.Unlock()
 	}()
+
+	var req subSessionStartReq
+	if err := json.Unmarshal(env.Payload, &req); err != nil {
+		_ = s.writeEnvelope(subCtx, Envelope{
+			Type:  FrameSessionError,
+			ID:    env.ID,
+			Error: encodeRPCError(fmt.Errorf("%w: %w", domain.ErrBadRequest, err)),
+		})
+		return
+	}
 
 	sub, err := s.client.engine.SubscribeSession(subCtx, req.SessionID, req.AfterEpoch, req.AfterSeq)
 	if err != nil {

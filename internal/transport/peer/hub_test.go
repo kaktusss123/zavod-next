@@ -236,3 +236,49 @@ func TestHelloAckWriteFailureRestoresPreviousTunnel(t *testing.T) {
 		t.Fatalf("unexpected post-rollback snapshot: %+v", snap2)
 	}
 }
+
+func TestRevocationDetachesBothTunnelsBeforeAckFailureCanRollBack(t *testing.T) {
+	for _, revokeFirst := range []bool{false, true} {
+		hub := NewHub(HubConfig{})
+		prev := newPeerConn(hub, "mac", "", nil, domain.NodeInfo{NodeEpoch: "e1"})
+		next := newPeerConn(hub, "mac", "", nil, domain.NodeInfo{NodeEpoch: "e2"})
+		next.handshaking = true
+		next.previous = prev
+		hub.peers["mac"] = next
+		rollback := func() {
+			if published, _ := hub.finishHandshake(next, net.ErrClosed); published {
+				t.Fatal("failed hello.ack published the replacement")
+			}
+		}
+
+		if !revokeFirst {
+			rollback()
+		}
+		hub.mu.Lock()
+		hub.detachPeerLocked("mac")
+		hub.mu.Unlock()
+		if revokeFirst {
+			rollback()
+		}
+		if _, ok := hub.getPeer("mac"); ok || !prev.isClosed() {
+			t.Fatalf("revocation left previous tunnel live (revokeFirst=%t)", revokeFirst)
+		}
+	}
+}
+
+func TestReplacedTunnelCannotBroadcastOrOverwriteCachedEpoch(t *testing.T) {
+	hub := NewHub(HubConfig{})
+	old := newPeerConn(hub, "mac", "", nil, domain.NodeInfo{NodeEpoch: "e1"})
+	current := newPeerConn(hub, "mac", "", nil, domain.NodeInfo{NodeEpoch: "e2"})
+	hub.peers["mac"] = current
+	var published []string
+	hub.SubscribeHubEvents(func(event HubEvent) {
+		published = append(published, event.NodeEpoch)
+	})
+	current.handleIncoming(Envelope{Type: FrameShellSnapshot, Payload: json.RawMessage(`{"nodeEpoch":"e2"}`)})
+	old.handleIncoming(Envelope{Type: FrameShellSnapshot, Payload: json.RawMessage(`{"nodeEpoch":"e1"}`)})
+	old.handleIncoming(Envelope{Type: FrameShellDelta, Payload: json.RawMessage(`{"nodeEpoch":"e1"}`)})
+	if len(published) != 1 || published[0] != "e2" || hub.lastInfo["mac"].NodeEpoch != "e2" {
+		t.Fatalf("published epochs = %v; cached=%q", published, hub.lastInfo["mac"].NodeEpoch)
+	}
+}
