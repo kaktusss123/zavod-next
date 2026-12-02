@@ -1,0 +1,995 @@
+package engine_test
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"sort"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/kaktusss123/zavod-next/internal/domain"
+	"github.com/kaktusss123/zavod-next/internal/engine"
+)
+
+type mockStore struct {
+	mu sync.Mutex
+
+	meta         domain.NodeMeta
+	seq          int64
+	sessions     map[string]domain.Session
+	projects     map[string][]domain.ProjectRef
+	streams      map[string]domain.Stream
+	events       map[string][]domain.StreamEvent
+	queue        map[string][]domain.QueuedMessage
+	dialogs      map[string]domain.Dialog
+	receipts     map[string]domain.CommandReceipt
+	attempts     map[string]domain.DeliveryAttempt
+	leases       map[string]domain.RuntimeLease
+	launchSeq    int64
+	queuePosSeq  int64
+	onReadEvents func(sessionID string) // optional hook to inject concurrent publish during subscribe
+}
+
+func newMockStore(nodeID, epoch string) *mockStore {
+	return &mockStore{
+		meta:     domain.NodeMeta{NodeID: nodeID, NodeEpoch: epoch, CreatedAt: time.Now().UTC()},
+		sessions: make(map[string]domain.Session),
+		projects: make(map[string][]domain.ProjectRef),
+		streams:  make(map[string]domain.Stream),
+		events:   make(map[string][]domain.StreamEvent),
+		queue:    make(map[string][]domain.QueuedMessage),
+		dialogs:  make(map[string]domain.Dialog),
+		receipts: make(map[string]domain.CommandReceipt),
+		attempts: make(map[string]domain.DeliveryAttempt),
+		leases:   make(map[string]domain.RuntimeLease),
+	}
+}
+
+func (s *mockStore) nextSeqLocked() int64 {
+	s.seq++
+	return s.seq
+}
+
+func (s *mockStore) appendEventLocked(sessionID, streamID, turnID string, kind domain.StreamEventKind, payload any) domain.StreamEvent {
+	if streamID == "" || streamID == "root" {
+		streamID = sessionID + ":root"
+	}
+	raw, _ := json.Marshal(payload)
+	ev := domain.StreamEvent{
+		Seq:         s.nextSeqLocked(),
+		SessionID:   sessionID,
+		StreamID:    streamID,
+		TurnID:      turnID,
+		Kind:        kind,
+		PayloadJSON: raw,
+		CreatedAt:   time.Now().UTC(),
+	}
+	s.events[sessionID] = append(s.events[sessionID], ev)
+	return ev
+}
+
+func (s *mockStore) NodeMeta(context.Context) (domain.NodeMeta, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.meta, nil
+}
+
+func (s *mockStore) CreateSession(_ context.Context, cmd domain.CreateSessionCmd) (domain.CreateSessionResult, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if r, ok := s.receipts[cmd.CommandID]; ok {
+		if r.BodyHash != cmd.BodyHash {
+			return domain.CreateSessionResult{}, domain.ErrConflict
+		}
+		var sess domain.Session
+		_ = json.Unmarshal(r.ResultJSON, &sess)
+		return domain.CreateSessionResult{CommandID: cmd.CommandID, Created: false, Session: sess}, nil
+	}
+
+	now := time.Now().UTC()
+	sess := domain.Session{
+		ID:             cmd.SessionID,
+		Title:          cmd.Title,
+		Harness:        cmd.Harness,
+		WorkspaceDir:   cmd.WorkspaceDir,
+		ModelID:        cmd.ModelID,
+		ThinkingLevel:  cmd.ThinkingLevel,
+		PermissionMode: cmd.PermissionMode,
+		Status:         domain.SessionStatusIdle,
+		CreatedAt:      now,
+		UpdatedAt:      now,
+	}
+	s.sessions[sess.ID] = sess
+	s.projects[sess.ID] = append([]domain.ProjectRef(nil), cmd.Projects...)
+	s.streams[sess.ID+":root"] = domain.Stream{
+		ID:        sess.ID + ":root",
+		SessionID: sess.ID,
+		Role:      domain.StreamRoleRoot,
+		Harness:   sess.Harness,
+		Status:    domain.StreamStatusRunning,
+		StartedAt: now,
+	}
+	ev := s.appendEventLocked(sess.ID, "", "", domain.StreamEventKindSession, domain.SessionEventPayload{
+		Kind:    domain.StreamEventKindSession,
+		Action:  domain.SessionMutationUpdated,
+		Session: &sess,
+	})
+	raw, _ := json.Marshal(sess)
+	s.receipts[cmd.CommandID] = domain.CommandReceipt{
+		CommandID:  cmd.CommandID,
+		SessionID:  sess.ID,
+		Operation:  "create_session",
+		TargetID:   sess.ID,
+		BodyHash:   cmd.BodyHash,
+		ResultJSON: raw,
+		CreatedAt:  now,
+	}
+	return domain.CreateSessionResult{CommandID: cmd.CommandID, Created: true, Session: sess, Event: &ev}, nil
+}
+
+func (s *mockStore) GetSession(_ context.Context, sessionID string) (domain.Session, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	sess, ok := s.sessions[sessionID]
+	if !ok {
+		return domain.Session{}, domain.ErrNotFound
+	}
+	sess.HasUncertain = s.hasUncertainLocked(sessionID)
+	return sess, nil
+}
+
+func (s *mockStore) hasUncertainLocked(sessionID string) bool {
+	for _, a := range s.attempts {
+		if a.SessionID == sessionID && a.State == domain.DeliveryStateUncertain {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *mockStore) ListShellSnapshot(context.Context) (domain.ShellSnapshot, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	items := make([]domain.SessionSummary, 0, len(s.sessions))
+	for _, sess := range s.sessions {
+		pendingDialogs := 0
+		for _, d := range s.dialogs {
+			if d.SessionID == sess.ID && d.State == domain.DialogStatePending {
+				pendingDialogs++
+			}
+		}
+		items = append(items, domain.SessionSummary{
+			ID:                  sess.ID,
+			NodeID:              s.meta.NodeID,
+			Title:               sess.Title,
+			Harness:             sess.Harness,
+			Status:              sess.Status,
+			QueuePaused:         sess.QueuePaused,
+			HasUncertain:        s.hasUncertainLocked(sess.ID),
+			PendingDialogsCount: pendingDialogs,
+			QueuedCount:         len(s.queue[sess.ID]),
+			ArchivedAt:          sess.ArchivedAt,
+			CreatedAt:           sess.CreatedAt,
+			UpdatedAt:           sess.UpdatedAt,
+		})
+	}
+	sort.Slice(items, func(i, j int) bool { return items[i].ID < items[j].ID })
+	return domain.ShellSnapshot{NodeID: s.meta.NodeID, NodeEpoch: s.meta.NodeEpoch, Seq: s.seq, Items: items}, nil
+}
+
+func (s *mockStore) PatchSession(_ context.Context, cmd domain.PatchSessionCmd) (domain.Session, domain.StreamEvent, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	sess, ok := s.sessions[cmd.SessionID]
+	if !ok {
+		return domain.Session{}, domain.StreamEvent{}, domain.ErrNotFound
+	}
+	if cmd.Title != nil {
+		sess.Title = *cmd.Title
+	}
+	if cmd.ModelID != nil {
+		sess.ModelID = *cmd.ModelID
+	}
+	if cmd.ThinkingLevel != nil {
+		sess.ThinkingLevel = *cmd.ThinkingLevel
+	}
+	if cmd.PermissionMode != nil {
+		sess.PermissionMode = *cmd.PermissionMode
+	}
+	if cmd.Archived != nil {
+		if *cmd.Archived {
+			now := time.Now().UTC()
+			sess.ArchivedAt = &now
+		} else {
+			sess.ArchivedAt = nil
+		}
+	}
+	sess.UpdatedAt = time.Now().UTC()
+	s.sessions[sess.ID] = sess
+	ev := s.appendEventLocked(sess.ID, "", "", domain.StreamEventKindSession, domain.SessionEventPayload{
+		Kind: domain.StreamEventKindSession, Action: domain.SessionMutationUpdated, Session: &sess,
+	})
+	return sess, ev, nil
+}
+
+func (s *mockStore) UpdateSessionRuntime(_ context.Context, sessionID string, status domain.SessionStatus, nativeSessionID *string) (domain.Session, domain.StreamEvent, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	sess, ok := s.sessions[sessionID]
+	if !ok {
+		return domain.Session{}, domain.StreamEvent{}, domain.ErrNotFound
+	}
+	sess.Status = status
+	if nativeSessionID != nil {
+		sess.NativeSessionID = *nativeSessionID
+	}
+	sess.UpdatedAt = time.Now().UTC()
+	s.sessions[sessionID] = sess
+	ev := s.appendEventLocked(sessionID, "", "", domain.StreamEventKindSession, domain.SessionEventPayload{
+		Kind: domain.StreamEventKindSession, Action: domain.SessionMutationUpdated, Session: &sess,
+	})
+	return sess, ev, nil
+}
+
+func (s *mockStore) DeleteSession(_ context.Context, sessionID string) (domain.DeleteResult, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, ok := s.sessions[sessionID]; !ok {
+		return domain.DeleteResult{}, domain.ErrNotFound
+	}
+	delete(s.sessions, sessionID)
+	delete(s.projects, sessionID)
+	delete(s.events, sessionID)
+	delete(s.queue, sessionID)
+	delete(s.leases, sessionID)
+	for id, d := range s.dialogs {
+		if d.SessionID == sessionID {
+			delete(s.dialogs, id)
+		}
+	}
+	for id, a := range s.attempts {
+		if a.SessionID == sessionID {
+			delete(s.attempts, id)
+		}
+	}
+	return domain.DeleteResult{SessionID: sessionID, Deleted: true, Seq: s.nextSeqLocked()}, nil
+}
+
+func (s *mockStore) ReserveLaunch(_ context.Context, sessionID string) (domain.LaunchReservation, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	sess, ok := s.sessions[sessionID]
+	if !ok {
+		return domain.LaunchReservation{}, domain.ErrNotFound
+	}
+	s.launchSeq++
+	sess.ActiveLaunchID = s.launchSeq
+	s.sessions[sessionID] = sess
+	return domain.LaunchReservation{SessionID: sessionID, LaunchAttemptID: s.launchSeq}, nil
+}
+
+func (s *mockStore) RecordRuntimeLease(_ context.Context, res domain.LaunchReservation, lease domain.RuntimeLease) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	sess, ok := s.sessions[res.SessionID]
+	if !ok || sess.DeletedAt != nil || sess.ActiveLaunchID != res.LaunchAttemptID {
+		return false, nil
+	}
+	s.leases[res.SessionID] = lease
+	return true, nil
+}
+
+func (s *mockStore) RevokeLaunchAndPause(_ context.Context, sessionID string) (domain.StreamEvent, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	sess, ok := s.sessions[sessionID]
+	if !ok {
+		return domain.StreamEvent{}, domain.ErrNotFound
+	}
+	s.launchSeq++
+	sess.ActiveLaunchID = -s.launchSeq // revoked
+	sess.QueuePaused = true
+	sess.Status = domain.SessionStatusStopping
+	sess.UpdatedAt = time.Now().UTC()
+	s.sessions[sessionID] = sess
+	ev := s.appendEventLocked(sessionID, "", "", domain.StreamEventKindQueue, domain.QueueEventPayload{
+		Kind: domain.StreamEventKindQueue, Action: domain.QueueActionPaused, QueuePaused: true,
+	})
+	return ev, nil
+}
+
+func (s *mockStore) ClearRuntimeLease(_ context.Context, sessionID string, launchID int64) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if l, ok := s.leases[sessionID]; ok && (launchID == 0 || l.LaunchAttemptID == launchID) {
+		delete(s.leases, sessionID)
+	}
+	return nil
+}
+
+func (s *mockStore) ListStaleLeases(context.Context) ([]domain.RuntimeLease, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make([]domain.RuntimeLease, 0, len(s.leases))
+	for _, l := range s.leases {
+		out = append(out, l)
+	}
+	return out, nil
+}
+
+func (s *mockStore) LookupReceipt(_ context.Context, commandID, op, targetID, bodyHash string) (*domain.CommandReceipt, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	r, ok := s.receipts[commandID]
+	if !ok || (op != "" && r.Operation != op) || (targetID != "" && r.TargetID != targetID) {
+		return nil, nil
+	}
+	if r.BodyHash != bodyHash {
+		return nil, domain.ErrConflict
+	}
+	cp := r
+	return &cp, nil
+}
+
+func (s *mockStore) BeginDirectInput(_ context.Context, req domain.BeginDirectInputReq) (domain.DirectInputLease, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, ok := s.sessions[req.SessionID]; !ok {
+		return domain.DirectInputLease{}, domain.ErrNotFound
+	}
+	if r, ok := s.receipts[req.CommandID]; ok {
+		if r.BodyHash != req.BodyHash {
+			return domain.DirectInputLease{}, domain.ErrConflict
+		}
+		return domain.DirectInputLease{Replayed: true, Receipt: r}, nil
+	}
+	now := time.Now().UTC()
+	att := domain.DeliveryAttempt{
+		AttemptID:     req.AttemptID,
+		SessionID:     req.SessionID,
+		SourceKind:    domain.DeliverySourceInput,
+		SourceID:      req.CommandID,
+		SourceVersion: 1,
+		State:         domain.DeliveryStateDispatching,
+		CreatedAt:     now,
+	}
+	s.attempts[att.AttemptID] = att
+	ev := s.appendEventLocked(req.SessionID, req.StreamID, req.TurnID, domain.StreamEventKindMessage, domain.MessageEventPayload{
+		Kind: domain.StreamEventKindMessage, Role: "user", Text: req.Text,
+		Attachments: req.Attachments, DeliveryAttemptID: att.AttemptID, DeliveryState: att.State,
+	})
+	raw, _ := json.Marshal(map[string]any{"deliveryAttemptId": att.AttemptID, "deliveryState": att.State, "seq": ev.Seq})
+	rec := domain.CommandReceipt{
+		CommandID: req.CommandID, SessionID: req.SessionID, Operation: "direct_input",
+		TargetID: req.SessionID, BodyHash: req.BodyHash, ResultJSON: raw, CreatedAt: now,
+	}
+	s.receipts[req.CommandID] = rec
+	return domain.DirectInputLease{Replayed: false, Receipt: rec, Attempt: att, Event: &ev}, nil
+}
+
+func (s *mockStore) FinishDelivery(_ context.Context, attemptID string, state domain.DeliveryState, errCode string) (domain.StreamEvent, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	att, ok := s.attempts[attemptID]
+	if !ok {
+		return domain.StreamEvent{}, domain.ErrNotFound
+	}
+	now := time.Now().UTC()
+	att.State = state
+	att.ErrorCode = errCode
+	att.FinishedAt = &now
+	s.attempts[attemptID] = att
+
+	if att.SourceKind == domain.DeliverySourceQueue {
+		items := s.queue[att.SessionID]
+		sess := s.sessions[att.SessionID]
+		for i := range items {
+			if items[i].ID != att.SourceID {
+				continue
+			}
+			switch state {
+			case domain.DeliveryStateDelivered:
+				items = append(items[:i], items[i+1:]...)
+			case domain.DeliveryStateUncertain:
+				items[i].State = domain.QueuedMessageStateUncertain
+			case domain.DeliveryStateNotSent:
+				if sess.QueuePaused {
+					items[i].State = domain.QueuedMessageStatePaused
+				} else {
+					items[i].State = domain.QueuedMessageStateQueued
+				}
+			}
+			s.queue[att.SessionID] = items
+			break
+		}
+	}
+
+	ev := s.appendEventLocked(att.SessionID, "", "", domain.StreamEventKindTurn, domain.TurnEventPayload{
+		Kind: domain.StreamEventKindTurn, DeliveryAttemptID: attemptID, DeliveryState: state, ErrorCode: errCode,
+	})
+	return ev, nil
+}
+
+func (s *mockStore) MarkInflightUncertain(context.Context) (int64, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var count int64
+	for id, att := range s.attempts {
+		if att.State == domain.DeliveryStateDispatching {
+			att.State = domain.DeliveryStateUncertain
+			s.attempts[id] = att
+			count++
+		}
+	}
+	for sid, items := range s.queue {
+		for i := range items {
+			if items[i].State == domain.QueuedMessageStateDispatching {
+				items[i].State = domain.QueuedMessageStateUncertain
+				count++
+			}
+		}
+		s.queue[sid] = items
+	}
+	for id, d := range s.dialogs {
+		if d.State == domain.DialogStateAnswering {
+			d.State = domain.DialogStateUncertain
+			s.dialogs[id] = d
+			count++
+		}
+	}
+	for sid, sess := range s.sessions {
+		if sess.Status == domain.SessionStatusRunning || sess.Status == domain.SessionStatusStopping {
+			sess.Status = domain.SessionStatusInterrupted
+			s.sessions[sid] = sess
+		}
+	}
+	return count, nil
+}
+
+func (s *mockStore) EnqueueMessage(_ context.Context, cmd domain.EnqueueCmd) (domain.QueuedMessage, *domain.CommandReceipt, *domain.StreamEvent, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, ok := s.sessions[cmd.SessionID]; !ok {
+		return domain.QueuedMessage{}, nil, nil, domain.ErrNotFound
+	}
+	if r, ok := s.receipts[cmd.CommandID]; ok {
+		if r.BodyHash != cmd.BodyHash {
+			return domain.QueuedMessage{}, nil, nil, domain.ErrConflict
+		}
+		var orig domain.QueuedMessage
+		_ = json.Unmarshal(r.ResultJSON, &orig)
+		cp := r
+		return orig, &cp, nil, nil
+	}
+	now := time.Now().UTC()
+	s.queuePosSeq++
+	msg := domain.QueuedMessage{
+		ID: cmd.MessageID, SessionID: cmd.SessionID, Position: s.queuePosSeq,
+		IntakeCommandID: cmd.CommandID, Version: 1, Text: cmd.Text,
+		Attachments: cmd.Attachments, State: domain.QueuedMessageStateQueued,
+		CreatedAt: now, UpdatedAt: now,
+	}
+	s.queue[cmd.SessionID] = append(s.queue[cmd.SessionID], msg)
+	raw, _ := json.Marshal(msg)
+	rec := domain.CommandReceipt{
+		CommandID: cmd.CommandID, SessionID: cmd.SessionID, Operation: "enqueue",
+		TargetID: cmd.SessionID, BodyHash: cmd.BodyHash, ResultJSON: raw, CreatedAt: now,
+	}
+	s.receipts[cmd.CommandID] = rec
+	ev := s.appendEventLocked(cmd.SessionID, "", "", domain.StreamEventKindQueue, domain.QueueEventPayload{
+		Kind: domain.StreamEventKindQueue, Action: domain.QueueActionEnqueued,
+		QueuePaused: s.sessions[cmd.SessionID].QueuePaused, Message: &msg, MessageID: msg.ID,
+	})
+	return msg, &rec, &ev, nil
+}
+
+func (s *mockStore) UpdateQueuedMessage(_ context.Context, sessionID, msgID, text string) (domain.QueuedMessage, domain.StreamEvent, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	items := s.queue[sessionID]
+	for i := range items {
+		if items[i].ID == msgID {
+			items[i].Text = text
+			items[i].Version++
+			items[i].UpdatedAt = time.Now().UTC()
+			s.queue[sessionID] = items
+			msg := items[i]
+			ev := s.appendEventLocked(sessionID, "", "", domain.StreamEventKindQueue, domain.QueueEventPayload{
+				Kind: domain.StreamEventKindQueue, Action: domain.QueueActionUpdated,
+				QueuePaused: s.sessions[sessionID].QueuePaused, Message: &msg, MessageID: msg.ID,
+			})
+			return msg, ev, nil
+		}
+	}
+	return domain.QueuedMessage{}, domain.StreamEvent{}, domain.ErrNotFound
+}
+
+func (s *mockStore) DeleteQueuedMessage(_ context.Context, sessionID, msgID string) (domain.StreamEvent, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	items := s.queue[sessionID]
+	for i := range items {
+		if items[i].ID == msgID {
+			s.queue[sessionID] = append(items[:i], items[i+1:]...)
+			ev := s.appendEventLocked(sessionID, "", "", domain.StreamEventKindQueue, domain.QueueEventPayload{
+				Kind: domain.StreamEventKindQueue, Action: domain.QueueActionDeleted,
+				QueuePaused: s.sessions[sessionID].QueuePaused, MessageID: msgID,
+			})
+			return ev, nil
+		}
+	}
+	return domain.StreamEvent{}, domain.ErrNotFound
+}
+
+func (s *mockStore) SetQueuePaused(_ context.Context, sessionID string, paused bool) (domain.StreamEvent, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	sess, ok := s.sessions[sessionID]
+	if !ok {
+		return domain.StreamEvent{}, domain.ErrNotFound
+	}
+	sess.QueuePaused = paused
+	s.sessions[sessionID] = sess
+	if !paused {
+		items := s.queue[sessionID]
+		for i := range items {
+			if items[i].State == domain.QueuedMessageStatePaused {
+				items[i].State = domain.QueuedMessageStateQueued
+			}
+		}
+		s.queue[sessionID] = items
+	}
+	action := domain.QueueActionResumed
+	if paused {
+		action = domain.QueueActionPaused
+	}
+	ev := s.appendEventLocked(sessionID, "", "", domain.StreamEventKindQueue, domain.QueueEventPayload{
+		Kind: domain.StreamEventKindQueue, Action: action, QueuePaused: paused,
+	})
+	return ev, nil
+}
+
+func (s *mockStore) ClaimNextQueuedForDispatch(_ context.Context, sessionID string) (*domain.QueuedDispatchLease, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	sess, ok := s.sessions[sessionID]
+	if !ok {
+		return nil, domain.ErrNotFound
+	}
+	if sess.QueuePaused {
+		return nil, nil
+	}
+	items := s.queue[sessionID]
+	for i := range items {
+		if items[i].State != domain.QueuedMessageStateQueued {
+			continue
+		}
+		items[i].State = domain.QueuedMessageStateDispatching
+		s.queue[sessionID] = items
+		msg := items[i]
+		attID := "qatt-" + msg.ID
+		s.attempts[attID] = domain.DeliveryAttempt{
+			AttemptID: attID, SessionID: sessionID, SourceKind: domain.DeliverySourceQueue,
+			SourceID: msg.ID, SourceVersion: msg.Version, State: domain.DeliveryStateDispatching,
+			CreatedAt: time.Now().UTC(),
+		}
+		ev := s.appendEventLocked(sessionID, "", "", domain.StreamEventKindQueue, domain.QueueEventPayload{
+			Kind: domain.StreamEventKindQueue, Action: domain.QueueActionDispatched,
+			Message: &msg, MessageID: msg.ID,
+		})
+		return &domain.QueuedDispatchLease{Message: msg, AttemptID: attID, Event: ev}, nil
+	}
+	return nil, nil
+}
+
+func (s *mockStore) OpenDialog(_ context.Context, d domain.Dialog) (domain.StreamEvent, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.dialogs[d.RequestID] = d
+	ev := s.appendEventLocked(d.SessionID, d.StreamID, "", domain.StreamEventKindDialog, domain.DialogEventPayload{
+		Kind: domain.StreamEventKindDialog, Dialog: d,
+	})
+	return ev, nil
+}
+
+func (s *mockStore) BeginDialogAnswer(_ context.Context, req domain.BeginDialogAnswerReq) (domain.DialogAnswerLease, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if r, ok := s.receipts[req.CommandID]; ok {
+		if r.BodyHash != req.BodyHash {
+			return domain.DialogAnswerLease{}, domain.ErrConflict
+		}
+		d := s.dialogs[req.RequestID]
+		return domain.DialogAnswerLease{Replayed: true, Receipt: r, Dialog: d}, nil
+	}
+	d, ok := s.dialogs[req.RequestID]
+	if !ok || d.SessionID != req.SessionID {
+		return domain.DialogAnswerLease{}, domain.ErrNotFound
+	}
+	if d.State != domain.DialogStatePending {
+		return domain.DialogAnswerLease{}, domain.ErrConflict
+	}
+	now := time.Now().UTC()
+	d.State = domain.DialogStateAnswering
+	d.AnswerJSON = req.AnswerJSON
+	s.dialogs[req.RequestID] = d
+	att := domain.DeliveryAttempt{
+		AttemptID: req.AttemptID, SessionID: req.SessionID, SourceKind: domain.DeliverySourceDialog,
+		SourceID: req.RequestID, SourceVersion: 1, State: domain.DeliveryStateDispatching, CreatedAt: now,
+	}
+	s.attempts[att.AttemptID] = att
+	raw, _ := json.Marshal(map[string]any{"state": d.State, "deliveryAttemptId": att.AttemptID, "deliveryState": att.State})
+	rec := domain.CommandReceipt{
+		CommandID: req.CommandID, SessionID: req.SessionID, Operation: "respond_dialog",
+		TargetID: req.RequestID, BodyHash: req.BodyHash, ResultJSON: raw, CreatedAt: now,
+	}
+	s.receipts[req.CommandID] = rec
+	ev := s.appendEventLocked(req.SessionID, d.StreamID, "", domain.StreamEventKindDialog, domain.DialogEventPayload{
+		Kind: domain.StreamEventKindDialog, Dialog: d,
+	})
+	return domain.DialogAnswerLease{Replayed: false, Receipt: rec, Dialog: d, Attempt: att, Event: &ev}, nil
+}
+
+func (s *mockStore) FinishDialogAnswer(_ context.Context, requestID, attemptID string, state domain.DialogState, errCode string) (domain.StreamEvent, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	d, ok := s.dialogs[requestID]
+	if !ok {
+		return domain.StreamEvent{}, domain.ErrNotFound
+	}
+	now := time.Now().UTC()
+	d.State = state
+	d.ResolvedAt = &now
+	s.dialogs[requestID] = d
+	if att, ok := s.attempts[attemptID]; ok {
+		att.ErrorCode = errCode
+		switch state {
+		case domain.DialogStateAnswered:
+			att.State = domain.DeliveryStateDelivered
+		case domain.DialogStateFailed:
+			att.State = domain.DeliveryStateNotSent
+		default:
+			att.State = domain.DeliveryStateUncertain
+		}
+		att.FinishedAt = &now
+		s.attempts[attemptID] = att
+	}
+	ev := s.appendEventLocked(d.SessionID, d.StreamID, "", domain.StreamEventKindDialog, domain.DialogEventPayload{
+		Kind: domain.StreamEventKindDialog, Dialog: d,
+	})
+	return ev, nil
+}
+
+func (s *mockStore) CancelDialog(_ context.Context, requestID string) (domain.StreamEvent, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	d, ok := s.dialogs[requestID]
+	if !ok {
+		return domain.StreamEvent{}, domain.ErrNotFound
+	}
+	now := time.Now().UTC()
+	d.State = domain.DialogStateCancelled
+	d.ResolvedAt = &now
+	s.dialogs[requestID] = d
+	ev := s.appendEventLocked(d.SessionID, d.StreamID, "", domain.StreamEventKindDialog, domain.DialogEventPayload{
+		Kind: domain.StreamEventKindDialog, Dialog: d,
+	})
+	return ev, nil
+}
+
+func (s *mockStore) UpsertStream(_ context.Context, st domain.Stream) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.streams[st.ID] = st
+	return nil
+}
+
+func (s *mockStore) AppendEvents(_ context.Context, sessionID string, events []domain.NewStreamEvent) ([]domain.StreamEvent, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, ok := s.sessions[sessionID]; !ok {
+		return nil, domain.ErrNotFound
+	}
+	out := make([]domain.StreamEvent, 0, len(events))
+	for _, ne := range events {
+		streamID := ne.StreamID
+		if streamID == "" || streamID == "root" {
+			streamID = sessionID + ":root"
+		}
+		ev := domain.StreamEvent{
+			Seq:         s.nextSeqLocked(),
+			SessionID:   sessionID,
+			StreamID:    streamID,
+			TurnID:      ne.TurnID,
+			Kind:        ne.Kind,
+			PayloadJSON: ne.PayloadJSON,
+			CreatedAt:   ne.CreatedAt,
+		}
+		s.events[sessionID] = append(s.events[sessionID], ev)
+		out = append(out, ev)
+	}
+	return out, nil
+}
+
+func (s *mockStore) ReadSessionSnapshot(_ context.Context, sessionID string) (domain.SessionSnapshot, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	sess, ok := s.sessions[sessionID]
+	if !ok {
+		return domain.SessionSnapshot{}, domain.ErrNotFound
+	}
+	var streams []domain.Stream
+	for _, st := range s.streams {
+		if st.SessionID == sessionID {
+			streams = append(streams, st)
+		}
+	}
+	var dialogs []domain.Dialog
+	for _, d := range s.dialogs {
+		if d.SessionID == sessionID {
+			dialogs = append(dialogs, d)
+		}
+	}
+	return domain.SessionSnapshot{
+		NodeID:    s.meta.NodeID,
+		NodeEpoch: s.meta.NodeEpoch,
+		Seq:       s.seq,
+		Session:   sess,
+		Streams:   streams,
+		Events:    append([]domain.StreamEvent(nil), s.events[sessionID]...),
+		Queue:     append([]domain.QueuedMessage(nil), s.queue[sessionID]...),
+		Dialogs:   dialogs,
+		Projects:  append([]domain.ProjectRef(nil), s.projects[sessionID]...),
+	}, nil
+}
+
+func (s *mockStore) ReadEventsAfter(_ context.Context, sessionID string, afterSeq int64, limit int) ([]domain.StreamEvent, bool, error) {
+	s.mu.Lock()
+	hook := s.onReadEvents
+	s.mu.Unlock()
+	if hook != nil {
+		hook(sessionID)
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, ok := s.sessions[sessionID]; !ok {
+		return nil, false, domain.ErrNotFound
+	}
+	var filtered []domain.StreamEvent
+	for _, ev := range s.events[sessionID] {
+		if ev.Seq > afterSeq {
+			filtered = append(filtered, ev)
+		}
+	}
+	if limit > 0 && len(filtered) > limit {
+		return filtered[:limit], true, nil
+	}
+	return filtered, false, nil
+}
+
+func (s *mockStore) AttachProject(_ context.Context, sessionID string, p domain.ProjectRef) (domain.ProjectRef, domain.StreamEvent, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, ok := s.sessions[sessionID]; !ok {
+		return domain.ProjectRef{}, domain.StreamEvent{}, domain.ErrNotFound
+	}
+	s.projects[sessionID] = append(s.projects[sessionID], p)
+	ev := s.appendEventLocked(sessionID, "", "", domain.StreamEventKindSession, domain.SessionEventPayload{
+		Kind: domain.StreamEventKindSession, Action: domain.SessionMutationProjectAttached, Project: &p, ProjectName: p.Name,
+	})
+	return p, ev, nil
+}
+
+func (s *mockStore) DetachProject(_ context.Context, sessionID, projectName string) (domain.StreamEvent, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, ok := s.sessions[sessionID]; !ok {
+		return domain.StreamEvent{}, domain.ErrNotFound
+	}
+	projs := s.projects[sessionID]
+	for i := range projs {
+		if projs[i].Name == projectName {
+			s.projects[sessionID] = append(projs[:i], projs[i+1:]...)
+			ev := s.appendEventLocked(sessionID, "", "", domain.StreamEventKindSession, domain.SessionEventPayload{
+				Kind: domain.StreamEventKindSession, Action: domain.SessionMutationProjectDetached, ProjectName: projectName,
+			})
+			return ev, nil
+		}
+	}
+	return domain.StreamEvent{}, domain.ErrNotFound
+}
+
+func (s *mockStore) ListProjects(_ context.Context, sessionID string) ([]domain.ProjectRef, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]domain.ProjectRef(nil), s.projects[sessionID]...), nil
+}
+
+// --- Mock Driver & Session ---
+
+type mockDriver struct {
+	name    string
+	caps    domain.Capabilities
+	onStart func(ctx context.Context, spec domain.LaunchSpec, onSpawned func(domain.RuntimeLease) error, sink domain.DriverEventSink) (domain.DriverSession, error)
+}
+
+func (d *mockDriver) Name() string { return d.name }
+func (d *mockDriver) Capabilities(context.Context) (domain.Capabilities, error) {
+	return d.caps, nil
+}
+func (d *mockDriver) Start(ctx context.Context, spec domain.LaunchSpec, onSpawned func(domain.RuntimeLease) error, sink domain.DriverEventSink) (domain.DriverSession, error) {
+	return d.onStart(ctx, spec, onSpawned, sink)
+}
+
+type mockDriverSession struct {
+	pid        int
+	pgid       int
+	nativeID   string
+	sink       domain.DriverEventSink
+	stdinWrite atomic.Int32
+	closeCalls atomic.Int32
+	stopCalls  atomic.Int32
+
+	mu            sync.Mutex
+	sentInputs    []string
+	steeredInputs []string
+	dialogAnswers map[string][]byte
+
+	sendHook   func(ctx context.Context, input domain.TurnInput, guard domain.DeliveryGuard) domain.DeliveryOutcome
+	steerHook  func(ctx context.Context, input domain.TurnInput, guard domain.DeliveryGuard) domain.DeliveryOutcome
+	dialogHook func(ctx context.Context, requestID string, answer []byte, guard domain.DeliveryGuard) domain.DeliveryOutcome
+	stopHook   func(ctx context.Context) error
+	closeHook  func(ctx context.Context) error
+}
+
+func newMockDriverSession(pid int, nativeID string, sink domain.DriverEventSink) *mockDriverSession {
+	return &mockDriverSession{
+		pid:           pid,
+		pgid:          pid,
+		nativeID:      nativeID,
+		sink:          sink,
+		dialogAnswers: make(map[string][]byte),
+	}
+}
+
+func (m *mockDriverSession) PID() int                { return m.pid }
+func (m *mockDriverSession) PGID() int               { return m.pgid }
+func (m *mockDriverSession) NativeSessionID() string { return m.nativeID }
+
+func (m *mockDriverSession) SendInput(ctx context.Context, input domain.TurnInput, guard domain.DeliveryGuard) domain.DeliveryOutcome {
+	if m.sendHook != nil {
+		return m.sendHook(ctx, input, guard)
+	}
+	if guard.BeforeWrite != nil {
+		if err := guard.BeforeWrite(); err != nil {
+			return domain.DeliveryOutcome{State: domain.DeliveryStateNotSent, ErrorCode: "before_write_rejected", Err: err}
+		}
+	}
+	m.stdinWrite.Add(1)
+	m.mu.Lock()
+	m.sentInputs = append(m.sentInputs, input.Text)
+	m.mu.Unlock()
+	return domain.DeliveryOutcome{State: domain.DeliveryStateDelivered}
+}
+
+func (m *mockDriverSession) Steer(ctx context.Context, input domain.TurnInput, guard domain.DeliveryGuard) domain.DeliveryOutcome {
+	if m.steerHook != nil {
+		return m.steerHook(ctx, input, guard)
+	}
+	if guard.BeforeWrite != nil {
+		if err := guard.BeforeWrite(); err != nil {
+			return domain.DeliveryOutcome{State: domain.DeliveryStateNotSent, Err: err}
+		}
+	}
+	m.stdinWrite.Add(1)
+	m.mu.Lock()
+	m.steeredInputs = append(m.steeredInputs, input.Text)
+	m.mu.Unlock()
+	return domain.DeliveryOutcome{State: domain.DeliveryStateDelivered}
+}
+
+func (m *mockDriverSession) RespondDialog(ctx context.Context, requestID string, answer []byte, guard domain.DeliveryGuard) domain.DeliveryOutcome {
+	if m.dialogHook != nil {
+		return m.dialogHook(ctx, requestID, answer, guard)
+	}
+	if guard.BeforeWrite != nil {
+		if err := guard.BeforeWrite(); err != nil {
+			return domain.DeliveryOutcome{State: domain.DeliveryStateNotSent, Err: err}
+		}
+	}
+	m.stdinWrite.Add(1)
+	m.mu.Lock()
+	m.dialogAnswers[requestID] = append([]byte(nil), answer...)
+	m.mu.Unlock()
+	return domain.DeliveryOutcome{State: domain.DeliveryStateDelivered}
+}
+
+func (m *mockDriverSession) StopTurn(ctx context.Context) error {
+	m.stopCalls.Add(1)
+	if m.stopHook != nil {
+		return m.stopHook(ctx)
+	}
+	return nil
+}
+
+func (m *mockDriverSession) Close(ctx context.Context) error {
+	m.closeCalls.Add(1)
+	if m.closeHook != nil {
+		return m.closeHook(ctx)
+	}
+	return nil
+}
+
+// --- Mock Workspace & ProcessKiller ---
+
+type mockWorkspace struct {
+	mu           sync.Mutex
+	manifestSync int
+	lastSynced   []domain.ProjectRef
+}
+
+func (w *mockWorkspace) EnsureSessionDir(sessionID string) (string, error) {
+	return "/tmp/zavod-test/" + sessionID, nil
+}
+func (w *mockWorkspace) SyncAgentManifest(_ string, projects []domain.ProjectRef) error {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.manifestSync++
+	w.lastSynced = append([]domain.ProjectRef(nil), projects...)
+	return nil
+}
+func (w *mockWorkspace) CanonicalizeProject(rawPath string) (domain.ProjectRef, error) {
+	if rawPath == "" {
+		return domain.ProjectRef{}, domain.ErrBadRequest
+	}
+	name := rawPath
+	for i := len(rawPath) - 1; i >= 0; i-- {
+		if rawPath[i] == '/' {
+			name = rawPath[i+1:]
+			break
+		}
+	}
+	return domain.ProjectRef{Name: name, CanonicalPath: rawPath, Kind: domain.ProjectKindRepo, AddedAt: time.Now().UTC()}, nil
+}
+func (w *mockWorkspace) InspectWorkspace(_ context.Context, projects []domain.ProjectRef) (domain.WorkspaceView, error) {
+	statuses := make([]domain.WorkspaceProjectStatus, 0, len(projects))
+	for _, p := range projects {
+		statuses = append(statuses, domain.WorkspaceProjectStatus{Project: p, Branch: "main"})
+	}
+	return domain.WorkspaceView{Projects: statuses}, nil
+}
+func (w *mockWorkspace) LocalDiff(context.Context, []domain.ProjectRef, domain.DiffOpts) (domain.WorkspaceDiff, error) {
+	return domain.WorkspaceDiff{}, nil
+}
+func (w *mockWorkspace) ReadAuthorizedFile(_ context.Context, _ string, _ []domain.ProjectRef, reqPath string) (domain.FileContent, error) {
+	return domain.FileContent{Path: reqPath, Content: "hello"}, nil
+}
+func (w *mockWorkspace) SaveUpload(_ context.Context, _, filename, mimeType string, content io.Reader) (domain.AttachmentRef, error) {
+	data, err := io.ReadAll(content)
+	if err != nil {
+		return domain.AttachmentRef{}, err
+	}
+	return domain.AttachmentRef{ID: "att-1", Name: filename, RelativePath: "uploads/" + filename, MimeType: mimeType, SizeBytes: int64(len(data))}, nil
+}
+
+type mockKiller struct {
+	mu     sync.Mutex
+	killed []domain.RuntimeLease
+	err    error
+}
+
+var _ engine.ProcessKiller = (*mockKiller)(nil)
+
+func (k *mockKiller) KillProcessGroup(_ context.Context, lease domain.RuntimeLease) error {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	k.killed = append(k.killed, lease)
+	return k.err
+}
+
+var errInjectedCrash = errors.New("injected failpoint crash")
