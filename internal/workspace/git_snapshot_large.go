@@ -4,8 +4,10 @@ package workspace
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"strconv"
 	"strings"
@@ -50,32 +52,20 @@ func (s *gitSnapshot) largeTrackedUsesRawBytes(gitBin, name string) (bool, error
 
 func (s *gitSnapshot) classifyLargeTracked(gitBin string, file *os.File, before *unix.Stat_t, dst string, entry snapshotIndexEntry) error {
 	ctx := s.copier.ctx
-	sizeCmd := s.command(ctx, gitBin, []string{"cat-file", "-s", entry.oid})
-	sizeCmd.Env = append(sizeCmd.Env, "GIT_NO_REPLACE_OBJECTS=1")
-	out, err := snapshotGitOutput(sizeCmd, false)
+	oldSize, delta, err := s.indexedBlobInfo(gitBin, entry)
 	if err != nil {
-		return errors.Join(ctx.Err(), err)
-	}
-	oldSize, err := strconv.ParseInt(strings.TrimSpace(string(out)), 10, 64)
-	if err != nil || oldSize < 0 {
-		return fmt.Errorf("read Git blob size for %q: invalid size %q", entry.name, out)
+		return err
 	}
 	changed := oldSize != before.Size
 	if !changed {
-		// Without conversion, Git's raw blob hash is the same
-		// comparison used by the private worktree. Only files
-		// whose sizes still match need to be read, under the Git deadline.
-		hashCmd := s.command(ctx, gitBin, []string{"hash-object", "--no-filters", "--stdin"})
-		hashCmd.Stdin = file
-		out, err := snapshotGitOutput(hashCmd, false)
+		if delta {
+			changed, err = s.largeTrackedHashChanged(gitBin, file, entry)
+		} else {
+			changed, err = s.largeTrackedContentChanged(gitBin, file, oldSize, entry.oid)
+		}
 		if err != nil {
-			return errors.Join(ctx.Err(), err)
+			return err
 		}
-		oid := strings.TrimSpace(string(out))
-		if !gitObjectID(oid) || len(oid) != len(entry.oid) {
-			return fmt.Errorf("read Git blob hash for %q: invalid hash %q", entry.name, out)
-		}
-		changed = oid != entry.oid
 	}
 	if !changed && entry.executableChanged(before) {
 		out, err := snapshotGitOutput(s.command(ctx, gitBin, []string{"config", "--type=bool", "--get", "core.filemode"}), true)
@@ -114,4 +104,96 @@ func (s *gitSnapshot) classifyLargeTracked(gitBin string, file *os.File, before 
 	}
 	s.largeTracked[entry.name] = true
 	return nil
+}
+
+// Query the delta base along with the size. Git streams loose and packed
+// non-delta blobs, but may inflate a delta blob in full before writing it.
+func (s *gitSnapshot) indexedBlobInfo(gitBin string, entry snapshotIndexEntry) (int64, bool, error) {
+	ctx := s.copier.ctx
+	cmd := s.command(ctx, gitBin, []string{"cat-file", "--batch-check=%(objecttype) %(objectsize) %(deltabase)"})
+	cmd.Env = append(cmd.Env, "GIT_NO_REPLACE_OBJECTS=1")
+	cmd.Stdin = strings.NewReader(entry.oid + "\n")
+	out, err := snapshotGitOutput(cmd, false)
+	if err != nil {
+		return 0, false, errors.Join(ctx.Err(), err)
+	}
+	fields := strings.Fields(string(out))
+	if len(fields) != 3 || fields[0] != "blob" || !gitObjectID(fields[2]) || len(fields[2]) != len(entry.oid) {
+		return 0, false, fmt.Errorf("read index blob metadata for %q: invalid blob metadata %q", entry.name, out)
+	}
+	size, err := strconv.ParseInt(fields[1], 10, 64)
+	if err != nil || size < 0 {
+		return 0, false, fmt.Errorf("read index blob metadata for %q: invalid blob size %q", entry.name, fields[1])
+	}
+	return size, strings.Trim(fields[2], "0") != "", nil
+}
+
+func (s *gitSnapshot) largeTrackedHashChanged(gitBin string, file *os.File, entry snapshotIndexEntry) (bool, error) {
+	ctx := s.copier.ctx
+	cmd := s.command(ctx, gitBin, []string{"-c", "core.bigFileThreshold=1", "hash-object", "--no-filters", "--stdin"})
+	cmd.Stdin = file
+	out, err := snapshotGitOutput(cmd, false)
+	if err != nil {
+		return false, errors.Join(ctx.Err(), err)
+	}
+	oid := strings.TrimSpace(string(out))
+	if !gitObjectID(oid) || len(oid) != len(entry.oid) {
+		return false, fmt.Errorf("read Git blob hash for %q: invalid hash %q", entry.name, out)
+	}
+	return oid != entry.oid, nil
+}
+
+func (s *gitSnapshot) largeTrackedContentChanged(gitBin string, file *os.File, size int64, oid string) (bool, error) {
+	ctx := s.copier.ctx
+	cmdCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	cmd := s.command(cmdCtx, gitBin, []string{"-c", "core.bigFileThreshold=1", "cat-file", "blob", oid})
+	cmd.Env = append(cmd.Env, "GIT_NO_REPLACE_OBJECTS=1")
+	stderr := &limitedWriter{limit: maxGitStderrBytes}
+	cmd.Stderr = stderr
+	old, err := cmd.StdoutPipe()
+	if err != nil {
+		return false, err
+	}
+	defer func() { _ = old.Close() }()
+	if err := cmd.Start(); err != nil {
+		return false, err
+	}
+	changed, err := compareBlobContents(ctx, old, file, size)
+	if changed || err != nil {
+		cancel()
+		_ = old.Close()
+	}
+	waitErr := cmd.Wait()
+	if ctx.Err() != nil {
+		return false, ctx.Err()
+	}
+	if err != nil || (!changed && waitErr != nil) {
+		return false, fmt.Errorf("compare Git blob %s: %w: %s", oid, errors.Join(err, waitErr), strings.TrimSpace(stderr.buf.String()))
+	}
+	return changed, nil
+}
+
+func compareBlobContents(ctx context.Context, old, current io.Reader, left int64) (bool, error) {
+	var oldBuf, currentBuf [32 << 10]byte
+	for left > 0 {
+		if err := ctx.Err(); err != nil {
+			return false, err
+		}
+		chunk := min(left, int64(len(oldBuf)))
+		if _, err := io.ReadFull(current, currentBuf[:chunk]); err != nil {
+			return false, err
+		}
+		if _, err := io.ReadFull(old, oldBuf[:chunk]); err != nil {
+			return false, err
+		}
+		if !bytes.Equal(oldBuf[:chunk], currentBuf[:chunk]) {
+			return true, nil
+		}
+		left -= chunk
+	}
+	if _, err := io.ReadFull(old, oldBuf[:1]); !errors.Is(err, io.EOF) {
+		return false, errors.Join(errors.New("unexpected data after Git blob contents"), err)
+	}
+	return false, nil
 }
