@@ -20,3 +20,7 @@ func cloneGitSnapshotFile(src *os.File, dst string, info os.FileInfo) (bool, err
 	}
 	return err == nil, err
 }
+
+// Darwin's /dev/fd duplicates the file description and shares its offset.
+// Keep using private clones or copies for native Git to open independently.
+func snapshotPackFDDir() string { return "" }

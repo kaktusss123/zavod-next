@@ -35,6 +35,7 @@ func (s *gitSnapshot) prepare(ctx context.Context, gitBin string, vp *verifiedPr
 		if source == nil {
 			source = vp.gitDirFile
 		}
+		s.copier.packFDDir = snapshotPackFDDir()
 		if err := s.copier.copyEntry(int(source.Fd()), "objects", filepath.Join(s.objectDir(), "objects"), "objects", objectGitEntry); err != nil {
 			return fmt.Errorf("snapshot Git object store: %w", err)
 		}
@@ -45,7 +46,7 @@ func (s *gitSnapshot) prepare(ctx context.Context, gitBin string, vp *verifiedPr
 		for n, arg := range args {
 			if arg == "--" {
 				for _, name := range args[n+1:] {
-					if err := s.copyTrackedPath(vp.workTreeFile, name, true); err != nil {
+					if err := s.copyTrackedPath(vp.workTreeFile, name, nil, true); err != nil {
 						return fmt.Errorf("snapshot Git attributes: %w", err)
 					}
 				}
@@ -70,22 +71,26 @@ func (s *gitSnapshot) prepare(ctx context.Context, gitBin string, vp *verifiedPr
 }
 
 func (s *gitSnapshot) copyTracked(ctx context.Context, gitBin string, source *os.File) error {
-	raw, err := snapshotGitOutput(s.command(ctx, gitBin, []string{"ls-files", "--stage", "-z"}), false)
+	entries, err := s.indexEntries(ctx, gitBin)
 	if err != nil {
 		return err
 	}
+	// Git can read a tracked .gitattributes from the index if it is absent
+	// from the working tree. In that case the stat cache proves nothing
+	// about conversion under the snapshot's attributes.
+	for _, entry := range entries {
+		if strings.EqualFold(path.Base(entry.name), ".gitattributes") {
+			s.useIndexStat = false
+			break
+		}
+	}
 	s.gitlinks = make(map[string]bool)
+	s.cleanTracked = make(map[string]bool)
+	var clean []string
 	lastPath := ""
-	for record := range bytes.SplitSeq(raw, []byte{0}) {
-		if len(record) == 0 {
-			continue
-		}
-		head, value, ok := bytes.Cut(record, []byte{'	'})
-		if !ok {
-			return fmt.Errorf("%w: invalid Git index entry", domain.ErrForbidden)
-		}
-		name := string(value)
-		if bytes.HasPrefix(head, []byte("160000 ")) {
+	for _, entry := range entries {
+		name := entry.name
+		if entry.mode == "160000" {
 			s.gitlinks[name] = true
 		}
 		if name == lastPath {
@@ -95,14 +100,17 @@ func (s *gitSnapshot) copyTracked(ctx context.Context, gitBin string, source *os
 		if err := s.copier.countEntry(); err != nil {
 			return err
 		}
-		if err := s.copyTrackedPath(source, name, false); err != nil {
+		if err := s.copyTrackedPath(source, name, &entry, false); err != nil {
 			return err
 		}
+		if s.cleanTracked[name] {
+			clean = append(clean, name)
+		}
 	}
-	return nil
+	return s.skipCleanEntries(ctx, gitBin, clean)
 }
 
-func (s *gitSnapshot) copyTrackedPath(source *os.File, name string, attributesOnly bool) error {
+func (s *gitSnapshot) copyTrackedPath(source *os.File, name string, entry *snapshotIndexEntry, attributesOnly bool) error {
 	if !validSnapshotPath(name) {
 		return fmt.Errorf("%w: invalid Git work tree entry", domain.ErrForbidden)
 	}
@@ -113,11 +121,14 @@ func (s *gitSnapshot) copyTrackedPath(source *os.File, name string, attributesOn
 		}
 	}()
 	dst := s.workTree
+	useIndexStat := s.useIndexStat && entry != nil && entry.stat.ino != 0 && !strings.EqualFold(path.Base(name), ".gitignore")
 	if parent := path.Dir(name); parent != "." {
 		for component := range strings.SplitSeq(parent, "/") {
-			if err := s.copyAttributes(dir, dst); err != nil {
+			hasAttributes, err := s.copyAttributes(dir, dst)
+			if err != nil {
 				return err
 			}
+			useIndexStat = useIndexStat && !hasAttributes
 			next, err := openSnapshotDirAt(dir, component)
 			if snapshotPathMissing(err) {
 				return nil
@@ -132,27 +143,41 @@ func (s *gitSnapshot) copyTrackedPath(source *os.File, name string, attributesOn
 			dst = filepath.Join(dst, component)
 		}
 	}
-	if err := s.copyAttributes(dir, dst); err != nil {
+	hasAttributes, err := s.copyAttributes(dir, dst)
+	if err != nil || attributesOnly {
 		return err
 	}
-	if attributesOnly {
+	if useIndexStat && !hasAttributes && s.isCleanTracked(dir, path.Base(name), *entry) {
+		s.cleanTracked[name] = true
 		return nil
 	}
 	return s.copier.copyWorkFile(dir, path.Base(name), dst, true)
 }
 
-func (s *gitSnapshot) copyAttributes(dir *os.File, dst string) error {
-	if s.attributes[dst] {
-		return nil
+func (s *gitSnapshot) isCleanTracked(dir *os.File, leaf string, entry snapshotIndexEntry) bool {
+	fd, err := unix.Openat(int(dir.Fd()), leaf, unix.O_RDONLY|unix.O_NONBLOCK|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return false
+	}
+	defer func() { _ = unix.Close(fd) }()
+	var st unix.Stat_t
+	return unix.Fstat(fd, &st) == nil && entry.matches(&st, s.copier.indexTime)
+}
+
+func (s *gitSnapshot) copyAttributes(dir *os.File, dst string) (bool, error) {
+	if exists, done := s.attributes[dst]; done {
+		return exists, nil
 	}
 	if err := makeSnapshotDir(dst); err != nil {
-		return err
+		return false, err
 	}
 	if err := s.copier.copyWorkFile(dir, ".gitattributes", dst, false); err != nil {
-		return err
+		return false, err
 	}
-	s.attributes[dst] = true
-	return nil
+	_, err := os.Lstat(filepath.Join(dst, ".gitattributes"))
+	exists := !errors.Is(err, os.ErrNotExist)
+	s.attributes[dst] = exists
+	return exists, nil
 }
 
 func (s *gitSnapshot) markUntracked(ctx context.Context, gitBin string, source *os.File) error {
@@ -230,6 +255,9 @@ func (s *gitSnapshot) markUntrackedDir(source *os.File, name string, children *[
 				if !s.gitlinks[child] {
 					*children = append(*children, child+"/")
 				}
+				continue
+			}
+			if s.cleanTracked[path.Join(name, entry.Name())] {
 				continue
 			}
 			dest := filepath.Join(dst, entry.Name())
