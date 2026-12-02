@@ -1,0 +1,154 @@
+package transport
+
+import (
+	"context"
+	"fmt"
+	"io/fs"
+	"log/slog"
+	"net/http"
+	"time"
+
+	"github.com/go-chi/chi/v5"
+
+	"github.com/kaktusss123/zavod-next/internal/domain"
+	"github.com/kaktusss123/zavod-next/internal/transport/auth"
+	httpapi "github.com/kaktusss123/zavod-next/internal/transport/http"
+	"github.com/kaktusss123/zavod-next/internal/transport/peer"
+	"github.com/kaktusss123/zavod-next/internal/transport/ws"
+)
+
+// Config configures the complete transport server (HTTP REST, browser WS, Peer Hub tunnel, Auth, and SPA).
+type Config struct {
+	Engine           domain.EngineService
+	AuthStore        domain.AuthPeerStore
+	StaticFS         fs.FS
+	TrustedLAN       bool
+	CookieName       string
+	CookieMaxAge     time.Duration
+	CookieSecure     bool
+	MaxUploadBytes   int64
+	WSSendBufferSize int
+	WSWriteTimeout   time.Duration
+	PeerWriteTimeout time.Duration
+	PeerRPCTimeout   time.Duration
+	PeerPingInterval time.Duration
+	Logger           *slog.Logger
+}
+
+// Server owns the assembled HTTP router, Auth service, Peer Hub, and browser WS handler.
+type Server struct {
+	Router  chi.Router
+	Auth    *auth.Service
+	PeerHub *peer.Hub
+	WS      *ws.Handler
+}
+
+// NewServer builds the complete transport router ready to pass to http.Server.
+func NewServer(cfg Config) (*Server, error) {
+	if cfg.Engine == nil {
+		return nil, fmt.Errorf("%w: engine is required", domain.ErrBadRequest)
+	}
+	logger := cfg.Logger
+	if logger == nil {
+		logger = slog.Default()
+	}
+
+	localNodeIDFn := func(ctx context.Context) (string, error) {
+		info, err := cfg.Engine.NodeInfo(ctx)
+		if err != nil {
+			return "", err
+		}
+		return info.NodeID, nil
+	}
+
+	authSvc := auth.NewService(auth.Config{
+		Store:        cfg.AuthStore,
+		TrustedLAN:   cfg.TrustedLAN,
+		CookieName:   cfg.CookieName,
+		CookieMaxAge: cfg.CookieMaxAge,
+		CookieSecure: cfg.CookieSecure,
+	})
+
+	peerHub := peer.NewHub(peer.HubConfig{
+		Auth:            authSvc,
+		LocalNodeIDFunc: localNodeIDFn,
+		WriteTimeout:    cfg.PeerWriteTimeout,
+		RPCTimeout:      cfg.PeerRPCTimeout,
+		PingInterval:    cfg.PeerPingInterval,
+		MaxUploadBytes:  cfg.MaxUploadBytes,
+		Logger:          logger,
+	})
+
+	// Ensure RevokePeer immediately drops any active peer tunnel.
+	authSvc.SetOnPeerRevoked(peerHub.DisconnectPeer)
+
+	wsHandler := ws.NewHandler(ws.Config{
+		Engine:         cfg.Engine,
+		Peers:          peerHub,
+		SendBufferSize: cfg.WSSendBufferSize,
+		WriteTimeout:   cfg.WSWriteTimeout,
+		Logger:         logger,
+	})
+
+	restSrv, err := httpapi.NewServer(httpapi.ServerConfig{
+		Engine:         cfg.Engine,
+		Peers:          peerHub,
+		MaxUploadBytes: cfg.MaxUploadBytes,
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	authHandlers := auth.NewHandlers(authSvc, localNodeIDFn)
+
+	r := chi.NewRouter()
+
+	// Unauthenticated / credential-specific transport endpoints:
+	r.Get("/api/peer/connect", peerHub.HandlePeerConnect)
+	r.Post("/api/peer/join", authHandlers.HandlePeerJoin)
+	r.Get("/api/auth/redeem", authHandlers.HandleRedeem)
+	r.Post("/api/auth/redeem", authHandlers.HandleRedeem)
+	r.Post("/api/auth/logout", authHandlers.HandleLogout)
+	r.Get("/api/auth/status", authHandlers.HandleStatus)
+
+	// Operator-authenticated API & realtime WebSocket group:
+	r.Group(func(protected chi.Router) {
+		protected.Use(authSvc.Middleware)
+		protected.Get("/api/ws", wsHandler.ServeHTTP)
+		protected.Post("/api/peer/invites", authHandlers.HandleCreatePeerInvite)
+		protected.Delete("/api/peers/{peerId}", authHandlers.HandleRevokePeer)
+		httpapi.MountOpenAPI(protected, restSrv)
+	})
+
+	// SPA static asset & history fallback for non-/api/ routes:
+	spa := httpapi.NewSPAHandler(cfg.StaticFS)
+	r.NotFound(spa.ServeHTTP)
+
+	return &Server{
+		Router:  r,
+		Auth:    authSvc,
+		PeerHub: peerHub,
+		WS:      wsHandler,
+	}, nil
+}
+
+// ServeHTTP delegates HTTP handling to the assembled chi router.
+func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	s.Router.ServeHTTP(w, r)
+}
+
+// Close shuts down active browser WebSocket connections and peer tunnels.
+func (s *Server) Close() error {
+	var firstErr error
+	if s.WS != nil {
+		if err := s.WS.Close(); err != nil && firstErr == nil {
+			firstErr = err
+		}
+	}
+	if s.PeerHub != nil {
+		if err := s.PeerHub.Close(); err != nil && firstErr == nil {
+			firstErr = err
+		}
+	}
+	return firstErr
+}

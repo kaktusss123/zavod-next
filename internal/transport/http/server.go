@@ -1,0 +1,414 @@
+package httpapi
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+
+	"github.com/kaktusss123/zavod-next/internal/domain"
+	"github.com/kaktusss123/zavod-next/internal/gen/api"
+	"github.com/kaktusss123/zavod-next/internal/transport/convert"
+)
+
+const defaultMaxUploadBytes = 25 << 20 // 25 MiB
+
+// PeerRouter is the narrow peer RPC router consumed by the HTTP REST adapter.
+type PeerRouter interface {
+	ListPeerNodes(ctx context.Context) ([]domain.NodeInfo, error)
+	CreateSession(ctx context.Context, nodeID string, cmd domain.CreateSessionCmd) (domain.CreateSessionResult, error)
+	PatchSession(ctx context.Context, nodeID string, cmd domain.PatchSessionCmd) (domain.Session, error)
+	DeleteSession(ctx context.Context, nodeID, sessionID string) error
+	SubmitInput(ctx context.Context, nodeID string, cmd domain.SubmitInputCmd) (domain.SubmitInputResult, error)
+	UpdateQueuedMessage(ctx context.Context, nodeID, sessionID, msgID, text string) (domain.QueuedMessage, error)
+	DeleteQueuedMessage(ctx context.Context, nodeID, sessionID, msgID string) error
+	ResumeQueue(ctx context.Context, nodeID, sessionID string) error
+	StopSession(ctx context.Context, nodeID, sessionID string) error
+	RespondDialog(ctx context.Context, nodeID string, cmd domain.RespondDialogCmd) (domain.RespondDialogResult, error)
+	AttachProject(ctx context.Context, nodeID, sessionID, rawPath string) (domain.ProjectRef, error)
+	DetachProject(ctx context.Context, nodeID, sessionID, projectName string) error
+	InspectWorkspace(ctx context.Context, nodeID, sessionID string) (domain.WorkspaceView, error)
+	LocalDiff(ctx context.Context, nodeID, sessionID string, opts domain.DiffOpts) (domain.WorkspaceDiff, error)
+	ReadFile(ctx context.Context, nodeID, sessionID, reqPath string) (domain.FileContent, error)
+	SaveUpload(ctx context.Context, nodeID, sessionID, filename, mimeType string, content io.Reader) (domain.AttachmentRef, error)
+}
+
+// ServerConfig configures the OpenAPI StrictServerInterface implementation.
+type ServerConfig struct {
+	Engine         domain.EngineService
+	Peers          PeerRouter
+	MaxUploadBytes int64
+}
+
+// Server implements api.StrictServerInterface over local EngineService and remote PeerRouter.
+type Server struct {
+	engine         domain.EngineService
+	peers          PeerRouter
+	maxUploadBytes int64
+}
+
+var _ api.StrictServerInterface = (*Server)(nil)
+
+// NewServer constructs an OpenAPI StrictServerInterface handler.
+func NewServer(cfg ServerConfig) (*Server, error) {
+	if cfg.Engine == nil {
+		return nil, fmt.Errorf("%w: engine is required", domain.ErrBadRequest)
+	}
+	maxUpload := cfg.MaxUploadBytes
+	if maxUpload <= 0 {
+		maxUpload = defaultMaxUploadBytes
+	}
+	return &Server{
+		engine:         cfg.Engine,
+		peers:          cfg.Peers,
+		maxUploadBytes: maxUpload,
+	}, nil
+}
+
+func (s *Server) isLocalNode(ctx context.Context, nodeID string) (bool, error) {
+	if nodeID == "local" {
+		return true, nil
+	}
+	info, err := s.engine.NodeInfo(ctx)
+	if err != nil {
+		return false, err
+	}
+	return nodeID == info.NodeID, nil
+}
+
+func (s *Server) requirePeers() (PeerRouter, error) {
+	if s.peers == nil {
+		return nil, domain.ErrNodeOffline
+	}
+	return s.peers, nil
+}
+
+func (s *Server) ListNodes(ctx context.Context, _ api.ListNodesRequestObject) (api.ListNodesResponseObject, error) {
+	local, err := s.engine.NodeInfo(ctx)
+	if err != nil {
+		return nil, err
+	}
+	nodes := []api.NodeInfo{convert.NodeInfoToAPI(local)}
+
+	if s.peers != nil {
+		peerNodes, err := s.peers.ListPeerNodes(ctx)
+		if err != nil {
+			return nil, err
+		}
+		for _, pn := range peerNodes {
+			if pn.NodeID == local.NodeID {
+				continue
+			}
+			nodes = append(nodes, convert.NodeInfoToAPI(pn))
+		}
+	}
+
+	return api.ListNodes200JSONResponse{
+		LocalNodeId: local.NodeID,
+		Nodes:       nodes,
+	}, nil
+}
+
+func (s *Server) CreateSession(ctx context.Context, req api.CreateSessionRequestObject) (api.CreateSessionResponseObject, error) {
+	if req.Body == nil {
+		return nil, fmt.Errorf("%w: request body is required", domain.ErrBadRequest)
+	}
+	cmd := domain.CreateSessionCmd{
+		CommandID:      req.Params.IdempotencyKey,
+		Title:          derefStr(req.Body.Title),
+		Harness:        req.Body.Harness,
+		ModelID:        derefStr(req.Body.ModelId),
+		ThinkingLevel:  derefStr(req.Body.ThinkingLevel),
+		PermissionMode: derefStr(req.Body.PermissionMode),
+		ProjectPaths:   req.Body.ProjectPaths,
+	}
+
+	isLocal, err := s.isLocalNode(ctx, req.NodeId)
+	if err != nil {
+		return nil, err
+	}
+
+	var res domain.CreateSessionResult
+	if isLocal {
+		res, err = s.engine.CreateSession(ctx, cmd)
+	} else {
+		peers, pErr := s.requirePeers()
+		if pErr != nil {
+			return nil, pErr
+		}
+		res, err = peers.CreateSession(ctx, req.NodeId, cmd)
+	}
+	if err != nil {
+		return nil, err
+	}
+
+	body := api.CreateSessionResponse{
+		CommandId: res.CommandID,
+		Created:   res.Created,
+		Session:   convert.SessionToAPI(res.Session),
+	}
+	if res.Created {
+		return api.CreateSession201JSONResponse(body), nil
+	}
+	return api.CreateSession200JSONResponse(body), nil
+}
+
+func (s *Server) PatchSession(ctx context.Context, req api.PatchSessionRequestObject) (api.PatchSessionResponseObject, error) {
+	if req.Body == nil {
+		return nil, fmt.Errorf("%w: request body is required", domain.ErrBadRequest)
+	}
+	cmd := domain.PatchSessionCmd{
+		SessionID:      req.Id,
+		Title:          req.Body.Title,
+		ModelID:        req.Body.ModelId,
+		ThinkingLevel:  req.Body.ThinkingLevel,
+		PermissionMode: req.Body.PermissionMode,
+		Archived:       req.Body.Archived,
+	}
+
+	isLocal, err := s.isLocalNode(ctx, req.NodeId)
+	if err != nil {
+		return nil, err
+	}
+
+	var sess domain.Session
+	if isLocal {
+		sess, err = s.engine.PatchSession(ctx, cmd)
+	} else {
+		peers, pErr := s.requirePeers()
+		if pErr != nil {
+			return nil, pErr
+		}
+		sess, err = peers.PatchSession(ctx, req.NodeId, cmd)
+	}
+	if err != nil {
+		return nil, err
+	}
+	return api.PatchSession200JSONResponse(convert.SessionToAPI(sess)), nil
+}
+
+func (s *Server) DeleteSession(ctx context.Context, req api.DeleteSessionRequestObject) (api.DeleteSessionResponseObject, error) {
+	isLocal, err := s.isLocalNode(ctx, req.NodeId)
+	if err != nil {
+		return nil, err
+	}
+
+	if isLocal {
+		err = s.engine.DeleteSession(ctx, req.Id)
+	} else {
+		peers, pErr := s.requirePeers()
+		if pErr != nil {
+			return nil, pErr
+		}
+		err = peers.DeleteSession(ctx, req.NodeId, req.Id)
+	}
+	if err != nil {
+		return nil, err
+	}
+	return api.DeleteSession200JSONResponse{
+		SessionId: req.Id,
+		Deleted:   true,
+	}, nil
+}
+
+func (s *Server) SubmitInput(ctx context.Context, req api.SubmitInputRequestObject) (api.SubmitInputResponseObject, error) {
+	if req.Body == nil {
+		return nil, fmt.Errorf("%w: request body is required", domain.ErrBadRequest)
+	}
+	cmd := domain.SubmitInputCmd{
+		CommandID:   req.Params.IdempotencyKey,
+		SessionID:   req.Id,
+		Mode:        domain.InputMode(req.Body.Mode),
+		Text:        req.Body.Text,
+		Attachments: convert.AttachmentRefsFromAPI(req.Body.Attachments),
+	}
+
+	isLocal, err := s.isLocalNode(ctx, req.NodeId)
+	if err != nil {
+		return nil, err
+	}
+
+	var res domain.SubmitInputResult
+	if isLocal {
+		res, err = s.engine.SubmitInput(ctx, cmd)
+	} else {
+		peers, pErr := s.requirePeers()
+		if pErr != nil {
+			return nil, pErr
+		}
+		res, err = peers.SubmitInput(ctx, req.NodeId, cmd)
+	}
+	if err != nil {
+		return nil, err
+	}
+
+	resp := api.SubmitInput200JSONResponse{
+		CommandId: res.CommandID,
+		Mode:      api.InputMode(res.Mode),
+		Accepted:  res.Accepted,
+		Replayed:  res.Replayed,
+	}
+	if res.DeliveryAttemptID != "" {
+		id := res.DeliveryAttemptID
+		resp.DeliveryAttemptId = &id
+	}
+	if res.DeliveryState != "" {
+		st := api.DeliveryState(res.DeliveryState)
+		resp.DeliveryState = &st
+	}
+	if res.QueuedMessage != nil {
+		qm := convert.QueuedMessageToAPI(*res.QueuedMessage)
+		resp.QueuedMessage = &qm
+	}
+	if res.Seq > 0 {
+		seq := res.Seq
+		resp.Seq = &seq
+	}
+	return resp, nil
+}
+
+func (s *Server) UpdateQueuedMessage(ctx context.Context, req api.UpdateQueuedMessageRequestObject) (api.UpdateQueuedMessageResponseObject, error) {
+	if req.Body == nil {
+		return nil, fmt.Errorf("%w: request body is required", domain.ErrBadRequest)
+	}
+	isLocal, err := s.isLocalNode(ctx, req.NodeId)
+	if err != nil {
+		return nil, err
+	}
+
+	var msg domain.QueuedMessage
+	if isLocal {
+		msg, err = s.engine.UpdateQueuedMessage(ctx, req.Id, req.MsgId, req.Body.Text)
+	} else {
+		peers, pErr := s.requirePeers()
+		if pErr != nil {
+			return nil, pErr
+		}
+		msg, err = peers.UpdateQueuedMessage(ctx, req.NodeId, req.Id, req.MsgId, req.Body.Text)
+	}
+	if err != nil {
+		return nil, err
+	}
+	return api.UpdateQueuedMessage200JSONResponse(convert.QueuedMessageToAPI(msg)), nil
+}
+
+func (s *Server) DeleteQueuedMessage(ctx context.Context, req api.DeleteQueuedMessageRequestObject) (api.DeleteQueuedMessageResponseObject, error) {
+	isLocal, err := s.isLocalNode(ctx, req.NodeId)
+	if err != nil {
+		return nil, err
+	}
+
+	if isLocal {
+		err = s.engine.DeleteQueuedMessage(ctx, req.Id, req.MsgId)
+	} else {
+		peers, pErr := s.requirePeers()
+		if pErr != nil {
+			return nil, pErr
+		}
+		err = peers.DeleteQueuedMessage(ctx, req.NodeId, req.Id, req.MsgId)
+	}
+	if err != nil {
+		return nil, err
+	}
+	return api.DeleteQueuedMessage200JSONResponse{Ok: true}, nil
+}
+
+func (s *Server) ResumeQueue(ctx context.Context, req api.ResumeQueueRequestObject) (api.ResumeQueueResponseObject, error) {
+	isLocal, err := s.isLocalNode(ctx, req.NodeId)
+	if err != nil {
+		return nil, err
+	}
+
+	if isLocal {
+		err = s.engine.ResumeQueue(ctx, req.Id)
+	} else {
+		peers, pErr := s.requirePeers()
+		if pErr != nil {
+			return nil, pErr
+		}
+		err = peers.ResumeQueue(ctx, req.NodeId, req.Id)
+	}
+	if err != nil {
+		return nil, err
+	}
+	return api.ResumeQueue200JSONResponse{Ok: true}, nil
+}
+
+func (s *Server) StopSession(ctx context.Context, req api.StopSessionRequestObject) (api.StopSessionResponseObject, error) {
+	isLocal, err := s.isLocalNode(ctx, req.NodeId)
+	if err != nil {
+		return nil, err
+	}
+
+	if isLocal {
+		err = s.engine.StopSession(ctx, req.Id)
+	} else {
+		peers, pErr := s.requirePeers()
+		if pErr != nil {
+			return nil, pErr
+		}
+		err = peers.StopSession(ctx, req.NodeId, req.Id)
+	}
+	if err != nil {
+		return nil, err
+	}
+	return api.StopSession200JSONResponse{Ok: true}, nil
+}
+
+func (s *Server) RespondDialog(ctx context.Context, req api.RespondDialogRequestObject) (api.RespondDialogResponseObject, error) {
+	if req.Body == nil || req.Body.Answer == nil {
+		return nil, fmt.Errorf("%w: answer is required", domain.ErrBadRequest)
+	}
+	rawAnswer, err := json.Marshal(req.Body.Answer)
+	if err != nil {
+		return nil, fmt.Errorf("%w: marshal answer: %w", domain.ErrBadRequest, err)
+	}
+	cmd := domain.RespondDialogCmd{
+		CommandID:  req.Params.IdempotencyKey,
+		SessionID:  req.Id,
+		RequestID:  req.RequestId,
+		AnswerJSON: rawAnswer,
+	}
+
+	isLocal, err := s.isLocalNode(ctx, req.NodeId)
+	if err != nil {
+		return nil, err
+	}
+
+	var res domain.RespondDialogResult
+	if isLocal {
+		res, err = s.engine.RespondDialog(ctx, cmd)
+	} else {
+		peers, pErr := s.requirePeers()
+		if pErr != nil {
+			return nil, pErr
+		}
+		res, err = peers.RespondDialog(ctx, req.NodeId, cmd)
+	}
+	if err != nil {
+		return nil, err
+	}
+
+	resp := api.RespondDialog200JSONResponse{
+		CommandId: res.CommandID,
+		RequestId: res.RequestID,
+		Replayed:  res.Replayed,
+		State:     api.DialogState(res.State),
+	}
+	if res.DeliveryAttemptID != "" {
+		id := res.DeliveryAttemptID
+		resp.DeliveryAttemptId = &id
+	}
+	if res.DeliveryState != "" {
+		st := api.DeliveryState(res.DeliveryState)
+		resp.DeliveryState = &st
+	}
+	return resp, nil
+}
+
+func derefStr(p *string) string {
+	if p == nil {
+		return ""
+	}
+	return *p
+}

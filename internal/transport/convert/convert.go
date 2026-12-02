@@ -1,0 +1,330 @@
+package convert
+
+import (
+	"encoding/json"
+
+	"github.com/kaktusss123/zavod-next/internal/domain"
+	"github.com/kaktusss123/zavod-next/internal/gen/api"
+)
+
+func strPtr(s string) *string {
+	if s == "" {
+		return nil
+	}
+	v := s
+	return &v
+}
+
+func boolPtr(b bool) *bool {
+	if !b {
+		return nil
+	}
+	v := b
+	return &v
+}
+
+func intToInt32Ptr(v *int) *int32 {
+	if v == nil {
+		return nil
+	}
+	out := int32(*v)
+	return &out
+}
+
+func decodeJSONMap(raw json.RawMessage, required bool) map[string]any {
+	if len(raw) == 0 {
+		if required {
+			return map[string]any{}
+		}
+		return nil
+	}
+	var m map[string]any
+	if err := json.Unmarshal(raw, &m); err != nil {
+		if required {
+			return map[string]any{}
+		}
+		return nil
+	}
+	if m == nil && required {
+		return map[string]any{}
+	}
+	return m
+}
+
+func CapabilitiesToAPI(c domain.Capabilities) api.Capabilities {
+	models := make([]api.ModelInfo, 0, len(c.Models))
+	for _, m := range c.Models {
+		var levels []string
+		if len(m.ThinkingLevels) > 0 {
+			levels = append([]string(nil), m.ThinkingLevels...)
+		}
+		models = append(models, api.ModelInfo{
+			Id:             m.ID,
+			DisplayName:    m.DisplayName,
+			ThinkingLevels: levels,
+		})
+	}
+	permModes := make([]string, len(c.PermissionModes))
+	copy(permModes, c.PermissionModes)
+
+	return api.Capabilities{
+		Harness:              c.Harness,
+		SupportsSteer:        c.SupportsSteer,
+		SupportsThinking:     c.SupportsThinking,
+		SupportsNativeResume: c.SupportsNativeResume,
+		SupportsSubagents:    c.SupportsSubagents,
+		DialogAnswerMode:     api.DialogAckMode(c.DialogAnswerMode),
+		Models:               models,
+		PermissionModes:      permModes,
+	}
+}
+
+func NodeInfoToAPI(n domain.NodeInfo) api.NodeInfo {
+	caps := make([]api.Capabilities, 0, len(n.Capabilities))
+	for _, c := range n.Capabilities {
+		caps = append(caps, CapabilitiesToAPI(c))
+	}
+	return api.NodeInfo{
+		NodeId:       n.NodeID,
+		Name:         n.Name,
+		Role:         api.NodeRole(n.Role),
+		State:        api.NodeState(n.State),
+		NodeEpoch:    strPtr(n.NodeEpoch),
+		LastSeenAt:   n.LastSeenAt,
+		Capabilities: caps,
+	}
+}
+
+func SessionToAPI(s domain.Session) api.Session {
+	return api.Session{
+		Id:                     s.ID,
+		Title:                  s.Title,
+		Harness:                s.Harness,
+		NativeSessionId:        strPtr(s.NativeSessionID),
+		WorkspaceDir:           s.WorkspaceDir,
+		ModelId:                strPtr(s.ModelID),
+		ThinkingLevel:          strPtr(s.ThinkingLevel),
+		PermissionMode:         strPtr(s.PermissionMode),
+		Status:                 api.SessionStatus(s.Status),
+		QueuePaused:            s.QueuePaused,
+		HasUncertain:           s.HasUncertain,
+		SandboxRestartRequired: s.SandboxRestartRequired,
+		ArchivedAt:             s.ArchivedAt,
+		CreatedAt:              s.CreatedAt,
+		UpdatedAt:              s.UpdatedAt,
+	}
+}
+
+func SessionSummaryToAPI(s domain.SessionSummary) api.SessionSummary {
+	return api.SessionSummary{
+		Id:                  s.ID,
+		NodeId:              s.NodeID,
+		Title:               s.Title,
+		Harness:             s.Harness,
+		Status:              api.SessionStatus(s.Status),
+		QueuePaused:         s.QueuePaused,
+		HasUncertain:        s.HasUncertain,
+		PendingDialogsCount: int32(s.PendingDialogsCount),
+		QueuedCount:         int32(s.QueuedCount),
+		ArchivedAt:          s.ArchivedAt,
+		CreatedAt:           s.CreatedAt,
+		UpdatedAt:           s.UpdatedAt,
+	}
+}
+
+func StreamToAPI(s domain.Stream) api.Stream {
+	return api.Stream{
+		Id:               s.ID,
+		SessionId:        s.SessionID,
+		ParentStreamId:   strPtr(s.ParentStreamID),
+		ParentToolCallId: strPtr(s.ParentToolCallID),
+		Role:             api.StreamRole(s.Role),
+		Title:            s.Title,
+		Harness:          s.Harness,
+		ModelId:          strPtr(s.ModelID),
+		Status:           api.StreamStatus(s.Status),
+		StartedAt:        s.StartedAt,
+		FinishedAt:       s.FinishedAt,
+	}
+}
+
+func AttachmentRefToAPI(a domain.AttachmentRef) api.AttachmentRef {
+	return api.AttachmentRef{
+		Id:           a.ID,
+		Name:         a.Name,
+		RelativePath: a.RelativePath,
+		MimeType:     a.MimeType,
+		SizeBytes:    a.SizeBytes,
+		CreatedAt:    a.CreatedAt,
+	}
+}
+
+func AttachmentRefsToAPI(items []domain.AttachmentRef) []api.AttachmentRef {
+	if len(items) == 0 {
+		return nil
+	}
+	out := make([]api.AttachmentRef, 0, len(items))
+	for _, a := range items {
+		out = append(out, AttachmentRefToAPI(a))
+	}
+	return out
+}
+
+func AttachmentRefsFromAPI(items []api.AttachmentRef) []domain.AttachmentRef {
+	if len(items) == 0 {
+		return nil
+	}
+	out := make([]domain.AttachmentRef, 0, len(items))
+	for _, a := range items {
+		out = append(out, domain.AttachmentRef{
+			ID:           a.Id,
+			Name:         a.Name,
+			RelativePath: a.RelativePath,
+			MimeType:     a.MimeType,
+			SizeBytes:    a.SizeBytes,
+			CreatedAt:    a.CreatedAt,
+		})
+	}
+	return out
+}
+
+func QueuedMessageToAPI(m domain.QueuedMessage) api.QueuedMessage {
+	return api.QueuedMessage{
+		Id:              m.ID,
+		SessionId:       m.SessionID,
+		Position:        m.Position,
+		IntakeCommandId: m.IntakeCommandID,
+		Version:         m.Version,
+		Text:            m.Text,
+		Attachments:     AttachmentRefsToAPI(m.Attachments),
+		State:           api.QueuedMessageState(m.State),
+		CreatedAt:       m.CreatedAt,
+		UpdatedAt:       m.UpdatedAt,
+	}
+}
+
+func DialogToAPI(d domain.Dialog) api.Dialog {
+	return api.Dialog{
+		RequestId:   d.RequestID,
+		SessionId:   d.SessionID,
+		StreamId:    d.StreamID,
+		Kind:        d.Kind,
+		SchemaJson:  decodeJSONMap(d.SchemaJSON, true),
+		PayloadJson: decodeJSONMap(d.PayloadJSON, true),
+		State:       api.DialogState(d.State),
+		AnswerJson:  decodeJSONMap(d.AnswerJSON, false),
+		CreatedAt:   d.CreatedAt,
+		ResolvedAt:  d.ResolvedAt,
+	}
+}
+
+func ProjectRefToAPI(p domain.ProjectRef) api.ProjectRef {
+	return api.ProjectRef{
+		Name:            p.Name,
+		CanonicalPath:   p.CanonicalPath,
+		Kind:            api.ProjectKind(p.Kind),
+		AgentKitTaskRef: strPtr(p.AgentKitTaskRef),
+		AddedAt:         p.AddedAt,
+	}
+}
+
+func WorkspaceViewToAPI(v domain.WorkspaceView) api.WorkspaceView {
+	projects := make([]api.WorkspaceProjectStatus, 0, len(v.Projects))
+	for _, p := range v.Projects {
+		projects = append(projects, api.WorkspaceProjectStatus{
+			Project:         ProjectRefToAPI(p.Project),
+			Branch:          strPtr(p.Branch),
+			HeadSha:         strPtr(p.HeadSHA),
+			Dirty:           p.Dirty,
+			StagedCount:     int32(p.StagedCount),
+			UnstagedCount:   int32(p.UnstagedCount),
+			UntrackedCount:  int32(p.UntrackedCount),
+			AgentKitTaskRef: strPtr(p.AgentKitTaskRef),
+			Error:           strPtr(p.Error),
+		})
+	}
+	return api.WorkspaceView{
+		SessionDir:             v.SessionDir,
+		Projects:               projects,
+		SandboxRestartRequired: v.SandboxRestartRequired,
+	}
+}
+
+func WorkspaceDiffToAPI(d domain.WorkspaceDiff) api.WorkspaceDiff {
+	files := make([]api.DiffFile, 0, len(d.Files))
+	for _, f := range d.Files {
+		files = append(files, api.DiffFile{
+			ProjectName: f.ProjectName,
+			Path:        f.Path,
+			OldPath:     strPtr(f.OldPath),
+			Status:      api.DiffFileStatus(f.Status),
+			Staged:      f.Staged,
+			Binary:      f.Binary,
+			Additions:   int32(f.Additions),
+			Deletions:   int32(f.Deletions),
+			Patch:       strPtr(f.Patch),
+			Truncated:   f.Truncated,
+		})
+	}
+	return api.WorkspaceDiff{
+		Files:      files,
+		Truncated:  d.Truncated,
+		NextCursor: strPtr(d.NextCursor),
+	}
+}
+
+func FileContentToAPI(f domain.FileContent) api.FileContent {
+	var content *string
+	if !f.Binary || f.Content != "" {
+		c := f.Content
+		content = &c
+	}
+	return api.FileContent{
+		Path:      f.Path,
+		SizeBytes: f.SizeBytes,
+		Binary:    f.Binary,
+		Truncated: f.Truncated,
+		Content:   content,
+	}
+}
+
+func SessionSnapshotStateToAPI(s domain.SessionSnapshot) (api.SessionSnapshotState, error) {
+	streams := make([]api.Stream, 0, len(s.Streams))
+	for _, st := range s.Streams {
+		streams = append(streams, StreamToAPI(st))
+	}
+
+	events := make([]api.StreamEvent, 0, len(s.Events))
+	for _, ev := range s.Events {
+		apiEv, err := StreamEventToAPI(ev)
+		if err != nil {
+			return api.SessionSnapshotState{}, err
+		}
+		events = append(events, apiEv)
+	}
+
+	queue := make([]api.QueuedMessage, 0, len(s.Queue))
+	for _, q := range s.Queue {
+		queue = append(queue, QueuedMessageToAPI(q))
+	}
+
+	dialogs := make([]api.Dialog, 0, len(s.Dialogs))
+	for _, d := range s.Dialogs {
+		dialogs = append(dialogs, DialogToAPI(d))
+	}
+
+	projects := make([]api.ProjectRef, 0, len(s.Projects))
+	for _, p := range s.Projects {
+		projects = append(projects, ProjectRefToAPI(p))
+	}
+
+	return api.SessionSnapshotState{
+		Session:                SessionToAPI(s.Session),
+		Streams:                streams,
+		Events:                 events,
+		Queue:                  queue,
+		Dialogs:                dialogs,
+		Projects:               projects,
+		SandboxRestartRequired: s.SandboxRestartRequired || s.Session.SandboxRestartRequired,
+	}, nil
+}
