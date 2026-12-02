@@ -261,5 +261,6 @@ type WorkspaceInspector interface {
 | S → C | `shell.delta` | `nodeId, nodeEpoch, seq, upserts[], removedIds[]` | Только если `epoch == shellCursor[nodeId].epoch && seq > shellCursor[nodeId].seq` |
 | S → C | `node.status` | `nodeId, state (online\|offline), nodeEpoch?` | При `offline` блокирует запись на эту ноду |
 | S → C | `session.snapshot` | `subId, nodeId, sessionId, nodeEpoch, seq, state` | Отбрасывается, если `subId != activeSubId`; ставит `sessionCursor[nodeId][sessionId]` |
-| S → C | `session.events` | `subId, nodeId, sessionId, nodeEpoch, events[]` | Отбрасывается при несовпадении `subId` или `e.seq <= sessionCursor[nodeId][sessionId]` |
+| S → C | `session.events` | `subId, nodeId, sessionId, nodeEpoch, events[]` | Применяются события с `e.seq > sessionCursor[nodeId][sessionId].seq`. Пустая пачка подтверждает успешную подписку после курсора без новых событий. |
 | S → C | `session.resync_required` | `subId, nodeId, sessionId, reason` | Клиент переподписывается без `afterSeq` |
+| S → C | `session.subscription_error` | `subId, nodeId, sessionId, code` | Сообщает ошибку открытия подписки, не двигает курсор. При `node_offline` Hub сохраняет адрес подписки и повторно открывает её, когда нода возвращается. |

@@ -1,3 +1,4 @@
+import { SvelteMap } from "svelte/reactivity";
 import type {
   Capabilities,
   NodeCursor,
@@ -37,6 +38,9 @@ export class ShellStore {
 
   private readonly transport: ShellTransport;
   private readonly api?: ZavodApi;
+  private catalogRequest = 0;
+  private liveRevision = 0;
+  private readonly nodeRevisions = new SvelteMap<string, number>();
 
   constructor(transport: ShellTransport, api?: ZavodApi) {
     this.transport = transport;
@@ -56,20 +60,38 @@ export class ShellStore {
     if (!this.api) {
       return;
     }
+    const request = ++this.catalogRequest;
+    const revision = this.liveRevision;
     this.loadingNodes = true;
     this.error = null;
     try {
       const res = await this.api.listNodes();
+      if (request !== this.catalogRequest) return;
       this.localNodeId = res.localNodeId;
       const nextNodes: Record<string, NodeInfo> = {};
       for (const node of res.nodes) {
         nextNodes[node.nodeId] = node;
       }
+      // REST supplies catalog metadata, while newer WS frames own liveness and epoch.
+      for (const [nodeId, current] of Object.entries(this.nodes)) {
+        const listed = nextNodes[nodeId];
+        if ((this.nodeRevisions.get(nodeId) ?? 0) > revision) {
+          nextNodes[nodeId] = listed
+            ? { ...listed, state: current.state, nodeEpoch: current.nodeEpoch }
+            : current;
+        } else if (!listed) {
+          delete this.sessionsByNode[nodeId];
+          delete this.shellCursor[nodeId];
+          this.nodeRevisions.delete(nodeId);
+        }
+      }
       this.nodes = nextNodes;
     } catch (err) {
-      this.error = err instanceof Error ? err.message : "Failed to load nodes";
+      if (request === this.catalogRequest) {
+        this.error = err instanceof Error ? err.message : "Failed to load nodes";
+      }
     } finally {
-      this.loadingNodes = false;
+      if (request === this.catalogRequest) this.loadingNodes = false;
     }
   }
 
@@ -92,13 +114,7 @@ export class ShellStore {
           nodeEpoch: frame.nodeEpoch,
           seq: frame.seq,
         };
-        const existingNode = this.nodes[frame.nodeId];
-        if (existingNode) {
-          this.nodes[frame.nodeId] = {
-            ...existingNode,
-            nodeEpoch: frame.nodeEpoch,
-          };
-        }
+        this.updateLiveNode(frame.nodeId, "online", frame.nodeEpoch);
         return;
       }
 
@@ -131,21 +147,8 @@ export class ShellStore {
 
       case "node.status": {
         const existing = this.nodes[frame.nodeId];
-        if (existing) {
-          this.nodes[frame.nodeId] = {
-            ...existing,
-            state: frame.state,
-            nodeEpoch: frame.nodeEpoch ?? existing.nodeEpoch,
-          };
-        } else {
-          this.nodes[frame.nodeId] = {
-            nodeId: frame.nodeId,
-            name: frame.nodeId,
-            role: "node",
-            state: frame.state,
-            nodeEpoch: frame.nodeEpoch,
-            capabilities: [],
-          };
+        this.updateLiveNode(frame.nodeId, frame.state, frame.nodeEpoch);
+        if (!existing || (frame.state === "online" && existing.role === "node")) {
           void this.loadNodes();
         }
         return;
@@ -154,9 +157,24 @@ export class ShellStore {
       case "session.snapshot":
       case "session.events":
       case "session.resync_required":
+      case "session.subscription_error":
         // Session frames are strictly owned by SessionStore.
         return;
     }
+  }
+
+  private updateLiveNode(
+    nodeId: string,
+    state: NodeInfo["state"],
+    epoch?: string,
+  ): void {
+    this.nodeRevisions.set(nodeId, ++this.liveRevision);
+    const existing = this.nodes[nodeId];
+    this.nodes[nodeId] = {
+      ...(existing ?? { nodeId, name: nodeId, role: "node", capabilities: [] }),
+      state,
+      nodeEpoch: epoch ?? existing?.nodeEpoch,
+    };
   }
 
   getNode(nodeId: string): NodeInfo | undefined {

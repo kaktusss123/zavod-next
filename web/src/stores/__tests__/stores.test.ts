@@ -901,3 +901,129 @@ describe("ComposerStore idempotency & dialog addressing", () => {
     expect(draftB.answer).toEqual({ value: "keep-my-draft-B" });
   });
 });
+
+describe("Pilot session recovery", () => {
+  it("preserves the create target, body and key across uncertain and offline responses", async () => {
+    const created = { commandId: "create-1", created: false, session: makeSession("recovered") };
+    const createSession = vi.fn<ZavodApi["createSession"]>()
+      .mockRejectedValueOnce(new ApiError(502, "peer_outcome_uncertain", "Lost result"))
+      .mockRejectedValueOnce(new ApiError(503, "node_offline", "Node is offline"))
+      .mockResolvedValue(created);
+    const generateId = vi.fn(() => "create-1");
+    const composer = new ComposerStore(createMockApi({ createSession }), generateId);
+    const request = { harness: "codex", title: "Original", projectPaths: ["/original"] };
+    await expect(composer.createSession("office", request)).rejects.toMatchObject({
+      code: "peer_outcome_uncertain",
+    });
+
+    expect(composer.creationUncertain).toBe(true);
+    request.title = "Edited";
+    request.projectPaths[0] = "/replaced";
+    expect(composer.createSession("home", request)).toBeNull();
+
+    await expect(composer.retryCreateSession()).rejects.toMatchObject({ code: "node_offline" });
+    expect(composer.creationUncertain).toBe(true);
+    await expect(composer.retryCreateSession()).resolves.toEqual({
+      nodeId: "office",
+      sessionId: "recovered",
+    });
+    expect(composer.pendingCreationNodeId).toBeNull();
+    expect(generateId).toHaveBeenCalledTimes(1);
+    expect(createSession.mock.calls).toEqual(
+      Array.from({ length: 3 }, () => [
+        "office",
+        "create-1",
+        { harness: "codex", title: "Original", projectPaths: ["/original"] },
+      ]),
+    );
+  });
+
+  it("finishes loading on an addressed failure and recovers on the original subscription", () => {
+    const transport = createFakeTransport();
+    const session = new SessionStore(transport);
+    const first = session.open("office", "task");
+    const subId = session.resubscribe(true)!;
+    const failure = {
+      type: "session.subscription_error",
+      nodeId: "office",
+      sessionId: "task",
+      subId,
+      code: "node_offline",
+    } as const;
+
+    session.handleFrame({ ...failure, subId: first });
+    session.handleFrame({ ...failure, nodeId: "home" });
+    session.handleFrame({ ...failure, sessionId: "other-task" });
+    expect(session.subscriptionError).toBeNull();
+    expect(session.loading).toBe(true);
+    expect(session.resyncing).toBe(true);
+
+    session.handleFrame(failure);
+    expect(session.subscriptionError).toBe("node_offline");
+    expect(session.loading).toBe(false);
+    expect(session.resyncing).toBe(false);
+    session.handleFrame({
+      type: "session.snapshot",
+      subId,
+      nodeId: "office",
+      sessionId: "task",
+      nodeEpoch: "new-epoch",
+      seq: 4,
+      state: makeSnapshotState("task"),
+    });
+    expect(session.subscriptionError).toBeNull();
+    expect(session.session?.id).toBe("task");
+
+    const resumed = session.resubscribe()!;
+    expect(session.resyncing).toBe(true);
+    session.handleFrame({
+      type: "session.events",
+      subId: resumed,
+      nodeId: "office",
+      sessionId: "task",
+      nodeEpoch: "new-epoch",
+      events: [],
+    });
+    expect(session.resyncing).toBe(false);
+    expect(session.getCursor("office", "task")).toEqual({ nodeEpoch: "new-epoch", seq: 4 });
+
+    session.handleFrame({ ...failure, subId: resumed, code: "not_found" });
+    expect(session.subscriptionError).toBe("not_found");
+    expect(session.session).toBeNull();
+    expect(session.getCursor("office", "task")).toBeUndefined();
+  });
+
+  it("keeps live node status and epoch while reconciling delayed and superseded node catalogs", async () => {
+    type Catalog = Schemas["ListNodesResponse"];
+    const listNodes = vi.fn<ZavodApi["listNodes"]>();
+    const pending: ((catalog: Catalog) => void)[] = [];
+    listNodes.mockImplementation(() => new Promise((resolve) => pending.push(resolve)));
+    const home = {
+      nodeId: "home", name: "Home", role: "hub", state: "online", capabilities: [],
+    } as const;
+    const office: Schemas["NodeInfo"] = {
+      nodeId: "office", name: "Office", role: "node", state: "online", nodeEpoch: "old-epoch", capabilities: [],
+    };
+    const catalog = (...nodes: Catalog["nodes"]): Catalog => ({ localNodeId: "home", nodes });
+    const shell = new ShellStore(createFakeTransport(), createMockApi({ listNodes }));
+    const startup = shell.loadNodes();
+    const connected = shell.loadNodes();
+    shell.handleFrame({ type: "shell.snapshot", nodeId: "office", nodeEpoch: "new-epoch", seq: 1, items: [] });
+    shell.handleFrame({ type: "node.status", nodeId: "office", state: "offline" });
+
+    pending[1](catalog({ ...home, capabilities: [] }, office));
+    await connected;
+    expect(shell.getNode("office")).toMatchObject({
+      name: "Office", state: "offline", nodeEpoch: "new-epoch",
+    });
+    pending[0](catalog());
+    await startup;
+    expect(shell.getNode("office")?.state).toBe("offline");
+
+    const reconnected = shell.loadNodes();
+    pending[2](catalog({ ...home, capabilities: [] }));
+    await reconnected;
+    expect(shell.getNode("office")).toBeUndefined();
+    expect(shell.shellCursor.office).toBeUndefined();
+  });
+});

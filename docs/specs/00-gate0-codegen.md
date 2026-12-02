@@ -11,7 +11,7 @@
 
 ## Обязательные результаты
 
-- `api/openapi.yaml`: все REST-маршруты из §2 [ARCHITECTURE.md](../ARCHITECTURE.md) + все WS-схемы из §4 (`subscribe.shell`, `subscribe.session`, `shell.snapshot`, `shell.delta`, `node.status`, `session.snapshot`, `session.events`, `session.resync_required`).
+- `api/openapi.yaml`: все REST-маршруты из §2 [ARCHITECTURE.md](../ARCHITECTURE.md) + все WS-схемы из §4 (`subscribe.shell`, `subscribe.session`, `shell.snapshot`, `shell.delta`, `node.status`, `session.snapshot`, `session.events`, `session.resync_required`, `session.subscription_error`).
 - Сгенерированные Go-типы (`internal/gen/api/`) и TS-типы (`web/src/gen/`) + `make gen` и `make check-gen`.
 - `internal/domain/` со всеми портами и доменными ошибками (`ErrConflict`, `ErrNotFound`, `ErrForbidden`, `ErrNodeOffline`, `ErrPeerUncertain`, `ErrLaunchSuperseded`), 0 внешних импортов.
 - Pre-pinned `go.mod` с базовыми зависимостями Wave 1–2 (`chi`, `modernc.org/sqlite`, `goose`, `coder/websocket`) и `.golangci.yml` с `depguard` для графа зависимостей.

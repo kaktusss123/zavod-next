@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"sync"
 
@@ -17,10 +18,11 @@ type clientSubEntry struct {
 }
 
 type clientSession struct {
-	ctx     context.Context
-	client  *Client
-	conn    *websocket.Conn
-	writeMu sync.Mutex
+	ctx          context.Context
+	client       *Client
+	conn         *websocket.Conn
+	binaryFrames bool
+	writeMu      sync.Mutex
 
 	subMu       sync.Mutex
 	stopped     bool
@@ -36,6 +38,13 @@ func (s *clientSession) writeEnvelope(ctx context.Context, env Envelope) error {
 	if err != nil {
 		return err
 	}
+	return s.writeFrame(ctx, websocket.MessageText, raw)
+}
+
+func (s *clientSession) writeFrame(ctx context.Context, messageType websocket.MessageType, raw []byte) error {
+	if len(raw) > defaultTunnelReadLimit {
+		return domain.ErrPayloadTooLarge
+	}
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
 
@@ -46,11 +55,11 @@ func (s *clientSession) writeEnvelope(ctx context.Context, env Envelope) error {
 	// fences new writes, while only the connection context can abort the socket.
 	wCtx, cancel := context.WithTimeout(s.ctx, s.client.writeTimeout)
 	defer cancel()
-	return s.conn.Write(wCtx, websocket.MessageText, raw)
+	return s.conn.Write(wCtx, messageType, raw)
 }
 
-func (s *clientSession) handleRPC(ctx context.Context, req Envelope) {
-	result, err := s.dispatchRPC(ctx, req.Method, req.Payload)
+func (s *clientSession) handleRPC(ctx context.Context, req Envelope, uploadData []byte) {
+	result, err := s.dispatchRPC(ctx, req.Method, req.Payload, uploadData)
 	resp := Envelope{
 		Type: FrameRPCResponse,
 		ID:   req.ID,
@@ -65,10 +74,14 @@ func (s *clientSession) handleRPC(ctx context.Context, req Envelope) {
 			resp.Payload = raw
 		}
 	}
-	_ = s.writeEnvelope(ctx, resp)
+	if err := s.writeEnvelope(ctx, resp); errors.Is(err, domain.ErrPayloadTooLarge) {
+		resp.Payload = nil
+		resp.Error = encodeRPCError(err)
+		_ = s.writeEnvelope(ctx, resp)
+	}
 }
 
-func (s *clientSession) dispatchRPC(ctx context.Context, method string, raw json.RawMessage) (any, error) {
+func (s *clientSession) dispatchRPC(ctx context.Context, method string, raw json.RawMessage, uploadData []byte) (any, error) {
 	eng := s.client.engine
 	switch method {
 	case MethodNodeInfo:
@@ -185,6 +198,9 @@ func (s *clientSession) dispatchRPC(ctx context.Context, method string, raw json
 		var req saveUploadReq
 		if err := json.Unmarshal(raw, &req); err != nil {
 			return nil, fmt.Errorf("%w: %w", domain.ErrBadRequest, err)
+		}
+		if uploadData != nil {
+			req.Data = uploadData
 		}
 		return eng.SaveUpload(ctx, req.SessionID, req.Filename, req.MimeType, bytes.NewReader(req.Data))
 
@@ -333,58 +349,7 @@ func (s *clientSession) runSessionSub(subCtx context.Context, entry *clientSubEn
 	defer sub.Close()
 
 	init := sub.Initial()
-	switch {
-	case init.Snapshot != nil:
-		raw, err := marshalPayload(init.Snapshot)
-		if err != nil {
-			return
-		}
-		if err := s.writeEnvelope(subCtx, Envelope{
-			Type:    FrameSessionSnapshot,
-			ID:      env.ID,
-			Payload: raw,
-		}); err != nil {
-			return
-		}
-	case init.ResyncReason != "":
-		raw, err := marshalPayload(sessionResyncPayload{
-			NodeID:    init.NodeID,
-			NodeEpoch: init.NodeEpoch,
-			Reason:    init.ResyncReason,
-		})
-		if err != nil {
-			return
-		}
-		_ = s.writeEnvelope(subCtx, Envelope{
-			Type:    FrameSessionResync,
-			ID:      env.ID,
-			Payload: raw,
-		})
-		return
-	default:
-		events := init.Events
-		if events == nil {
-			events = []domain.StreamEvent{}
-		}
-		raw, err := marshalPayload(sessionEventsPayload{
-			NodeID:    init.NodeID,
-			NodeEpoch: init.NodeEpoch,
-			Events:    events,
-		})
-		if err != nil {
-			return
-		}
-		if err := s.writeEnvelope(subCtx, Envelope{
-			Type:    FrameSessionEvents,
-			ID:      env.ID,
-			Payload: raw,
-		}); err != nil {
-			return
-		}
-	}
-
-	nodeID := init.NodeID
-	nodeEpoch := init.NodeEpoch
+	nodeID, nodeEpoch := init.NodeID, init.NodeEpoch
 	if init.Snapshot != nil {
 		if nodeID == "" {
 			nodeID = init.Snapshot.NodeID
@@ -392,6 +357,14 @@ func (s *clientSession) runSessionSub(subCtx context.Context, entry *clientSubEn
 		if nodeEpoch == "" {
 			nodeEpoch = init.Snapshot.NodeEpoch
 		}
+	}
+	if init.ResyncReason != "" {
+		s.sendSessionResync(subCtx, env.ID, nodeID, nodeEpoch, init.ResyncReason)
+		return
+	}
+	if err := s.writeSessionInitial(subCtx, env.ID, init); err != nil {
+		_ = s.writeEnvelope(subCtx, Envelope{Type: FrameSessionError, ID: env.ID, Error: encodeRPCError(err)})
+		return
 	}
 
 	for {
@@ -432,10 +405,51 @@ func (s *clientSession) runSessionSub(subCtx context.Context, entry *clientSubEn
 				ID:      env.ID,
 				Payload: raw,
 			}); err != nil {
+				if errors.Is(err, domain.ErrPayloadTooLarge) {
+					s.sendSessionResync(subCtx, env.ID, nodeID, nodeEpoch, domain.ResyncReasonBackpressure)
+				}
 				return
 			}
 		}
 	}
+}
+
+func (s *clientSession) writeSessionInitial(ctx context.Context, id string, init domain.SessionSyncInit) error {
+	kind := FrameSessionSnapshot
+	var payload any = init.Snapshot
+	if init.Snapshot == nil {
+		kind = FrameSessionEvents
+		events := init.Events
+		if events == nil {
+			events = []domain.StreamEvent{}
+		}
+		payload = sessionEventsPayload{NodeID: init.NodeID, NodeEpoch: init.NodeEpoch, Events: events}
+	}
+	raw, err := marshalPayload(payload)
+	if err != nil {
+		return err
+	}
+	if len(raw) > maxSessionInitBytes {
+		return sessionInitTooLarge()
+	}
+	if !s.binaryFrames || len(raw) <= sessionChunkBytes {
+		return s.writeEnvelope(ctx, Envelope{Type: kind, ID: id, Payload: raw})
+	}
+
+	// Each part takes the socket lock independently, so other subscriptions
+	// and RPC responses can proceed before a large history finishes.
+	header := binaryHeader{Envelope: Envelope{Type: kind, ID: id}, Total: len(raw)}
+	for header.Offset = 0; header.Offset < len(raw); header.Offset += sessionChunkBytes {
+		end := min(header.Offset+sessionChunkBytes, len(raw))
+		frame, err := encodeBinaryFrame(header, raw[header.Offset:end])
+		if err != nil {
+			return err
+		}
+		if err := s.writeFrame(ctx, websocket.MessageBinary, frame); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (s *clientSession) sendSessionResync(ctx context.Context, subID, nodeID, nodeEpoch string, reason domain.ResyncReason) {

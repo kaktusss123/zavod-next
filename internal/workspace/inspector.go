@@ -16,8 +16,8 @@ import (
 )
 
 const (
-	// DefaultMaxUploadBytes is the default maximum attachment upload size (16 MiB).
-	DefaultMaxUploadBytes int64 = 16 << 20
+	// DefaultMaxUploadBytes is the default maximum attachment upload size.
+	DefaultMaxUploadBytes = domain.DefaultMaxUploadBytes
 	// DefaultMaxFileReadBytes is the default maximum bytes returned by ReadAuthorizedFile (2 MiB).
 	DefaultMaxFileReadBytes int64 = 2 << 20
 	// DefaultMaxDiffBytes is the default maximum git output / response diff byte budget (2 MiB).

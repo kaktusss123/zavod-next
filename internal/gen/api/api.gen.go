@@ -513,6 +513,21 @@ func (e SessionStatus) Valid() bool {
 	}
 }
 
+// Defines values for SessionSubscriptionErrorFrameType.
+const (
+	SessionSubscriptionErrorFrameTypeSessionSubscriptionError SessionSubscriptionErrorFrameType = "session.subscription_error"
+)
+
+// Valid indicates whether the value is a known member of the SessionSubscriptionErrorFrameType enum.
+func (e SessionSubscriptionErrorFrameType) Valid() bool {
+	switch e {
+	case SessionSubscriptionErrorFrameTypeSessionSubscriptionError:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for ShellDeltaFrameType.
 const (
 	ShellDeltaFrameTypeShellDelta ShellDeltaFrameType = "shell.delta"
@@ -1136,6 +1151,18 @@ type SessionSnapshotState struct {
 
 // SessionStatus defines model for SessionStatus.
 type SessionStatus string
+
+// SessionSubscriptionErrorFrame defines model for SessionSubscriptionErrorFrame.
+type SessionSubscriptionErrorFrame struct {
+	Code      ErrorCode                         `json:"code"`
+	NodeId    string                            `json:"nodeId"`
+	SessionId string                            `json:"sessionId"`
+	SubId     string                            `json:"subId"`
+	Type      SessionSubscriptionErrorFrameType `json:"type"`
+}
+
+// SessionSubscriptionErrorFrameType defines model for SessionSubscriptionErrorFrame.Type.
+type SessionSubscriptionErrorFrameType string
 
 // SessionSummary defines model for SessionSummary.
 type SessionSummary struct {
@@ -2143,6 +2170,40 @@ func (t *WSServerFrame) MergeSessionResyncRequiredFrame(v SessionResyncRequiredF
 	return err
 }
 
+// AsSessionSubscriptionErrorFrame returns the union data inside the WSServerFrame as a SessionSubscriptionErrorFrame
+func (t WSServerFrame) AsSessionSubscriptionErrorFrame() (SessionSubscriptionErrorFrame, error) {
+	var body SessionSubscriptionErrorFrame
+	err := runtime.JSONUnmarshal(t.union, &body)
+	return body, err
+}
+
+// FromSessionSubscriptionErrorFrame overwrites any union data inside the WSServerFrame as the provided SessionSubscriptionErrorFrame
+func (t *WSServerFrame) FromSessionSubscriptionErrorFrame(v SessionSubscriptionErrorFrame) error {
+	b, err := runtime.JSONMarshal(v)
+	if err != nil {
+		return err
+	}
+	b, err = runtime.JSONMerge(b, []byte(`{"type":"session.subscription_error"}`))
+	t.union = b
+	return err
+}
+
+// MergeSessionSubscriptionErrorFrame performs a merge with any union data inside the WSServerFrame, using the provided SessionSubscriptionErrorFrame
+func (t *WSServerFrame) MergeSessionSubscriptionErrorFrame(v SessionSubscriptionErrorFrame) error {
+	b, err := runtime.JSONMarshal(v)
+	if err != nil {
+		return err
+	}
+	b, err = runtime.JSONMerge(b, []byte(`{"type":"session.subscription_error"}`))
+	if err != nil {
+		return err
+	}
+
+	merged, err := runtime.JSONMerge(t.union, b)
+	t.union = merged
+	return err
+}
+
 func (t WSServerFrame) Discriminator() (string, error) {
 	var discriminator struct {
 		Discriminator string `json:"type"`
@@ -2165,6 +2226,8 @@ func (t WSServerFrame) ValueByDiscriminator() (any, error) {
 		return t.AsSessionResyncRequiredFrame()
 	case "session.snapshot":
 		return t.AsSessionSnapshotFrame()
+	case "session.subscription_error":
+		return t.AsSessionSubscriptionErrorFrame()
 	case "shell.delta":
 		return t.AsShellDeltaFrame()
 	case "shell.snapshot":

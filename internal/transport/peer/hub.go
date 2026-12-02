@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"net/http"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/coder/websocket"
@@ -16,13 +17,12 @@ import (
 )
 
 const (
-	defaultTunnelReadLimit    = 32 << 20 // 32 MiB for diffs, snapshots, uploads
-	defaultPeerWriteTimeout   = 10 * time.Second
-	defaultPeerRPCTimeout     = 60 * time.Second
-	defaultPeerPingInterval   = 15 * time.Second
-	defaultRemoteSubBufSize   = 128
-	defaultHelloTimeout       = 10 * time.Second
-	defaultPeerMaxUploadBytes = 25 << 20
+	defaultTunnelReadLimit  = 32 << 20 // 32 MiB per peer message
+	defaultPeerWriteTimeout = 10 * time.Second
+	defaultPeerRPCTimeout   = 60 * time.Second
+	defaultPeerPingInterval = 15 * time.Second
+	defaultRemoteSubBufSize = 128
+	defaultHelloTimeout     = 10 * time.Second
 )
 
 // HubConfig configures the stateless Peer Hub tunnel router.
@@ -47,6 +47,9 @@ type Hub struct {
 	pingInterval   time.Duration
 	maxUploadBytes int64
 	logger         *slog.Logger
+
+	// Includes in-flight session history parts across all connected peers.
+	sessionInitBytes atomic.Int64
 
 	revokeMu  sync.Mutex
 	eventMu   sync.Mutex
@@ -74,7 +77,7 @@ func NewHub(cfg HubConfig) *Hub {
 	}
 	maxUpload := cfg.MaxUploadBytes
 	if maxUpload <= 0 {
-		maxUpload = defaultPeerMaxUploadBytes
+		maxUpload = domain.DefaultMaxUploadBytes
 	}
 	logger := cfg.Logger
 	if logger == nil {
@@ -366,11 +369,13 @@ func (h *Hub) servePeerConn(ctx context.Context, conn *websocket.Conn, peerRecor
 		}
 	}
 	ackPayload, _ := marshalPayload(helloAckPayload{
-		PeerID:    peerRecord.PeerID,
-		HubNodeID: hubNodeID,
+		PeerID:       peerRecord.PeerID,
+		HubNodeID:    hubNodeID,
+		BinaryFrames: hp.BinaryFrames,
 	})
 
 	pc := newPeerConn(h, peerRecord.PeerID, cred, conn, info)
+	pc.binaryFrames = hp.BinaryFrames
 
 	// Hold pc.writeMu across atomic registration and FrameHelloAck write so:
 	// 1. FrameHelloAck is guaranteed to be the very first frame written to the tunnel

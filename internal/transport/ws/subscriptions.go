@@ -3,12 +3,12 @@ package ws
 import (
 	"cmp"
 	"context"
-	"errors"
 	"slices"
 	"time"
 
 	"github.com/kaktusss123/zavod-next/internal/domain"
 	"github.com/kaktusss123/zavod-next/internal/gen/api"
+	"github.com/kaktusss123/zavod-next/internal/transport/convert"
 	"github.com/kaktusss123/zavod-next/internal/transport/peer"
 )
 
@@ -386,7 +386,7 @@ func (c *client) handleSubscribeSession(req api.SubscribeSessionFrame) {
 	c.wg.Add(1)
 	c.mu.Unlock()
 
-	c.launchSessionSub(subCtx, entry, afterEpoch, afterSeq, false)
+	c.launchSessionSub(subCtx, entry, afterEpoch, afterSeq)
 }
 
 func (c *client) handleUnsubscribeSession(subID string) {
@@ -400,7 +400,7 @@ func (c *client) handleUnsubscribeSession(subID string) {
 	c.mu.Unlock()
 }
 
-func (c *client) launchSessionSub(subCtx context.Context, entry *activeSessionSub, afterEpoch string, afterSeq int64, isReconnect bool) {
+func (c *client) launchSessionSub(subCtx context.Context, entry *activeSessionSub, afterEpoch string, afterSeq int64) {
 	go func() {
 		defer c.wg.Done()
 
@@ -408,33 +408,29 @@ func (c *client) launchSessionSub(subCtx context.Context, entry *activeSessionSu
 			sub domain.SessionSubscription
 			err error
 		)
-		if entry.isLocal {
-			if c.h.engine == nil {
-				return
-			}
-			sub, err = c.h.engine.SubscribeSession(subCtx, entry.sessionID, afterEpoch, afterSeq)
-		} else {
-			if c.h.peers == nil {
-				return
-			}
-			sub, err = c.h.peers.SubscribeSession(subCtx, entry.targetNodeID, entry.sessionID, afterEpoch, afterSeq)
-		}
-
-		if err != nil {
-			if isReconnect && !errors.Is(err, domain.ErrNodeOffline) && subCtx.Err() == nil {
-				if raw, encErr := encodeSessionResync(entry.subID, entry.clientNodeID, entry.sessionID, domain.ResyncReasonNodeReconnected); encErr == nil {
-					c.enqueueSubscription(subCtx, raw, &resyncHint{subID: entry.subID, nodeID: entry.clientNodeID, sessionID: entry.sessionID})
-				}
-			}
-			return
-		}
-		defer sub.Close()
-
 		hint := &resyncHint{
 			subID:     entry.subID,
 			nodeID:    entry.clientNodeID,
 			sessionID: entry.sessionID,
 		}
+
+		switch {
+		case entry.isLocal && c.h.engine != nil:
+			sub, err = c.h.engine.SubscribeSession(subCtx, entry.sessionID, afterEpoch, afterSeq)
+		case !entry.isLocal && c.h.peers != nil:
+			sub, err = c.h.peers.SubscribeSession(subCtx, entry.targetNodeID, entry.sessionID, afterEpoch, afterSeq)
+		default:
+			err = domain.ErrNodeOffline
+		}
+
+		if err != nil {
+			_, response := convert.MapError(err)
+			if raw, encErr := encodeSessionSubscriptionError(entry.subID, entry.clientNodeID, entry.sessionID, response.Code); encErr == nil {
+				c.enqueueSubscription(subCtx, raw, hint)
+			}
+			return
+		}
+		defer sub.Close()
 
 		init := sub.Initial()
 		nodeEpoch := init.NodeEpoch
@@ -454,11 +450,10 @@ func (c *client) launchSessionSub(subCtx context.Context, entry *activeSessionSu
 			}
 			return
 		default:
-			if len(init.Events) > 0 {
-				raw, encErr := encodeSessionEvents(entry.subID, entry.clientNodeID, entry.sessionID, nodeEpoch, init.Events)
-				if encErr != nil || !c.enqueueSubscription(subCtx, raw, hint) {
-					return
-				}
+			// A batch with no new events still acknowledges successful catch-up.
+			raw, encErr := encodeSessionEvents(entry.subID, entry.clientNodeID, entry.sessionID, nodeEpoch, init.Events)
+			if encErr != nil || !c.enqueueSubscription(subCtx, raw, hint) {
+				return
 			}
 		}
 
@@ -663,6 +658,6 @@ func (c *client) reissueRemoteSessionSubs(nodeID string) {
 	for _, r := range toRelaunch {
 		// Re-subscribe with empty afterEpoch/afterSeq so remote node returns a fresh full session.snapshot
 		// containing all offline turns, events, and queue edits on the same subId and same browser WS.
-		c.launchSessionSub(r.ctx, r.entry, "", 0, true)
+		c.launchSessionSub(r.ctx, r.entry, "", 0)
 	}
 }

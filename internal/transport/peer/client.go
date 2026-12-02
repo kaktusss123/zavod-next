@@ -228,7 +228,7 @@ func (c *Client) connectAndServe(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("local node info: %w", err)
 	}
-	helloBytes, err := marshalPayload(helloPayload{NodeInfo: info})
+	helloBytes, err := marshalPayload(helloPayload{NodeInfo: info, BinaryFrames: true})
 	if err != nil {
 		return err
 	}
@@ -247,6 +247,14 @@ func (c *Client) connectAndServe(ctx context.Context) error {
 		return fmt.Errorf("expected hello.ack, got %q", ack.Type)
 	}
 
+	var ackInfo helloAckPayload
+	if len(ack.Payload) > 0 {
+		if err := json.Unmarshal(ack.Payload, &ackInfo); err != nil {
+			return fmt.Errorf("decode hello.ack: %w", err)
+		}
+	}
+	sess.binaryFrames = ackInfo.BinaryFrames
+
 	c.setConnected(conn, true)
 
 	var wg sync.WaitGroup
@@ -258,22 +266,32 @@ func (c *Client) connectAndServe(ctx context.Context) error {
 	}()
 
 	for {
-		_, raw, err := conn.Read(connCtx)
+		messageType, raw, err := conn.Read(connCtx)
 		if err != nil {
 			return err
 		}
 		var env Envelope
-		if err := json.Unmarshal(raw, &env); err != nil {
+		var uploadData []byte
+		if messageType == websocket.MessageBinary {
+			if !sess.binaryFrames {
+				continue
+			}
+			header, data, err := decodeBinaryFrame(raw)
+			if err != nil || header.Type != FrameRPCRequest || header.Method != MethodSaveUpload || header.Total != 0 || header.Offset != 0 {
+				continue
+			}
+			env, uploadData = header.Envelope, data
+		} else if err := json.Unmarshal(raw, &env); err != nil {
 			continue
 		}
 
 		switch env.Type {
 		case FrameRPCRequest:
 			wg.Add(1)
-			go func(req Envelope) {
+			go func(req Envelope, data []byte) {
 				defer wg.Done()
-				sess.handleRPC(connCtx, req)
-			}(env)
+				sess.handleRPC(connCtx, req, data)
+			}(env, uploadData)
 
 		case FrameSubShellStart:
 			sess.startShellSub(connCtx, &wg)

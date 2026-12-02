@@ -11,8 +11,6 @@ import (
 	"github.com/kaktusss123/zavod-next/internal/transport/convert"
 )
 
-const defaultMaxUploadBytes = 25 << 20 // 25 MiB
-
 // PeerRouter is the narrow peer RPC router consumed by the HTTP REST adapter.
 type PeerRouter interface {
 	ListPeerNodes(ctx context.Context) ([]domain.NodeInfo, error)
@@ -56,7 +54,7 @@ func NewServer(cfg ServerConfig) (*Server, error) {
 	}
 	maxUpload := cfg.MaxUploadBytes
 	if maxUpload <= 0 {
-		maxUpload = defaultMaxUploadBytes
+		maxUpload = domain.DefaultMaxUploadBytes
 	}
 	return &Server{
 		engine:         cfg.Engine,

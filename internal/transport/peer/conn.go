@@ -30,7 +30,8 @@ type peerConn struct {
 	handshaking bool
 	previous    *peerConn
 
-	writeMu sync.Mutex
+	binaryFrames bool
+	writeMu      sync.Mutex
 
 	mu          sync.Mutex
 	closed      bool
@@ -119,10 +120,14 @@ func (pc *peerConn) writeChecked(ctx context.Context, env Envelope) (sent bool, 
 		return false, err
 	}
 
+	return pc.writeFrame(ctx, websocket.MessageText, raw)
+}
+
+func (pc *peerConn) writeFrame(ctx context.Context, messageType websocket.MessageType, raw []byte) (bool, error) {
 	pc.writeMu.Lock()
 	defer pc.writeMu.Unlock()
 
-	return pc.writeRawLocked(ctx, raw)
+	return pc.writeRawLocked(ctx, messageType, raw)
 }
 
 func (pc *peerConn) writeEnvelopeLocked(ctx context.Context, env Envelope) error {
@@ -130,11 +135,14 @@ func (pc *peerConn) writeEnvelopeLocked(ctx context.Context, env Envelope) error
 	if err != nil {
 		return err
 	}
-	_, err = pc.writeRawLocked(ctx, raw)
+	_, err = pc.writeRawLocked(ctx, websocket.MessageText, raw)
 	return err
 }
 
-func (pc *peerConn) writeRawLocked(ctx context.Context, raw []byte) (sent bool, err error) {
+func (pc *peerConn) writeRawLocked(ctx context.Context, messageType websocket.MessageType, raw []byte) (sent bool, err error) {
+	if len(raw) > defaultTunnelReadLimit {
+		return false, domain.ErrPayloadTooLarge
+	}
 	if pc.isClosed() {
 		return false, domain.ErrNodeOffline
 	}
@@ -146,7 +154,7 @@ func (pc *peerConn) writeRawLocked(ctx context.Context, raw []byte) (sent bool, 
 	defer cancel()
 
 	// Once conn.Write begins, bytes may hit the wire; any error from here is uncertain.
-	if err := pc.conn.Write(writeCtx, websocket.MessageText, raw); err != nil {
+	if err := pc.conn.Write(writeCtx, messageType, raw); err != nil {
 		return true, err
 	}
 	return true, nil
@@ -189,15 +197,48 @@ func (pc *peerConn) pingLoop() {
 
 func (pc *peerConn) readLoop() {
 	for {
-		_, raw, err := pc.conn.Read(pc.ctx)
+		messageType, raw, err := pc.conn.Read(pc.ctx)
 		if err != nil {
 			return
+		}
+		if messageType == websocket.MessageBinary {
+			if pc.binaryFrames {
+				pc.handleSessionPart(raw)
+			}
+			continue
 		}
 		var env Envelope
 		if err := json.Unmarshal(raw, &env); err != nil {
 			continue
 		}
 		pc.handleIncoming(env)
+	}
+}
+
+func (pc *peerConn) handleSessionPart(raw []byte) {
+	header, data, err := decodeBinaryFrame(raw)
+	if err != nil || header.ID == "" {
+		return
+	}
+	pc.mu.Lock()
+	sub := pc.sessionSubs[header.ID]
+	pc.mu.Unlock()
+	if sub == nil {
+		return
+	}
+	payload, err := sub.appendInitialPart(header, data)
+	if err != nil {
+		pc.removeSessionSub(header.ID, true)
+		sub.closeLocal(err)
+		return
+	}
+	if payload != nil {
+		defer pc.hub.sessionInitBytes.Add(-int64(cap(payload)))
+		header.Payload = payload
+		if err := pc.handleSessionData(sub, header.Envelope); err != nil {
+			pc.removeSessionSub(header.ID, true)
+			sub.closeLocal(err)
+		}
 	}
 }
 
@@ -241,39 +282,12 @@ func (pc *peerConn) handleIncoming(env Envelope) {
 			ShellDelta: &delta,
 		})
 
-	case FrameSessionSnapshot:
-		var snap domain.SessionSnapshot
-		if err := json.Unmarshal(env.Payload, &snap); err != nil {
-			return
-		}
-		snap.NodeID = pc.peerID
+	case FrameSessionSnapshot, FrameSessionEvents:
 		pc.mu.Lock()
 		sub := pc.sessionSubs[env.ID]
 		pc.mu.Unlock()
 		if sub != nil {
-			sub.deliverInit(domain.SessionSyncInit{
-				NodeID:    pc.peerID,
-				NodeEpoch: snap.NodeEpoch,
-				Snapshot:  &snap,
-			}, nil)
-		}
-
-	case FrameSessionEvents:
-		var p sessionEventsPayload
-		if err := json.Unmarshal(env.Payload, &p); err != nil {
-			return
-		}
-		pc.mu.Lock()
-		sub := pc.sessionSubs[env.ID]
-		pc.mu.Unlock()
-		if sub != nil {
-			if !sub.deliverInit(domain.SessionSyncInit{
-				NodeID:    pc.peerID,
-				NodeEpoch: p.NodeEpoch,
-				Events:    p.Events,
-			}, nil) {
-				sub.deliverEvents(p.Events)
-			}
+			_ = pc.handleSessionData(sub, env)
 		}
 
 	case FrameSessionResync:
@@ -316,6 +330,35 @@ func (pc *peerConn) handleIncoming(env Envelope) {
 			sub.closeLocal(domain.ErrNodeOffline)
 		}
 	}
+}
+
+func (pc *peerConn) handleSessionData(sub *remoteSessionSub, env Envelope) error {
+	if env.Type == FrameSessionSnapshot {
+		var snap domain.SessionSnapshot
+		if err := json.Unmarshal(env.Payload, &snap); err != nil {
+			return err
+		}
+		snap.NodeID = pc.peerID
+		sub.deliverInit(domain.SessionSyncInit{
+			NodeID:    pc.peerID,
+			NodeEpoch: snap.NodeEpoch,
+			Snapshot:  &snap,
+		}, nil)
+		return nil
+	}
+
+	var p sessionEventsPayload
+	if err := json.Unmarshal(env.Payload, &p); err != nil {
+		return err
+	}
+	if !sub.deliverInit(domain.SessionSyncInit{
+		NodeID:    pc.peerID,
+		NodeEpoch: p.NodeEpoch,
+		Events:    p.Events,
+	}, nil) {
+		sub.deliverEvents(p.Events)
+	}
+	return nil
 }
 
 func (pc *peerConn) updateEpoch(epoch string) domain.NodeInfo {

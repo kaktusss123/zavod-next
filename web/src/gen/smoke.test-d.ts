@@ -63,6 +63,8 @@ export function describeServerFrame(frame: WSServerFrame): string {
       return `${frame.subId}:${frame.events.length}`;
     case "session.resync_required":
       return `${frame.subId}:${frame.reason}`;
+    case "session.subscription_error":
+      return `${frame.subId}:${frame.nodeId}:${frame.sessionId}:${frame.code}`;
     default:
       return assertNever(frame);
   }

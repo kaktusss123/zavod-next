@@ -1,6 +1,7 @@
 package peer
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -67,12 +68,14 @@ type RPCError struct {
 }
 
 type helloPayload struct {
-	NodeInfo domain.NodeInfo `json:"nodeInfo"`
+	NodeInfo     domain.NodeInfo `json:"nodeInfo"`
+	BinaryFrames bool            `json:"binaryFrames,omitempty"`
 }
 
 type helloAckPayload struct {
-	PeerID    string `json:"peerId"`
-	HubNodeID string `json:"hubNodeId,omitempty"`
+	PeerID       string `json:"peerId"`
+	HubNodeID    string `json:"hubNodeId,omitempty"`
+	BinaryFrames bool   `json:"binaryFrames,omitempty"`
 }
 
 type sessionIDReq struct {
@@ -114,7 +117,46 @@ type saveUploadReq struct {
 	SessionID string `json:"sessionId"`
 	Filename  string `json:"filename"`
 	MimeType  string `json:"mimeType"`
-	Data      []byte `json:"data"`
+	Data      []byte `json:"data,omitempty"`
+}
+
+// A negotiated binary message is a JSON header, a newline, and raw bytes.
+type binaryHeader struct {
+	Envelope
+	Offset int `json:"offset,omitempty"`
+	Total  int `json:"total,omitempty"`
+}
+
+const (
+	sessionChunkBytes      = 1 << 20
+	maxSessionInitBytes    = 128 << 20
+	maxHubSessionInitBytes = 256 << 20
+)
+
+func encodeBinaryFrame(header binaryHeader, data []byte) ([]byte, error) {
+	raw, err := json.Marshal(header)
+	if err != nil {
+		return nil, err
+	}
+	if len(raw)+1+len(data) > defaultTunnelReadLimit {
+		return nil, domain.ErrPayloadTooLarge
+	}
+	frame := make([]byte, 0, len(raw)+1+len(data))
+	frame = append(frame, raw...)
+	frame = append(frame, '\n')
+	return append(frame, data...), nil
+}
+
+func decodeBinaryFrame(raw []byte) (binaryHeader, []byte, error) {
+	var header binaryHeader
+	line, data, ok := bytes.Cut(raw, []byte{'\n'})
+	if !ok {
+		return header, nil, errors.New("missing binary frame header")
+	}
+	if err := json.Unmarshal(line, &header); err != nil {
+		return header, nil, err
+	}
+	return header, data, nil
 }
 
 type subSessionStartReq struct {

@@ -17,6 +17,7 @@
     session: Session;
     sessionStore: SessionStore;
     node?: NodeInfo;
+    writeEnabled: boolean;
     capabilities?: Capabilities;
     inspectorOpen: boolean;
     onToggleInspector: () => void;
@@ -26,6 +27,7 @@
     session,
     sessionStore,
     node,
+    writeEnabled,
     capabilities,
     inspectorOpen,
     onToggleInspector,
@@ -36,7 +38,6 @@
   let busy = $state(false);
   let confirmingDelete = $state(false);
 
-  let nodeOnline = $derived(node?.state === "online");
   let activeModel = $derived(
     capabilities?.models.find((m) => m.id === session.modelId) ??
       capabilities?.models[0],
@@ -47,7 +48,7 @@
   let permissionModes = $derived<string[]>(capabilities?.permissionModes ?? []);
 
   let canStop = $derived(
-    nodeOnline &&
+    writeEnabled &&
       (session.status === "running" ||
         session.status === "stopping" ||
         session.status === "waiting_input"),
@@ -59,6 +60,7 @@
   }
 
   async function saveTitle(): Promise<void> {
+    if (!writeEnabled || busy) return;
     const trimmed = titleDraft.trim();
     if (!trimmed || trimmed === session.title) {
       editingTitle = false;
@@ -74,7 +76,7 @@
   }
 
   async function handleModelChange(modelId: string): Promise<void> {
-    if (!nodeOnline || busy) return;
+    if (!writeEnabled || busy) return;
     busy = true;
     try {
       await sessionStore.patchSession({ modelId });
@@ -84,7 +86,7 @@
   }
 
   async function handleThinkingChange(thinkingLevel: string): Promise<void> {
-    if (!nodeOnline || busy) return;
+    if (!writeEnabled || busy) return;
     busy = true;
     try {
       await sessionStore.patchSession({ thinkingLevel });
@@ -94,7 +96,7 @@
   }
 
   async function handlePermissionChange(permissionMode: string): Promise<void> {
-    if (!nodeOnline || busy) return;
+    if (!writeEnabled || busy) return;
     busy = true;
     try {
       await sessionStore.patchSession({ permissionMode });
@@ -114,7 +116,7 @@
   }
 
   async function handleDelete(): Promise<void> {
-    if (!nodeOnline || busy) return;
+    if (!writeEnabled || busy) return;
     busy = true;
     try {
       await sessionStore.deleteActiveSession();
@@ -140,7 +142,7 @@
           bind:value={titleDraft}
           class="w-56 rounded border border-accent bg-bg-surface px-2 py-0.5 text-xs text-text-primary focus:outline-none"
         />
-        <Button type="submit" variant="primary" size="xs" disabled={busy}>
+        <Button type="submit" variant="primary" size="xs" disabled={!writeEnabled || busy}>
           <Check class="h-3 w-3" />
         </Button>
         <Button variant="ghost" size="xs" onclick={() => (editingTitle = false)}>
@@ -151,7 +153,7 @@
       <h1 class="truncate text-sm font-semibold text-text-primary">
         {session.title || session.id}
       </h1>
-      {#if nodeOnline}
+      {#if writeEnabled}
         <button
           type="button"
           onclick={startEditTitle}
@@ -165,7 +167,7 @@
 
     <StatusBadge status={session.status} />
     {#if node}
-      <Badge tone={nodeOnline ? "online" : "danger"} mono>{node.name}</Badge>
+      <Badge tone={node.state === "online" ? "online" : "danger"} mono>{node.name}</Badge>
     {/if}
     <Badge tone="neutral" mono>{session.harness}</Badge>
   </div>
@@ -175,7 +177,7 @@
       <select
         aria-label="Session model"
         value={session.modelId ?? ""}
-        disabled={!nodeOnline || busy}
+        disabled={!writeEnabled || busy}
         onchange={(e) => handleModelChange(e.currentTarget.value)}
         class="h-7 rounded-md border border-border-default bg-bg-surface px-2 text-[11px] text-text-secondary focus:border-accent focus:outline-none disabled:opacity-50"
       >
@@ -189,7 +191,7 @@
       <select
         aria-label="Thinking level"
         value={session.thinkingLevel ?? thinkingLevels[0]}
-        disabled={!nodeOnline || busy}
+        disabled={!writeEnabled || busy}
         onchange={(e) => handleThinkingChange(e.currentTarget.value)}
         class="h-7 rounded-md border border-border-default bg-bg-surface px-2 text-[11px] text-text-secondary focus:border-accent focus:outline-none disabled:opacity-50"
       >
@@ -203,7 +205,7 @@
       <select
         aria-label="Permission mode"
         value={session.permissionMode ?? permissionModes[0]}
-        disabled={!nodeOnline || busy}
+        disabled={!writeEnabled || busy}
         onchange={(e) => handlePermissionChange(e.currentTarget.value)}
         class="h-7 rounded-md border border-border-default bg-bg-surface px-2 text-[11px] text-text-secondary focus:border-accent focus:outline-none disabled:opacity-50"
       >
@@ -223,14 +225,14 @@
     {#if confirmingDelete}
       <div class="inline-flex items-center gap-1 rounded border border-status-danger/35 bg-status-danger-soft px-1.5 py-0.5">
         <span class="text-[11px] text-status-danger">Delete?</span>
-        <Button variant="danger" size="xs" onclick={handleDelete} disabled={busy}>
+        <Button variant="danger" size="xs" onclick={handleDelete} disabled={!writeEnabled || busy}>
           Yes
         </Button>
         <Button variant="ghost" size="xs" onclick={() => (confirmingDelete = false)}>
           No
         </Button>
       </div>
-    {:else if nodeOnline}
+    {:else if writeEnabled}
       <Button
         variant="ghost"
         size="xs"

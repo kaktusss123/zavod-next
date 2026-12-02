@@ -3,9 +3,11 @@ package peer
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 
+	"github.com/coder/websocket"
 	"github.com/google/uuid"
 
 	"github.com/kaktusss123/zavod-next/internal/domain"
@@ -181,13 +183,17 @@ func (h *Hub) SaveUpload(ctx context.Context, nodeID, sessionID, filename, mimeT
 	if int64(len(data)) > h.maxUploadBytes {
 		return domain.AttachmentRef{}, domain.ErrPayloadTooLarge
 	}
+	pc, ok := h.getPeer(nodeID)
+	if !ok {
+		return domain.AttachmentRef{}, domain.ErrNodeOffline
+	}
 	var res domain.AttachmentRef
-	err = h.callRPC(ctx, nodeID, MethodSaveUpload, saveUploadReq{
-		SessionID: sessionID,
-		Filename:  filename,
-		MimeType:  mimeType,
-		Data:      data,
-	}, &res)
+	req := saveUploadReq{SessionID: sessionID, Filename: filename, MimeType: mimeType}
+	if !pc.binaryFrames {
+		req.Data = data
+		data = nil
+	}
+	err = h.callRPCOnPeer(ctx, pc, MethodSaveUpload, req, data, &res)
 	return res, err
 }
 
@@ -207,6 +213,10 @@ func (h *Hub) callRPC(ctx context.Context, nodeID, method string, reqPayload any
 		return domain.ErrNodeOffline
 	}
 
+	return h.callRPCOnPeer(ctx, pc, method, reqPayload, nil, respOut)
+}
+
+func (h *Hub) callRPCOnPeer(ctx context.Context, pc *peerConn, method string, reqPayload any, uploadData []byte, respOut any) error {
 	rawReq, err := marshalPayload(reqPayload)
 	if err != nil {
 		return fmt.Errorf("%w: marshal rpc request: %w", domain.ErrBadRequest, err)
@@ -218,15 +228,14 @@ func (h *Hub) callRPC(ctx context.Context, nodeID, method string, reqPayload any
 		return domain.ErrNodeOffline
 	}
 
-	sent, writeErr := pc.writeChecked(ctx, Envelope{
-		Type:    FrameRPCRequest,
-		ID:      reqID,
-		Method:  method,
-		Payload: rawReq,
-	})
+	env := Envelope{Type: FrameRPCRequest, ID: reqID, Method: method, Payload: rawReq}
+	sent, writeErr := pc.writeRPCRequest(ctx, env, uploadData)
 	if writeErr != nil {
 		pc.removePendingRPC(reqID)
 		if !sent {
+			if errors.Is(writeErr, domain.ErrPayloadTooLarge) {
+				return writeErr
+			}
 			return domain.ErrNodeOffline
 		}
 		return domain.ErrPeerUncertain
@@ -253,4 +262,15 @@ func (h *Hub) callRPC(ctx context.Context, nodeID, method string, reqPayload any
 		pc.removePendingRPC(reqID)
 		return domain.ErrPeerUncertain
 	}
+}
+
+func (pc *peerConn) writeRPCRequest(ctx context.Context, env Envelope, uploadData []byte) (bool, error) {
+	if uploadData == nil {
+		return pc.writeChecked(ctx, env)
+	}
+	raw, err := encodeBinaryFrame(binaryHeader{Envelope: env}, uploadData)
+	if err != nil {
+		return false, err
+	}
+	return pc.writeFrame(ctx, websocket.MessageBinary, raw)
 }

@@ -1600,6 +1600,7 @@ components:
         - $ref: '#/components/schemas/SessionSnapshotFrame'
         - $ref: '#/components/schemas/SessionEventsFrame'
         - $ref: '#/components/schemas/SessionResyncRequiredFrame'
+        - $ref: '#/components/schemas/SessionSubscriptionErrorFrame'
       discriminator:
         propertyName: type
         mapping:
@@ -1609,6 +1610,7 @@ components:
           session.snapshot: '#/components/schemas/SessionSnapshotFrame'
           session.events: '#/components/schemas/SessionEventsFrame'
           session.resync_required: '#/components/schemas/SessionResyncRequiredFrame'
+          session.subscription_error: '#/components/schemas/SessionSubscriptionErrorFrame'
 
     ShellSnapshotFrame:
       type: object
@@ -1706,6 +1708,22 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/StreamEvent'
+
+    SessionSubscriptionErrorFrame:
+      type: object
+      required: [type, subId, nodeId, sessionId, code]
+      properties:
+        type:
+          type: string
+          enum: [session.subscription_error]
+        subId:
+          type: string
+        nodeId:
+          type: string
+        sessionId:
+          type: string
+        code:
+          $ref: '#/components/schemas/ErrorCode'
 
     SessionResyncRequiredFrame:
       type: object

@@ -1,5 +1,6 @@
 import type {
   Dialog,
+  ErrorCode,
   FileContent,
   NodeCursor,
   ProjectRef,
@@ -50,7 +51,7 @@ export class SessionStore {
   loading = $state(false);
   resyncing = $state(false);
   lastResyncReason = $state<ResyncReason | null>(null);
-  error = $state<string | null>(null);
+  subscriptionError = $state<ErrorCode | "connection_unavailable" | null>(null);
 
   selectedSubagentStreamId = $state<string | null>(null);
 
@@ -126,7 +127,7 @@ export class SessionStore {
     this.activeSubId = nextSubId;
     this.loading = !isSameSession || this.session === null;
     this.resyncing = false;
-    this.error = null;
+    this.subscriptionError = null;
 
     const existingCursor =
       isSameSession && this.session?.id === sessionId
@@ -167,6 +168,9 @@ export class SessionStore {
 
     const nextSubId = this.generateSubId();
     this.activeSubId = nextSubId;
+    this.subscriptionError = null;
+    this.loading = this.session === null;
+    this.resyncing = this.session !== null || forceFullSnapshot;
 
     if (forceFullSnapshot) {
       this.clearCursor(nodeId, sessionId);
@@ -181,10 +185,21 @@ export class SessionStore {
   }
 
   handleFrame(frame: WSServerFrame): void {
+    if (frame.type === "node.status") {
+      if (
+        frame.nodeId === this.activeNodeId &&
+        frame.state === "offline" &&
+        this.subscriptionError !== "not_found"
+      ) {
+        this.setSubscriptionError("node_offline");
+      }
+      return;
+    }
     if (
       frame.type !== "session.snapshot" &&
       frame.type !== "session.events" &&
-      frame.type !== "session.resync_required"
+      frame.type !== "session.resync_required" &&
+      frame.type !== "session.subscription_error"
     ) {
       return;
     }
@@ -215,7 +230,7 @@ export class SessionStore {
         });
         this.loading = false;
         this.resyncing = false;
-        this.error = null;
+        this.subscriptionError = null;
         return;
       }
 
@@ -233,9 +248,10 @@ export class SessionStore {
           .filter((ev) => ev.seq > minSeq)
           .sort((a, b) => a.seq - b.seq);
 
-        if (incoming.length === 0) {
-          return;
-        }
+        this.loading = false;
+        this.resyncing = false;
+        this.subscriptionError = null;
+        if (incoming.length === 0) return;
 
         const nextEvents = [...this.events];
         let highestSeq = minSeq;
@@ -251,14 +267,23 @@ export class SessionStore {
           nodeEpoch: frame.nodeEpoch,
           seq: highestSeq,
         });
-        this.loading = false;
-        this.resyncing = false;
+        return;
+      }
+
+      case "session.subscription_error": {
+        if (frame.code === "not_found") {
+          this.transport.send({ type: "unsubscribe.session", subId: frame.subId });
+          this.activeSubId = null;
+          this.generation += 1;
+          this.resetActiveView();
+          this.clearCursor(frame.nodeId, frame.sessionId);
+        }
+        this.setSubscriptionError(frame.code);
         return;
       }
 
       case "session.resync_required": {
         this.lastResyncReason = frame.reason;
-        this.resyncing = true;
         this.resubscribe(true);
         return;
       }
@@ -384,13 +409,20 @@ export class SessionStore {
     sessionId: string,
     cursor?: NodeCursor,
   ): void {
-    this.transport.send({
+    const sent = this.transport.send({
       type: "subscribe.session",
       subId,
       nodeId,
       sessionId,
       ...(cursor ? { afterEpoch: cursor.nodeEpoch, afterSeq: cursor.seq } : {}),
     });
+    if (!sent) this.setSubscriptionError("connection_unavailable");
+  }
+
+  private setSubscriptionError(code: NonNullable<SessionStore["subscriptionError"]>): void {
+    this.subscriptionError = code;
+    this.loading = false;
+    this.resyncing = false;
   }
 
   private setCursor(nodeId: string, sessionId: string, cursor: NodeCursor): void {
@@ -422,7 +454,7 @@ export class SessionStore {
     this.loading = false;
     this.resyncing = false;
     this.lastResyncReason = null;
-    this.error = null;
+    this.subscriptionError = null;
     this.selectedSubagentStreamId = null;
   }
 
