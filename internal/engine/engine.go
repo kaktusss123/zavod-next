@@ -1,0 +1,388 @@
+package engine
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"sort"
+	"sync"
+
+	"github.com/kaktusss123/zavod-next/internal/domain"
+)
+
+var _ domain.EngineService = (*Engine)(nil)
+
+type sessionRuntime struct {
+	mu sync.Mutex
+
+	sessionID   string
+	initialized bool
+
+	activeLaunchID int64
+	driverSession  domain.DriverSession
+	launching      bool
+	launchDone     chan struct{}
+
+	status      domain.SessionStatus
+	queuePaused bool
+	stopping    bool
+	deleted     bool
+
+	turnActive   bool
+	dispatching  bool
+	queuePending bool
+
+	sandboxRestartRequired bool
+	openDialogs            map[string]struct{}
+}
+
+func newSessionRuntime(sessionID string) *sessionRuntime {
+	return &sessionRuntime{
+		sessionID:   sessionID,
+		openDialogs: make(map[string]struct{}),
+	}
+}
+
+func (rt *sessionRuntime) syncFromStoreLocked(sess domain.Session) {
+	if rt.initialized {
+		return
+	}
+	rt.initialized = true
+	rt.status = sess.Status
+	rt.queuePaused = sess.QueuePaused
+	rt.deleted = sess.DeletedAt != nil
+}
+
+// Engine is the single owner of session runtime transitions, two-phase delivery,
+// non-blocking stop, queue dispatch, and post-commit event fan-out.
+type Engine struct {
+	cfg       Config
+	store     domain.Store
+	workspace domain.WorkspaceInspector
+	drivers   map[string]domain.HarnessDriver
+	killer    ProcessKiller
+	broker    *EventBroker
+
+	metaMu     sync.RWMutex
+	meta       domain.NodeMeta
+	metaLoaded bool
+
+	stateMu      sync.RWMutex
+	shuttingDown bool
+
+	sessionsMu sync.Mutex
+	sessions   map[string]*sessionRuntime
+
+	baseCtx    context.Context
+	baseCancel context.CancelFunc
+	wg         sync.WaitGroup
+}
+
+// New creates an Engine instance. Call Start(ctx) before serving live traffic to run crash recovery.
+func New(cfg Config) (*Engine, error) {
+	if cfg.Store == nil {
+		return nil, fmt.Errorf("%w: store is required", domain.ErrBadRequest)
+	}
+	cfg = cfg.withDefaults()
+	drivers := make(map[string]domain.HarnessDriver, len(cfg.Drivers))
+	for name, drv := range cfg.Drivers {
+		if drv == nil {
+			continue
+		}
+		key := name
+		if key == "" {
+			key = drv.Name()
+		}
+		drivers[key] = drv
+	}
+
+	baseCtx, baseCancel := context.WithCancel(context.Background())
+	return &Engine{
+		cfg:        cfg,
+		store:      cfg.Store,
+		workspace:  cfg.Workspace,
+		drivers:    drivers,
+		killer:     cfg.ProcessKiller,
+		broker:     NewEventBroker(cfg.ShellSubscriberBuffer, cfg.SessionSubscriberBuffer),
+		sessions:   make(map[string]*sessionRuntime),
+		baseCtx:    baseCtx,
+		baseCancel: baseCancel,
+	}, nil
+}
+
+// Start performs startup crash recovery: marks in-flight deliveries uncertain and cleans up
+// orphaned CLI process groups from runtime_leases before accepting new launches.
+func (e *Engine) Start(ctx context.Context) error {
+	meta, err := e.store.NodeMeta(ctx)
+	if err != nil {
+		return fmt.Errorf("load node meta: %w", err)
+	}
+	e.metaMu.Lock()
+	e.meta = meta
+	e.metaLoaded = true
+	e.metaMu.Unlock()
+
+	if _, err := e.store.MarkInflightUncertain(ctx); err != nil {
+		return fmt.Errorf("mark inflight uncertain: %w", err)
+	}
+
+	leases, err := e.store.ListStaleLeases(ctx)
+	if err != nil {
+		return fmt.Errorf("list stale runtime leases: %w", err)
+	}
+	for _, lease := range leases {
+		if err := e.killer.KillProcessGroup(ctx, lease); err != nil {
+			return fmt.Errorf("kill stale lease session=%s launch=%d: %w", lease.SessionID, lease.LaunchAttemptID, err)
+		}
+		if err := e.store.ClearRuntimeLease(ctx, lease.SessionID, lease.LaunchAttemptID); err != nil {
+			return fmt.Errorf("clear stale lease session=%s launch=%d: %w", lease.SessionID, lease.LaunchAttemptID, err)
+		}
+	}
+
+	return nil
+}
+
+// Shutdown gracefully stops all active driver processes, marks running turns interrupted,
+// waits for background workers, and closes all broker subscriptions.
+func (e *Engine) Shutdown(ctx context.Context) error {
+	e.stateMu.Lock()
+	e.shuttingDown = true
+	e.stateMu.Unlock()
+
+	e.baseCancel()
+
+	type activeProc struct {
+		sessionID string
+		launchID  int64
+		ds        domain.DriverSession
+		wasActive bool
+	}
+
+	e.sessionsMu.Lock()
+	runtimes := make([]*sessionRuntime, 0, len(e.sessions))
+	for _, rt := range e.sessions {
+		runtimes = append(runtimes, rt)
+	}
+	e.sessionsMu.Unlock()
+
+	var procs []activeProc
+	for _, rt := range runtimes {
+		rt.mu.Lock()
+		if rt.driverSession != nil {
+			procs = append(procs, activeProc{
+				sessionID: rt.sessionID,
+				launchID:  rt.activeLaunchID,
+				ds:        rt.driverSession,
+				wasActive: rt.turnActive || rt.status == domain.SessionStatusRunning || rt.status == domain.SessionStatusStopping,
+			})
+			rt.driverSession = nil
+			rt.activeLaunchID = 0
+			rt.turnActive = false
+			rt.stopping = true
+			rt.sandboxRestartRequired = false
+		}
+		rt.mu.Unlock()
+	}
+
+	var closeWG sync.WaitGroup
+	var errMu sync.Mutex
+	var firstErr error
+	for _, p := range procs {
+		closeWG.Add(1)
+		go func(proc activeProc) {
+			defer closeWG.Done()
+			if err := proc.ds.Close(ctx); err != nil {
+				errMu.Lock()
+				if firstErr == nil {
+					firstErr = err
+				}
+				errMu.Unlock()
+			}
+			_ = e.store.ClearRuntimeLease(ctx, proc.sessionID, proc.launchID)
+			if proc.wasActive {
+				_, _, _ = e.store.UpdateSessionRuntime(ctx, proc.sessionID, domain.SessionStatusInterrupted, nil)
+			}
+		}(p)
+	}
+	closeWG.Wait()
+
+	done := make(chan struct{})
+	go func() {
+		e.wg.Wait()
+		close(done)
+	}()
+
+	select {
+	case <-done:
+	case <-ctx.Done():
+		if firstErr == nil {
+			firstErr = ctx.Err()
+		}
+	}
+
+	e.broker.CloseAll()
+	return firstErr
+}
+
+func (e *Engine) NodeInfo(ctx context.Context) (domain.NodeInfo, error) {
+	meta, err := e.nodeMeta(ctx)
+	if err != nil {
+		return domain.NodeInfo{}, err
+	}
+
+	names := make([]string, 0, len(e.drivers))
+	for name := range e.drivers {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+
+	caps := make([]domain.Capabilities, 0, len(names))
+	for _, name := range names {
+		c, err := e.drivers[name].Capabilities(ctx)
+		if err != nil {
+			return domain.NodeInfo{}, fmt.Errorf("driver %s capabilities: %w", name, err)
+		}
+		if c.Harness == "" {
+			c.Harness = name
+		}
+		caps = append(caps, c)
+	}
+
+	nodeName := e.cfg.NodeName
+	if nodeName == "" {
+		nodeName = meta.NodeID
+	}
+
+	return domain.NodeInfo{
+		NodeID:       meta.NodeID,
+		Name:         nodeName,
+		Role:         e.cfg.NodeRole,
+		State:        domain.NodeStateOnline,
+		NodeEpoch:    meta.NodeEpoch,
+		Capabilities: caps,
+	}, nil
+}
+
+func (e *Engine) isShuttingDown() bool {
+	e.stateMu.RLock()
+	defer e.stateMu.RUnlock()
+	return e.shuttingDown
+}
+
+func (e *Engine) hitFailpoint(ctx context.Context, point FailpointPoint, sessionID string) error {
+	if e.cfg.Failpoint == nil {
+		return nil
+	}
+	return e.cfg.Failpoint(ctx, point, sessionID)
+}
+
+func (e *Engine) nodeMeta(ctx context.Context) (domain.NodeMeta, error) {
+	e.metaMu.RLock()
+	if e.metaLoaded {
+		meta := e.meta
+		e.metaMu.RUnlock()
+		return meta, nil
+	}
+	e.metaMu.RUnlock()
+
+	meta, err := e.store.NodeMeta(ctx)
+	if err != nil {
+		return domain.NodeMeta{}, err
+	}
+	e.metaMu.Lock()
+	e.meta = meta
+	e.metaLoaded = true
+	e.metaMu.Unlock()
+	return meta, nil
+}
+
+func (e *Engine) getOrCreateRuntime(sessionID string) *sessionRuntime {
+	e.sessionsMu.Lock()
+	defer e.sessionsMu.Unlock()
+
+	rt, ok := e.sessions[sessionID]
+	if !ok {
+		rt = newSessionRuntime(sessionID)
+		e.sessions[sessionID] = rt
+	}
+	return rt
+}
+
+func (e *Engine) isSandboxRestartRequired(sessionID string) bool {
+	e.sessionsMu.Lock()
+	rt, ok := e.sessions[sessionID]
+	e.sessionsMu.Unlock()
+	if !ok {
+		return false
+	}
+	rt.mu.Lock()
+	defer rt.mu.Unlock()
+	return rt.sandboxRestartRequired
+}
+
+// publishSessionAndShell broadcasts a committed StreamEvent to session subscribers and
+// a matching ShellDelta to shell subscribers strictly AFTER the Store transaction committed.
+func (e *Engine) publishSessionAndShell(ctx context.Context, ev domain.StreamEvent, sessHint *domain.Session) {
+	if ev.SessionID != "" {
+		e.broker.PublishSessionEvent(ev)
+	}
+	e.publishShellUpsert(ctx, ev.SessionID, ev.Seq, sessHint)
+}
+
+func (e *Engine) publishShellUpsert(ctx context.Context, sessionID string, seq int64, sessHint *domain.Session) {
+	if sessionID == "" {
+		return
+	}
+	meta, err := e.nodeMeta(ctx)
+	if err != nil {
+		return
+	}
+	summary, ok := e.buildSessionSummary(ctx, meta.NodeID, sessionID, sessHint)
+	if !ok {
+		return
+	}
+	e.broker.PublishShell(domain.ShellDelta{
+		NodeID:    meta.NodeID,
+		NodeEpoch: meta.NodeEpoch,
+		Seq:       seq,
+		Upserts:   []domain.SessionSummary{summary},
+	})
+}
+
+func (e *Engine) buildSessionSummary(ctx context.Context, nodeID, sessionID string, sessHint *domain.Session) (domain.SessionSummary, bool) {
+	if snap, err := e.store.ListShellSnapshot(ctx); err == nil {
+		for _, item := range snap.Items {
+			if item.ID == sessionID {
+				if item.NodeID == "" {
+					item.NodeID = nodeID
+				}
+				return item, true
+			}
+		}
+	}
+
+	var sess domain.Session
+	if s, err := e.store.GetSession(ctx, sessionID); err == nil {
+		sess = s
+	} else if sessHint != nil {
+		if errors.Is(err, domain.ErrNotFound) {
+			return domain.SessionSummary{}, false
+		}
+		sess = *sessHint
+	} else {
+		return domain.SessionSummary{}, false
+	}
+
+	return domain.SessionSummary{
+		ID:           sess.ID,
+		NodeID:       nodeID,
+		Title:        sess.Title,
+		Harness:      sess.Harness,
+		Status:       sess.Status,
+		QueuePaused:  sess.QueuePaused,
+		HasUncertain: sess.HasUncertain,
+		ArchivedAt:   sess.ArchivedAt,
+		CreatedAt:    sess.CreatedAt,
+		UpdatedAt:    sess.UpdatedAt,
+	}, true
+}

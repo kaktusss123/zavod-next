@@ -1,0 +1,193 @@
+package engine
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+
+	"github.com/kaktusss123/zavod-next/internal/domain"
+)
+
+func (e *Engine) AttachProject(ctx context.Context, sessionID, rawPath string) (domain.ProjectRef, error) {
+	if sessionID == "" || rawPath == "" {
+		return domain.ProjectRef{}, fmt.Errorf("%w: sessionId and path are required", domain.ErrBadRequest)
+	}
+	if e.workspace == nil {
+		return domain.ProjectRef{}, fmt.Errorf("%w: workspace inspector not configured", domain.ErrBadRequest)
+	}
+
+	sess, err := e.store.GetSession(ctx, sessionID)
+	if err != nil {
+		return domain.ProjectRef{}, err
+	}
+	ref, err := e.workspace.CanonicalizeProject(rawPath)
+	if err != nil {
+		return domain.ProjectRef{}, err
+	}
+
+	attached, ev, err := e.store.AttachProject(ctx, sessionID, ref)
+	if err != nil {
+		return domain.ProjectRef{}, err
+	}
+
+	projects, err := e.store.ListProjects(ctx, sessionID)
+	if err != nil {
+		return domain.ProjectRef{}, err
+	}
+	if sess.WorkspaceDir != "" {
+		if err := e.workspace.SyncAgentManifest(sess.WorkspaceDir, projects); err != nil {
+			return domain.ProjectRef{}, err
+		}
+	}
+
+	restartRequired := e.markSandboxRestartIfLive(sessionID)
+	ev = enrichSandboxRestartEvent(ev, restartRequired)
+	e.publishSessionAndShell(ctx, ev, &sess)
+	return attached, nil
+}
+
+func (e *Engine) DetachProject(ctx context.Context, sessionID, projectName string) error {
+	if sessionID == "" || projectName == "" {
+		return fmt.Errorf("%w: sessionId and projectName are required", domain.ErrBadRequest)
+	}
+
+	sess, err := e.store.GetSession(ctx, sessionID)
+	if err != nil {
+		return err
+	}
+
+	ev, err := e.store.DetachProject(ctx, sessionID, projectName)
+	if err != nil {
+		return err
+	}
+
+	if e.workspace != nil && sess.WorkspaceDir != "" {
+		projects, listErr := e.store.ListProjects(ctx, sessionID)
+		if listErr != nil {
+			return listErr
+		}
+		if err := e.workspace.SyncAgentManifest(sess.WorkspaceDir, projects); err != nil {
+			return err
+		}
+	}
+
+	restartRequired := e.markSandboxRestartIfLive(sessionID)
+	ev = enrichSandboxRestartEvent(ev, restartRequired)
+	e.publishSessionAndShell(ctx, ev, &sess)
+	return nil
+}
+
+func (e *Engine) markSandboxRestartIfLive(sessionID string) bool {
+	rt := e.getOrCreateRuntime(sessionID)
+	rt.mu.Lock()
+	defer rt.mu.Unlock()
+	if rt.driverSession != nil || rt.launching {
+		rt.sandboxRestartRequired = true
+	}
+	return rt.sandboxRestartRequired
+}
+
+func enrichSandboxRestartEvent(ev domain.StreamEvent, restartRequired bool) domain.StreamEvent {
+	if ev.Kind != domain.StreamEventKindSession || len(ev.PayloadJSON) == 0 {
+		return ev
+	}
+	var payload domain.SessionEventPayload
+	if err := json.Unmarshal(ev.PayloadJSON, &payload); err != nil {
+		return ev
+	}
+	val := restartRequired
+	payload.SandboxRestartRequired = &val
+	encoded, err := json.Marshal(payload)
+	if err != nil {
+		return ev
+	}
+	ev.PayloadJSON = encoded
+	return ev
+}
+
+func (e *Engine) InspectWorkspace(ctx context.Context, sessionID string) (domain.WorkspaceView, error) {
+	if sessionID == "" {
+		return domain.WorkspaceView{}, fmt.Errorf("%w: sessionId is required", domain.ErrBadRequest)
+	}
+	if e.workspace == nil {
+		return domain.WorkspaceView{}, fmt.Errorf("%w: workspace inspector not configured", domain.ErrBadRequest)
+	}
+
+	sess, err := e.store.GetSession(ctx, sessionID)
+	if err != nil {
+		return domain.WorkspaceView{}, err
+	}
+	projects, err := e.store.ListProjects(ctx, sessionID)
+	if err != nil {
+		return domain.WorkspaceView{}, err
+	}
+	view, err := e.workspace.InspectWorkspace(ctx, projects)
+	if err != nil {
+		return domain.WorkspaceView{}, err
+	}
+	if view.SessionDir == "" {
+		view.SessionDir = sess.WorkspaceDir
+	}
+	view.SandboxRestartRequired = e.isSandboxRestartRequired(sessionID)
+	return view, nil
+}
+
+func (e *Engine) LocalDiff(ctx context.Context, sessionID string, opts domain.DiffOpts) (domain.WorkspaceDiff, error) {
+	if sessionID == "" {
+		return domain.WorkspaceDiff{}, fmt.Errorf("%w: sessionId is required", domain.ErrBadRequest)
+	}
+	if e.workspace == nil {
+		return domain.WorkspaceDiff{}, fmt.Errorf("%w: workspace inspector not configured", domain.ErrBadRequest)
+	}
+
+	if _, err := e.store.GetSession(ctx, sessionID); err != nil {
+		return domain.WorkspaceDiff{}, err
+	}
+	projects, err := e.store.ListProjects(ctx, sessionID)
+	if err != nil {
+		return domain.WorkspaceDiff{}, err
+	}
+	return e.workspace.LocalDiff(ctx, projects, opts)
+}
+
+func (e *Engine) ReadFile(ctx context.Context, sessionID, reqPath string) (domain.FileContent, error) {
+	if sessionID == "" || reqPath == "" {
+		return domain.FileContent{}, fmt.Errorf("%w: sessionId and path are required", domain.ErrBadRequest)
+	}
+	if e.workspace == nil {
+		return domain.FileContent{}, fmt.Errorf("%w: workspace inspector not configured", domain.ErrBadRequest)
+	}
+
+	sess, err := e.store.GetSession(ctx, sessionID)
+	if err != nil {
+		return domain.FileContent{}, err
+	}
+	projects, err := e.store.ListProjects(ctx, sessionID)
+	if err != nil {
+		return domain.FileContent{}, err
+	}
+	return e.workspace.ReadAuthorizedFile(ctx, sess.WorkspaceDir, projects, reqPath)
+}
+
+func (e *Engine) SaveUpload(ctx context.Context, sessionID, filename, mimeType string, content io.Reader) (domain.AttachmentRef, error) {
+	if sessionID == "" || filename == "" || content == nil {
+		return domain.AttachmentRef{}, fmt.Errorf("%w: sessionId, filename, and content are required", domain.ErrBadRequest)
+	}
+	if e.workspace == nil {
+		return domain.AttachmentRef{}, fmt.Errorf("%w: workspace inspector not configured", domain.ErrBadRequest)
+	}
+
+	sess, err := e.store.GetSession(ctx, sessionID)
+	if err != nil {
+		return domain.AttachmentRef{}, err
+	}
+	sessionDir := sess.WorkspaceDir
+	if sessionDir == "" {
+		sessionDir, err = e.workspace.EnsureSessionDir(sessionID)
+		if err != nil {
+			return domain.AttachmentRef{}, err
+		}
+	}
+	return e.workspace.SaveUpload(ctx, sessionDir, filename, mimeType, content)
+}
