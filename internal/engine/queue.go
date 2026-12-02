@@ -81,11 +81,13 @@ func (e *Engine) triggerQueueDispatch(sessionID string) {
 	}
 	rt := e.getOrCreateRuntime(sessionID)
 	rt.mu.Lock()
-	if rt.deleted || rt.stopping || rt.unconfirmedExit || rt.queuePaused || rt.turnActive || rt.claiming {
+	if rt.deleted || rt.stopping || rt.unconfirmedExit || rt.queuePaused || rt.turnActive {
 		rt.mu.Unlock()
 		return
 	}
 	if rt.dispatching {
+		// A claim can still be unwinding after Stop invalidates its generation.
+		// Let that worker check the resumed queue once more after releasing the claim.
 		rt.queuePending = true
 		rt.mu.Unlock()
 		return

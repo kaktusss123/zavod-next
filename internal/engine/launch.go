@@ -87,6 +87,7 @@ func (e *Engine) ensureDriverSession(ctx context.Context, rt *sessionRuntime, se
 		// If StopSession arrived while launching and no driver session attached, finish stopping cleanly,
 		// unless launch failed with an unconfirmed exit (which owns Error status and blocks new launches).
 		finishStop := err != nil && rt.stopping && rt.driverSession == nil && rt.activeLaunchID == 0 && !rt.deleted && !rt.unconfirmedExit
+		shouldDispatch := finishStop && !rt.queuePaused
 		if finishStop {
 			rt.stopping = false
 			rt.status = domain.SessionStatusInterrupted
@@ -103,6 +104,9 @@ func (e *Engine) ensureDriverSession(ctx context.Context, rt *sessionRuntime, se
 		}
 
 		e.commitPublishMu.Unlock()
+		if shouldDispatch {
+			e.triggerQueueDispatch(sess.ID)
+		}
 		return ds, launchID, err
 	}
 }

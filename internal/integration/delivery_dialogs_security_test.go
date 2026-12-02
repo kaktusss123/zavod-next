@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"mime/multipart"
@@ -445,6 +446,97 @@ func runIntegrationFakeCodex(scenario string) {
 		if err != nil {
 			return
 		}
+	}
+}
+
+func TestResumeQueueDuringStoppedHandshake(t *testing.T) {
+	ctx := context.Background()
+	oldHandshake := make(chan struct{})
+	releaseHandshake := make(chan struct{})
+	release := sync.OnceFunc(func() { close(releaseHandshake) })
+	drv := newScriptedDriver("codex")
+	drv.onStart = func() {
+		if drv.startCount.Load() == 1 {
+			close(oldHandshake)
+			<-releaseHandshake
+		}
+	}
+	st, eng, _ := newRealNodeStack(t, t.TempDir(), drv, nil)
+	defer func() {
+		release()
+		_ = eng.Shutdown(ctx)
+		_ = st.Close()
+	}()
+	srv, err := transport.NewServer(transport.Config{Engine: eng, AuthStore: st})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = srv.Close() }()
+	const sessionsURL = "/api/nodes/local/sessions"
+	request := func(url, key, body string) *http.Request {
+		req := httptest.NewRequest(http.MethodPost, url, strings.NewReader(body))
+		req.RemoteAddr = "127.0.0.1:12345"
+		if body != "" {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		if key != "" {
+			req.Header.Set("Idempotency-Key", key)
+		}
+		return req
+	}
+	post := func(url, key, body string, want int) *httptest.ResponseRecorder {
+		t.Helper()
+		resp := httptest.NewRecorder()
+		srv.ServeHTTP(resp, request(url, key, body))
+		if resp.Code != want {
+			t.Fatalf("POST %s = %d, want %d: %s", url, resp.Code, want, resp.Body)
+		}
+		return resp
+	}
+	created := post(sessionsURL, "create", `{"harness":"codex"}`, http.StatusCreated)
+	var session api.CreateSessionResponse
+	if err := json.Unmarshal(created.Body.Bytes(), &session); err != nil || session.Session.Id == "" {
+		t.Fatalf("create session: %s (%v)", created.Body, err)
+	}
+	sessionURL := sessionsURL + "/" + session.Session.Id
+	oldSend := httptest.NewRecorder()
+	oldSendDone := make(chan struct{})
+	go func() {
+		defer close(oldSendDone)
+		srv.ServeHTTP(oldSend, request(sessionURL+"/input", "direct", `{"mode":"send","text":"direct"}`))
+	}()
+	select {
+	case <-oldHandshake:
+	case <-oldSendDone:
+		t.Fatalf("direct input did not reach handshake: %d %s", oldSend.Code, oldSend.Body)
+	case <-time.After(3 * time.Second):
+		t.Fatal("direct input did not reach handshake")
+	}
+	queued := post(sessionURL+"/input", "queue", `{"mode":"queue","text":"queued"}`, http.StatusOK)
+	var input api.SubmitInputResponse
+	if err := json.Unmarshal(queued.Body.Bytes(), &input); err != nil || input.QueuedMessage == nil {
+		t.Fatalf("enqueue: %s (%v)", queued.Body, err)
+	}
+	post(sessionURL+"/stop", "", "", http.StatusOK)
+	post(sessionURL+"/queue/resume", "", "", http.StatusOK)
+	if got := drv.startCount.Load(); got != 1 {
+		t.Fatalf("replacement started before old handshake settled: %d launches", got)
+	}
+	release()
+	select {
+	case <-oldSendDone:
+		if oldSend.Code != http.StatusConflict {
+			t.Fatalf("stopped direct input: %d %s", oldSend.Code, oldSend.Body)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("stopped direct input did not return after release")
+	}
+	waitUntil(t, 3*time.Second, "delivered queued input after resume", func() bool {
+		_, err := st.GetQueuedMessage(ctx, session.Session.Id, input.QueuedMessage.Id)
+		return errors.Is(err, domain.ErrNotFound)
+	})
+	if got := drv.startCount.Load(); got != 2 || drv.sendCount.Load() != 1 {
+		t.Fatalf("launches=%d, sends=%d, want two launches and only the queued send", got, drv.sendCount.Load())
 	}
 }
 

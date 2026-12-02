@@ -39,6 +39,7 @@ type scriptedDriver struct {
 
 	mu           sync.Mutex
 	sessions     map[string][]*scriptedSession
+	onStart      func()
 	onSend       func(sess *scriptedSession, ctx context.Context, input domain.TurnInput, guard domain.DeliveryGuard) domain.DeliveryOutcome
 	onRespond    func(sess *scriptedSession, ctx context.Context, requestID string, answer []byte, guard domain.DeliveryGuard) domain.DeliveryOutcome
 	onStopTurn   func(sess *scriptedSession, ctx context.Context) error
@@ -115,6 +116,9 @@ func (d *scriptedDriver) Start(
 	d.mu.Lock()
 	d.sessions[spec.SessionID] = append(d.sessions[spec.SessionID], sess)
 	d.mu.Unlock()
+	if d.onStart != nil {
+		d.onStart()
+	}
 	return sess, nil
 }
 
