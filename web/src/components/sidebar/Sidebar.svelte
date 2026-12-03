@@ -3,6 +3,7 @@
     AlertTriangle,
     ListOrdered,
     MessageSquareWarning,
+    Network,
     PanelLeftClose,
     Pause,
     Plus,
@@ -26,11 +27,20 @@
     shell: ShellStore;
     session: SessionStore;
     onOpenCreate: () => void;
+    onOpenPeers?: () => void;
     onSelectSession: (nodeId: string, sessionId: string) => void;
     onCollapse?: () => void;
   }
 
-  let { ws, shell, session, onOpenCreate, onSelectSession, onCollapse }: Props = $props();
+  let {
+    ws,
+    shell,
+    session,
+    onOpenCreate,
+    onOpenPeers,
+    onSelectSession,
+    onCollapse,
+  }: Props = $props();
 
   let searchQuery = $state("");
   let statusFilter = $state<StatusFilter>("all");
@@ -101,6 +111,18 @@
     </div>
 
     <div class="flex shrink-0 items-center gap-1">
+      {#if onOpenPeers}
+        <Button
+          variant="ghost"
+          size="xs"
+          class="w-6 px-0!"
+          onclick={onOpenPeers}
+          title="Nodes & Peers"
+          aria-label="Nodes & Peers"
+        >
+          <Network class="h-3.5 w-3.5" />
+        </Button>
+      {/if}
       <Button variant="primary" size="xs" onclick={onOpenCreate} title="Create new session">
         <Plus class="h-3.5 w-3.5" />
         New

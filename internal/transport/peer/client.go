@@ -27,7 +27,10 @@ type ClientConfig struct {
 	HubURL       string // e.g. "https://home-vm:8443" or "ws://127.0.0.1:8080/api/peer/connect"
 	Credential   string
 	Engine       domain.EngineService
-	HTTPClient   *http.Client
+	Hub              *Hub   // Optional local Hub to register the remote peer bidirectionally
+	PeerName         string // Optional fallback display name for the remote peer
+	OnRemoteNodeInfo func(info domain.NodeInfo)
+	HTTPClient       *http.Client
 	BaseBackoff  time.Duration
 	MaxBackoff   time.Duration
 	DialTimeout  time.Duration
@@ -41,18 +44,24 @@ type Client struct {
 	wsURL        string
 	credential   string
 	engine       domain.EngineService
-	httpClient   *http.Client
+	hub              *Hub
+	peerName         string
+	onRemoteNodeInfo func(info domain.NodeInfo)
+	httpClient       *http.Client
 	baseBackoff  time.Duration
 	maxBackoff   time.Duration
 	dialTimeout  time.Duration
 	writeTimeout time.Duration
 	logger       *slog.Logger
 
-	mu          sync.Mutex
-	activeConn  *websocket.Conn
-	connected   bool
-	connectCh   chan struct{}
-	lastDialErr error
+	mu               sync.Mutex
+	activeConn       *websocket.Conn
+	connected        bool
+	connectCh        chan struct{}
+	firstAttemptCh   chan struct{}
+	firstAttemptDone bool
+	lastDialErr      error
+	remoteInfo       *domain.NodeInfo
 }
 
 // NewClient constructs a PeerClient.
@@ -85,16 +94,20 @@ func NewClient(cfg ClientConfig) (*Client, error) {
 		logger = slog.Default()
 	}
 	return &Client{
-		wsURL:        wsURL,
-		credential:   strings.TrimSpace(cfg.Credential),
-		engine:       cfg.Engine,
-		httpClient:   cfg.HTTPClient,
-		baseBackoff:  baseBackoff,
-		maxBackoff:   maxBackoff,
-		dialTimeout:  dialTimeout,
-		writeTimeout: writeTimeout,
-		logger:       logger,
-		connectCh:    make(chan struct{}),
+		wsURL:          wsURL,
+		credential:     strings.TrimSpace(cfg.Credential),
+		engine:         cfg.Engine,
+		hub:              cfg.Hub,
+		peerName:         strings.TrimSpace(cfg.PeerName),
+		onRemoteNodeInfo: cfg.OnRemoteNodeInfo,
+		httpClient:       cfg.HTTPClient,
+		baseBackoff:    baseBackoff,
+		maxBackoff:     maxBackoff,
+		dialTimeout:    dialTimeout,
+		writeTimeout:   writeTimeout,
+		logger:         logger,
+		connectCh:      make(chan struct{}),
+		firstAttemptCh: make(chan struct{}),
 	}, nil
 }
 
@@ -135,6 +148,7 @@ func (c *Client) Run(ctx context.Context) error {
 
 		c.mu.Lock()
 		c.lastDialErr = err
+		c.markFirstAttemptDoneLocked()
 		c.mu.Unlock()
 
 		if time.Since(start) > 2*c.baseBackoff {
@@ -184,15 +198,57 @@ func (c *Client) DropConnection() {
 	}
 }
 
+// IsConnected reports whether the outbound tunnel currently has an active handshake.
+func (c *Client) IsConnected() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.connected
+}
+
+// LastError returns the most recent dial or tunnel error string when disconnected.
+func (c *Client) LastError() string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.lastDialErr == nil {
+		return ""
+	}
+	return c.lastDialErr.Error()
+}
+
+// RemoteNodeInfo returns a copy of the remote peer's advertised NodeInfo if known.
+func (c *Client) RemoteNodeInfo() *domain.NodeInfo {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.remoteInfo == nil {
+		return nil
+	}
+	cp := *c.remoteInfo
+	return &cp
+}
+
+// FirstAttemptDone returns a channel closed once the first dial attempt either connects or fails.
+func (c *Client) FirstAttemptDone() <-chan struct{} {
+	return c.firstAttemptCh
+}
+
+func (c *Client) markFirstAttemptDoneLocked() {
+	if !c.firstAttemptDone {
+		c.firstAttemptDone = true
+		close(c.firstAttemptCh)
+	}
+}
+
 func (c *Client) setConnected(conn *websocket.Conn, up bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if up {
 		c.activeConn = conn
+		c.lastDialErr = nil
 		if !c.connected {
 			c.connected = true
 			close(c.connectCh)
 		}
+		c.markFirstAttemptDoneLocked()
 	} else {
 		if c.activeConn == conn {
 			c.activeConn = nil
@@ -217,11 +273,18 @@ func (c *Client) connectAndServe(ctx context.Context) error {
 	connCtx, connCancel := context.WithCancel(ctx)
 	defer connCancel()
 
-	sess := &clientSession{
-		ctx:         connCtx,
-		client:      c,
-		conn:        conn,
-		sessionSubs: make(map[string]*clientSubEntry),
+	var writeMu sync.Mutex
+	writeFrameFn := func(wCtx context.Context, messageType websocket.MessageType, raw []byte) error {
+		writeMu.Lock()
+		defer writeMu.Unlock()
+		if wCtx.Err() != nil {
+			return wCtx.Err()
+		}
+		// A subscription may be canceled while its write is in flight. Its context
+		// fences new writes, while only the connection context can abort the socket.
+		tCtx, cancel := context.WithTimeout(connCtx, c.writeTimeout)
+		defer cancel()
+		return conn.Write(tCtx, messageType, raw)
 	}
 
 	info, err := c.engine.NodeInfo(ctx)
@@ -229,11 +292,20 @@ func (c *Client) connectAndServe(ctx context.Context) error {
 		return fmt.Errorf("local node info: %w", err)
 	}
 	_, historyPages := c.engine.(domain.SessionHistorySource)
-	helloBytes, err := marshalPayload(helloPayload{NodeInfo: info, BinaryFrames: true, HistoryPages: historyPages})
+	helloBytes, err := marshalPayload(helloPayload{
+		NodeInfo:      info,
+		BinaryFrames:  true,
+		HistoryPages:  historyPages,
+		Bidirectional: c.hub != nil,
+	})
 	if err != nil {
 		return err
 	}
-	if err := sess.writeEnvelope(ctx, Envelope{Type: FrameHello, Payload: helloBytes}); err != nil {
+	helloRaw, err := json.Marshal(Envelope{Type: FrameHello, Payload: helloBytes})
+	if err != nil {
+		return err
+	}
+	if err := writeFrameFn(ctx, websocket.MessageText, helloRaw); err != nil {
 		return err
 	}
 
@@ -254,8 +326,47 @@ func (c *Client) connectAndServe(ctx context.Context) error {
 			return fmt.Errorf("decode hello.ack: %w", err)
 		}
 	}
-	sess.binaryFrames = ackInfo.BinaryFrames
-	sess.historyPages = ackInfo.HistoryPages && ackInfo.BinaryFrames && historyPages
+
+	binaryFrames := ackInfo.BinaryFrames
+	negotiatedHistoryPages := ackInfo.HistoryPages && ackInfo.BinaryFrames && historyPages
+
+	if ackInfo.NodeInfo != nil {
+		cp := *ackInfo.NodeInfo
+		c.mu.Lock()
+		c.remoteInfo = &cp
+		c.mu.Unlock()
+		if c.onRemoteNodeInfo != nil {
+			c.onRemoteNodeInfo(cp)
+		}
+	}
+
+	if c.hub != nil && ackInfo.Bidirectional && ackInfo.NodeInfo != nil {
+		remoteInfo := *ackInfo.NodeInfo
+		if remoteInfo.NodeID == "" {
+			_ = conn.Close(websocket.StatusProtocolError, "missing remote node id")
+			return fmt.Errorf("%w: remote hub did not advertise nodeId", domain.ErrBadRequest)
+		}
+		if remoteInfo.NodeID == info.NodeID {
+			_ = conn.Close(websocket.StatusPolicyViolation, "cannot connect a node to itself")
+			return fmt.Errorf("%w: cannot connect a node to itself", domain.ErrBadRequest)
+		}
+		if remoteInfo.Name == "" && c.peerName != "" {
+			remoteInfo.Name = c.peerName
+		}
+		return c.hub.serveOutboundConn(ctx, conn, remoteInfo, binaryFrames, negotiatedHistoryPages, c.engine, func() {
+			c.setConnected(conn, true)
+		})
+	}
+
+	responder := newLocalResponder(
+		connCtx,
+		c.engine,
+		writeFrameFn,
+		func() { _ = conn.CloseNow() },
+		c.writeTimeout,
+		binaryFrames,
+		negotiatedHistoryPages,
+	)
 
 	c.setConnected(conn, true)
 
@@ -263,7 +374,7 @@ func (c *Client) connectAndServe(ctx context.Context) error {
 	defer wg.Wait()
 	defer func() {
 		connCancel()
-		sess.stopAllSubs()
+		responder.stopAllSubs()
 		_ = conn.CloseNow()
 	}()
 
@@ -272,44 +383,22 @@ func (c *Client) connectAndServe(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
-		var env Envelope
-		var uploadData []byte
 		if messageType == websocket.MessageBinary {
-			if !sess.binaryFrames {
+			if !responder.binaryFrames {
 				continue
 			}
 			header, data, err := decodeBinaryFrame(raw)
 			if err != nil || header.Type != FrameRPCRequest || header.Method != MethodSaveUpload || header.Total != 0 || header.Offset != 0 {
 				continue
 			}
-			env, uploadData = header.Envelope, data
-		} else if err := json.Unmarshal(raw, &env); err != nil {
+			responder.handleBinaryRPC(connCtx, header.Envelope, data, &wg)
 			continue
 		}
-
-		switch env.Type {
-		case FrameRPCRequest:
-			wg.Add(1)
-			go func(req Envelope, data []byte) {
-				defer wg.Done()
-				sess.handleRPC(connCtx, req, data)
-			}(env, uploadData)
-
-		case FrameSubShellStart:
-			sess.startShellSub(connCtx, &wg)
-
-		case FrameSubShellStop:
-			sess.stopShellSub()
-
-		case FrameSubSessionStart:
-			sess.startSessionSub(connCtx, env, &wg)
-
-		case FrameSessionHistoryAck:
-			sess.ackSessionHistory(env)
-
-		case FrameSubSessionStop:
-			sess.stopSessionSub(env.ID)
+		var env Envelope
+		if err := json.Unmarshal(raw, &env); err != nil {
+			continue
 		}
+		responder.handleFrame(connCtx, env, &wg)
 	}
 }
 

@@ -11,6 +11,7 @@
     type InspectorTab,
   } from "./components/inspector/RightInspector.svelte";
   import CreateSessionModal from "./components/sidebar/CreateSessionModal.svelte";
+  import PeersModal from "./components/sidebar/PeersModal.svelte";
   import Sidebar from "./components/sidebar/Sidebar.svelte";
   import Button from "./components/ui/Button.svelte";
   import { formatSessionHash, parseSessionHash } from "./lib/sessionRoute.js";
@@ -19,6 +20,7 @@
   const app = createAppStores();
 
   let createModalOpen = $state(false);
+  let peersModalOpen = $state(false);
   let sidebarOpen = $state(true);
   let inspectorOpen = $state(true);
   let inspectorExpanded = $state(false);
@@ -144,6 +146,7 @@
       shell={app.shell}
       session={app.session}
       onOpenCreate={() => (createModalOpen = true)}
+      onOpenPeers={() => (peersModalOpen = true)}
       onSelectSession={handleSelectSession}
       onCollapse={() => (sidebarOpen = false)}
     />
@@ -303,4 +306,11 @@
   composer={app.composer}
   onClose={() => (createModalOpen = false)}
   onCreated={(nodeId, sessionId) => handleSelectSession(nodeId, sessionId)}
+/>
+
+<PeersModal
+  bind:open={peersModalOpen}
+  api={app.api}
+  onClose={() => (peersModalOpen = false)}
+  onPeersChanged={() => void app.shell.loadNodes()}
 />

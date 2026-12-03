@@ -28,7 +28,9 @@ const (
 // HubConfig configures the stateless Peer Hub tunnel router.
 type HubConfig struct {
 	Auth            *auth.Service
+	Engine          domain.EngineService
 	LocalNodeIDFunc func(ctx context.Context) (string, error)
+	OutboundLister  func() []domain.NodeInfo
 	WriteTimeout    time.Duration
 	RPCTimeout      time.Duration
 	PingInterval    time.Duration
@@ -41,6 +43,7 @@ type HubConfig struct {
 // ever persisting remote session data into local SQLite.
 type Hub struct {
 	auth           *auth.Service
+	engine         domain.EngineService
 	localNodeIDFn  func(ctx context.Context) (string, error)
 	writeTimeout   time.Duration
 	rpcTimeout     time.Duration
@@ -51,14 +54,15 @@ type Hub struct {
 	// Includes in-flight session history parts across all connected peers.
 	sessionInitBytes atomic.Int64
 
-	revokeMu  sync.Mutex
-	eventMu   sync.Mutex
-	mu        sync.RWMutex
-	peers     map[string]*peerConn
-	lastInfo  map[string]domain.NodeInfo
-	listeners map[uint64]HubEventListener
-	nextSubID uint64
-	closed    bool
+	revokeMu       sync.Mutex
+	eventMu        sync.Mutex
+	mu             sync.RWMutex
+	outboundLister func() []domain.NodeInfo
+	peers          map[string]*peerConn
+	lastInfo       map[string]domain.NodeInfo
+	listeners      map[uint64]HubEventListener
+	nextSubID      uint64
+	closed         bool
 }
 
 // NewHub creates a stateless Peer Hub.
@@ -85,7 +89,9 @@ func NewHub(cfg HubConfig) *Hub {
 	}
 	return &Hub{
 		auth:           cfg.Auth,
+		engine:         cfg.Engine,
 		localNodeIDFn:  cfg.LocalNodeIDFunc,
+		outboundLister: cfg.OutboundLister,
 		writeTimeout:   writeTimeout,
 		rpcTimeout:     rpcTimeout,
 		pingInterval:   pingInterval,
@@ -95,6 +101,14 @@ func NewHub(cfg HubConfig) *Hub {
 		lastInfo:       make(map[string]domain.NodeInfo),
 		listeners:      make(map[uint64]HubEventListener),
 	}
+}
+
+// SetOutboundLister sets a provider of configured outbound peers so offline/reconnecting
+// outbound peers remain visible in ListPeerNodes.
+func (h *Hub) SetOutboundLister(fn func() []domain.NodeInfo) {
+	h.mu.Lock()
+	h.outboundLister = fn
+	h.mu.Unlock()
 }
 
 // SubscribeHubEvents registers an in-memory listener for peer online/offline and remote shell events.
@@ -197,6 +211,7 @@ func (h *Hub) ListPeerNodes(ctx context.Context) ([]domain.NodeInfo, error) {
 	for id, info := range h.lastInfo {
 		cached[id] = info
 	}
+	outboundLister := h.outboundLister
 	h.mu.RUnlock()
 
 	seen := make(map[string]struct{}, len(stored)+len(live))
@@ -243,7 +258,49 @@ func (h *Hub) ListPeerNodes(ctx context.Context) ([]domain.NodeInfo, error) {
 		if _, ok := seen[id]; ok {
 			continue
 		}
+		seen[id] = struct{}{}
 		out = append(out, info)
+	}
+
+	if outboundLister != nil {
+		for _, info := range outboundLister() {
+			if info.NodeID == "" {
+				continue
+			}
+			if _, ok := seen[info.NodeID]; ok {
+				continue
+			}
+			seen[info.NodeID] = struct{}{}
+			info.State = domain.NodeStateOffline
+			if prev, ok := cached[info.NodeID]; ok {
+				if prev.NodeEpoch != "" {
+					info.NodeEpoch = prev.NodeEpoch
+				}
+				if prev.Name != "" && (info.Name == "" || info.Name == info.NodeID) {
+					info.Name = prev.Name
+				}
+				if prev.Role != "" {
+					info.Role = prev.Role
+				}
+				if prev.LastSeenAt != nil && info.LastSeenAt == nil {
+					t := *prev.LastSeenAt
+					info.LastSeenAt = &t
+				}
+				if len(prev.Capabilities) > 0 && len(info.Capabilities) == 0 {
+					info.Capabilities = prev.Capabilities
+				}
+			}
+			if info.Role == "" {
+				info.Role = domain.NodeRoleHub
+			}
+			if info.Name == "" {
+				info.Name = info.NodeID
+			}
+			if info.Capabilities == nil {
+				info.Capabilities = []domain.Capabilities{}
+			}
+			out = append(out, info)
+		}
 	}
 
 	return out, nil
@@ -372,16 +429,46 @@ func (h *Hub) servePeerConn(ctx context.Context, conn *websocket.Conn, peerRecor
 			hubNodeID = id
 		}
 	}
+	var ackNodeInfo *domain.NodeInfo
+	if h.engine != nil {
+		if localInfo, infoErr := h.engine.NodeInfo(ctx); infoErr == nil {
+			localInfo.State = domain.NodeStateOnline
+			if localInfo.Capabilities == nil {
+				localInfo.Capabilities = []domain.Capabilities{}
+			}
+			ackNodeInfo = &localInfo
+			if hubNodeID == "" {
+				hubNodeID = localInfo.NodeID
+			}
+		}
+	}
+	if hubNodeID != "" && peerRecord.PeerID == hubNodeID {
+		_ = conn.Close(websocket.StatusPolicyViolation, "cannot connect a node to itself")
+		return
+	}
+
+	bidirectional := hp.Bidirectional && h.engine != nil && ackNodeInfo != nil
+	historyPages := hp.HistoryPages && hp.BinaryFrames
+	if bidirectional {
+		_, hubHasHistory := h.engine.(domain.SessionHistorySource)
+		historyPages = historyPages && hubHasHistory
+	}
+
 	ackPayload, _ := marshalPayload(helloAckPayload{
-		PeerID:       peerRecord.PeerID,
-		HubNodeID:    hubNodeID,
-		BinaryFrames: hp.BinaryFrames,
-		HistoryPages: hp.HistoryPages && hp.BinaryFrames,
+		PeerID:        peerRecord.PeerID,
+		HubNodeID:     hubNodeID,
+		NodeInfo:      ackNodeInfo,
+		BinaryFrames:  hp.BinaryFrames,
+		HistoryPages:  historyPages,
+		Bidirectional: bidirectional,
 	})
 
 	pc := newPeerConn(h, peerRecord.PeerID, cred, conn, info)
 	pc.binaryFrames = hp.BinaryFrames
-	pc.historyPages = hp.HistoryPages && hp.BinaryFrames
+	pc.historyPages = historyPages
+	if bidirectional {
+		pc.attachResponder(h.engine, pc.binaryFrames, pc.historyPages)
+	}
 
 	// Hold pc.writeMu across atomic registration and FrameHelloAck write so:
 	// 1. FrameHelloAck is guaranteed to be the very first frame written to the tunnel
@@ -463,9 +550,116 @@ func (h *Hub) servePeerConn(ctx context.Context, conn *websocket.Conn, peerRecor
 		pc.pingLoop()
 	}()
 
-	pc.readLoop()
+	_ = pc.readLoop()
 	pc.closeWithReason(websocket.StatusNormalClosure, "tunnel closed", true)
 	<-pingDone
+	pc.responderWG.Wait()
+}
+
+// ServeOutboundConn attaches an authenticated, bidirectional outbound WebSocket tunnel
+// into this Hub so local clients can invoke RPCs and subscribe to shell/session streams
+// on the remote Hub while simultaneously serving local engine requests over the same socket.
+func (h *Hub) ServeOutboundConn(
+	ctx context.Context,
+	conn *websocket.Conn,
+	remoteInfo domain.NodeInfo,
+	binaryFrames bool,
+	historyPages bool,
+	onReady func(),
+) error {
+	return h.serveOutboundConn(ctx, conn, remoteInfo, binaryFrames, historyPages, h.engine, onReady)
+}
+
+func (h *Hub) serveOutboundConn(
+	ctx context.Context,
+	conn *websocket.Conn,
+	remoteInfo domain.NodeInfo,
+	binaryFrames bool,
+	historyPages bool,
+	responderEngine domain.EngineService,
+	onReady func(),
+) error {
+	if responderEngine == nil {
+		responderEngine = h.engine
+	}
+
+	now := time.Now().UTC()
+	remoteInfo.State = domain.NodeStateOnline
+	remoteInfo.LastSeenAt = &now
+	if remoteInfo.Role == "" {
+		remoteInfo.Role = domain.NodeRoleHub
+	}
+	if remoteInfo.Name == "" {
+		remoteInfo.Name = remoteInfo.NodeID
+	}
+	if remoteInfo.Capabilities == nil {
+		remoteInfo.Capabilities = []domain.Capabilities{}
+	}
+
+	pc := newPeerConnWithContext(ctx, h, remoteInfo.NodeID, "", conn, remoteInfo)
+	pc.outbound = true
+	pc.binaryFrames = binaryFrames
+	pc.historyPages = historyPages && binaryFrames
+	pc.attachResponder(responderEngine, pc.binaryFrames, pc.historyPages)
+
+	h.eventMu.Lock()
+	h.mu.Lock()
+	if h.closed {
+		h.mu.Unlock()
+		h.eventMu.Unlock()
+		pc.stop()
+		pc.cancel()
+		return domain.ErrNodeOffline
+	}
+	prev := h.peers[remoteInfo.NodeID]
+	var retired []*peerConn
+	if prev != nil {
+		if prev.previous != nil && prev.previous.stop() {
+			retired = append(retired, prev.previous)
+		}
+		if prev.stop() {
+			retired = append(retired, prev)
+		}
+	}
+	h.peers[remoteInfo.NodeID] = pc
+	h.lastInfo[remoteInfo.NodeID] = remoteInfo
+	h.mu.Unlock()
+	h.eventMu.Unlock()
+
+	for _, old := range retired {
+		go old.finishClose(websocket.StatusNormalClosure, "replaced by new tunnel")
+	}
+
+	if onReady != nil {
+		onReady()
+	}
+
+	h.broadcastPeerEvent(pc, HubEvent{
+		Type:      HubEventPeerOnline,
+		NodeID:    remoteInfo.NodeID,
+		NodeEpoch: remoteInfo.NodeEpoch,
+	})
+
+	if err := pc.writeEnvelope(pc.ctx, Envelope{Type: FrameSubShellStart, ID: "shell"}); err != nil {
+		pc.closeWithReason(websocket.StatusInternalError, "shell sub start failed", true)
+		return err
+	}
+
+	pingDone := make(chan struct{})
+	go func() {
+		defer close(pingDone)
+		pc.pingLoop()
+	}()
+
+	readErr := pc.readLoop()
+	pc.closeWithReason(websocket.StatusNormalClosure, "tunnel closed", true)
+	<-pingDone
+	pc.responderWG.Wait()
+
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	return readErr
 }
 
 // Complete or roll back the registration together with the routing map update.

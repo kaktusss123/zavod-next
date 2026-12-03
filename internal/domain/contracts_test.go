@@ -123,6 +123,9 @@ func (*stubStore) ListProjects(context.Context, string) ([]domain.ProjectRef, er
 func (*stubStore) CreatePeerInvite(context.Context, string, string, time.Time) (domain.PeerInvite, error) {
 	return domain.PeerInvite{}, nil
 }
+func (*stubStore) VerifyPeerInvite(context.Context, string) error {
+	return nil
+}
 func (*stubStore) ConsumePeerInvite(context.Context, string, domain.Peer) (domain.Peer, error) {
 	return domain.Peer{}, nil
 }

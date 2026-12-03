@@ -111,6 +111,10 @@ function createMockApi(overrides: Partial<ZavodApi> = {}): ZavodApi {
     getLocalDiff: unimplemented,
     readSessionFile: unimplemented,
     uploadSessionFile: unimplemented,
+    listPeers: unimplemented,
+    createPeerInvite: unimplemented,
+    connectPeer: unimplemented,
+    removePeer: unimplemented,
     ...overrides,
   };
 }

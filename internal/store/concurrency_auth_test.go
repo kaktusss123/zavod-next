@@ -261,3 +261,84 @@ func TestAuthPeerStoreLifecycle(t *testing.T) {
 		t.Fatalf("expected ErrUnauthorized after RevokeAuthSession, got %v", err)
 	}
 }
+
+func TestConsumePeerInviteProtectsActivePeerAndAllowsRevokedRejoin(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	now := time.Date(2026, 5, 1, 12, 0, 0, 0, time.UTC)
+	s := openTestStore(t, WithClock(func() time.Time { return now }))
+
+	// 1. Pair active peer B.
+	if _, err := s.CreatePeerInvite(ctx, "peer-b", "inv-b", now.Add(10*time.Minute)); err != nil {
+		t.Fatalf("CreatePeerInvite B: %v", err)
+	}
+	if _, err := s.ConsumePeerInvite(ctx, "inv-b", domain.Peer{
+		PeerID:         "node-b",
+		Name:           "Node B",
+		Role:           domain.PeerRoleNode,
+		CredentialHash: "cred-b-original",
+	}); err != nil {
+		t.Fatalf("ConsumePeerInvite B: %v", err)
+	}
+
+	// 2. Redeeming another invite with active peer B's ID must fail with ErrConflict,
+	// leave peer B's credentials intact, and NOT consume the invite.
+	if _, err := s.CreatePeerInvite(ctx, "peer-c", "inv-c", now.Add(10*time.Minute)); err != nil {
+		t.Fatalf("CreatePeerInvite C: %v", err)
+	}
+	if _, err := s.ConsumePeerInvite(ctx, "inv-c", domain.Peer{
+		PeerID:         "node-b",
+		Name:           "Hijacker",
+		Role:           domain.PeerRoleNode,
+		CredentialHash: "cred-hijack",
+	}); !errors.Is(err, domain.ErrConflict) {
+		t.Fatalf("expected ErrConflict overwriting active peer, got %v", err)
+	}
+
+	verifiedB, err := s.VerifyPeerCredential(ctx, "cred-b-original")
+	if err != nil || verifiedB == nil || verifiedB.PeerID != "node-b" || verifiedB.Name != "Node B" {
+		t.Fatalf("active peer credential must remain intact: peer=%+v err=%v", verifiedB, err)
+	}
+	if _, err := s.VerifyPeerCredential(ctx, "cred-hijack"); !errors.Is(err, domain.ErrUnauthorized) {
+		t.Fatalf("hijack credential must be rejected, got %v", err)
+	}
+
+	// Invite C was rolled back and can still be redeemed for peer C.
+	peerC, err := s.ConsumePeerInvite(ctx, "inv-c", domain.Peer{
+		PeerID:         "node-c",
+		Name:           "Node C",
+		Role:           domain.PeerRoleNode,
+		CredentialHash: "cred-c",
+	})
+	if err != nil || peerC.PeerID != "node-c" {
+		t.Fatalf("unconsumed invite C should still work for node-c: peer=%+v err=%v", peerC, err)
+	}
+
+	// 3. Revoking peer B allows re-joining under node-b and clears revoked_at.
+	if err := s.RevokePeer(ctx, "node-b"); err != nil {
+		t.Fatalf("RevokePeer node-b: %v", err)
+	}
+	if _, err := s.CreatePeerInvite(ctx, "peer-b-rejoin", "inv-b-rejoin", now.Add(10*time.Minute)); err != nil {
+		t.Fatalf("CreatePeerInvite B rejoin: %v", err)
+	}
+	rejoined, err := s.ConsumePeerInvite(ctx, "inv-b-rejoin", domain.Peer{
+		PeerID:         "node-b",
+		Name:           "Node B Rejoined",
+		Role:           domain.PeerRoleNode,
+		CredentialHash: "cred-b-rejoined",
+	})
+	if err != nil {
+		t.Fatalf("ConsumePeerInvite revoked rejoin: %v", err)
+	}
+	if rejoined.PeerID != "node-b" || rejoined.RevokedAt != nil {
+		t.Fatalf("unexpected rejoined peer: %+v", rejoined)
+	}
+
+	verifiedRejoined, err := s.VerifyPeerCredential(ctx, "cred-b-rejoined")
+	if err != nil || verifiedRejoined == nil || verifiedRejoined.PeerID != "node-b" || verifiedRejoined.Name != "Node B Rejoined" {
+		t.Fatalf("rejoined credential should verify: peer=%+v err=%v", verifiedRejoined, err)
+	}
+	if _, err := s.VerifyPeerCredential(ctx, "cred-b-original"); !errors.Is(err, domain.ErrUnauthorized) {
+		t.Fatalf("old revoked credential must stay invalid, got %v", err)
+	}
+}

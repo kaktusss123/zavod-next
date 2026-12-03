@@ -197,7 +197,7 @@ func runPeerJoin(ctx context.Context, args []string, stdout, stderr io.Writer) e
 		HubURL:     cleanHub,
 		PeerID:     joinResp.PeerID,
 		HubNodeID:  joinResp.HubNodeID,
-		Name:       joinResp.Name,
+		Name:       strings.TrimSpace(joinResp.HubName),
 		Credential: joinResp.Credential,
 	})
 	if err != nil {

@@ -30,7 +30,9 @@ func TestMiddlewareLoopbackCookieBearerAndTrustedLAN(t *testing.T) {
 		Store:      st,
 		TrustedLAN: false,
 	})
-	handlers := auth.NewHandlers(svc, func(context.Context) (string, error) { return "hub-1", nil })
+	handlers := auth.NewHandlers(svc, func(context.Context) (auth.HubInfo, error) {
+		return auth.HubInfo{NodeID: "hub-1", Name: "Home Hub"}, nil
+	})
 
 	protected := svc.Middleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		p, _ := auth.PrincipalFromContext(r.Context())
@@ -175,5 +177,65 @@ func TestPeerInviteJoinRevokeLifecycle(t *testing.T) {
 
 	if _, err := svc.VerifyPeerCredential(ctx, rawCred); err == nil {
 		t.Fatal("expected revoked credential verification to fail")
+	}
+}
+
+func TestHandlePeerJoinSecurityAndHubMetadata(t *testing.T) {
+	st := openTestAuthStore(t)
+	svc := auth.NewService(auth.Config{Store: st})
+	handlers := auth.NewHandlers(svc, func(context.Context) (auth.HubInfo, error) {
+		return auth.HubInfo{NodeID: "hub-1", Name: "Home Hub"}, nil
+	})
+
+	postJoin := func(body auth.PeerJoinRequest) *httptest.ResponseRecorder {
+		t.Helper()
+		raw, _ := json.Marshal(body)
+		req := httptest.NewRequest(http.MethodPost, "/api/peer/join", bytes.NewReader(raw))
+		rec := httptest.NewRecorder()
+		handlers.HandlePeerJoin(rec, req)
+		return rec
+	}
+
+	// 1. Invalid token with nodeId == hubNodeID must return 401 (no hubNodeID oracle).
+	rec := postJoin(auth.PeerJoinRequest{Token: "bogus-token", NodeID: "hub-1", Name: "Attacker"})
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("invalid token self-join: got %d, want 401 (%s)", rec.Code, rec.Body.String())
+	}
+
+	// 2. Valid token with nodeId == hubNodeID must return 400 and NOT consume the invite.
+	_, tok1, err := svc.CreatePeerInvite(context.Background(), "Laptop", time.Minute)
+	if err != nil {
+		t.Fatalf("CreatePeerInvite: %v", err)
+	}
+	rec = postJoin(auth.PeerJoinRequest{Token: tok1, NodeID: "hub-1", Name: "Self"})
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("valid token self-join: got %d, want 400 (%s)", rec.Code, rec.Body.String())
+	}
+
+	// Same invite must still succeed for a distinct peer and return HubNodeID + HubName.
+	rec = postJoin(auth.PeerJoinRequest{Token: tok1, NodeID: "node-b", Name: "Work Mac"})
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("valid join after self-join rejection: got %d, want 201 (%s)", rec.Code, rec.Body.String())
+	}
+	var joinResp auth.PeerJoinResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &joinResp); err != nil {
+		t.Fatalf("decode join response: %v", err)
+	}
+	if joinResp.PeerID != "node-b" || joinResp.Name != "Work Mac" || joinResp.HubNodeID != "hub-1" || joinResp.HubName != "Home Hub" {
+		t.Fatalf("unexpected join response: %+v", joinResp)
+	}
+
+	// 3. Active peer conflict returns 409 without consuming the invite.
+	_, tok2, err := svc.CreatePeerInvite(context.Background(), "Other", time.Minute)
+	if err != nil {
+		t.Fatalf("CreatePeerInvite #2: %v", err)
+	}
+	rec = postJoin(auth.PeerJoinRequest{Token: tok2, NodeID: "node-b", Name: "Impostor"})
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("active peer conflict: got %d, want 409 (%s)", rec.Code, rec.Body.String())
+	}
+	rec = postJoin(auth.PeerJoinRequest{Token: tok2, NodeID: "node-c", Name: "Node C"})
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("invite after conflict should remain usable: got %d, want 201 (%s)", rec.Code, rec.Body.String())
 	}
 }
