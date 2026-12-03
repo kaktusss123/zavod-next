@@ -50,45 +50,47 @@
     onValueChange={(v) => onTabChange(v as InspectorTab)}
     class="flex h-full flex-col"
   >
-    <div class="flex items-center justify-between border-b border-border-subtle px-2 py-1.5">
-      <Tabs.List class="flex items-center gap-1">
+    <div class="flex items-center justify-between gap-1 border-b border-border-subtle px-2 py-1.5">
+      <Tabs.List class="flex min-w-0 flex-1 items-center gap-0.5">
         <Tabs.Trigger
           value="workspace"
-          class="inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs text-text-muted transition-colors cursor-pointer data-[state=active]:bg-bg-active data-[state=active]:text-text-primary data-[state=active]:font-medium hover:text-text-secondary"
+          class="inline-flex min-w-0 items-center gap-1 rounded-md px-1.5 py-1 text-[11px] whitespace-nowrap text-text-muted transition-colors cursor-pointer data-[state=active]:bg-bg-active data-[state=active]:text-text-primary data-[state=active]:font-medium hover:text-text-secondary"
         >
-          <FolderGit2 class="h-3.5 w-3.5" />
+          <FolderGit2 class="h-3.5 w-3.5 shrink-0" />
           Workspace
           {#if session.sandboxRestartRequired}
-            <span class="h-1.5 w-1.5 rounded-full bg-status-warning"></span>
+            <span class="h-1.5 w-1.5 shrink-0 rounded-full bg-status-warning"></span>
           {/if}
         </Tabs.Trigger>
 
         <Tabs.Trigger
           value="changes"
-          class="inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs text-text-muted transition-colors cursor-pointer data-[state=active]:bg-bg-active data-[state=active]:text-text-primary data-[state=active]:font-medium hover:text-text-secondary"
+          class="inline-flex min-w-0 items-center gap-1 rounded-md px-1.5 py-1 text-[11px] whitespace-nowrap text-text-muted transition-colors cursor-pointer data-[state=active]:bg-bg-active data-[state=active]:text-text-primary data-[state=active]:font-medium hover:text-text-secondary"
         >
-          <GitCompareArrows class="h-3.5 w-3.5" />
+          <GitCompareArrows class="h-3.5 w-3.5 shrink-0" />
           Changes
         </Tabs.Trigger>
 
         <Tabs.Trigger
           value="subagent"
-          class="inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs text-text-muted transition-colors cursor-pointer data-[state=active]:bg-bg-active data-[state=active]:text-text-primary data-[state=active]:font-medium hover:text-text-secondary"
+          class="inline-flex min-w-0 items-center gap-1 rounded-md px-1.5 py-1 text-[11px] whitespace-nowrap text-text-muted transition-colors cursor-pointer data-[state=active]:bg-bg-active data-[state=active]:text-text-primary data-[state=active]:font-medium hover:text-text-secondary"
         >
-          <Network class="h-3.5 w-3.5" />
+          <Network class="h-3.5 w-3.5 shrink-0" />
           Subagent
           {#if subagentCount > 0}
-            <Badge tone="neutral">{subagentCount}</Badge>
+            <Badge tone="neutral" class="px-1! text-[10px]!">{subagentCount}</Badge>
           {/if}
         </Tabs.Trigger>
       </Tabs.List>
 
-      <div class="flex items-center gap-0.5">
+      <div class="flex shrink-0 items-center gap-0.5">
         <Button
           variant="ghost"
           size="xs"
+          class="w-6 px-0!"
           onclick={onToggleExpand}
           title={expanded ? "Restore width" : "Expand inspector"}
+          aria-label={expanded ? "Restore width" : "Expand inspector"}
         >
           {#if expanded}
             <Minimize2 class="h-3.5 w-3.5" />
@@ -96,7 +98,14 @@
             <Maximize2 class="h-3.5 w-3.5" />
           {/if}
         </Button>
-        <Button variant="ghost" size="xs" onclick={onClose} title="Collapse inspector">
+        <Button
+          variant="ghost"
+          size="xs"
+          class="w-6 px-0!"
+          onclick={onClose}
+          title="Collapse inspector"
+          aria-label="Collapse inspector"
+        >
           <PanelRightClose class="h-3.5 w-3.5" />
         </Button>
       </div>

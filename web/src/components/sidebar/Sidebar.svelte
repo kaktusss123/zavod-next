@@ -117,14 +117,14 @@
       />
     </div>
 
-    <div class="flex flex-wrap gap-1">
+    <div class="grid grid-cols-3 gap-1">
       {#each filterOptions as opt (opt.value)}
         <button
           type="button"
           onclick={() => (statusFilter = opt.value)}
-          class="rounded px-1.5 py-0.5 text-[11px] transition-colors cursor-pointer {statusFilter === opt.value
+          class="truncate rounded px-1.5 py-1 text-center text-[11px] leading-none transition-colors cursor-pointer {statusFilter === opt.value
             ? 'bg-bg-active text-text-primary font-medium'
-            : 'text-text-muted hover:bg-bg-hover hover:text-text-secondary'}"
+            : 'bg-bg-surface/50 text-text-muted hover:bg-bg-hover hover:text-text-secondary'}"
         >
           {opt.label}
         </button>
