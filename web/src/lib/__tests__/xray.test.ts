@@ -1068,6 +1068,37 @@ describe("formatToolSummary", () => {
     ).toBe("export A=1; export B=2");
   });
 
+  it("unwraps real Codex multiline shell-wrapped export prefixes and mixed outer quotes", () => {
+    const codexPayload =
+      '/usr/bin/zsh -lc "export AGENT_TASK_ROOT=\'/srv/workspace/worktrees\'\nexport AGENT_KIT_REAL_GIT=\'/usr/bin/git\'\nexport AGENT_KIT_POLICY_RUNTIME=\'/usr/bin/node\'\nexport AGENT_KIT_POLICY=\'/srv/workspace/repos/agent-kit/extensions/task-workspace/shim/policy.mjs\'\nexport PATH=\'/srv/workspace/repos/agent-kit/extensions/task-workspace/shim\'\\":"\'$PATH"\nls -la && rg --files && cat src/math.ts\'';
+
+    expect(
+      formatToolSummary({
+        category: "bash",
+        name: "bash",
+        summary: codexPayload,
+      }),
+    ).toBe("ls -la && rg --files && cat src/math.ts");
+  });
+
+  it("collapses multiline bash commands and preserves pure multiline export commands", () => {
+    expect(
+      formatToolSummary({
+        category: "bash",
+        name: "bash",
+        summary: `/usr/bin/zsh -lc "export FOO='bar'\ngit -C /repo\n  diff --stat"`,
+      }),
+    ).toBe("git -C /repo diff --stat");
+
+    expect(
+      formatToolSummary({
+        category: "bash",
+        name: "bash",
+        summary: `/usr/bin/zsh -lc "export A='1'\nexport B='2'"`,
+      }),
+    ).toBe("export A='1' export B='2'");
+  });
+
   it("falls back to tool name when summary is absent", () => {
     expect(
       formatToolSummary({

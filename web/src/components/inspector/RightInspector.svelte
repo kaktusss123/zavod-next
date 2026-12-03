@@ -43,7 +43,7 @@
 <aside
   class="flex h-full shrink-0 flex-col border-l border-border-subtle bg-bg-panel transition-[width] duration-150 {expanded
     ? 'w-[560px]'
-    : 'w-[336px] xl:w-[360px]'}"
+    : 'w-[348px] xl:w-[360px]'}"
 >
   <Tabs.Root
     value={activeTab}
@@ -51,7 +51,7 @@
     class="flex h-full flex-col"
   >
     <div class="flex items-center justify-between gap-1 border-b border-border-subtle px-1.5 py-1.5 xl:px-2">
-      <Tabs.List class="flex min-w-0 flex-1 items-center gap-0.5">
+      <Tabs.List class="flex min-w-0 flex-1 items-center gap-0.5 overflow-hidden">
         <Tabs.Trigger
           value="workspace"
           class="inline-flex min-w-0 items-center gap-1 rounded-md px-1.5 py-1 text-[11px] whitespace-nowrap text-text-muted transition-colors cursor-pointer data-[state=active]:bg-bg-active data-[state=active]:text-text-primary data-[state=active]:font-medium hover:text-text-secondary"

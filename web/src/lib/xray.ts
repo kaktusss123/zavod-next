@@ -677,36 +677,57 @@ export function projectStreamTurns(
 
 const SHELL_WRAPPER_RE =
   /^(?:\/usr\/bin\/|\/bin\/)?(?:zsh|bash|sh)\s+-(?:l?c|cl)\s+([\s\S]+)$/;
+const LEADING_EXPORT_RE = /^export\s+[A-Za-z_][A-Za-z0-9_]*=/;
 
-function unwrapMatchingQuotes(raw: string): string {
+function unwrapOuterQuotes(raw: string): string {
   if (raw.length < 2) return raw;
-  const quote = raw[0];
-  if (quote === "'" && raw.endsWith("'")) {
+  const first = raw[0];
+  const last = raw[raw.length - 1];
+  const isFirstQuote = first === "'" || first === '"';
+  const isLastQuote = last === "'" || last === '"';
+  if (!isFirstQuote || !isLastQuote) return raw;
+
+  if (first === "'" && last === "'") {
     if (raw.indexOf("'", 1) === raw.length - 1) {
+      return raw.slice(1, -1);
+    }
+    if (LEADING_EXPORT_RE.test(raw.slice(1).trimStart())) {
       return raw.slice(1, -1);
     }
     return raw;
   }
-  if (quote === '"' && raw.endsWith('"')) {
+
+  if (first === '"' && last === '"') {
+    let hasUnescapedInnerDoubleQuote = false;
     for (let i = 1; i < raw.length - 1; i += 1) {
       if (raw[i] === "\\") {
         i += 1;
         continue;
       }
       if (raw[i] === '"') {
-        return raw;
+        hasUnescapedInnerDoubleQuote = true;
+        break;
       }
     }
-    return raw.slice(1, -1).replace(/\\"/g, '"');
+    if (!hasUnescapedInnerDoubleQuote) {
+      return raw.slice(1, -1).replace(/\\"/g, '"');
+    }
+    if (LEADING_EXPORT_RE.test(raw.slice(1).trimStart())) {
+      return raw.slice(1, -1);
+    }
+    return raw;
   }
-  return raw;
+
+  // Mixed outer quotes (e.g. leading `"` + trailing `'` or vice-versa) produced
+  // by shell-quoting artifacts when formatting `-lc` arguments.
+  return raw.slice(1, -1);
 }
 
 function stripLeadingExports(command: string): string {
   const original = command.trim();
   let remaining = original;
 
-  while (/^export\s+/.test(remaining)) {
+  while (LEADING_EXPORT_RE.test(remaining)) {
     let quote: "'" | '"' | null = null;
     let sepEnd = -1;
 
@@ -732,7 +753,7 @@ function stripLeadingExports(command: string): string {
         quote = ch;
         continue;
       }
-      if (ch === ";") {
+      if (ch === ";" || ch === "\n" || ch === "\r") {
         sepEnd = i + 1;
         break;
       }
@@ -760,6 +781,10 @@ function stripLeadingExports(command: string): string {
   return remaining;
 }
 
+function collapseSummaryWhitespace(text: string): string {
+  return text.replace(/\s+/g, " ").trim();
+}
+
 export function formatToolSummary(
   tool: Pick<XRayToolCall, "category" | "name" | "summary">,
 ): string {
@@ -768,12 +793,14 @@ export function formatToolSummary(
   if (tool.category !== "bash") return raw;
 
   const match = SHELL_WRAPPER_RE.exec(raw);
-  if (!match) return raw;
+  if (!match) {
+    return collapseSummaryWhitespace(stripLeadingExports(raw) || raw);
+  }
 
-  const unwrapped = unwrapMatchingQuotes(match[1].trim()).trim();
-  if (!unwrapped) return raw;
+  const unwrapped = unwrapOuterQuotes(match[1].trim()).trim();
+  if (!unwrapped) return collapseSummaryWhitespace(raw);
 
-  return stripLeadingExports(unwrapped) || unwrapped;
+  return collapseSummaryWhitespace(stripLeadingExports(unwrapped) || unwrapped);
 }
 
 export function formatJsonSafe(value: unknown): string {

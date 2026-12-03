@@ -42,11 +42,21 @@
   let jumpingToBottom = false;
   let lastScrollTop = 0;
   let jumpTimer: ReturnType<typeof setTimeout> | null = null;
+  let followRafId: number | null = null;
 
   function clearJumpTimer(): void {
     if (jumpTimer !== null) {
       clearTimeout(jumpTimer);
       jumpTimer = null;
+    }
+  }
+
+  function clearFollowRaf(): void {
+    if (followRafId !== null) {
+      if (typeof cancelAnimationFrame === "function") {
+        cancelAnimationFrame(followRafId);
+      }
+      followRafId = null;
     }
   }
 
@@ -82,7 +92,7 @@
         jumpingToBottom = false;
         clearJumpTimer();
         pinnedToBottom = true;
-      } else if (currentTop < lastScrollTop) {
+      } else if (currentTop < lastScrollTop - 1) {
         jumpingToBottom = false;
         clearJumpTimer();
         pinnedToBottom = false;
@@ -90,7 +100,13 @@
       lastScrollTop = currentTop;
       return;
     }
-    pinnedToBottom = distanceFromBottom <= 64;
+    if (pinnedToBottom) {
+      if (currentTop < lastScrollTop - 1 && distanceFromBottom > 64) {
+        pinnedToBottom = false;
+      }
+    } else if (distanceFromBottom <= 64) {
+      pinnedToBottom = true;
+    }
     lastScrollTop = currentTop;
   }
 
@@ -152,6 +168,7 @@
 
       return () => {
         clearJumpTimer();
+        clearFollowRaf();
         cleanup();
         if (virtualizer === instance) {
           virtualizer = null;
@@ -196,11 +213,35 @@
     prevTotalSize = size;
     prevItemsLength = count;
 
-    if (!enabled || !pinned || !el || !grew) return;
+    if (!enabled || !el) return;
+
+    if (!pinned) {
+      const contentHeight = Math.max(el.scrollHeight, size);
+      if (contentHeight <= el.clientHeight + 2) {
+        pinnedToBottom = true;
+        lastScrollTop = el.scrollTop;
+      }
+      return;
+    }
+
+    if (!grew) return;
 
     untrack(() => {
       scrollToBottom(false);
     });
+
+    if (typeof requestAnimationFrame === "function") {
+      clearFollowRaf();
+      followRafId = requestAnimationFrame(() => {
+        followRafId = null;
+        if (followBottom && pinnedToBottom) {
+          scrollToBottom(false);
+        }
+      });
+      return () => {
+        clearFollowRaf();
+      };
+    }
   });
 
   interface MeasureRowParams {

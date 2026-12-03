@@ -243,6 +243,7 @@ export class SessionStore {
       }
 
       case "session.snapshot": {
+        const shouldBumpWorkspace = this.resyncing || this.session !== null;
         this.history = null;
         this.session = frame.state.session;
         this.streams = [...frame.state.streams];
@@ -260,6 +261,9 @@ export class SessionStore {
         this.loading = false;
         this.resyncing = false;
         this.subscriptionError = null;
+        if (shouldBumpWorkspace) {
+          this.workspaceRevision += 1;
+        }
         return;
       }
 
@@ -367,6 +371,7 @@ export class SessionStore {
     history.nextIndex += 1;
 
     if (frame.done) {
+      const shouldBumpWorkspace = this.resyncing || this.session !== null;
       this.session = history.session;
       this.streams = history.streams;
       this.events = history.baseSeq > 0 ? this.events.concat(history.events) : history.events;
@@ -379,6 +384,9 @@ export class SessionStore {
       this.loading = false;
       this.resyncing = false;
       this.subscriptionError = null;
+      if (shouldBumpWorkspace) {
+        this.workspaceRevision += 1;
+      }
     }
     if (!this.transport.send({ type: "session.history_ack", subId: frame.subId, index: frame.index })) {
       this.setSubscriptionError("connection_unavailable");

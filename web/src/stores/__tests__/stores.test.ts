@@ -997,6 +997,33 @@ describe("ComposerStore idempotency & dialog addressing", () => {
     expect(composer.getDraft("work-mac", "sess-1").error).toBeNull();
   });
 
+  it("resets draft mode back to send after an auto-queued submit succeeds", async () => {
+    const submitInput = vi.fn<ZavodApi["submitInput"]>(
+      async (_nodeId, _sessionId, commandId, body) => ({
+        commandId,
+        mode: body.mode,
+        accepted: true,
+        replayed: false,
+        seq: 15,
+      }),
+    );
+    const composer = new ComposerStore(createMockApi({ submitInput }));
+
+    composer.setDraftText("work-mac", "sess-1", "Follow-up while busy");
+    const res = await composer.submitInput("work-mac", "sess-1", "queue");
+    expect(res?.mode).toBe("queue");
+    expect(submitInput).toHaveBeenCalledWith(
+      "work-mac",
+      "sess-1",
+      expect.any(String),
+      { mode: "queue", text: "Follow-up while busy" },
+    );
+
+    const cleared = composer.getDraft("work-mac", "sess-1");
+    expect(cleared.text).toBe("");
+    expect(cleared.mode).toBe("send");
+  });
+
   it("preserves the server's image size limit on upload", async () => {
     const message = "payload too large: image attachments are limited to 3000000 bytes";
     vi.stubGlobal("fetch", vi.fn(() => Promise.resolve(Response.json(
@@ -1259,6 +1286,68 @@ describe("Pilot session recovery", () => {
 
     session.open("home", "sess-2");
     expect(session.workspaceRevision).toBe(0);
+  });
+
+  it("bumps workspaceRevision on snapshot and history resyncs after initial open", () => {
+    const transport = createFakeTransport();
+    let nextSub = 0;
+    const session = new SessionStore(transport, undefined, () => `sub-${++nextSub}`);
+
+    // Initial snapshot open keeps workspaceRevision at 0
+    const sub1 = session.open("home", "sess-1");
+    session.handleFrame({
+      type: "session.snapshot",
+      subId: sub1,
+      nodeId: "home",
+      sessionId: "sess-1",
+      nodeEpoch: "e1",
+      seq: 5,
+      state: makeSnapshotState("sess-1"),
+    });
+    expect(session.workspaceRevision).toBe(0);
+
+    // node_reconnected resync resolved via session.snapshot bumps workspaceRevision
+    session.handleFrame({
+      type: "session.resync_required",
+      subId: sub1,
+      nodeId: "home",
+      sessionId: "sess-1",
+      reason: "node_reconnected",
+    });
+    const sub2 = session.activeSubId!;
+    session.handleFrame({
+      type: "session.snapshot",
+      subId: sub2,
+      nodeId: "home",
+      sessionId: "sess-1",
+      nodeEpoch: "e2",
+      seq: 10,
+      state: makeSnapshotState("sess-1"),
+    });
+    expect(session.workspaceRevision).toBe(1);
+
+    // seq_gap resync resolved via completed session.history bumps workspaceRevision on done
+    session.handleFrame({
+      type: "session.resync_required",
+      subId: sub2,
+      nodeId: "home",
+      sessionId: "sess-1",
+      reason: "seq_gap",
+    });
+    const sub3 = session.activeSubId!;
+    const page = {
+      type: "session.history" as const,
+      subId: sub3,
+      nodeId: "home",
+      sessionId: "sess-1",
+      nodeEpoch: "e2",
+      baseSeq: 0,
+      seq: 12,
+    };
+    session.handleFrame({ ...page, index: 0, done: false, session: makeSession("sess-1") });
+    expect(session.workspaceRevision).toBe(1);
+    session.handleFrame({ ...page, index: 1, done: true });
+    expect(session.workspaceRevision).toBe(2);
   });
 
   it("keeps loading without flashing connection_unavailable when opening during initial WS connecting", () => {

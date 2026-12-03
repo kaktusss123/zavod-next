@@ -41,7 +41,9 @@
   let draft = $derived(composer.getDraft(nodeId, session.id));
   let supportsSteer = $derived(Boolean(capabilities?.supportsSteer));
   let isBusySession = $derived(
-    session.status === "running" || session.status === "stopping",
+    session.status === "running" ||
+      session.status === "stopping" ||
+      session.status === "waiting_input",
   );
   let canStop = $derived(
     nodeOnline &&

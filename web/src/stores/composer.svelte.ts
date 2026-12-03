@@ -319,6 +319,7 @@ export class ComposerStore {
       );
       this.sessionDrafts[key] = {
         ...latest,
+        mode: draftUnchanged ? "send" : latest.mode,
         text: draftUnchanged ? "" : latest.text,
         attachments: draftUnchanged ? [] : latest.attachments,
         pendingSubmission: null,
