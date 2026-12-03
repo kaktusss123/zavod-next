@@ -4,9 +4,19 @@ import DOMPurify, {
 } from "dompurify";
 import { Marked, type Tokens } from "marked";
 
+function normalizeHref(href: string): string {
+  let start = 0;
+  let end = href.length;
+  while (start < end && href.charCodeAt(start) <= 0x20) start += 1;
+  while (end > start && href.charCodeAt(end - 1) <= 0x20) end -= 1;
+  return href.slice(start, end).replace(/[\t\n\r]/g, "");
+}
+
 function isSafeExternalUrl(href: string): boolean {
+  const normalized = normalizeHref(href);
+  if (!normalized) return false;
   try {
-    const parsed = new URL(href);
+    const parsed = new URL(normalized);
     return parsed.protocol === "http:" || parsed.protocol === "https:";
   } catch {
     return false;
@@ -14,11 +24,14 @@ function isSafeExternalUrl(href: string): boolean {
 }
 
 function isAllowedHref(href: string): boolean {
-  const trimmed = href.trim();
-  if (!trimmed) return false;
-  if (trimmed.startsWith("#") || trimmed.startsWith("/")) return true;
+  const normalized = normalizeHref(href);
+  if (!normalized) return false;
+  if (normalized.startsWith("#")) return true;
+  // Reject protocol-relative URLs (//host, /\host, \/host, \\host).
+  if (/^[/\\]{2}/.test(normalized)) return false;
+  if (normalized.startsWith("/")) return true;
   try {
-    const parsed = new URL(trimmed);
+    const parsed = new URL(normalized);
     return (
       parsed.protocol === "http:" ||
       parsed.protocol === "https:" ||
@@ -26,14 +39,15 @@ function isAllowedHref(href: string): boolean {
     );
   } catch {
     // Reject protocol-like schemes (e.g. javascript:, data:, vbscript:)
-    return !/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(trimmed);
+    return !/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(normalized);
   }
 }
 
-function escapeHtmlAttr(value: string): string {
+function escapeHtml(value: string): string {
   return value
     .replaceAll("&", "&amp;")
     .replaceAll('"', "&quot;")
+    .replaceAll("'", "&#39;")
     .replaceAll("<", "&lt;")
     .replaceAll(">", "&gt;");
 }
@@ -48,24 +62,30 @@ const markdownParser = new Marked({
       if (!href || !isAllowedHref(href)) {
         return label;
       }
-      const titleAttr = title ? ` title="${escapeHtmlAttr(title)}"` : "";
+      const titleAttr = title ? ` title="${escapeHtml(title)}"` : "";
       const externalAttrs = isSafeExternalUrl(href)
         ? ' target="_blank" rel="noopener noreferrer"'
         : "";
-      return `<a href="${escapeHtmlAttr(href)}"${titleAttr}${externalAttrs}>${label}</a>`;
+      return `<a href="${escapeHtml(href)}"${titleAttr}${externalAttrs}>${label}</a>`;
     },
   },
 });
 
 let purifier: DOMPurifyInstance | null = null;
 
-function getPurifier(): DOMPurifyInstance {
+function getPurifier(): DOMPurifyInstance | null {
+  if (typeof window === "undefined") return null;
   if (!purifier) {
-    purifier = typeof window !== "undefined" ? DOMPurify(window) : DOMPurify;
-    purifier.addHook("afterSanitizeAttributes", (node: Element) => {
+    const instance = DOMPurify(window);
+    if (!instance.isSupported) return null;
+    instance.addHook("afterSanitizeAttributes", (node: Element) => {
       if (node.tagName === "A") {
         const href = node.getAttribute("href");
-        if (href && isSafeExternalUrl(href)) {
+        if (!href || !isAllowedHref(href)) {
+          node.removeAttribute("href");
+          node.removeAttribute("target");
+          node.removeAttribute("rel");
+        } else if (isSafeExternalUrl(href)) {
           node.setAttribute("target", "_blank");
           node.setAttribute("rel", "noopener noreferrer");
         } else {
@@ -74,6 +94,7 @@ function getPurifier(): DOMPurifyInstance {
         }
       }
     });
+    purifier = instance;
   }
   return purifier;
 }
@@ -90,6 +111,10 @@ const SANITIZE_CONFIG: DOMPurifyConfig = {
  */
 export function renderMarkdown(source: string): string {
   if (!source) return "";
+  const activePurifier = getPurifier();
+  if (!activePurifier) {
+    return escapeHtml(source);
+  }
   const rawHtml = markdownParser.parse(source, { async: false });
-  return getPurifier().sanitize(rawHtml, SANITIZE_CONFIG);
+  return activePurifier.sanitize(rawHtml, SANITIZE_CONFIG);
 }

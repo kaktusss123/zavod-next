@@ -125,7 +125,60 @@ describe("renderMarkdown", () => {
     expect(html.toLowerCase()).not.toContain("onerror=");
     expect(html.toLowerCase()).not.toContain("onmouseover=");
     expect(html.toLowerCase()).not.toContain("javascript:");
+    expect(html.toLowerCase()).not.toContain("style=");
     expect(html).not.toContain("<script");
+    expect(frag.querySelector("div")?.hasAttribute("style")).toBe(false);
     expect(frag.textContent).toContain("Safe text");
+  });
+
+  it("neutralizes protocol-relative URLs and vbscript: links in both markdown and raw HTML", () => {
+    const input = [
+      "[phish](//evil.com/path)",
+      "[phish-backslash](/\\evil.com/path)",
+      "[vb](vbscript:msgbox(1))",
+      '<a href="//evil.com/path" target="_blank">raw</a>',
+      '<a href="/\\evil.com/path" target="_blank">raw-backslash</a>',
+      '<a href="vbscript:msgbox(1)" target="_blank">raw-vb</a>',
+    ].join("\n\n");
+
+    const html = renderMarkdown(input);
+    const frag = parseHtml(html);
+
+    for (const anchor of Array.from(frag.querySelectorAll("a"))) {
+      expect(anchor.hasAttribute("href")).toBe(false);
+      expect(anchor.hasAttribute("target")).toBe(false);
+      expect(anchor.hasAttribute("rel")).toBe(false);
+    }
+
+    expect(html.toLowerCase()).not.toContain("evil.com");
+    expect(html.toLowerCase()).not.toContain("vbscript:");
+    expect(frag.textContent).toContain("phish");
+    expect(frag.textContent).toContain("raw");
+  });
+
+  it("preserves safe relative, hash anchor, and mailto links without target=_blank", () => {
+    const input = [
+      "[Guide](/docs/guide)",
+      "[Section](#section-1)",
+      "[Email](mailto:test@example.com)",
+      '<a href="/docs/raw" target="_blank" rel="opener">Raw Guide</a>',
+    ].join("\n\n");
+
+    const html = renderMarkdown(input);
+    const frag = parseHtml(html);
+    const links = Array.from(frag.querySelectorAll("a"));
+
+    expect(links).toHaveLength(4);
+    expect(links.map((a) => a.getAttribute("href"))).toEqual([
+      "/docs/guide",
+      "#section-1",
+      "mailto:test@example.com",
+      "/docs/raw",
+    ]);
+
+    for (const anchor of links) {
+      expect(anchor.hasAttribute("target")).toBe(false);
+      expect(anchor.hasAttribute("rel")).toBe(false);
+    }
   });
 });

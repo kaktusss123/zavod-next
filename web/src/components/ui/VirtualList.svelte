@@ -29,7 +29,7 @@
   }: Props = $props();
 
   let scrollElement = $state<HTMLDivElement | null>(null);
-  let virtualItems = $state<VirtualItem[]>([]);
+  let virtualItems = $state.raw<VirtualItem[]>([]);
   let totalSize = $state(0);
 
   let virtualizer = $state.raw<Virtualizer<HTMLDivElement, HTMLElement> | null>(null);
@@ -129,15 +129,6 @@
     node.dataset.index = String(current.index);
     current.instance?.measureElement(node);
 
-    const ro =
-      typeof ResizeObserver !== "undefined"
-        ? new ResizeObserver(() => {
-            node.dataset.index = String(current.index);
-            current.instance?.measureElement(node);
-          })
-        : null;
-    ro?.observe(node);
-
     return {
       update(next: MeasureRowParams) {
         const changed =
@@ -149,7 +140,6 @@
         }
       },
       destroy() {
-        ro?.disconnect();
         current.instance?.measureElement(null);
       },
     };

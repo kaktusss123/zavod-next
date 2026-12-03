@@ -184,20 +184,20 @@ describe("VirtualList height persistence across appends and dynamic resizes", ()
       render: () => `<div data-turn-id="${getItem().id}">${getItem().label}</div>`,
     }));
 
-      const component = mount(VirtualList<TestTurn>, {
-        target: host,
-        props: {
-          get items() {
-            return state.items;
-          },
-          estimateSize: () => 140,
-          getItemKey: (item) => item.id,
-          get overscan() {
-            return state.overscan;
-          },
-          row: rowSnippet,
+    const component = mount(VirtualList<TestTurn>, {
+      target: host,
+      props: {
+        get items() {
+          return state.items;
         },
-      });
+        estimateSize: () => 140,
+        getItemKey: (item) => item.id,
+        get overscan() {
+          return state.overscan;
+        },
+        row: rowSnippet,
+      },
+    });
 
     try {
       flushSync();
