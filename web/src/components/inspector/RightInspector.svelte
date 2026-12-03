@@ -43,20 +43,20 @@
 <aside
   class="flex h-full shrink-0 flex-col border-l border-border-subtle bg-bg-panel transition-[width] duration-150 {expanded
     ? 'w-[560px]'
-    : 'w-[360px]'}"
+    : 'w-[348px] xl:w-[360px]'}"
 >
   <Tabs.Root
     value={activeTab}
     onValueChange={(v) => onTabChange(v as InspectorTab)}
     class="flex h-full flex-col"
   >
-    <div class="flex items-center justify-between gap-1 border-b border-border-subtle px-2 py-1.5">
-      <Tabs.List class="flex min-w-0 flex-1 items-center gap-0.5">
+    <div class="flex items-center justify-between gap-1 border-b border-border-subtle px-1.5 py-1.5 xl:px-2">
+      <Tabs.List class="flex min-w-0 flex-1 items-center gap-0.5 overflow-hidden">
         <Tabs.Trigger
           value="workspace"
           class="inline-flex min-w-0 items-center gap-1 rounded-md px-1.5 py-1 text-[11px] whitespace-nowrap text-text-muted transition-colors cursor-pointer data-[state=active]:bg-bg-active data-[state=active]:text-text-primary data-[state=active]:font-medium hover:text-text-secondary"
         >
-          <FolderGit2 class="h-3.5 w-3.5 shrink-0" />
+          <FolderGit2 class="h-3 w-3 shrink-0 xl:h-3.5 xl:w-3.5" />
           Workspace
           {#if session.sandboxRestartRequired}
             <span class="h-1.5 w-1.5 shrink-0 rounded-full bg-status-warning"></span>
@@ -67,7 +67,7 @@
           value="changes"
           class="inline-flex min-w-0 items-center gap-1 rounded-md px-1.5 py-1 text-[11px] whitespace-nowrap text-text-muted transition-colors cursor-pointer data-[state=active]:bg-bg-active data-[state=active]:text-text-primary data-[state=active]:font-medium hover:text-text-secondary"
         >
-          <GitCompareArrows class="h-3.5 w-3.5 shrink-0" />
+          <GitCompareArrows class="h-3 w-3 shrink-0 xl:h-3.5 xl:w-3.5" />
           Changes
         </Tabs.Trigger>
 
@@ -75,7 +75,7 @@
           value="subagent"
           class="inline-flex min-w-0 items-center gap-1 rounded-md px-1.5 py-1 text-[11px] whitespace-nowrap text-text-muted transition-colors cursor-pointer data-[state=active]:bg-bg-active data-[state=active]:text-text-primary data-[state=active]:font-medium hover:text-text-secondary"
         >
-          <Network class="h-3.5 w-3.5 shrink-0" />
+          <Network class="h-3 w-3 shrink-0 xl:h-3.5 xl:w-3.5" />
           Subagent
           {#if subagentCount > 0}
             <Badge tone="neutral" class="px-1! text-[10px]!">{subagentCount}</Badge>
@@ -112,11 +112,11 @@
     </div>
 
     <Tabs.Content value="workspace" class="min-h-0 flex-1 overflow-hidden">
-      <WorkspaceTab {session} {nodeOnline} />
+      <WorkspaceTab {session} {nodeOnline} active={activeTab === "workspace"} />
     </Tabs.Content>
 
     <Tabs.Content value="changes" class="min-h-0 flex-1 overflow-hidden">
-      <ChangesTab {session} />
+      <ChangesTab {session} active={activeTab === "changes"} />
     </Tabs.Content>
 
     <Tabs.Content value="subagent" class="min-h-0 flex-1 overflow-hidden">

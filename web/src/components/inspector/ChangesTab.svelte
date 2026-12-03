@@ -1,5 +1,6 @@
 <script lang="ts">
   import { ChevronDown, ChevronRight, FileText, RefreshCw } from "lucide-svelte";
+  import { untrack } from "svelte";
   import type { FileContent, Schemas, WorkspaceDiff } from "../../gen/client.js";
   import type { SessionStore } from "../../stores/session.svelte.js";
   import Badge from "../ui/Badge.svelte";
@@ -10,9 +11,10 @@
 
   interface Props {
     session: SessionStore;
+    active?: boolean;
   }
 
-  let { session }: Props = $props();
+  let { session, active = true }: Props = $props();
 
   let projectFilter = $state<string>("");
   // Cursor offsets depend on the attached projects included in the diff.
@@ -78,8 +80,41 @@
     }
   }
 
+  let lastScope: typeof diffScope | null = null;
+  let wasActive = false;
+  let lastRevision = -1;
+
   $effect(() => {
-    void loadDiff();
+    const scope = diffScope;
+    const isActive = active;
+    const revision = session.workspaceRevision;
+
+    if (!isActive) {
+      wasActive = false;
+      return;
+    }
+
+    const scopeChanged = scope !== lastScope;
+    const becameActive = !wasActive;
+    const revisionChanged = revision !== lastRevision;
+
+    lastScope = scope;
+    wasActive = true;
+    lastRevision = revision;
+
+    if (scopeChanged || becameActive) {
+      untrack(() => {
+        void loadDiff(false);
+      });
+      return;
+    }
+
+    if (revisionChanged) {
+      const timer = setTimeout(() => {
+        void loadDiff(false);
+      }, 250);
+      return () => clearTimeout(timer);
+    }
   });
 
   function fileKey(file: DiffFile): string {

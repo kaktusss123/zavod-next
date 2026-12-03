@@ -36,17 +36,32 @@
   let fileInputEl = $state<HTMLInputElement | null>(null);
   let uploading = $state(false);
   let uploadError = $state<string | null>(null);
+  let stopping = $state(false);
 
   let draft = $derived(composer.getDraft(nodeId, session.id));
   let supportsSteer = $derived(Boolean(capabilities?.supportsSteer));
   let isBusySession = $derived(
-    session.status === "running" || session.status === "stopping",
+    session.status === "running" ||
+      session.status === "stopping" ||
+      session.status === "waiting_input",
+  );
+  let canStop = $derived(
+    nodeOnline &&
+      (sessionStore.restarting ||
+        session.status === "running" ||
+        session.status === "stopping" ||
+        session.status === "waiting_input"),
   );
 
-  // If the current capability does not support steer, never allow steer mode.
-  let effectiveMode = $derived<InputMode>(
-    draft.mode === "steer" && !supportsSteer ? "queue" : draft.mode,
-  );
+  // Respect both harness capabilities and active turn state to avoid 409 conflicts.
+  let effectiveMode = $derived.by<InputMode>(() => {
+    if (isBusySession) {
+      if (draft.mode === "steer" && supportsSteer) return "steer";
+      return "queue";
+    }
+    if (draft.mode === "steer") return "send";
+    return draft.mode;
+  });
 
   let canSubmit = $derived(
     nodeOnline &&
@@ -79,8 +94,19 @@
   async function handleSubmit(overrideMode?: InputMode): Promise<void> {
     if (!canSubmit) return;
     const mode = overrideMode ?? effectiveMode;
-    if (mode === "steer" && !supportsSteer) return;
+    if (mode === "steer" && (!supportsSteer || !isBusySession)) return;
+    if (mode === "send" && isBusySession) return;
     await composer.submitInput(nodeId, session.id, mode);
+  }
+
+  async function handleStop(): Promise<void> {
+    if (!canStop || stopping) return;
+    stopping = true;
+    try {
+      await sessionStore.stop();
+    } finally {
+      stopping = false;
+    }
   }
 
   function handleKeydown(event: KeyboardEvent): void {
@@ -112,7 +138,7 @@
   }
 </script>
 
-<footer class="border-t border-border-subtle bg-bg-panel px-4 py-3">
+<footer class="border-t border-border-subtle bg-bg-panel px-3 py-2.5 xl:px-4 xl:py-3">
   <div class="mx-auto max-w-4xl space-y-2">
     {#if draft.error || (pending && draft.outcomeUncertain)}
       <div
@@ -228,8 +254,8 @@
         class="w-full resize-none bg-transparent px-3 pt-2.5 pb-1.5 text-[13px] text-text-primary placeholder:text-text-faint focus:outline-none disabled:opacity-50"
       ></textarea>
 
-      <div class="flex flex-wrap items-center justify-between gap-2 border-t border-border-subtle/70 px-2.5 py-1.5">
-        <div class="flex items-center gap-1.5">
+      <div class="flex items-center justify-between gap-1.5 border-t border-border-subtle/70 px-2 py-1.5 xl:px-2.5">
+        <div class="flex min-w-0 items-center gap-1 xl:gap-1.5">
           <!-- File attachment -->
           <input
             bind:this={fileInputEl}
@@ -241,59 +267,71 @@
           <Button
             variant="ghost"
             size="xs"
+            class="shrink-0 px-1.5! xl:px-2!"
             disabled={!nodeOnline || uploading}
             onclick={() => fileInputEl?.click()}
             title="Attach file to session uploads"
+            aria-label={uploading ? "Uploading attachment" : "Attach file"}
           >
             <Paperclip class="h-3.5 w-3.5" />
-            {uploading ? "Uploading..." : "Attach"}
+            <span class="hidden xl:inline">{uploading ? "Uploading..." : "Attach"}</span>
           </Button>
 
-          <!-- Mode selector (strictly capability-driven) -->
-          <div class="inline-flex items-center rounded-md border border-border-subtle bg-bg-panel p-0.5">
+          <!-- Mode selector (strictly capability- and status-driven) -->
+          <div class="inline-flex shrink-0 items-center rounded-md border border-border-subtle bg-bg-panel p-0.5">
             <button
               type="button"
+              disabled={isBusySession}
+              title={isBusySession
+                ? "Session is running — use queue or steer"
+                : "Send immediately"}
               onclick={() => composer.setDraftMode(nodeId, session.id, "send")}
-              class="inline-flex items-center gap-1 rounded px-2 py-0.5 text-[11px] transition-colors cursor-pointer {effectiveMode === 'send'
+              class="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] whitespace-nowrap transition-colors cursor-pointer disabled:cursor-not-allowed disabled:opacity-45 xl:px-2 {effectiveMode === 'send'
                 ? 'bg-bg-active text-text-primary font-medium'
                 : 'text-text-muted hover:text-text-secondary'}"
             >
-              <Send class="h-2.5 w-2.5" />
+              <Send class="h-2.5 w-2.5 shrink-0" />
               send
             </button>
             <button
               type="button"
               onclick={() => composer.setDraftMode(nodeId, session.id, "queue")}
-              class="inline-flex items-center gap-1 rounded px-2 py-0.5 text-[11px] transition-colors cursor-pointer {effectiveMode === 'queue'
+              class="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] whitespace-nowrap transition-colors cursor-pointer xl:px-2 {effectiveMode === 'queue'
                 ? 'bg-bg-active text-text-primary font-medium'
                 : 'text-text-muted hover:text-text-secondary'}"
             >
-              <ListPlus class="h-2.5 w-2.5" />
+              <ListPlus class="h-2.5 w-2.5 shrink-0" />
               queue
             </button>
             {#if supportsSteer}
               <button
                 type="button"
+                disabled={!isBusySession}
+                title={!isBusySession
+                  ? "Steer is available while a turn is running"
+                  : "Steer active turn"}
                 onclick={() => composer.setDraftMode(nodeId, session.id, "steer")}
-                class="inline-flex items-center gap-1 rounded px-2 py-0.5 text-[11px] transition-colors cursor-pointer {effectiveMode === 'steer'
+                class="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] whitespace-nowrap transition-colors cursor-pointer disabled:cursor-not-allowed disabled:opacity-45 xl:px-2 {effectiveMode === 'steer'
                   ? 'bg-accent-soft text-accent font-medium'
                   : 'text-text-muted hover:text-text-secondary'}"
               >
-                <Compass class="h-2.5 w-2.5" />
+                <Compass class="h-2.5 w-2.5 shrink-0" />
                 steer
               </button>
             {/if}
           </div>
         </div>
 
-        <div class="flex items-center gap-1.5">
-          {#if isBusySession && nodeOnline}
+        <div class="flex shrink-0 items-center gap-1 xl:gap-1.5">
+          {#if canStop}
             <Button
               variant="danger"
               size="xs"
-              onclick={() => sessionStore.stop()}
+              class="whitespace-nowrap"
+              disabled={stopping}
+              onclick={handleStop}
             >
-              <Square class="h-3 w-3" />
+              <Square class="h-3 w-3 shrink-0" />
               Stop
             </Button>
           {/if}
@@ -301,17 +339,18 @@
           <Button
             variant="primary"
             size="sm"
+            class="whitespace-nowrap"
             disabled={!canSubmit}
             onclick={() => handleSubmit()}
           >
             {#if effectiveMode === "queue"}
-              <ListPlus class="h-3.5 w-3.5" />
+              <ListPlus class="h-3.5 w-3.5 shrink-0" />
               {draft.submitting ? "Queueing..." : "Queue"}
             {:else if effectiveMode === "steer"}
-              <Compass class="h-3.5 w-3.5" />
+              <Compass class="h-3.5 w-3.5 shrink-0" />
               {draft.submitting ? "Steering..." : "Steer"}
             {:else}
-              <Send class="h-3.5 w-3.5" />
+              <Send class="h-3.5 w-3.5 shrink-0" />
               {draft.submitting ? "Sending..." : "Send"}
             {/if}
           </Button>

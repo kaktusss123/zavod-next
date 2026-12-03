@@ -3,6 +3,7 @@
     AlertTriangle,
     ListOrdered,
     MessageSquareWarning,
+    PanelLeftClose,
     Pause,
     Plus,
     Search,
@@ -26,9 +27,10 @@
     session: SessionStore;
     onOpenCreate: () => void;
     onSelectSession: (nodeId: string, sessionId: string) => void;
+    onCollapse?: () => void;
   }
 
-  let { ws, shell, session, onOpenCreate, onSelectSession }: Props = $props();
+  let { ws, shell, session, onOpenCreate, onSelectSession, onCollapse }: Props = $props();
 
   let searchQuery = $state("");
   let statusFilter = $state<StatusFilter>("all");
@@ -70,10 +72,10 @@
   }
 </script>
 
-<aside class="flex h-full w-72 shrink-0 flex-col border-r border-border-subtle bg-bg-panel">
+<aside class="flex h-full w-64 shrink-0 flex-col border-r border-border-subtle bg-bg-panel xl:w-72">
   <!-- Brand + Connection + New Session -->
-  <div class="flex items-center justify-between border-b border-border-subtle px-3 py-2.5">
-    <div class="flex items-center gap-2">
+  <div class="flex items-center justify-between gap-1.5 border-b border-border-subtle px-3 py-2.5">
+    <div class="flex min-w-0 items-center gap-2">
       <span class="font-mono text-xs font-semibold tracking-wider text-text-primary">
         ZAVOD
       </span>
@@ -98,10 +100,24 @@
       </span>
     </div>
 
-    <Button variant="primary" size="xs" onclick={onOpenCreate} title="Create new session">
-      <Plus class="h-3.5 w-3.5" />
-      New
-    </Button>
+    <div class="flex shrink-0 items-center gap-1">
+      <Button variant="primary" size="xs" onclick={onOpenCreate} title="Create new session">
+        <Plus class="h-3.5 w-3.5" />
+        New
+      </Button>
+      {#if onCollapse}
+        <Button
+          variant="ghost"
+          size="xs"
+          class="w-6 px-0!"
+          onclick={onCollapse}
+          title="Collapse sidebar"
+          aria-label="Collapse sidebar"
+        >
+          <PanelLeftClose class="h-3.5 w-3.5" />
+        </Button>
+      {/if}
+    </div>
   </div>
 
   <!-- Search & Filters -->

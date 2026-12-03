@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { StreamEvent } from "../../gen/client.js";
 import { uuidv7 } from "../uuidv7.js";
-import { projectStreamTurns } from "../xray.js";
+import { formatToolSummary, projectStreamTurns } from "../xray.js";
 
 describe("projectStreamTurns (Inline X-Ray)", () => {
   it("shows each steer delivery on its own message after the shared turn completes", () => {
@@ -674,6 +674,438 @@ describe("projectStreamTurns (Inline X-Ray)", () => {
     expect(turn.userMessages[0].deliveryState).toBe("delivered");
     expect(turn.assistantMessages).toHaveLength(1);
     expect(turn.assistantMessages[0].text).toBe("reply B");
+  });
+
+  it("projects single-step user -> tools -> assistant into [user_message, action_group, assistant_message]", () => {
+    const events: StreamEvent[] = [
+      {
+        seq: 1,
+        sessionId: "s1",
+        streamId: "root",
+        turnId: "t1",
+        createdAt: "2026-01-01T00:00:01Z",
+        payload: { kind: "message", role: "user", text: "List files" },
+      },
+      {
+        seq: 2,
+        sessionId: "s1",
+        streamId: "root",
+        turnId: "t1",
+        createdAt: "2026-01-01T00:00:02Z",
+        payload: {
+          kind: "tool_call",
+          toolCallId: "tc-1",
+          name: "run_bash",
+          category: "bash",
+          status: "completed",
+          summary: "ls",
+        },
+      },
+      {
+        seq: 3,
+        sessionId: "s1",
+        streamId: "root",
+        turnId: "t1",
+        createdAt: "2026-01-01T00:00:03Z",
+        payload: { kind: "message", role: "assistant", text: "Found README.md." },
+      },
+      {
+        seq: 4,
+        sessionId: "s1",
+        streamId: "root",
+        turnId: "t1",
+        createdAt: "2026-01-01T00:00:04Z",
+        payload: { kind: "turn", status: "completed" },
+      },
+    ];
+
+    const [turn] = projectStreamTurns(events, "root");
+    expect(turn.segments.map((s) => s.kind)).toEqual([
+      "user_message",
+      "action_group",
+      "assistant_message",
+    ]);
+    const group = turn.segments[1];
+    expect(group.kind).toBe("action_group");
+    if (group.kind === "action_group") {
+      expect(group.toolCallCount).toBe(1);
+      expect(group.actionSummary).toBe("1 action · bash");
+    }
+  });
+
+  it("preserves multi-step chronology without concatenating or duplicating assistant messages", () => {
+    const events: StreamEvent[] = [
+      {
+        seq: 1,
+        sessionId: "s1",
+        streamId: "root",
+        turnId: "t1",
+        createdAt: "2026-01-01T00:00:01Z",
+        payload: { kind: "message", role: "user", text: "Inspect and fix" },
+      },
+      {
+        seq: 2,
+        sessionId: "s1",
+        streamId: "root",
+        turnId: "t1",
+        createdAt: "2026-01-01T00:00:02Z",
+        payload: {
+          kind: "tool_call",
+          toolCallId: "tc-1",
+          name: "run_bash",
+          category: "bash",
+          status: "completed",
+          summary: "git diff",
+        },
+      },
+      {
+        seq: 3,
+        sessionId: "s1",
+        streamId: "root",
+        turnId: "t1",
+        createdAt: "2026-01-01T00:00:03Z",
+        payload: { kind: "message", role: "assistant", text: "Checked ", delta: true },
+      },
+      {
+        seq: 4,
+        sessionId: "s1",
+        streamId: "root",
+        turnId: "t1",
+        createdAt: "2026-01-01T00:00:04Z",
+        payload: { kind: "message", role: "assistant", text: "diff.", delta: true },
+      },
+      {
+        seq: 5,
+        sessionId: "s1",
+        streamId: "root",
+        turnId: "t1",
+        createdAt: "2026-01-01T00:00:05Z",
+        payload: { kind: "message", role: "assistant", text: "Checked diff.", delta: false },
+      },
+      {
+        seq: 6,
+        sessionId: "s1",
+        streamId: "root",
+        turnId: "t1",
+        createdAt: "2026-01-01T00:00:06Z",
+        payload: {
+          kind: "tool_call",
+          toolCallId: "tc-2",
+          name: "edit_file",
+          category: "edit",
+          status: "completed",
+          summary: "src/app.ts",
+        },
+      },
+      {
+        seq: 7,
+        sessionId: "s1",
+        streamId: "root",
+        turnId: "t1",
+        createdAt: "2026-01-01T00:00:07Z",
+        payload: { kind: "message", role: "assistant", text: "## Summary\nFixed.", delta: true },
+      },
+      {
+        seq: 8,
+        sessionId: "s1",
+        streamId: "root",
+        turnId: "t1",
+        createdAt: "2026-01-01T00:00:08Z",
+        payload: { kind: "message", role: "assistant", text: "## Summary\nFixed.", delta: false },
+      },
+      {
+        seq: 9,
+        sessionId: "s1",
+        streamId: "root",
+        turnId: "t1",
+        createdAt: "2026-01-01T00:00:09Z",
+        payload: { kind: "turn", status: "completed" },
+      },
+    ];
+
+    const [turn] = projectStreamTurns(events, "root");
+    expect(turn.segments.map((s) => s.kind)).toEqual([
+      "user_message",
+      "action_group",
+      "assistant_message",
+      "action_group",
+      "assistant_message",
+    ]);
+    expect(turn.assistantMessages).toHaveLength(2);
+    expect(turn.assistantMessages[0]).toMatchObject({ text: "Checked diff.", streaming: false });
+    expect(turn.assistantMessages[1]).toMatchObject({ text: "## Summary\nFixed.", streaming: false });
+    expect(turn.segments[1]).toMatchObject({
+      kind: "action_group",
+      toolCallCount: 1,
+      actionSummary: "1 action · bash",
+    });
+    expect(turn.segments[3]).toMatchObject({
+      kind: "action_group",
+      toolCallCount: 1,
+      actionSummary: "1 action · edit",
+    });
+    expect(turn.toolCallCount).toBe(2);
+  });
+
+  it("updates a tool call in place inside its original action group on late completion", () => {
+    const events: StreamEvent[] = [
+      {
+        seq: 1,
+        sessionId: "s1",
+        streamId: "root",
+        turnId: "t1",
+        createdAt: "2026-01-01T00:00:01Z",
+        payload: { kind: "message", role: "user", text: "Run checks" },
+      },
+      {
+        seq: 2,
+        sessionId: "s1",
+        streamId: "root",
+        turnId: "t1",
+        createdAt: "2026-01-01T00:00:02Z",
+        payload: {
+          kind: "tool_call",
+          toolCallId: "tc-1",
+          name: "run_bash",
+          category: "bash",
+          status: "running",
+          summary: "npm test",
+        },
+      },
+      {
+        seq: 3,
+        sessionId: "s1",
+        streamId: "root",
+        turnId: "t1",
+        createdAt: "2026-01-01T00:00:03Z",
+        payload: { kind: "message", role: "assistant", text: "Running ", delta: true },
+      },
+      {
+        seq: 4,
+        sessionId: "s1",
+        streamId: "root",
+        turnId: "t1",
+        createdAt: "2026-01-01T00:00:04Z",
+        payload: {
+          kind: "tool_call",
+          toolCallId: "tc-1",
+          name: "run_bash",
+          category: "bash",
+          status: "completed",
+          exitCode: 0,
+        },
+      },
+      {
+        seq: 5,
+        sessionId: "s1",
+        streamId: "root",
+        turnId: "t1",
+        createdAt: "2026-01-01T00:00:05Z",
+        payload: { kind: "message", role: "assistant", text: "now complete.", delta: true },
+      },
+    ];
+
+    const [turn] = projectStreamTurns(events, "root");
+    expect(turn.segments.map((s) => s.kind)).toEqual([
+      "user_message",
+      "action_group",
+      "assistant_message",
+    ]);
+    const group = turn.segments[1];
+    expect(group.kind).toBe("action_group");
+    if (group.kind === "action_group") {
+      expect(group.actions).toHaveLength(1);
+      expect(group.actions[0]).toMatchObject({
+        kind: "tool_call",
+        id: "tc-1",
+        status: "completed",
+        exitCode: 0,
+      });
+      expect(group.hasRunningAction).toBe(false);
+    }
+    expect(turn.assistantMessages).toHaveLength(1);
+    expect(turn.assistantMessages[0]).toMatchObject({
+      text: "Running now complete.",
+      streaming: true,
+    });
+  });
+
+  it("places a mid-turn steer user message chronologically between segments", () => {
+    const events: StreamEvent[] = [
+      {
+        seq: 1,
+        sessionId: "s1",
+        streamId: "root",
+        turnId: "t1",
+        createdAt: "2026-01-01T00:00:01Z",
+        payload: {
+          kind: "message",
+          role: "user",
+          text: "Start work",
+          deliveryAttemptId: "att-1",
+          deliveryState: "delivered",
+        },
+      },
+      {
+        seq: 2,
+        sessionId: "s1",
+        streamId: "root",
+        turnId: "t1",
+        createdAt: "2026-01-01T00:00:02Z",
+        payload: {
+          kind: "tool_call",
+          toolCallId: "tc-1",
+          name: "read_file",
+          category: "read",
+          status: "completed",
+        },
+      },
+      {
+        seq: 3,
+        sessionId: "s1",
+        streamId: "root",
+        turnId: "t1",
+        createdAt: "2026-01-01T00:00:03Z",
+        payload: { kind: "message", role: "assistant", text: "Interim note", delta: true },
+      },
+      {
+        seq: 4,
+        sessionId: "s1",
+        streamId: "root",
+        turnId: "t1",
+        createdAt: "2026-01-01T00:00:04Z",
+        payload: {
+          kind: "message",
+          role: "user",
+          text: "Also check tests",
+          deliveryAttemptId: "att-steer",
+          deliveryState: "delivered",
+        },
+      },
+      {
+        seq: 5,
+        sessionId: "s1",
+        streamId: "root",
+        turnId: "t1",
+        createdAt: "2026-01-01T00:00:05Z",
+        payload: { kind: "message", role: "assistant", text: "Checked tests too.", delta: false },
+      },
+    ];
+
+    const [turn] = projectStreamTurns(events, "root");
+    expect(turn.segments.map((s) => s.kind)).toEqual([
+      "user_message",
+      "action_group",
+      "assistant_message",
+      "user_message",
+      "assistant_message",
+    ]);
+    expect(turn.assistantMessages[0]).toMatchObject({ text: "Interim note", streaming: false });
+    expect(turn.assistantMessages[1]).toMatchObject({ text: "Checked tests too.", streaming: false });
+    expect(turn.segments[3]).toMatchObject({
+      kind: "user_message",
+      message: { text: "Also check tests" },
+    });
+  });
+});
+
+describe("formatToolSummary", () => {
+  it("unwraps zsh -lc wrapper and strips leading export prefixes when a command follows", () => {
+    expect(
+      formatToolSummary({
+        category: "bash",
+        name: "run_bash",
+        summary: `/usr/bin/zsh -lc "export AGENT_TASK_ROOT='/foo'; ls -la && cat src/math.ts"`,
+      }),
+    ).toBe("ls -la && cat src/math.ts");
+  });
+
+  it("unwraps single-quoted /bin/bash -c commands", () => {
+    expect(
+      formatToolSummary({
+        category: "bash",
+        name: "run_bash",
+        summary: `/bin/bash -c 'git status'`,
+      }),
+    ).toBe("git status");
+  });
+
+  it("unescapes double quotes inside double-quoted shell wrappers", () => {
+    expect(
+      formatToolSummary({
+        category: "bash",
+        name: "run_bash",
+        summary: `/bin/sh -c "export A=\\"1;2\\" && echo \\"hello\\""`,
+      }),
+    ).toBe(`echo "hello"`);
+  });
+
+  it("leaves non-shell tools unchanged", () => {
+    expect(
+      formatToolSummary({
+        category: "read",
+        name: "read_file",
+        summary: `/bin/bash -c 'not-a-bash-tool'`,
+      }),
+    ).toBe(`/bin/bash -c 'not-a-bash-tool'`);
+  });
+
+  it("keeps pure export-only commands readable instead of stripping to empty", () => {
+    expect(
+      formatToolSummary({
+        category: "bash",
+        name: "run_bash",
+        summary: `/usr/bin/zsh -lc "export FOO='bar'"`,
+      }),
+    ).toBe(`export FOO='bar'`);
+
+    expect(
+      formatToolSummary({
+        category: "bash",
+        name: "run_bash",
+        summary: `/bin/bash -c "export A=1; export B=2"`,
+      }),
+    ).toBe("export A=1; export B=2");
+  });
+
+  it("unwraps real Codex multiline shell-wrapped export prefixes and mixed outer quotes", () => {
+    const codexPayload =
+      '/usr/bin/zsh -lc "export AGENT_TASK_ROOT=\'/srv/workspace/worktrees\'\nexport AGENT_KIT_REAL_GIT=\'/usr/bin/git\'\nexport AGENT_KIT_POLICY_RUNTIME=\'/usr/bin/node\'\nexport AGENT_KIT_POLICY=\'/srv/workspace/repos/agent-kit/extensions/task-workspace/shim/policy.mjs\'\nexport PATH=\'/srv/workspace/repos/agent-kit/extensions/task-workspace/shim\'\\":"\'$PATH"\nls -la && rg --files && cat src/math.ts\'';
+
+    expect(
+      formatToolSummary({
+        category: "bash",
+        name: "bash",
+        summary: codexPayload,
+      }),
+    ).toBe("ls -la && rg --files && cat src/math.ts");
+  });
+
+  it("collapses multiline bash commands and preserves pure multiline export commands", () => {
+    expect(
+      formatToolSummary({
+        category: "bash",
+        name: "bash",
+        summary: `/usr/bin/zsh -lc "export FOO='bar'\ngit -C /repo\n  diff --stat"`,
+      }),
+    ).toBe("git -C /repo diff --stat");
+
+    expect(
+      formatToolSummary({
+        category: "bash",
+        name: "bash",
+        summary: `/usr/bin/zsh -lc "export A='1'\nexport B='2'"`,
+      }),
+    ).toBe("export A='1' export B='2'");
+  });
+
+  it("falls back to tool name when summary is absent", () => {
+    expect(
+      formatToolSummary({
+        category: "bash",
+        name: "run_bash",
+      }),
+    ).toBe("run_bash");
   });
 });
 

@@ -14,6 +14,7 @@
   import {
     formatJsonSafe,
     formatRawArguments,
+    formatToolSummary,
     type ToolCallCategory,
     type XRayToolCall,
   } from "../../lib/xray.js";
@@ -89,7 +90,7 @@
       class="min-w-0 flex-1 truncate font-mono text-[11px] text-text-primary"
       title={tool.summary || tool.name}
     >
-      {tool.summary || tool.name}
+      {formatToolSummary(tool)}
     </span>
 
     <!-- Metadata badges -->

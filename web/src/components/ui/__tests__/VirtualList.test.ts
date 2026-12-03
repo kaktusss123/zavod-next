@@ -274,4 +274,211 @@ describe("VirtualList height persistence across appends and dynamic resizes", ()
       unmount(component);
     }
   });
+
+  it("auto-scrolls to bottom when followBottom is pinned and stops forcing scroll after user scrolls up", async () => {
+    const { createVirtualListTestState } = await import("./virtualListState.svelte.js");
+    const initialItems = Array.from({ length: 10 }, (_, idx) => ({
+      id: `turn-${idx + 1}`,
+      label: `Turn ${idx + 1}`,
+    }));
+    for (const item of initialItems) {
+      heightsByTurnId.set(item.id, 200);
+    }
+    const state = createVirtualListTestState(initialItems);
+
+    const rowSnippet = createRawSnippet<[TestTurn, number]>((getItem) => ({
+      render: () => `<div data-turn-id="${getItem().id}">${getItem().label}</div>`,
+    }));
+
+    const component = mount(VirtualList<TestTurn>, {
+      target: host,
+      props: {
+        get items() {
+          return state.items;
+        },
+        estimateSize: () => 200,
+        getItemKey: (item) => item.id,
+        followBottom: true,
+        row: rowSnippet,
+      },
+    });
+
+    try {
+      flushSync();
+
+      const scrollEl = host.querySelector<HTMLElement>(".overflow-y-auto");
+      expect(scrollEl).not.toBeNull();
+      const el = scrollEl!;
+
+      // Initial render of 10 items (2000px total) should pin to bottom
+      expect(el.scrollTop).toBeGreaterThanOrEqual(1000);
+      expect(host.querySelector('button[aria-label="Jump to bottom"]')).toBeNull();
+
+      // Appending a turn while pinned advances scrollTop further down
+      const prevTop = el.scrollTop;
+      heightsByTurnId.set("turn-11", 200);
+      state.items = [...state.items, { id: "turn-11", label: "Turn 11" }];
+      flushSync();
+      expect(el.scrollTop).toBeGreaterThan(prevTop);
+
+      // User scrolls up away from bottom -> unpins and reveals Jump to bottom button
+      el.scrollTop = 100;
+      el.dispatchEvent(new Event("scroll"));
+      flushSync();
+
+      const jumpBtn = host.querySelector<HTMLButtonElement>(
+        'button[aria-label="Jump to bottom"]',
+      );
+      expect(jumpBtn).not.toBeNull();
+
+      // Appending another turn must NOT yank the user back down
+      heightsByTurnId.set("turn-12", 200);
+      state.items = [...state.items, { id: "turn-12", label: "Turn 12" }];
+      flushSync();
+      expect(el.scrollTop).toBe(100);
+
+      // Clicking Jump to bottom scrolls back down and re-pins
+      jumpBtn!.click();
+      flushSync();
+      expect(el.scrollTop).toBeGreaterThanOrEqual(2000);
+      expect(host.querySelector('button[aria-label="Jump to bottom"]')).toBeNull();
+    } finally {
+      unmount(component);
+    }
+  });
+
+  it("stays pinned when an async scroll event fires after scrollHeight grows > 64px with unchanged scrollTop", async () => {
+    const { createVirtualListTestState } = await import("./virtualListState.svelte.js");
+    const initialItems = Array.from({ length: 10 }, (_, idx) => ({
+      id: `turn-${idx + 1}`,
+      label: `Turn ${idx + 1}`,
+    }));
+    for (const item of initialItems) {
+      heightsByTurnId.set(item.id, 200);
+    }
+    const state = createVirtualListTestState(initialItems);
+
+    const rowSnippet = createRawSnippet<[TestTurn, number]>((getItem) => ({
+      render: () => `<div data-turn-id="${getItem().id}">${getItem().label}</div>`,
+    }));
+
+    const component = mount(VirtualList<TestTurn>, {
+      target: host,
+      props: {
+        get items() {
+          return state.items;
+        },
+        estimateSize: () => 200,
+        getItemKey: (item) => item.id,
+        followBottom: true,
+        row: rowSnippet,
+      },
+    });
+
+    try {
+      flushSync();
+
+      const el = host.querySelector<HTMLElement>(".overflow-y-auto")!;
+      // Simulate real-browser clamping of scrollTop to [0, scrollHeight - clientHeight]
+      let simulatedScrollHeight = 2000;
+      let simulatedScrollTop = 1000;
+      Object.defineProperty(el, "scrollHeight", {
+        configurable: true,
+        get: () => simulatedScrollHeight,
+      });
+      Object.defineProperty(el, "scrollTop", {
+        configurable: true,
+        get: () => simulatedScrollTop,
+        set: (value: number) => {
+          const maxTop = Math.max(0, simulatedScrollHeight - el.clientHeight);
+          simulatedScrollTop = Math.max(0, Math.min(value, maxTop));
+        },
+      });
+
+      // Append turn-11 (scrollHeight becomes 2200, scrollToBottom clamps scrollTop to 1200)
+      simulatedScrollHeight = 2200;
+      heightsByTurnId.set("turn-11", 200);
+      state.items = [...state.items, { id: "turn-11", label: "Turn 11" }];
+      flushSync();
+      expect(el.scrollTop).toBe(1200);
+
+      // Streaming grows scrollHeight by 240px (> 64px) before the async scroll event fires,
+      // while scrollTop remains unchanged at 1200 (distanceFromBottom = 2440 - 1200 - 1000 = 240 > 64)
+      simulatedScrollHeight = 2440;
+      el.dispatchEvent(new Event("scroll"));
+      flushSync();
+
+      // Must NOT unpin or show "Jump to bottom"
+      expect(host.querySelector('button[aria-label="Jump to bottom"]')).toBeNull();
+
+      // Subsequent growth continues following to the bottom
+      simulatedScrollHeight = 2640;
+      heightsByTurnId.set("turn-12", 200);
+      state.items = [...state.items, { id: "turn-12", label: "Turn 12" }];
+      flushSync();
+      expect(el.scrollTop).toBe(1640);
+      expect(host.querySelector('button[aria-label="Jump to bottom"]')).toBeNull();
+
+      // Actual upward user scroll (scrollTop decreases with distanceFromBottom > 64) MUST unpin
+      el.scrollTop = 1100;
+      el.dispatchEvent(new Event("scroll"));
+      flushSync();
+      expect(host.querySelector('button[aria-label="Jump to bottom"]')).not.toBeNull();
+    } finally {
+      unmount(component);
+    }
+  });
+
+  it("clears Jump to bottom and re-pins when content shrinks to fit the viewport", async () => {
+    const { createVirtualListTestState } = await import("./virtualListState.svelte.js");
+    const initialItems = Array.from({ length: 10 }, (_, idx) => ({
+      id: `turn-${idx + 1}`,
+      label: `Turn ${idx + 1}`,
+    }));
+    for (const item of initialItems) {
+      heightsByTurnId.set(item.id, 200);
+    }
+    const state = createVirtualListTestState(initialItems);
+
+    const rowSnippet = createRawSnippet<[TestTurn, number]>((getItem) => ({
+      render: () => `<div data-turn-id="${getItem().id}">${getItem().label}</div>`,
+    }));
+
+    const component = mount(VirtualList<TestTurn>, {
+      target: host,
+      props: {
+        get items() {
+          return state.items;
+        },
+        estimateSize: () => 200,
+        getItemKey: (item) => item.id,
+        followBottom: true,
+        row: rowSnippet,
+      },
+    });
+
+    try {
+      flushSync();
+      const el = host.querySelector<HTMLElement>(".overflow-y-auto")!;
+
+      // User scrolls up to unpin
+      el.scrollTop = 100;
+      el.dispatchEvent(new Event("scroll"));
+      flushSync();
+      expect(host.querySelector('button[aria-label="Jump to bottom"]')).not.toBeNull();
+
+      // Shrink list to 2 items (400px <= 1000px viewport) -> Jump to bottom must disappear
+      state.items = initialItems.slice(0, 2);
+      flushSync();
+      expect(host.querySelector('button[aria-label="Jump to bottom"]')).toBeNull();
+
+      // Growing back beyond the viewport should follow bottom again since it re-pinned
+      state.items = initialItems;
+      flushSync();
+      expect(el.scrollTop).toBeGreaterThanOrEqual(1000);
+      expect(host.querySelector('button[aria-label="Jump to bottom"]')).toBeNull();
+    } finally {
+      unmount(component);
+    }
+  });
 });
