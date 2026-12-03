@@ -109,6 +109,12 @@ func (q *Queries) InsertAuthSession(ctx context.Context, arg InsertAuthSessionPa
 const insertPeer = `-- name: InsertPeer :exec
 INSERT INTO peers (peer_id, name, role, credential_hash, last_seen_at, revoked_at)
 VALUES (?, ?, ?, ?, ?, ?)
+ON CONFLICT(peer_id) DO UPDATE SET
+    name = excluded.name,
+    role = excluded.role,
+    credential_hash = excluded.credential_hash,
+    last_seen_at = excluded.last_seen_at,
+    revoked_at = excluded.revoked_at
 `
 
 type InsertPeerParams struct {

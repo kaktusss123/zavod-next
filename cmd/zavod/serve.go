@@ -13,7 +13,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/kaktusss123/zavod-next/internal/domain"
@@ -110,16 +109,24 @@ func runServe(ctx context.Context, args []string, stdout, stderr io.Writer) erro
 		return err
 	}
 
-	resolvedHub := strings.TrimSpace(*hubURL)
-	resolvedToken := strings.TrimSpace(*peerToken)
+	explicitHub := strings.TrimSpace(*hubURL)
+	explicitToken := strings.TrimSpace(*peerToken)
+	resolvedHub := explicitHub
+	resolvedToken := explicitToken
+	hasSavedPeer := false
 	if saved, err := loadPeerConfig(dir); err != nil {
 		return err
 	} else if saved != nil {
-		if resolvedHub == "" {
-			resolvedHub = strings.TrimSpace(saved.HubURL)
+		if strings.TrimSpace(saved.HubURL) != "" && strings.TrimSpace(saved.Credential) != "" {
+			hasSavedPeer = true
 		}
-		if resolvedToken == "" {
-			resolvedToken = strings.TrimSpace(saved.Credential)
+		if explicitHub != "" || explicitToken != "" {
+			if resolvedHub == "" {
+				resolvedHub = strings.TrimSpace(saved.HubURL)
+			}
+			if resolvedToken == "" {
+				resolvedToken = strings.TrimSpace(saved.Credential)
+			}
 		}
 	}
 
@@ -127,7 +134,7 @@ func runServe(ctx context.Context, args []string, stdout, stderr io.Writer) erro
 		return errors.New("both --hub and --peer-token (or saved peer.json) are required to connect to a hub")
 	}
 
-	role, err := resolveNodeRole(*roleRaw, roleExplicit, resolvedHub != "")
+	role, err := resolveNodeRole(*roleRaw, roleExplicit, resolvedHub != "" || hasSavedPeer)
 	if err != nil {
 		return err
 	}
@@ -226,23 +233,30 @@ func serve(
 		return fmt.Errorf("create transport server: %w", err)
 	}
 
-	var peerClient *peer.Client
+	var cliOverride *peer.OutboundPeerConfig
 	if opts.hubURL != "" && opts.peerToken != "" {
-		peerClient, err = peer.NewClient(peer.ClientConfig{
+		cliOverride = &peer.OutboundPeerConfig{
 			HubURL:     opts.hubURL,
 			Credential: opts.peerToken,
-			Engine:     eng,
-			Logger:     logger,
-		})
-		if err != nil {
-			_ = srv.Close()
-			_ = eng.Shutdown(context.Background())
-			return fmt.Errorf("create peer client: %w", err)
 		}
 	}
+	outboundMgr, err := peer.NewOutboundManager(peer.OutboundManagerConfig{
+		DataDir:     opts.dataDir,
+		Engine:      eng,
+		Hub:         srv.PeerHub,
+		CLIOverride: cliOverride,
+		Logger:      logger,
+	})
+	if err != nil {
+		_ = srv.Close()
+		_ = eng.Shutdown(context.Background())
+		return fmt.Errorf("create outbound peer manager: %w", err)
+	}
+	srv.SetOutboundManager(outboundMgr)
 
 	ln, err := net.Listen("tcp", opts.listen)
 	if err != nil {
+		_ = outboundMgr.Close()
 		_ = srv.Close()
 		_ = eng.Shutdown(context.Background())
 		return fmt.Errorf("listen %q: %w", opts.listen, err)
@@ -255,6 +269,7 @@ func serve(
 	})
 	if err != nil {
 		_ = ln.Close()
+		_ = outboundMgr.Close()
 		_ = srv.Close()
 		_ = eng.Shutdown(context.Background())
 		return fmt.Errorf("write runtime info: %w", err)
@@ -271,15 +286,12 @@ func serve(
 	runCtx, cancelRun := context.WithCancel(ctx)
 	defer cancelRun()
 
-	var peerWG sync.WaitGroup
-	if peerClient != nil {
-		peerWG.Add(1)
-		go func() {
-			defer peerWG.Done()
-			if runErr := peerClient.Run(runCtx); runErr != nil && !errors.Is(runErr, context.Canceled) {
-				logger.Warn("peer client stopped", "error", runErr)
-			}
-		}()
+	if err := outboundMgr.Start(runCtx); err != nil {
+		_ = ln.Close()
+		_ = outboundMgr.Close()
+		_ = srv.Close()
+		_ = eng.Shutdown(context.Background())
+		return fmt.Errorf("start outbound peer manager: %w", err)
 	}
 
 	info, _ := eng.NodeInfo(ctx)
@@ -308,7 +320,7 @@ func serve(
 	}
 
 	cancelRun()
-	peerWG.Wait()
+	_ = outboundMgr.Close()
 
 	shutdownCtx, cancelShutdown := context.WithTimeout(context.Background(), serveShutdownTimeout)
 	defer cancelShutdown()

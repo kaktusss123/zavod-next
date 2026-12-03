@@ -35,10 +35,7 @@ func TestNodeRegistersSubscriptionsBeforeHandlingStop(t *testing.T) {
 			shellStarted:   make(chan context.Context, 1),
 			sessionStarted: make(chan context.Context, 1),
 		}
-		sess := &clientSession{
-			client:      &Client{engine: engine},
-			sessionSubs: make(map[string]*clientSubEntry),
-		}
+		sess := newLocalResponder(ctx, engine, nil, nil, 0, false, false)
 		var workers sync.WaitGroup
 
 		sess.startShellSub(ctx, &workers)

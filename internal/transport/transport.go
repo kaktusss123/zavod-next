@@ -21,6 +21,7 @@ import (
 type Config struct {
 	Engine           domain.EngineService
 	AuthStore        domain.AuthPeerStore
+	OutboundManager  *peer.OutboundManager
 	StaticFS         fs.FS
 	TrustedLAN       bool
 	AllowedOrigins   []string
@@ -38,10 +39,11 @@ type Config struct {
 
 // Server owns the assembled HTTP router, Auth service, Peer Hub, and browser WS handler.
 type Server struct {
-	Router  chi.Router
-	Auth    *auth.Service
-	PeerHub *peer.Hub
-	WS      *ws.Handler
+	Router       chi.Router
+	Auth         *auth.Service
+	PeerHub      *peer.Hub
+	WS           *ws.Handler
+	peerHandlers *peerHandlers
 }
 
 // NewServer builds the complete transport router ready to pass to http.Server.
@@ -70,9 +72,16 @@ func NewServer(cfg Config) (*Server, error) {
 		CookieSecure: cfg.CookieSecure,
 	})
 
+	var outboundLister func() []domain.NodeInfo
+	if cfg.OutboundManager != nil {
+		outboundLister = cfg.OutboundManager.ListOfflineNodeInfos
+	}
+
 	peerHub := peer.NewHub(peer.HubConfig{
 		Auth:            authSvc,
+		Engine:          cfg.Engine,
 		LocalNodeIDFunc: localNodeIDFn,
+		OutboundLister:  outboundLister,
 		WriteTimeout:    cfg.PeerWriteTimeout,
 		RPCTimeout:      cfg.PeerRPCTimeout,
 		PingInterval:    cfg.PeerPingInterval,
@@ -102,6 +111,7 @@ func NewServer(cfg Config) (*Server, error) {
 	}
 
 	authHandlers := auth.NewHandlers(authSvc, localNodeIDFn)
+	pHandlers := newPeerHandlers(cfg.Engine, authSvc, cfg.AuthStore != nil, peerHub, cfg.OutboundManager)
 
 	r := chi.NewRouter()
 
@@ -117,8 +127,10 @@ func NewServer(cfg Config) (*Server, error) {
 	r.Group(func(protected chi.Router) {
 		protected.Use(authSvc.Middleware)
 		protected.Get("/api/ws", wsHandler.ServeHTTP)
+		protected.Get("/api/peers", pHandlers.HandleListPeers)
+		protected.Post("/api/peers/connect", pHandlers.HandleConnectPeer)
 		protected.Post("/api/peer/invites", authHandlers.HandleCreatePeerInvite)
-		protected.Delete("/api/peers/{peerId}", authHandlers.HandleRevokePeer)
+		protected.Delete("/api/peers/{peerId}", pHandlers.HandleDeletePeer)
 		httpapi.MountOpenAPI(protected, restSrv)
 	})
 
@@ -127,11 +139,27 @@ func NewServer(cfg Config) (*Server, error) {
 	r.NotFound(spa.ServeHTTP)
 
 	return &Server{
-		Router:  r,
-		Auth:    authSvc,
-		PeerHub: peerHub,
-		WS:      wsHandler,
+		Router:       r,
+		Auth:         authSvc,
+		PeerHub:      peerHub,
+		WS:           wsHandler,
+		peerHandlers: pHandlers,
 	}, nil
+}
+
+// SetOutboundManager wires an OutboundManager into the server's peer management HTTP endpoints
+// and registers its offline peer lister on PeerHub.
+func (s *Server) SetOutboundManager(mgr *peer.OutboundManager) {
+	if s.peerHandlers != nil {
+		s.peerHandlers.setOutboundManager(mgr)
+	}
+	if s.PeerHub != nil {
+		if mgr != nil {
+			s.PeerHub.SetOutboundLister(mgr.ListOfflineNodeInfos)
+		} else {
+			s.PeerHub.SetOutboundLister(nil)
+		}
+	}
 }
 
 // ServeHTTP delegates HTTP handling to the assembled chi router.

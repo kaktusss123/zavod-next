@@ -129,17 +129,21 @@ func (h *Handlers) HandlePeerJoin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	peer, rawCred, err := h.svc.JoinPeer(r.Context(), req.Token, req.NodeID, req.Name)
-	if err != nil {
-		convert.WriteError(w, err)
-		return
-	}
-
 	var hubNodeID string
 	if h.hubIDFn != nil {
 		if id, err := h.hubIDFn(r.Context()); err == nil {
 			hubNodeID = id
 		}
+	}
+	if hubNodeID != "" && strings.TrimSpace(req.NodeID) == hubNodeID {
+		convert.WriteError(w, fmt.Errorf("%w: cannot connect a node to itself", domain.ErrBadRequest))
+		return
+	}
+
+	peer, rawCred, err := h.svc.JoinPeer(r.Context(), req.Token, req.NodeID, req.Name)
+	if err != nil {
+		convert.WriteError(w, err)
+		return
 	}
 
 	writeJSON(w, http.StatusCreated, PeerJoinResponse{

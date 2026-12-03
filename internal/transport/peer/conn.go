@@ -32,7 +32,11 @@ type peerConn struct {
 
 	binaryFrames bool
 	historyPages bool
+	outbound     bool
 	writeMu      sync.Mutex
+
+	responder   *localResponder
+	responderWG sync.WaitGroup
 
 	// Protected by hub.eventMu. The peer sends the shell baseline before deltas.
 	shellEpoch string
@@ -47,7 +51,14 @@ type peerConn struct {
 }
 
 func newPeerConn(hub *Hub, peerID, cred string, conn *websocket.Conn, info domain.NodeInfo) *peerConn {
-	ctx, cancel := context.WithCancel(context.Background())
+	return newPeerConnWithContext(context.Background(), hub, peerID, cred, conn, info)
+}
+
+func newPeerConnWithContext(parent context.Context, hub *Hub, peerID, cred string, conn *websocket.Conn, info domain.NodeInfo) *peerConn {
+	if parent == nil {
+		parent = context.Background()
+	}
+	ctx, cancel := context.WithCancel(parent)
 	return &peerConn{
 		hub:         hub,
 		peerID:      peerID,
@@ -60,6 +71,27 @@ func newPeerConn(hub *Hub, peerID, cred string, conn *websocket.Conn, info domai
 		pendingRPC:  make(map[string]chan rpcResult),
 		sessionSubs: make(map[string]*remoteSessionSub),
 	}
+}
+
+func (pc *peerConn) attachResponder(engine domain.EngineService, binaryFrames, historyPages bool) {
+	if engine == nil {
+		return
+	}
+	_, hasHistory := engine.(domain.SessionHistorySource)
+	pc.responder = newLocalResponder(
+		pc.ctx,
+		engine,
+		func(ctx context.Context, messageType websocket.MessageType, raw []byte) error {
+			_, err := pc.writeFrame(ctx, messageType, raw)
+			return err
+		},
+		func() {
+			_ = pc.conn.CloseNow()
+		},
+		pc.hub.writeTimeout,
+		binaryFrames,
+		historyPages && binaryFrames && hasHistory,
+	)
 }
 
 // acceptShellEvent advances the shell cursor for this confirmed tunnel.
@@ -209,7 +241,7 @@ func (pc *peerConn) pingLoop() {
 		case <-pc.ctx.Done():
 			return
 		case <-ticker.C:
-			if pc.hub.auth != nil {
+			if !pc.outbound && pc.hub.auth != nil {
 				verifyCtx, vCancel := context.WithTimeout(pc.ctx, pc.hub.writeTimeout)
 				_, verifyErr := pc.hub.auth.VerifyPeerCredential(verifyCtx, pc.cred)
 				vCancel()
@@ -228,22 +260,22 @@ func (pc *peerConn) pingLoop() {
 				pc.closeWithReason(websocket.StatusGoingAway, "ping timeout", true)
 				return
 			}
-			if pc.hub.auth != nil {
+			if !pc.outbound && pc.hub.auth != nil {
 				_ = pc.hub.auth.TouchPeer(pc.ctx, pc.peerID)
 			}
 		}
 	}
 }
 
-func (pc *peerConn) readLoop() {
+func (pc *peerConn) readLoop() error {
 	for {
 		messageType, raw, err := pc.conn.Read(pc.ctx)
 		if err != nil {
-			return
+			return err
 		}
 		if messageType == websocket.MessageBinary {
 			if pc.binaryFrames {
-				pc.handleSessionPart(raw)
+				pc.handleBinaryMessage(raw)
 			}
 			continue
 		}
@@ -251,13 +283,37 @@ func (pc *peerConn) readLoop() {
 		if err := json.Unmarshal(raw, &env); err != nil {
 			continue
 		}
+		if pc.responder != nil && pc.responder.handleFrame(pc.ctx, env, &pc.responderWG) {
+			continue
+		}
 		pc.handleIncoming(env)
 	}
 }
 
+func (pc *peerConn) handleBinaryMessage(raw []byte) {
+	header, data, err := decodeBinaryFrame(raw)
+	if err != nil {
+		return
+	}
+	if header.Type == FrameRPCRequest && header.Method == MethodSaveUpload && header.Total == 0 && header.Offset == 0 {
+		if pc.responder != nil {
+			pc.responder.handleBinaryRPC(pc.ctx, header.Envelope, data, &pc.responderWG)
+		}
+		return
+	}
+	pc.handleSessionPartDecoded(header, data)
+}
+
 func (pc *peerConn) handleSessionPart(raw []byte) {
 	header, data, err := decodeBinaryFrame(raw)
-	if err != nil || header.ID == "" {
+	if err != nil {
+		return
+	}
+	pc.handleSessionPartDecoded(header, data)
+}
+
+func (pc *peerConn) handleSessionPartDecoded(header binaryHeader, data []byte) {
+	if header.ID == "" {
 		return
 	}
 	pc.mu.Lock()
@@ -448,6 +504,9 @@ func (pc *peerConn) stop() bool {
 	pc.sessionSubs = nil
 	pc.mu.Unlock()
 
+	if pc.responder != nil {
+		pc.responder.stopAllSubs()
+	}
 	// Requests already written to the tunnel have an uncertain outcome.
 	for _, ch := range pending {
 		ch <- rpcResult{disconnected: true}

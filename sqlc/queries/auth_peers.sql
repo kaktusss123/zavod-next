@@ -14,7 +14,13 @@ WHERE id = ? AND consumed_at IS NULL;
 
 -- name: InsertPeer :exec
 INSERT INTO peers (peer_id, name, role, credential_hash, last_seen_at, revoked_at)
-VALUES (?, ?, ?, ?, ?, ?);
+VALUES (?, ?, ?, ?, ?, ?)
+ON CONFLICT(peer_id) DO UPDATE SET
+    name = excluded.name,
+    role = excluded.role,
+    credential_hash = excluded.credential_hash,
+    last_seen_at = excluded.last_seen_at,
+    revoked_at = excluded.revoked_at;
 
 -- name: GetActivePeerByCredentialHash :one
 SELECT peer_id, name, role, credential_hash, last_seen_at, revoked_at
