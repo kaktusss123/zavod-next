@@ -14,6 +14,47 @@ import {
 
 export type ApiErrorCode = ErrorCode | "network_error";
 
+export interface PeerLocalNode {
+  nodeId: string;
+  name: string;
+  role: "local" | "hub" | "node";
+}
+
+export interface InboundPeerInfo {
+  peerId: string;
+  name: string;
+  online: boolean;
+  lastSeenAt?: string;
+}
+
+export interface OutboundPeerInfo {
+  peerId: string;
+  hubNodeId: string;
+  name: string;
+  hubUrl: string;
+  online: boolean;
+  lastError: string;
+}
+
+export interface PeersListResponse {
+  localNode: PeerLocalNode;
+  inbound: InboundPeerInfo[];
+  outbound: OutboundPeerInfo[];
+}
+
+export interface CreatePeerInviteResponse {
+  id: string;
+  name: string;
+  token: string;
+  expiresAt: string;
+}
+
+export interface ConnectPeerRequest {
+  hubUrl: string;
+  token: string;
+  name?: string;
+}
+
 export class ApiError extends Error {
   readonly status: number;
   readonly code: ApiErrorCode;
@@ -118,6 +159,16 @@ export interface ZavodApi {
     sessionId: string,
     file: File,
   ): Promise<AttachmentRef>;
+  listPeers(): Promise<PeersListResponse>;
+  createPeerInvite(body: {
+    name: string;
+    ttlSeconds?: number;
+  }): Promise<CreatePeerInviteResponse>;
+  connectPeer(body: ConnectPeerRequest): Promise<OutboundPeerInfo>;
+  removePeer(
+    peerId: string,
+    direction?: "inbound" | "outbound",
+  ): Promise<{ ok: boolean }>;
 }
 
 function toApiError(
@@ -172,6 +223,27 @@ export function createZavodApi(
   client: ApiClient = createApiClient(),
   baseUrl = "",
 ): ZavodApi {
+  const normalizedBaseUrl = baseUrl.replace(/\/+$/, "");
+
+  async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
+    const url = `${normalizedBaseUrl}${path}`;
+    try {
+      const response = await fetch(url, init);
+      if (!response.ok) {
+        let errBody: ErrorResponse | undefined;
+        try {
+          errBody = (await response.json()) as ErrorResponse;
+        } catch {
+          errBody = undefined;
+        }
+        throw toApiError(errBody, response);
+      }
+      return (await response.json()) as T;
+    } catch (err) {
+      throw wrapNetworkError(err);
+    }
+  }
+
   return {
     async listNodes() {
       try {
@@ -385,7 +457,7 @@ export function createZavodApi(
     async uploadSessionFile(nodeId, sessionId, file) {
       const formData = new FormData();
       formData.append("file", file);
-      const url = `${baseUrl}/api/nodes/${encodeURIComponent(nodeId)}/sessions/${encodeURIComponent(sessionId)}/uploads`;
+      const url = `${normalizedBaseUrl}/api/nodes/${encodeURIComponent(nodeId)}/sessions/${encodeURIComponent(sessionId)}/uploads`;
       try {
         const response = await fetch(url, {
           method: "POST",
@@ -404,6 +476,36 @@ export function createZavodApi(
       } catch (err) {
         throw wrapNetworkError(err);
       }
+    },
+
+    async listPeers() {
+      return requestJson<PeersListResponse>("/api/peers", {
+        method: "GET",
+      });
+    },
+
+    async createPeerInvite(body) {
+      return requestJson<CreatePeerInviteResponse>("/api/peer/invites", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+    },
+
+    async connectPeer(body) {
+      return requestJson<OutboundPeerInfo>("/api/peers/connect", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+    },
+
+    async removePeer(peerId, direction) {
+      const query = direction ? `?direction=${encodeURIComponent(direction)}` : "";
+      return requestJson<{ ok: boolean }>(
+        `/api/peers/${encodeURIComponent(peerId)}${query}`,
+        { method: "DELETE" },
+      );
     },
   };
 }
