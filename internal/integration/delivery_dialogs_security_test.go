@@ -989,6 +989,7 @@ func startCodexHTTPNodeWithDir(t *testing.T, dataDir, scenario string, extraEnv 
 		CloseGrace:       200 * time.Millisecond,
 		InitTimeout:      5 * time.Second,
 		InterruptTimeout: 500 * time.Millisecond,
+		Models:           codex.DefaultModels(),
 	})
 
 	eng, err := engine.New(engine.Config{

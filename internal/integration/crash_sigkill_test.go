@@ -63,6 +63,7 @@ func TestHelperCrashOwnerProcess(t *testing.T) {
 		CloseGrace:       200 * time.Millisecond,
 		InitTimeout:      5 * time.Second,
 		InterruptTimeout: 500 * time.Millisecond,
+		Models:           codex.DefaultModels(),
 	})
 
 	var fp engine.FailpointFunc

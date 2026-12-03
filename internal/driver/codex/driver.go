@@ -17,6 +17,7 @@ var _ domain.HarnessDriver = (*Driver)(nil)
 type Driver struct {
 	cfg            Config
 	closeTransport func(context.Context, *transport.JsonRpcStdioTransport) error
+	modelCache     modelCache
 }
 
 func (d *Driver) closeTr(ctx context.Context, tr *transport.JsonRpcStdioTransport) error {
@@ -37,16 +38,7 @@ func (*Driver) Name() string {
 }
 
 // Capabilities reports the real capabilities of the Codex app-server driver.
-func (d *Driver) Capabilities(_ context.Context) (domain.Capabilities, error) {
-	models := d.cfg.Models
-	if len(models) == 0 {
-		models = DefaultModels()
-	} else {
-		copied := make([]domain.ModelInfo, len(models))
-		copy(copied, models)
-		models = copied
-	}
-
+func (d *Driver) Capabilities(ctx context.Context) (domain.Capabilities, error) {
 	return domain.Capabilities{
 		Harness:              HarnessName,
 		SupportsSteer:        true,
@@ -54,7 +46,7 @@ func (d *Driver) Capabilities(_ context.Context) (domain.Capabilities, error) {
 		SupportsNativeResume: true,
 		SupportsSubagents:    true,
 		DialogAnswerMode:     domain.DialogAckModeWrittenToStdin,
-		Models:               models,
+		Models:               d.resolveModels(ctx),
 		PermissionModes:      DefaultPermissionModes(),
 	}, nil
 }
@@ -155,12 +147,7 @@ func (d *Driver) Start(
 	return sess, nil
 }
 
-func (d *Driver) handshake(
-	ctx context.Context,
-	tr *transport.JsonRpcStdioTransport,
-	sess *Session,
-	spec domain.LaunchSpec,
-) error {
+func (d *Driver) initialize(ctx context.Context, tr *transport.JsonRpcStdioTransport) error {
 	initRes := tr.Call(ctx, "initialize", initializeParams{
 		ClientInfo: clientInfo{
 			Name:    d.cfg.ClientName,
@@ -183,6 +170,18 @@ func (d *Driver) handshake(
 
 	if _, err := tr.Notify(ctx, "initialized", nil, nil); err != nil {
 		return fmt.Errorf("codex initialized notification: %w", err)
+	}
+	return nil
+}
+
+func (d *Driver) handshake(
+	ctx context.Context,
+	tr *transport.JsonRpcStdioTransport,
+	sess *Session,
+	spec domain.LaunchSpec,
+) error {
+	if err := d.initialize(ctx, tr); err != nil {
+		return err
 	}
 
 	approvalPolicy, sandboxMode, _ := resolveApprovalAndSandbox(spec.PermissionMode, spec.WorkspaceDir, spec.Projects)

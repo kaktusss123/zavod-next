@@ -2,8 +2,6 @@ package process
 
 import (
 	"context"
-	"errors"
-	"syscall"
 	"time"
 )
 
@@ -12,13 +10,6 @@ import (
 func GroupAlive(pgid, excludePID int) (bool, error) {
 	if pgid <= 0 {
 		return false, nil
-	}
-	err := syscall.Kill(-pgid, 0)
-	if errors.Is(err, syscall.ESRCH) {
-		return false, nil
-	}
-	if err != nil {
-		return false, err
 	}
 	return groupAlive(pgid, excludePID)
 }

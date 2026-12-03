@@ -11,7 +11,7 @@ import (
 )
 
 func TestDefaultRegistry(t *testing.T) {
-	reg := driver.NewDefaultRegistry(codex.Config{})
+	reg := driver.NewDefaultRegistry(codex.Config{Models: codex.DefaultModels()})
 
 	names := reg.Names()
 	if len(names) != 1 || names[0] != "codex" {

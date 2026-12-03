@@ -21,6 +21,11 @@ import (
 	"github.com/kaktusss123/zavod-next/internal/transport/auth"
 )
 
+func TestMain(m *testing.M) {
+	drivertransport.MaybeRunWatchdog()
+	os.Exit(m.Run())
+}
+
 func TestCLIHelpAndAuthLifecycle(t *testing.T) {
 	ctx := context.Background()
 
@@ -87,10 +92,11 @@ func TestCLIPeerPairingServeAndRevoke(t *testing.T) {
 
 	go func() {
 		doneCh <- serve(serveCtx, serveOptions{
-			listen:  "127.0.0.1:0",
-			dataDir: hubDir,
-			name:    "home-vm",
-			role:    domain.NodeRoleHub,
+			listen:   "127.0.0.1:0",
+			dataDir:  hubDir,
+			name:     "home-vm",
+			role:     domain.NodeRoleHub,
+			codexBin: filepath.Join(hubDir, "no-codex"),
 		}, &srvOut, &srvErr, func(addr string) {
 			readyCh <- addr
 		})
@@ -262,10 +268,11 @@ func TestCLIServeDataDirExclusiveLock(t *testing.T) {
 	var out1, err1 bytes.Buffer
 	go func() {
 		doneCh1 <- serve(serveCtx1, serveOptions{
-			listen:  "127.0.0.1:0",
-			dataDir: dataDir,
-			name:    "instance-1",
-			role:    domain.NodeRoleLocal,
+			listen:   "127.0.0.1:0",
+			dataDir:  dataDir,
+			name:     "instance-1",
+			role:     domain.NodeRoleLocal,
+			codexBin: filepath.Join(dataDir, "no-codex"),
 		}, &out1, &err1, func(addr string) {
 			readyCh <- addr
 		})
@@ -413,6 +420,7 @@ func TestCLIServeAllowedOriginAndWSOriginCheck(t *testing.T) {
 			dataDir:        dataDir,
 			name:           "origin-check",
 			role:           domain.NodeRoleLocal,
+			codexBin:       filepath.Join(dataDir, "no-codex"),
 			trustedLAN:     true,
 			allowedOrigins: []string{"https://trusted.example"},
 		}, &out, &errBuf, func(addr string) {
@@ -481,10 +489,11 @@ func TestCLIPeerRevokeWithoutHubFlagDropsLiveTunnel(t *testing.T) {
 	var hubOut, hubErr bytes.Buffer
 	go func() {
 		hubDone <- serve(hubCtx, serveOptions{
-			listen:  "127.0.0.1:0",
-			dataDir: hubDir,
-			name:    "home-hub",
-			role:    domain.NodeRoleHub,
+			listen:   "127.0.0.1:0",
+			dataDir:  hubDir,
+			name:     "home-hub",
+			role:     domain.NodeRoleHub,
+			codexBin: filepath.Join(hubDir, "no-codex"),
 		}, &hubOut, &hubErr, func(addr string) {
 			hubReady <- addr
 		})
@@ -544,6 +553,7 @@ func TestCLIPeerRevokeWithoutHubFlagDropsLiveTunnel(t *testing.T) {
 			dataDir:   nodeDir,
 			name:      "work-mac",
 			role:      domain.NodeRoleNode,
+			codexBin:  filepath.Join(nodeDir, "no-codex"),
 			hubURL:    peerCfg.HubURL,
 			peerToken: peerCfg.Credential,
 		}, &nodeOut, &nodeErr, func(addr string) {
@@ -664,10 +674,11 @@ func TestCLIPeerRevokeLocalErrorsWhenHubRunningWithoutReachableRuntimeInfo(t *te
 	var hubOut, hubErr bytes.Buffer
 	go func() {
 		hubDone <- serve(hubCtx, serveOptions{
-			listen:  "127.0.0.1:0",
-			dataDir: hubDir,
-			name:    "home-hub",
-			role:    domain.NodeRoleHub,
+			listen:   "127.0.0.1:0",
+			dataDir:  hubDir,
+			name:     "home-hub",
+			role:     domain.NodeRoleHub,
+			codexBin: filepath.Join(hubDir, "no-codex"),
 		}, &hubOut, &hubErr, func(addr string) {
 			hubReady <- addr
 		})
