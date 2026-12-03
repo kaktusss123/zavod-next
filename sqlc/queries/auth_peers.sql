@@ -12,7 +12,7 @@ UPDATE peer_invites
 SET consumed_at = ?
 WHERE id = ? AND consumed_at IS NULL;
 
--- name: InsertPeer :exec
+-- name: InsertPeer :execrows
 INSERT INTO peers (peer_id, name, role, credential_hash, last_seen_at, revoked_at)
 VALUES (?, ?, ?, ?, ?, ?)
 ON CONFLICT(peer_id) DO UPDATE SET
@@ -20,7 +20,8 @@ ON CONFLICT(peer_id) DO UPDATE SET
     role = excluded.role,
     credential_hash = excluded.credential_hash,
     last_seen_at = excluded.last_seen_at,
-    revoked_at = excluded.revoked_at;
+    revoked_at = excluded.revoked_at
+WHERE peers.revoked_at IS NOT NULL;
 
 -- name: GetActivePeerByCredentialHash :one
 SELECT peer_id, name, role, credential_hash, last_seen_at, revoked_at

@@ -16,6 +16,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/kaktusss123/zavod-next/internal/domain"
 	"github.com/kaktusss123/zavod-next/internal/transport/auth"
 )
@@ -29,6 +31,7 @@ const (
 
 // OutboundPeerConfig is a persisted outbound peer tunnel entry in peers.json.
 type OutboundPeerConfig struct {
+	ID         string `json:"id,omitempty"`
 	PeerID     string `json:"peerId"`
 	HubNodeID  string `json:"hubNodeId,omitempty"`
 	HubURL     string `json:"hubUrl"`
@@ -42,6 +45,7 @@ type outboundPeersFileData struct {
 
 // OutboundPeerStatus describes a configured outbound peer tunnel and its live state.
 type OutboundPeerStatus struct {
+	ID        string `json:"id"`
 	PeerID    string `json:"peerId"`
 	HubNodeID string `json:"hubNodeId"`
 	Name      string `json:"name"`
@@ -66,11 +70,17 @@ type OutboundManagerConfig struct {
 }
 
 type outboundEntry struct {
-	cfg       OutboundPeerConfig
-	ephemeral bool
-	client    *Client
-	cancel    context.CancelFunc
-	done      chan struct{}
+	cfg          OutboundPeerConfig
+	persistedCfg OutboundPeerConfig
+	ephemeral    bool
+	client       *Client
+	cancel       context.CancelFunc
+	done         chan struct{}
+}
+
+type entrySnapshot struct {
+	cfg    OutboundPeerConfig
+	client *Client
 }
 
 // OutboundManager persists configured outbound peer tunnels in <dataDir>/peers.json
@@ -88,7 +98,8 @@ type OutboundManager struct {
 	cliOverride  *OutboundPeerConfig
 	logger       *slog.Logger
 
-	opMu      sync.Mutex
+	opMu      sync.Mutex // lock order: opMu -> persistMu -> mu
+	persistMu sync.Mutex
 	mu        sync.RWMutex
 	runCtx    context.Context
 	runCancel context.CancelFunc
@@ -113,12 +124,8 @@ func NewOutboundManager(cfg OutboundManagerConfig) (*OutboundManager, error) {
 	}
 	var override *OutboundPeerConfig
 	if cfg.CLIOverride != nil && strings.TrimSpace(cfg.CLIOverride.HubURL) != "" && strings.TrimSpace(cfg.CLIOverride.Credential) != "" {
-		cp := *cfg.CLIOverride
-		cp.HubURL = normalizeHubURL(cp.HubURL)
-		cp.Credential = strings.TrimSpace(cp.Credential)
-		cp.PeerID = strings.TrimSpace(cp.PeerID)
-		cp.HubNodeID = strings.TrimSpace(cp.HubNodeID)
-		cp.Name = strings.TrimSpace(cp.Name)
+		cp := normalizeOutboundConfig(*cfg.CLIOverride)
+		ensureOutboundConfigID(&cp)
 		override = &cp
 	}
 	runCtx, runCancel := context.WithCancel(context.Background())
@@ -166,34 +173,38 @@ func (m *OutboundManager) Start(ctx context.Context) error {
 	}
 
 	type pendingPeer struct {
-		cfg       OutboundPeerConfig
-		ephemeral bool
+		runtimeCfg   OutboundPeerConfig
+		persistedCfg OutboundPeerConfig
+		ephemeral    bool
 	}
 	peers := make([]pendingPeer, 0, len(loaded)+1)
 	for _, cfg := range loaded {
-		peers = append(peers, pendingPeer{cfg: cfg})
+		peers = append(peers, pendingPeer{
+			runtimeCfg:   cfg,
+			persistedCfg: cfg,
+		})
 	}
 
 	if m.cliOverride != nil {
 		matched := false
 		for i := range peers {
-			if normalizeHubURL(peers[i].cfg.HubURL) == m.cliOverride.HubURL {
+			if normalizeHubURL(peers[i].runtimeCfg.HubURL) == m.cliOverride.HubURL {
 				matched = true
-				if peers[i].cfg.Credential != m.cliOverride.Credential {
-					peers[i].cfg.Credential = m.cliOverride.Credential
-				}
+				// Override only the runtime credential; keep persistedCfg intact so saving
+				// peers.json never clobbers the stored credential.
+				peers[i].runtimeCfg.Credential = m.cliOverride.Credential
 				break
 			}
 		}
 		if !matched {
-			peers = append(peers, pendingPeer{cfg: *m.cliOverride, ephemeral: true})
+			peers = append(peers, pendingPeer{runtimeCfg: *m.cliOverride, ephemeral: true})
 		}
 	}
 
 	for _, p := range peers {
-		client, err := m.newClient(p.cfg)
+		entry, err := m.newEntry(p.runtimeCfg, p.persistedCfg, p.ephemeral)
 		if err != nil {
-			m.logger.Warn("skipping invalid outbound peer config", "hubUrl", p.cfg.HubURL, "error", err)
+			m.logger.Warn("skipping invalid outbound peer config", "hubUrl", p.runtimeCfg.HubURL, "error", err)
 			continue
 		}
 		m.mu.Lock()
@@ -201,7 +212,7 @@ func (m *OutboundManager) Start(ctx context.Context) error {
 			m.mu.Unlock()
 			return nil
 		}
-		entry := m.launchEntryLocked(p.cfg, p.ephemeral, client)
+		m.launchEntryLocked(entry)
 		m.entries = append(m.entries, entry)
 		m.mu.Unlock()
 	}
@@ -246,17 +257,17 @@ func (m *OutboundManager) Connect(ctx context.Context, hubURL, token, name strin
 		PeerID:     strings.TrimSpace(joinResp.PeerID),
 		HubNodeID:  strings.TrimSpace(joinResp.HubNodeID),
 		HubURL:     cleanHub,
-		Name:       strings.TrimSpace(joinResp.Name),
+		Name:       strings.TrimSpace(joinResp.HubName),
 		Credential: strings.TrimSpace(joinResp.Credential),
 	}
+	ensureOutboundConfigID(&cfg)
 
-	client, err := m.newClient(cfg)
+	newEntry, err := m.newEntry(cfg, cfg, false)
 	if err != nil {
 		return OutboundPeerStatus{}, err
 	}
 
 	m.opMu.Lock()
-	var entry *outboundEntry
 	err = func() error {
 		defer m.opMu.Unlock()
 
@@ -266,10 +277,12 @@ func (m *OutboundManager) Connect(ctx context.Context, hubURL, token, name strin
 			return context.Canceled
 		}
 		var replaced []*outboundEntry
+		var replacedHubIDs []string
 		kept := make([]*outboundEntry, 0, len(m.entries)+1)
 		for _, existing := range m.entries {
-			if matchesOutboundConfig(existing, cfg) {
+			if matchesOutboundConfigLocked(existing, cfg) {
 				replaced = append(replaced, existing)
+				replacedHubIDs = append(replacedHubIDs, entryHubNodeIDLocked(existing))
 				continue
 			}
 			kept = append(kept, existing)
@@ -277,11 +290,13 @@ func (m *OutboundManager) Connect(ctx context.Context, hubURL, token, name strin
 		m.entries = kept
 		m.mu.Unlock()
 
-		for _, old := range replaced {
-			old.cancel()
-			<-old.done
+		for i, old := range replaced {
+			if old.cancel != nil {
+				old.cancel()
+				<-old.done
+			}
 			if m.hub != nil {
-				if oldID := entryHubNodeID(old); oldID != "" && oldID != cfg.HubNodeID {
+				if oldID := replacedHubIDs[i]; oldID != "" && oldID != cfg.HubNodeID {
 					m.hub.DisconnectPeer(oldID)
 				}
 			}
@@ -292,14 +307,12 @@ func (m *OutboundManager) Connect(ctx context.Context, hubURL, token, name strin
 			m.mu.Unlock()
 			return context.Canceled
 		}
-		newEntry := m.launchEntryLocked(cfg, false, client)
 		m.entries = append(m.entries, newEntry)
-		toPersist := m.persistedConfigsLocked()
 		m.mu.Unlock()
 
 		if m.dataDir != "" {
-			if saveErr := saveOutboundPeersFile(m.dataDir, toPersist); saveErr != nil {
-				// Roll back the newly started entry if persistence fails.
+			if saveErr := m.persistCurrentConfigs(); saveErr != nil {
+				// Roll back the unstarted entry if persistence fails.
 				m.mu.Lock()
 				for i, e := range m.entries {
 					if e == newEntry {
@@ -308,12 +321,17 @@ func (m *OutboundManager) Connect(ctx context.Context, hubURL, token, name strin
 					}
 				}
 				m.mu.Unlock()
-				newEntry.cancel()
-				<-newEntry.done
 				return saveErr
 			}
 		}
-		entry = newEntry
+
+		m.mu.Lock()
+		if m.closed {
+			m.mu.Unlock()
+			return context.Canceled
+		}
+		m.launchEntryLocked(newEntry)
+		m.mu.Unlock()
 		return nil
 	}()
 	if err != nil {
@@ -323,14 +341,17 @@ func (m *OutboundManager) Connect(ctx context.Context, hubURL, token, name strin
 	waitCtx, cancelWait := context.WithTimeout(ctx, m.connectWait)
 	defer cancelWait()
 	select {
-	case <-client.FirstAttemptDone():
+	case <-newEntry.client.FirstAttemptDone():
 	case <-waitCtx.Done():
 	}
 
-	return statusForEntry(entry), nil
+	m.mu.RLock()
+	snapCfg := newEntry.cfg
+	m.mu.RUnlock()
+	return statusForEntry(snapCfg, newEntry.client), nil
 }
 
-// Disconnect stops an outbound peer client matching id (by hubNodeId or peerId),
+// Disconnect stops an outbound peer client matching id (by entry id or hubNodeId),
 // detaches it from Hub, and removes it from persisted configuration.
 func (m *OutboundManager) Disconnect(_ context.Context, id string) error {
 	id = strings.TrimSpace(id)
@@ -344,7 +365,7 @@ func (m *OutboundManager) Disconnect(_ context.Context, id string) error {
 	m.mu.Lock()
 	idx := -1
 	for i, e := range m.entries {
-		if entryMatchesID(e, id) {
+		if entryMatchesIDLocked(e, id) {
 			idx = i
 			break
 		}
@@ -354,14 +375,15 @@ func (m *OutboundManager) Disconnect(_ context.Context, id string) error {
 		return fmt.Errorf("outbound peer %q: %w", id, domain.ErrNotFound)
 	}
 	target := m.entries[idx]
+	targetCfg := target.cfg
+	hubNodeID := entryHubNodeIDLocked(target)
 	m.entries = append(m.entries[:idx], m.entries[idx+1:]...)
-	toPersist := m.persistedConfigsLocked()
 	m.mu.Unlock()
 
-	hubNodeID := entryHubNodeID(target)
-
-	target.cancel()
-	<-target.done
+	if target.cancel != nil {
+		target.cancel()
+		<-target.done
+	}
 
 	if m.hub != nil && hubNodeID != "" {
 		m.hub.DisconnectPeer(hubNodeID)
@@ -369,11 +391,11 @@ func (m *OutboundManager) Disconnect(_ context.Context, id string) error {
 
 	if m.dataDir != "" {
 		if !target.ephemeral {
-			if err := saveOutboundPeersFile(m.dataDir, toPersist); err != nil {
+			if err := m.persistCurrentConfigs(); err != nil {
 				return err
 			}
 		}
-		m.removeMatchingLegacyConfig(target.cfg, hubNodeID)
+		m.removeMatchingLegacyConfig(targetCfg, hubNodeID)
 	}
 
 	return nil
@@ -381,13 +403,10 @@ func (m *OutboundManager) Disconnect(_ context.Context, id string) error {
 
 // List returns the live status of all configured outbound peers.
 func (m *OutboundManager) List() []OutboundPeerStatus {
-	m.mu.RLock()
-	entries := append([]*outboundEntry(nil), m.entries...)
-	m.mu.RUnlock()
-
-	out := make([]OutboundPeerStatus, 0, len(entries))
-	for _, e := range entries {
-		out = append(out, statusForEntry(e))
+	snaps := m.snapshotEntries()
+	out := make([]OutboundPeerStatus, 0, len(snaps))
+	for _, s := range snaps {
+		out = append(out, statusForEntry(s.cfg, s.client))
 	}
 	return out
 }
@@ -395,23 +414,20 @@ func (m *OutboundManager) List() []OutboundPeerStatus {
 // ListOfflineNodeInfos supplies Hub.SetOutboundLister so offline/reconnecting outbound peers
 // remain visible in GET /api/nodes.
 func (m *OutboundManager) ListOfflineNodeInfos() []domain.NodeInfo {
-	m.mu.RLock()
-	entries := append([]*outboundEntry(nil), m.entries...)
-	m.mu.RUnlock()
-
-	out := make([]domain.NodeInfo, 0, len(entries))
-	for _, e := range entries {
-		hubNodeID := entryHubNodeID(e)
+	snaps := m.snapshotEntries()
+	out := make([]domain.NodeInfo, 0, len(snaps))
+	for _, s := range snaps {
+		hubNodeID := snapshotHubNodeID(s)
 		if hubNodeID == "" {
 			continue
 		}
-		name := e.cfg.Name
+		name := ""
 		role := domain.NodeRoleHub
 		var caps []domain.Capabilities
-		if e.client != nil {
-			if ri := e.client.RemoteNodeInfo(); ri != nil {
-				if ri.Name != "" {
-					name = ri.Name
+		if s.client != nil {
+			if ri := s.client.RemoteNodeInfo(); ri != nil {
+				if strings.TrimSpace(ri.Name) != "" {
+					name = strings.TrimSpace(ri.Name)
 				}
 				if ri.Role != "" {
 					role = ri.Role
@@ -420,6 +436,12 @@ func (m *OutboundManager) ListOfflineNodeInfos() []domain.NodeInfo {
 					caps = append([]domain.Capabilities(nil), ri.Capabilities...)
 				}
 			}
+		}
+		if name == "" {
+			name = s.cfg.Name
+		}
+		if name == "" {
+			name = s.cfg.HubURL
 		}
 		if name == "" {
 			name = hubNodeID
@@ -453,45 +475,136 @@ func (m *OutboundManager) Close() error {
 	m.runCancel()
 
 	for _, e := range entries {
-		e.cancel()
-		<-e.done
+		if e.cancel != nil {
+			e.cancel()
+			<-e.done
+		}
 	}
 	return nil
 }
 
-func (m *OutboundManager) newClient(cfg OutboundPeerConfig) (*Client, error) {
+func (m *OutboundManager) snapshotEntries() []entrySnapshot {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	snaps := make([]entrySnapshot, 0, len(m.entries))
+	for _, e := range m.entries {
+		snaps = append(snaps, entrySnapshot{
+			cfg:    e.cfg,
+			client: e.client,
+		})
+	}
+	return snaps
+}
+
+func (m *OutboundManager) newEntry(runtimeCfg, persistedCfg OutboundPeerConfig, ephemeral bool) (*outboundEntry, error) {
+	entry := &outboundEntry{
+		cfg:          runtimeCfg,
+		persistedCfg: persistedCfg,
+		ephemeral:    ephemeral,
+	}
+	client, err := m.newClient(runtimeCfg, func(info domain.NodeInfo) {
+		m.syncEntryRemoteInfo(entry, info)
+	})
+	if err != nil {
+		return nil, err
+	}
+	entry.client = client
+	return entry, nil
+}
+
+func (m *OutboundManager) newClient(cfg OutboundPeerConfig, onRemoteInfo func(domain.NodeInfo)) (*Client, error) {
 	return NewClient(ClientConfig{
-		HubURL:       cfg.HubURL,
-		Credential:   cfg.Credential,
-		Engine:       m.engine,
-		Hub:          m.hub,
-		PeerName:     cfg.Name,
-		HTTPClient:   m.httpClient,
-		BaseBackoff:  m.baseBackoff,
-		MaxBackoff:   m.maxBackoff,
-		DialTimeout:  m.dialTimeout,
-		WriteTimeout: m.writeTimeout,
-		Logger:       m.logger,
+		HubURL:           cfg.HubURL,
+		Credential:       cfg.Credential,
+		Engine:           m.engine,
+		Hub:              m.hub,
+		PeerName:         cfg.Name,
+		OnRemoteNodeInfo: onRemoteInfo,
+		HTTPClient:       m.httpClient,
+		BaseBackoff:      m.baseBackoff,
+		MaxBackoff:       m.maxBackoff,
+		DialTimeout:      m.dialTimeout,
+		WriteTimeout:     m.writeTimeout,
+		Logger:           m.logger,
 	})
 }
 
-func (m *OutboundManager) launchEntryLocked(cfg OutboundPeerConfig, ephemeral bool, client *Client) *outboundEntry {
+func (m *OutboundManager) launchEntryLocked(entry *outboundEntry) {
 	entryCtx, cancel := context.WithCancel(m.runCtx)
 	done := make(chan struct{})
-	entry := &outboundEntry{
-		cfg:       cfg,
-		ephemeral: ephemeral,
-		client:    client,
-		cancel:    cancel,
-		done:      done,
-	}
+	entry.cancel = cancel
+	entry.done = done
+	hubURL := entry.cfg.HubURL
+	client := entry.client
 	go func() {
 		defer close(done)
 		if err := client.Run(entryCtx); err != nil && !errors.Is(err, context.Canceled) {
-			m.logger.Warn("outbound peer client stopped", "hubUrl", cfg.HubURL, "error", err)
+			m.logger.Warn("outbound peer client stopped", "hubUrl", hubURL, "error", err)
 		}
 	}()
-	return entry
+}
+
+func (m *OutboundManager) hasEntryLocked(target *outboundEntry) bool {
+	for _, e := range m.entries {
+		if e == target {
+			return true
+		}
+	}
+	return false
+}
+
+func (m *OutboundManager) syncEntryRemoteInfo(entry *outboundEntry, info domain.NodeInfo) {
+	remoteName := strings.TrimSpace(info.Name)
+	remoteNodeID := strings.TrimSpace(info.NodeID)
+	if remoteName == "" && remoteNodeID == "" {
+		return
+	}
+
+	m.mu.Lock()
+	if m.closed || !m.hasEntryLocked(entry) {
+		m.mu.Unlock()
+		return
+	}
+	persistChanged := false
+	if remoteName != "" && entry.cfg.Name != remoteName {
+		entry.cfg.Name = remoteName
+	}
+	if remoteNodeID != "" && entry.cfg.HubNodeID == "" {
+		entry.cfg.HubNodeID = remoteNodeID
+	}
+	if !entry.ephemeral {
+		if remoteName != "" && entry.persistedCfg.Name != remoteName {
+			entry.persistedCfg.Name = remoteName
+			persistChanged = true
+		}
+		if remoteNodeID != "" && entry.persistedCfg.HubNodeID == "" {
+			entry.persistedCfg.HubNodeID = remoteNodeID
+			persistChanged = true
+		}
+	}
+	m.mu.Unlock()
+
+	if !persistChanged || m.dataDir == "" {
+		return
+	}
+	if err := m.persistCurrentConfigs(); err != nil {
+		m.logger.Warn("persist learned remote hub info", "error", err)
+	}
+}
+
+func (m *OutboundManager) persistCurrentConfigs() error {
+	m.persistMu.Lock()
+	defer m.persistMu.Unlock()
+
+	m.mu.RLock()
+	if m.closed {
+		m.mu.RUnlock()
+		return nil
+	}
+	toPersist := m.persistedConfigsLocked()
+	m.mu.RUnlock()
+
+	return saveOutboundPeersFile(m.dataDir, toPersist)
 }
 
 func (m *OutboundManager) persistedConfigsLocked() []OutboundPeerConfig {
@@ -500,7 +613,7 @@ func (m *OutboundManager) persistedConfigsLocked() []OutboundPeerConfig {
 		if e.ephemeral {
 			continue
 		}
-		out = append(out, e.cfg)
+		out = append(out, e.persistedCfg)
 	}
 	return out
 }
@@ -559,6 +672,8 @@ func (m *OutboundManager) loadPersistedConfigs() ([]OutboundPeerConfig, error) {
 		return nil, nil
 	}
 
+	var out []OutboundPeerConfig
+
 	peersPath := filepath.Join(m.dataDir, outboundPeersFile)
 	raw, err := os.ReadFile(peersPath)
 	if err == nil {
@@ -566,21 +681,16 @@ func (m *OutboundManager) loadPersistedConfigs() ([]OutboundPeerConfig, error) {
 		if err := json.Unmarshal(raw, &data); err != nil {
 			return nil, fmt.Errorf("parse %s: %w", peersPath, err)
 		}
-		out := make([]OutboundPeerConfig, 0, len(data.Peers))
+		out = make([]OutboundPeerConfig, 0, len(data.Peers))
 		for _, p := range data.Peers {
-			p.HubURL = normalizeHubURL(p.HubURL)
-			p.Credential = strings.TrimSpace(p.Credential)
-			p.PeerID = strings.TrimSpace(p.PeerID)
-			p.HubNodeID = strings.TrimSpace(p.HubNodeID)
-			p.Name = strings.TrimSpace(p.Name)
+			p = normalizeOutboundConfig(p)
 			if p.HubURL == "" || p.Credential == "" {
 				continue
 			}
+			ensureOutboundConfigID(&p)
 			out = append(out, p)
 		}
-		return out, nil
-	}
-	if !errors.Is(err, os.ErrNotExist) {
+	} else if !errors.Is(err, os.ErrNotExist) {
 		return nil, fmt.Errorf("read %s: %w", peersPath, err)
 	}
 
@@ -588,7 +698,7 @@ func (m *OutboundManager) loadPersistedConfigs() ([]OutboundPeerConfig, error) {
 	legacyRaw, err := os.ReadFile(legacyPath)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
-			return nil, nil
+			return out, nil
 		}
 		return nil, fmt.Errorf("read %s: %w", legacyPath, err)
 	}
@@ -596,15 +706,18 @@ func (m *OutboundManager) loadPersistedConfigs() ([]OutboundPeerConfig, error) {
 	if err := json.Unmarshal(legacyRaw, &legacy); err != nil {
 		return nil, fmt.Errorf("parse %s: %w", legacyPath, err)
 	}
-	legacy.HubURL = normalizeHubURL(legacy.HubURL)
-	legacy.Credential = strings.TrimSpace(legacy.Credential)
-	legacy.PeerID = strings.TrimSpace(legacy.PeerID)
-	legacy.HubNodeID = strings.TrimSpace(legacy.HubNodeID)
-	legacy.Name = strings.TrimSpace(legacy.Name)
+	legacy = normalizeOutboundConfig(legacy)
 	if legacy.HubURL == "" || legacy.Credential == "" {
-		return nil, nil
+		return out, nil
 	}
-	return []OutboundPeerConfig{legacy}, nil
+	for _, existing := range out {
+		if configsMatchRemote(existing, legacy) {
+			return out, nil
+		}
+	}
+	ensureOutboundConfigID(&legacy)
+	out = append(out, legacy)
+	return out, nil
 }
 
 func (m *OutboundManager) removeMatchingLegacyConfig(cfg OutboundPeerConfig, hubNodeID string) {
@@ -618,9 +731,9 @@ func (m *OutboundManager) removeMatchingLegacyConfig(cfg OutboundPeerConfig, hub
 		return
 	}
 	legacyURL := normalizeHubURL(legacy.HubURL)
-	if (hubNodeID != "" && legacy.HubNodeID == hubNodeID) ||
-		(cfg.PeerID != "" && legacy.PeerID == cfg.PeerID) ||
-		(cfg.HubURL != "" && legacyURL == normalizeHubURL(cfg.HubURL)) {
+	legacyHubID := strings.TrimSpace(legacy.HubNodeID)
+	if (hubNodeID != "" && legacyHubID != "" && legacyHubID == hubNodeID) ||
+		(cfg.HubURL != "" && legacyURL != "" && legacyURL == normalizeHubURL(cfg.HubURL)) {
 		_ = os.Remove(legacyPath)
 	}
 }
@@ -672,41 +785,45 @@ func saveOutboundPeersFile(dataDir string, peers []OutboundPeerConfig) error {
 	return nil
 }
 
-func statusForEntry(e *outboundEntry) OutboundPeerStatus {
-	online := e.client != nil && e.client.IsConnected()
+func statusForEntry(cfg OutboundPeerConfig, client *Client) OutboundPeerStatus {
+	online := client != nil && client.IsConnected()
 	lastErr := ""
-	if !online && e.client != nil {
-		lastErr = e.client.LastError()
+	if !online && client != nil {
+		lastErr = client.LastError()
 	}
-	hubNodeID := e.cfg.HubNodeID
-	name := e.cfg.Name
-	if e.client != nil {
-		if ri := e.client.RemoteNodeInfo(); ri != nil {
+	hubNodeID := cfg.HubNodeID
+	name := ""
+	if client != nil {
+		if ri := client.RemoteNodeInfo(); ri != nil {
 			if ri.NodeID != "" {
 				hubNodeID = ri.NodeID
 			}
-			if ri.Name != "" {
-				name = ri.Name
+			if strings.TrimSpace(ri.Name) != "" {
+				name = strings.TrimSpace(ri.Name)
 			}
 		}
 	}
 	if name == "" {
-		name = hubNodeID
+		name = cfg.Name
 	}
 	if name == "" {
-		name = e.cfg.HubURL
+		name = cfg.HubURL
+	}
+	if name == "" {
+		name = hubNodeID
 	}
 	return OutboundPeerStatus{
-		PeerID:    e.cfg.PeerID,
+		ID:        cfg.ID,
+		PeerID:    cfg.PeerID,
 		HubNodeID: hubNodeID,
 		Name:      name,
-		HubURL:    e.cfg.HubURL,
+		HubURL:    cfg.HubURL,
 		Online:    online,
 		LastError: lastErr,
 	}
 }
 
-func entryHubNodeID(e *outboundEntry) string {
+func entryHubNodeIDLocked(e *outboundEntry) string {
 	if e.client != nil {
 		if ri := e.client.RemoteNodeInfo(); ri != nil && ri.NodeID != "" {
 			return ri.NodeID
@@ -715,29 +832,70 @@ func entryHubNodeID(e *outboundEntry) string {
 	return e.cfg.HubNodeID
 }
 
-func entryMatchesID(e *outboundEntry, id string) bool {
+func snapshotHubNodeID(s entrySnapshot) string {
+	if s.client != nil {
+		if ri := s.client.RemoteNodeInfo(); ri != nil && ri.NodeID != "" {
+			return ri.NodeID
+		}
+	}
+	return s.cfg.HubNodeID
+}
+
+func entryMatchesIDLocked(e *outboundEntry, id string) bool {
+	if e.cfg.ID != "" && e.cfg.ID == id {
+		return true
+	}
 	if e.cfg.HubNodeID != "" && e.cfg.HubNodeID == id {
 		return true
 	}
-	if e.cfg.PeerID != "" && e.cfg.PeerID == id {
-		return true
-	}
 	if e.client != nil {
-		if ri := e.client.RemoteNodeInfo(); ri != nil && ri.NodeID == id {
+		if ri := e.client.RemoteNodeInfo(); ri != nil && ri.NodeID != "" && ri.NodeID == id {
 			return true
 		}
 	}
 	return false
 }
 
-func matchesOutboundConfig(existing *outboundEntry, next OutboundPeerConfig) bool {
-	if next.HubNodeID != "" && entryHubNodeID(existing) == next.HubNodeID {
+func matchesOutboundConfigLocked(existing *outboundEntry, next OutboundPeerConfig) bool {
+	if next.HubNodeID != "" && entryHubNodeIDLocked(existing) == next.HubNodeID {
 		return true
 	}
 	if next.HubURL != "" && normalizeHubURL(existing.cfg.HubURL) == normalizeHubURL(next.HubURL) {
 		return true
 	}
 	return false
+}
+
+func configsMatchRemote(a, b OutboundPeerConfig) bool {
+	if a.HubNodeID != "" && b.HubNodeID != "" && a.HubNodeID == b.HubNodeID {
+		return true
+	}
+	if a.HubURL != "" && b.HubURL != "" && normalizeHubURL(a.HubURL) == normalizeHubURL(b.HubURL) {
+		return true
+	}
+	return false
+}
+
+func normalizeOutboundConfig(cfg OutboundPeerConfig) OutboundPeerConfig {
+	cfg.ID = strings.TrimSpace(cfg.ID)
+	cfg.PeerID = strings.TrimSpace(cfg.PeerID)
+	cfg.HubNodeID = strings.TrimSpace(cfg.HubNodeID)
+	cfg.HubURL = normalizeHubURL(cfg.HubURL)
+	cfg.Name = strings.TrimSpace(cfg.Name)
+	cfg.Credential = strings.TrimSpace(cfg.Credential)
+	return cfg
+}
+
+func ensureOutboundConfigID(cfg *OutboundPeerConfig) {
+	cfg.ID = strings.TrimSpace(cfg.ID)
+	if cfg.ID != "" {
+		return
+	}
+	if cfg.HubNodeID != "" {
+		cfg.ID = cfg.HubNodeID
+		return
+	}
+	cfg.ID = uuid.NewString()
 }
 
 func normalizeHubURL(raw string) string {
@@ -756,6 +914,15 @@ func validateHubHTTPURL(raw string) (string, error) {
 	scheme := strings.ToLower(u.Scheme)
 	if (scheme != "http" && scheme != "https") || u.Host == "" {
 		return "", fmt.Errorf("%w: hubUrl must be an http:// or https:// URL with a host", domain.ErrBadRequest)
+	}
+	if u.User != nil {
+		return "", fmt.Errorf("%w: hubUrl must not include userinfo", domain.ErrBadRequest)
+	}
+	if u.RawQuery != "" || u.ForceQuery {
+		return "", fmt.Errorf("%w: hubUrl must not include query parameters", domain.ErrBadRequest)
+	}
+	if u.Fragment != "" || strings.Contains(cleaned, "#") {
+		return "", fmt.Errorf("%w: hubUrl must not include a URL fragment", domain.ErrBadRequest)
 	}
 	return cleaned, nil
 }

@@ -180,12 +180,15 @@ func newBidirTestNode(t *testing.T, nodeID, name string, role domain.NodeRole) *
 	})
 	authSvc.SetOnPeerRevoked(hub.DisconnectPeer)
 
-	authHandlers := auth.NewHandlers(authSvc, func(ctx context.Context) (string, error) {
+	authHandlers := auth.NewHandlers(authSvc, func(ctx context.Context) (auth.HubInfo, error) {
 		info, err := eng.NodeInfo(ctx)
 		if err != nil {
-			return "", err
+			return auth.HubInfo{}, err
 		}
-		return info.NodeID, nil
+		return auth.HubInfo{
+			NodeID: info.NodeID,
+			Name:   info.Name,
+		}, nil
 	})
 	mux := http.NewServeMux()
 	mux.HandleFunc("/api/peer/connect", hub.HandlePeerConnect)

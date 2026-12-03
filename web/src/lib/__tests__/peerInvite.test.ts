@@ -57,6 +57,35 @@ describe("peerInvite helpers", () => {
     });
   });
 
+  it("parses hyphen-prefixed base64url tokens in CLI join commands without misclassifying flags", () => {
+    expect(
+      parseInviteInput(
+        "zavod peer join --hub http://homelab:7420 --token -abc_def-123 --name work-mac",
+      ),
+    ).toEqual({
+      hubUrl: "http://homelab:7420",
+      token: "-abc_def-123",
+    });
+
+    expect(
+      parseInviteInput(
+        "zavod peer join --hub http://homelab:7420 --token --doubleDashTok_9 --name work-mac",
+      ),
+    ).toEqual({
+      hubUrl: "http://homelab:7420",
+      token: "--doubleDashTok_9",
+    });
+
+    // Missing token followed by a known flag must NOT consume the known flag as token.
+    expect(
+      parseInviteInput(
+        "zavod peer join --token --name work-mac --hub http://homelab:7420",
+      ),
+    ).toEqual({
+      hubUrl: "http://homelab:7420",
+    });
+  });
+
   it("ignores <hub-url> placeholder in CLI paste while preserving token", () => {
     expect(
       parseInviteInput(

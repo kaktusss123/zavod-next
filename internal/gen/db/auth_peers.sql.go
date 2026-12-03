@@ -106,7 +106,7 @@ func (q *Queries) InsertAuthSession(ctx context.Context, arg InsertAuthSessionPa
 	return err
 }
 
-const insertPeer = `-- name: InsertPeer :exec
+const insertPeer = `-- name: InsertPeer :execrows
 INSERT INTO peers (peer_id, name, role, credential_hash, last_seen_at, revoked_at)
 VALUES (?, ?, ?, ?, ?, ?)
 ON CONFLICT(peer_id) DO UPDATE SET
@@ -115,6 +115,7 @@ ON CONFLICT(peer_id) DO UPDATE SET
     credential_hash = excluded.credential_hash,
     last_seen_at = excluded.last_seen_at,
     revoked_at = excluded.revoked_at
+WHERE peers.revoked_at IS NOT NULL
 `
 
 type InsertPeerParams struct {
@@ -126,8 +127,8 @@ type InsertPeerParams struct {
 	RevokedAt      sql.NullString
 }
 
-func (q *Queries) InsertPeer(ctx context.Context, arg InsertPeerParams) error {
-	_, err := q.db.ExecContext(ctx, insertPeer,
+func (q *Queries) InsertPeer(ctx context.Context, arg InsertPeerParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, insertPeer,
 		arg.PeerID,
 		arg.Name,
 		arg.Role,
@@ -135,7 +136,10 @@ func (q *Queries) InsertPeer(ctx context.Context, arg InsertPeerParams) error {
 		arg.LastSeenAt,
 		arg.RevokedAt,
 	)
-	return err
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
 }
 
 const insertPeerInvite = `-- name: InsertPeerInvite :exec

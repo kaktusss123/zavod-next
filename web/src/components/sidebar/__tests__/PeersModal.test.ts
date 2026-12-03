@@ -27,7 +27,8 @@ function makePeersResponse(
     ],
     outbound: [
       {
-        peerId: "peer-out-1",
+        id: "out-entry-homelab-1",
+        peerId: "node-local-12345678",
         hubNodeId: "hub-homelab-98765432",
         name: "homelab",
         hubUrl: "http://homelab:7420",
@@ -130,7 +131,8 @@ describe("PeersModal", () => {
   it("auto-fills URL and token on quick-paste of zavod://join code and connects", async () => {
     const initial = makePeersResponse({ inbound: [], outbound: [] });
     const connectedPeer: OutboundPeerInfo = {
-      peerId: "peer-new",
+      id: "hub-homelab-1",
+      peerId: "node-local-12345678",
       hubNodeId: "hub-homelab-1",
       name: "homelab",
       hubUrl: "http://homelab:7420",
@@ -301,7 +303,7 @@ describe("PeersModal", () => {
     try {
       await flushPromises();
 
-      // Outbound: click Disconnect -> Confirm -> calls removePeer(hubNodeId, "outbound")
+      // Outbound: click Disconnect -> Confirm -> calls removePeer(peer.id, "outbound")
       findButtonByText("Disconnect").click();
       flushSync();
       expect(removePeer).not.toHaveBeenCalled();
@@ -311,7 +313,7 @@ describe("PeersModal", () => {
 
       expect(removePeer).toHaveBeenNthCalledWith(
         1,
-        "hub-homelab-98765432",
+        "out-entry-homelab-1",
         "outbound",
       );
       expect(onPeersChanged).toHaveBeenCalledTimes(1);
@@ -385,6 +387,128 @@ describe("PeersModal", () => {
       expect(alert?.textContent).toContain("invalid or expired invite token");
     } finally {
       unmount(component);
+    }
+  });
+
+  it("shows background-connecting status when connectPeer returns online: false", async () => {
+    const initial = makePeersResponse({ inbound: [], outbound: [] });
+    const pendingPeer: OutboundPeerInfo = {
+      id: "hub-pending-1",
+      peerId: "node-local-12345678",
+      hubNodeId: "hub-pending-1",
+      name: "homelab",
+      hubUrl: "http://homelab:7420",
+      online: false,
+      lastError: "dial tcp: connection refused",
+    };
+    const listPeers = vi
+      .fn<ZavodApi["listPeers"]>()
+      .mockResolvedValueOnce(initial)
+      .mockResolvedValueOnce(makePeersResponse({ inbound: [], outbound: [pendingPeer] }));
+    const connectPeer = vi
+      .fn<ZavodApi["connectPeer"]>()
+      .mockResolvedValue(pendingPeer);
+    const api = createMockApi({ listPeers, connectPeer });
+
+    const component = mount(PeersModal, {
+      target: host,
+      props: {
+        open: true,
+        api,
+        onClose: vi.fn(),
+      },
+    });
+
+    try {
+      await flushPromises();
+
+      const urlInput = document.body.querySelector<HTMLInputElement>("#peer-connect-url")!;
+      const tokenInput = document.body.querySelector<HTMLInputElement>("#peer-connect-token")!;
+      urlInput.value = "http://homelab:7420";
+      urlInput.dispatchEvent(new Event("input", { bubbles: true }));
+      tokenInput.value = "tok-1";
+      tokenInput.dispatchEvent(new Event("input", { bubbles: true }));
+      flushSync();
+
+      urlInput.closest("form")!.dispatchEvent(
+        new Event("submit", { bubbles: true, cancelable: true }),
+      );
+      await flushPromises();
+
+      expect(document.body.textContent).toContain(
+        "Paired with homelab; connecting in background (dial tcp: connection refused).",
+      );
+      expect(document.body.textContent).not.toContain("Connected to homelab.");
+    } finally {
+      unmount(component);
+    }
+  });
+
+  it("appends execCommand copy fallback textarea inside Dialog.Content container", async () => {
+    const inviteRes: CreatePeerInviteResponse = {
+      id: "inv-copy",
+      name: "laptop",
+      token: "tok-copy",
+      expiresAt: "2026-12-04T03:00:00Z",
+    };
+    const createPeerInvite = vi
+      .fn<ZavodApi["createPeerInvite"]>()
+      .mockResolvedValue(inviteRes);
+    const api = createMockApi({ createPeerInvite });
+
+    // Force fallback path by removing navigator.clipboard.
+    const originalClipboard = navigator.clipboard;
+    Object.defineProperty(navigator, "clipboard", {
+      value: undefined,
+      configurable: true,
+    });
+
+    let textareaParentRole: string | null = null;
+    const execCommandMock = vi.fn().mockImplementation(() => {
+      const ta = document.body.querySelector("textarea");
+      textareaParentRole = ta?.parentElement?.getAttribute("role") ?? null;
+      return true;
+    });
+    const originalExecCommand = document.execCommand;
+    document.execCommand = execCommandMock;
+
+    const component = mount(PeersModal, {
+      target: host,
+      props: {
+        open: true,
+        api,
+        onClose: vi.fn(),
+      },
+    });
+
+    try {
+      await flushPromises();
+      document.body.querySelector<HTMLButtonElement>("#peers-tab-invite")!.click();
+      flushSync();
+
+      const nameInput = document.body.querySelector<HTMLInputElement>("#peer-invite-name")!;
+      nameInput.value = "laptop";
+      nameInput.dispatchEvent(new Event("input", { bubbles: true }));
+      flushSync();
+
+      nameInput.closest("form")!.dispatchEvent(
+        new Event("submit", { bubbles: true, cancelable: true }),
+      );
+      await flushPromises();
+
+      findButtonByText("Copy").click();
+      await flushPromises();
+
+      expect(execCommandMock).toHaveBeenCalledWith("copy");
+      expect(textareaParentRole).toBe("dialog");
+      expect(document.body.textContent).toContain("Copied!");
+    } finally {
+      unmount(component);
+      document.execCommand = originalExecCommand;
+      Object.defineProperty(navigator, "clipboard", {
+        value: originalClipboard,
+        configurable: true,
+      });
     }
   });
 });

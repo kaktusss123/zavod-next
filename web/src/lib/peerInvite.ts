@@ -108,6 +108,33 @@ function parseInviteUri(trimmed: string): ParsedPeerInvite | null {
   };
 }
 
+const KNOWN_CLI_FLAGS = new Set([
+  "--hub",
+  "-hub",
+  "--token",
+  "-token",
+  "--name",
+  "-name",
+  "--data-dir",
+  "-data-dir",
+  "--url",
+  "-url",
+  "-h",
+  "--help",
+  "-help",
+]);
+
+function isKnownCliFlag(arg: string): boolean {
+  if (KNOWN_CLI_FLAGS.has(arg)) {
+    return true;
+  }
+  const eqIdx = arg.indexOf("=");
+  if (eqIdx > 0) {
+    return KNOWN_CLI_FLAGS.has(arg.slice(0, eqIdx));
+  }
+  return false;
+}
+
 function parseJoinCliCommand(raw: string): ParsedPeerInvite | null {
   const match = CLI_COMMAND_RE.exec(raw);
   if (!match) return null;
@@ -122,7 +149,7 @@ function parseJoinCliCommand(raw: string): ParsedPeerInvite | null {
     const arg = args[i];
     if (arg === "--hub" || arg === "-hub") {
       const next = args[i + 1];
-      if (next && !next.startsWith("-")) {
+      if (next && !isKnownCliFlag(next)) {
         hubUrl = next;
         i += 1;
       }
@@ -130,7 +157,7 @@ function parseJoinCliCommand(raw: string): ParsedPeerInvite | null {
       hubUrl = arg.slice(arg.indexOf("=") + 1);
     } else if (arg === "--token" || arg === "-token") {
       const next = args[i + 1];
-      if (next && !next.startsWith("-")) {
+      if (next && !isKnownCliFlag(next)) {
         token = next;
         i += 1;
       }

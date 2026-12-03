@@ -69,6 +69,7 @@ type Store interface {
 // AuthPeerStore is the persistence port for peer pairing and operator auth sessions.
 type AuthPeerStore interface {
 	CreatePeerInvite(ctx context.Context, name, tokenHash string, expiresAt time.Time) (PeerInvite, error)
+	VerifyPeerInvite(ctx context.Context, tokenHash string) error
 	ConsumePeerInvite(ctx context.Context, tokenHash string, peer Peer) (Peer, error) // 1 tx
 	VerifyPeerCredential(ctx context.Context, credentialHash string) (*Peer, error)
 	TouchPeer(ctx context.Context, peerID string, at time.Time) error

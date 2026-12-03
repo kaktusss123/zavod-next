@@ -14,18 +14,24 @@ import (
 	"github.com/kaktusss123/zavod-next/internal/transport/convert"
 )
 
-// HubIDProvider supplies the local hub node ID for peer join responses.
-type HubIDProvider func(ctx context.Context) (string, error)
+// HubInfo describes the local hub node identity for peer join responses.
+type HubInfo struct {
+	NodeID string
+	Name   string
+}
+
+// HubInfoProvider supplies the local hub node identity and display name for peer join responses.
+type HubInfoProvider func(ctx context.Context) (HubInfo, error)
 
 // Handlers exposes HTTP endpoints for operator auth cookie redemption and peer pairing.
 type Handlers struct {
-	svc     *Service
-	hubIDFn HubIDProvider
+	svc       *Service
+	hubInfoFn HubInfoProvider
 }
 
 // NewHandlers constructs HTTP handlers backed by Service.
-func NewHandlers(svc *Service, hubIDFn HubIDProvider) *Handlers {
-	return &Handlers{svc: svc, hubIDFn: hubIDFn}
+func NewHandlers(svc *Service, hubInfoFn HubInfoProvider) *Handlers {
+	return &Handlers{svc: svc, hubInfoFn: hubInfoFn}
 }
 
 type redeemRequest struct {
@@ -119,6 +125,7 @@ type PeerJoinResponse struct {
 	Name       string `json:"name"`
 	Credential string `json:"credential"`
 	HubNodeID  string `json:"hubNodeId,omitempty"`
+	HubName    string `json:"hubName,omitempty"`
 }
 
 // HandlePeerJoin atomically consumes a one-time peer invite and returns a revocable peer credential.
@@ -129,18 +136,16 @@ func (h *Handlers) HandlePeerJoin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	var hubNodeID string
-	if h.hubIDFn != nil {
-		if id, err := h.hubIDFn(r.Context()); err == nil {
-			hubNodeID = id
+	var hubInfo HubInfo
+	if h.hubInfoFn != nil {
+		if info, err := h.hubInfoFn(r.Context()); err == nil {
+			hubInfo = info
 		}
 	}
-	if hubNodeID != "" && strings.TrimSpace(req.NodeID) == hubNodeID {
-		convert.WriteError(w, fmt.Errorf("%w: cannot connect a node to itself", domain.ErrBadRequest))
-		return
-	}
+	hubNodeID := strings.TrimSpace(hubInfo.NodeID)
+	hubName := strings.TrimSpace(hubInfo.Name)
 
-	peer, rawCred, err := h.svc.JoinPeer(r.Context(), req.Token, req.NodeID, req.Name)
+	peer, rawCred, err := h.svc.JoinPeerForHub(r.Context(), req.Token, req.NodeID, req.Name, hubNodeID)
 	if err != nil {
 		convert.WriteError(w, err)
 		return
@@ -151,6 +156,7 @@ func (h *Handlers) HandlePeerJoin(w http.ResponseWriter, r *http.Request) {
 		Name:       peer.Name,
 		Credential: rawCred,
 		HubNodeID:  hubNodeID,
+		HubName:    hubName,
 	})
 }
 

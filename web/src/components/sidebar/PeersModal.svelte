@@ -47,6 +47,7 @@
   }
 
   let activeTab = $state<ModalTab>("connect");
+  let dialogEl = $state<HTMLElement | null>(null);
 
   // Peer list state
   let peersData = $state<PeersListResponse | null>(null);
@@ -223,7 +224,14 @@
       connectToken = "";
       connectName = "";
       parsedHint = null;
-      connectSuccess = `Connected to ${result.name || result.hubUrl}.`;
+      const label = result.name || result.hubUrl;
+      if (result.online) {
+        connectSuccess = `Connected to ${label}.`;
+      } else if (result.lastError) {
+        connectSuccess = `Paired with ${label}; connecting in background (${result.lastError}).`;
+      } else {
+        connectSuccess = `Paired with ${label}; connecting in background...`;
+      }
       await loadPeers();
       onPeersChanged?.();
     } catch (err) {
@@ -274,7 +282,9 @@
         textarea.setAttribute("readonly", "");
         textarea.style.position = "fixed";
         textarea.style.opacity = "0";
-        document.body.appendChild(textarea);
+        const container = dialogEl ?? document.body;
+        container.appendChild(textarea);
+        textarea.focus();
         textarea.select();
         copied = document.execCommand("copy");
         textarea.remove();
@@ -323,6 +333,7 @@
   <Dialog.Portal>
     <Dialog.Overlay class="fixed inset-0 z-40 bg-black/65 backdrop-blur-[1px]" />
     <Dialog.Content
+      bind:ref={dialogEl}
       class="fixed top-1/2 left-1/2 z-50 flex max-h-[85vh] w-full max-w-xl -translate-x-1/2 -translate-y-1/2 flex-col overflow-hidden rounded-lg border border-border-default bg-bg-panel shadow-2xl"
     >
       <!-- Header -->
@@ -706,9 +717,8 @@
             </div>
           {:else}
             <div class="space-y-2">
-              {#each outboundPeers as peer (peer.hubNodeId || peer.peerId || peer.hubUrl)}
-                {@const targetId = peer.hubNodeId || peer.peerId}
-                {@const rowKey = `outbound:${targetId}`}
+              {#each outboundPeers as peer (peer.id)}
+                {@const rowKey = `outbound:${peer.id}`}
                 {@const busy = removingKey === rowKey}
                 <div
                   data-testid="peer-row-outbound"
@@ -718,7 +728,7 @@
                     <div class="min-w-0 flex-1 space-y-1">
                       <div class="flex flex-wrap items-center gap-1.5">
                         <span class="truncate text-xs font-medium text-text-primary">
-                          {peer.name || targetId}
+                          {peer.name || peer.hubNodeId || peer.hubUrl}
                         </span>
                         <Badge tone="accent">
                           <ArrowUpRight class="h-2.5 w-2.5" />
@@ -750,7 +760,7 @@
                             size="xs"
                             disabled={busy}
                             onclick={() =>
-                              void handleRemovePeer(rowKey, targetId, "outbound")}
+                              void handleRemovePeer(rowKey, peer.id, "outbound")}
                           >
                             {busy ? "..." : "Confirm"}
                           </Button>

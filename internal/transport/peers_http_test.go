@@ -152,7 +152,7 @@ func TestPeersHTTPAPIAndBidirectionalConnect(t *testing.T) {
 	if err := json.Unmarshal(connRaw, &connResp); err != nil {
 		t.Fatalf("decode connect response: %v", err)
 	}
-	if !connResp.Online || connResp.HubNodeID != "node-a" || connResp.Name != "Home Hub" || connResp.LastError != "" {
+	if connResp.ID == "" || !connResp.Online || connResp.HubNodeID != "node-a" || connResp.Name != "Home Hub" || connResp.LastError != "" {
 		t.Fatalf("unexpected connect response: %+v", connResp)
 	}
 
@@ -180,7 +180,7 @@ func TestPeersHTTPAPIAndBidirectionalConnect(t *testing.T) {
 	if err := json.Unmarshal(peersBRaw, &peersB); err != nil {
 		t.Fatal(err)
 	}
-	if len(peersB.Outbound) != 1 || peersB.Outbound[0].HubNodeID != "node-a" || !peersB.Outbound[0].Online {
+	if len(peersB.Outbound) != 1 || peersB.Outbound[0].ID == "" || peersB.Outbound[0].HubNodeID != "node-a" || !peersB.Outbound[0].Online {
 		t.Fatalf("unexpected B outbound peers: %+v", peersB.Outbound)
 	}
 

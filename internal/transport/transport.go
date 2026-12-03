@@ -110,7 +110,18 @@ func NewServer(cfg Config) (*Server, error) {
 		return nil, err
 	}
 
-	authHandlers := auth.NewHandlers(authSvc, localNodeIDFn)
+	localHubInfoFn := func(ctx context.Context) (auth.HubInfo, error) {
+		info, err := cfg.Engine.NodeInfo(ctx)
+		if err != nil {
+			return auth.HubInfo{}, err
+		}
+		return auth.HubInfo{
+			NodeID: info.NodeID,
+			Name:   info.Name,
+		}, nil
+	}
+
+	authHandlers := auth.NewHandlers(authSvc, localHubInfoFn)
 	pHandlers := newPeerHandlers(cfg.Engine, authSvc, cfg.AuthStore != nil, peerHub, cfg.OutboundManager)
 
 	r := chi.NewRouter()

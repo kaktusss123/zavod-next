@@ -54,6 +54,7 @@ describe("ZavodApi peer endpoints", () => {
     fetchMock.mockResolvedValueOnce(
       Response.json(
         {
+          id: "hub-1",
           peerId: "peer-1",
           hubNodeId: "hub-1",
           name: "homelab",
@@ -69,6 +70,7 @@ describe("ZavodApi peer endpoints", () => {
       token: "tok-abc",
       name: "work-mac",
     });
+    expect(connected.id).toBe("hub-1");
     expect(connected.online).toBe(true);
     expect(fetchMock).toHaveBeenLastCalledWith(
       "http://localhost:7420/api/peers/connect",

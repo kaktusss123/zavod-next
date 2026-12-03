@@ -28,6 +28,7 @@ export interface InboundPeerInfo {
 }
 
 export interface OutboundPeerInfo {
+  id: string;
   peerId: string;
   hubNodeId: string;
   name: string;

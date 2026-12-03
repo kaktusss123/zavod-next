@@ -27,9 +27,10 @@ type ClientConfig struct {
 	HubURL       string // e.g. "https://home-vm:8443" or "ws://127.0.0.1:8080/api/peer/connect"
 	Credential   string
 	Engine       domain.EngineService
-	Hub          *Hub   // Optional local Hub to register the remote peer bidirectionally
-	PeerName     string // Optional fallback display name for the remote peer
-	HTTPClient   *http.Client
+	Hub              *Hub   // Optional local Hub to register the remote peer bidirectionally
+	PeerName         string // Optional fallback display name for the remote peer
+	OnRemoteNodeInfo func(info domain.NodeInfo)
+	HTTPClient       *http.Client
 	BaseBackoff  time.Duration
 	MaxBackoff   time.Duration
 	DialTimeout  time.Duration
@@ -43,9 +44,10 @@ type Client struct {
 	wsURL        string
 	credential   string
 	engine       domain.EngineService
-	hub          *Hub
-	peerName     string
-	httpClient   *http.Client
+	hub              *Hub
+	peerName         string
+	onRemoteNodeInfo func(info domain.NodeInfo)
+	httpClient       *http.Client
 	baseBackoff  time.Duration
 	maxBackoff   time.Duration
 	dialTimeout  time.Duration
@@ -95,9 +97,10 @@ func NewClient(cfg ClientConfig) (*Client, error) {
 		wsURL:          wsURL,
 		credential:     strings.TrimSpace(cfg.Credential),
 		engine:         cfg.Engine,
-		hub:            cfg.Hub,
-		peerName:       strings.TrimSpace(cfg.PeerName),
-		httpClient:     cfg.HTTPClient,
+		hub:              cfg.Hub,
+		peerName:         strings.TrimSpace(cfg.PeerName),
+		onRemoteNodeInfo: cfg.OnRemoteNodeInfo,
+		httpClient:       cfg.HTTPClient,
 		baseBackoff:    baseBackoff,
 		maxBackoff:     maxBackoff,
 		dialTimeout:    dialTimeout,
@@ -332,6 +335,9 @@ func (c *Client) connectAndServe(ctx context.Context) error {
 		c.mu.Lock()
 		c.remoteInfo = &cp
 		c.mu.Unlock()
+		if c.onRemoteNodeInfo != nil {
+			c.onRemoteNodeInfo(cp)
+		}
 	}
 
 	if c.hub != nil && ackInfo.Bidirectional && ackInfo.NodeInfo != nil {

@@ -39,6 +39,31 @@ func (s *Store) CreatePeerInvite(
 	return inv, err
 }
 
+func validatePeerInviteRow(inv db.PeerInvite, now time.Time) error {
+	if inv.ConsumedAt.Valid {
+		return fmt.Errorf("peer invite already consumed: %w", domain.ErrUnauthorized)
+	}
+	expiresAt, err := parseTime(inv.ExpiresAt)
+	if err != nil {
+		return fmt.Errorf("parse invite expires_at: %w", err)
+	}
+	if !now.Before(expiresAt) {
+		return fmt.Errorf("peer invite expired: %w", domain.ErrUnauthorized)
+	}
+	return nil
+}
+
+func (s *Store) VerifyPeerInvite(ctx context.Context, tokenHash string) error {
+	inv, err := db.New(s.readers).GetPeerInviteByTokenHash(ctx, tokenHash)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return fmt.Errorf("peer invite not found: %w", domain.ErrUnauthorized)
+		}
+		return fmt.Errorf("get peer invite: %w", err)
+	}
+	return validatePeerInviteRow(inv, s.now())
+}
+
 func (s *Store) ConsumePeerInvite(
 	ctx context.Context,
 	tokenHash string,
@@ -54,17 +79,9 @@ func (s *Store) ConsumePeerInvite(
 			}
 			return fmt.Errorf("get peer invite: %w", err)
 		}
-		if inv.ConsumedAt.Valid {
-			return fmt.Errorf("peer invite already consumed: %w", domain.ErrUnauthorized)
-		}
-
-		expiresAt, err := parseTime(inv.ExpiresAt)
-		if err != nil {
-			return fmt.Errorf("parse invite expires_at: %w", err)
-		}
 		now := s.now()
-		if !now.Before(expiresAt) {
-			return fmt.Errorf("peer invite expired: %w", domain.ErrUnauthorized)
+		if err := validatePeerInviteRow(inv, now); err != nil {
+			return err
 		}
 
 		affected, err := q.ConsumePeerInviteByID(ctx, db.ConsumePeerInviteByIDParams{
@@ -88,15 +105,19 @@ func (s *Store) ConsumePeerInvite(
 			peer.Role = domain.PeerRoleNode
 		}
 
-		if err := q.InsertPeer(ctx, db.InsertPeerParams{
+		inserted, err := q.InsertPeer(ctx, db.InsertPeerParams{
 			PeerID:         peer.PeerID,
 			Name:           peer.Name,
 			Role:           string(peer.Role),
 			CredentialHash: peer.CredentialHash,
 			LastSeenAt:     ptrTimeToNull(peer.LastSeenAt),
 			RevokedAt:      ptrTimeToNull(peer.RevokedAt),
-		}); err != nil {
+		})
+		if err != nil {
 			return mapSQLiteErr(err, "insert peer")
+		}
+		if inserted == 0 {
+			return fmt.Errorf("%w: active peer %q already exists", domain.ErrConflict, peer.PeerID)
 		}
 
 		created = peer
