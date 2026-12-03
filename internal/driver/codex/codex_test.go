@@ -21,7 +21,7 @@ import (
 )
 
 func TestCapabilitiesHonest(t *testing.T) {
-	d := codex.New(codex.Config{})
+	d := codex.New(codex.Config{Models: codex.DefaultModels()})
 	if d.Name() != "codex" {
 		t.Fatalf("expected harness name codex, got %q", d.Name())
 	}

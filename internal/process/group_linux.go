@@ -6,11 +6,19 @@ import (
 	"fmt"
 	"os"
 	"strconv"
+	"syscall"
 
 	"golang.org/x/sys/unix"
 )
 
 func groupAlive(pgid, excludePID int) (bool, error) {
+	err := syscall.Kill(-pgid, 0)
+	if errors.Is(err, syscall.ESRCH) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
 	entries, err := os.ReadDir("/proc")
 	if err != nil {
 		return false, err

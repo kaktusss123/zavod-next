@@ -97,6 +97,9 @@ func runFakeCodexServer(scenario string) {
 			case "initialized":
 				// Client notification; no response.
 
+			case "model/list":
+				handleFakeModelList(scenario, req, releasePath, writeFrame)
+
 			case "thread/start":
 				writeFrame(map[string]any{
 					"id": req.ID,
@@ -879,5 +882,152 @@ func fakeDriver(scenario string, extraEnv map[string]string) *codex.Driver {
 		CloseGrace:       100 * time.Millisecond,
 		InitTimeout:      5 * time.Second,
 		InterruptTimeout: 250 * time.Millisecond,
+		Models:           codex.DefaultModels(),
 	})
+}
+
+func handleFakeModelList(scenario string, req fakeReq, releasePath string, writeFrame func(any)) {
+	switch scenario {
+	case "model_list_paginated":
+		var p struct {
+			Cursor string `json:"cursor"`
+		}
+		_ = json.Unmarshal(req.Params, &p)
+		if p.Cursor == "" {
+			if releasePath != "" {
+				// Optional delay gate for concurrency deduplication tests.
+				deadline := time.Now().Add(2 * time.Second)
+				for time.Now().Before(deadline) {
+					if _, err := os.Stat(releasePath); err == nil {
+						break
+					}
+					time.Sleep(10 * time.Millisecond)
+				}
+			}
+			writeFrame(map[string]any{
+				"id": req.ID,
+				"result": map[string]any{
+					"data": []map[string]any{
+						{
+							"id":          "gpt-6.2-astra",
+							"model":       "gpt-6.2-astra",
+							"displayName": "GPT-6.2-Astra",
+							"hidden":      false,
+							"isDefault":   false,
+							"supportedReasoningEfforts": []map[string]any{
+								{"reasoningEffort": "low", "description": "Fast"},
+								{"reasoningEffort": "high", "description": "Deep"},
+							},
+							"defaultReasoningEffort": "high",
+						},
+						{
+							"id":          "secret-internal",
+							"model":       "secret-internal",
+							"displayName": "Hidden Model",
+							"hidden":      true,
+							"isDefault":   false,
+						},
+						{
+							"id":          "",
+							"model":       "fallback-model-id",
+							"displayName": "",
+							"hidden":      false,
+							"isDefault":   false,
+							"supportedReasoningEfforts": []map[string]any{
+								{"reasoningEffort": "medium"},
+								{"reasoningEffort": "medium"},
+							},
+						},
+					},
+					"nextCursor": "page-2",
+				},
+			})
+			return
+		}
+		if p.Cursor == "page-2" {
+			writeFrame(map[string]any{
+				"id": req.ID,
+				"result": map[string]any{
+					"data": []map[string]any{
+						{
+							"id":          "gpt-6.2-sol",
+							"model":       "gpt-6.2-sol",
+							"displayName": "GPT-6.2-Sol",
+							"hidden":      false,
+							"isDefault":   true,
+							"supportedReasoningEfforts": []map[string]any{
+								{"reasoningEffort": "low"},
+								{"reasoningEffort": "medium"},
+								{"reasoningEffort": "xhigh"},
+							},
+							"defaultReasoningEffort": "low",
+						},
+					},
+					"nextCursor": nil,
+				},
+			})
+			return
+		}
+		writeFrame(map[string]any{
+			"id":     req.ID,
+			"result": map[string]any{"data": []any{}, "nextCursor": nil},
+		})
+
+	case "model_list_error":
+		writeFrame(map[string]any{
+			"id": req.ID,
+			"error": map[string]any{
+				"code":    -32601,
+				"message": "model/list unavailable",
+			},
+		})
+
+	case "model_list_all_hidden":
+		writeFrame(map[string]any{
+			"id": req.ID,
+			"result": map[string]any{
+				"data": []map[string]any{
+					{"id": "hidden-only", "model": "hidden-only", "displayName": "Hidden", "hidden": true},
+				},
+				"nextCursor": nil,
+			},
+		})
+
+	case "model_list_hang":
+		time.Sleep(10 * time.Second)
+
+	case "model_list_recover":
+		if releasePath == "" {
+			writeFrame(map[string]any{
+				"id":    req.ID,
+				"error": map[string]any{"code": -32000, "message": "not ready"},
+			})
+			return
+		}
+		if _, err := os.Stat(releasePath); err != nil {
+			writeFrame(map[string]any{
+				"id":    req.ID,
+				"error": map[string]any{"code": -32000, "message": "temporarily unavailable"},
+			})
+			return
+		}
+		writeFrame(map[string]any{
+			"id": req.ID,
+			"result": map[string]any{
+				"data": []map[string]any{
+					{
+						"id":          "gpt-6.2-recovered",
+						"model":       "gpt-6.2-recovered",
+						"displayName": "GPT-6.2-Recovered",
+						"hidden":      false,
+						"isDefault":   true,
+						"supportedReasoningEfforts": []map[string]any{
+							{"reasoningEffort": "medium"},
+						},
+					},
+				},
+				"nextCursor": nil,
+			},
+		})
+	}
 }

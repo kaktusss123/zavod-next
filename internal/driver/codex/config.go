@@ -9,13 +9,16 @@ import (
 const (
 	HarnessName = "codex"
 
-	defaultBinaryPath       = "codex"
-	defaultClientName       = "zavod"
-	defaultClientTitle      = "ZAVOD"
-	defaultClientVersion    = "0.1.0"
-	defaultInitTimeout      = 15 * time.Second
-	defaultInterruptTimeout = 5 * time.Second
-	defaultCloseGrace       = 500 * time.Millisecond
+	defaultBinaryPath               = "codex"
+	defaultClientName               = "zavod"
+	defaultClientTitle              = "ZAVOD"
+	defaultClientVersion            = "0.1.0"
+	defaultInitTimeout              = 15 * time.Second
+	defaultInterruptTimeout         = 5 * time.Second
+	defaultCloseGrace               = 500 * time.Millisecond
+	defaultModelListTimeout         = 5 * time.Second
+	defaultModelListCacheTTL        = 5 * time.Minute
+	defaultModelListFailureCooldown = 15 * time.Second
 )
 
 // Config configures the Codex app-server driver.
@@ -52,7 +55,17 @@ type Config struct {
 	ClientVersion string
 
 	// Models optionally overrides the static capability catalog reported by Capabilities().
+	// When non-empty, Capabilities returns a copy without querying codex app-server.
 	Models []domain.ModelInfo
+
+	// ModelListTimeout bounds dynamic model/list discovery (defaults to 5s).
+	ModelListTimeout time.Duration
+
+	// ModelListCacheTTL caches successful model/list results (defaults to 5m).
+	ModelListCacheTTL time.Duration
+
+	// ModelListFailureCooldown throttles retries after a failed model/list probe (defaults to 15s).
+	ModelListFailureCooldown time.Duration
 }
 
 func (c Config) withDefaults() Config {
@@ -70,6 +83,15 @@ func (c Config) withDefaults() Config {
 	}
 	if c.InterruptTimeout <= 0 {
 		c.InterruptTimeout = defaultInterruptTimeout
+	}
+	if c.ModelListTimeout <= 0 {
+		c.ModelListTimeout = defaultModelListTimeout
+	}
+	if c.ModelListCacheTTL <= 0 {
+		c.ModelListCacheTTL = defaultModelListCacheTTL
+	}
+	if c.ModelListFailureCooldown <= 0 {
+		c.ModelListFailureCooldown = defaultModelListFailureCooldown
 	}
 	if c.ClientName == "" {
 		c.ClientName = defaultClientName

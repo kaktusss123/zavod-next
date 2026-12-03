@@ -2,9 +2,19 @@
 
 package process
 
-import "errors"
+import (
+	"errors"
+	"syscall"
+)
 
-func groupAlive(_, _ int) (bool, error) {
+func groupAlive(pgid, _ int) (bool, error) {
+	err := syscall.Kill(-pgid, 0)
+	if errors.Is(err, syscall.ESRCH) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
 	return false, errors.New("process-group inspection unavailable")
 }
 

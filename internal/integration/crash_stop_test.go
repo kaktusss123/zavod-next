@@ -242,6 +242,7 @@ func TestStopSessionWithStalled1MiBStdinAndKnownTurnID(t *testing.T) {
 		CloseGrace:       150 * time.Millisecond,
 		InitTimeout:      5 * time.Second,
 		InterruptTimeout: 150 * time.Millisecond,
+		Models:           codex.DefaultModels(),
 	})
 
 	eng, err := engine.New(engine.Config{
