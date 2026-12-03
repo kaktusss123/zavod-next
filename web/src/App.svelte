@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { Layers, Plus } from "lucide-svelte";
+  import { Layers, PanelLeftOpen, Plus } from "lucide-svelte";
   import { onDestroy, onMount } from "svelte";
   import Composer from "./components/feed/Composer.svelte";
   import DialogsPanel from "./components/feed/DialogsPanel.svelte";
@@ -13,21 +13,66 @@
   import CreateSessionModal from "./components/sidebar/CreateSessionModal.svelte";
   import Sidebar from "./components/sidebar/Sidebar.svelte";
   import Button from "./components/ui/Button.svelte";
+  import { formatSessionHash, parseSessionHash } from "./lib/sessionRoute.js";
   import { createAppStores } from "./stores/app.svelte.js";
 
   const app = createAppStores();
 
   let createModalOpen = $state(false);
+  let sidebarOpen = $state(true);
   let inspectorOpen = $state(true);
   let inspectorExpanded = $state(false);
   let inspectorTab = $state<InspectorTab>("workspace");
+  let routeReady = $state(false);
+
+  function syncFromHash(): void {
+    const route = parseSessionHash(window.location.hash);
+    if (route) {
+      if (
+        route.nodeId !== app.session.activeNodeId ||
+        route.sessionId !== app.session.activeSessionId
+      ) {
+        app.session.open(route.nodeId, route.sessionId);
+      }
+    } else if (app.session.activeNodeId || app.session.activeSessionId) {
+      app.session.close();
+    }
+  }
 
   onMount(() => {
     app.start();
+    const initialRoute = parseSessionHash(window.location.hash);
+    if (initialRoute) {
+      app.session.open(initialRoute.nodeId, initialRoute.sessionId);
+    }
+    routeReady = true;
+    window.addEventListener("hashchange", syncFromHash);
+    return () => {
+      window.removeEventListener("hashchange", syncFromHash);
+    };
   });
 
   onDestroy(() => {
     app.destroy();
+  });
+
+  $effect(() => {
+    if (!routeReady) return;
+    const nodeId = app.session.activeNodeId;
+    const sessionId = app.session.activeSessionId;
+    const isNotFound = app.session.subscriptionError === "not_found";
+    if (nodeId && sessionId && !isNotFound) {
+      const nextHash = formatSessionHash(nodeId, sessionId);
+      if (window.location.hash !== nextHash) {
+        window.history.replaceState(null, "", nextHash);
+      }
+    } else if (parseSessionHash(window.location.hash)) {
+      window.history.replaceState(
+        null,
+        "",
+        `${window.location.pathname}${window.location.search}`,
+      );
+    }
   });
 
   let activeNode = $derived(
@@ -93,16 +138,34 @@
 
 <div class="flex h-screen w-screen overflow-hidden bg-bg-canvas text-text-primary">
   <!-- Left pane: Nodes & Sessions -->
-  <Sidebar
-    ws={app.ws}
-    shell={app.shell}
-    session={app.session}
-    onOpenCreate={() => (createModalOpen = true)}
-    onSelectSession={handleSelectSession}
-  />
+  {#if sidebarOpen}
+    <Sidebar
+      ws={app.ws}
+      shell={app.shell}
+      session={app.session}
+      onOpenCreate={() => (createModalOpen = true)}
+      onSelectSession={handleSelectSession}
+      onCollapse={() => (sidebarOpen = false)}
+    />
+  {/if}
 
   <!-- Center pane: Inline X-Ray Feed + Dialogs + Queue + Composer -->
-  <main class="flex min-w-0 flex-1 flex-col overflow-hidden">
+  <main class="relative flex min-w-0 flex-1 flex-col overflow-hidden">
+    {#if !sidebarOpen && !app.session.session}
+      <div class="absolute top-3 left-3 z-10">
+        <Button
+          variant="secondary"
+          size="xs"
+          onclick={() => (sidebarOpen = true)}
+          title="Open sidebar"
+          aria-label="Open sidebar"
+        >
+          <PanelLeftOpen class="h-3.5 w-3.5" />
+          Sessions
+        </Button>
+      </div>
+    {/if}
+
     {#if app.session.activeNodeId && app.session.activeSessionId}
       {#if app.session.session}
         {#if loadError && subscriptionError !== "node_offline"}
@@ -120,6 +183,8 @@
             node={activeNode}
             writeEnabled={sessionWritable}
             capabilities={activeCapabilities}
+            {sidebarOpen}
+            onToggleSidebar={() => (sidebarOpen = !sidebarOpen)}
             {inspectorOpen}
             onToggleInspector={() => (inspectorOpen = !inspectorOpen)}
           />
@@ -144,6 +209,7 @@
                 streamId={app.session.rootStream.id}
                 events={app.session.events}
                 streams={app.session.streams}
+                sessionStatus={app.session.session.status}
                 onInspectSubagent={handleInspectSubagent}
               />
             {:else}
@@ -184,6 +250,8 @@
             {#if canRetrySubscription}
               <Button variant="ghost" size="xs" onclick={() => app.session.resubscribe(true)}>Retry session</Button>
             {/if}
+          {:else if app.ws.status === "connecting"}
+            <span role="status">Loading session snapshot...</span>
           {:else if app.ws.status !== "connected"}
             <span role="status">Waiting for the WebSocket to reconnect.</span>
           {:else if app.session.loading}

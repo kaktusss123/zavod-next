@@ -1,9 +1,9 @@
 <script lang="ts">
   import {
     Check,
+    PanelLeftOpen,
     PanelRightOpen,
     Pencil,
-    Square,
     Trash2,
     X,
   } from "lucide-svelte";
@@ -19,6 +19,8 @@
     node?: NodeInfo;
     writeEnabled: boolean;
     capabilities?: Capabilities;
+    sidebarOpen?: boolean;
+    onToggleSidebar?: () => void;
     inspectorOpen: boolean;
     onToggleInspector: () => void;
   }
@@ -29,6 +31,8 @@
     node,
     writeEnabled,
     capabilities,
+    sidebarOpen = true,
+    onToggleSidebar,
     inspectorOpen,
     onToggleInspector,
   }: Props = $props();
@@ -46,14 +50,6 @@
     capabilities?.supportsThinking ? (activeModel?.thinkingLevels ?? []) : [],
   );
   let permissionModes = $derived<string[]>(capabilities?.permissionModes ?? []);
-
-  let canStop = $derived(
-    writeEnabled &&
-      (sessionStore.restarting ||
-        session.status === "running" ||
-        session.status === "stopping" ||
-        session.status === "waiting_input"),
-  );
 
   function startEditTitle(): void {
     titleDraft = session.title;
@@ -106,16 +102,6 @@
     }
   }
 
-  async function handleStop(): Promise<void> {
-    if (!canStop || busy) return;
-    busy = true;
-    try {
-      await sessionStore.stop();
-    } finally {
-      busy = false;
-    }
-  }
-
   async function handleDelete(): Promise<void> {
     if (!writeEnabled || busy) return;
     busy = true;
@@ -130,6 +116,19 @@
 
 <header class="flex flex-wrap items-center justify-between gap-2 border-b border-border-subtle bg-bg-panel px-4 py-2">
   <div class="flex min-w-0 items-center gap-2">
+    {#if !sidebarOpen && onToggleSidebar}
+      <Button
+        variant="ghost"
+        size="xs"
+        class="w-6 shrink-0 px-0!"
+        onclick={onToggleSidebar}
+        title="Open sidebar"
+        aria-label="Open sidebar"
+      >
+        <PanelLeftOpen class="h-3.5 w-3.5" />
+      </Button>
+    {/if}
+
     {#if editingTitle}
       <form
         onsubmit={(e) => {
@@ -214,13 +213,6 @@
           <option value={mode}>perm: {mode}</option>
         {/each}
       </select>
-    {/if}
-
-    {#if canStop}
-      <Button variant="danger" size="xs" onclick={handleStop} disabled={busy}>
-        <Square class="h-3 w-3" />
-        Stop
-      </Button>
     {/if}
 
     {#if confirmingDelete}

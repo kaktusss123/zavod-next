@@ -7,6 +7,7 @@
     RefreshCw,
     Trash2,
   } from "lucide-svelte";
+  import { untrack } from "svelte";
   import type { WorkspaceView } from "../../gen/client.js";
   import type { SessionStore } from "../../stores/session.svelte.js";
   import Badge from "../ui/Badge.svelte";
@@ -15,9 +16,10 @@
   interface Props {
     session: SessionStore;
     nodeOnline: boolean;
+    active?: boolean;
   }
 
-  let { session, nodeOnline }: Props = $props();
+  let { session, nodeOnline, active = true }: Props = $props();
 
   let workspace = $state<WorkspaceView | null>(null);
   let loading = $state(false);
@@ -47,10 +49,46 @@
     }
   }
 
+  let workspaceScopeKey = $derived(
+    `${session.activeNodeId ?? ""}:${session.activeSessionId ?? ""}:${session.projects
+      .map((p) => `${p.name}:${p.canonicalPath}:${p.kind}`)
+      .join("|")}`,
+  );
+
+  let lastScopeKey: string | null = null;
+  let wasActive = false;
+  let lastRevision = -1;
+
   $effect(() => {
-    const key = `${session.activeNodeId ?? ""}:${session.activeSessionId ?? ""}:${session.projects.length}`;
-    if (key) {
-      void refresh();
+    const scopeKey = workspaceScopeKey;
+    const isActive = active;
+    const revision = session.workspaceRevision;
+
+    if (!isActive) {
+      wasActive = false;
+      return;
+    }
+
+    const scopeChanged = scopeKey !== lastScopeKey;
+    const becameActive = !wasActive;
+    const revisionChanged = revision !== lastRevision;
+
+    lastScopeKey = scopeKey;
+    wasActive = true;
+    lastRevision = revision;
+
+    if (scopeChanged || becameActive) {
+      untrack(() => {
+        void refresh();
+      });
+      return;
+    }
+
+    if (revisionChanged) {
+      const timer = setTimeout(() => {
+        void refresh();
+      }, 250);
+      return () => clearTimeout(timer);
     }
   });
 

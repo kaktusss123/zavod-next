@@ -36,6 +36,7 @@ interface SessionHistoryAssembly {
 
 export interface SessionTransport {
   send(frame: WSClientFrame): boolean;
+  readonly status?: string;
 }
 
 function sortQueue(items: QueuedMessage[]): QueuedMessage[] {
@@ -72,6 +73,7 @@ export class SessionStore {
   subscriptionError = $state<ErrorCode | "connection_unavailable" | null>(null);
 
   selectedSubagentStreamId = $state<string | null>(null);
+  workspaceRevision = $state(0);
 
   private readonly transport: SessionTransport;
   private readonly api?: ZavodApi;
@@ -523,7 +525,13 @@ export class SessionStore {
       historyPages: true,
       ...(cursor ? { afterEpoch: cursor.nodeEpoch, afterSeq: cursor.seq } : {}),
     });
-    if (!sent) this.setSubscriptionError("connection_unavailable");
+    if (!sent) {
+      if (this.transport.status === "connecting") {
+        // Initial WebSocket handshake is still in progress; onConnect will resubscribe.
+        return;
+      }
+      this.setSubscriptionError("connection_unavailable");
+    }
   }
 
   private setSubscriptionError(code: NonNullable<SessionStore["subscriptionError"]>): void {
@@ -567,6 +575,7 @@ export class SessionStore {
     this.lastResyncReason = null;
     this.subscriptionError = null;
     this.selectedSubagentStreamId = null;
+    this.workspaceRevision = 0;
   }
 
   private applyEventPayload(ev: StreamEvent): void {
@@ -631,11 +640,13 @@ export class SessionStore {
         }
         if (payload.action === "project_attached" && payload.project) {
           this.upsertProject(payload.project);
+          this.workspaceRevision += 1;
         }
         if (payload.action === "project_detached" && payload.projectName) {
           this.projects = this.projects.filter(
             (p) => p.name !== payload.projectName,
           );
+          this.workspaceRevision += 1;
         }
         if (payload.sandboxRestartRequired !== undefined) {
           this.sandboxRestartRequired = payload.sandboxRestartRequired;
@@ -655,12 +666,25 @@ export class SessionStore {
         if (this.session && payload.status === "uncertain") {
           this.session = { ...this.session, hasUncertain: true };
         }
+        if (
+          payload.status === "completed" ||
+          payload.status === "failed" ||
+          payload.status === "interrupted"
+        ) {
+          this.workspaceRevision += 1;
+        }
+        return;
+      }
+
+      case "tool_call": {
+        if (payload.status === "completed" || payload.status === "failed") {
+          this.workspaceRevision += 1;
+        }
         return;
       }
 
       case "message":
       case "thinking":
-      case "tool_call":
         return;
     }
   }

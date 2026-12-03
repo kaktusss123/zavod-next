@@ -1186,4 +1186,100 @@ describe("Pilot session recovery", () => {
     expect(shell.getNode("office")).toBeUndefined();
     expect(shell.shellCursor.office).toBeUndefined();
   });
+
+  it("tracks workspaceRevision on terminal turns, terminal tool calls, and project mutations", () => {
+    const transport = createFakeTransport();
+    const session = new SessionStore(transport);
+    const subId = session.open("home", "sess-1");
+    session.handleFrame({
+      type: "session.snapshot",
+      subId,
+      nodeId: "home",
+      sessionId: "sess-1",
+      nodeEpoch: "e1",
+      seq: 1,
+      state: makeSnapshotState("sess-1"),
+    });
+    expect(session.workspaceRevision).toBe(0);
+
+    let seq = 1;
+    const emit = (payload: StreamEvent["payload"]) => {
+      session.handleFrame({
+        type: "session.events",
+        subId,
+        nodeId: "home",
+        sessionId: "sess-1",
+        nodeEpoch: "e1",
+        events: [
+          {
+            seq: ++seq,
+            sessionId: "sess-1",
+            streamId: "stream-sess-1",
+            createdAt: "2026-01-01T00:00:00Z",
+            payload,
+          },
+        ],
+      });
+    };
+
+    emit({ kind: "turn", status: "started" });
+    emit({
+      kind: "tool_call",
+      toolCallId: "tc-1",
+      name: "edit_file",
+      category: "edit",
+      status: "running",
+    });
+    emit({ kind: "message", role: "assistant", text: "working", delta: true });
+    expect(session.workspaceRevision).toBe(0);
+
+    emit({
+      kind: "tool_call",
+      toolCallId: "tc-1",
+      name: "edit_file",
+      category: "edit",
+      status: "completed",
+    });
+    expect(session.workspaceRevision).toBe(1);
+
+    emit({ kind: "turn", status: "completed" });
+    expect(session.workspaceRevision).toBe(2);
+
+    emit({
+      kind: "session",
+      action: "project_attached",
+      project: {
+        name: "repo",
+        canonicalPath: "/srv/repo",
+        kind: "repo",
+        addedAt: "2026-01-01T00:00:00Z",
+      },
+    });
+    expect(session.workspaceRevision).toBe(3);
+
+    session.open("home", "sess-2");
+    expect(session.workspaceRevision).toBe(0);
+  });
+
+  it("keeps loading without flashing connection_unavailable when opening during initial WS connecting", () => {
+    const connectingTransport = {
+      status: "connecting",
+      send: vi.fn(() => false),
+    };
+    const session = new SessionStore(connectingTransport);
+    session.open("home", "sess-1");
+
+    expect(session.loading).toBe(true);
+    expect(session.subscriptionError).toBeNull();
+
+    const disconnectedTransport = {
+      status: "disconnected",
+      send: vi.fn(() => false),
+    };
+    const offlineSession = new SessionStore(disconnectedTransport);
+    offlineSession.open("home", "sess-1");
+
+    expect(offlineSession.loading).toBe(false);
+    expect(offlineSession.subscriptionError).toBe("connection_unavailable");
+  });
 });

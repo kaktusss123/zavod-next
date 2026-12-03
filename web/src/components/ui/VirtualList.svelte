@@ -6,6 +6,7 @@
     Virtualizer,
     type VirtualItem,
   } from "@tanstack/virtual-core";
+  import { ArrowDown } from "lucide-svelte";
   import { untrack, type Snippet } from "svelte";
 
   interface Props {
@@ -13,6 +14,7 @@
     estimateSize?: (index: number) => number;
     getItemKey?: (item: T, index: number) => string | number;
     overscan?: number;
+    followBottom?: boolean;
     class?: string;
     contentClass?: string;
     row: Snippet<[T, number]>;
@@ -23,6 +25,7 @@
     estimateSize = () => 96,
     getItemKey = (_item: T, index: number) => index,
     overscan = 6,
+    followBottom = false,
     class: className = "",
     contentClass = "",
     row,
@@ -31,8 +34,70 @@
   let scrollElement = $state<HTMLDivElement | null>(null);
   let virtualItems = $state.raw<VirtualItem[]>([]);
   let totalSize = $state(0);
+  let pinnedToBottom = $state(true);
 
   let virtualizer = $state.raw<Virtualizer<HTMLDivElement, HTMLElement> | null>(null);
+  let prevTotalSize = 0;
+  let prevItemsLength = 0;
+  let jumpingToBottom = false;
+  let lastScrollTop = 0;
+  let jumpTimer: ReturnType<typeof setTimeout> | null = null;
+
+  function clearJumpTimer(): void {
+    if (jumpTimer !== null) {
+      clearTimeout(jumpTimer);
+      jumpTimer = null;
+    }
+  }
+
+  function scrollToBottom(smooth = false): void {
+    const el = scrollElement;
+    if (!el) return;
+    const targetTop = Math.max(el.scrollHeight, totalSize);
+    if (smooth && typeof el.scrollTo === "function") {
+      jumpingToBottom = true;
+      lastScrollTop = el.scrollTop;
+      clearJumpTimer();
+      jumpTimer = setTimeout(() => {
+        jumpingToBottom = false;
+        jumpTimer = null;
+      }, 700);
+      el.scrollTo({ top: targetTop, behavior: "smooth" });
+    } else {
+      jumpingToBottom = false;
+      clearJumpTimer();
+      el.scrollTop = targetTop;
+      lastScrollTop = el.scrollTop;
+    }
+  }
+
+  function handleScroll(): void {
+    const el = scrollElement;
+    if (!el || !followBottom) return;
+    const currentTop = el.scrollTop;
+    const contentHeight = Math.max(el.scrollHeight, totalSize);
+    const distanceFromBottom = contentHeight - currentTop - el.clientHeight;
+    if (jumpingToBottom) {
+      if (distanceFromBottom <= 64) {
+        jumpingToBottom = false;
+        clearJumpTimer();
+        pinnedToBottom = true;
+      } else if (currentTop < lastScrollTop) {
+        jumpingToBottom = false;
+        clearJumpTimer();
+        pinnedToBottom = false;
+      }
+      lastScrollTop = currentTop;
+      return;
+    }
+    pinnedToBottom = distanceFromBottom <= 64;
+    lastScrollTop = currentTop;
+  }
+
+  function handleJumpToBottom(): void {
+    pinnedToBottom = true;
+    scrollToBottom(true);
+  }
 
   function syncSnapshot(instance: Virtualizer<HTMLDivElement, HTMLElement>): void {
     virtualItems = instance.getVirtualItems();
@@ -86,6 +151,7 @@
       syncSnapshot(instance);
 
       return () => {
+        clearJumpTimer();
         cleanup();
         if (virtualizer === instance) {
           virtualizer = null;
@@ -119,6 +185,24 @@
     });
   });
 
+  $effect(() => {
+    const enabled = followBottom;
+    const pinned = pinnedToBottom;
+    const size = totalSize;
+    const count = items.length;
+    const el = scrollElement;
+
+    const grew = size > prevTotalSize || count > prevItemsLength;
+    prevTotalSize = size;
+    prevItemsLength = count;
+
+    if (!enabled || !pinned || !el || !grew) return;
+
+    untrack(() => {
+      scrollToBottom(false);
+    });
+  });
+
   interface MeasureRowParams {
     index: number;
     instance: Virtualizer<HTMLDivElement, HTMLElement> | null;
@@ -146,23 +230,41 @@
   }
 </script>
 
-<div bind:this={scrollElement} class="overflow-y-auto {className}">
+<div class="relative h-full min-h-0">
   <div
-    class="relative w-full {contentClass}"
-    style="height: {totalSize}px;"
+    bind:this={scrollElement}
+    onscroll={handleScroll}
+    class="h-full overflow-y-auto {className}"
   >
-    {#each virtualItems as vItem (vItem.key)}
-      {@const item = items[vItem.index]}
-      {#if item !== undefined}
-        <div
-          data-index={vItem.index}
-          use:measureRow={{ index: vItem.index, instance: virtualizer }}
-          class="absolute top-0 left-0 w-full"
-          style="transform: translateY({vItem.start}px);"
-        >
-          {@render row(item, vItem.index)}
-        </div>
-      {/if}
-    {/each}
+    <div
+      class="relative w-full {contentClass}"
+      style="height: {totalSize}px;"
+    >
+      {#each virtualItems as vItem (vItem.key)}
+        {@const item = items[vItem.index]}
+        {#if item !== undefined}
+          <div
+            data-index={vItem.index}
+            use:measureRow={{ index: vItem.index, instance: virtualizer }}
+            class="absolute top-0 left-0 w-full"
+            style="transform: translateY({vItem.start}px);"
+          >
+            {@render row(item, vItem.index)}
+          </div>
+        {/if}
+      {/each}
+    </div>
   </div>
+
+  {#if followBottom && !pinnedToBottom && items.length > 0}
+    <button
+      type="button"
+      onclick={handleJumpToBottom}
+      aria-label="Jump to bottom"
+      class="absolute right-5 bottom-4 z-10 inline-flex items-center gap-1.5 rounded-full border border-border-default bg-bg-panel/95 px-3 py-1.5 text-xs font-medium text-text-primary shadow-md backdrop-blur transition-colors hover:border-border-strong hover:bg-bg-hover cursor-pointer"
+    >
+      <ArrowDown class="h-3.5 w-3.5" />
+      <span>Jump to bottom</span>
+    </button>
+  {/if}
 </div>
