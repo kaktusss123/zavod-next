@@ -6,7 +6,7 @@
     Virtualizer,
     type VirtualItem,
   } from "@tanstack/virtual-core";
-  import type { Snippet } from "svelte";
+  import { untrack, type Snippet } from "svelte";
 
   interface Props {
     items: readonly T[];
@@ -29,77 +29,118 @@
   }: Props = $props();
 
   let scrollElement = $state<HTMLDivElement | null>(null);
-  let virtualItems = $state<VirtualItem[]>([]);
+  let virtualItems = $state.raw<VirtualItem[]>([]);
   let totalSize = $state(0);
 
-  let virtualizer: Virtualizer<HTMLDivElement, HTMLElement> | null = null;
+  let virtualizer = $state.raw<Virtualizer<HTMLDivElement, HTMLElement> | null>(null);
 
   function syncSnapshot(instance: Virtualizer<HTMLDivElement, HTMLElement>): void {
     virtualItems = instance.getVirtualItems();
     totalSize = instance.getTotalSize();
   }
 
+  function measureItemElement(
+    element: HTMLElement,
+    entry: ResizeObserverEntry | undefined,
+  ): number {
+    if (entry?.borderBoxSize?.[0]) {
+      const size = Math.round(entry.borderBoxSize[0].blockSize);
+      if (size > 0) return size;
+    }
+    const rectHeight = Math.round(element.getBoundingClientRect().height);
+    if (rectHeight > 0) return rectHeight;
+    return element.offsetHeight;
+  }
+
   $effect(() => {
     const el = scrollElement;
     if (!el) return;
 
-    const instance = new Virtualizer<HTMLDivElement, HTMLElement>({
-      count: items.length,
-      getScrollElement: () => el,
-      estimateSize: (index) => estimateSize(index),
-      getItemKey: (index) => {
-        const item = items[index];
-        return item !== undefined ? getItemKey(item, index) : index;
-      },
-      overscan,
-      scrollToFn: elementScroll,
-      observeElementRect,
-      observeElementOffset,
-      onChange: (inst) => {
-        syncSnapshot(inst);
-      },
+    return untrack(() => {
+      const initialItems = items;
+      const initialEstimateSize = estimateSize;
+      const initialGetItemKey = getItemKey;
+      const initialOverscan = overscan;
+
+      const instance = new Virtualizer<HTMLDivElement, HTMLElement>({
+        count: initialItems.length,
+        getScrollElement: () => el,
+        estimateSize: (index) => initialEstimateSize(index),
+        getItemKey: (index) => {
+          const item = initialItems[index];
+          return item !== undefined ? initialGetItemKey(item, index) : index;
+        },
+        overscan: initialOverscan,
+        scrollToFn: elementScroll,
+        observeElementRect,
+        observeElementOffset,
+        measureElement: measureItemElement,
+        onChange: (inst) => {
+          syncSnapshot(inst);
+        },
+      });
+
+      virtualizer = instance;
+      const cleanup = instance._didMount();
+      instance._willUpdate();
+      syncSnapshot(instance);
+
+      return () => {
+        cleanup();
+        if (virtualizer === instance) {
+          virtualizer = null;
+        }
+      };
     });
-
-    virtualizer = instance;
-    const cleanup = instance._didMount();
-    instance._willUpdate();
-    syncSnapshot(instance);
-
-    return () => {
-      cleanup();
-      if (virtualizer === instance) {
-        virtualizer = null;
-      }
-    };
   });
 
   $effect(() => {
-    const count = items.length;
+    const currentItems = items;
+    const count = currentItems.length;
+    const currentEstimateSize = estimateSize;
+    const currentGetItemKey = getItemKey;
+    const currentOverscan = overscan;
     const inst = virtualizer;
     if (!inst) return;
-    inst.setOptions({
-      ...inst.options,
-      count,
-      estimateSize: (index) => estimateSize(index),
-      getItemKey: (index) => {
-        const item = items[index];
-        return item !== undefined ? getItemKey(item, index) : index;
-      },
-      overscan,
+
+    untrack(() => {
+      inst.setOptions({
+        ...inst.options,
+        count,
+        estimateSize: (index) => currentEstimateSize(index),
+        getItemKey: (index) => {
+          const item = currentItems[index];
+          return item !== undefined ? currentGetItemKey(item, index) : index;
+        },
+        overscan: currentOverscan,
+      });
+      inst._willUpdate();
+      syncSnapshot(inst);
     });
-    inst._willUpdate();
-    syncSnapshot(inst);
   });
 
-  function measureRow(node: HTMLElement) {
-    virtualizer?.measureElement(node);
-    const ro = new ResizeObserver(() => {
-      virtualizer?.measureElement(node);
-    });
-    ro.observe(node);
+  interface MeasureRowParams {
+    index: number;
+    instance: Virtualizer<HTMLDivElement, HTMLElement> | null;
+  }
+
+  function measureRow(node: HTMLElement, params: MeasureRowParams) {
+    let current = params;
+    node.dataset.index = String(current.index);
+    current.instance?.measureElement(node);
+
     return {
+      update(next: MeasureRowParams) {
+        const changed =
+          next.index !== current.index || next.instance !== current.instance;
+        current = next;
+        if (changed) {
+          node.dataset.index = String(current.index);
+          current.instance?.measureElement(node);
+        }
+      },
       destroy() {
-        ro.disconnect();
+        current.instance?.measureElement(null);
       },
     };
   }
@@ -115,7 +156,7 @@
       {#if item !== undefined}
         <div
           data-index={vItem.index}
-          use:measureRow
+          use:measureRow={{ index: vItem.index, instance: virtualizer }}
           class="absolute top-0 left-0 w-full"
           style="transform: translateY({vItem.start}px);"
         >

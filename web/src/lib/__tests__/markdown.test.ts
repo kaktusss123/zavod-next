@@ -1,0 +1,184 @@
+import { describe, expect, it } from "vitest";
+import { renderMarkdown } from "../markdown.js";
+
+function parseHtml(html: string): DocumentFragment {
+  const template = document.createElement("template");
+  template.innerHTML = html;
+  return template.content;
+}
+
+describe("renderMarkdown", () => {
+  it("returns empty string for empty input", () => {
+    expect(renderMarkdown("")).toBe("");
+  });
+
+  it("renders GFM formatting: headings, bold, italic, inline code, fenced code blocks, lists, blockquotes, and tables", () => {
+    const md = [
+      "## Summary",
+      "",
+      "This has **bold**, *italic*, ~~strike~~, and `const x = 1` inline code.",
+      "",
+      "```ts",
+      "export function add(a: number, b: number): number {",
+      "  return a + b;",
+      "}",
+      "```",
+      "",
+      "- First item",
+      "- Second item",
+      "",
+      "> Quoted note",
+      "",
+      "| Col A | Col B |",
+      "| --- | --- |",
+      "| 1 | 2 |",
+    ].join("\n");
+
+    const html = renderMarkdown(md);
+    const frag = parseHtml(html);
+
+    expect(frag.querySelector("h2")?.textContent).toBe("Summary");
+    expect(frag.querySelector("strong")?.textContent).toBe("bold");
+    expect(frag.querySelector("em")?.textContent).toBe("italic");
+    expect(frag.querySelector("del")?.textContent).toBe("strike");
+
+    const inlineCode = frag.querySelector("p code");
+    expect(inlineCode?.textContent).toBe("const x = 1");
+
+    const fencedCode = frag.querySelector("pre > code");
+    expect(fencedCode?.textContent).toContain("export function add");
+
+    const listItems = Array.from(frag.querySelectorAll("ul > li")).map((li) =>
+      li.textContent?.trim(),
+    );
+    expect(listItems).toEqual(["First item", "Second item"]);
+
+    expect(frag.querySelector("blockquote p")?.textContent).toBe("Quoted note");
+    expect(frag.querySelectorAll("table th")).toHaveLength(2);
+    expect(frag.querySelectorAll("table td")).toHaveLength(2);
+  });
+
+  it("renders http and https links with target=_blank and rel=noopener noreferrer", () => {
+    const html = renderMarkdown(
+      "Visit [Docs](https://example.com/docs) and [Local](http://localhost:8080/status).",
+    );
+    const frag = parseHtml(html);
+    const links = Array.from(frag.querySelectorAll("a"));
+
+    expect(links).toHaveLength(2);
+    expect(links[0].getAttribute("href")).toBe("https://example.com/docs");
+    expect(links[0].getAttribute("target")).toBe("_blank");
+    expect(links[0].getAttribute("rel")).toBe("noopener noreferrer");
+
+    expect(links[1].getAttribute("href")).toBe("http://localhost:8080/status");
+    expect(links[1].getAttribute("target")).toBe("_blank");
+    expect(links[1].getAttribute("rel")).toBe("noopener noreferrer");
+  });
+
+  it("enforces safe external link attributes on raw HTML anchor tags too", () => {
+    const html = renderMarkdown(
+      '<a href="https://example.com/raw" onclick="alert(1)">Raw link</a>',
+    );
+    const frag = parseHtml(html);
+    const link = frag.querySelector("a");
+
+    expect(link).not.toBeNull();
+    expect(link?.getAttribute("href")).toBe("https://example.com/raw");
+    expect(link?.getAttribute("target")).toBe("_blank");
+    expect(link?.getAttribute("rel")).toBe("noopener noreferrer");
+    expect(link?.hasAttribute("onclick")).toBe(false);
+  });
+
+  it("strips script tags, event handlers, javascript: links, iframes, and inline styles", () => {
+    const malicious = [
+      '<script>window.__pwned = true; alert("xss")</script>',
+      '<img src="x" onerror="alert(1)" alt="pic">',
+      "[Click me](javascript:alert(1))",
+      '<a href="javascript:alert(2)" target="_blank">Bad Raw Link</a>',
+      '<a href="data:text/html,<script>alert(3)</script>">Data Link</a>',
+      '<iframe src="https://evil.example"></iframe>',
+      "<style>body { display: none; }</style>",
+      '<div style="color: red" onmouseover="alert(4)">Safe text</div>',
+    ].join("\n\n");
+
+    const html = renderMarkdown(malicious);
+    const frag = parseHtml(html);
+
+    expect(frag.querySelector("script")).toBeNull();
+    expect(frag.querySelector("iframe")).toBeNull();
+    expect(frag.querySelector("style")).toBeNull();
+
+    const img = frag.querySelector("img");
+    if (img) {
+      expect(img.hasAttribute("onerror")).toBe(false);
+    }
+
+    for (const anchor of Array.from(frag.querySelectorAll("a"))) {
+      const href = anchor.getAttribute("href") ?? "";
+      expect(href.toLowerCase()).not.toContain("javascript:");
+      expect(href.toLowerCase()).not.toContain("data:");
+      if (!href) {
+        expect(anchor.hasAttribute("target")).toBe(false);
+      }
+    }
+
+    expect(html.toLowerCase()).not.toContain("onerror=");
+    expect(html.toLowerCase()).not.toContain("onmouseover=");
+    expect(html.toLowerCase()).not.toContain("javascript:");
+    expect(html.toLowerCase()).not.toContain("style=");
+    expect(html).not.toContain("<script");
+    expect(frag.querySelector("div")?.hasAttribute("style")).toBe(false);
+    expect(frag.textContent).toContain("Safe text");
+  });
+
+  it("neutralizes protocol-relative URLs and vbscript: links in both markdown and raw HTML", () => {
+    const input = [
+      "[phish](//evil.com/path)",
+      "[phish-backslash](/\\evil.com/path)",
+      "[vb](vbscript:msgbox(1))",
+      '<a href="//evil.com/path" target="_blank">raw</a>',
+      '<a href="/\\evil.com/path" target="_blank">raw-backslash</a>',
+      '<a href="vbscript:msgbox(1)" target="_blank">raw-vb</a>',
+    ].join("\n\n");
+
+    const html = renderMarkdown(input);
+    const frag = parseHtml(html);
+
+    for (const anchor of Array.from(frag.querySelectorAll("a"))) {
+      expect(anchor.hasAttribute("href")).toBe(false);
+      expect(anchor.hasAttribute("target")).toBe(false);
+      expect(anchor.hasAttribute("rel")).toBe(false);
+    }
+
+    expect(html.toLowerCase()).not.toContain("evil.com");
+    expect(html.toLowerCase()).not.toContain("vbscript:");
+    expect(frag.textContent).toContain("phish");
+    expect(frag.textContent).toContain("raw");
+  });
+
+  it("preserves safe relative, hash anchor, and mailto links without target=_blank", () => {
+    const input = [
+      "[Guide](/docs/guide)",
+      "[Section](#section-1)",
+      "[Email](mailto:test@example.com)",
+      '<a href="/docs/raw" target="_blank" rel="opener">Raw Guide</a>',
+    ].join("\n\n");
+
+    const html = renderMarkdown(input);
+    const frag = parseHtml(html);
+    const links = Array.from(frag.querySelectorAll("a"));
+
+    expect(links).toHaveLength(4);
+    expect(links.map((a) => a.getAttribute("href"))).toEqual([
+      "/docs/guide",
+      "#section-1",
+      "mailto:test@example.com",
+      "/docs/raw",
+    ]);
+
+    for (const anchor of links) {
+      expect(anchor.hasAttribute("target")).toBe(false);
+      expect(anchor.hasAttribute("rel")).toBe(false);
+    }
+  });
+});

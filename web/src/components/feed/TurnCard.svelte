@@ -11,6 +11,7 @@
   import type { Stream, StreamEvent } from "../../gen/client.js";
   import type { XRayTurn } from "../../lib/xray.js";
   import Badge from "../ui/Badge.svelte";
+  import MarkdownBody from "../ui/MarkdownBody.svelte";
   import StreamFeed from "./StreamFeed.svelte";
   import ToolCallRow from "./ToolCallRow.svelte";
 
@@ -138,12 +139,15 @@
   <!-- Assistant message(s) -->
   {#each turn.assistantMessages as msg (msg.id)}
     <div class="px-1">
-      <div class="whitespace-pre-wrap break-words text-[13px] leading-relaxed text-text-primary">
-        {msg.text}
-        {#if msg.streaming}
-          <span class="ml-1 inline-block h-3 w-1.5 animate-pulse bg-accent align-middle"></span>
-        {/if}
-      </div>
+      {#if msg.text}
+        <MarkdownBody content={msg.text} />
+      {/if}
+      {#if msg.streaming}
+        <span
+          aria-label="Streaming response"
+          class="{msg.text ? 'mt-1' : ''} inline-block h-3 w-1.5 animate-pulse bg-accent align-middle"
+        ></span>
+      {/if}
     </div>
   {/each}
 

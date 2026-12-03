@@ -36,4 +36,10 @@ export default tseslint.config(
       "no-undef": "off",
     },
   },
+  {
+    files: ["**/MarkdownBody.svelte"],
+    rules: {
+      "svelte/no-at-html-tags": "off",
+    },
+  },
 );
