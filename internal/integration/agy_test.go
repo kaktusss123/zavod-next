@@ -19,7 +19,7 @@ import (
 	"github.com/kaktusss123/zavod-next/internal/transport"
 )
 
-func TestListNodesIncludesAgyWhenCLIIsUnavailable(t *testing.T) {
+func TestListNodesIncludesHarnessesWhenCLIsAreUnavailable(t *testing.T) {
 	dir := t.TempDir()
 	st, err := store.Open(t.Context(), filepath.Join(dir, "test.sqlite"))
 	if err != nil {
@@ -61,8 +61,9 @@ func TestListNodesIncludesAgyWhenCLIIsUnavailable(t *testing.T) {
 		t.Fatalf("GET /api/nodes status=%d body=%s err=%v", status, raw, err)
 	}
 	caps := nodes.Nodes[0].Capabilities
-	if len(caps) != 2 || caps[0].Harness != "agy" || caps[1].Harness != "codex" ||
-		len(caps[0].Models) != 0 || !caps[0].SupportsNativeResume || len(caps[1].Models) == 0 {
+	if len(caps) != 3 || caps[0].Harness != "agy" || caps[1].Harness != "codex" || caps[2].Harness != "pi" ||
+		len(caps[0].Models) != 0 || !caps[0].SupportsNativeResume || len(caps[1].Models) == 0 ||
+		len(caps[2].Models) != 0 || !caps[2].SupportsNativeResume || caps[2].SupportsSubagents {
 		t.Fatalf("unexpected capabilities %+v", caps)
 	}
 }
