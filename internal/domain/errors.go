@@ -32,6 +32,9 @@ var (
 	// before the spawned CLI process finished attaching.
 	ErrLaunchSuperseded = errors.New("launch superseded")
 
+	// ErrNativeSessionNotFound identifies a missing persisted session in the CLI.
+	ErrNativeSessionNotFound = errors.New("native session not found")
+
 	// ErrQueuePaused indicates the session input queue is currently paused.
 	ErrQueuePaused = errors.New("queue paused")
 

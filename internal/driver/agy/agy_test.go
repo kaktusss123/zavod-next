@@ -1,0 +1,482 @@
+package agy
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"os"
+	"path/filepath"
+	"reflect"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/kaktusss123/zavod-next/internal/domain"
+	"github.com/kaktusss123/zavod-next/internal/driver/transport"
+)
+
+func TestMain(m *testing.M) {
+	transport.MaybeRunWatchdog()
+	os.Exit(m.Run())
+}
+
+type fakeFrame struct {
+	ID     json.RawMessage `json:"id"`
+	Method string          `json:"method"`
+	Params json.RawMessage `json:"params"`
+	Result json.RawMessage `json:"result"`
+}
+
+const fakeMeta = `{
+	"sessionId":"native-1",
+	"configOptions":[
+		{"id":"model","currentValue":"flash","options":[{"value":"flash","name":"Flash"},{"options":[{"value":"pro","name":"Pro"}]}]},
+		{"id":"thought_level","currentValue":"low","options":[{"value":"low"},{"value":"off"}]},
+		{"id":"mode","currentValue":"default","options":[{"value":"auto"}]}
+	],
+	"models":{"currentModelId":"flash-low","availableModels":[
+		{"modelId":"flash-high"},{"modelId":"flash-low"},{"modelId":"pro-high"},{"modelId":"pro-medium"}]},
+	"modes":{"currentModeId":"default","availableModes":[{"id":"default"},{"id":"accept-edits"},{"id":"auto"},{"id":"plan"}]}
+}`
+
+func TestACPHelper(t *testing.T) {
+	mode := os.Getenv("AGY_FAKE_MODE")
+	if mode == "" {
+		return
+	}
+	out := json.NewEncoder(os.Stdout)
+	var argv []string
+	if sep := slices.Index(os.Args, "--"); sep >= 0 {
+		argv = os.Args[sep+1:]
+	}
+	argvJSON, err := json.Marshal(argv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(os.Getenv("AGY_FAKE_LOG")+".args", argvJSON, 0600); err != nil {
+		t.Fatal(err)
+	}
+	log, err := os.OpenFile(os.Getenv("AGY_FAKE_LOG"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = log.Close() }()
+	write := func(frame map[string]any) {
+		t.Helper()
+		frame["jsonrpc"] = "2.0"
+		if err := out.Encode(frame); err != nil {
+			t.Fatal(err)
+		}
+	}
+	reply := func(id json.RawMessage, result any) {
+		write(map[string]any{"id": id, "result": result})
+	}
+	fail := func(id json.RawMessage, code int, message string) {
+		write(map[string]any{"id": id, "error": map[string]any{"code": code, "message": message}})
+	}
+	update := func(fields map[string]any) {
+		write(map[string]any{"method": "session/update", "params": map[string]any{"sessionId": "native-1", "update": fields}})
+	}
+	chunk := func(kind, text string) {
+		update(map[string]any{"sessionUpdate": kind, "content": map[string]string{"type": "text", "text": text}})
+	}
+	var outstanding json.RawMessage
+	sc := bufio.NewScanner(os.Stdin)
+	sc.Buffer(make([]byte, 4096), transport.DefaultMaxFrameBytes)
+	for sc.Scan() {
+		if _, err := log.Write(append(slices.Clone(sc.Bytes()), '\n')); err != nil {
+			t.Fatal(err)
+		}
+		var inbound fakeFrame
+		if err := json.Unmarshal(sc.Bytes(), &inbound); err != nil {
+			t.Fatal(err)
+		}
+		switch inbound.Method {
+		case "initialize":
+			if mode == "slow" {
+				time.Sleep(100 * time.Millisecond)
+			}
+			reply(inbound.ID, map[string]int{"protocolVersion": 1})
+		case "session/new":
+			if mode == "auth" {
+				fail(inbound.ID, -32000, "Authentication required")
+			} else {
+				reply(inbound.ID, json.RawMessage(fakeMeta))
+				if mode == "stalled-stdin" {
+					time.Sleep(10 * time.Second)
+				}
+			}
+		case "session/load":
+			var params sessionOpenParams
+			if err := json.Unmarshal(inbound.Params, &params); err != nil {
+				t.Fatal(err)
+			}
+			if params.SessionID != "native-1" {
+				fail(inbound.ID, -32002, "Session not found: "+params.SessionID)
+			} else {
+				chunk("agent_message_chunk", "replayed text")
+				reply(inbound.ID, struct{}{})
+			}
+		case "session/set_config_option":
+			reply(inbound.ID, struct{}{})
+		case "session/set_mode", "session/close":
+			reply(inbound.ID, struct{}{})
+		case "session/prompt":
+			var params promptParams
+			if err := json.Unmarshal(inbound.Params, &params); err != nil || len(params.Prompt) == 0 {
+				t.Fatalf("invalid prompt: %s (%v)", inbound.Params, err)
+			}
+			switch params.Prompt[0].Text {
+			case "hold":
+				outstanding = inbound.ID
+				chunk("agent_thought_chunk", "Thinking")
+				update(map[string]any{"sessionUpdate": "tool_call", "toolCallId": "call", "status": "in_progress", "_meta": map[string]string{"toolName": "run_command"}})
+				update(map[string]any{"sessionUpdate": "tool_call_update", "toolCallId": "call", "status": "completed", "rawOutput": map[string]string{"stdout": strings.Repeat("x", maxToolOutputBytes+1)}})
+				chunk("agent_message_chunk", "Answer")
+				update(map[string]any{"sessionUpdate": "usage_update", "used": 16384, "size": 32768, "usage": map[string]int{"inputTokens": 21, "cachedReadTokens": 4}})
+			case "permission":
+				outstanding = inbound.ID
+				write(map[string]any{"id": "p1", "method": permissionMethod, "params": map[string]any{
+					"sessionId": "native-1", "toolCall": map[string]string{"title": "Run a command"},
+					"options": []map[string]string{
+						{"optionId": "option-A", "name": "Allow once", "kind": "allow_once"},
+						{"optionId": "option-B", "name": "Deny once", "kind": "reject_once"},
+						{"optionId": "option-forever", "name": "Always allow", "kind": "allow_always"},
+					},
+				}})
+			case "elicitation", "elicitation-unsupported":
+				outstanding = inbound.ID
+				kind := "form"
+				if params.Prompt[0].Text == "elicitation-unsupported" {
+					kind = "url"
+				}
+				write(map[string]any{"id": 99, "method": elicitationMethod, "params": map[string]any{
+					"sessionId": "native-1", "mode": kind, "message": "Choose a name",
+					"requestedSchema": json.RawMessage(`{"type":"object","properties":{"name":{"type":"string"}},"required":["name"]}`),
+				}})
+			case "child":
+				update(map[string]any{"sessionUpdate": "tool_call", "toolCallId": "invoke", "status": "in_progress", "_meta": map[string]string{"toolName": "invoke_subagent"}})
+				update(map[string]any{"sessionUpdate": "tool_call_update", "toolCallId": "invoke", "status": "completed", "content": []map[string]any{
+					{"type": "content", "content": map[string]string{"type": "text", "text": "Created the following subagent:\n{\"conversationId\":\"child-1\"}"}},
+				}})
+				chunk("agent_message_chunk", "Root stayed available")
+				reply(inbound.ID, map[string]string{"stopReason": "end_turn"})
+			case "exit":
+				os.Exit(11)
+			case "error":
+				fail(inbound.ID, -32000, "prompt rejected")
+			default:
+				chunk("agent_message_chunk", "Done")
+				reply(inbound.ID, map[string]any{"stopReason": "end_turn", "usage": map[string]int{"inputTokens": 15, "outputTokens": 6}})
+			}
+		case "session/cancel":
+			if outstanding == nil || len(inbound.ID) != 0 {
+				t.Fatal("expected cancellation notification for active prompt")
+			}
+			reply(outstanding, map[string]any{"stopReason": "cancelled", "usage": map[string]int{"outputTokens": 9}})
+			outstanding = nil
+		case "":
+			if outstanding == nil {
+				t.Fatal("unexpected response to inactive request")
+			}
+			chunk("agent_message_chunk", string(inbound.Result))
+			reply(outstanding, map[string]string{"stopReason": "end_turn"})
+			outstanding = nil
+		default:
+			t.Fatalf("unexpected method %q", inbound.Method)
+		}
+	}
+	if err := sc.Err(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func shellQuote(value string) string {
+	return "'" + strings.ReplaceAll(value, "'", "'\"'\"'") + "'"
+}
+
+func fakeConfig(t *testing.T, mode string) (Config, string) {
+	t.Helper()
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "agy")
+	log := filepath.Join(dir, "frames.jsonl")
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	script := "#!/bin/sh\nAGY_FAKE_MODE=" + shellQuote(mode) + " AGY_FAKE_LOG=" + shellQuote(log) +
+		" exec " + shellQuote(exe) + " -test.run=^TestACPHelper$ -- \"$@\"\n"
+	if err := os.WriteFile(path, []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+	return Config{BinaryPath: path, AppDataDir: dir, CloseGrace: 25 * time.Millisecond, ModelListTimeout: 3 * time.Second}, log
+}
+
+func readFrames(t *testing.T, log string) []fakeFrame {
+	t.Helper()
+	f, err := os.Open(log)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = f.Close() }()
+	decoder := json.NewDecoder(f)
+	var frames []fakeFrame
+	for {
+		var frame fakeFrame
+		if err := decoder.Decode(&frame); errors.Is(err, io.EOF) {
+			return frames
+		} else if err != nil {
+			t.Fatal(err)
+		}
+		frames = append(frames, frame)
+	}
+}
+
+func wantMethods(t *testing.T, log string, expected ...string) []fakeFrame {
+	t.Helper()
+	frames := readFrames(t, log)
+	var methods []string
+	for _, frame := range frames {
+		methods = append(methods, frame.Method)
+	}
+	if !slices.Equal(methods, expected) {
+		t.Fatalf("methods %v, want %v", methods, expected)
+	}
+	return frames
+}
+
+func checkCatalog(t *testing.T, d *Driver) {
+	t.Helper()
+	caps, err := d.Capabilities(t.Context())
+	want := []domain.ModelInfo{
+		{ID: "flash", DisplayName: "Flash", ThinkingLevels: []string{"off", "low"}},
+		{ID: "pro", DisplayName: "Pro", ThinkingLevels: []string{"medium", "high"}},
+	}
+	if err != nil || !reflect.DeepEqual(caps.Models, want) ||
+		!slices.Equal(caps.PermissionModes, []string{"default", "accept-edits", "auto", "plan"}) ||
+		!caps.SupportsNativeResume || !caps.SupportsThinking || !caps.SupportsSubagents || caps.SupportsSteer ||
+		caps.DialogAnswerMode != domain.DialogAckModeWrittenToStdin {
+		t.Fatalf("unexpected capabilities %+v (%v)", caps, err)
+	}
+	// The driver keeps independent cached slices.
+	caps.Models[0].ThinkingLevels[0] = "mutated"
+	caps.PermissionModes[0] = "mutated"
+}
+
+func TestCapabilitiesConcurrentCache(t *testing.T) {
+	cfg, log := fakeConfig(t, "slow")
+	driver := New(cfg)
+	var wg sync.WaitGroup
+	for range 8 {
+		wg.Go(func() {
+			caps, err := driver.Capabilities(t.Context())
+			if err != nil || len(caps.Models) != 2 {
+				t.Errorf("unexpected capabilities %+v (%v)", caps, err)
+			}
+		})
+	}
+	wg.Wait()
+	checkCatalog(t, driver)
+	checkCatalog(t, driver)
+	frames := wantMethods(t, log, "initialize", "session/new", "session/close")
+	var init map[string]any
+	if err := json.Unmarshal(frames[0].Params, &init); err != nil {
+		t.Fatal(err)
+	}
+	expected := map[string]any{
+		"fs": map[string]any{"readTextFile": false, "writeTextFile": false}, "terminal": false,
+		"elicitation": map[string]any{"form": map[string]any{}},
+	}
+	if init["protocolVersion"] != float64(1) || !reflect.DeepEqual(init["clientCapabilities"], expected) {
+		t.Fatalf("unexpected handshake: %+v", init)
+	}
+	var fresh sessionOpenParams
+	if err := json.Unmarshal(frames[1].Params, &fresh); err != nil || fresh.Cwd == "" || fresh.MCPServers == nil || len(fresh.MCPServers) != 0 {
+		t.Fatalf("unexpected probe session params %+v (%v)", fresh, err)
+	}
+	if _, err := os.Stat(fresh.Cwd); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("probe directory not removed: %v", err)
+	}
+	driver.catalogCache.expires = time.Now().Add(-time.Second)
+	checkCatalog(t, driver)
+	wantMethods(t, log, "initialize", "session/new", "session/close", "initialize", "session/new", "session/close")
+}
+
+func TestCapabilitiesFallbackAndCooldown(t *testing.T) {
+	t.Run("auth", func(t *testing.T) {
+		cfg, log := fakeConfig(t, "auth")
+		d := New(cfg)
+		for range 2 {
+			caps, err := d.Capabilities(t.Context())
+			if err != nil || len(caps.Models) != 0 || !slices.Contains(caps.PermissionModes, "plan") {
+				t.Fatalf("unexpected fallback %+v (%v)", caps, err)
+			}
+		}
+		wantMethods(t, log, "initialize", "session/new")
+		d.catalogCache.expires = time.Now().Add(-time.Second)
+		_, _ = d.Capabilities(t.Context())
+		wantMethods(t, log, "initialize", "session/new", "initialize", "session/new")
+		_, err := d.Start(t.Context(), domain.LaunchSpec{WorkspaceDir: t.TempDir()}, nil, nil)
+		if err == nil || !strings.Contains(err.Error(), "Authentication required") {
+			t.Fatalf("launch must surface auth error: %v", err)
+		}
+	})
+	t.Run("missing binary", func(t *testing.T) {
+		d := New(Config{BinaryPath: filepath.Join(t.TempDir(), "missing"), CloseGrace: 25 * time.Millisecond})
+		caps, err := d.Capabilities(t.Context())
+		if err != nil || len(caps.Models) != 0 || caps.Harness != HarnessName {
+			t.Fatalf("unexpected fallback %+v (%v)", caps, err)
+		}
+		_, err = d.Start(t.Context(), domain.LaunchSpec{WorkspaceDir: t.TempDir()}, nil, nil)
+		if err == nil || !strings.Contains(err.Error(), "start CLI") {
+			t.Fatalf("launch must surface exec error: %v", err)
+		}
+	})
+	t.Run("cancelled probe", func(t *testing.T) {
+		cfg, log := fakeConfig(t, "slow")
+		d := New(cfg)
+		ctx, cancel := context.WithCancel(t.Context())
+		finished := make(chan struct{})
+		go func() {
+			defer close(finished)
+			_, _ = d.Capabilities(ctx)
+		}()
+		deadline := time.Now().Add(2 * time.Second)
+		for len(readFrames(t, log)) == 0 && time.Now().Before(deadline) {
+			time.Sleep(time.Millisecond)
+		}
+		cancel()
+		<-finished
+		wantMethods(t, log, "initialize")
+		checkCatalog(t, d)
+		wantMethods(t, log, "initialize", "initialize", "session/new", "session/close")
+	})
+}
+
+func TestCatalogLegacyModelsAndModes(t *testing.T) {
+	var metadata sessionMetadata
+	if err := json.Unmarshal([]byte(`{
+		"models":{"currentModelId":"flash-low","availableModels":[
+			{"modelId":"flash-low","name":"Flash (Low)"},{"modelId":"flash-high","name":"Flash (High)"},
+			{"modelId":"standalone-low","name":"Standalone"}]},
+		"configOptions":[{"id":"mode","options":[{"options":[{"value":"auto"},{"value":"plan"}]}]}]
+	}`), &metadata); err != nil {
+		t.Fatal(err)
+	}
+	result := metadata.catalog()
+	if !reflect.DeepEqual(result.models, []domain.ModelInfo{
+		{ID: "flash", DisplayName: "Flash", ThinkingLevels: []string{"low", "high"}},
+		{ID: "standalone-low", DisplayName: "Standalone"},
+	}) || !slices.Equal(result.modes, []string{"auto", "plan"}) {
+		t.Fatalf("unexpected legacy catalog %+v", result)
+	}
+}
+
+type testSink struct {
+	events  chan domain.NewStreamEvent
+	streams chan domain.Stream
+	dialogs chan domain.Dialog
+	exits   chan error
+	openErr error
+}
+
+func recordingSink() *testSink {
+	return &testSink{
+		events: make(chan domain.NewStreamEvent, 32), streams: make(chan domain.Stream, 8),
+		dialogs: make(chan domain.Dialog, 8), exits: make(chan error, 1),
+	}
+}
+
+func (s *testSink) OnEvent(_ context.Context, event domain.NewStreamEvent) error {
+	s.events <- event
+	return nil
+}
+func (s *testSink) OnStreamUpsert(_ context.Context, stream domain.Stream) error {
+	s.streams <- stream
+	return nil
+}
+func (s *testSink) OnDialogOpen(_ context.Context, dialog domain.Dialog) error {
+	if s.openErr != nil {
+		return s.openErr
+	}
+	s.dialogs <- dialog
+	return nil
+}
+func (*testSink) OnDialogCancel(context.Context, string) error { return nil }
+func (s *testSink) OnProcessExit(_ context.Context, _ int64, err error) {
+	s.exits <- err
+}
+
+func receive[T any](t *testing.T, ch <-chan T) T {
+	t.Helper()
+	select {
+	case value := <-ch:
+		return value
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for ACP test event")
+		var zero T
+		return zero
+	}
+}
+
+func startSession(t *testing.T, driver *Driver, spec domain.LaunchSpec, sink *testSink) domain.DriverSession {
+	t.Helper()
+	if spec.SessionID == "" {
+		spec.SessionID = "test-session"
+	}
+	if spec.WorkspaceDir == "" {
+		spec.WorkspaceDir = t.TempDir()
+	}
+	session, err := driver.Start(t.Context(), spec, nil, sink)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		if err := session.Close(ctx); err != nil {
+			t.Errorf("close ACP session: %v", err)
+		}
+	})
+	root := receive(t, sink.streams)
+	if root.ID != "root" || root.Harness != HarnessName || root.Role != domain.StreamRoleRoot {
+		t.Fatalf("unexpected root stream %+v", root)
+	}
+	return session
+}
+
+func send(t *testing.T, session domain.DriverSession, ctx context.Context, turn, text string) {
+	t.Helper()
+	state := session.SendInput(ctx, domain.TurnInput{TurnID: turn, Text: text}, domain.DeliveryGuard{})
+	if state.State != domain.DeliveryStateDelivered || state.Err != nil {
+		t.Fatalf("prompt was not delivered: %+v", state)
+	}
+}
+
+func terminal(t *testing.T, sink *testSink, turnID string) (domain.TurnEventPayload, []domain.NewStreamEvent) {
+	t.Helper()
+	var events []domain.NewStreamEvent
+	for {
+		ev := receive(t, sink.events)
+		events = append(events, ev)
+		if ev.TurnID == turnID && ev.Kind == domain.StreamEventKindTurn {
+			var payload domain.TurnEventPayload
+			if err := json.Unmarshal(ev.PayloadJSON, &payload); err != nil {
+				t.Fatal(err)
+			}
+			if payload.Status != domain.TurnStatusStarted {
+				return payload, events
+			}
+		}
+	}
+}

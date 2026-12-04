@@ -6,6 +6,7 @@ import (
 	"sort"
 
 	"github.com/kaktusss123/zavod-next/internal/domain"
+	"github.com/kaktusss123/zavod-next/internal/driver/agy"
 	"github.com/kaktusss123/zavod-next/internal/driver/codex"
 )
 
@@ -27,9 +28,9 @@ func NewRegistry(drivers ...domain.HarnessDriver) *Registry {
 	return reg
 }
 
-// NewDefaultRegistry creates a Registry preloaded with the Codex driver.
-func NewDefaultRegistry(codexCfg codex.Config) *Registry {
-	return NewRegistry(codex.New(codexCfg))
+// NewDefaultRegistry creates a Registry with the built-in harnesses.
+func NewDefaultRegistry(codexCfg codex.Config, agyCfg agy.Config) *Registry {
+	return NewRegistry(codex.New(codexCfg), agy.New(agyCfg))
 }
 
 // Get returns the HarnessDriver registered under harness name, or domain.ErrNotFound.
