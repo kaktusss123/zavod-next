@@ -265,6 +265,18 @@ func wantMethods(t *testing.T, log string, expected ...string) []fakeFrame {
 	return frames
 }
 
+func wantACPArgs(t *testing.T, log string, expected ...string) {
+	t.Helper()
+	raw, err := os.ReadFile(log + ".args")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var args []string
+	if err := json.Unmarshal(raw, &args); err != nil || !slices.Equal(args, expected) {
+		t.Fatalf("ACP args %v, want %v (%v)", args, expected, err)
+	}
+}
+
 func checkCatalog(t *testing.T, d *Driver) {
 	t.Helper()
 	caps, err := d.Capabilities(t.Context())
@@ -299,6 +311,7 @@ func TestCapabilitiesConcurrentCache(t *testing.T) {
 	checkCatalog(t, driver)
 	checkCatalog(t, driver)
 	frames := wantMethods(t, log, "initialize", "session/new", "session/close")
+	wantACPArgs(t, log, "acp")
 	var init map[string]any
 	if err := json.Unmarshal(frames[0].Params, &init); err != nil {
 		t.Fatal(err)

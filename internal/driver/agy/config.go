@@ -14,7 +14,9 @@ const HarnessName = "agy"
 
 // Config configures the Antigravity CLI ACP driver.
 type Config struct {
-	BinaryPath               string
+	BinaryPath string
+	// AppDataDir selects the passive journal observer's root directory.
+	// When empty, the observer uses ANTIGRAVITY_APP_DATA_DIR or the CLI's default location.
 	AppDataDir               string
 	InitTimeout              time.Duration
 	ModelListCacheTTL        time.Duration
@@ -57,7 +59,7 @@ func (c Config) withDefaults() Config {
 	return c
 }
 
-func (c Config) appDataOverride() string {
+func (c Config) journalDirectory() string {
 	dir := strings.TrimSpace(c.AppDataDir)
 	if dir == "" {
 		dir = strings.TrimSpace(os.Getenv("ANTIGRAVITY_APP_DATA_DIR"))
@@ -66,13 +68,7 @@ func (c Config) appDataOverride() string {
 		if abs, err := filepath.Abs(dir); err == nil {
 			return abs
 		}
-	}
-	return dir
-}
-
-func journalDirectory(override string) string {
-	if override != "" {
-		return override
+		return dir
 	}
 	home, err := os.UserHomeDir()
 	if err != nil {

@@ -62,11 +62,8 @@ func newSessionParams(cwd, sessionID string) sessionOpenParams {
 	return sessionOpenParams{SessionID: sessionID, Cwd: cwd, MCPServers: []any{}}
 }
 
-func (d *Driver) startTransport(ctx context.Context, cwd, appData string, projects []domain.ProjectRef, s *Session, onSpawned func(domain.RuntimeLease) error) (*transport.JsonRpcStdioTransport, error) {
+func (d *Driver) startTransport(ctx context.Context, cwd string, projects []domain.ProjectRef, s *Session, onSpawned func(domain.RuntimeLease) error) (*transport.JsonRpcStdioTransport, error) {
 	args := []string{"acp"}
-	if appData != "" {
-		args = append(args, "--app-data-dir", appData)
-	}
 	seen := map[string]bool{filepath.Clean(cwd): true}
 	if abs, err := filepath.Abs(cwd); err == nil {
 		seen[abs] = true
@@ -113,9 +110,8 @@ func (d *Driver) Start(ctx context.Context, spec domain.LaunchSpec, onSpawned fu
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	appData := d.cfg.appDataOverride()
-	s := newSession(d.cfg, spec, sink, journalDirectory(appData))
-	tr, err := d.startTransport(ctx, spec.WorkspaceDir, appData, spec.Projects, s, onSpawned)
+	s := newSession(d.cfg, spec, sink, d.cfg.journalDirectory())
+	tr, err := d.startTransport(ctx, spec.WorkspaceDir, spec.Projects, s, onSpawned)
 	if tr != nil {
 		s.tr.Store(tr)
 	}

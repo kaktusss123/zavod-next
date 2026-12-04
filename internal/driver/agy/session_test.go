@@ -290,27 +290,33 @@ func TestJournalObservationDegradesWithoutBreakingPrompt(t *testing.T) {
 			`{"type":"TOOL_RESULT","call_id":"child-tool","content":"file content"}` + "\n"
 		journalEnd = `{"type":"PLANNER_RESPONSE","response":"child answer"}` + "\n"
 	)
-	for _, mode := range []string{"valid", "trusted-prefix", "missing", "malformed", "partial", "symlink", "parent-symlink", "large"} {
+	for _, mode := range []string{"valid", "env", "trusted-prefix", "missing", "malformed", "partial", "symlink", "parent-symlink", "large"} {
 		t.Run(mode, func(t *testing.T) {
-			cfg, _ := fakeConfig(t, "normal")
+			cfg, log := fakeConfig(t, "normal")
+			appDataDir := cfg.AppDataDir
+			if mode == "env" {
+				t.Setenv("ANTIGRAVITY_APP_DATA_DIR", appDataDir)
+				cfg.AppDataDir = ""
+			}
 			if mode == "trusted-prefix" {
 				alias := filepath.Join(t.TempDir(), "system-alias")
-				if err := os.Symlink(cfg.AppDataDir, alias); err != nil {
+				if err := os.Symlink(appDataDir, alias); err != nil {
 					t.Fatal(err)
 				}
-				cfg.AppDataDir = filepath.Join(alias, "app")
+				appDataDir = filepath.Join(alias, "app")
+				cfg.AppDataDir = appDataDir
 			}
-			brain := filepath.Join(cfg.AppDataDir, "brain")
+			brain := filepath.Join(appDataDir, "brain")
 			dir := filepath.Join(brain, "child-1", ".system_generated", "logs")
 			journal := filepath.Join(dir, "transcript.jsonl")
 			if err := os.MkdirAll(dir, 0700); err != nil {
 				t.Fatal(err)
 			}
 			switch mode {
-			case "valid", "trusted-prefix", "malformed", "partial":
+			case "valid", "env", "trusted-prefix", "malformed", "partial":
 				content := journalStart
 				switch mode {
-				case "valid", "trusted-prefix":
+				case "valid", "env", "trusted-prefix":
 					content += journalEnd
 				case "malformed":
 					content += "bad-json\n" + journalEnd
@@ -329,7 +335,7 @@ func TestJournalObservationDegradesWithoutBreakingPrompt(t *testing.T) {
 					t.Fatal(err)
 				}
 			case "parent-symlink":
-				target := filepath.Join(cfg.AppDataDir, "real-brain")
+				target := filepath.Join(appDataDir, "real-brain")
 				if err := os.WriteFile(journal, []byte(journalEnd), 0600); err != nil {
 					t.Fatal(err)
 				}
@@ -353,6 +359,7 @@ func TestJournalObservationDegradesWithoutBreakingPrompt(t *testing.T) {
 			}
 			sink := recordingSink()
 			session := startSession(t, New(cfg), domain.LaunchSpec{}, sink)
+			wantACPArgs(t, log, "acp")
 			send(t, session, t.Context(), "root-turn", "child")
 			stream := receive(t, sink.streams)
 			if stream.Role != domain.StreamRoleSubagent || stream.ParentStreamID != "root" || stream.ParentToolCallID != "invoke" {
@@ -392,7 +399,7 @@ func TestJournalObservationDegradesWithoutBreakingPrompt(t *testing.T) {
 			if rootEnd != domain.TurnStatusCompleted || !rootTool {
 				t.Fatalf("root session affected by journal: %s, linked=%v", rootEnd, rootTool)
 			}
-			if mode == "valid" || mode == "trusted-prefix" {
+			if mode == "valid" || mode == "env" || mode == "trusted-prefix" {
 				if childEnd != domain.TurnStatusCompleted || !childText || !childThinking || !childTool {
 					t.Fatalf("journal missing events: terminal=%s text=%v thinking=%v tool=%v", childEnd, childText, childThinking, childTool)
 				}
@@ -646,16 +653,7 @@ func TestStartUsesDistinctAdditionalProjects(t *testing.T) {
 			{CanonicalPath: canonical}, {CanonicalPath: alias}, {CanonicalPath: project}, {CanonicalPath: project + "/."},
 		},
 	}, sink)
-	raw, err := os.ReadFile(log + ".args")
-	if err != nil {
-		t.Fatal(err)
-	}
-	var args []string
-	if err := json.Unmarshal(raw, &args); err != nil || !slices.Equal(args, []string{
-		"acp", "--app-data-dir", cfg.AppDataDir, "--add-dir", project,
-	}) {
-		t.Fatalf("unexpected ACP args: %v (%v)", args, err)
-	}
+	wantACPArgs(t, log, "acp", "--add-dir", project)
 }
 
 func TestStopTurnReleasesPromptWriterOnStalledStdin(t *testing.T) {
