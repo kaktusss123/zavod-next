@@ -690,3 +690,179 @@ func TestStopTurnReleasesPromptWriterOnStalledStdin(t *testing.T) {
 		t.Fatalf("unexpected partial-frame terminal %+v", failed)
 	}
 }
+
+func TestSteerRejectsIdleAndDialog(t *testing.T) {
+	cfg, log := fakeConfig(t, "normal")
+	sink := recordingSink()
+	session := startSession(t, New(cfg), domain.LaunchSpec{}, sink)
+	input := domain.TurnInput{TurnID: "turn", Text: "steer"}
+	checkSteerRejection(t, session.Steer(t.Context(), input, domain.DeliveryGuard{}), "no_active_turn", domain.ErrConflict)
+
+	send(t, session, t.Context(), "turn", "permission")
+	dialog := receive(t, sink.dialogs)
+	checkSteerRejection(t, session.Steer(t.Context(), input, domain.DeliveryGuard{}), "dialog_pending", domain.ErrConflict)
+
+	answer := session.RespondDialog(t.Context(), dialog.RequestID, []byte(`{"decision":"approved"}`), domain.DeliveryGuard{})
+	if answer.State != domain.DeliveryStateDelivered {
+		t.Fatalf("dialog answer: %+v", answer)
+	}
+	terminal(t, sink, "turn")
+	wantMethods(t, log, "initialize", "session/new", "session/prompt", "")
+}
+
+func TestSteerKeepsUpdatesInOneTurn(t *testing.T) {
+	cfg, log := fakeConfig(t, "normal")
+	sink := recordingSink()
+	session := startSession(t, New(cfg), domain.LaunchSpec{}, sink).(*Session)
+	send(t, session, t.Context(), "turn", "steer-primary")
+	if event := receive(t, sink.events); event.Kind != domain.StreamEventKindMessage || event.TurnID != "turn" {
+		t.Fatalf("primary update: %+v", event)
+	}
+
+	steer := domain.TurnInput{TurnID: "turn", Text: "steer-settle-primary", Attachments: []domain.AttachmentRef{{
+		RelativePath: "uploads/image.png", MimeType: "image/png", Data: []byte("PNG"), SizeBytes: 3,
+	}}}
+	guard := domain.DeliveryGuard{WithWriteAttempt: func(func()) error { return domain.ErrForbidden }}
+	checkSteerRejection(t, session.Steer(t.Context(), steer, guard), "forbidden", domain.ErrForbidden)
+	oversize := domain.TurnInput{TurnID: "turn", Text: strings.Repeat("<", 1<<20)}
+	checkSteerRejection(t, session.Steer(t.Context(), oversize, domain.DeliveryGuard{}),
+		domain.DeliveryErrorPayloadTooLarge, domain.ErrPayloadTooLarge)
+
+	ctx, cancel := context.WithCancel(t.Context())
+	outcome := session.Steer(ctx, steer, domain.DeliveryGuard{})
+	cancel()
+	if outcome.State != domain.DeliveryStateDelivered {
+		t.Fatalf("steer prompt: %+v", outcome)
+	}
+	if event := receive(t, sink.events); event.Kind != domain.StreamEventKindThinking || event.TurnID != "turn" {
+		t.Fatalf("steer update: %+v", event)
+	}
+
+	waitForPrimarySettlement(t, session)
+	select {
+	case event := <-sink.events:
+		t.Fatalf("first reply should leave turn open: %+v", event)
+	default:
+	}
+	if _, err := session.tr.Load().Notify(t.Context(), "test/settle", nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	result, events := terminal(t, sink, "turn")
+	if result.Status != domain.TurnStatusCompleted || !reflect.DeepEqual(result.Usage, &domain.TokenUsage{
+		InputTokens: 21, OutputTokens: 9,
+	}) {
+		t.Fatalf("terminal result: %+v", result)
+	}
+	var text string
+	for _, event := range events {
+		if event.TurnID != "turn" {
+			t.Fatalf("update outside steered turn: %+v", event)
+		}
+		if event.Kind == domain.StreamEventKindMessage {
+			var message domain.MessageEventPayload
+			if err := json.Unmarshal(event.PayloadJSON, &message); err != nil {
+				t.Fatal(err)
+			}
+			text += message.Text
+		}
+	}
+	if text != "Response after primary settled" {
+		t.Fatalf("unexpected post-primary updates: %q", text)
+	}
+	if err := session.Close(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if len(sink.events) != 0 {
+		t.Fatalf("unexpected events after terminal: %d", len(sink.events))
+	}
+	frames := wantMethods(t, log, "initialize", "session/new", "session/prompt", "session/prompt", "test/settle")
+	var params promptParams
+	if err := json.Unmarshal(frames[3].Params, &params); err != nil ||
+		params.SessionID != "native-1" || !reflect.DeepEqual(params.Prompt, []contentBlock{
+		{Type: "text", Text: steer.Text},
+		{Type: "image", MIMEType: "image/png", Data: "UE5H"},
+	}) {
+		t.Fatalf("steer frame: %+v (%v)", params, err)
+	}
+}
+
+func TestSteerStopTurn(t *testing.T) {
+	cfg, log := fakeConfig(t, "hold-cancel")
+	sink := recordingSink()
+	session := startSession(t, New(cfg), domain.LaunchSpec{}, sink).(*Session)
+	send(t, session, t.Context(), "turn", "steer-primary")
+	steer := domain.TurnInput{TurnID: "turn", Text: "steer-hold"}
+	if outcome := session.Steer(t.Context(), steer, domain.DeliveryGuard{}); outcome.State != domain.DeliveryStateDelivered {
+		t.Fatalf("steer prompt: %+v", outcome)
+	}
+	if err := session.StopTurn(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	checkSteerRejection(t, session.Steer(t.Context(), steer, domain.DeliveryGuard{}), "turn_stopping", domain.ErrConflict)
+	if _, err := session.tr.Load().Notify(t.Context(), "test/settle", nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	result, _ := terminal(t, sink, "turn")
+	if result.Status != domain.TurnStatusInterrupted {
+		t.Fatalf("terminal result: %+v", result)
+	}
+	if err := session.Close(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if len(sink.events) != 0 {
+		t.Fatalf("unexpected events after terminal: %d", len(sink.events))
+	}
+	wantMethods(t, log, "initialize", "session/new", "session/prompt", "session/prompt", "session/cancel", "test/settle")
+}
+
+func TestSteerSettleTimeoutRetiresTransport(t *testing.T) {
+	cfg, log := fakeConfig(t, "normal")
+	cfg.SteerSettleTimeout = 100 * time.Millisecond
+	sink := recordingSink()
+	session := startSession(t, New(cfg), domain.LaunchSpec{}, sink)
+	send(t, session, t.Context(), "turn", "steer-primary")
+	steer := domain.TurnInput{TurnID: "turn", Text: "steer-settle-primary"}
+	if outcome := session.Steer(t.Context(), steer, domain.DeliveryGuard{}); outcome.State != domain.DeliveryStateDelivered {
+		t.Fatalf("steer prompt: %+v", outcome)
+	}
+	result, _ := terminal(t, sink, "turn")
+	if result.Status != domain.TurnStatusFailed || result.ErrorCode != "agy_steer_timeout" {
+		t.Fatalf("terminal result: %+v", result)
+	}
+	receive(t, sink.exits)
+	checkSteerRejection(t, session.SendInput(t.Context(), domain.TurnInput{TurnID: "later", Text: "next"},
+		domain.DeliveryGuard{}), "transport_closed", transport.ErrTransportClosed)
+	if len(sink.events) != 0 {
+		t.Fatalf("unexpected events after timeout: %d", len(sink.events))
+	}
+	wantMethods(t, log, "initialize", "session/new", "session/prompt", "session/prompt")
+}
+
+func checkSteerRejection(t *testing.T, outcome domain.DeliveryOutcome, code string, err error) {
+	t.Helper()
+	if outcome.State != domain.DeliveryStateNotSent || outcome.ErrorCode != code || !errors.Is(outcome.Err, err) {
+		t.Fatalf("got %+v, want not_sent with %s (%v)", outcome, code, err)
+	}
+}
+
+func waitForPrimarySettlement(t *testing.T, session *Session) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	tick := time.NewTicker(time.Millisecond)
+	defer tick.Stop()
+	for {
+		session.mu.Lock()
+		turn := session.turn
+		settled := turn != nil && turn.primarySettled && turn.promptsInFlight == 1
+		session.mu.Unlock()
+		if settled {
+			return
+		}
+		select {
+		case <-ctx.Done():
+			t.Fatal("primary reply did not settle with a steer pending")
+		case <-tick.C:
+		}
+	}
+}

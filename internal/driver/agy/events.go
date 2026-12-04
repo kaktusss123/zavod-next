@@ -89,6 +89,8 @@ func (s *Session) handleNotification(method string, raw json.RawMessage) {
 	if json.Unmarshal(raw, &params) != nil {
 		return
 	}
+	s.eventMu.Lock()
+	defer s.eventMu.Unlock()
 	update := params.Update
 	s.mu.Lock()
 	turn := s.turn

@@ -136,6 +136,9 @@ type DeliveryGuard struct {
 	// synchronously while that authorization is held. write must make exactly one
 	// nonblocking write attempt. Waiting for the pipe belongs outside this callback.
 	WithWriteAttempt func(write func()) error
+	// OnWriteStart runs under the same authorization when the first bytes
+	// are accepted by stdin. An attempt that writes no bytes does not start the frame.
+	OnWriteStart func()
 }
 
 // DriverEventSink receives canonical runtime events emitted by a DriverSession.

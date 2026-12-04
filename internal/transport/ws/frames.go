@@ -77,8 +77,9 @@ func encodeSessionSnapshot(subID, nodeID string, snap domain.SessionSnapshot) ([
 	if err != nil {
 		return nil, err
 	}
-	var frame api.WSServerFrame
-	if err := frame.FromSessionSnapshotFrame(api.SessionSnapshotFrame{
+	// The concrete frame already has its discriminator. Routing through the
+	// generated union would merge it back into the full history as JSON.
+	return json.Marshal(api.SessionSnapshotFrame{
 		Type:      api.SessionSnapshotFrameTypeSessionSnapshot,
 		SubId:     subID,
 		NodeId:    nodeID,
@@ -86,10 +87,7 @@ func encodeSessionSnapshot(subID, nodeID string, snap domain.SessionSnapshot) ([
 		NodeEpoch: snap.NodeEpoch,
 		Seq:       snap.Seq,
 		State:     state,
-	}); err != nil {
-		return nil, err
-	}
-	return json.Marshal(frame)
+	})
 }
 
 func encodeSessionEvents(subID, nodeID, sessionID, nodeEpoch string, events []domain.StreamEvent) ([]byte, error) {
@@ -101,18 +99,14 @@ func encodeSessionEvents(subID, nodeID, sessionID, nodeEpoch string, events []do
 		}
 		apiEvents = append(apiEvents, converted)
 	}
-	var frame api.WSServerFrame
-	if err := frame.FromSessionEventsFrame(api.SessionEventsFrame{
+	return json.Marshal(api.SessionEventsFrame{
 		Type:      api.SessionEventsFrameTypeSessionEvents,
 		SubId:     subID,
 		NodeId:    nodeID,
 		SessionId: sessionID,
 		NodeEpoch: nodeEpoch,
 		Events:    apiEvents,
-	}); err != nil {
-		return nil, err
-	}
-	return json.Marshal(frame)
+	})
 }
 
 func encodeSessionSubscriptionError(subID, nodeID, sessionID string, code api.ErrorCode) ([]byte, error) {

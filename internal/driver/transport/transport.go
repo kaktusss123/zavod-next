@@ -422,6 +422,9 @@ func (t *JsonRpcStdioTransport) writeFrame(ctx context.Context, frame []byte, gu
 			var writeErr error
 			attemptErr = withWriteAttempt(func() {
 				n, writeErr = unix.Write(int(fd), payload[totalWritten:end])
+				if n > 0 && totalWritten == 0 && guard.OnWriteStart != nil {
+					guard.OnWriteStart()
+				}
 			})
 			if n > 0 {
 				totalWritten += n

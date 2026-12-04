@@ -229,8 +229,8 @@ func TestTwoNodePeerLargeSessionHistory(t *testing.T) {
 			if err := json.Unmarshal(raw, &typ); err != nil {
 				t.Fatal(err)
 			}
-			if typ.Type == "session.resync_required" {
-				t.Fatalf("unexpected resync waiting for %s: %s", wantType, raw)
+			if typ.Type == "session.resync_required" || typ.Type == "session.subscription_error" {
+				t.Fatalf("unexpected subscription failure waiting for %s: %s", wantType, raw)
 			}
 			if typ.Type == wantType {
 				if err := json.Unmarshal(raw, frame); err != nil {

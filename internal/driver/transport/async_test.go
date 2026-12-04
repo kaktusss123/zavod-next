@@ -3,6 +3,7 @@ package transport_test
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -19,18 +20,29 @@ func TestCallAsyncGuardedSeparatesWriteAndResponse(t *testing.T) {
 	defer func() { _ = tr.Close(t.Context()) }()
 
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
-	called := 0
+	checks, attempts, starts := 0, 0, 0
+	authorized := false
 	guard := domain.DeliveryGuard{
-		BeforeWrite: func() error { called++; return nil },
+		BeforeWrite: func() error { checks++; return nil },
 		WithWriteAttempt: func(write func()) error {
+			attempts++
+			authorized = true
 			write()
+			authorized = false
 			return nil
 		},
+		OnWriteStart: func() {
+			if !authorized {
+				t.Error("write start observed outside the guard")
+			}
+			starts++
+		},
 	}
-	call, written, err := tr.CallAsyncGuarded(ctx, "async", nil, guard)
+	call, written, err := tr.CallAsyncGuarded(ctx, "async", strings.Repeat("x", 128<<10), guard)
 	cancel()
-	if !written || err != nil || call == nil || called != 1 {
-		t.Fatalf("unexpected async write: call=%v written=%v err=%v checks=%d", call, written, err, called)
+	if !written || err != nil || call == nil || checks != 1 || attempts < 2 || starts != 1 {
+		t.Fatalf("unexpected async write: call=%v written=%v err=%v checks=%d attempts=%d starts=%d",
+			call, written, err, checks, attempts, starts)
 	}
 	waitCtx, cancelWait := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancelWait()
@@ -39,7 +51,10 @@ func TestCallAsyncGuardedSeparatesWriteAndResponse(t *testing.T) {
 		t.Fatalf("unexpected result %+v", result)
 	}
 
-	block := domain.DeliveryGuard{WithWriteAttempt: func(func()) error { return domain.ErrForbidden }}
+	block := domain.DeliveryGuard{
+		WithWriteAttempt: func(func()) error { return domain.ErrForbidden },
+		OnWriteStart:     func() { t.Error("denied write was started") },
+	}
 	call, written, err = tr.CallAsyncGuarded(t.Context(), "refused", nil, block)
 	if written || call != nil || !errors.Is(err, domain.ErrForbidden) {
 		t.Fatalf("unexpected refusal: call=%v written=%v err=%v", call, written, err)
