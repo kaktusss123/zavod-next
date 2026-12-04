@@ -212,7 +212,7 @@ checksum="$(awk -v file="$asset" '
     END { if (found != 1) exit 1 }
 ' "$scratch/SHA256SUMS")" || fail "Missing or ambiguous checksum for $asset"
 (cd -- "$scratch" && printf '%s\n' "$checksum" | "${checksum_cmd[@]}") || fail "Checksum verification failed for $asset"
-chmod 0755 -- "$scratch/$asset"
+chmod 0755 "$scratch/$asset"
 "$scratch/$asset" version --json | jq -es --arg commit "$wanted" '
     length == 1 and .[0].commit == $commit
 ' >/dev/null || fail "Downloaded binary commit does not match release metadata"

@@ -185,3 +185,28 @@ fi
 assert_commit "$ZAVOD_BIN" "$old_commit"
 [[ "$(cat "$test_root/restarts")" == "$new_commit"$'\n'"$old_commit" ]]
 echo "PASS restored previous binary and restarted after failed health check"
+
+setup_case 0
+cat > "$test_root/commands/uname" <<'EOF'
+#!/usr/bin/env bash
+case "$1" in
+    -s) echo Darwin ;;
+    -m) echo arm64 ;;
+    *) exit 2 ;;
+esac
+EOF
+cat > "$test_root/commands/systemctl" <<'EOF'
+#!/usr/bin/env bash
+touch "$FIXTURE_ROOT/unexpected-systemctl"
+exit 2
+EOF
+chmod +x "$test_root/commands/uname"
+make_binary "$test_root/release/zavod-darwin-arm64" "$new_commit"
+(cd -- "$test_root/release" && shasum -a 256 zavod-darwin-arm64 > SHA256SUMS)
+
+# BSD chmod does not parse options after the mode.
+POSIXLY_CORRECT=1 "$updater"
+assert_commit "$ZAVOD_BIN" "$new_commit"
+assert_commit "$ZAVOD_BIN.prev" "$old_commit"
+[[ ! -e "$test_root/unexpected-systemctl" ]]
+echo "PASS Darwin arm64 installs without systemd"
