@@ -1,0 +1,692 @@
+package agy
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"reflect"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/kaktusss123/zavod-next/internal/domain"
+	"github.com/kaktusss123/zavod-next/internal/driver/transport"
+	"github.com/kaktusss123/zavod-next/internal/process"
+)
+
+func TestStartSendAndCancelActivePrompt(t *testing.T) {
+	cfg, log := fakeConfig(t, "normal")
+	sink := recordingSink()
+	spec := domain.LaunchSpec{ModelID: "pro", ThinkingLevel: "medium", PermissionMode: "auto"}
+	session := startSession(t, New(cfg), spec, sink)
+	if session.NativeSessionID() != "native-1" || session.PID() <= 0 || session.PGID() <= 0 {
+		t.Fatalf("invalid session identity: %q, pid=%d pgid=%d", session.NativeSessionID(), session.PID(), session.PGID())
+	}
+
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	send(t, session, ctx, "held-turn", "hold")
+	cancel()
+	ev := receive(t, sink.events)
+	var thought domain.ThinkingEventPayload
+	if err := json.Unmarshal(ev.PayloadJSON, &thought); err != nil || ev.Kind != domain.StreamEventKindThinking ||
+		ev.TurnID != "held-turn" || thought.Text != "Thinking" || !thought.Delta {
+		t.Fatalf("unexpected thought event %+v (%v)", ev, err)
+	}
+
+	if err := session.StopTurn(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	stopped, events := terminal(t, sink, "held-turn")
+	if stopped.Status != domain.TurnStatusInterrupted || !reflect.DeepEqual(stopped.Usage, &domain.TokenUsage{
+		InputTokens: 21, CacheReadTokens: 4, OutputTokens: 9,
+	}) {
+		t.Fatalf("unexpected cancel result %+v", stopped)
+	}
+	var tools []domain.ToolCallEventPayload
+	var msg domain.MessageEventPayload
+	for _, event := range events {
+		switch event.Kind {
+		case domain.StreamEventKindToolCall:
+			var tool domain.ToolCallEventPayload
+			if err := json.Unmarshal(event.PayloadJSON, &tool); err != nil {
+				t.Fatal(err)
+			}
+			tools = append(tools, tool)
+		case domain.StreamEventKindMessage:
+			if err := json.Unmarshal(event.PayloadJSON, &msg); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if len(tools) != 2 || tools[0].Status != domain.ToolCallStatusRunning || tools[1].Status != domain.ToolCallStatusCompleted ||
+		tools[1].Category != domain.ToolCallCategoryBash || tools[1].Name != "run_command" ||
+		tools[1].ToolCallID != "call" || !tools[1].OutputTruncated || len(tools[1].Output) != maxToolOutputBytes {
+		t.Fatalf("unexpected tool updates (%d)", len(tools))
+	}
+	if msg.Text != "Answer" || msg.Role != "assistant" || !msg.Delta {
+		t.Fatalf("unexpected assistant chunk %+v", msg)
+	}
+	send(t, session, t.Context(), "second", "continue")
+	completed, _ := terminal(t, sink, "second")
+	if completed.Status != domain.TurnStatusCompleted || completed.Usage == nil || completed.Usage.InputTokens != 15 {
+		t.Fatalf("unexpected terminal %+v", completed)
+	}
+	frames := wantMethods(t, log, "initialize", "session/new", "session/set_config_option",
+		"session/set_config_option", "session/set_mode", "session/prompt", "session/cancel", "session/prompt")
+	for idx, fields := range map[int]map[string]string{
+		2: {"sessionId": "native-1", "configId": "model", "value": "pro"},
+		3: {"sessionId": "native-1", "configId": "thought_level", "value": "medium"},
+		4: {"sessionId": "native-1", "modeId": "auto"},
+		6: {"sessionId": "native-1"},
+	} {
+		var params map[string]string
+		if err := json.Unmarshal(frames[idx].Params, &params); err != nil || !reflect.DeepEqual(params, fields) {
+			t.Fatalf("unexpected params for %s: %v (%v)", frames[idx].Method, params, err)
+		}
+	}
+	if len(frames[6].ID) != 0 {
+		t.Fatalf("cancel was a request: %s", frames[6].ID)
+	}
+	for range 2 {
+		if err := session.Close(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	receive(t, sink.exits)
+}
+
+func TestPromptGuardFrameLimitAndAttachments(t *testing.T) {
+	cfg, log := fakeConfig(t, "normal")
+	cfg.MaxFrameBytes = 2500
+	sink := recordingSink()
+	dir := t.TempDir()
+	session := startSession(t, New(cfg), domain.LaunchSpec{WorkspaceDir: dir}, sink)
+	guard := domain.DeliveryGuard{BeforeWrite: func() error { return domain.ErrLaunchSuperseded }}
+	outcome := session.SendInput(t.Context(), domain.TurnInput{Text: "refused"}, guard)
+	if outcome.State != domain.DeliveryStateNotSent || !errors.Is(outcome.Err, domain.ErrLaunchSuperseded) {
+		t.Fatalf("guard refusal %+v", outcome)
+	}
+	guard = domain.DeliveryGuard{WithWriteAttempt: func(write func()) error { return domain.ErrForbidden }}
+	outcome = session.SendInput(t.Context(), domain.TurnInput{Text: "refused again"}, guard)
+	if outcome.State != domain.DeliveryStateNotSent || !errors.Is(outcome.Err, domain.ErrForbidden) {
+		t.Fatalf("guard syscall refusal %+v", outcome)
+	}
+	outcome = session.SendInput(t.Context(), domain.TurnInput{Text: strings.Repeat("<", 500)}, domain.DeliveryGuard{})
+	if outcome.State != domain.DeliveryStateNotSent || !errors.Is(outcome.Err, domain.ErrPayloadTooLarge) {
+		t.Fatalf("oversized prompt %+v", outcome)
+	}
+	image := domain.AttachmentRef{RelativePath: "uploads/image.png", MimeType: "image/png", Data: []byte("PNG"), SizeBytes: 3}
+	file := domain.AttachmentRef{RelativePath: "uploads/report.txt", MimeType: "text/plain"}
+	image.SizeBytes = 2000
+	outcome = session.SendInput(t.Context(), domain.TurnInput{Attachments: []domain.AttachmentRef{image}}, domain.DeliveryGuard{})
+	if outcome.State != domain.DeliveryStateNotSent || !errors.Is(outcome.Err, domain.ErrPayloadTooLarge) {
+		t.Fatalf("oversized image %+v", outcome)
+	}
+	wantMethods(t, log, "initialize", "session/new")
+	image.SizeBytes = 3
+	outcome = session.SendInput(t.Context(), domain.TurnInput{
+		TurnID: "with-attachments", Text: "read the files", Attachments: []domain.AttachmentRef{image, file},
+	}, domain.DeliveryGuard{})
+	if outcome.State != domain.DeliveryStateDelivered {
+		t.Fatalf("attachments were not delivered: %+v", outcome)
+	}
+	terminal(t, sink, "with-attachments")
+	frames := wantMethods(t, log, "initialize", "session/new", "session/prompt")
+	var params promptParams
+	if err := json.Unmarshal(frames[2].Params, &params); err != nil || !reflect.DeepEqual(params.Prompt, []contentBlock{
+		{Type: "text", Text: "read the files"},
+		{Type: "image", MIMEType: "image/png", Data: "UE5H"},
+		{Type: "text", Text: "Attached file: " + filepath.Join(dir, "uploads/report.txt")},
+	}) {
+		t.Fatalf("wrong ACP blocks %+v (%v)", params.Prompt, err)
+	}
+}
+
+func TestOnSpawnedRefusalPrecedesInitializeAndKillsGroup(t *testing.T) {
+	cfg, log := fakeConfig(t, "normal")
+	var lease domain.RuntimeLease
+	session, err := New(cfg).Start(t.Context(), domain.LaunchSpec{
+		SessionID: "owner", LaunchAttemptID: 2, WorkspaceDir: t.TempDir(),
+	}, func(spawned domain.RuntimeLease) error {
+		lease = spawned
+		return domain.ErrLaunchSuperseded
+	}, nil)
+	if session != nil || !errors.Is(err, domain.ErrLaunchSuperseded) ||
+		lease.PGID <= 0 || lease.PID <= 0 || lease.SessionID != "owner" || lease.LaunchAttemptID != 2 {
+		t.Fatalf("unexpected result %+v %+v (%v)", session, lease, err)
+	}
+	if live, err := process.GroupAlive(lease.PGID, 0); err != nil || live {
+		t.Fatalf("refused child group still live: %v (%v)", live, err)
+	}
+	wantMethods(t, log)
+}
+
+func TestResumeAndMissingNativeSession(t *testing.T) {
+	cfg, log := fakeConfig(t, "normal")
+	d := New(cfg)
+	sink := recordingSink()
+	session := startSession(t, d, domain.LaunchSpec{NativeSessionID: "native-1"}, sink)
+	if session.NativeSessionID() != "native-1" {
+		t.Fatalf("unexpected resumed identity %q", session.NativeSessionID())
+	}
+	select {
+	case event := <-sink.events:
+		t.Fatalf("resume replay leaked into durable history: %+v", event)
+	default:
+	}
+	if err := session.Close(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	_, err := d.Start(t.Context(), domain.LaunchSpec{
+		NativeSessionID: "unknown", WorkspaceDir: t.TempDir(), AllowMissingNativeSession: true,
+	}, nil, nil)
+	if !errors.Is(err, domain.ErrNativeSessionNotFound) {
+		t.Fatalf("missing native session was not classified: %v", err)
+	}
+	wantMethods(t, log, "initialize", "session/load", "initialize", "session/load")
+}
+
+func TestPromptFailureAndTransportExitSettleTurn(t *testing.T) {
+	for _, input := range []string{"error", "exit"} {
+		t.Run(input, func(t *testing.T) {
+			cfg, _ := fakeConfig(t, "normal")
+			sink := recordingSink()
+			session := startSession(t, New(cfg), domain.LaunchSpec{}, sink)
+			send(t, session, t.Context(), "failed-turn", input)
+			failed, _ := terminal(t, sink, "failed-turn")
+			if failed.Status != domain.TurnStatusFailed || failed.ErrorMessage == "" {
+				t.Fatalf("unexpected failed result %+v", failed)
+			}
+			if input == "exit" {
+				if err := receive(t, sink.exits); err == nil {
+					t.Fatal("expected process exit failure")
+				}
+			}
+		})
+	}
+}
+
+func TestPermissionAndElicitationDialogs(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		prompt    string
+		kind      string
+		answer    string
+		native    string
+		openError bool
+	}{
+		{"approve", "permission", "confirm", `{"decision":"approved"}`, `{"outcome":{"outcome":"selected","optionId":"option-A"}}`, false},
+		{"reject", "permission", "confirm", `{"decision":"denied"}`, `{"outcome":{"outcome":"selected","optionId":"option-B"}}`, false},
+		{"always", "permission", "confirm", `{"decision":"Always allow"}`, `{"outcome":{"outcome":"selected","optionId":"option-forever"}}`, false},
+		{"cancel", "permission", "confirm", `{"decision":"cancel"}`, `{"outcome":{"outcome":"cancelled"}}`, false},
+		{"sink refuses", "permission", "", "", `{"outcome":{"outcome":"cancelled"}}`, true},
+		{"permission missing name", "permission-missing-name", "", "", `{"outcome":{"outcome":"cancelled"}}`, false},
+		{"permission blank name", "permission-blank-name", "", "", `{"outcome":{"outcome":"cancelled"}}`, false},
+		{"permission wrong name type", "permission-wrong-name-type", "", "", `{"outcome":{"outcome":"cancelled"}}`, false},
+		{"form", "elicitation", domain.DialogKindMCPElicitation, `{"action":"accept","content":{"name":"yes"}}`, `{"action":"accept","content":{"name":"yes"}}`, false},
+		{"form sink refuses", "elicitation", "", "", `{"action":"cancel"}`, true},
+		{"url unsupported", "elicitation-unsupported", "", "", `{"action":"cancel"}`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg, log := fakeConfig(t, "normal")
+			sink := recordingSink()
+			if tc.openError {
+				sink.openErr = domain.ErrLaunchSuperseded
+			}
+			session := startSession(t, New(cfg), domain.LaunchSpec{}, sink)
+			send(t, session, t.Context(), "dialog-turn", tc.prompt)
+			if tc.kind != "" {
+				dialog := receive(t, sink.dialogs)
+				if dialog.Kind != tc.kind || dialog.StreamID != "root" {
+					t.Fatalf("unexpected dialog %+v", dialog)
+				}
+				if tc.kind == "confirm" {
+					var params struct {
+						Decisions []string `json:"availableDecisions"`
+					}
+					if err := json.Unmarshal(dialog.PayloadJSON, &params); err != nil || !slices.Equal(params.Decisions, []string{
+						"approved", "denied", "Always allow", "cancel",
+					}) {
+						t.Fatalf("invalid confirm decisions: %+v (%v)", params, err)
+					}
+				}
+				result := session.RespondDialog(t.Context(), dialog.RequestID, []byte(`{"decision":"unavailable"}`), domain.DeliveryGuard{})
+				if result.State != domain.DeliveryStateNotSent || !errors.Is(result.Err, domain.ErrBadRequest) {
+					t.Fatalf("invalid dialog answer result %+v", result)
+				}
+				guard := domain.DeliveryGuard{WithWriteAttempt: func(func()) error { return domain.ErrForbidden }}
+				result = session.RespondDialog(t.Context(), dialog.RequestID, []byte(tc.answer), guard)
+				if result.State != domain.DeliveryStateNotSent || !errors.Is(result.Err, domain.ErrForbidden) {
+					t.Fatalf("guard-refused dialog response %+v", result)
+				}
+				result = session.RespondDialog(t.Context(), dialog.RequestID, []byte(tc.answer), domain.DeliveryGuard{})
+				if result.State != domain.DeliveryStateDelivered || result.Err != nil {
+					t.Fatalf("valid dialog response %+v", result)
+				}
+			}
+			end, _ := terminal(t, sink, "dialog-turn")
+			if end.Status != domain.TurnStatusCompleted {
+				t.Fatalf("unexpected terminal %+v", end)
+			}
+			if tc.kind == "" && len(sink.dialogs) != 0 {
+				t.Fatal("refused dialog was opened")
+			}
+			frames := wantMethods(t, log, "initialize", "session/new", "session/prompt", "")
+			if string(frames[3].Result) != tc.native {
+				t.Fatalf("wrong ACP dialog response %s, want %s", frames[3].Result, tc.native)
+			}
+		})
+	}
+}
+
+func TestJournalObservationDegradesWithoutBreakingPrompt(t *testing.T) {
+	const (
+		journalStart = `{"type":"USER_INPUT","content":"child request"}` + "\n" +
+			`{"type":"PLANNER_RESPONSE","thinking":"child thinking","tool_calls":[{"id":"child-tool","name":"read_file","args":{"path":"README.md"}}]}` + "\n" +
+			`{"type":"TOOL_RESULT","call_id":"child-tool","content":"file content"}` + "\n"
+		journalEnd = `{"type":"PLANNER_RESPONSE","response":"child answer"}` + "\n"
+	)
+	for _, mode := range []string{"valid", "env", "trusted-prefix", "missing", "malformed", "partial", "symlink", "parent-symlink", "large"} {
+		t.Run(mode, func(t *testing.T) {
+			cfg, log := fakeConfig(t, "normal")
+			appDataDir := cfg.AppDataDir
+			if mode == "env" {
+				t.Setenv("ANTIGRAVITY_APP_DATA_DIR", appDataDir)
+				cfg.AppDataDir = ""
+			}
+			if mode == "trusted-prefix" {
+				alias := filepath.Join(t.TempDir(), "system-alias")
+				if err := os.Symlink(appDataDir, alias); err != nil {
+					t.Fatal(err)
+				}
+				appDataDir = filepath.Join(alias, "app")
+				cfg.AppDataDir = appDataDir
+			}
+			brain := filepath.Join(appDataDir, "brain")
+			dir := filepath.Join(brain, "child-1", ".system_generated", "logs")
+			journal := filepath.Join(dir, "transcript.jsonl")
+			if err := os.MkdirAll(dir, 0700); err != nil {
+				t.Fatal(err)
+			}
+			switch mode {
+			case "valid", "env", "trusted-prefix", "malformed", "partial":
+				content := journalStart
+				switch mode {
+				case "valid", "env", "trusted-prefix":
+					content += journalEnd
+				case "malformed":
+					content += "bad-json\n" + journalEnd
+				case "partial":
+					content += `{"type":`
+				}
+				if err := os.WriteFile(journal, []byte(content), 0600); err != nil {
+					t.Fatal(err)
+				}
+			case "symlink":
+				external := filepath.Join(t.TempDir(), "outside.jsonl")
+				if err := os.WriteFile(external, []byte(journalEnd), 0600); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Symlink(external, journal); err != nil {
+					t.Fatal(err)
+				}
+			case "parent-symlink":
+				target := filepath.Join(appDataDir, "real-brain")
+				if err := os.WriteFile(journal, []byte(journalEnd), 0600); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Rename(brain, target); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Symlink(target, brain); err != nil {
+					t.Fatal(err)
+				}
+			case "large":
+				f, err := os.Create(journal)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := f.Truncate(maxJournalBytes + 1); err != nil {
+					t.Fatal(err)
+				}
+				if err := f.Close(); err != nil {
+					t.Fatal(err)
+				}
+			}
+			sink := recordingSink()
+			session := startSession(t, New(cfg), domain.LaunchSpec{}, sink)
+			wantACPArgs(t, log, "acp")
+			send(t, session, t.Context(), "root-turn", "child")
+			stream := receive(t, sink.streams)
+			if stream.Role != domain.StreamRoleSubagent || stream.ParentStreamID != "root" || stream.ParentToolCallID != "invoke" {
+				t.Fatalf("invalid child stream %+v", stream)
+			}
+			var rootEnd, childEnd domain.TurnStatus
+			var childText, childThinking, childTool, rootTool bool
+			for rootEnd == "" || childEnd == "" {
+				event := receive(t, sink.events)
+				switch event.Kind {
+				case domain.StreamEventKindTurn:
+					var state domain.TurnEventPayload
+					if err := json.Unmarshal(event.PayloadJSON, &state); err != nil {
+						t.Fatal(err)
+					}
+					if state.Status == domain.TurnStatusStarted {
+						continue
+					}
+					if event.StreamID == "root" {
+						rootEnd = state.Status
+					} else if event.StreamID == stream.ID {
+						childEnd = state.Status
+					}
+				case domain.StreamEventKindThinking:
+					childThinking = event.StreamID == stream.ID
+				case domain.StreamEventKindToolCall:
+					var tool domain.ToolCallEventPayload
+					if err := json.Unmarshal(event.PayloadJSON, &tool); err != nil {
+						t.Fatal(err)
+					}
+					childTool = childTool || event.StreamID == stream.ID && tool.Output == "file content"
+					rootTool = rootTool || event.StreamID == "root" && tool.ChildStreamID == stream.ID
+				case domain.StreamEventKindMessage:
+					childText = childText || event.StreamID == stream.ID && strings.Contains(string(event.PayloadJSON), "child answer")
+				}
+			}
+			if rootEnd != domain.TurnStatusCompleted || !rootTool {
+				t.Fatalf("root session affected by journal: %s, linked=%v", rootEnd, rootTool)
+			}
+			if mode == "valid" || mode == "env" || mode == "trusted-prefix" {
+				if childEnd != domain.TurnStatusCompleted || !childText || !childThinking || !childTool {
+					t.Fatalf("journal missing events: terminal=%s text=%v thinking=%v tool=%v", childEnd, childText, childThinking, childTool)
+				}
+			} else if childEnd != domain.TurnStatusInterrupted || childText {
+				t.Fatalf("invalid journal was consumed: terminal=%s childText=%v", childEnd, childText)
+			}
+			send(t, session, t.Context(), "after-child", "still available")
+			end, _ := terminal(t, sink, "after-child")
+			if end.Status != domain.TurnStatusCompleted {
+				t.Fatalf("root session unavailable after journal: %+v", end)
+			}
+		})
+	}
+}
+
+func TestJournalFollowsLateTranscriptThroughLaterChildTurns(t *testing.T) {
+	cfg, _ := fakeConfig(t, "normal")
+	dir := filepath.Join(cfg.AppDataDir, "brain", "child-1", ".system_generated", "logs")
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	journal := filepath.Join(dir, "transcript.jsonl")
+	sink := recordingSink()
+	session := startSession(t, New(cfg), domain.LaunchSpec{}, sink)
+	send(t, session, t.Context(), "root-turn", "child")
+	stream := receive(t, sink.streams)
+	select {
+	case <-time.After(150 * time.Millisecond):
+	}
+	const first = `{"type":"USER_INPUT","content":"first task"}
+{"type":"PLANNER_RESPONSE","tool_calls":[{"id":"read","name":"read_file","step_index":11},{"id":"search","name":"search_files","step_index":12}]}
+{"type":"TOOL_RESULT","call_id":"read","call_step_index":12,"content":"conflicting"}
+{"type":"TOOL_RESULT","tool_step_index":404,"content":"unmatched"}
+{"type":"TOOL_RESULT","tool_step_index":12,"content":"search result"}
+{"type":"TOOL_RESULT","call_id":"read","call_step_index":11,"content":"read result"}
+{"type":"PLANNER_RESPONSE","response":"first answer"}
+`
+	if err := os.WriteFile(journal, []byte(first), 0600); err != nil {
+		t.Fatal(err)
+	}
+	observeTurn := func(wantMessages []string) (string, map[string]string) {
+		t.Helper()
+		var turnID string
+		var messages []string
+		results := make(map[string]string)
+		for {
+			event := receive(t, sink.events)
+			if event.StreamID != stream.ID {
+				continue
+			}
+			if event.Kind == domain.StreamEventKindTurn {
+				var turn domain.TurnEventPayload
+				if err := json.Unmarshal(event.PayloadJSON, &turn); err != nil {
+					t.Fatal(err)
+				}
+				switch turn.Status {
+				case domain.TurnStatusStarted:
+					if turnID != "" || event.TurnID == "" {
+						t.Fatalf("unexpected start for child turn: %+v", event)
+					}
+					turnID = event.TurnID
+				case domain.TurnStatusCompleted:
+					if turnID == "" || event.TurnID != turnID || !slices.Equal(messages, wantMessages) {
+						t.Fatalf("unexpected completed child turn %q, messages %v, want %v", event.TurnID, messages, wantMessages)
+					}
+					return turnID, results
+				default:
+					t.Fatalf("unexpected child turn status %+v", turn)
+				}
+			}
+			if turnID == "" || event.TurnID != turnID {
+				t.Fatalf("child event outside its turn: %+v", event)
+			}
+			switch event.Kind {
+			case domain.StreamEventKindMessage:
+				var msg domain.MessageEventPayload
+				if err := json.Unmarshal(event.PayloadJSON, &msg); err != nil {
+					t.Fatal(err)
+				}
+				messages = append(messages, msg.Text)
+			case domain.StreamEventKindToolCall:
+				var tool domain.ToolCallEventPayload
+				if err := json.Unmarshal(event.PayloadJSON, &tool); err != nil {
+					t.Fatal(err)
+				}
+				if tool.Status == domain.ToolCallStatusCompleted {
+					results[tool.ToolCallID] = tool.Output
+				}
+			}
+		}
+	}
+	firstTurn, results := observeTurn([]string{"first task", "first answer"})
+	if want := map[string]string{"search": "search result", "read": "read result"}; !reflect.DeepEqual(results, want) {
+		t.Fatalf("mismatched child tool results: got %v, want %v", results, want)
+	}
+	const later = `{"type":"SYSTEM_MESSAGE","source":"SYSTEM","content":"<SYSTEM_MESSAGE>\n[Message] sender=parent content=next task\n</SYSTEM_MESSAGE>"}
+{"type":"PLANNER_RESPONSE","response":"later answer"}
+`
+	f, err := os.OpenFile(journal, os.O_APPEND|os.O_WRONLY, 0600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, writeErr := f.WriteString(later)
+	if err := errors.Join(writeErr, f.Close()); err != nil {
+		t.Fatal(err)
+	}
+	laterTurn, _ := observeTurn([]string{"next task", "later answer"})
+	if laterTurn == firstTurn {
+		t.Fatalf("reused child turn ID %q", laterTurn)
+	}
+}
+
+func TestToolOutputUTF8Bound(t *testing.T) {
+	text := strings.Repeat("x", maxToolOutputBytes-1) + "ж"
+	var tool toolSnapshot
+	out, _ := json.Marshal(text)
+	tool.apply(toolUpdate{ID: "x", RawOutput: out, Status: "completed"}, nil)
+	if len(tool.payload.Output) != maxToolOutputBytes-1 || !tool.payload.OutputTruncated {
+		t.Fatal("output was truncated mid-rune")
+	}
+}
+
+func TestCapabilitiesOverrideAvoidsProcess(t *testing.T) {
+	cfg, log := fakeConfig(t, "auth")
+	disabled := false
+	cfg.EnableJournalObserver = &disabled
+	cfg.Models = []domain.ModelInfo{{ID: "fake"}}
+	caps, err := New(cfg).Capabilities(t.Context())
+	if err != nil || caps.SupportsSubagents || len(caps.Models) != 1 || caps.Models[0].ID != "fake" {
+		t.Fatalf("unexpected override %+v (%v)", caps, err)
+	}
+	wantMethods(t, log)
+}
+
+func TestRuntimeCloseCancelsIdleJournal(t *testing.T) {
+	cfg, _ := fakeConfig(t, "normal")
+	dir := filepath.Join(cfg.AppDataDir, "brain", "child-1", ".system_generated", "logs")
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "transcript.jsonl"), []byte("{}\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	sink := recordingSink()
+	session := startSession(t, New(cfg), domain.LaunchSpec{}, sink)
+	send(t, session, t.Context(), "root-turn", "child")
+	receive(t, sink.streams)
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	if err := session.Close(ctx); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestCloseWaitsForTerminalEventAndHonorsContext(t *testing.T) {
+	cfg, _ := fakeConfig(t, "normal")
+	sink := recordingSink()
+	terminalCalled := make(chan struct{})
+	releaseTerminal := make(chan struct{})
+	var releaseTerminalOnce sync.Once
+	release := func() { releaseTerminalOnce.Do(func() { close(releaseTerminal) }) }
+	defer release()
+	sink.beforeEvent = func(ctx context.Context, event domain.NewStreamEvent) {
+		if event.Kind == domain.StreamEventKindTurn {
+			close(terminalCalled)
+			select {
+			case <-releaseTerminal:
+			case <-ctx.Done():
+			}
+		}
+	}
+	exitCalled := make(chan struct{})
+	releaseExit := make(chan struct{})
+	defer close(releaseExit)
+	sink.beforeExit = func() {
+		close(exitCalled)
+		<-releaseExit
+	}
+	session := startSession(t, New(cfg), domain.LaunchSpec{}, sink)
+	send(t, session, t.Context(), "closing-turn", "hold")
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	result := make(chan error, 1)
+	go func() { result <- session.Close(ctx) }()
+	receive(t, session.(*Session).tr.Load().Done())
+	receive(t, terminalCalled)
+	select {
+	case err := <-result:
+		t.Fatalf("close returned while the terminal event was blocked: %v", err)
+	case <-time.After(50 * time.Millisecond):
+	}
+	cancel()
+	if err := receive(t, result); !errors.Is(err, context.Canceled) {
+		t.Fatalf("close did not honor cancellation: %v", err)
+	}
+	release()
+	receive(t, exitCalled)
+	retryCtx, retryCancel := context.WithTimeout(t.Context(), time.Second)
+	defer retryCancel()
+	if err := session.Close(retryCtx); err != nil {
+		t.Fatalf("close waited on process exit callback: %v", err)
+	}
+	end, _ := terminal(t, sink, "closing-turn")
+	if end.Status != domain.TurnStatusFailed {
+		t.Fatalf("unexpected terminal event after transport closed: %+v", end)
+	}
+}
+
+func TestAgyFrameBudgetUsesTransportEncoder(t *testing.T) {
+	const id = "some-session"
+	block := contentBlock{Type: "image", MIMEType: "image/png", Data: "UE5H"}
+	params := promptParams{SessionID: id, Prompt: []contentBlock{{Type: "text", Text: "<&"}, block}}
+	size, err := transport.RequestFrameSize(promptMethod, params)
+	if err != nil {
+		t.Fatal(err)
+	}
+	input := domain.TurnInput{Text: "<&", Attachments: []domain.AttachmentRef{{
+		RelativePath: "uploads/image.png", MimeType: "image/png", SizeBytes: 3, Data: []byte("PNG"),
+	}}}
+	if _, err := buildPrompt(size, id, t.TempDir(), input); err != nil {
+		t.Fatalf("valid bounded frame rejected: %v", err)
+	}
+	if _, err := buildPrompt(size-1, id, t.TempDir(), input); !errors.Is(err, domain.ErrPayloadTooLarge) {
+		t.Fatalf("invalid frame limit error: %v", err)
+	}
+}
+
+func TestStartUsesDistinctAdditionalProjects(t *testing.T) {
+	cfg, log := fakeConfig(t, "normal")
+	parent := t.TempDir()
+	realWorkspace := filepath.Join(parent, "workspace")
+	alias := filepath.Join(parent, "workspace-link")
+	if err := os.Mkdir(realWorkspace, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(realWorkspace, alias); err != nil {
+		t.Fatal(err)
+	}
+	canonical, err := filepath.EvalSymlinks(realWorkspace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	project := filepath.Join(parent, "extra")
+	if err := os.Mkdir(project, 0700); err != nil {
+		t.Fatal(err)
+	}
+	sink := recordingSink()
+	startSession(t, New(cfg), domain.LaunchSpec{
+		WorkspaceDir: alias,
+		Projects: []domain.ProjectRef{
+			{CanonicalPath: canonical}, {CanonicalPath: alias}, {CanonicalPath: project}, {CanonicalPath: project + "/."},
+		},
+	}, sink)
+	wantACPArgs(t, log, "acp", "--add-dir", project)
+}
+
+func TestStopTurnReleasesPromptWriterOnStalledStdin(t *testing.T) {
+	cfg, _ := fakeConfig(t, "stalled-stdin")
+	cfg.InterruptTimeout = 2 * time.Second
+	sink := recordingSink()
+	session := startSession(t, New(cfg), domain.LaunchSpec{}, sink)
+	began := make(chan struct{}, 1)
+	outcome := make(chan domain.DeliveryOutcome, 1)
+	go func() {
+		outcome <- session.SendInput(t.Context(), domain.TurnInput{
+			TurnID: "blocked-on-pipe", Text: strings.Repeat("x", 1<<20),
+		}, domain.DeliveryGuard{WithWriteAttempt: func(write func()) error {
+			write()
+			select {
+			case began <- struct{}{}:
+			default:
+			}
+			return nil
+		}})
+	}()
+	receive(t, began)
+	stopCtx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	if err := session.StopTurn(stopCtx); err != nil && !errors.Is(err, transport.ErrTransportClosed) {
+		t.Fatalf("cancel waited on a stalled prompt: %v", err)
+	}
+	res := receive(t, outcome)
+	if res.State != domain.DeliveryStateUncertain || !errors.Is(res.Err, context.Canceled) {
+		t.Fatalf("unexpected interrupted write %+v", res)
+	}
+	failed, _ := terminal(t, sink, "blocked-on-pipe")
+	if failed.Status != domain.TurnStatusFailed {
+		t.Fatalf("unexpected partial-frame terminal %+v", failed)
+	}
+}

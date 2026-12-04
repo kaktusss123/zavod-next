@@ -1,0 +1,312 @@
+package agy
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"os"
+	"slices"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/kaktusss123/zavod-next/internal/domain"
+)
+
+type optionValue struct {
+	Value   string        `json:"value"`
+	Name    string        `json:"name"`
+	Options []optionValue `json:"options"`
+}
+
+type configOption struct {
+	ID           string        `json:"id"`
+	Category     string        `json:"category"`
+	CurrentValue string        `json:"currentValue"`
+	Options      []optionValue `json:"options"`
+}
+
+type sessionMetadata struct {
+	SessionID     string            `json:"sessionId"`
+	ConfigOptions []json.RawMessage `json:"configOptions"`
+	Models        struct {
+		CurrentModelID  string `json:"currentModelId"`
+		AvailableModels []struct {
+			ID   string `json:"modelId"`
+			Name string `json:"name"`
+		} `json:"availableModels"`
+	} `json:"models"`
+	Modes struct {
+		CurrentModeID  string `json:"currentModeId"`
+		AvailableModes []struct {
+			ID string `json:"id"`
+		} `json:"availableModes"`
+	} `json:"modes"`
+}
+
+type sessionOptions struct {
+	model   configOption
+	thought configOption
+	mode    configOption
+}
+
+func (m sessionMetadata) options() sessionOptions {
+	var options sessionOptions
+	for _, raw := range m.ConfigOptions {
+		var option configOption
+		if err := json.Unmarshal(raw, &option); err != nil {
+			// Other ACP config options can have non-string values.
+			continue
+		}
+		switch {
+		case option.ID == "model" || option.Category == "model":
+			options.model = option
+		case option.ID == "thought_level" || option.Category == "thought_level":
+			options.thought = option
+		case option.ID == "mode" || option.Category == "mode":
+			options.mode = option
+		}
+	}
+	return options
+}
+
+func flattenOptions(options []optionValue) []optionValue {
+	var values []optionValue
+	for _, option := range options {
+		if len(option.Options) > 0 {
+			values = append(values, flattenOptions(option.Options)...)
+		} else if option.Value != "" {
+			values = append(values, option)
+		}
+	}
+	return values
+}
+
+var orderedEfforts = []string{"off", "minimal", "low", "medium", "high", "xhigh", "max"}
+
+func splitModelEffort(id string) (string, string) {
+	i := strings.LastIndexByte(id, '-')
+	if i > 0 && slices.Contains(orderedEfforts, id[i+1:]) {
+		return id[:i], id[i+1:]
+	}
+	return id, ""
+}
+
+func sortEfforts(efforts []string) []string {
+	rank := func(effort string) int {
+		if i := slices.Index(orderedEfforts, effort); i >= 0 {
+			return i
+		}
+		return len(orderedEfforts)
+	}
+	sort.Slice(efforts, func(i, j int) bool {
+		a, b := rank(efforts[i]), rank(efforts[j])
+		if a != b {
+			return a < b
+		}
+		return efforts[i] < efforts[j]
+	})
+	return slices.Compact(efforts)
+}
+
+type catalog struct {
+	models []domain.ModelInfo
+	modes  []string
+}
+
+func (m sessionMetadata) catalog() catalog {
+	opts := m.options()
+	var result catalog
+	ids := make(map[string]bool)
+	addModel := func(id, name string) {
+		if id == "" || ids[id] {
+			return
+		}
+		ids[id] = true
+		if name = strings.TrimSpace(name); name == "" {
+			name = id
+		}
+		result.models = append(result.models, domain.ModelInfo{ID: id, DisplayName: name})
+	}
+
+	variants := make(map[string][]string)
+	direct := make(map[string]bool)
+	for _, model := range m.Models.AvailableModels {
+		base, effort := splitModelEffort(model.ID)
+		if effort == "" {
+			direct[base] = true
+		} else if !slices.Contains(variants[base], effort) {
+			variants[base] = append(variants[base], effort)
+		}
+	}
+	if modelValues := flattenOptions(opts.model.Options); len(modelValues) > 0 {
+		for _, model := range modelValues {
+			addModel(model.Value, model.Name)
+		}
+	} else {
+		for _, model := range m.Models.AvailableModels {
+			base, effort := splitModelEffort(model.ID)
+			if effort != "" && (direct[base] || len(variants[base]) > 1) {
+				if !direct[base] {
+					name := strings.TrimSpace(model.Name)
+					if i := strings.LastIndex(name, " ("); i >= 0 && strings.HasSuffix(name, ")") {
+						name = name[:i]
+					}
+					addModel(base, name)
+				}
+			} else {
+				addModel(model.ID, model.Name)
+			}
+		}
+	}
+
+	current := opts.model.CurrentValue
+	if current == "" {
+		current = m.Models.CurrentModelID
+	}
+	if base, _ := splitModelEffort(current); !ids[current] && ids[base] {
+		current = base
+	}
+	addModel(current, current)
+	for i := range result.models {
+		model := &result.models[i]
+		levels := variants[model.ID]
+		if model.ID == current {
+			if active := flattenOptions(opts.thought.Options); len(active) > 0 {
+				levels = make([]string, 0, len(active))
+				for _, thought := range active {
+					levels = append(levels, thought.Value)
+				}
+			}
+		}
+		model.ThinkingLevels = sortEfforts(levels)
+	}
+
+	addMode := func(id string) {
+		if id != "" && !slices.Contains(result.modes, id) {
+			result.modes = append(result.modes, id)
+		}
+	}
+	for _, mode := range m.Modes.AvailableModes {
+		addMode(mode.ID)
+	}
+	if len(result.modes) == 0 {
+		for _, mode := range flattenOptions(opts.mode.Options) {
+			addMode(mode.Value)
+		}
+	}
+	return result
+}
+
+func (c catalog) clone() catalog {
+	c.models = slices.Clone(c.models)
+	for i := range c.models {
+		c.models[i].ThinkingLevels = slices.Clone(c.models[i].ThinkingLevels)
+	}
+	c.modes = slices.Clone(c.modes)
+	return c
+}
+
+func fallbackCatalog() catalog {
+	return catalog{modes: []string{"default", "accept-edits", "auto", "plan"}}
+}
+
+type catalogFetch struct {
+	done   chan struct{}
+	result catalog
+}
+
+type catalogCache struct {
+	mu       sync.Mutex
+	result   catalog
+	expires  time.Time
+	inflight *catalogFetch
+}
+
+func (d *Driver) resolveCatalog(ctx context.Context) catalog {
+	if d.cfg.Models != nil {
+		catalog := fallbackCatalog()
+		catalog.models = d.cfg.Models
+		return catalog.clone()
+	}
+
+	cache := &d.catalogCache
+	cache.mu.Lock()
+	if time.Now().Before(cache.expires) {
+		result := cache.result.clone()
+		cache.mu.Unlock()
+		return result
+	}
+	if ctx.Err() != nil {
+		cache.mu.Unlock()
+		return fallbackCatalog()
+	}
+	if fetch := cache.inflight; fetch != nil {
+		cache.mu.Unlock()
+		select {
+		case <-fetch.done:
+			return fetch.result.clone()
+		case <-ctx.Done():
+			return fallbackCatalog()
+		}
+	}
+	fetch := &catalogFetch{done: make(chan struct{})}
+	cache.inflight = fetch
+	cache.mu.Unlock()
+
+	result, err := d.fetchCatalog(ctx)
+	ttl := d.cfg.ModelListCacheTTL
+	if err != nil {
+		result = fallbackCatalog()
+		ttl = d.cfg.ModelListFailureCooldown
+	} else if len(result.modes) == 0 {
+		result.modes = fallbackCatalog().modes
+	}
+	cache.mu.Lock()
+	if ctx.Err() == nil {
+		cache.result, cache.expires = result, time.Now().Add(ttl)
+	}
+	cache.inflight = nil
+	fetch.result = result
+	close(fetch.done)
+	cache.mu.Unlock()
+	return result.clone()
+}
+
+func (d *Driver) fetchCatalog(ctx context.Context) (catalog, error) {
+	probeCtx, cancel := context.WithTimeout(ctx, d.cfg.ModelListTimeout)
+	defer cancel()
+
+	cwd, err := os.MkdirTemp("", "zavod-agy-probe-*")
+	if err != nil {
+		return catalog{}, err
+	}
+	defer func() { _ = os.RemoveAll(cwd) }()
+
+	tr, err := d.startTransport(probeCtx, cwd, nil, nil, nil)
+	if tr != nil {
+		defer func() { _ = d.closeTransport(tr) }()
+	}
+	if err != nil {
+		return catalog{}, err
+	}
+	if err := initialize(probeCtx, tr); err != nil {
+		return catalog{}, err
+	}
+	var opened sessionMetadata
+	if err := call(probeCtx, tr, "session/new", newSessionParams(cwd, ""), &opened); err != nil {
+		return catalog{}, err
+	}
+	if opened.SessionID == "" {
+		return catalog{}, fmt.Errorf("agy session/new response missing sessionId")
+	}
+	closeCtx, cancelClose := context.WithTimeout(probeCtx, 2*time.Second)
+	defer cancelClose()
+	_ = call(closeCtx, tr, "session/close", sessionRef{opened.SessionID}, nil)
+	result := opened.catalog()
+	if len(result.models) == 0 {
+		return catalog{}, fmt.Errorf("agy session/new returned no models")
+	}
+	return result, nil
+}

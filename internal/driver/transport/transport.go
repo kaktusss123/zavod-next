@@ -492,30 +492,52 @@ func (t *JsonRpcStdioTransport) Call(ctx context.Context, method string, params 
 
 // CallGuarded sends a JSON-RPC request with write authorization checked for each syscall.
 func (t *JsonRpcStdioTransport) CallGuarded(ctx context.Context, method string, params any, guard domain.DeliveryGuard) CallResult {
+	pending, written, err := t.CallAsyncGuarded(ctx, method, params, guard)
+	if err != nil {
+		return CallResult{Written: written, Err: err}
+	}
+	return pending.Wait(ctx)
+}
+
+// PendingCall is a fully written JSON-RPC request awaiting its response.
+// Wait must be called once to collect the response or release its pending slot.
+type PendingCall struct {
+	transport *JsonRpcStdioTransport
+	idKey     string
+	response  <-chan rpcResponse
+}
+
+// CallAsyncGuarded writes the complete request under guard. The write context
+// applies only to stdin; callers choose the response lifetime when calling Wait.
+// On error, written indicates whether any bytes reached stdin, as in CallGuarded.
+func (t *JsonRpcStdioTransport) CallAsyncGuarded(ctx context.Context, method string, params any, guard domain.DeliveryGuard) (*PendingCall, bool, error) {
 	id := t.nextID.Add(1)
 	idKey := strconv.FormatInt(id, 10)
-
 	raw, err := marshalRequest(id, method, params)
 	if err != nil {
-		return CallResult{Written: false, Err: fmt.Errorf("marshal request %s: %w", method, err)}
+		return nil, false, fmt.Errorf("marshal request %s: %w", method, err)
 	}
 	if len(raw)+1 > t.maxFrameBytes {
-		return CallResult{Written: false, Err: domain.ErrPayloadTooLarge}
+		return nil, false, domain.ErrPayloadTooLarge
 	}
 
 	respCh := make(chan rpcResponse, 1)
 	if !t.registerPending(idKey, respCh) {
-		return CallResult{Written: false, Err: t.closedOrExitErr()}
+		return nil, false, t.closedOrExitErr()
 	}
 
 	written, err := t.writeFrame(ctx, raw, guard)
 	if err != nil {
 		t.removePending(idKey)
-		return CallResult{Written: written, Err: err}
+		return nil, written, err
 	}
+	return &PendingCall{transport: t, idKey: idKey, response: respCh}, true, nil
+}
 
+// Wait receives the correlated response or abandons it when ctx is cancelled.
+func (p *PendingCall) Wait(ctx context.Context) CallResult {
 	select {
-	case resp := <-respCh:
+	case resp := <-p.response:
 		if resp.transportErr != nil {
 			return CallResult{Written: true, Err: resp.transportErr}
 		}
@@ -524,11 +546,8 @@ func (t *JsonRpcStdioTransport) CallGuarded(ctx context.Context, method string, 
 		}
 		return CallResult{Written: true, Result: resp.result}
 	case <-ctx.Done():
-		t.removePending(idKey)
+		p.transport.removePending(p.idKey)
 		return CallResult{Written: true, Err: ctx.Err()}
-	case <-t.doneCh:
-		t.removePending(idKey)
-		return CallResult{Written: true, Err: t.closedOrExitErr()}
 	}
 }
 

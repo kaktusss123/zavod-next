@@ -1,0 +1,78 @@
+package agy
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/kaktusss123/zavod-next/internal/domain"
+	"github.com/kaktusss123/zavod-next/internal/driver/transport"
+)
+
+const HarnessName = "agy"
+
+// Config configures the Antigravity CLI ACP driver.
+type Config struct {
+	BinaryPath string
+	// AppDataDir selects the passive journal observer's root directory.
+	// When empty, the observer uses ANTIGRAVITY_APP_DATA_DIR or the CLI's default location.
+	AppDataDir               string
+	InitTimeout              time.Duration
+	ModelListCacheTTL        time.Duration
+	ModelListFailureCooldown time.Duration
+	ModelListTimeout         time.Duration
+	InterruptTimeout         time.Duration
+	CloseGrace               time.Duration
+	MaxFrameBytes            int
+	// Models, when non-nil, overrides discovery and is safe to use without agy.
+	Models []domain.ModelInfo
+	// EnableJournalObserver defaults to true when nil.
+	EnableJournalObserver *bool
+}
+
+func (c Config) withDefaults() Config {
+	if c.BinaryPath == "" {
+		c.BinaryPath = "agy"
+	}
+	if c.InitTimeout <= 0 {
+		c.InitTimeout = 30 * time.Second
+	}
+	if c.ModelListTimeout <= 0 {
+		c.ModelListTimeout = 15 * time.Second
+	}
+	if c.ModelListCacheTTL <= 0 {
+		c.ModelListCacheTTL = 5 * time.Minute
+	}
+	if c.ModelListFailureCooldown <= 0 {
+		c.ModelListFailureCooldown = 15 * time.Second
+	}
+	if c.InterruptTimeout <= 0 {
+		c.InterruptTimeout = 5 * time.Second
+	}
+	if c.CloseGrace <= 0 {
+		c.CloseGrace = 500 * time.Millisecond
+	}
+	if c.MaxFrameBytes <= 0 {
+		c.MaxFrameBytes = transport.DefaultMaxFrameBytes
+	}
+	return c
+}
+
+func (c Config) journalDirectory() string {
+	dir := strings.TrimSpace(c.AppDataDir)
+	if dir == "" {
+		dir = strings.TrimSpace(os.Getenv("ANTIGRAVITY_APP_DATA_DIR"))
+	}
+	if dir != "" {
+		if abs, err := filepath.Abs(dir); err == nil {
+			return abs
+		}
+		return dir
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return ""
+	}
+	return filepath.Join(home, ".gemini", "antigravity-cli")
+}
