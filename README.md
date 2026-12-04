@@ -4,6 +4,7 @@
 
 ## Документация
 
+- [docs/DEPLOY.md](docs/DEPLOY.md) — релизы, установка на homelab и ручное обновление на macOS.
 - [docs/SPEC.md](docs/SPEC.md) — полная спецификация (принципы разработки, топология, инварианты, стек, модель данных, план Gate 0 → Gate 1 пилота → Gate 2, критерии приёмки).
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — матрица операций, слои Clean Architecture, граф зависимостей, Go-порты (`Store`, `AuthPeerStore`, `EngineService`, `HarnessDriver`, `WorkspaceInspector`) и WS-контракт.
 - [docs/specs/README.md](docs/specs/README.md) — 7 самодостаточных мини-спек (`00`..`06`) с чётким владением файлами и волнами для параллельного запуска в Swarm.

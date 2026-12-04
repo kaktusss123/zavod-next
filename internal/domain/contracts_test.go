@@ -20,6 +20,8 @@ var (
 )
 
 func (*stubStore) NodeMeta(context.Context) (domain.NodeMeta, error) { return domain.NodeMeta{}, nil }
+func (*stubStore) CountActiveSessions(context.Context) (int, error)  { return 0, nil }
+
 func (*stubStore) CreateSession(context.Context, domain.CreateSessionCmd) (domain.CreateSessionResult, error) {
 	return domain.CreateSessionResult{}, nil
 }
@@ -155,6 +157,10 @@ var (
 	_ domain.DriverSession      = (*stubDriverSession)(nil)
 	_ domain.WorkspaceInspector = (*stubWorkspace)(nil)
 )
+
+func (*stubEngine) NodeActivity(context.Context) (domain.NodeActivity, error) {
+	return domain.NodeActivity{}, nil
+}
 
 func (*stubEngine) NodeInfo(context.Context) (domain.NodeInfo, error) { return domain.NodeInfo{}, nil }
 func (*stubEngine) CreateSession(context.Context, domain.CreateSessionCmd) (domain.CreateSessionResult, error) {

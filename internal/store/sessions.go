@@ -13,6 +13,19 @@ import (
 	"github.com/kaktusss123/zavod-next/internal/gen/db"
 )
 
+// CountActiveSessions reads only the local database and the statuses that block an update.
+func (s *Store) CountActiveSessions(ctx context.Context) (int, error) {
+	var count int
+	err := s.readers.QueryRowContext(ctx, `SELECT COUNT(*) FROM sessions
+		WHERE deleted_at IS NULL AND status IN (?, ?, ?)`,
+		domain.SessionStatusRunning, domain.SessionStatusStopping, domain.SessionStatusWaitingInput,
+	).Scan(&count)
+	if err != nil {
+		return 0, fmt.Errorf("count active sessions: %w", err)
+	}
+	return count, nil
+}
+
 func (s *Store) CreateSession(ctx context.Context, cmd domain.CreateSessionCmd) (domain.CreateSessionResult, error) {
 	var res domain.CreateSessionResult
 
