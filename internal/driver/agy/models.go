@@ -2,6 +2,7 @@ package agy
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -28,8 +29,8 @@ type configOption struct {
 }
 
 type sessionMetadata struct {
-	SessionID     string         `json:"sessionId"`
-	ConfigOptions []configOption `json:"configOptions"`
+	SessionID     string            `json:"sessionId"`
+	ConfigOptions []json.RawMessage `json:"configOptions"`
 	Models        struct {
 		CurrentModelID  string `json:"currentModelId"`
 		AvailableModels []struct {
@@ -53,7 +54,12 @@ type sessionOptions struct {
 
 func (m sessionMetadata) options() sessionOptions {
 	var options sessionOptions
-	for _, option := range m.ConfigOptions {
+	for _, raw := range m.ConfigOptions {
+		var option configOption
+		if err := json.Unmarshal(raw, &option); err != nil {
+			// Other ACP config options can have non-string values.
+			continue
+		}
 		switch {
 		case option.ID == "model" || option.Category == "model":
 			options.model = option
@@ -159,9 +165,9 @@ func (m sessionMetadata) catalog() catalog {
 	current := opts.model.CurrentValue
 	if current == "" {
 		current = m.Models.CurrentModelID
-		if base, _ := splitModelEffort(current); ids[base] {
-			current = base
-		}
+	}
+	if base, _ := splitModelEffort(current); !ids[current] && ids[base] {
+		current = base
 	}
 	addModel(current, current)
 	for i := range result.models {

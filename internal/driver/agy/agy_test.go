@@ -36,7 +36,8 @@ const fakeMeta = `{
 	"configOptions":[
 		{"id":"model","currentValue":"flash","options":[{"value":"flash","name":"Flash"},{"options":[{"value":"pro","name":"Pro"}]}]},
 		{"id":"thought_level","currentValue":"low","options":[{"value":"low"},{"value":"off"}]},
-		{"id":"mode","currentValue":"default","options":[{"value":"auto"}]}
+		{"id":"mode","currentValue":"default","options":[{"value":"auto"}]},
+		{"id":"other","currentValue":false}
 	],
 	"models":{"currentModelId":"flash-low","availableModels":[
 		{"modelId":"flash-high"},{"modelId":"flash-low"},{"modelId":"pro-high"},{"modelId":"pro-medium"}]},

@@ -3,7 +3,6 @@ package driver_test
 import (
 	"context"
 	"errors"
-	"path/filepath"
 	"testing"
 
 	"github.com/kaktusss123/zavod-next/internal/domain"
@@ -13,7 +12,7 @@ import (
 )
 
 func TestDefaultRegistry(t *testing.T) {
-	reg := driver.NewDefaultRegistry(codex.Config{Models: codex.DefaultModels()}, agy.Config{BinaryPath: filepath.Join(t.TempDir(), "missing-agy")})
+	reg := driver.NewDefaultRegistry(codex.Config{Models: codex.DefaultModels()}, agy.Config{Models: []domain.ModelInfo{}})
 
 	names := reg.Names()
 	if len(names) != 2 || names[0] != "agy" || names[1] != "codex" {
