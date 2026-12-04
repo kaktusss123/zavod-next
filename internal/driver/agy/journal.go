@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -23,6 +24,7 @@ const (
 	maxJournalRecord    = 1 << 20
 	maxObservedChildren = 128
 	journalPollInterval = 100 * time.Millisecond
+	journalOpenWait     = time.Second
 	journalPartialWait  = time.Second
 )
 
@@ -94,8 +96,9 @@ func findConversationID(raw json.RawMessage, depth int) string {
 	return ""
 }
 
-// openChildJournal rejects symlinks in every directory and the log itself.
-// A FIFO or device cannot block opening because the file is opened nonblocking.
+// openChildJournal pins the configured app data directory. Its trusted path
+// may include system aliases above it, e.g. /var on macOS. O_NOFOLLOW rejects
+// a symlink at the root itself and at every untrusted path component below it.
 func openChildJournal(appDir, childID string) (*os.File, error) {
 	if !validChildID(childID) {
 		return nil, domain.ErrForbidden
@@ -105,16 +108,11 @@ func openChildJournal(appDir, childID string) (*os.File, error) {
 		return nil, err
 	}
 	const dirFlags = unix.O_RDONLY | unix.O_CLOEXEC | unix.O_DIRECTORY | unix.O_NOFOLLOW
-	fd, err := unix.Open("/", dirFlags, 0)
+	fd, err := unix.Open(dir, dirFlags, 0)
 	if err != nil {
 		return nil, err
 	}
-	parts := strings.Split(strings.TrimPrefix(dir, "/"), "/")
-	parts = append(parts, "brain", childID, ".system_generated", "logs")
-	for _, part := range parts {
-		if part == "" {
-			continue
-		}
+	for _, part := range []string{"brain", childID, ".system_generated", "logs"} {
 		next, openErr := unix.Openat(fd, part, dirFlags, 0)
 		_ = unix.Close(fd)
 		if openErr != nil {
@@ -122,6 +120,7 @@ func openChildJournal(appDir, childID string) (*os.File, error) {
 		}
 		fd = next
 	}
+	// Opening a FIFO must not wait for a writer before the regular-file check.
 	logFD, err := unix.Openat(fd, "transcript.jsonl", unix.O_RDONLY|unix.O_NONBLOCK|unix.O_CLOEXEC|unix.O_NOFOLLOW, 0)
 	_ = unix.Close(fd)
 	if err != nil {
@@ -173,33 +172,40 @@ func (s *Session) readChild(ctx context.Context, id string, stream domain.Stream
 	if err := s.sink.OnStreamUpsert(ctx, stream); err != nil {
 		return
 	}
-	child := childJournal{
-		session: s, streamID: stream.ID, turnID: stream.ID + "-turn",
-		tools: make(map[string]toolSnapshot),
-	}
-	child.turn(ctx, domain.TurnStatusStarted, "")
+	child := childJournal{session: s, streamID: stream.ID}
+	child.beginTurn(ctx)
 	err := followChildJournal(ctx, s.journalDir, id, child.apply)
-	if ctx.Err() != nil {
-		return
-	}
-	if err != nil {
+	if err != nil && ctx.Err() == nil {
 		slog.Debug("agy child journal observation ended", "conversationId", id, "err", err)
-		child.turn(ctx, domain.TurnStatusInterrupted, "agy_journal_unavailable")
-		return
+		child.endTurn(ctx, domain.TurnStatusInterrupted, "agy_journal_unavailable")
 	}
-	child.turn(ctx, domain.TurnStatusCompleted, "")
 }
 
-func followChildJournal(ctx context.Context, appDir, id string, consume func(context.Context, []byte) (bool, error)) error {
-	f, err := openChildJournal(appDir, id)
+func awaitChildJournal(ctx context.Context, appDir, id string, tick <-chan time.Time) (*os.File, error) {
+	waitCtx, cancel := context.WithTimeout(ctx, journalOpenWait)
+	defer cancel()
+	for {
+		f, err := openChildJournal(appDir, id)
+		if !errors.Is(err, os.ErrNotExist) {
+			return f, err
+		}
+		select {
+		case <-waitCtx.Done():
+			return nil, err
+		case <-tick:
+		}
+	}
+}
+
+func followChildJournal(ctx context.Context, appDir, id string, consume func(context.Context, []byte) error) error {
+	ticker := time.NewTicker(journalPollInterval)
+	defer ticker.Stop()
+	f, err := awaitChildJournal(ctx, appDir, id, ticker.C)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = f.Close() }()
 	reader := bufio.NewReaderSize(io.LimitReader(f, maxJournalBytes), 64<<10)
-	ticker := time.NewTicker(journalPollInterval)
-	defer ticker.Stop()
-
 	var total int64
 	var partial []byte
 	var partialSince time.Time
@@ -212,8 +218,7 @@ func followChildJournal(ctx context.Context, appDir, id string, consume func(con
 		partial = append(partial, line...)
 		switch {
 		case readErr == nil:
-			done, err := consume(ctx, bytes.TrimSpace(partial))
-			if done || err != nil {
+			if err := consume(ctx, bytes.TrimSpace(partial)); err != nil {
 				return err
 			}
 			partial = partial[:0]
@@ -254,9 +259,14 @@ type childJournal struct {
 	session  *Session
 	streamID string
 	turnID   string
+	turnSeq  int
 	nextID   int
-	tools    map[string]toolSnapshot
-	order    []string
+	tools    []childTool
+}
+
+type childTool struct {
+	snapshot toolSnapshot
+	step     *int
 }
 
 type journalRecord struct {
@@ -271,35 +281,42 @@ type journalRecord struct {
 	CallID     string          `json:"call_id"`
 	ToolCallID string          `json:"tool_call_id"`
 	ACPCallID  string          `json:"toolCallId"`
+	StepIndex  *int            `json:"step_index"`
+	ToolStep   *int            `json:"tool_step_index"`
+	CallStep   *int            `json:"call_step_index"`
 	ToolCalls  []struct {
 		Name       string          `json:"name"`
 		ID         string          `json:"id"`
 		CallID     string          `json:"call_id"`
 		ToolCallID string          `json:"tool_call_id"`
+		StepIndex  *int            `json:"step_index"`
 		Args       json.RawMessage `json:"args"`
 		Arguments  json.RawMessage `json:"arguments"`
 		Input      json.RawMessage `json:"input"`
 	} `json:"tool_calls"`
 }
 
-func (c *childJournal) apply(ctx context.Context, line []byte) (bool, error) {
+func (c *childJournal) apply(ctx context.Context, line []byte) error {
 	if len(line) == 0 {
-		return false, nil
+		return nil
 	}
 	var row journalRecord
 	if line[0] != '{' {
-		return false, fmt.Errorf("journal record is not an object")
+		return fmt.Errorf("journal record is not an object")
 	}
 	if err := json.Unmarshal(line, &row); err != nil {
-		return false, err
+		return err
 	}
 	entryType := strings.ToUpper(row.Type)
 	source := strings.ToUpper(row.Source)
 	switch {
 	case entryType == "USER_INPUT" || entryType == "USER_MESSAGE" || source == "USER":
 		c.message(ctx, "user", rawValue(row.Content))
+	case entryType == "SYSTEM_MESSAGE" && source == "SYSTEM":
+		c.message(ctx, "user", journalDeliveredMessage(rawValue(row.Content)))
 	case entryType == "PLANNER_RESPONSE" || source == "MODEL" && (row.Thinking != "" || row.Response != "" || row.Text != "" || len(row.ToolCalls) != 0):
 		if row.Thinking != "" {
+			c.beginTurn(ctx)
 			c.session.emit(ctx, c.streamID, c.turnID, domain.StreamEventKindThinking, domain.ThinkingEventPayload{
 				Kind: domain.StreamEventKindThinking, Text: row.Thinking, Finished: true,
 			})
@@ -324,33 +341,84 @@ func (c *childJournal) apply(ctx context.Context, line []byte) (bool, error) {
 			}
 			tool := toolSnapshot{}
 			tool.apply(toolUpdate{ID: id, Name: call.Name, Status: "in_progress", RawInput: args}, nil)
-			c.tools[id] = tool
-			c.order = append(c.order, id)
+			step := call.StepIndex
+			if step == nil {
+				step = row.StepIndex
+			}
+			c.beginTurn(ctx)
+			c.tools = append(c.tools, childTool{snapshot: tool, step: step})
 			c.session.emit(ctx, c.streamID, c.turnID, domain.StreamEventKindToolCall, tool.payload)
 		}
-		return text != "" && len(row.ToolCalls) == 0 && len(c.tools) == 0, nil
+		if text != "" && len(row.ToolCalls) == 0 && len(c.tools) == 0 {
+			c.endTurn(ctx, domain.TurnStatusCompleted, "")
+		}
 	case entryType == "TOOL_RESULT" || entryType == "GENERIC" || entryType == "RUN_COMMAND":
 		c.toolResult(ctx, row)
 	}
-	return false, nil
+	return nil
 }
 
-func (c *childJournal) toolResult(ctx context.Context, row journalRecord) {
+// send_message is delivered to the child as a native system envelope with
+// a sender and a content body. Other system notices do not start a child turn.
+func journalDeliveredMessage(content string) string {
+	content = strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(content), "<SYSTEM_MESSAGE>"))
+	header, body, ok := strings.Cut(content, " content=")
+	if !ok || !strings.HasPrefix(header, "[Message] ") || !strings.Contains(header, " sender=") || strings.ContainsRune(header, '\n') {
+		return ""
+	}
+	return strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(body), "</SYSTEM_MESSAGE>"))
+}
+
+func (c *childJournal) resultTool(row journalRecord) int {
 	id := firstText(row.CallID, row.ToolCallID, row.ACPCallID)
-	if id == "" {
-		for len(c.order) > 0 && id == "" {
-			candidate := c.order[0]
-			c.order = c.order[1:]
-			if _, pending := c.tools[candidate]; pending {
-				id = candidate
+	for _, value := range []string{row.CallID, row.ToolCallID, row.ACPCallID} {
+		if value != "" && value != id {
+			return -1
+		}
+	}
+	step := row.ToolStep
+	if step == nil {
+		step = row.CallStep
+	} else if row.CallStep != nil && *step != *row.CallStep {
+		return -1
+	}
+	if id != "" || step != nil {
+		index := -1
+		for i, tool := range c.tools {
+			if id != "" && tool.snapshot.payload.ToolCallID != id {
+				continue
+			}
+			if step != nil && (tool.step == nil || *tool.step != *step) {
+				continue
+			}
+			if index != -1 {
+				return -1
+			}
+			index = i
+		}
+		return index
+	}
+	// A bare step_index can name the result's row instead of its call.
+	if row.StepIndex != nil {
+		for i, tool := range c.tools {
+			if tool.step != nil && *tool.step == *row.StepIndex {
+				return i
 			}
 		}
 	}
-	tool, ok := c.tools[id]
-	if !ok {
+	if len(c.tools) == 0 {
+		return -1
+	}
+	return 0
+}
+
+func (c *childJournal) toolResult(ctx context.Context, row journalRecord) {
+	index := c.resultTool(row)
+	if index == -1 {
 		return
 	}
-	delete(c.tools, id)
+	tool := c.tools[index].snapshot
+	c.tools = slices.Delete(c.tools, index, index+1)
 	status := "completed"
 	switch strings.ToUpper(row.Status) {
 	case "ERROR", "FAILED", "CANCELLED":
@@ -360,15 +428,31 @@ func (c *childJournal) toolResult(ctx context.Context, row journalRecord) {
 	if len(output) == 0 {
 		output = row.Content
 	}
-	tool.apply(toolUpdate{ID: id, Status: status, RawOutput: output}, nil)
+	tool.apply(toolUpdate{ID: tool.payload.ToolCallID, Status: status, RawOutput: output}, nil)
 	c.session.emit(ctx, c.streamID, c.turnID, domain.StreamEventKindToolCall, tool.payload)
 }
 
 func (c *childJournal) message(ctx context.Context, role, text string) {
 	if text != "" {
+		c.beginTurn(ctx)
 		c.session.emit(ctx, c.streamID, c.turnID, domain.StreamEventKindMessage, domain.MessageEventPayload{
 			Kind: domain.StreamEventKindMessage, Role: role, Text: text,
 		})
+	}
+}
+
+func (c *childJournal) beginTurn(ctx context.Context) {
+	if c.turnID == "" {
+		c.turnSeq++
+		c.turnID = fmt.Sprintf("%s-turn-%d", c.streamID, c.turnSeq)
+		c.turn(ctx, domain.TurnStatusStarted, "")
+	}
+}
+
+func (c *childJournal) endTurn(ctx context.Context, status domain.TurnStatus, errorCode string) {
+	if c.turnID != "" {
+		c.turn(ctx, status, errorCode)
+		c.turnID = ""
 	}
 }
 

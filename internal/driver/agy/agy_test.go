@@ -139,12 +139,21 @@ func TestACPHelper(t *testing.T) {
 				update(map[string]any{"sessionUpdate": "tool_call_update", "toolCallId": "call", "status": "completed", "rawOutput": map[string]string{"stdout": strings.Repeat("x", maxToolOutputBytes+1)}})
 				chunk("agent_message_chunk", "Answer")
 				update(map[string]any{"sessionUpdate": "usage_update", "used": 16384, "size": 32768, "usage": map[string]int{"inputTokens": 21, "cachedReadTokens": 4}})
-			case "permission":
+			case "permission", "permission-missing-name", "permission-blank-name", "permission-wrong-name-type":
 				outstanding = inbound.ID
+				option := map[string]any{"optionId": "option-A", "name": "Allow once", "kind": "allow_once"}
+				switch params.Prompt[0].Text {
+				case "permission-missing-name":
+					delete(option, "name")
+				case "permission-blank-name":
+					option["name"] = " \t"
+				case "permission-wrong-name-type":
+					option["name"] = true
+				}
 				write(map[string]any{"id": "p1", "method": permissionMethod, "params": map[string]any{
 					"sessionId": "native-1", "toolCall": map[string]string{"title": "Run a command"},
-					"options": []map[string]string{
-						{"optionId": "option-A", "name": "Allow once", "kind": "allow_once"},
+					"options": []map[string]any{
+						option,
 						{"optionId": "option-B", "name": "Deny once", "kind": "reject_once"},
 						{"optionId": "option-forever", "name": "Always allow", "kind": "allow_always"},
 					},
@@ -362,6 +371,27 @@ func TestCapabilitiesFallbackAndCooldown(t *testing.T) {
 		checkCatalog(t, d)
 		wantMethods(t, log, "initialize", "initialize", "session/new", "session/close")
 	})
+	t.Run("caller deadline", func(t *testing.T) {
+		cfg, _ := fakeConfig(t, "slow")
+		d := New(cfg)
+		ctx, cancel := context.WithTimeout(t.Context(), 40*time.Millisecond)
+		defer cancel()
+		if caps, err := d.Capabilities(ctx); err != nil || len(caps.Models) != 0 {
+			t.Fatalf("unexpected deadline fallback %+v (%v)", caps, err)
+		}
+		checkCatalog(t, d)
+	})
+	t.Run("probe deadline", func(t *testing.T) {
+		cfg, _ := fakeConfig(t, "slow")
+		cfg.ModelListTimeout = 40 * time.Millisecond
+		d := New(cfg)
+		if caps, err := d.Capabilities(t.Context()); err != nil || len(caps.Models) != 0 {
+			t.Fatalf("unexpected deadline fallback %+v (%v)", caps, err)
+		}
+		if !time.Now().Before(d.catalogCache.expires) {
+			t.Fatal("probe timeout did not trigger cooldown")
+		}
+	})
 }
 
 func TestCatalogLegacyModelsAndModes(t *testing.T) {
@@ -384,11 +414,13 @@ func TestCatalogLegacyModelsAndModes(t *testing.T) {
 }
 
 type testSink struct {
-	events  chan domain.NewStreamEvent
-	streams chan domain.Stream
-	dialogs chan domain.Dialog
-	exits   chan error
-	openErr error
+	events      chan domain.NewStreamEvent
+	streams     chan domain.Stream
+	dialogs     chan domain.Dialog
+	exits       chan error
+	openErr     error
+	beforeEvent func(context.Context, domain.NewStreamEvent)
+	beforeExit  func()
 }
 
 func recordingSink() *testSink {
@@ -398,7 +430,10 @@ func recordingSink() *testSink {
 	}
 }
 
-func (s *testSink) OnEvent(_ context.Context, event domain.NewStreamEvent) error {
+func (s *testSink) OnEvent(ctx context.Context, event domain.NewStreamEvent) error {
+	if s.beforeEvent != nil {
+		s.beforeEvent(ctx, event)
+	}
 	s.events <- event
 	return nil
 }
@@ -415,6 +450,9 @@ func (s *testSink) OnDialogOpen(_ context.Context, dialog domain.Dialog) error {
 }
 func (*testSink) OnDialogCancel(context.Context, string) error { return nil }
 func (s *testSink) OnProcessExit(_ context.Context, _ int64, err error) {
+	if s.beforeExit != nil {
+		s.beforeExit()
+	}
 	s.exits <- err
 }
 

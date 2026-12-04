@@ -121,7 +121,7 @@ func (d *Driver) Start(ctx context.Context, spec domain.LaunchSpec, onSpawned fu
 	}
 	close(s.ready)
 	if err != nil {
-		s.cancelJournal()
+		s.beginClose()
 		if tr != nil {
 			return s, err
 		}
@@ -134,7 +134,7 @@ func (d *Driver) Start(ctx context.Context, spec domain.LaunchSpec, onSpawned fu
 	if err == nil {
 		return s, nil
 	}
-	s.cancelJournal()
+	s.beginClose()
 	if closeErr := d.closeTransport(tr); closeErr != nil {
 		return s, fmt.Errorf("agy handshake (%w); %w: %w", err, domain.ErrCloseFailed, closeErr)
 	}

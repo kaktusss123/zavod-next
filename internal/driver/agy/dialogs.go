@@ -125,6 +125,7 @@ func buildDialog(pending *pendingDialog) (domain.Dialog, string, bool) {
 			Options   []struct {
 				ID   string `json:"optionId"`
 				Kind string `json:"kind"`
+				Name string `json:"name"`
 			} `json:"options"`
 		}
 		if json.Unmarshal(pending.request.Params, &params) != nil || params.SessionID == "" || len(params.Options) == 0 {
@@ -134,7 +135,7 @@ func buildDialog(pending *pendingDialog) (domain.Dialog, string, bool) {
 		decisions := make([]string, 0, len(params.Options)+1)
 		ids := make(map[string]bool, len(params.Options))
 		for _, option := range params.Options {
-			if strings.TrimSpace(option.ID) == "" || ids[option.ID] {
+			if strings.TrimSpace(option.ID) == "" || strings.TrimSpace(option.Name) == "" || ids[option.ID] {
 				return dialog, "", false
 			}
 			ids[option.ID] = true

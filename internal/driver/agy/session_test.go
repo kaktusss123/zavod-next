@@ -9,6 +9,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -223,6 +224,9 @@ func TestPermissionAndElicitationDialogs(t *testing.T) {
 		{"always", "permission", "confirm", `{"decision":"Always allow"}`, `{"outcome":{"outcome":"selected","optionId":"option-forever"}}`, false},
 		{"cancel", "permission", "confirm", `{"decision":"cancel"}`, `{"outcome":{"outcome":"cancelled"}}`, false},
 		{"sink refuses", "permission", "", "", `{"outcome":{"outcome":"cancelled"}}`, true},
+		{"permission missing name", "permission-missing-name", "", "", `{"outcome":{"outcome":"cancelled"}}`, false},
+		{"permission blank name", "permission-blank-name", "", "", `{"outcome":{"outcome":"cancelled"}}`, false},
+		{"permission wrong name type", "permission-wrong-name-type", "", "", `{"outcome":{"outcome":"cancelled"}}`, false},
 		{"form", "elicitation", domain.DialogKindMCPElicitation, `{"action":"accept","content":{"name":"yes"}}`, `{"action":"accept","content":{"name":"yes"}}`, false},
 		{"form sink refuses", "elicitation", "", "", `{"action":"cancel"}`, true},
 		{"url unsupported", "elicitation-unsupported", "", "", `{"action":"cancel"}`, false},
@@ -268,6 +272,9 @@ func TestPermissionAndElicitationDialogs(t *testing.T) {
 			if end.Status != domain.TurnStatusCompleted {
 				t.Fatalf("unexpected terminal %+v", end)
 			}
+			if tc.kind == "" && len(sink.dialogs) != 0 {
+				t.Fatal("refused dialog was opened")
+			}
 			frames := wantMethods(t, log, "initialize", "session/new", "session/prompt", "")
 			if string(frames[3].Result) != tc.native {
 				t.Fatalf("wrong ACP dialog response %s, want %s", frames[3].Result, tc.native)
@@ -283,9 +290,16 @@ func TestJournalObservationDegradesWithoutBreakingPrompt(t *testing.T) {
 			`{"type":"TOOL_RESULT","call_id":"child-tool","content":"file content"}` + "\n"
 		journalEnd = `{"type":"PLANNER_RESPONSE","response":"child answer"}` + "\n"
 	)
-	for _, mode := range []string{"valid", "missing", "malformed", "partial", "symlink", "parent-symlink", "large"} {
+	for _, mode := range []string{"valid", "trusted-prefix", "missing", "malformed", "partial", "symlink", "parent-symlink", "large"} {
 		t.Run(mode, func(t *testing.T) {
 			cfg, _ := fakeConfig(t, "normal")
+			if mode == "trusted-prefix" {
+				alias := filepath.Join(t.TempDir(), "system-alias")
+				if err := os.Symlink(cfg.AppDataDir, alias); err != nil {
+					t.Fatal(err)
+				}
+				cfg.AppDataDir = filepath.Join(alias, "app")
+			}
 			brain := filepath.Join(cfg.AppDataDir, "brain")
 			dir := filepath.Join(brain, "child-1", ".system_generated", "logs")
 			journal := filepath.Join(dir, "transcript.jsonl")
@@ -293,10 +307,10 @@ func TestJournalObservationDegradesWithoutBreakingPrompt(t *testing.T) {
 				t.Fatal(err)
 			}
 			switch mode {
-			case "valid", "malformed", "partial":
+			case "valid", "trusted-prefix", "malformed", "partial":
 				content := journalStart
 				switch mode {
-				case "valid":
+				case "valid", "trusted-prefix":
 					content += journalEnd
 				case "malformed":
 					content += "bad-json\n" + journalEnd
@@ -378,7 +392,7 @@ func TestJournalObservationDegradesWithoutBreakingPrompt(t *testing.T) {
 			if rootEnd != domain.TurnStatusCompleted || !rootTool {
 				t.Fatalf("root session affected by journal: %s, linked=%v", rootEnd, rootTool)
 			}
-			if mode == "valid" {
+			if mode == "valid" || mode == "trusted-prefix" {
 				if childEnd != domain.TurnStatusCompleted || !childText || !childThinking || !childTool {
 					t.Fatalf("journal missing events: terminal=%s text=%v thinking=%v tool=%v", childEnd, childText, childThinking, childTool)
 				}
@@ -391,6 +405,103 @@ func TestJournalObservationDegradesWithoutBreakingPrompt(t *testing.T) {
 				t.Fatalf("root session unavailable after journal: %+v", end)
 			}
 		})
+	}
+}
+
+func TestJournalFollowsLateTranscriptThroughLaterChildTurns(t *testing.T) {
+	cfg, _ := fakeConfig(t, "normal")
+	dir := filepath.Join(cfg.AppDataDir, "brain", "child-1", ".system_generated", "logs")
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	journal := filepath.Join(dir, "transcript.jsonl")
+	sink := recordingSink()
+	session := startSession(t, New(cfg), domain.LaunchSpec{}, sink)
+	send(t, session, t.Context(), "root-turn", "child")
+	stream := receive(t, sink.streams)
+	select {
+	case <-time.After(150 * time.Millisecond):
+	}
+	const first = `{"type":"USER_INPUT","content":"first task"}
+{"type":"PLANNER_RESPONSE","tool_calls":[{"id":"read","name":"read_file","step_index":11},{"id":"search","name":"search_files","step_index":12}]}
+{"type":"TOOL_RESULT","call_id":"read","call_step_index":12,"content":"conflicting"}
+{"type":"TOOL_RESULT","tool_step_index":404,"content":"unmatched"}
+{"type":"TOOL_RESULT","tool_step_index":12,"content":"search result"}
+{"type":"TOOL_RESULT","call_id":"read","call_step_index":11,"content":"read result"}
+{"type":"PLANNER_RESPONSE","response":"first answer"}
+`
+	if err := os.WriteFile(journal, []byte(first), 0600); err != nil {
+		t.Fatal(err)
+	}
+	observeTurn := func(wantMessages []string) (string, map[string]string) {
+		t.Helper()
+		var turnID string
+		var messages []string
+		results := make(map[string]string)
+		for {
+			event := receive(t, sink.events)
+			if event.StreamID != stream.ID {
+				continue
+			}
+			if event.Kind == domain.StreamEventKindTurn {
+				var turn domain.TurnEventPayload
+				if err := json.Unmarshal(event.PayloadJSON, &turn); err != nil {
+					t.Fatal(err)
+				}
+				switch turn.Status {
+				case domain.TurnStatusStarted:
+					if turnID != "" || event.TurnID == "" {
+						t.Fatalf("unexpected start for child turn: %+v", event)
+					}
+					turnID = event.TurnID
+				case domain.TurnStatusCompleted:
+					if turnID == "" || event.TurnID != turnID || !slices.Equal(messages, wantMessages) {
+						t.Fatalf("unexpected completed child turn %q, messages %v, want %v", event.TurnID, messages, wantMessages)
+					}
+					return turnID, results
+				default:
+					t.Fatalf("unexpected child turn status %+v", turn)
+				}
+			}
+			if turnID == "" || event.TurnID != turnID {
+				t.Fatalf("child event outside its turn: %+v", event)
+			}
+			switch event.Kind {
+			case domain.StreamEventKindMessage:
+				var msg domain.MessageEventPayload
+				if err := json.Unmarshal(event.PayloadJSON, &msg); err != nil {
+					t.Fatal(err)
+				}
+				messages = append(messages, msg.Text)
+			case domain.StreamEventKindToolCall:
+				var tool domain.ToolCallEventPayload
+				if err := json.Unmarshal(event.PayloadJSON, &tool); err != nil {
+					t.Fatal(err)
+				}
+				if tool.Status == domain.ToolCallStatusCompleted {
+					results[tool.ToolCallID] = tool.Output
+				}
+			}
+		}
+	}
+	firstTurn, results := observeTurn([]string{"first task", "first answer"})
+	if want := map[string]string{"search": "search result", "read": "read result"}; !reflect.DeepEqual(results, want) {
+		t.Fatalf("mismatched child tool results: got %v, want %v", results, want)
+	}
+	const later = `{"type":"SYSTEM_MESSAGE","source":"SYSTEM","content":"<SYSTEM_MESSAGE>\n[Message] sender=parent content=next task\n</SYSTEM_MESSAGE>"}
+{"type":"PLANNER_RESPONSE","response":"later answer"}
+`
+	f, err := os.OpenFile(journal, os.O_APPEND|os.O_WRONLY, 0600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, writeErr := f.WriteString(later)
+	if err := errors.Join(writeErr, f.Close()); err != nil {
+		t.Fatal(err)
+	}
+	laterTurn, _ := observeTurn([]string{"next task", "later answer"})
+	if laterTurn == firstTurn {
+		t.Fatalf("reused child turn ID %q", laterTurn)
 	}
 }
 
@@ -433,6 +544,60 @@ func TestRuntimeCloseCancelsIdleJournal(t *testing.T) {
 	defer cancel()
 	if err := session.Close(ctx); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestCloseWaitsForTerminalEventAndHonorsContext(t *testing.T) {
+	cfg, _ := fakeConfig(t, "normal")
+	sink := recordingSink()
+	terminalCalled := make(chan struct{})
+	releaseTerminal := make(chan struct{})
+	var releaseTerminalOnce sync.Once
+	release := func() { releaseTerminalOnce.Do(func() { close(releaseTerminal) }) }
+	defer release()
+	sink.beforeEvent = func(ctx context.Context, event domain.NewStreamEvent) {
+		if event.Kind == domain.StreamEventKindTurn {
+			close(terminalCalled)
+			select {
+			case <-releaseTerminal:
+			case <-ctx.Done():
+			}
+		}
+	}
+	exitCalled := make(chan struct{})
+	releaseExit := make(chan struct{})
+	defer close(releaseExit)
+	sink.beforeExit = func() {
+		close(exitCalled)
+		<-releaseExit
+	}
+	session := startSession(t, New(cfg), domain.LaunchSpec{}, sink)
+	send(t, session, t.Context(), "closing-turn", "hold")
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	result := make(chan error, 1)
+	go func() { result <- session.Close(ctx) }()
+	receive(t, session.(*Session).tr.Load().Done())
+	receive(t, terminalCalled)
+	select {
+	case err := <-result:
+		t.Fatalf("close returned while the terminal event was blocked: %v", err)
+	case <-time.After(50 * time.Millisecond):
+	}
+	cancel()
+	if err := receive(t, result); !errors.Is(err, context.Canceled) {
+		t.Fatalf("close did not honor cancellation: %v", err)
+	}
+	release()
+	receive(t, exitCalled)
+	retryCtx, retryCancel := context.WithTimeout(t.Context(), time.Second)
+	defer retryCancel()
+	if err := session.Close(retryCtx); err != nil {
+		t.Fatalf("close waited on process exit callback: %v", err)
+	}
+	end, _ := terminal(t, sink, "closing-turn")
+	if end.Status != domain.TurnStatusFailed {
+		t.Fatalf("unexpected terminal event after transport closed: %+v", end)
 	}
 }
 

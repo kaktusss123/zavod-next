@@ -3,7 +3,6 @@ package agy
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"os"
 	"slices"
@@ -265,7 +264,7 @@ func (d *Driver) resolveCatalog(ctx context.Context) catalog {
 		result.modes = fallbackCatalog().modes
 	}
 	cache.mu.Lock()
-	if !errors.Is(ctx.Err(), context.Canceled) {
+	if ctx.Err() == nil {
 		cache.result, cache.expires = result, time.Now().Add(ttl)
 	}
 	cache.inflight = nil

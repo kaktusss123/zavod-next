@@ -49,7 +49,7 @@ type Session struct {
 	journalCancel context.CancelFunc
 	journals      map[string]string
 	journalWG     sync.WaitGroup
-	journalDone   chan struct{}
+	drained       chan struct{}
 }
 
 func newSession(cfg Config, spec domain.LaunchSpec, sink domain.DriverEventSink, journalDir string) *Session {
@@ -58,7 +58,7 @@ func newSession(cfg Config, spec domain.LaunchSpec, sink domain.DriverEventSink,
 		cfg: cfg, spec: spec, sink: sink, ready: make(chan struct{}),
 		dialogs: make(map[string]*pendingDialog), dialogByRPC: make(map[string]string),
 		journalDir: journalDir, journalCtx: journalCtx, journalCancel: journalCancel,
-		journals: make(map[string]string), journalDone: make(chan struct{}),
+		journals: make(map[string]string), drained: make(chan struct{}),
 	}
 }
 
@@ -248,16 +248,21 @@ func (s *Session) StopTurn(ctx context.Context) error {
 }
 
 func (s *Session) Close(ctx context.Context) error {
-	s.cancelJournal()
+	s.beginClose()
 	if tr := s.tr.Load(); tr != nil {
 		if err := tr.Close(ctx); err != nil {
 			return err
 		}
 	}
-	return s.waitJournals(ctx)
+	select {
+	case <-s.drained:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 }
 
-func (s *Session) cancelJournal() {
+func (s *Session) beginClose() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.closed {
@@ -266,22 +271,16 @@ func (s *Session) cancelJournal() {
 	s.closed = true
 	s.journalCancel()
 	go func() {
+		// Once closed, neither writer can register new work. Wait for the
+		// terminal event before handing retirement back to the engine.
+		s.turnWG.Wait()
 		s.journalWG.Wait()
-		close(s.journalDone)
+		close(s.drained)
 	}()
 }
 
-func (s *Session) waitJournals(ctx context.Context) error {
-	select {
-	case <-s.journalDone:
-		return nil
-	case <-ctx.Done():
-		return ctx.Err()
-	}
-}
-
 func (s *Session) handleProcessExit(err error) {
-	s.cancelJournal()
+	s.beginClose()
 	// The transport wakes pending prompt waiters before reporting exit.
 	// Deliver their terminal events before releasing the runtime lease.
 	s.turnWG.Wait()
