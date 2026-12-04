@@ -1,0 +1,417 @@
+package pi
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"log/slog"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"github.com/kaktusss123/zavod-next/internal/domain"
+)
+
+type piEvent struct {
+	AssistantEvent assistantEvent  `json:"assistantMessageEvent"`
+	Message        messageWire     `json:"message"`
+	Messages       []messageWire   `json:"messages"`
+	WillRetry      *bool           `json:"willRetry"`
+	Aborted        bool            `json:"aborted"`
+	StopReason     string          `json:"stopReason"`
+	ErrorMessage   string          `json:"errorMessage"`
+	ToolCallID     string          `json:"toolCallId"`
+	ToolName       string          `json:"toolName"`
+	Args           json.RawMessage `json:"args"`
+	PartialResult  json.RawMessage `json:"partialResult"`
+	Result         json.RawMessage `json:"result"`
+	IsError        bool            `json:"isError"`
+}
+
+type assistantEvent struct {
+	Type         string `json:"type"`
+	ContentIndex int    `json:"contentIndex"`
+	Delta        string `json:"delta"`
+	Content      string `json:"content"`
+}
+
+type messageWire struct {
+	Role         string     `json:"role"`
+	StopReason   string     `json:"stopReason"`
+	ErrorMessage string     `json:"errorMessage"`
+	Usage        *usageWire `json:"usage"`
+}
+
+type messageBlock struct {
+	Type     string `json:"type"`
+	Text     string `json:"text"`
+	Thinking string `json:"thinking"`
+}
+
+type assistantMessage struct {
+	messageWire
+	Content []messageBlock `json:"content"`
+}
+
+type usageWire struct {
+	Input       int64 `json:"input"`
+	Output      int64 `json:"output"`
+	CacheRead   int64 `json:"cacheRead"`
+	CacheWrite  int64 `json:"cacheWrite"`
+	TotalTokens int64 `json:"totalTokens"`
+	Cost        struct {
+		Total float64 `json:"total"`
+	} `json:"cost"`
+}
+
+func (u *usageWire) accumulate(usage **domain.TokenUsage) {
+	if u == nil {
+		return
+	}
+	if *usage == nil {
+		*usage = &domain.TokenUsage{}
+	}
+	(*usage).InputTokens += u.Input
+	(*usage).OutputTokens += u.Output
+	(*usage).CacheReadTokens += u.CacheRead
+	(*usage).CacheWriteTokens += u.CacheWrite
+	(*usage).TotalTokens += u.TotalTokens
+	(*usage).CostUSD += u.Cost.Total
+}
+
+type turnResult struct {
+	aborted         bool
+	fromPromptReply bool
+	stopReason      string
+	message         string
+}
+
+func (r turnResult) update(stopReason, message string) turnResult {
+	if stopReason != "" {
+		r.stopReason = stopReason
+	}
+	if message != "" {
+		r.message = message
+	}
+	return r
+}
+
+func (r turnResult) payload() domain.TurnEventPayload {
+	payload := domain.TurnEventPayload{Kind: domain.StreamEventKindTurn}
+	switch {
+	case r.aborted || r.stopReason == "aborted" || r.stopReason == "cancelled" || r.stopReason == "canceled":
+		payload.Status = domain.TurnStatusInterrupted
+	case r.stopReason == "error" || r.message != "":
+		payload.Status = domain.TurnStatusFailed
+		payload.ErrorCode = "pi_turn_failed"
+		payload.ErrorMessage, _ = clip(r.message, 8*1024)
+		if payload.ErrorMessage == "" {
+			payload.ErrorMessage = "Pi reported a failed turn"
+		}
+	case r.stopReason == "length":
+		payload.Status = domain.TurnStatusFailed
+		payload.ErrorCode = "pi_turn_stopped"
+		payload.ErrorMessage = "Pi reached the model output limit"
+	default:
+		payload.Status = domain.TurnStatusCompleted
+	}
+	return payload
+}
+
+type messageState struct {
+	textIndex   int
+	textOpen    bool
+	thoughtSent bool
+	finished    map[int]bool
+}
+
+func (s *Session) handleEvent(kind string, raw json.RawMessage) error {
+	switch kind {
+	case "extension_ui_request", "extension_ui_dismiss":
+		return s.handleDialogEvent(kind, raw)
+	case "agent_start", "message_start", "message_update", "message_end",
+		"tool_execution_start", "tool_execution_update", "tool_execution_end", "agent_end", "agent_settled":
+	default:
+		return nil
+	}
+
+	s.mu.Lock()
+	turn := s.turn
+	if turn == nil || (!turn.started && kind != "agent_start") {
+		s.mu.Unlock()
+		return nil
+	}
+	first := kind == "agent_start" && !turn.started
+	if first {
+		turn.started = true
+	}
+	s.mu.Unlock()
+
+	if kind == "agent_start" {
+		if first {
+			s.emit(turn.id, domain.StreamEventKindTurn, domain.TurnEventPayload{
+				Kind: domain.StreamEventKindTurn, Status: domain.TurnStatusStarted,
+			})
+		}
+		return nil
+	}
+	var ev piEvent
+	if err := json.Unmarshal(raw, &ev); err != nil {
+		return err
+	}
+	switch kind {
+	case "message_start":
+		if ev.Message.Role == "assistant" {
+			turn.message = messageState{finished: make(map[int]bool)}
+		}
+	case "message_update":
+		s.updateMessage(turn, ev.AssistantEvent)
+	case "message_end":
+		if ev.Message.Role == "assistant" {
+			var frame struct {
+				Message assistantMessage `json:"message"`
+			}
+			if err := json.Unmarshal(raw, &frame); err != nil {
+				return err
+			}
+			s.endMessage(turn, frame.Message)
+		}
+	case "tool_execution_start", "tool_execution_update", "tool_execution_end":
+		s.onTool(turn, kind, ev)
+	case "agent_end":
+		result := turn.attempt
+		for i := len(ev.Messages) - 1; i >= 0; i-- {
+			if message := ev.Messages[i]; message.Role == "assistant" {
+				result = result.update(message.StopReason, message.ErrorMessage)
+				break
+			}
+		}
+		result.aborted = ev.Aborted
+		result = result.update(ev.StopReason, ev.ErrorMessage)
+		if ev.WillRetry != nil && *ev.WillRetry {
+			turn.attempt = turnResult{}
+			return nil
+		}
+		turn.result = result
+		if ev.WillRetry == nil {
+			// Older RPC producers without a settlement marker end here.
+			s.finishTurn(turn, result)
+		}
+	case "agent_settled":
+		result := turn.result
+		if result == (turnResult{}) {
+			result = turn.attempt
+		}
+		result.aborted = result.aborted || ev.Aborted
+		s.finishTurn(turn, result.update(ev.StopReason, ev.ErrorMessage))
+	}
+	return nil
+}
+
+func (s *Session) updateMessage(turn *activeTurn, update assistantEvent) {
+	msg := &turn.message
+	switch update.Type {
+	case "thinking_start", "thinking_delta":
+		s.endText(turn, "")
+		if update.Delta != "" {
+			msg.thoughtSent = true
+			s.emit(turn.id, domain.StreamEventKindThinking, domain.ThinkingEventPayload{
+				Kind: domain.StreamEventKindThinking, Text: update.Delta, Delta: true,
+			})
+		}
+	case "thinking_end":
+		s.endThinking(turn, update.Content)
+	case "text_start", "text_delta":
+		s.endThinking(turn, "")
+		if msg.textOpen && msg.textIndex != update.ContentIndex {
+			s.endText(turn, "")
+		}
+		msg.textIndex = update.ContentIndex
+		if update.Delta != "" {
+			msg.textOpen = true
+			s.emit(turn.id, domain.StreamEventKindMessage, domain.MessageEventPayload{
+				Kind: domain.StreamEventKindMessage, Role: "assistant", Text: update.Delta, Delta: true,
+			})
+		}
+	case "text_end":
+		msg.textIndex = update.ContentIndex
+		s.endText(turn, update.Content)
+	}
+}
+
+func (s *Session) endThinking(turn *activeTurn, final string) {
+	msg := &turn.message
+	if msg.thoughtSent || final != "" {
+		s.emit(turn.id, domain.StreamEventKindThinking, domain.ThinkingEventPayload{
+			Kind: domain.StreamEventKindThinking, Text: final, Finished: true,
+		})
+	}
+	msg.thoughtSent = false
+}
+
+func (s *Session) endText(turn *activeTurn, final string) {
+	msg := &turn.message
+	if !msg.textOpen && final == "" {
+		return
+	}
+	s.emit(turn.id, domain.StreamEventKindMessage, domain.MessageEventPayload{
+		Kind: domain.StreamEventKindMessage, Role: "assistant", Text: final,
+	})
+	if msg.finished == nil {
+		msg.finished = make(map[int]bool)
+	}
+	msg.finished[msg.textIndex] = true
+	msg.textOpen = false
+}
+
+func (s *Session) endMessage(turn *activeTurn, message assistantMessage) {
+	msg := &turn.message
+	if msg.textOpen {
+		var final string
+		if i := msg.textIndex; i >= 0 && i < len(message.Content) && message.Content[i].Type == "text" {
+			final = message.Content[i].Text
+		}
+		s.endText(turn, final)
+	}
+	s.endThinking(turn, "")
+	for i, block := range message.Content {
+		if block.Type == "text" && !msg.finished[i] {
+			msg.textIndex = i
+			s.endText(turn, block.Text)
+		}
+	}
+	turn.message = messageState{}
+	message.Usage.accumulate(&turn.usage)
+	turn.attempt = turnResult{stopReason: message.StopReason, message: message.ErrorMessage}
+}
+
+func (s *Session) handlePromptReply(turn *activeTurn, reply rpcReply, detached bool) {
+	if reply.Command != "prompt" || reply.Success == nil {
+		return
+	}
+	result := turnResult{fromPromptReply: true}
+	if *reply.Success {
+		var data struct {
+			Disposition string `json:"disposition"`
+		}
+		if json.Unmarshal(reply.Data, &data) != nil || data.Disposition != "handled" {
+			return
+		}
+	} else {
+		if !detached {
+			// The caller receives the rejection and reports the input as not sent.
+			return
+		}
+		result.stopReason = "error"
+		result.message = reply.Error
+	}
+	s.finishTurn(turn, result)
+}
+
+func (s *Session) finishTurn(turn *activeTurn, result turnResult) {
+	s.mu.Lock()
+	if s.turn != turn || (result.fromPromptReply && turn.started) {
+		s.mu.Unlock()
+		return
+	}
+	if result.fromPromptReply && (turn.stopping || s.closed) {
+		result.aborted = true
+	}
+	s.turn = nil
+	cancelWriters(turn)
+	dialogs := s.takeDialogsLocked()
+	s.mu.Unlock()
+
+	ctx, cancel := context.WithTimeout(context.Background(), eventTimeout)
+	defer cancel()
+	s.cancelDialogs(ctx, dialogs)
+	s.endThinking(turn, "")
+	s.endText(turn, "")
+	payload := result.payload()
+	payload.Usage = turn.usage
+	s.emit(turn.id, domain.StreamEventKindTurn, payload)
+}
+
+func (s *Session) onTool(turn *activeTurn, kind string, ev piEvent) {
+	if ev.ToolCallID == "" {
+		return
+	}
+	payload, ok := turn.tools[ev.ToolCallID]
+	if !ok {
+		payload = domain.ToolCallEventPayload{
+			Kind: domain.StreamEventKindToolCall, ToolCallID: ev.ToolCallID,
+			Status: domain.ToolCallStatusRunning,
+		}
+	}
+	if ev.ToolName != "" {
+		payload.Name = ev.ToolName
+		payload.Category = toolCategory(ev.ToolName)
+	}
+	if len(ev.Args) != 0 && !bytes.Equal(ev.Args, []byte("null")) {
+		payload.RawArguments, _ = clip(string(ev.Args), 16*1024)
+	}
+	output := ev.PartialResult
+	if kind == "tool_execution_end" {
+		output = ev.Result
+		payload.Status = domain.ToolCallStatusCompleted
+		if ev.IsError {
+			payload.Status = domain.ToolCallStatusFailed
+		}
+	}
+	if len(output) != 0 && !bytes.Equal(output, []byte("null")) {
+		payload.Output, payload.OutputTruncated = clip(string(output), 64*1024)
+	}
+	if kind == "tool_execution_end" {
+		delete(turn.tools, ev.ToolCallID)
+	} else {
+		turn.tools[ev.ToolCallID] = payload
+	}
+	s.emit(turn.id, domain.StreamEventKindToolCall, payload)
+}
+
+func toolCategory(name string) domain.ToolCallCategory {
+	switch strings.ToLower(name) {
+	case "read":
+		return domain.ToolCallCategoryRead
+	case "write":
+		return domain.ToolCallCategoryWrite
+	case "edit":
+		return domain.ToolCallCategoryEdit
+	case "bash", "powershell":
+		return domain.ToolCallCategoryBash
+	case "grep", "find", "ls":
+		return domain.ToolCallCategorySearch
+	case "web_search", "web_fetch":
+		return domain.ToolCallCategoryWeb
+	default:
+		return domain.ToolCallCategoryOther
+	}
+}
+
+func clip(value string, limit int) (string, bool) {
+	if len(value) <= limit {
+		return value, false
+	}
+	for !utf8.RuneStart(value[limit]) {
+		limit--
+	}
+	return value[:limit], true
+}
+
+func (s *Session) emit(turnID string, kind domain.StreamEventKind, payload any) {
+	if s.sink == nil {
+		return
+	}
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		slog.Warn("Cannot encode Pi event", "kind", kind, "error", err)
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), eventTimeout)
+	defer cancel()
+	if err := s.sink.OnEvent(ctx, domain.NewStreamEvent{
+		StreamID: "root", TurnID: turnID, Kind: kind, PayloadJSON: raw, CreatedAt: time.Now().UTC(),
+	}); err != nil {
+		slog.Warn("Cannot publish Pi event", "kind", kind, "error", err)
+	}
+}

@@ -1,0 +1,52 @@
+package pi
+
+import (
+	"time"
+
+	"github.com/kaktusss123/zavod-next/internal/domain"
+	"github.com/kaktusss123/zavod-next/internal/driver/transport"
+)
+
+const HarnessName = "pi"
+
+// Config configures a Pi RPC driver.
+type Config struct {
+	BinaryPath               string
+	InitTimeout              time.Duration
+	ModelListTimeout         time.Duration
+	ModelListCacheTTL        time.Duration
+	ModelListFailureCooldown time.Duration
+	InterruptTimeout         time.Duration
+	CloseGrace               time.Duration
+	MaxFrameBytes            int
+	// Models overrides catalog discovery when non-nil.
+	Models []domain.ModelInfo
+}
+
+func (c Config) withDefaults() Config {
+	if c.BinaryPath == "" {
+		c.BinaryPath = "pi"
+	}
+	if c.InitTimeout <= 0 {
+		c.InitTimeout = 30 * time.Second
+	}
+	if c.ModelListTimeout <= 0 {
+		c.ModelListTimeout = 15 * time.Second
+	}
+	if c.ModelListCacheTTL <= 0 {
+		c.ModelListCacheTTL = 5 * time.Minute
+	}
+	if c.ModelListFailureCooldown <= 0 {
+		c.ModelListFailureCooldown = 15 * time.Second
+	}
+	if c.InterruptTimeout <= 0 {
+		c.InterruptTimeout = 5 * time.Second
+	}
+	if c.CloseGrace <= 0 {
+		c.CloseGrace = 500 * time.Millisecond
+	}
+	if c.MaxFrameBytes <= 0 {
+		c.MaxFrameBytes = transport.DefaultMaxFrameBytes
+	}
+	return c
+}

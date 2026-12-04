@@ -1,0 +1,432 @@
+package pi
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"errors"
+	"math"
+	"os"
+	"path/filepath"
+	"reflect"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/kaktusss123/zavod-next/internal/domain"
+	"github.com/kaktusss123/zavod-next/internal/process"
+)
+
+type testSink struct {
+	events  chan domain.NewStreamEvent
+	dialogs chan domain.Dialog
+	cancels chan string
+	exits   chan error
+	onOpen  func(domain.Dialog) error
+}
+
+func newTestSink() *testSink {
+	return &testSink{
+		events: make(chan domain.NewStreamEvent, 64), dialogs: make(chan domain.Dialog, 16),
+		cancels: make(chan string, 16), exits: make(chan error, 1),
+	}
+}
+
+func (s *testSink) OnEvent(_ context.Context, event domain.NewStreamEvent) error {
+	s.events <- event
+	return nil
+}
+
+func (*testSink) OnStreamUpsert(context.Context, domain.Stream) error { return nil }
+
+func (s *testSink) OnDialogOpen(_ context.Context, dialog domain.Dialog) error {
+	if s.onOpen != nil {
+		return s.onOpen(dialog)
+	}
+	s.dialogs <- dialog
+	return nil
+}
+
+func (s *testSink) OnDialogCancel(_ context.Context, id string) error {
+	s.cancels <- id
+	return nil
+}
+
+func (s *testSink) OnProcessExit(_ context.Context, _ int64, err error) { s.exits <- err }
+
+func receive[T any](t *testing.T, ch <-chan T) T {
+	t.Helper()
+	select {
+	case value := <-ch:
+		return value
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for subprocess event")
+		var zero T
+		return zero
+	}
+}
+
+func fakeConfig(t *testing.T, behavior string) (Config, string) {
+	t.Helper()
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	trace := filepath.Join(t.TempDir(), "trace.jsonl")
+	t.Setenv(fakeTraceEnv, trace)
+	t.Setenv(fakeBehaviorEnv, behavior)
+	return Config{BinaryPath: exe, CloseGrace: 50 * time.Millisecond, InterruptTimeout: 2 * time.Second}, trace
+}
+
+func launchSpec(t *testing.T) domain.LaunchSpec {
+	t.Helper()
+	return domain.LaunchSpec{SessionID: "test-session", LaunchAttemptID: 1, WorkspaceDir: t.TempDir()}
+}
+
+func startSession(t *testing.T, d *Driver, spec domain.LaunchSpec, sink domain.DriverEventSink) domain.DriverSession {
+	t.Helper()
+	session, err := d.Start(t.Context(), spec, nil, sink)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { closeSession(t, session) })
+	return session
+}
+
+func closeSession(t *testing.T, s domain.DriverSession) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+	defer cancel()
+	if err := s.Close(ctx); err != nil {
+		t.Errorf("close Pi session: %v", err)
+	}
+}
+
+func readTrace(t *testing.T, trace string) []fakeTrace {
+	t.Helper()
+	file, err := os.Open(trace)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = file.Close() }()
+	var rows []fakeTrace
+	scanner := bufio.NewScanner(file)
+	scanner.Buffer(make([]byte, 4096), 4<<20)
+	for scanner.Scan() {
+		var row fakeTrace
+		if err := json.Unmarshal(scanner.Bytes(), &row); err == nil {
+			rows = append(rows, row)
+		}
+	}
+	if err := scanner.Err(); err != nil {
+		t.Fatal(err)
+	}
+	return rows
+}
+
+func countCommands(rows []fakeTrace, command string) int {
+	count := 0
+	for _, row := range rows {
+		if row.Request.Type == command {
+			count++
+		}
+	}
+	return count
+}
+
+func awaitTrace(t *testing.T, trace string, match func(fakeTrace) bool) fakeTrace {
+	t.Helper()
+	deadline := time.Now().Add(4 * time.Second)
+	for time.Now().Before(deadline) {
+		for _, row := range readTrace(t, trace) {
+			if match(row) {
+				return row
+			}
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatal("expected command did not reach Pi")
+	return fakeTrace{}
+}
+
+func TestCapabilitiesCatalogTTLAndConcurrentProbe(t *testing.T) {
+	cfg, trace := fakeConfig(t, "")
+	cfg.ModelListCacheTTL = 500 * time.Millisecond
+	d := New(cfg)
+	const callers = 12
+	start := make(chan struct{})
+	results := make(chan domain.Capabilities, callers)
+	var wg sync.WaitGroup
+	for range callers {
+		wg.Go(func() {
+			<-start
+			got, _ := d.Capabilities(t.Context())
+			results <- got
+		})
+	}
+	close(start)
+	wg.Wait()
+	close(results)
+	for got := range results {
+		if got.Harness != HarnessName || !got.SupportsNativeResume || !got.SupportsSteer || !got.SupportsThinking ||
+			got.SupportsSubagents || len(got.PermissionModes) != 0 || got.DialogAnswerMode != domain.DialogAckModeWrittenToStdin {
+			t.Fatalf("unexpected capabilities %+v", got)
+		}
+		want := []domain.ModelInfo{
+			{ID: "example/mapped", DisplayName: "example/mapped", IsDefault: true,
+				ThinkingLevels: []string{"minimal", "medium", "high", "xhigh", "max"}},
+			{ID: "example/plain", DisplayName: "Plain"},
+			{ID: "other/base", DisplayName: "other/base", ThinkingLevels: []string{"off", "minimal", "low", "medium", "high"}},
+			{ID: "other/strict", DisplayName: "other/strict", ThinkingLevels: []string{"off", "minimal", "low", "medium", "high"}},
+		}
+		if !reflect.DeepEqual(got.Models, want) {
+			t.Fatalf("models: got %+v, want %+v", got.Models, want)
+		}
+		raw, err := json.Marshal(got)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, forbidden := range []string{"baseUrl", "Authorization", "test-secret", "fake.example", "cost"} {
+			if strings.Contains(string(raw), forbidden) {
+				t.Fatalf("capabilities leaked catalog metadata: %s", forbidden)
+			}
+		}
+		got.Models[0].ThinkingLevels[0] = "changed"
+	}
+	cached, _ := d.Capabilities(t.Context())
+	if cached.Models[0].ThinkingLevels[0] != "minimal" {
+		t.Fatal("catalog was mutated through a capabilities result")
+	}
+	rows := readTrace(t, trace)
+	if len(rows) != 2 || rows[0].Request.Type != "get_state" || rows[1].Request.Type != "get_available_models" ||
+		!slices.Equal(rows[0].Args, []string{"--mode", "rpc", "--no-session"}) {
+		t.Fatalf("unexpected cold probe: %+v", rows)
+	}
+	if _, err := os.Stat(rows[0].Cwd); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("temporary probe cwd remains: %v", err)
+	}
+	time.Sleep(cfg.ModelListCacheTTL + 20*time.Millisecond)
+	got, _ := d.Capabilities(t.Context())
+	if len(got.Models) != 4 || countCommands(readTrace(t, trace), "get_available_models") != 2 {
+		t.Fatal("catalog was not refreshed after TTL")
+	}
+}
+
+func TestCapabilitiesFallbackAndFailureCooldown(t *testing.T) {
+	cfg, trace := fakeConfig(t, "reject-catalog")
+	cfg.ModelListFailureCooldown = 250 * time.Millisecond
+	d := New(cfg)
+	for range 4 {
+		got, err := d.Capabilities(t.Context())
+		if err != nil || len(got.Models) != 0 || got.Harness != HarnessName || !got.SupportsNativeResume {
+			t.Fatalf("expected fallback capabilities, got %+v %v", got, err)
+		}
+	}
+	if got := countCommands(readTrace(t, trace), "get_available_models"); got != 1 {
+		t.Fatalf("expected one failed probe during cooldown, got %d", got)
+	}
+	time.Sleep(cfg.ModelListFailureCooldown + 20*time.Millisecond)
+	_, _ = d.Capabilities(t.Context())
+	if got := countCommands(readTrace(t, trace), "get_available_models"); got != 2 {
+		t.Fatalf("expected another probe after cooldown, got %d", got)
+	}
+
+	missing := New(Config{BinaryPath: filepath.Join(t.TempDir(), "missing"), ModelListTimeout: time.Second})
+	got, err := missing.Capabilities(t.Context())
+	if err != nil || got.Harness != HarnessName || len(got.Models) != 0 {
+		t.Fatalf("missing CLI should leave capabilities usable: got %+v %v", got, err)
+	}
+}
+
+func TestSpawnLeasePrecedesFirstFrame(t *testing.T) {
+	cfg, trace := fakeConfig(t, "")
+	d := New(cfg)
+	spec := launchSpec(t)
+	var lease domain.RuntimeLease
+	s, err := d.Start(t.Context(), spec, func(l domain.RuntimeLease) error {
+		lease = l
+		if len(readTrace(t, trace)) != 0 {
+			t.Fatal("Pi received RPC before spawn was recorded")
+		}
+		return nil
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { closeSession(t, s) })
+	if lease.PGID <= 0 || lease.PID != s.PID() || lease.PGID != s.PGID() ||
+		lease.SessionID != spec.SessionID || lease.LaunchAttemptID != spec.LaunchAttemptID || lease.ProcessIdentity == "" {
+		t.Fatalf("unexpected runtime lease %+v", lease)
+	}
+	if countCommands(readTrace(t, trace), "get_state") != 1 {
+		t.Fatal("handshake never reached Pi")
+	}
+}
+
+func TestSpawnLeaseRejectionKillsProcessGroup(t *testing.T) {
+	cfg, trace := fakeConfig(t, "group")
+	d := New(cfg)
+	rejected := errors.New("lease refused")
+	var lease domain.RuntimeLease
+	var child int
+	s, err := d.Start(t.Context(), launchSpec(t), func(l domain.RuntimeLease) error {
+		lease = l
+		child = awaitTrace(t, trace, func(row fakeTrace) bool { return row.ChildPID > 0 }).ChildPID
+		return rejected
+	}, nil)
+	if s != nil || !errors.Is(err, rejected) {
+		t.Fatalf("got session %v, error %v", s, err)
+	}
+	if child == 0 || lease.PGID <= 0 || countCommands(readTrace(t, trace), "get_state") != 0 {
+		t.Fatalf("unexpected spawn trace: %+v", readTrace(t, trace))
+	}
+	assertGroupGone(t, lease.PGID)
+}
+
+func assertGroupGone(t *testing.T, pgid int) {
+	t.Helper()
+	if alive, err := process.GroupAlive(pgid, 0); err != nil || alive {
+		t.Fatalf("PGID %d alive=%v error=%v", pgid, alive, err)
+	}
+}
+
+func TestSessionConfigurationAndNativeResume(t *testing.T) {
+	cfg, trace := fakeConfig(t, "")
+	d := New(cfg)
+	spec := launchSpec(t)
+	spec.ModelID, spec.ThinkingLevel = "example/models/fast", "low"
+	first := startSession(t, d, spec, nil)
+	id := first.NativeSessionID()
+	if filepath.Ext(id) != ".jsonl" || filepath.Base(filepath.Dir(id)) != "pi-sessions" {
+		t.Fatalf("unexpected session file %q", id)
+	}
+	if _, err := os.Stat(id); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("fresh get_state should accept a lazily created path: %v", err)
+	}
+	rows := readTrace(t, trace)
+	if len(rows) != 3 || rows[1].Request.Provider != "example" || rows[1].Request.ModelID != "models/fast" ||
+		rows[2].Request.Level != "low" || rows[0].Request.Params != nil {
+		t.Fatalf("unexpected RPC handshake %+v", rows)
+	}
+	got := first.SendInput(t.Context(), domain.TurnInput{TurnID: "first", Text: "hello"}, domain.DeliveryGuard{})
+	if got.State != domain.DeliveryStateDelivered {
+		t.Fatalf("send: %+v", got)
+	}
+	closeSession(t, first)
+	spec.NativeSessionID = id
+	spec.LaunchAttemptID++
+	resumed := startSession(t, d, spec, nil)
+	if resumed.NativeSessionID() != id {
+		t.Fatalf("expected native session %q, got %q", id, resumed.NativeSessionID())
+	}
+	resume := awaitTrace(t, trace, func(row fakeTrace) bool { return slices.Contains(row.Args, "--session") })
+	if i := slices.Index(resume.Args, "--session"); resume.Args[i+1] != id {
+		t.Fatalf("resume did not use validated session file: %+v", resume.Args)
+	}
+	closeSession(t, resumed)
+	if err := os.Remove(id); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Start(t.Context(), spec, nil, nil); !errors.Is(err, domain.ErrNativeSessionNotFound) {
+		t.Fatalf("expected missing native session error, got %v", err)
+	}
+	spec.AllowMissingNativeSession = true
+	replacement := startSession(t, d, spec, nil)
+	if replacement.NativeSessionID() == "" || replacement.NativeSessionID() == id {
+		t.Fatalf("missing file was not replaced: %q", replacement.NativeSessionID())
+	}
+	spec.NativeSessionID = filepath.Join(spec.WorkspaceDir, "other.jsonl")
+	if _, err := d.Start(t.Context(), spec, nil, nil); !errors.Is(err, domain.ErrForbidden) {
+		t.Fatalf("expected forbidden error for native path outside private directory, got %v", err)
+	}
+	spec.NativeSessionID = id
+	if err := os.Symlink(filepath.Join(spec.WorkspaceDir, "other.jsonl"), id); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Start(t.Context(), spec, nil, nil); !errors.Is(err, domain.ErrForbidden) {
+		t.Fatalf("expected forbidden error for native symlink, got %v", err)
+	}
+}
+
+func TestFailedHandshakeStopsGroup(t *testing.T) {
+	cfg, _ := fakeConfig(t, "reject-model")
+	d := New(cfg)
+	spec := launchSpec(t)
+	spec.ModelID = "example/rejected"
+	var pgid int
+	session, err := d.Start(t.Context(), spec, func(l domain.RuntimeLease) error { pgid = l.PGID; return nil }, nil)
+	if session != nil || err == nil || !strings.Contains(err.Error(), "model rejected") || pgid <= 0 {
+		t.Fatalf("unexpected handshake outcome: session %v, error %v, pgid %d", session, err, pgid)
+	}
+	assertGroupGone(t, pgid)
+}
+
+func TestStreamingTurnSettlesAfterRetry(t *testing.T) {
+	cfg, _ := fakeConfig(t, "")
+	sink := newTestSink()
+	s := startSession(t, New(cfg), launchSpec(t), sink)
+	got := s.SendInput(t.Context(), domain.TurnInput{TurnID: "stream-turn", Text: "stream"}, domain.DeliveryGuard{})
+	if got.State != domain.DeliveryStateDelivered {
+		t.Fatalf("send: %+v", got)
+	}
+	var turns []domain.TurnEventPayload
+	var messages []domain.MessageEventPayload
+	var thinking []domain.ThinkingEventPayload
+	var tools []domain.ToolCallEventPayload
+	for len(turns) < 2 {
+		event := receive(t, sink.events)
+		if event.TurnID != "stream-turn" || event.StreamID != "root" {
+			t.Fatalf("Pi event escaped its root turn: %+v", event)
+		}
+		switch event.Kind {
+		case domain.StreamEventKindTurn:
+			turns = append(turns, decode[domain.TurnEventPayload](t, event.PayloadJSON))
+		case domain.StreamEventKindMessage:
+			messages = append(messages, decode[domain.MessageEventPayload](t, event.PayloadJSON))
+		case domain.StreamEventKindThinking:
+			thinking = append(thinking, decode[domain.ThinkingEventPayload](t, event.PayloadJSON))
+		case domain.StreamEventKindToolCall:
+			tools = append(tools, decode[domain.ToolCallEventPayload](t, event.PayloadJSON))
+		}
+	}
+	if turns[0].Status != domain.TurnStatusStarted || turns[1].Status != domain.TurnStatusCompleted {
+		t.Fatalf("unexpected turn status after retry: %+v", turns)
+	}
+	usage := turns[1].Usage
+	if usage == nil || usage.InputTokens != 12 || usage.OutputTokens != 7 || usage.CacheReadTokens != 4 ||
+		usage.CacheWriteTokens != 2 || usage.TotalTokens != 25 || math.Abs(usage.CostUSD-0.3) > 1e-8 {
+		t.Fatalf("wrong usage: %+v", usage)
+	}
+	if len(messages) != 3 || !messages[0].Delta || !messages[1].Delta || messages[2].Delta || messages[2].Text != "hello" {
+		t.Fatalf("unexpected message lifecycle %+v", messages)
+	}
+	if len(thinking) != 2 || !thinking[0].Delta || thinking[0].Text != "think" || !thinking[1].Finished {
+		t.Fatalf("unexpected thinking lifecycle %+v", thinking)
+	}
+	if len(tools) != 3 || tools[0].Category != domain.ToolCallCategoryBash || tools[0].Status != domain.ToolCallStatusRunning ||
+		tools[1].Output == "" || tools[2].Status != domain.ToolCallStatusCompleted || !tools[2].OutputTruncated ||
+		len(tools[2].Output) > 64*1024 || tools[2].RawArguments != `{"command":"pwd"}` {
+		t.Fatalf("unexpected tool lifecycle (statuses, variants, or truncation), count=%d", len(tools))
+	}
+	closeSession(t, s)
+	_ = receive(t, sink.exits)
+	select {
+	case event := <-sink.events:
+		t.Fatalf("unexpected duplicate event: %+v", event)
+	default:
+	}
+}
+
+func decode[T any](t *testing.T, raw []byte) T {
+	t.Helper()
+	var value T
+	if err := json.Unmarshal(raw, &value); err != nil {
+		t.Fatal(err)
+	}
+	return value
+}

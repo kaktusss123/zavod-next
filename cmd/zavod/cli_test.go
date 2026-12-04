@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"os"
 	"os/exec"
@@ -82,6 +83,10 @@ func TestCLIHelpAndAuthLifecycle(t *testing.T) {
 func TestCLIPeerPairingServeAndRevoke(t *testing.T) {
 	hubDir := t.TempDir()
 	nodeDir := t.TempDir()
+	piProbe := filepath.Join(hubDir, "pi-probe")
+	if err := os.WriteFile(piProbe, []byte("#!/bin/sh\n: > \"$0.invoked\"\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
 
 	serveCtx, cancelServe := context.WithCancel(context.Background())
 	defer cancelServe()
@@ -97,6 +102,8 @@ func TestCLIPeerPairingServeAndRevoke(t *testing.T) {
 			name:     "home-vm",
 			role:     domain.NodeRoleHub,
 			codexBin: filepath.Join(hubDir, "no-codex"),
+			agyBin:   filepath.Join(hubDir, "no-agy"),
+			piBin:    piProbe,
 		}, &srvOut, &srvErr, func(addr string) {
 			readyCh <- addr
 		})
@@ -110,6 +117,9 @@ func TestCLIPeerPairingServeAndRevoke(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatalf("timed out waiting for hub to listen")
 	}
+	if _, err := os.Stat(piProbe + ".invoked"); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("readiness must not probe Pi: %v", err)
+	}
 	hubURL := "http://" + hubAddr
 
 	// Verify /api/nodes responds on loopback without auth.
@@ -120,6 +130,9 @@ func TestCLIPeerPairingServeAndRevoke(t *testing.T) {
 	_ = resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("GET /api/nodes status = %d, want 200", resp.StatusCode)
+	}
+	if _, err := os.Stat(piProbe + ".invoked"); err != nil {
+		t.Fatalf("GET /api/nodes did not probe Pi: %v", err)
 	}
 
 	// Create peer invite via CLI against Hub SQLite.
@@ -273,6 +286,8 @@ func TestCLIServeDataDirExclusiveLock(t *testing.T) {
 			name:     "instance-1",
 			role:     domain.NodeRoleLocal,
 			codexBin: filepath.Join(dataDir, "no-codex"),
+			agyBin:   filepath.Join(dataDir, "no-agy"),
+			piBin:    filepath.Join(dataDir, "no-pi"),
 		}, &out1, &err1, func(addr string) {
 			readyCh <- addr
 		})
@@ -421,6 +436,8 @@ func TestCLIServeAllowedOriginAndWSOriginCheck(t *testing.T) {
 			name:           "origin-check",
 			role:           domain.NodeRoleLocal,
 			codexBin:       filepath.Join(dataDir, "no-codex"),
+			agyBin:         filepath.Join(dataDir, "no-agy"),
+			piBin:          filepath.Join(dataDir, "no-pi"),
 			trustedLAN:     true,
 			allowedOrigins: []string{"https://trusted.example"},
 		}, &out, &errBuf, func(addr string) {
@@ -494,6 +511,8 @@ func TestCLIPeerRevokeWithoutHubFlagDropsLiveTunnel(t *testing.T) {
 			name:     "home-hub",
 			role:     domain.NodeRoleHub,
 			codexBin: filepath.Join(hubDir, "no-codex"),
+			agyBin:   filepath.Join(hubDir, "no-agy"),
+			piBin:    filepath.Join(hubDir, "no-pi"),
 		}, &hubOut, &hubErr, func(addr string) {
 			hubReady <- addr
 		})
@@ -554,6 +573,8 @@ func TestCLIPeerRevokeWithoutHubFlagDropsLiveTunnel(t *testing.T) {
 			name:      "work-mac",
 			role:      domain.NodeRoleNode,
 			codexBin:  filepath.Join(nodeDir, "no-codex"),
+			agyBin:    filepath.Join(nodeDir, "no-agy"),
+			piBin:     filepath.Join(nodeDir, "no-pi"),
 			hubURL:    peerCfg.HubURL,
 			peerToken: peerCfg.Credential,
 		}, &nodeOut, &nodeErr, func(addr string) {
@@ -679,6 +700,8 @@ func TestCLIPeerRevokeLocalErrorsWhenHubRunningWithoutReachableRuntimeInfo(t *te
 			name:     "home-hub",
 			role:     domain.NodeRoleHub,
 			codexBin: filepath.Join(hubDir, "no-codex"),
+			agyBin:   filepath.Join(hubDir, "no-agy"),
+			piBin:    filepath.Join(hubDir, "no-pi"),
 		}, &hubOut, &hubErr, func(addr string) {
 			hubReady <- addr
 		})

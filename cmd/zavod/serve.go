@@ -19,6 +19,7 @@ import (
 	"github.com/kaktusss123/zavod-next/internal/driver"
 	"github.com/kaktusss123/zavod-next/internal/driver/agy"
 	"github.com/kaktusss123/zavod-next/internal/driver/codex"
+	"github.com/kaktusss123/zavod-next/internal/driver/pi"
 	drivertransport "github.com/kaktusss123/zavod-next/internal/driver/transport"
 	"github.com/kaktusss123/zavod-next/internal/engine"
 	"github.com/kaktusss123/zavod-next/internal/store"
@@ -44,6 +45,7 @@ type serveOptions struct {
 	allowedOrigins []string
 	codexBin       string
 	agyBin         string
+	piBin          string
 }
 
 type runtimeInfo struct {
@@ -82,6 +84,7 @@ func runServe(ctx context.Context, args []string, stdout, stderr io.Writer) erro
 		trustedLAN     = fs.Bool("trusted-lan", false, "Allow non-loopback LAN/VPN access without operator login cookie")
 		codexBin       = fs.String("codex-bin", "codex", "Path to codex CLI binary")
 		agyBin         = fs.String("agy-bin", "agy", "Path to Antigravity CLI binary")
+		piBin          = fs.String("pi-bin", "pi", "Path to Pi CLI binary")
 		allowedOrigins stringListFlag
 	)
 	fs.Var(&allowedOrigins, "allowed-origin", "Additional allowed browser WebSocket origin (repeatable or comma-separated)")
@@ -153,6 +156,7 @@ func runServe(ctx context.Context, args []string, stdout, stderr io.Writer) erro
 		allowedOrigins: append([]string(nil), allowedOrigins...),
 		codexBin:       strings.TrimSpace(*codexBin),
 		agyBin:         strings.TrimSpace(*agyBin),
+		piBin:          strings.TrimSpace(*piBin),
 	}
 	return serve(ctx, opts, stdout, stderr, nil)
 }
@@ -200,7 +204,7 @@ func serve(
 	wsInspector := workspace.New(opts.dataDir)
 	reg := driver.NewDefaultRegistry(codex.Config{
 		BinaryPath: opts.codexBin,
-	}, agy.Config{BinaryPath: opts.agyBin})
+	}, agy.Config{BinaryPath: opts.agyBin}, pi.Config{BinaryPath: opts.piBin})
 	drivers := make(map[string]domain.HarnessDriver, len(reg.Names()))
 	for _, harness := range reg.Names() {
 		if drv, gErr := reg.Get(harness); gErr == nil {
@@ -298,9 +302,9 @@ func serve(
 		return fmt.Errorf("start outbound peer manager: %w", err)
 	}
 
-	info, _ := eng.NodeInfo(ctx)
+	info, _ := eng.NodeActivity(ctx)
 	_, _ = fmt.Fprintf(stdout, "zavod listening on http://%s (node=%s name=%s role=%s)\n",
-		ln.Addr().String(), info.NodeID, info.Name, info.Role)
+		ln.Addr().String(), info.NodeID, info.Name, opts.role)
 	if opts.hubURL != "" {
 		_, _ = fmt.Fprintf(stdout, "peer tunnel target: %s\n", opts.hubURL)
 	}

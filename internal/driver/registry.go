@@ -8,6 +8,7 @@ import (
 	"github.com/kaktusss123/zavod-next/internal/domain"
 	"github.com/kaktusss123/zavod-next/internal/driver/agy"
 	"github.com/kaktusss123/zavod-next/internal/driver/codex"
+	"github.com/kaktusss123/zavod-next/internal/driver/pi"
 )
 
 // Registry maps harness names to their HarnessDriver implementations.
@@ -29,8 +30,8 @@ func NewRegistry(drivers ...domain.HarnessDriver) *Registry {
 }
 
 // NewDefaultRegistry creates a Registry with the built-in harnesses.
-func NewDefaultRegistry(codexCfg codex.Config, agyCfg agy.Config) *Registry {
-	return NewRegistry(codex.New(codexCfg), agy.New(agyCfg))
+func NewDefaultRegistry(codexCfg codex.Config, agyCfg agy.Config, piCfg pi.Config) *Registry {
+	return NewRegistry(codex.New(codexCfg), agy.New(agyCfg), pi.New(piCfg))
 }
 
 // Get returns the HarnessDriver registered under harness name, or domain.ErrNotFound.

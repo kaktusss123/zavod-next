@@ -32,7 +32,7 @@ const (
 // ErrTransportClosed indicates the transport has closed or the child process has exited.
 var ErrTransportClosed = errors.New("stdio transport closed")
 
-// Config configures a JsonRpcStdioTransport child process.
+// Config configures an NDJSON child process and optional JSON-RPC callbacks.
 type Config struct {
 	Binary             string
 	Args               []string
@@ -60,28 +60,13 @@ type Config struct {
 	OnExit          func(err error)
 }
 
-// CallResult reports the outcome of a JSON-RPC Call, preserving whether any
-// bytes were written to stdin so drivers can accurately classify NotSent vs Uncertain.
-type CallResult struct {
-	Written  bool
-	Result   json.RawMessage
-	RPCError *RPCError
-	Err      error
-}
-
-type rpcResponse struct {
-	result       json.RawMessage
-	rpcErr       *RPCError
-	transportErr error
-}
-
 type closeAttempt struct {
 	done chan struct{}
 	err  error
 }
 
-// JsonRpcStdioTransport manages a single NDJSON JSON-RPC 2.0 child process over stdio.
-type JsonRpcStdioTransport struct {
+// Stdio supervises a child process exchanging bounded NDJSON frames.
+type Stdio struct {
 	cmd           *exec.Cmd
 	stdin         *os.File
 	stdinRaw      syscall.RawConn
@@ -94,8 +79,8 @@ type JsonRpcStdioTransport struct {
 	maxFrameBytes int
 	closeGrace    time.Duration
 
-	onNotification    func(method string, params json.RawMessage)
-	onServerRequest   func(req IncomingRequest)
+	onFrame           func([]byte) error
+	onStopping        func(error)
 	onFrameError      func(err error)
 	closeOnFrameError bool
 	frameErr          error // Written by readLoop, observed after ioWG.Wait.
@@ -106,15 +91,10 @@ type JsonRpcStdioTransport struct {
 	closing  atomic.Bool
 	closeCh  chan struct{}
 
-	pendingMu sync.Mutex
-	pending   map[string]chan rpcResponse
-
 	stateMu   sync.RWMutex
 	exited    bool
 	exitErr   error
 	stderrBuf bytes.Buffer
-
-	nextID atomic.Int64
 
 	ioWG          sync.WaitGroup
 	groupDone     chan struct{}
@@ -124,10 +104,16 @@ type JsonRpcStdioTransport struct {
 	closeRequests chan *closeAttempt
 }
 
-// Start spawns the configured CLI process, invokes OnSpawned before any I/O,
-// and starts the stdio read/stderr/wait loops. On ErrCloseFailed it returns
-// the transport so callers can retry termination.
-func Start(_ context.Context, cfg Config) (*JsonRpcStdioTransport, error) {
+// StartStdio spawns a process and dispatches incoming NDJSON records to onFrame.
+// On ErrCloseFailed it returns the transport so callers can retry termination.
+func StartStdio(ctx context.Context, cfg Config, onFrame func([]byte) error) (*Stdio, error) {
+	return startStdio(ctx, cfg, onFrame, nil)
+}
+
+func startStdio(ctx context.Context, cfg Config, onFrame func([]byte) error, onStopping func(error)) (*Stdio, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	if cfg.Binary == "" {
 		return nil, fmt.Errorf("transport binary path is required")
 	}
@@ -216,7 +202,7 @@ func Start(_ context.Context, cfg Config) (*JsonRpcStdioTransport, error) {
 	writeSem := make(chan struct{}, 1)
 	writeSem <- struct{}{}
 
-	t := &JsonRpcStdioTransport{
+	t := &Stdio{
 		cmd:               cmd,
 		stdin:             stdin,
 		stdinRaw:          stdinRaw,
@@ -228,15 +214,14 @@ func Start(_ context.Context, cfg Config) (*JsonRpcStdioTransport, error) {
 		pgid:              pgid,
 		maxFrameBytes:     maxFrame,
 		closeGrace:        closeGrace,
-		onNotification:    cfg.OnNotification,
-		onServerRequest:   cfg.OnServerRequest,
+		onFrame:           onFrame,
+		onStopping:        onStopping,
 		onFrameError:      cfg.OnFrameError,
 		closeOnFrameError: cfg.CloseOnFrameError,
 		onStderr:          cfg.OnStderr,
 		onExit:            cfg.OnExit,
 		writeSem:          writeSem,
 		closeCh:           make(chan struct{}),
-		pending:           make(map[string]chan rpcResponse),
 		doneCh:            make(chan struct{}),
 		closeRequests:     make(chan *closeAttempt, 1),
 		groupDone:         make(chan struct{}),
@@ -299,23 +284,23 @@ func pollableStdin(stdin *os.File) (syscall.RawConn, error) {
 }
 
 // PID returns the watchdog process ID, which is also the group leader.
-func (t *JsonRpcStdioTransport) PID() int { return t.pid }
+func (t *Stdio) PID() int { return t.pid }
 
 // PGID returns the child process group ID.
-func (t *JsonRpcStdioTransport) PGID() int { return t.pgid }
+func (t *Stdio) PGID() int { return t.pgid }
 
 // Done returns a channel closed once the child process has exited and been reaped.
-func (t *JsonRpcStdioTransport) Done() <-chan struct{} { return t.doneCh }
+func (t *Stdio) Done() <-chan struct{} { return t.doneCh }
 
 // RecentStderr returns the captured tail of stderr for diagnostics.
-func (t *JsonRpcStdioTransport) RecentStderr() string {
+func (t *Stdio) RecentStderr() string {
 	t.stateMu.RLock()
 	defer t.stateMu.RUnlock()
 	return strings.TrimSpace(t.stderrBuf.String())
 }
 
 // ProcessStartError reports an exec failure from the watchdog after it exits.
-func (t *JsonRpcStdioTransport) ProcessStartError() error {
+func (t *Stdio) ProcessStartError() error {
 	t.stateMu.RLock()
 	defer t.stateMu.RUnlock()
 
@@ -337,11 +322,12 @@ func (t *JsonRpcStdioTransport) ProcessStartError() error {
 
 // WriteFrame writes a single NDJSON frame to stdin while holding the write semaphore.
 // If beforeWrite returns an error, zero bytes are written and (false, err) is returned.
-func (t *JsonRpcStdioTransport) WriteFrame(ctx context.Context, frame []byte, beforeWrite func() error) (bool, error) {
-	return t.writeFrame(ctx, frame, domain.DeliveryGuard{BeforeWrite: beforeWrite})
+func (t *Stdio) WriteFrame(ctx context.Context, frame []byte, beforeWrite func() error) (bool, error) {
+	return t.WriteFrameGuarded(ctx, frame, domain.DeliveryGuard{BeforeWrite: beforeWrite})
 }
 
-func (t *JsonRpcStdioTransport) writeFrame(ctx context.Context, frame []byte, guard domain.DeliveryGuard) (bool, error) {
+// WriteFrameGuarded checks delivery authorization at each nonblocking stdin write.
+func (t *Stdio) WriteFrameGuarded(ctx context.Context, frame []byte, guard domain.DeliveryGuard) (bool, error) {
 	trimmed := bytes.TrimRight(frame, "\r\n")
 	if len(trimmed) == 0 {
 		return false, fmt.Errorf("empty frame")
@@ -469,147 +455,9 @@ func (t *JsonRpcStdioTransport) writeFrame(ctx context.Context, frame []byte, gu
 	return true, nil
 }
 
-// RequestFrameSize measures the encoding used by Call, reserving room for
-// the longest JSON-RPC request identifier and its terminating newline.
-func RequestFrameSize(method string, params any) (int, error) {
-	raw, err := marshalRequest(-1<<63, method, params)
-	if err != nil {
-		return 0, err
-	}
-	return len(raw) + 1, nil
-}
-
-func marshalRequest(id int64, method string, params any) ([]byte, error) {
-	return json.Marshal(outgoingRequest{
-		JSONRPC: "2.0",
-		ID:      id,
-		Method:  method,
-		Params:  params,
-	})
-}
-
-// Call sends a JSON-RPC 2.0 request and waits for the correlated response.
-func (t *JsonRpcStdioTransport) Call(ctx context.Context, method string, params any, beforeWrite func() error) CallResult {
-	return t.CallGuarded(ctx, method, params, domain.DeliveryGuard{BeforeWrite: beforeWrite})
-}
-
-// CallGuarded sends a JSON-RPC request with write authorization checked for each syscall.
-func (t *JsonRpcStdioTransport) CallGuarded(ctx context.Context, method string, params any, guard domain.DeliveryGuard) CallResult {
-	pending, written, err := t.CallAsyncGuarded(ctx, method, params, guard)
-	if err != nil {
-		return CallResult{Written: written, Err: err}
-	}
-	return pending.Wait(ctx)
-}
-
-// PendingCall is a fully written JSON-RPC request awaiting its response.
-// Wait must be called once to collect the response or release its pending slot.
-type PendingCall struct {
-	transport *JsonRpcStdioTransport
-	idKey     string
-	response  <-chan rpcResponse
-}
-
-// CallAsyncGuarded writes the complete request under guard. The write context
-// applies only to stdin; callers choose the response lifetime when calling Wait.
-// On error, written indicates whether any bytes reached stdin, as in CallGuarded.
-func (t *JsonRpcStdioTransport) CallAsyncGuarded(ctx context.Context, method string, params any, guard domain.DeliveryGuard) (*PendingCall, bool, error) {
-	id := t.nextID.Add(1)
-	idKey := strconv.FormatInt(id, 10)
-	raw, err := marshalRequest(id, method, params)
-	if err != nil {
-		return nil, false, fmt.Errorf("marshal request %s: %w", method, err)
-	}
-	if len(raw)+1 > t.maxFrameBytes {
-		return nil, false, domain.ErrPayloadTooLarge
-	}
-
-	respCh := make(chan rpcResponse, 1)
-	if !t.registerPending(idKey, respCh) {
-		return nil, false, t.closedOrExitErr()
-	}
-
-	written, err := t.writeFrame(ctx, raw, guard)
-	if err != nil {
-		t.removePending(idKey)
-		return nil, written, err
-	}
-	return &PendingCall{transport: t, idKey: idKey, response: respCh}, true, nil
-}
-
-// Wait receives the correlated response or abandons it when ctx is cancelled.
-func (p *PendingCall) Wait(ctx context.Context) CallResult {
-	select {
-	case resp := <-p.response:
-		if resp.transportErr != nil {
-			return CallResult{Written: true, Err: resp.transportErr}
-		}
-		if resp.rpcErr != nil {
-			return CallResult{Written: true, RPCError: resp.rpcErr, Err: resp.rpcErr}
-		}
-		return CallResult{Written: true, Result: resp.result}
-	case <-ctx.Done():
-		p.transport.removePending(p.idKey)
-		return CallResult{Written: true, Err: ctx.Err()}
-	}
-}
-
-// Notify sends a JSON-RPC 2.0 notification without expecting a response.
-func (t *JsonRpcStdioTransport) Notify(ctx context.Context, method string, params any, beforeWrite func() error) (bool, error) {
-	raw, err := json.Marshal(outgoingNotification{
-		JSONRPC: "2.0",
-		Method:  method,
-		Params:  params,
-	})
-	if err != nil {
-		return false, fmt.Errorf("marshal notification %s: %w", method, err)
-	}
-	return t.WriteFrame(ctx, raw, beforeWrite)
-}
-
-// Respond sends a JSON-RPC 2.0 response to a server-initiated request.
-func (t *JsonRpcStdioTransport) Respond(ctx context.Context, rawID json.RawMessage, result any, beforeWrite func() error) (bool, error) {
-	return t.RespondGuarded(ctx, rawID, result, domain.DeliveryGuard{BeforeWrite: beforeWrite})
-}
-
-// RespondGuarded sends a JSON-RPC response with write authorization checked for each syscall.
-func (t *JsonRpcStdioTransport) RespondGuarded(ctx context.Context, rawID json.RawMessage, result any, guard domain.DeliveryGuard) (bool, error) {
-	raw, err := json.Marshal(outgoingResponse{
-		JSONRPC: "2.0",
-		ID:      rawID,
-		Result:  result,
-	})
-	if err != nil {
-		return false, fmt.Errorf("marshal response: %w", err)
-	}
-	return t.writeFrame(ctx, raw, guard)
-}
-
-// RespondError sends a JSON-RPC 2.0 error response to a server-initiated request.
-func (t *JsonRpcStdioTransport) RespondError(
-	ctx context.Context,
-	rawID json.RawMessage,
-	code int,
-	message string,
-	beforeWrite func() error,
-) (bool, error) {
-	raw, err := json.Marshal(outgoingResponse{
-		JSONRPC: "2.0",
-		ID:      rawID,
-		Error: &RPCError{
-			Code:    code,
-			Message: message,
-		},
-	})
-	if err != nil {
-		return false, fmt.Errorf("marshal error response: %w", err)
-	}
-	return t.WriteFrame(ctx, raw, beforeWrite)
-}
-
 // Close gracefully terminates the process group (SIGTERM -> grace -> SIGKILL),
 // reaps the child process, and is safe to call concurrently and repeatedly.
-func (t *JsonRpcStdioTransport) Close(ctx context.Context) error {
+func (t *Stdio) Close(ctx context.Context) error {
 	if attempt := t.startClose(false, true); attempt != nil {
 		select {
 		case <-attempt.done:
@@ -629,7 +477,7 @@ func (t *JsonRpcStdioTransport) Close(ctx context.Context) error {
 	}
 }
 
-func (t *JsonRpcStdioTransport) startClose(immediate, retry bool) *closeAttempt {
+func (t *Stdio) startClose(immediate, retry bool) *closeAttempt {
 	t.closeMu.Lock()
 	defer t.closeMu.Unlock()
 
@@ -659,7 +507,7 @@ func (t *JsonRpcStdioTransport) startClose(immediate, retry bool) *closeAttempt 
 	return attempt
 }
 
-func (t *JsonRpcStdioTransport) runCloseSequence(attempt *closeAttempt, immediate bool) {
+func (t *Stdio) runCloseSequence(attempt *closeAttempt, immediate bool) {
 	t.closing.Store(true)
 	close(t.closeCh)
 	_ = t.stdin.Close()
@@ -688,7 +536,7 @@ func (t *JsonRpcStdioTransport) runCloseSequence(attempt *closeAttempt, immediat
 	}
 }
 
-func (t *JsonRpcStdioTransport) finishCloseAttempt(attempt *closeAttempt, immediate bool) bool {
+func (t *Stdio) finishCloseAttempt(attempt *closeAttempt, immediate bool) bool {
 	attempt.err = t.terminateGroup(immediate)
 	if attempt.err == nil {
 		close(t.groupDone)
@@ -697,7 +545,7 @@ func (t *JsonRpcStdioTransport) finishCloseAttempt(attempt *closeAttempt, immedi
 	return attempt.err == nil
 }
 
-func (t *JsonRpcStdioTransport) terminateGroup(immediate bool) error {
+func (t *Stdio) terminateGroup(immediate bool) error {
 	// cmd.Wait cannot reap this child before groupDone. Its reserved PID
 	// prevents numeric group-ID reuse for both signals, even after it exits.
 	if !immediate {

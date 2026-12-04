@@ -1,0 +1,200 @@
+package pi
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/kaktusss123/zavod-next/internal/domain"
+	"github.com/kaktusss123/zavod-next/internal/driver/transport"
+)
+
+var _ domain.HarnessDriver = (*Driver)(nil)
+
+type Driver struct {
+	cfg     Config
+	catalog catalogCache
+}
+
+func New(cfg Config) *Driver {
+	cfg = cfg.withDefaults()
+	cfg.Models = cloneModels(cfg.Models)
+	return &Driver{cfg: cfg}
+}
+
+func (*Driver) Name() string { return HarnessName }
+
+func (d *Driver) Capabilities(ctx context.Context) (domain.Capabilities, error) {
+	return domain.Capabilities{
+		Harness:              HarnessName,
+		SupportsSteer:        true,
+		SupportsThinking:     true,
+		SupportsNativeResume: true,
+		DialogAnswerMode:     domain.DialogAckModeWrittenToStdin,
+		Models:               d.resolveModels(ctx),
+	}, nil
+}
+
+func (d *Driver) transportConfig(cwd string, args ...string) transport.Config {
+	return transport.Config{
+		Binary:             d.cfg.BinaryPath,
+		Args:               append([]string{"--mode", "rpc"}, args...),
+		Dir:                cwd,
+		MaxFrameBytes:      d.cfg.MaxFrameBytes,
+		CloseOnFrameError:  true,
+		CloseGrace:         d.cfg.CloseGrace,
+		AllowedEnvPrefixes: []string{"PI_", "OPENCODE_API_KEY"},
+	}
+}
+
+func (d *Driver) Start(ctx context.Context, spec domain.LaunchSpec, onSpawned func(domain.RuntimeLease) error, sink domain.DriverEventSink) (domain.DriverSession, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	provider, modelID, _ := strings.Cut(spec.ModelID, "/")
+	if spec.ModelID != "" && (provider == "" || modelID == "") {
+		return nil, fmt.Errorf("%w: Pi model must be provider/model", domain.ErrBadRequest)
+	}
+
+	cwd, dir, err := sessionDirectory(spec.WorkspaceDir)
+	if err != nil {
+		return nil, err
+	}
+	args := []string{"--session-dir", dir}
+	nativeID := spec.NativeSessionID
+	if nativeID != "" {
+		err := validateSessionFile(dir, nativeID, true)
+		if errors.Is(err, domain.ErrNativeSessionNotFound) && spec.AllowMissingNativeSession {
+			nativeID = ""
+		} else if err != nil {
+			return nil, err
+		} else {
+			args = append(args, "--session", nativeID)
+		}
+	}
+
+	s := newSession(d.cfg, spec, sink)
+	cfg := d.transportConfig(cwd, args...)
+	cfg.SessionID = spec.SessionID
+	cfg.LaunchAttemptID = spec.LaunchAttemptID
+	cfg.OnSpawned = onSpawned
+	cfg.OnExit = s.onExit
+
+	initCtx, cancel := context.WithTimeout(ctx, d.cfg.InitTimeout)
+	defer cancel()
+	s.rpc, err = startRPC(initCtx, cfg, s.handleEvent)
+	close(s.ready)
+	if err != nil {
+		if s.rpc != nil {
+			return s, err
+		}
+		return nil, err
+	}
+	if err = s.open(initCtx, dir, nativeID, provider, modelID); err != nil {
+		closeCtx, cancel := d.closeContext()
+		defer cancel()
+		if closeErr := s.Close(closeCtx); closeErr != nil {
+			return s, fmt.Errorf("pi initialization (%w); %w: %w", err, domain.ErrCloseFailed, closeErr)
+		}
+		if execErr := s.rpc.stdio.ProcessStartError(); execErr != nil {
+			err = errors.Join(err, execErr)
+		}
+		return nil, err
+	}
+	return s, nil
+}
+
+func (d *Driver) closeContext() (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.Background(), d.cfg.CloseGrace+3*time.Second)
+}
+
+func (d *Driver) closeTransport(rpc *rpcClient) error {
+	ctx, cancel := d.closeContext()
+	defer cancel()
+	return rpc.stdio.Close(ctx)
+}
+
+func (s *Session) open(ctx context.Context, dir, nativeID, provider, modelID string) error {
+	var state stateWire
+	if err := s.rpc.request(ctx, "get_state", nil, &state); err != nil {
+		return err
+	}
+	if err := validateSessionFile(dir, state.SessionFile, nativeID != ""); err != nil {
+		return err
+	}
+	if nativeID != "" && state.SessionFile != nativeID {
+		return fmt.Errorf("pi resumed a different session file")
+	}
+	s.nativeID = state.SessionFile
+	model := state.Model.modelID()
+	if modelID != "" {
+		if err := s.rpc.request(ctx, "set_model", map[string]any{"provider": provider, "modelId": modelID}, nil); err != nil {
+			return err
+		}
+		model = s.spec.ModelID
+	}
+	if level := s.spec.ThinkingLevel; level != "" {
+		if err := s.rpc.request(ctx, "set_thinking_level", map[string]any{"level": level}, nil); err != nil {
+			return err
+		}
+	}
+	if s.sink == nil {
+		return nil
+	}
+	return s.sink.OnStreamUpsert(ctx, domain.Stream{
+		ID: "root", SessionID: s.spec.SessionID, Role: domain.StreamRoleRoot,
+		Title: "Main", Harness: HarnessName, ModelID: model,
+		Status: domain.StreamStatusRunning, StartedAt: time.Now().UTC(),
+	})
+}
+
+func sessionDirectory(workspace string) (cwd, dir string, err error) {
+	if !filepath.IsAbs(workspace) {
+		return "", "", fmt.Errorf("%w: Pi requires an absolute workspace directory", domain.ErrBadRequest)
+	}
+	cwd, err = filepath.EvalSymlinks(workspace)
+	if err != nil {
+		return "", "", err
+	}
+	dir = cwd
+	for _, name := range []string{".zavod", "pi-sessions"} {
+		dir = filepath.Join(dir, name)
+		if err := os.Mkdir(dir, 0o700); err != nil && !errors.Is(err, os.ErrExist) {
+			return "", "", err
+		}
+		info, err := os.Lstat(dir)
+		if err != nil {
+			return "", "", err
+		}
+		if !info.IsDir() {
+			return "", "", fmt.Errorf("%w: invalid Pi session directory %s", domain.ErrForbidden, dir)
+		}
+	}
+	return cwd, dir, nil
+}
+
+func validateSessionFile(dir, file string, mustExist bool) error {
+	if filepath.Dir(file) != dir || filepath.Clean(file) != file ||
+		filepath.Ext(file) != ".jsonl" || strings.ContainsRune(file, 0) {
+		return fmt.Errorf("%w: Pi session file must be a JSONL file inside the private session directory", domain.ErrForbidden)
+	}
+	info, err := os.Lstat(file)
+	if errors.Is(err, os.ErrNotExist) {
+		if !mustExist {
+			// Pi advertises its session file before writing the first message.
+			return nil
+		}
+		return fmt.Errorf("%w: %w", domain.ErrNativeSessionNotFound, err)
+	}
+	if err != nil {
+		return err
+	}
+	if !info.Mode().IsRegular() {
+		return fmt.Errorf("%w: Pi session file must be a regular file", domain.ErrForbidden)
+	}
+	return nil
+}

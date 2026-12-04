@@ -53,7 +53,7 @@ func TestWriteRetriesGuardAfterFullPipe(t *testing.T) {
 
 	groupDone := make(chan struct{})
 	close(groupDone) // This transport has no child process.
-	tr := &JsonRpcStdioTransport{
+	tr := &Stdio{
 		stdin:         writer,
 		stdinRaw:      raw,
 		maxFrameBytes: DefaultMaxFrameBytes,
@@ -76,7 +76,7 @@ func TestWriteRetriesGuardAfterFullPipe(t *testing.T) {
 	}
 	done := make(chan writeResult, 1)
 	go func() {
-		written, err := tr.writeFrame(ctx, []byte(`{"user":"revoked"}`), domain.DeliveryGuard{
+		written, err := tr.WriteFrameGuarded(ctx, []byte(`{"user":"revoked"}`), domain.DeliveryGuard{
 			WithWriteAttempt: func(write func()) error {
 				if revoked.Load() {
 					return domain.ErrLaunchSuperseded

@@ -1,0 +1,256 @@
+package pi
+
+import (
+	"bufio"
+	"encoding/json"
+	"fmt"
+	"os"
+	"os/exec"
+	"os/signal"
+	"path/filepath"
+	"slices"
+	"syscall"
+	"testing"
+
+	"github.com/kaktusss123/zavod-next/internal/driver/transport"
+)
+
+const fakeTraceEnv = "PI_ZAVOD_TEST_TRACE"
+const fakeBehaviorEnv = "PI_ZAVOD_TEST_BEHAVIOR"
+
+func TestMain(m *testing.M) {
+	transport.MaybeRunWatchdog()
+	if len(os.Args) >= 3 && slices.Equal(os.Args[1:3], []string{"--mode", "rpc"}) {
+		os.Exit(fakePi())
+	}
+	if len(os.Args) > 1 && (os.Args[1] == "--" || os.Args[1] == "--mode") {
+		fmt.Fprintln(os.Stderr, "unexpected Pi subprocess invocation")
+		os.Exit(2)
+	}
+	os.Exit(m.Run())
+}
+
+type fakeRequest struct {
+	ID        string          `json:"id"`
+	Type      string          `json:"type"`
+	Message   string          `json:"message"`
+	Provider  string          `json:"provider"`
+	ModelID   string          `json:"modelId"`
+	Level     string          `json:"level"`
+	Images    []imageInput    `json:"images"`
+	Value     string          `json:"value"`
+	Confirmed *bool           `json:"confirmed"`
+	Cancelled bool            `json:"cancelled"`
+	Params    json.RawMessage `json:"params,omitempty"`
+}
+
+type fakeTrace struct {
+	Cwd      string      `json:"cwd"`
+	Args     []string    `json:"args"`
+	Request  fakeRequest `json:"request"`
+	ChildPID int         `json:"childPid,omitempty"`
+}
+
+func fakePi() int {
+	cwd, err := os.Getwd()
+	if err != nil {
+		return 2
+	}
+	traceFile, err := os.OpenFile(os.Getenv(fakeTraceEnv), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+	if err != nil {
+		return 2
+	}
+	defer func() { _ = traceFile.Close() }()
+	trace := json.NewEncoder(traceFile)
+	out := json.NewEncoder(os.Stdout)
+	flagValue := func(flag string) string {
+		if i := slices.Index(os.Args, flag); i >= 0 && i+1 < len(os.Args) {
+			return os.Args[i+1]
+		}
+		return ""
+	}
+	var sessionFile string
+	if !slices.Contains(os.Args, "--no-session") {
+		sessionFile = flagValue("--session")
+		if sessionFile == "" {
+			sessionFile = filepath.Join(flagValue("--session-dir"), fmt.Sprintf("fake-%d.jsonl", os.Getpid()))
+		}
+	}
+	behavior := os.Getenv(fakeBehaviorEnv)
+	if behavior == "group" {
+		child := exec.Command("sh", "-c", "trap '' TERM; exec sleep 60")
+		if err := child.Start(); err != nil {
+			return 2
+		}
+		_ = trace.Encode(fakeTrace{ChildPID: child.Process.Pid})
+	}
+	if behavior == "drain" {
+		signals := make(chan os.Signal, 1)
+		signal.Notify(signals, syscall.SIGTERM)
+		defer signal.Stop(signals)
+	}
+	send := func(event map[string]any) { _ = out.Encode(event) }
+	respond := func(req fakeRequest, data any, failure string) {
+		send(map[string]any{"type": "response", "id": req.ID, "command": req.Type,
+			"success": failure == "", "data": data, "error": failure})
+	}
+	dialog := func(id, method string, params map[string]any) {
+		params["type"], params["id"], params["method"] = "extension_ui_request", id, method
+		send(params)
+	}
+	if behavior == "startup-dialog" {
+		dialog("startup", "confirm", map[string]any{"title": "Startup"})
+	}
+	dialog("status", "setStatus", map[string]any{"statusKey": "test", "statusText": "ready"})
+	dialog("widget", "setWidget", map[string]any{
+		"widgetLines": []string{"ready"}, "options": map[string]any{"placement": "aboveEditor"},
+	})
+
+	reader := bufio.NewScanner(os.Stdin)
+	reader.Buffer(make([]byte, 4096), 4<<20)
+	var handledPrompt fakeRequest
+	for reader.Scan() {
+		var req fakeRequest
+		if err := json.Unmarshal(reader.Bytes(), &req); err != nil {
+			continue
+		}
+		if err := trace.Encode(fakeTrace{Cwd: cwd, Args: os.Args[1:], Request: req}); err != nil {
+			return 2
+		}
+		switch req.Type {
+		case "get_state":
+			if behavior == "reject-state" {
+				respond(req, nil, "state rejected")
+			} else {
+				respond(req, map[string]any{"sessionFile": sessionFile,
+					"model": map[string]any{"provider": "example", "id": "mapped"}}, "")
+			}
+		case "get_available_models":
+			if behavior == "reject-catalog" {
+				respond(req, nil, "catalog rejected")
+				break
+			}
+			respond(req, map[string]any{"models": []any{
+				map[string]any{"provider": "example", "id": "plain", "reasoning": false,
+					"name": "Plain", "baseUrl": "https://fake.example/private",
+					"headers": map[string]string{"Authorization": "test-secret"}, "cost": map[string]any{"private": 5}},
+				map[string]any{"provider": "example", "id": "mapped", "reasoning": true,
+					"thinkingLevelMap": map[string]any{"off": nil, "low": nil, "xhigh": "extra", "max": 7}},
+				map[string]any{"provider": "other", "id": "base", "reasoning": true},
+				map[string]any{"provider": "other", "id": "strict", "reasoning": true,
+					"thinkingLevelMap": map[string]any{"xhigh": nil, "max": nil}},
+			}}, "")
+		case "set_model":
+			failure := ""
+			if behavior == "reject-model" {
+				failure = "model rejected"
+			}
+			respond(req, nil, failure)
+		case "set_thinking_level", "steer":
+			respond(req, nil, "")
+		case "prompt":
+			if req.Message == "reject" {
+				respond(req, nil, "prompt rejected")
+				break
+			}
+			if req.Message == "/extension" || req.Message == "/extension-reject" {
+				handledPrompt = req
+				dialog("extension", "confirm", map[string]any{"title": "Extension command"})
+				break
+			}
+			if err := os.WriteFile(sessionFile, []byte("{}\n"), 0o600); err != nil {
+				return 2
+			}
+			if req.Message != "park" {
+				respond(req, nil, "")
+			}
+			send(map[string]any{"type": "agent_start"})
+			switch req.Message {
+			case "stream":
+				fakeStream(send)
+			case "dialog":
+				dialog("confirm", "confirm", map[string]any{"title": "Confirm", "message": "Proceed?"})
+			case "close-dialog", "stop-dialog":
+				dialog("cancel", "input", map[string]any{"title": "Cancel me"})
+			case "reject-dialog":
+				dialog("rejected", "input", map[string]any{"title": "Do not publish"})
+			case "park":
+			default:
+				send(map[string]any{"type": "agent_end", "willRetry": false})
+				send(map[string]any{"type": "agent_settled", "aborted": false})
+			}
+		case "abort":
+			send(map[string]any{"type": "agent_end", "willRetry": false, "messages": []any{
+				map[string]any{"role": "assistant", "stopReason": "aborted", "errorMessage": "Request was aborted"},
+			}})
+			send(map[string]any{"type": "agent_settled", "aborted": true})
+			respond(req, nil, "")
+		case "extension_ui_response":
+			switch req.ID {
+			case "extension":
+				if handledPrompt.Message == "/extension-reject" {
+					respond(handledPrompt, nil, "extension rejected the prompt")
+				} else {
+					respond(handledPrompt, map[string]string{"disposition": "handled"}, "")
+				}
+			case "confirm":
+				dialog("select", "select", map[string]any{"title": "Choose", "options": []string{"A", "B"}})
+			case "select":
+				dialog("input", "input", map[string]any{"title": "Type", "placeholder": "Enter a value"})
+			case "input":
+				dialog("editor", "editor", map[string]any{"title": "Edit", "prefill": "old\ntext"})
+			case "editor":
+				dialog("dismissed", "confirm", map[string]any{"title": "Dismiss"})
+				send(map[string]any{"type": "extension_ui_dismiss", "id": "dismissed"})
+				send(map[string]any{"type": "agent_end", "willRetry": false})
+				send(map[string]any{"type": "agent_settled", "aborted": false})
+			case "rejected":
+				send(map[string]any{"type": "agent_end", "willRetry": false})
+				send(map[string]any{"type": "agent_settled", "aborted": false})
+			}
+		}
+	}
+	return 0
+}
+
+func fakeStream(send func(map[string]any)) {
+	messageStart := func(role string) {
+		send(map[string]any{"type": "message_start", "message": map[string]any{"role": role}})
+	}
+	update := func(kind, delta, content string, index int) {
+		send(map[string]any{"type": "message_update", "assistantMessageEvent": map[string]any{
+			"type": kind, "contentIndex": index, "delta": delta, "content": content,
+		}})
+	}
+	messageEnd := func(reason, err string, input, output int, cost float64, blocks ...any) {
+		send(map[string]any{"type": "message_end", "message": map[string]any{
+			"role": "assistant", "stopReason": reason, "errorMessage": err, "content": blocks,
+			"usage": map[string]any{"input": input, "output": output, "cacheRead": 2, "cacheWrite": 1,
+				"totalTokens": input + output + 3, "cost": map[string]any{"total": cost}},
+		}})
+	}
+	tool := func(kind string, params map[string]any) {
+		params["type"], params["toolCallId"] = "tool_execution_"+kind, "bash-1"
+		send(params)
+	}
+
+	messageStart("assistant")
+	update("thinking_start", "", "", 0)
+	update("thinking_delta", "think", "", 0)
+	update("thinking_end", "", "think", 0)
+	messageEnd("toolUse", "", 4, 5, 0.1)
+	tool("start", map[string]any{"toolName": "bash", "args": map[string]any{"command": "pwd"}})
+	tool("update", map[string]any{"partialResult": map[string]any{"text": "/tmp"}})
+	tool("end", map[string]any{"result": make([]int, 40_000)})
+	send(map[string]any{"type": "agent_end", "willRetry": true, "stopReason": "error", "errorMessage": "transient"})
+
+	send(map[string]any{"type": "agent_start"})
+	messageStart("assistant")
+	update("text_start", "", "", 0)
+	update("text_delta", "hel", "", 0)
+	update("text_delta", "lo", "", 0)
+	update("text_end", "", "hello", 0)
+	messageEnd("stop", "", 8, 2, 0.2, map[string]any{"type": "text", "text": "hello"})
+	send(map[string]any{"type": "agent_end", "willRetry": false})
+	send(map[string]any{"type": "agent_settled", "aborted": false})
+}
