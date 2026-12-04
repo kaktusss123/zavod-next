@@ -39,10 +39,12 @@ type StreamEvent struct {
 }
 
 type TokenUsage struct {
-	InputTokens      int64 `json:"inputTokens"`
-	OutputTokens     int64 `json:"outputTokens"`
-	CacheReadTokens  int64 `json:"cacheReadTokens,omitempty"`
-	CacheWriteTokens int64 `json:"cacheWriteTokens,omitempty"`
+	InputTokens      int64   `json:"inputTokens"`
+	OutputTokens     int64   `json:"outputTokens"`
+	CacheReadTokens  int64   `json:"cacheReadTokens,omitempty"`
+	CacheWriteTokens int64   `json:"cacheWriteTokens,omitempty"`
+	TotalTokens      int64   `json:"totalTokens,omitempty"`
+	CostUSD          float64 `json:"costUsd,omitempty"`
 }
 
 type MessageEventPayload struct {

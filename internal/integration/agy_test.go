@@ -12,6 +12,7 @@ import (
 	"github.com/kaktusss123/zavod-next/internal/driver"
 	"github.com/kaktusss123/zavod-next/internal/driver/agy"
 	"github.com/kaktusss123/zavod-next/internal/driver/codex"
+	"github.com/kaktusss123/zavod-next/internal/driver/pi"
 	"github.com/kaktusss123/zavod-next/internal/engine"
 	"github.com/kaktusss123/zavod-next/internal/gen/api"
 	"github.com/kaktusss123/zavod-next/internal/store"
@@ -28,7 +29,7 @@ func TestListNodesIncludesAgyWhenCLIIsUnavailable(t *testing.T) {
 
 	reg := driver.NewDefaultRegistry(codex.Config{Models: codex.DefaultModels()}, agy.Config{
 		BinaryPath: filepath.Join(dir, "missing-agy"),
-	})
+	}, pi.Config{BinaryPath: filepath.Join(dir, "missing-pi")})
 	drivers := make(map[string]domain.HarnessDriver)
 	for _, name := range reg.Names() {
 		drv, err := reg.Get(name)

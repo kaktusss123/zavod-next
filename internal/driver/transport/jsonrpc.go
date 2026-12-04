@@ -3,11 +3,14 @@ package transport
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"strconv"
+	"sync"
+	"sync/atomic"
 
 	"github.com/kaktusss123/zavod-next/internal/domain"
 )
@@ -151,4 +154,261 @@ func ReadNDJSONFrame(r *bufio.Reader, maxBytes int) ([]byte, error) {
 		}
 		return bytes.TrimRight(buf, "\r\n"), nil
 	}
+}
+
+// CallResult reports the outcome of a JSON-RPC Call, preserving whether any
+// bytes were written to stdin so drivers can accurately classify NotSent vs Uncertain.
+type CallResult struct {
+	Written  bool
+	Result   json.RawMessage
+	RPCError *RPCError
+	Err      error
+}
+
+type rpcResponse struct {
+	result       json.RawMessage
+	rpcErr       *RPCError
+	transportErr error
+}
+
+// JsonRpcStdioTransport adds JSON-RPC 2.0 dispatch and response correlation to Stdio.
+type JsonRpcStdioTransport struct {
+	*Stdio
+	onNotification  func(method string, params json.RawMessage)
+	onServerRequest func(req IncomingRequest)
+	pendingMu       sync.Mutex
+	pending         map[string]chan rpcResponse
+	nextID          atomic.Int64
+}
+
+// Start spawns the JSON-RPC process with the common stdio supervisor.
+func Start(ctx context.Context, cfg Config) (*JsonRpcStdioTransport, error) {
+	t := &JsonRpcStdioTransport{
+		onNotification:  cfg.OnNotification,
+		onServerRequest: cfg.OnServerRequest,
+		pending:         make(map[string]chan rpcResponse),
+	}
+	stdio, err := startStdio(ctx, cfg, func(line []byte) error {
+		return t.dispatchFrame(line, cfg.CloseOnFrameError)
+	}, t.failAllPending)
+	if stdio == nil {
+		return nil, err
+	}
+	t.Stdio = stdio
+	return t, err
+}
+
+func (t *JsonRpcStdioTransport) dispatchFrame(line []byte, closeOnFrameError bool) error {
+	var env rawEnvelope
+	if err := json.Unmarshal(line, &env); err != nil {
+		return fmt.Errorf("decode json-rpc frame: %w", err)
+	}
+
+	idKey, hasID := NormalizeIDKey(env.ID)
+
+	switch {
+	case env.Method != "" && hasID:
+		if t.onServerRequest != nil {
+			rawID := append(json.RawMessage(nil), bytes.TrimSpace(env.ID)...)
+			params := append(json.RawMessage(nil), env.Params...)
+			t.onServerRequest(IncomingRequest{
+				RawID:  rawID,
+				IDKey:  idKey,
+				Method: env.Method,
+				Params: params,
+			})
+		}
+	case env.Method != "":
+		if t.onNotification != nil {
+			params := append(json.RawMessage(nil), env.Params...)
+			t.onNotification(env.Method, params)
+		}
+	case hasID:
+		resp, err := env.response()
+		if err != nil {
+			if !closeOnFrameError {
+				t.deliverResponse(idKey, rpcResponse{transportErr: err})
+			}
+			return err
+		}
+		t.deliverResponse(idKey, resp)
+	default:
+		return fmt.Errorf("unrecognized json-rpc frame")
+	}
+	return nil
+}
+
+func (t *JsonRpcStdioTransport) registerPending(idKey string, ch chan rpcResponse) bool {
+	t.pendingMu.Lock()
+	defer t.pendingMu.Unlock()
+	if t.closing.Load() || t.hasExited() {
+		return false
+	}
+	t.pending[idKey] = ch
+	return true
+}
+
+func (t *JsonRpcStdioTransport) removePending(idKey string) {
+	t.pendingMu.Lock()
+	defer t.pendingMu.Unlock()
+	delete(t.pending, idKey)
+}
+
+func (t *JsonRpcStdioTransport) deliverResponse(idKey string, resp rpcResponse) {
+	t.pendingMu.Lock()
+	ch, ok := t.pending[idKey]
+	if ok {
+		delete(t.pending, idKey)
+	}
+	t.pendingMu.Unlock()
+	if ok {
+		ch <- resp
+	}
+}
+
+func (t *JsonRpcStdioTransport) failAllPending(err error) {
+	t.pendingMu.Lock()
+	defer t.pendingMu.Unlock()
+	for idKey, ch := range t.pending {
+		ch <- rpcResponse{transportErr: err}
+		delete(t.pending, idKey)
+	}
+}
+
+// RequestFrameSize measures the encoding used by Call, reserving room for
+// the longest JSON-RPC request identifier and its terminating newline.
+func RequestFrameSize(method string, params any) (int, error) {
+	raw, err := marshalRequest(-1<<63, method, params)
+	if err != nil {
+		return 0, err
+	}
+	return len(raw) + 1, nil
+}
+
+func marshalRequest(id int64, method string, params any) ([]byte, error) {
+	return json.Marshal(outgoingRequest{
+		JSONRPC: "2.0",
+		ID:      id,
+		Method:  method,
+		Params:  params,
+	})
+}
+
+// Call sends a JSON-RPC 2.0 request and waits for the correlated response.
+func (t *JsonRpcStdioTransport) Call(ctx context.Context, method string, params any, beforeWrite func() error) CallResult {
+	return t.CallGuarded(ctx, method, params, domain.DeliveryGuard{BeforeWrite: beforeWrite})
+}
+
+// CallGuarded sends a JSON-RPC request with write authorization checked for each syscall.
+func (t *JsonRpcStdioTransport) CallGuarded(ctx context.Context, method string, params any, guard domain.DeliveryGuard) CallResult {
+	pending, written, err := t.CallAsyncGuarded(ctx, method, params, guard)
+	if err != nil {
+		return CallResult{Written: written, Err: err}
+	}
+	return pending.Wait(ctx)
+}
+
+// PendingCall is a fully written JSON-RPC request awaiting its response.
+// Wait must be called once to collect the response or release its pending slot.
+type PendingCall struct {
+	transport *JsonRpcStdioTransport
+	idKey     string
+	response  <-chan rpcResponse
+}
+
+// CallAsyncGuarded writes the complete request under guard. The write context
+// applies only to stdin; callers choose the response lifetime when calling Wait.
+// On error, written indicates whether any bytes reached stdin, as in CallGuarded.
+func (t *JsonRpcStdioTransport) CallAsyncGuarded(ctx context.Context, method string, params any, guard domain.DeliveryGuard) (*PendingCall, bool, error) {
+	id := t.nextID.Add(1)
+	idKey := strconv.FormatInt(id, 10)
+	raw, err := marshalRequest(id, method, params)
+	if err != nil {
+		return nil, false, fmt.Errorf("marshal request %s: %w", method, err)
+	}
+	if len(raw)+1 > t.maxFrameBytes {
+		return nil, false, domain.ErrPayloadTooLarge
+	}
+
+	respCh := make(chan rpcResponse, 1)
+	if !t.registerPending(idKey, respCh) {
+		return nil, false, t.closedOrExitErr()
+	}
+
+	written, err := t.WriteFrameGuarded(ctx, raw, guard)
+	if err != nil {
+		t.removePending(idKey)
+		return nil, written, err
+	}
+	return &PendingCall{transport: t, idKey: idKey, response: respCh}, true, nil
+}
+
+// Wait receives the correlated response or abandons it when ctx is cancelled.
+func (p *PendingCall) Wait(ctx context.Context) CallResult {
+	select {
+	case resp := <-p.response:
+		if resp.transportErr != nil {
+			return CallResult{Written: true, Err: resp.transportErr}
+		}
+		if resp.rpcErr != nil {
+			return CallResult{Written: true, RPCError: resp.rpcErr, Err: resp.rpcErr}
+		}
+		return CallResult{Written: true, Result: resp.result}
+	case <-ctx.Done():
+		p.transport.removePending(p.idKey)
+		return CallResult{Written: true, Err: ctx.Err()}
+	}
+}
+
+// Notify sends a JSON-RPC 2.0 notification without expecting a response.
+func (t *JsonRpcStdioTransport) Notify(ctx context.Context, method string, params any, beforeWrite func() error) (bool, error) {
+	raw, err := json.Marshal(outgoingNotification{
+		JSONRPC: "2.0",
+		Method:  method,
+		Params:  params,
+	})
+	if err != nil {
+		return false, fmt.Errorf("marshal notification %s: %w", method, err)
+	}
+	return t.WriteFrame(ctx, raw, beforeWrite)
+}
+
+// Respond sends a JSON-RPC 2.0 response to a server-initiated request.
+func (t *JsonRpcStdioTransport) Respond(ctx context.Context, rawID json.RawMessage, result any, beforeWrite func() error) (bool, error) {
+	return t.RespondGuarded(ctx, rawID, result, domain.DeliveryGuard{BeforeWrite: beforeWrite})
+}
+
+// RespondGuarded sends a JSON-RPC response with write authorization checked for each syscall.
+func (t *JsonRpcStdioTransport) RespondGuarded(ctx context.Context, rawID json.RawMessage, result any, guard domain.DeliveryGuard) (bool, error) {
+	raw, err := json.Marshal(outgoingResponse{
+		JSONRPC: "2.0",
+		ID:      rawID,
+		Result:  result,
+	})
+	if err != nil {
+		return false, fmt.Errorf("marshal response: %w", err)
+	}
+	return t.WriteFrameGuarded(ctx, raw, guard)
+}
+
+// RespondError sends a JSON-RPC 2.0 error response to a server-initiated request.
+func (t *JsonRpcStdioTransport) RespondError(
+	ctx context.Context,
+	rawID json.RawMessage,
+	code int,
+	message string,
+	beforeWrite func() error,
+) (bool, error) {
+	raw, err := json.Marshal(outgoingResponse{
+		JSONRPC: "2.0",
+		ID:      rawID,
+		Error: &RPCError{
+			Code:    code,
+			Message: message,
+		},
+	})
+	if err != nil {
+		return false, fmt.Errorf("marshal error response: %w", err)
+	}
+	return t.WriteFrame(ctx, raw, beforeWrite)
 }

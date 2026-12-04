@@ -143,6 +143,7 @@ type ModelInfo struct {
 	ID             string
 	DisplayName    string
 	ThinkingLevels []string
+	IsDefault      bool
 }
 
 type Capabilities struct {
