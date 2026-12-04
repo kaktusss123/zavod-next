@@ -19,10 +19,10 @@ type rpcClient struct {
 	seq     atomic.Uint64
 	onEvent func(string, json.RawMessage) error
 
-	mu              sync.Mutex
-	pending         map[string]chan rpcReply
-	promptReplyID   string
-	onPromptHandled func()
+	mu            sync.Mutex
+	pending       map[string]chan rpcReply
+	promptReplyID string
+	onPromptReply func(rpcReply, bool)
 }
 
 type rpcReply struct {
@@ -88,35 +88,25 @@ func (c *rpcClient) receive(frame []byte) error {
 	}
 	c.mu.Lock()
 	pending := c.pending[header.ID]
-	delete(c.pending, header.ID)
-	var onHandled func()
-	if c.promptReplyID == header.ID {
-		onHandled = c.onPromptHandled
-		c.promptReplyID, c.onPromptHandled = "", nil
-	}
-	c.mu.Unlock()
 	if pending != nil {
 		pending <- reply
+		delete(c.pending, header.ID)
 	}
-	if onHandled != nil && reply.handledPrompt() {
-		onHandled()
+	var onPromptReply func(rpcReply, bool)
+	if c.promptReplyID == header.ID {
+		onPromptReply = c.onPromptReply
+		c.promptReplyID, c.onPromptReply = "", nil
+	}
+	c.mu.Unlock()
+	if onPromptReply != nil {
+		onPromptReply(reply, pending == nil)
 	}
 	return nil
 }
 
-func (r rpcReply) handledPrompt() bool {
-	if r.Command != "prompt" || r.Success == nil || !*r.Success {
-		return false
-	}
-	var data struct {
-		Disposition string `json:"disposition"`
-	}
-	return json.Unmarshal(r.Data, &data) == nil && data.Disposition == "handled"
-}
-
 // call separates the stdin write lifetime from the reply lifetime so abort can
 // revoke a parked writer without waiting for any pending prompt response.
-func (c *rpcClient) call(ctx, writeCtx context.Context, command string, params map[string]any, guard domain.DeliveryGuard, onHandled func()) (json.RawMessage, bool, error) {
+func (c *rpcClient) call(ctx, writeCtx context.Context, command string, params map[string]any, guard domain.DeliveryGuard, onPromptReply func(rpcReply, bool)) (json.RawMessage, bool, error) {
 	id := strconv.FormatUint(c.seq.Add(1), 10)
 	frame, err := encodeFrame(id, command, params)
 	if err != nil {
@@ -125,27 +115,23 @@ func (c *rpcClient) call(ctx, writeCtx context.Context, command string, params m
 	reply := make(chan rpcReply, 1)
 	c.mu.Lock()
 	c.pending[id] = reply
-	if onHandled != nil {
+	if onPromptReply != nil {
 		// A local extension may finish after the caller stops waiting for its
 		// response. Observe the active prompt separately from the waiter.
-		c.promptReplyID, c.onPromptHandled = id, onHandled
+		c.promptReplyID, c.onPromptReply = id, onPromptReply
 	}
 	c.mu.Unlock()
-	defer func() {
-		c.mu.Lock()
-		delete(c.pending, id)
-		c.mu.Unlock()
-	}()
 	written, err := c.stdio.WriteFrameGuarded(writeCtx, frame, guard)
 	if err != nil {
 		c.mu.Lock()
+		delete(c.pending, id)
 		if c.promptReplyID == id {
-			c.promptReplyID, c.onPromptHandled = "", nil
+			c.promptReplyID, c.onPromptReply = "", nil
 		}
 		c.mu.Unlock()
 		return nil, written, err
 	}
-	response, err := waitReply(ctx, c.stdio.Done(), reply)
+	response, err := c.waitReply(ctx, id, reply)
 	if err != nil {
 		return nil, true, err
 	}
@@ -158,21 +144,24 @@ func (c *rpcClient) call(ctx, writeCtx context.Context, command string, params m
 	return response.Data, true, nil
 }
 
-func waitReply(ctx context.Context, done <-chan struct{}, replies <-chan rpcReply) (rpcReply, error) {
+func (c *rpcClient) waitReply(ctx context.Context, id string, replies <-chan rpcReply) (rpcReply, error) {
 	var err error
 	select {
 	case reply := <-replies:
 		return reply, nil
 	case <-ctx.Done():
 		err = ctx.Err()
-	case <-done:
+	case <-c.stdio.Done():
 		err = transport.ErrTransportClosed
 	}
-	// A parsed reply remains authoritative if it raced cancellation or exit.
+	// Consume a delivered reply or detach the waiter under the delivery lock.
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	select {
 	case reply := <-replies:
 		return reply, nil
 	default:
+		delete(c.pending, id)
 		return rpcReply{}, err
 	}
 }

@@ -153,7 +153,7 @@ func fakePi() int {
 				respond(req, nil, "prompt rejected")
 				break
 			}
-			if req.Message == "/extension" {
+			if req.Message == "/extension" || req.Message == "/extension-reject" {
 				handledPrompt = req
 				dialog("extension", "confirm", map[string]any{"title": "Extension command"})
 				break
@@ -188,7 +188,11 @@ func fakePi() int {
 		case "extension_ui_response":
 			switch req.ID {
 			case "extension":
-				respond(handledPrompt, map[string]string{"disposition": "handled"}, "")
+				if handledPrompt.Message == "/extension-reject" {
+					respond(handledPrompt, nil, "extension rejected the prompt")
+				} else {
+					respond(handledPrompt, map[string]string{"disposition": "handled"}, "")
+				}
 			case "confirm":
 				dialog("select", "select", map[string]any{"title": "Choose", "options": []string{"A", "B"}})
 			case "select":

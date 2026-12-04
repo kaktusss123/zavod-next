@@ -102,6 +102,73 @@ func TestHandledPromptSettlesWithoutAgentEvents(t *testing.T) {
 	}
 }
 
+func TestRejectedPromptSettlesWithoutAgentEvents(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		late   bool
+		stop   bool
+		status domain.TurnStatus
+	}{
+		{name: "synchronous"},
+		{name: "late", late: true, status: domain.TurnStatusFailed},
+		{name: "late during stop", late: true, stop: true, status: domain.TurnStatusInterrupted},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg, _ := fakeConfig(t, "")
+			sink := newTestSink()
+			s := startSession(t, New(cfg), launchSpec(t), sink)
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			outcomes := make(chan domain.DeliveryOutcome, 1)
+			go func() {
+				input := domain.TurnInput{TurnID: "rejected", Text: "/extension-reject"}
+				outcomes <- s.SendInput(ctx, input, domain.DeliveryGuard{})
+			}()
+			dialog := receive(t, sink.dialogs)
+			if tc.late {
+				cancel()
+				if got := receive(t, outcomes); got.State != domain.DeliveryStateUncertain {
+					t.Fatalf("cancelled call with unobserved reply: %+v", got)
+				}
+			}
+			if tc.stop {
+				if err := s.StopTurn(t.Context()); err != nil {
+					t.Fatalf("stop turn: %v", err)
+				}
+			} else {
+				answer := []byte(`{"decision":"accept"}`)
+				if got := s.RespondDialog(t.Context(), dialog.RequestID, answer, domain.DeliveryGuard{}); got.State != domain.DeliveryStateDelivered {
+					t.Fatalf("extension dialog answer: %+v", got)
+				}
+			}
+			if !tc.late {
+				if got := receive(t, outcomes); got.State != domain.DeliveryStateNotSent || got.ErrorCode != "pi_command_rejected" {
+					t.Fatalf("synchronous prompt rejection: %+v", got)
+				}
+			} else {
+				event := receive(t, sink.events)
+				got := decode[domain.TurnEventPayload](t, event.PayloadJSON)
+				if event.TurnID != "rejected" || got.Status != tc.status {
+					t.Fatalf("late rejection did not settle turn: %q %+v", event.TurnID, got)
+				}
+				if !tc.stop && got.ErrorMessage != "extension rejected the prompt" {
+					t.Fatalf("late rejection lost error message: %+v", got)
+				}
+			}
+			input := domain.TurnInput{TurnID: "next", Text: "ordinary prompt"}
+			if got := s.SendInput(t.Context(), input, domain.DeliveryGuard{}); got.State != domain.DeliveryStateDelivered {
+				t.Fatalf("next prompt: %+v", got)
+			}
+			for _, want := range []domain.TurnStatus{domain.TurnStatusStarted, domain.TurnStatusCompleted} {
+				event := receive(t, sink.events)
+				if got := decode[domain.TurnEventPayload](t, event.PayloadJSON); event.TurnID != "next" || got.Status != want {
+					t.Fatalf("unexpected event for next prompt: %q %+v", event.TurnID, got)
+				}
+			}
+		})
+	}
+}
+
 func TestDialogRequestsRepliesAndDismissal(t *testing.T) {
 	cfg, trace := fakeConfig(t, "")
 	sink := newTestSink()

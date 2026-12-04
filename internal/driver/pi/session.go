@@ -168,11 +168,13 @@ func (s *Session) send(ctx context.Context, turn *activeTurn, command string, pa
 		return withWriteAttempt(withAttempt, write)
 	}
 
-	var onHandled func()
+	var onPromptReply func(rpcReply, bool)
 	if primary {
-		onHandled = func() { s.finishTurn(turn, turnResult{handled: true}) }
+		onPromptReply = func(reply rpcReply, detached bool) {
+			s.handlePromptReply(turn, reply, detached)
+		}
 	}
-	_, written, err := s.rpc.call(ctx, writeCtx, command, params, guard, onHandled)
+	_, written, err := s.rpc.call(ctx, writeCtx, command, params, guard, onPromptReply)
 	outcome := deliveryOutcome(written, err)
 	if !written && rejection.Err != nil {
 		outcome = rejection

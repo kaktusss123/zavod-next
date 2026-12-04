@@ -80,10 +80,10 @@ func (u *usageWire) accumulate(usage **domain.TokenUsage) {
 }
 
 type turnResult struct {
-	aborted    bool
-	handled    bool
-	stopReason string
-	message    string
+	aborted         bool
+	fromPromptReply bool
+	stopReason      string
+	message         string
 }
 
 func (r turnResult) update(stopReason, message string) turnResult {
@@ -285,13 +285,36 @@ func (s *Session) endMessage(turn *activeTurn, message assistantMessage) {
 	turn.attempt = turnResult{stopReason: message.StopReason, message: message.ErrorMessage}
 }
 
+func (s *Session) handlePromptReply(turn *activeTurn, reply rpcReply, detached bool) {
+	if reply.Command != "prompt" || reply.Success == nil {
+		return
+	}
+	result := turnResult{fromPromptReply: true}
+	if *reply.Success {
+		var data struct {
+			Disposition string `json:"disposition"`
+		}
+		if json.Unmarshal(reply.Data, &data) != nil || data.Disposition != "handled" {
+			return
+		}
+	} else {
+		if !detached {
+			// The caller receives the rejection and reports the input as not sent.
+			return
+		}
+		result.stopReason = "error"
+		result.message = reply.Error
+	}
+	s.finishTurn(turn, result)
+}
+
 func (s *Session) finishTurn(turn *activeTurn, result turnResult) {
 	s.mu.Lock()
-	if s.turn != turn || (result.handled && turn.started) {
+	if s.turn != turn || (result.fromPromptReply && turn.started) {
 		s.mu.Unlock()
 		return
 	}
-	if result.handled && (turn.stopping || s.closed) {
+	if result.fromPromptReply && (turn.stopping || s.closed) {
 		result.aborted = true
 	}
 	s.turn = nil
