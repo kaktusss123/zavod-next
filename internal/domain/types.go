@@ -156,6 +156,13 @@ type Capabilities struct {
 	PermissionModes      []string
 }
 
+// NodeActivity is the local node identity and a snapshot of restart-sensitive sessions.
+type NodeActivity struct {
+	NodeID         string
+	Name           string
+	ActiveSessions int
+}
+
 type NodeInfo struct {
 	NodeID       string
 	Name         string

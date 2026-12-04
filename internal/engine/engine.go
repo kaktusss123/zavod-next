@@ -373,14 +373,9 @@ func (e *Engine) NodeInfo(ctx context.Context) (domain.NodeInfo, error) {
 		caps = append(caps, c)
 	}
 
-	nodeName := e.cfg.NodeName
-	if nodeName == "" {
-		nodeName = meta.NodeID
-	}
-
 	return domain.NodeInfo{
 		NodeID:       meta.NodeID,
-		Name:         nodeName,
+		Name:         e.nodeName(meta),
 		Role:         e.cfg.NodeRole,
 		State:        domain.NodeStateOnline,
 		NodeEpoch:    meta.NodeEpoch,

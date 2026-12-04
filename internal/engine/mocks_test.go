@@ -52,6 +52,21 @@ func newMockStore(nodeID, epoch string) *mockStore {
 	}
 }
 
+func (s *mockStore) CountActiveSessions(context.Context) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var count int
+	for _, session := range s.sessions {
+		if session.DeletedAt == nil {
+			switch session.Status {
+			case domain.SessionStatusRunning, domain.SessionStatusStopping, domain.SessionStatusWaitingInput:
+				count++
+			}
+		}
+	}
+	return count, nil
+}
+
 func (s *mockStore) nextSeqLocked() int64 {
 	s.seq++
 	return s.seq

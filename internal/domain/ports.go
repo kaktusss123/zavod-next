@@ -9,6 +9,7 @@ import (
 // Store is the persistence port implemented by internal/store (SQLite WAL).
 type Store interface {
 	NodeMeta(ctx context.Context) (NodeMeta, error)
+	CountActiveSessions(ctx context.Context) (int, error)
 
 	// Sessions, snapshots, and runtime transitions
 	CreateSession(ctx context.Context, cmd CreateSessionCmd) (CreateSessionResult, error)
@@ -103,6 +104,7 @@ type SessionSubscription interface {
 // EngineService is the primary application port implemented by internal/engine and called by internal/transport.
 type EngineService interface {
 	NodeInfo(ctx context.Context) (NodeInfo, error)
+	NodeActivity(ctx context.Context) (NodeActivity, error)
 	CreateSession(ctx context.Context, cmd CreateSessionCmd) (CreateSessionResult, error)
 	PatchSession(ctx context.Context, cmd PatchSessionCmd) (Session, error)
 	DeleteSession(ctx context.Context, sessionID string) error

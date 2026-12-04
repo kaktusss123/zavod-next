@@ -1,0 +1,112 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: go.mod
+          cache: true
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - run: npm --prefix web ci
+      - run: npm --prefix web test
+      - run: npm --prefix web run check
+      - run: npm --prefix web run lint
+      - run: npm --prefix web run build
+      - run: go vet ./...
+      - run: make check-gen
+      - run: go test -race -count=1 ./...
+      - run: bash scripts/test-zavod-update.sh
+      - run: make build-cross
+
+  release:
+    if: github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
+    needs: verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    concurrency:
+      group: release-${{ github.ref }}
+      cancel-in-progress: false
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: go.mod
+          cache: true
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - run: npm --prefix web ci
+      - name: Cross-build release binaries
+        run: |
+          tag="$GITHUB_REF_NAME"
+          if [[ "$GITHUB_REF" == "refs/heads/main" ]]; then
+            tag=edge
+          elif [[ ! "$tag" =~ ^v[0-9A-Za-z._+-]+$ ]]; then
+            echo "Invalid release tag"
+            exit 1
+          fi
+          built_at="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          make build-cross VERSION="$tag" COMMIT="$GITHUB_SHA" BUILT_AT="$built_at"
+
+          cd bin
+          jq -n --arg tag "$tag" --arg commit "$GITHUB_SHA" --arg builtAt "$built_at" \
+            '{tag: $tag, version: $tag, commit: $commit, builtAt: $builtAt}' > release-meta.json
+          ./zavod-linux-amd64 version --json | jq -e --slurpfile meta release-meta.json '
+            . == ($meta[0] | del(.tag))'
+          sha256sum zavod-linux-amd64 zavod-darwin-arm64 > SHA256SUMS
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="$(jq -er .tag bin/release-meta.json)"
+          prerelease=false
+          if [[ "$tag" == edge ]]; then
+            main="$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)"
+            if [[ "$main" != "$GITHUB_SHA" ]]; then
+              echo "Skipping edge publication because main has advanced"
+              exit 0
+            fi
+            prerelease=true
+            if gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/edge" --silent; then
+              gh api "repos/$GITHUB_REPOSITORY/git/refs/tags/edge" --method PATCH --silent \
+                -f sha="$GITHUB_SHA" -F force=true
+            else
+              gh api "repos/$GITHUB_REPOSITORY/git/refs" --method POST --silent \
+                -f ref=refs/tags/edge -f sha="$GITHUB_SHA"
+            fi
+          fi
+
+          assets=(bin/zavod-linux-amd64 bin/zavod-darwin-arm64 bin/SHA256SUMS bin/release-meta.json)
+          if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null; then
+            gh release upload "$tag" "${assets[@]}" --repo "$GITHUB_REPOSITORY" --clobber
+            gh release edit "$tag" --repo "$GITHUB_REPOSITORY" --prerelease="$prerelease" --draft=false
+          else
+            gh release create "$tag" "${assets[@]}" --repo "$GITHUB_REPOSITORY" --verify-tag \
+              --prerelease="$prerelease" --generate-notes
+          fi

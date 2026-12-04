@@ -5,12 +5,25 @@ OAPI_CODEGEN_VER := v2.9.0
 GOLANGCI_LINT_VER := v2.15.0
 GOLANGCI_LINT ?= $(shell command -v golangci-lint 2>/dev/null || echo ./bin/golangci-lint)
 
-.PHONY: gen gen-go gen-web check-gen build test vet lint
+VERSION ?= dev
+COMMIT ?= $(shell git rev-parse --verify HEAD 2>/dev/null || echo unknown)
+BUILT_AT ?= $(shell date -u +%Y-%m-%dT%H:%M:%SZ)
+BUILDINFO := github.com/kaktusss123/zavod-next/internal/buildinfo
+BUILD_LDFLAGS := -X $(BUILDINFO).Version=$(VERSION) -X $(BUILDINFO).Commit=$(COMMIT) -X $(BUILDINFO).BuiltAt=$(BUILT_AT)
 
-build:
-	$(NPM) --prefix web run build
+.PHONY: gen gen-go gen-web check-gen build build-web build-cross test vet lint
+
+build: build-web
 	mkdir -p bin
-	$(GO) build -o bin/zavod ./cmd/zavod
+	$(GO) build -ldflags "$(BUILD_LDFLAGS)" -o bin/zavod ./cmd/zavod
+
+build-web:
+	$(NPM) --prefix web run build
+
+build-cross: build-web
+	mkdir -p bin
+	CGO_ENABLED=0 GOOS=linux GOARCH=amd64 $(GO) build -trimpath -ldflags "$(BUILD_LDFLAGS)" -o bin/zavod-linux-amd64 ./cmd/zavod
+	CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 $(GO) build -trimpath -ldflags "$(BUILD_LDFLAGS)" -o bin/zavod-darwin-arm64 ./cmd/zavod
 
 gen: gen-go gen-web
 

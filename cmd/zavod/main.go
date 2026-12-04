@@ -58,6 +58,8 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	case "-h", "--help", "help":
 		printRootUsage(stdout)
 		return nil
+	case "version":
+		return runVersion(args[1:], stdout, stderr)
 	case "serve":
 		return runServe(ctx, args[1:], stdout, stderr)
 	case "peer":
@@ -77,6 +79,7 @@ Usage:
   zavod <command> [flags]
 
 Commands:
+  version       Print executable build metadata
   serve         Start the HTTP/WS server, embedded UI, and optional peer tunnel
   peer invite   Create a one-time pairing invite for a remote node
   peer join     Pair this node with a Hub and save credentials to peer.json

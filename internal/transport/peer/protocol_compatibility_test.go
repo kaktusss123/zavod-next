@@ -118,6 +118,10 @@ type legacyHubFixture struct {
 	domain.EngineService
 }
 
+func (legacyHubFixture) NodeActivity(context.Context) (domain.NodeActivity, error) {
+	return domain.NodeActivity{}, nil
+}
+
 func (legacyHubFixture) NodeInfo(context.Context) (domain.NodeInfo, error) {
 	return domain.NodeInfo{NodeID: "node", NodeEpoch: "epoch"}, nil
 }

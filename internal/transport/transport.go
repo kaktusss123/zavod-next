@@ -138,6 +138,7 @@ func NewServer(cfg Config) (*Server, error) {
 	r.Group(func(protected chi.Router) {
 		protected.Use(authSvc.Middleware)
 		protected.Get("/api/ws", wsHandler.ServeHTTP)
+		protected.Get("/api/health", healthHandler(cfg.Engine))
 		protected.Get("/api/peers", pHandlers.HandleListPeers)
 		protected.Post("/api/peers/connect", pHandlers.HandleConnectPeer)
 		protected.Post("/api/peer/invites", authHandlers.HandleCreatePeerInvite)

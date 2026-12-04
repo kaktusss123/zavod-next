@@ -167,6 +167,10 @@ type inputTestEngine struct {
 	upload    string
 }
 
+func (*inputTestEngine) NodeActivity(context.Context) (domain.NodeActivity, error) {
+	return domain.NodeActivity{}, nil
+}
+
 func (e *inputTestEngine) NodeInfo(context.Context) (domain.NodeInfo, error) {
 	return domain.NodeInfo{NodeID: "engine"}, nil
 }
