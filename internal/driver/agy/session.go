@@ -17,16 +17,31 @@ var _ domain.DriverSession = (*Session)(nil)
 
 var errPromptSettled = errors.New("agy prompt already settled")
 
-type activeTurn struct {
-	id          string
-	cancelWrite context.CancelFunc
-	stopping    bool
-	thinking    bool
-	usage       *domain.TokenUsage
-	tools       map[string]toolSnapshot
+type promptWrite struct {
+	ctx     context.Context
+	cancel  context.CancelFunc
+	started bool
 }
 
-// Session owns one live ACP session and at most one outstanding prompt.
+type activeTurn struct {
+	id                string
+	promptsInFlight   int
+	writes            map[*promptWrite]struct{}
+	waitCtx           context.Context
+	cancelWait        context.CancelFunc
+	primaryWritten    bool
+	primarySettled    bool
+	primaryStopReason string
+	primaryFailed     bool
+	steerSettleTimer  *time.Timer
+	result            domain.TurnEventPayload
+	stopping          bool
+	thinking          bool
+	usage             *domain.TokenUsage
+	tools             map[string]toolSnapshot
+}
+
+// Session owns one live ACP session. All outstanding prompts belong to the same turn.
 type Session struct {
 	cfg   Config
 	spec  domain.LaunchSpec
@@ -36,6 +51,7 @@ type Session struct {
 
 	// mu never guards a blocking stdin write or a callback to the engine.
 	mu          sync.Mutex
+	eventMu     sync.Mutex // orders ACP updates with terminal events, including watchdog expiry
 	nativeID    string
 	closed      bool
 	turn        *activeTurn
@@ -92,8 +108,6 @@ func (s *Session) SendInput(ctx context.Context, input domain.TurnInput, guard d
 		return writeOutcome(false, err)
 	}
 
-	writeCtx, cancelWrite := context.WithCancel(ctx)
-	defer cancelWrite()
 	s.mu.Lock()
 	switch {
 	case s.closed:
@@ -103,19 +117,112 @@ func (s *Session) SendInput(ctx context.Context, input domain.TurnInput, guard d
 		s.mu.Unlock()
 		return domain.DeliveryOutcome{State: domain.DeliveryStateNotSent, ErrorCode: "turn_in_flight", Err: domain.ErrConflict}
 	}
+	waitCtx, cancelWait := context.WithCancel(context.Background())
 	turn := &activeTurn{
-		id: input.TurnID, cancelWrite: cancelWrite,
-		tools: make(map[string]toolSnapshot),
+		id: input.TurnID, waitCtx: waitCtx, cancelWait: cancelWait,
+		writes: make(map[*promptWrite]struct{}), tools: make(map[string]toolSnapshot),
 	}
 	s.turn = turn
-	s.turnWG.Add(1)
+	writer := s.registerPromptLocked(ctx, turn)
 	s.mu.Unlock()
 
-	withAttempt := guard.WithWriteAttempt
+	return s.sendPrompt(tr, turn, writer, params, guard, true)
+}
+
+func (s *Session) Steer(ctx context.Context, input domain.TurnInput, guard domain.DeliveryGuard) domain.DeliveryOutcome {
+	tr := s.tr.Load()
+	if tr == nil {
+		return writeOutcome(false, transport.ErrTransportClosed)
+	}
+	s.mu.Lock()
+	turn, nativeID := s.turn, s.nativeID
+	rejection := s.steerRejectionLocked(turn, input.TurnID)
+	s.mu.Unlock()
+	if rejection.Err != nil {
+		return rejection
+	}
+
+	params, err := buildPrompt(s.cfg.MaxFrameBytes, nativeID, s.spec.WorkspaceDir, input)
+	if err != nil {
+		return writeOutcome(false, err)
+	}
+
+	s.mu.Lock()
+	rejection = s.steerRejectionLocked(turn, input.TurnID)
+	if rejection.Err != nil {
+		s.mu.Unlock()
+		return rejection
+	}
+	writer := s.registerPromptLocked(ctx, turn)
+	s.mu.Unlock()
+	return s.sendPrompt(tr, turn, writer, params, guard, false)
+}
+
+func (s *Session) steerRejectionLocked(turn *activeTurn, turnID string) domain.DeliveryOutcome {
+	if s.closed {
+		return writeOutcome(false, transport.ErrTransportClosed)
+	}
+	code := ""
+	switch {
+	case s.turn == nil:
+		code = "no_active_turn"
+	case s.turn != turn || (turnID != "" && turnID != turn.id):
+		code = "turn_not_steerable"
+	case turn.stopping:
+		code = "turn_stopping"
+	case len(s.dialogs) != 0:
+		code = "dialog_pending"
+	case !turn.primaryWritten || turn.primaryFailed:
+		code = "turn_not_steerable"
+	case turn.primarySettled && (turn.primaryStopReason != "end_turn" || turn.dispatchedPrompts() != 1):
+		code = "turn_not_steerable"
+	default:
+		return domain.DeliveryOutcome{}
+	}
+	return domain.DeliveryOutcome{State: domain.DeliveryStateNotSent, ErrorCode: code, Err: domain.ErrConflict}
+}
+
+func (turn *activeTurn) dispatchedPrompts() int {
+	count := turn.promptsInFlight
+	for writer := range turn.writes {
+		if !writer.started {
+			count--
+		}
+	}
+	return count
+}
+
+func (s *Session) registerPromptLocked(ctx context.Context, turn *activeTurn) *promptWrite {
+	writeCtx, cancel := context.WithCancel(ctx)
+	writer := &promptWrite{ctx: writeCtx, cancel: cancel}
+	turn.writes[writer] = struct{}{}
+	turn.promptsInFlight++
+	s.turnWG.Add(1)
+	return writer
+}
+
+func (s *Session) sendPrompt(tr *transport.JsonRpcStdioTransport, turn *activeTurn, writer *promptWrite, params promptParams, guard domain.DeliveryGuard, primary bool) domain.DeliveryOutcome {
+	defer writer.cancel()
+	var rejection domain.DeliveryOutcome
+	withAttempt, onWriteStart := guard.WithWriteAttempt, guard.OnWriteStart
+	guard.OnWriteStart = func() {
+		writer.started = true
+		if onWriteStart != nil {
+			onWriteStart()
+		}
+	}
 	guard.WithWriteAttempt = func(write func()) error {
 		s.mu.Lock()
 		defer s.mu.Unlock()
-		if s.closed || turn.stopping || s.turn != turn {
+		if !primary && !writer.started {
+			rejection = s.steerRejectionLocked(turn, turn.id)
+			if rejection.Err != nil {
+				return rejection.Err
+			}
+		} else if s.closed || turn.stopping || s.turn != turn {
+			// A frame already in the pipe must finish unless its delivery
+			// authorization was revoked. Settlement of another prompt or
+			// opening a dialog is only relevant at initial admission.
 			return domain.ErrLaunchSuperseded
 		}
 		if withAttempt != nil {
@@ -125,42 +232,83 @@ func (s *Session) SendInput(ctx context.Context, input domain.TurnInput, guard d
 		return nil
 	}
 
-	pending, written, err := tr.CallAsyncGuarded(writeCtx, promptMethod, params, guard)
-	if err != nil {
-		if written {
-			// A partial frame closes the transport. Leave a terminal event for
-			// the uncertain delivery while the engine still owns the turn.
-			go s.finishPrompt(turn, transport.CallResult{Written: true, Err: err})
-		} else {
-			s.mu.Lock()
-			s.turn = nil
-			s.turnWG.Done()
-			s.mu.Unlock()
+	pending, written, err := tr.CallAsyncGuarded(writer.ctx, promptMethod, params, guard)
+	s.mu.Lock()
+	if written {
+		delete(turn.writes, writer)
+		if primary {
+			turn.primaryWritten = err == nil
 		}
-		return writeOutcome(written, err)
+	} else if !primary && rejection.Err == nil && errors.Is(err, context.Canceled) {
+		// StopTurn can cancel a writer before the transport calls its guard.
+		rejection = s.steerRejectionLocked(turn, turn.id)
 	}
-	go func() {
-		// The HTTP/request context owns delivery only. The prompt lives until
-		// the ACP reply or transport exit, even if the caller disconnects.
-		s.finishPrompt(turn, pending.Wait(context.Background()))
-	}()
-	return writeOutcome(true, nil)
+	s.mu.Unlock()
+
+	switch {
+	case !written:
+		s.finishPrompt(turn, writer, primary, transport.CallResult{})
+		if rejection.Err != nil {
+			return rejection
+		}
+	case err != nil:
+		// A partial frame closes the transport. Leave a terminal event for
+		// the uncertain delivery while the engine still owns the turn.
+		go s.finishPrompt(turn, nil, primary, transport.CallResult{Written: true, Err: err})
+	default:
+		go func() {
+			// The caller's context ends at delivery. ACP responses belong to
+			// the turn until it settles or the transport is retired.
+			s.finishPrompt(turn, nil, primary, pending.Wait(turn.waitCtx))
+		}()
+	}
+	return writeOutcome(written, err)
 }
 
-func (*Session) Steer(context.Context, domain.TurnInput, domain.DeliveryGuard) domain.DeliveryOutcome {
-	return domain.DeliveryOutcome{
-		State: domain.DeliveryStateNotSent, ErrorCode: "unsupported_capability", Err: domain.ErrUnsupportedCapability,
-	}
-}
-
-func (s *Session) finishPrompt(turn *activeTurn, result transport.CallResult) {
+func (s *Session) finishPrompt(turn *activeTurn, unwritten *promptWrite, primary bool, result transport.CallResult) {
 	defer s.turnWG.Done()
-	payload := domain.TurnEventPayload{Kind: domain.StreamEventKindTurn}
+	s.eventMu.Lock()
+	defer s.eventMu.Unlock()
+	s.mu.Lock()
+	if unwritten != nil {
+		delete(turn.writes, unwritten)
+	}
+	if s.turn != turn {
+		s.mu.Unlock()
+		return
+	}
+	turn.promptsInFlight--
+	if primary && !result.Written {
+		// No command reached ACP and no steer can have been registered.
+		turn.cancelWait()
+		s.turn = nil
+		s.mu.Unlock()
+		return
+	}
+	if result.Written {
+		turn.recordResult(primary, result)
+	}
+	if turn.promptsInFlight != 0 {
+		if turn.primarySettled && turn.steerSettleTimer == nil {
+			turn.steerSettleTimer = time.AfterFunc(s.cfg.SteerSettleTimeout, func() {
+				s.expireSteer(turn)
+			})
+		}
+		s.mu.Unlock()
+		return
+	}
+	payload, dialogs := s.detachTurnLocked(turn)
+	s.mu.Unlock()
+	s.emitTerminal(turn, payload, dialogs)
+}
+
+func (turn *activeTurn) recordResult(primary bool, result transport.CallResult) {
 	var response struct {
 		StopReason string    `json:"stopReason"`
 		Error      string    `json:"error"`
 		Usage      usageWire `json:"usage"`
 	}
+	var payload domain.TurnEventPayload
 	switch {
 	case result.Err != nil:
 		payload.Status = domain.TurnStatusFailed
@@ -183,14 +331,34 @@ func (s *Session) finishPrompt(turn *activeTurn, result transport.CallResult) {
 		payload.ErrorCode = "agy_prompt_stopped"
 		payload.ErrorMessage = fmt.Sprintf("ACP stopped the prompt with reason %q", response.StopReason)
 	}
-
-	s.mu.Lock()
-	s.turn = nil
+	if primary {
+		turn.primarySettled = true
+		turn.primaryStopReason = response.StopReason
+		turn.primaryFailed = payload.Status == domain.TurnStatusFailed
+	}
 	response.Usage.apply(&turn.usage)
-	payload.Usage = turn.usage
-	dialogs := s.removeTurnDialogsLocked(turn)
-	s.mu.Unlock()
+	if turn.result.Status == "" || payload.Status == domain.TurnStatusInterrupted ||
+		(payload.Status == domain.TurnStatusFailed && turn.result.Status == domain.TurnStatusCompleted) {
+		turn.result = payload
+	}
+}
 
+func (s *Session) detachTurnLocked(turn *activeTurn) (domain.TurnEventPayload, []*pendingDialog) {
+	s.turn = nil
+	if turn.steerSettleTimer != nil {
+		turn.steerSettleTimer.Stop()
+	}
+	turn.cancelWait()
+	payload := turn.result
+	if turn.stopping && turn.primaryWritten {
+		payload = domain.TurnEventPayload{Status: domain.TurnStatusInterrupted}
+	}
+	payload.Kind = domain.StreamEventKindTurn
+	payload.Usage = turn.usage
+	return payload, s.removeTurnDialogsLocked(turn)
+}
+
+func (s *Session) emitTerminal(turn *activeTurn, payload domain.TurnEventPayload, dialogs []*pendingDialog) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	s.endThinking(ctx, turn)
@@ -198,6 +366,36 @@ func (s *Session) finishPrompt(turn *activeTurn, result transport.CallResult) {
 		s.cancelOpenedDialog(ctx, dlg)
 	}
 	s.emit(ctx, "root", turn.id, domain.StreamEventKindTurn, payload)
+}
+
+func (s *Session) expireSteer(turn *activeTurn) {
+	s.eventMu.Lock()
+	s.mu.Lock()
+	if s.turn != turn || s.closed {
+		s.mu.Unlock()
+		s.eventMu.Unlock()
+		return
+	}
+	// Late updates from the abandoned prompt have no turn address. Retire
+	// this transport before another turn can be admitted to it.
+	s.turnWG.Add(1)
+	s.beginCloseLocked()
+	if turn.result.Status == domain.TurnStatusCompleted {
+		turn.result = domain.TurnEventPayload{
+			Status: domain.TurnStatusFailed, ErrorCode: "agy_steer_timeout",
+			ErrorMessage: "ACP steering prompt did not settle",
+		}
+	}
+	payload, dialogs := s.detachTurnLocked(turn)
+	s.mu.Unlock()
+	s.emitTerminal(turn, payload, dialogs)
+	s.eventMu.Unlock()
+	s.turnWG.Done()
+
+	tr := s.tr.Load()
+	ctx, cancel := context.WithTimeout(context.Background(), s.cfg.CloseGrace+3*time.Second)
+	defer cancel()
+	_ = tr.Close(ctx)
 }
 
 func (s *Session) StopTurn(ctx context.Context) error {
@@ -213,11 +411,13 @@ func (s *Session) StopTurn(ctx context.Context) error {
 	}
 	turn.stopping = true
 	nativeID := s.nativeID
+	// Release writers parked on a full pipe before sending cancel. Fully
+	// sent prompts wait independently of their write contexts.
+	for writer := range turn.writes {
+		writer.cancel()
+	}
 	s.mu.Unlock()
 
-	// Release a writer parked on a full pipe before sending cancel. A fully
-	// sent prompt waits for its result independently of this write context.
-	turn.cancelWrite()
 	ctx, cancel := context.WithTimeout(ctx, s.cfg.InterruptTimeout)
 	defer cancel()
 	_, err := tr.Notify(ctx, "session/cancel", sessionRef{nativeID}, func() error {
@@ -265,10 +465,19 @@ func (s *Session) Close(ctx context.Context) error {
 func (s *Session) beginClose() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.beginCloseLocked()
+}
+
+func (s *Session) beginCloseLocked() {
 	if s.closed {
 		return
 	}
 	s.closed = true
+	if turn := s.turn; turn != nil {
+		for writer := range turn.writes {
+			writer.cancel()
+		}
+	}
 	s.journalCancel()
 	go func() {
 		// Once closed, neither writer can register new work. Wait for the

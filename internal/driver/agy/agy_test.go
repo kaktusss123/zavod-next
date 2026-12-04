@@ -85,7 +85,7 @@ func TestACPHelper(t *testing.T) {
 	chunk := func(kind, text string) {
 		update(map[string]any{"sessionUpdate": kind, "content": map[string]string{"type": "text", "text": text}})
 	}
-	var outstanding json.RawMessage
+	var outstanding, steering json.RawMessage
 	sc := bufio.NewScanner(os.Stdin)
 	sc.Buffer(make([]byte, 4096), transport.DefaultMaxFrameBytes)
 	for sc.Scan() {
@@ -132,6 +132,19 @@ func TestACPHelper(t *testing.T) {
 				t.Fatalf("invalid prompt: %s (%v)", inbound.Params, err)
 			}
 			switch params.Prompt[0].Text {
+			case "steer-primary":
+				outstanding = inbound.ID
+				chunk("agent_message_chunk", "Primary accepted")
+			case "steer-hold", "steer-settle-primary":
+				if outstanding == nil || steering != nil {
+					t.Fatal("expected a steer over the primary prompt")
+				}
+				steering = inbound.ID
+				if params.Prompt[0].Text == "steer-settle-primary" {
+					reply(outstanding, map[string]any{"stopReason": "end_turn", "usage": map[string]int{"inputTokens": 21}})
+					outstanding = nil
+				}
+				chunk("agent_thought_chunk", "Steer accepted")
 			case "hold":
 				outstanding = inbound.ID
 				chunk("agent_thought_chunk", "Thinking")
@@ -187,8 +200,25 @@ func TestACPHelper(t *testing.T) {
 			if outstanding == nil || len(inbound.ID) != 0 {
 				t.Fatal("expected cancellation notification for active prompt")
 			}
+			if mode == "hold-cancel" {
+				continue
+			}
 			reply(outstanding, map[string]any{"stopReason": "cancelled", "usage": map[string]int{"outputTokens": 9}})
 			outstanding = nil
+		case "test/settle":
+			if steering == nil {
+				t.Fatal("expected a pending steer prompt")
+			}
+			reason := "end_turn"
+			if outstanding != nil {
+				reason = "cancelled"
+				reply(outstanding, map[string]any{"stopReason": reason})
+				outstanding = nil
+			} else {
+				chunk("agent_message_chunk", "Response after primary settled")
+			}
+			reply(steering, map[string]any{"stopReason": reason, "usage": map[string]int{"outputTokens": 9}})
+			steering = nil
 		case "":
 			if outstanding == nil {
 				t.Fatal("unexpected response to inactive request")
@@ -286,7 +316,7 @@ func checkCatalog(t *testing.T, d *Driver) {
 	}
 	if err != nil || !reflect.DeepEqual(caps.Models, want) ||
 		!slices.Equal(caps.PermissionModes, []string{"default", "accept-edits", "auto", "plan"}) ||
-		!caps.SupportsNativeResume || !caps.SupportsThinking || !caps.SupportsSubagents || caps.SupportsSteer ||
+		!caps.SupportsNativeResume || !caps.SupportsThinking || !caps.SupportsSubagents || !caps.SupportsSteer ||
 		caps.DialogAnswerMode != domain.DialogAckModeWrittenToStdin {
 		t.Fatalf("unexpected capabilities %+v (%v)", caps, err)
 	}

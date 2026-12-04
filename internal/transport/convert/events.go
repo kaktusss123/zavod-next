@@ -49,7 +49,9 @@ func convertStreamEventPayload(kind domain.StreamEventKind, raw json.RawMessage)
 			v := api.DeliveryState(p.DeliveryState)
 			delState = &v
 		}
-		err := out.FromMessageEventPayload(api.MessageEventPayload{
+		// The payload already has its discriminator. Avoid parsing large
+		// message text again just to merge the same "kind" field into it.
+		encoded, err := json.Marshal(api.MessageEventPayload{
 			Kind:              api.MessageEventPayloadKindMessage,
 			Role:              api.MessageEventPayloadRole(p.Role),
 			Text:              p.Text,
@@ -58,6 +60,10 @@ func convertStreamEventPayload(kind domain.StreamEventKind, raw json.RawMessage)
 			DeliveryAttemptId: strPtr(p.DeliveryAttemptID),
 			DeliveryState:     delState,
 		})
+		if err != nil {
+			return out, err
+		}
+		err = out.UnmarshalJSON(encoded)
 		return out, err
 
 	case domain.StreamEventKindThinking:

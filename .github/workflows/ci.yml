@@ -82,32 +82,98 @@ jobs:
             . == ($meta[0] | del(.tag))'
           sha256sum zavod-linux-amd64 zavod-darwin-arm64 > SHA256SUMS
       - name: Publish release
+        shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           tag="$(jq -er .tag bin/release-meta.json)"
+          repo="repos/$GITHUB_REPOSITORY"
+          assets=(bin/zavod-linux-amd64 bin/zavod-darwin-arm64 bin/SHA256SUMS bin/release-meta.json)
+
+          ref_sha() {
+            jq -er '.object.sha | select(type == "string" and test("^[0-9a-f]{40}$"))'
+          }
+
+          ensure_edge_tag() {
+            local edge sha
+            if edge="$(gh api "$repo/git/ref/tags/edge" 2>&1)"; then
+              sha="$(ref_sha <<< "$edge")" || return
+              if [[ "$sha" != "$GITHUB_SHA" ]]; then
+                gh api "$repo/git/refs/tags/edge" --method PATCH --silent \
+                  -f sha="$GITHUB_SHA" -F force=true
+              fi
+            elif [[ "$edge" == *' (HTTP 404)' ]]; then
+              gh api "$repo/git/refs" --method POST --silent \
+                -f ref=refs/tags/edge -f sha="$GITHUB_SHA"
+            else
+              printf '%s\n' "$edge" >&2
+              return 1
+            fi
+          }
+
+          update_edge() {
+            local main
+            main="$(gh api "$repo/git/ref/heads/main" | ref_sha)" || return
+            if [[ "$main" != "$GITHUB_SHA" ]]; then
+              echo stale
+              return 0
+            fi
+            ensure_edge_tag || return
+            echo current
+          }
+
+          ensure_release() {
+            local releases exists
+            # List both published releases and drafts. A lost create response
+            # may leave a draft that the next attempt can finish.
+            releases="$(gh api "$repo/releases?per_page=100" --paginate --slurp)" || return
+            exists="$(jq -er --arg tag "$tag" '
+              if type != "array" or length == 0 or any(.[]; type != "array" or any(.[]; (.tag_name | type) != "string"))
+              then error("Invalid release list")
+              else any(.[][]; .tag_name == $tag) | tostring
+              end
+            ' <<< "$releases")" || return
+            if [[ "$exists" == false ]]; then
+              gh release create "$tag" --repo "$GITHUB_REPOSITORY" --verify-tag --draft \
+                --prerelease="$prerelease" --generate-notes
+            fi
+          }
+
+          retry() {
+            local operation="$1"
+            shift
+            local attempt output errors delay=3
+            errors="$(mktemp)"
+            for attempt in 1 2 3 4; do
+              if output="$("$@" 2>"$errors")"; then
+                cat "$errors" >&2
+                rm -f "$errors"
+                printf '%s\n' "$output"
+                return 0
+              fi
+              cat "$errors" >&2
+              if grep -Eq '\(HTTP (400|401|403)\)$' "$errors" && ! grep -qi 'rate limit' "$errors"; then
+                break
+              fi
+              if [[ "$attempt" -lt 4 ]]; then
+                printf '%s failed (attempt %d). Retrying in %ds.\n' "$operation" "$attempt" "$delay" >&2
+                sleep "$delay"
+                delay=$((delay * 2))
+              fi
+            done
+            rm -f "$errors"
+            return 1
+          }
+
           prerelease=false
           if [[ "$tag" == edge ]]; then
-            main="$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)"
-            if [[ "$main" != "$GITHUB_SHA" ]]; then
+            edge_status="$(retry 'Updating edge tag' update_edge)"
+            if [[ "$edge_status" == stale ]]; then
               echo "Skipping edge publication because main has advanced"
               exit 0
             fi
             prerelease=true
-            if gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/edge" --silent; then
-              gh api "repos/$GITHUB_REPOSITORY/git/refs/tags/edge" --method PATCH --silent \
-                -f sha="$GITHUB_SHA" -F force=true
-            else
-              gh api "repos/$GITHUB_REPOSITORY/git/refs" --method POST --silent \
-                -f ref=refs/tags/edge -f sha="$GITHUB_SHA"
-            fi
           fi
-
-          assets=(bin/zavod-linux-amd64 bin/zavod-darwin-arm64 bin/SHA256SUMS bin/release-meta.json)
-          if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null; then
-            gh release upload "$tag" "${assets[@]}" --repo "$GITHUB_REPOSITORY" --clobber
-            gh release edit "$tag" --repo "$GITHUB_REPOSITORY" --prerelease="$prerelease" --draft=false
-          else
-            gh release create "$tag" "${assets[@]}" --repo "$GITHUB_REPOSITORY" --verify-tag \
-              --prerelease="$prerelease" --generate-notes
-          fi
+          retry 'Preparing release' ensure_release
+          retry 'Uploading release assets' gh release upload "$tag" "${assets[@]}" --repo "$GITHUB_REPOSITORY" --clobber
+          retry 'Publishing release' gh release edit "$tag" --repo "$GITHUB_REPOSITORY" --prerelease="$prerelease" --draft=false

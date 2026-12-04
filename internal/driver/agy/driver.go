@@ -40,6 +40,7 @@ func (d *Driver) Capabilities(ctx context.Context) (domain.Capabilities, error) 
 	return domain.Capabilities{
 		Harness:              HarnessName,
 		SupportsThinking:     true,
+		SupportsSteer:        true,
 		SupportsNativeResume: true,
 		SupportsSubagents:    d.cfg.EnableJournalObserver == nil || *d.cfg.EnableJournalObserver,
 		DialogAnswerMode:     domain.DialogAckModeWrittenToStdin,
