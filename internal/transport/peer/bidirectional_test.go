@@ -285,6 +285,8 @@ func TestBidirectionalSingleTunnelSymmetricRPCsAndReconnect(t *testing.T) {
 	)
 	deltaACh := make(chan domain.ShellDelta, 32)
 	deltaBCh := make(chan domain.ShellDelta, 32)
+	snapACh := make(chan struct{}, 8)
+	snapBCh := make(chan struct{}, 8)
 	offlineACh := make(chan struct{}, 4)
 	offlineBCh := make(chan struct{}, 4)
 
@@ -297,6 +299,13 @@ func TestBidirectionalSingleTunnelSymmetricRPCsAndReconnect(t *testing.T) {
 			if ev.NodeID == "node-b" {
 				select {
 				case offlineACh <- struct{}{}:
+				default:
+				}
+			}
+		case HubEventShellSnapshot:
+			if ev.NodeID == "node-b" {
+				select {
+				case snapACh <- struct{}{}:
 				default:
 				}
 			}
@@ -319,6 +328,13 @@ func TestBidirectionalSingleTunnelSymmetricRPCsAndReconnect(t *testing.T) {
 			if ev.NodeID == "node-a" {
 				select {
 				case offlineBCh <- struct{}{}:
+				default:
+				}
+			}
+		case HubEventShellSnapshot:
+			if ev.NodeID == "node-a" {
+				select {
+				case snapBCh <- struct{}{}:
 				default:
 				}
 			}
@@ -360,6 +376,19 @@ func TestBidirectionalSingleTunnelSymmetricRPCsAndReconnect(t *testing.T) {
 	}
 	waitForPeerState(t, nodeA.hub, "node-b", true)
 	waitForPeerState(t, nodeB.hub, "node-a", true)
+
+	waitShellSnapshot := func(ch <-chan struct{}, label string) {
+		t.Helper()
+		timeout := time.NewTimer(5 * time.Second)
+		defer timeout.Stop()
+		select {
+		case <-ch:
+		case <-timeout.C:
+			t.Fatalf("timed out waiting for shell snapshot (%s)", label)
+		}
+	}
+	waitShellSnapshot(snapACh, "node-b -> node-a initial")
+	waitShellSnapshot(snapBCh, "node-a -> node-b initial")
 
 	// Verify Node B sees Node A's real name and online state in Hub.ListPeerNodes.
 	bPeers, err := nodeB.hub.ListPeerNodes(ctx)
@@ -494,6 +523,12 @@ func TestBidirectionalSingleTunnelSymmetricRPCsAndReconnect(t *testing.T) {
 	}
 
 	// 3. Connection drop -> both sides see offline -> reconnect -> both sides see online and resume live deltas without duplicates.
+	for len(snapACh) > 0 {
+		<-snapACh
+	}
+	for len(snapBCh) > 0 {
+		<-snapBCh
+	}
 	client.DropConnection()
 
 	select {
@@ -510,6 +545,8 @@ func TestBidirectionalSingleTunnelSymmetricRPCsAndReconnect(t *testing.T) {
 	// Wait for automatic reconnect on both sides.
 	waitForPeerState(t, nodeA.hub, "node-b", true)
 	waitForPeerState(t, nodeB.hub, "node-a", true)
+	waitShellSnapshot(snapACh, "node-b -> node-a reconnect")
+	waitShellSnapshot(snapBCh, "node-a -> node-b reconnect")
 
 	// Drain any queued deltas from before reconnect.
 	for len(deltaACh) > 0 {
