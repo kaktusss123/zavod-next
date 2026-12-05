@@ -22,7 +22,7 @@
 
   const variantClasses: Record<Variant, string> = {
     primary:
-      "bg-accent text-bg-canvas hover:bg-accent/90 border-transparent font-medium",
+      "bg-primary-bg text-primary-fg hover:bg-primary-bg/90 border-transparent font-medium",
     secondary:
       "bg-bg-elevated text-text-primary hover:bg-bg-hover border-border-default",
     ghost:

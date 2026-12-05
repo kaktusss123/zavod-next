@@ -13,6 +13,7 @@
   import type { SessionStore } from "../../stores/session.svelte.js";
   import Badge from "../ui/Badge.svelte";
   import Button from "../ui/Button.svelte";
+  import Tooltip from "../ui/Tooltip.svelte";
 
   interface Props {
     session: Session;
@@ -92,8 +93,8 @@
 </script>
 
 {#if showPanel}
-  <section class="border-t border-border-subtle bg-bg-panel/90 px-4 py-2">
-    <div class="mx-auto max-w-4xl space-y-2">
+  <section class="zavod-column-track border-t border-border-subtle bg-bg-panel/90 py-2">
+    <div class="zavod-column-shell space-y-2">
       <div class="flex items-center justify-between gap-2">
         <div class="flex items-center gap-2 text-[11px] font-medium text-text-secondary">
           <ListOrdered class="h-3.5 w-3.5 text-text-muted" />
@@ -202,24 +203,28 @@
                   {#if nodeOnline && msg.state !== "dispatching"}
                     <div class="flex shrink-0 items-center gap-0.5">
                       {#if msg.state !== "blocked"}
+                        <Tooltip text="Edit queued message" placement="top">
+                          <Button
+                            variant="ghost"
+                            size="xs"
+                            onclick={() => startEdit(msg)}
+                            aria-label="Edit queued message"
+                          >
+                            <Pencil class="h-3 w-3" />
+                          </Button>
+                        </Tooltip>
+                      {/if}
+                      <Tooltip text="Delete queued message" placement="top">
                         <Button
                           variant="ghost"
                           size="xs"
-                          onclick={() => startEdit(msg)}
-                          title="Edit queued message"
+                          onclick={() => removeItem(msg.id)}
+                          disabled={busy}
+                          aria-label="Delete queued message"
                         >
-                          <Pencil class="h-3 w-3" />
+                          <Trash2 class="h-3 w-3 text-status-danger" />
                         </Button>
-                      {/if}
-                      <Button
-                        variant="ghost"
-                        size="xs"
-                        onclick={() => removeItem(msg.id)}
-                        disabled={busy}
-                        title="Delete queued message"
-                      >
-                        <Trash2 class="h-3 w-3 text-status-danger" />
-                      </Button>
+                      </Tooltip>
                     </div>
                   {/if}
                 </div>

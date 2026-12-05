@@ -5,6 +5,7 @@
   import type { SessionStore } from "../../stores/session.svelte.js";
   import Badge from "../ui/Badge.svelte";
   import Button from "../ui/Button.svelte";
+  import Tooltip from "../ui/Tooltip.svelte";
   import FileViewerModal from "./FileViewerModal.svelte";
 
   type DiffFile = Schemas["DiffFile"];
@@ -206,7 +207,7 @@
     </Button>
   </div>
 
-  <div class="flex-1 overflow-y-auto p-3 space-y-2">
+  <div class="flex-1 overflow-y-auto overflow-x-hidden p-3 space-y-2">
     {#if error}
       <div class="rounded-md border border-status-danger/30 bg-status-danger-soft px-2.5 py-2 text-xs text-status-danger">
         {error}
@@ -236,15 +237,17 @@
               {/if}
             </button>
 
-            <button
-              type="button"
-              onclick={() => openFile(file)}
-              title="Open file {file.path}"
-              class="inline-flex min-w-0 flex-1 items-center gap-1.5 truncate rounded px-1 py-0.5 text-left font-mono text-[11px] text-text-primary hover:bg-bg-hover hover:text-accent cursor-pointer"
-            >
-              <FileText class="h-3 w-3 shrink-0 text-text-muted" />
-              <span class="truncate">{file.path}</span>
-            </button>
+            <Tooltip text="Open file {file.path}" placement="bottom" class="min-w-0 flex-1">
+              <button
+                type="button"
+                onclick={() => openFile(file)}
+                aria-label="Open file {file.path}"
+                class="inline-flex min-w-0 flex-1 items-center gap-1.5 truncate rounded px-1 py-0.5 text-left font-mono text-[11px] text-text-primary hover:bg-bg-hover hover:text-accent cursor-pointer"
+              >
+                <FileText class="h-3 w-3 shrink-0 text-text-muted" />
+                <span class="truncate">{file.path}</span>
+              </button>
+            </Tooltip>
 
             <Badge tone={statusTone(file.status)}>{file.status}</Badge>
             {#if file.staged}

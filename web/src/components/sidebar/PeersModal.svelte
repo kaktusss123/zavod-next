@@ -27,6 +27,7 @@
   } from "../../lib/peerInvite.js";
   import Badge from "../ui/Badge.svelte";
   import Button from "../ui/Button.svelte";
+  import Tooltip from "../ui/Tooltip.svelte";
 
   type ModalTab = "connect" | "invite";
 
@@ -347,17 +348,18 @@
           </Dialog.Description>
         </div>
         <div class="flex items-center gap-1">
-          <Button
-            variant="ghost"
-            size="xs"
-            class="w-7 px-0!"
-            onclick={() => void loadPeers()}
-            disabled={loadingPeers}
-            title="Refresh peers"
-            aria-label="Refresh peers"
-          >
-            <RefreshCw class="h-3.5 w-3.5 {loadingPeers ? 'animate-spin' : ''}" />
-          </Button>
+          <Tooltip text="Refresh peers" placement="bottom">
+            <Button
+              variant="ghost"
+              size="xs"
+              class="w-7 px-0!"
+              onclick={() => void loadPeers()}
+              disabled={loadingPeers}
+              aria-label="Refresh peers"
+            >
+              <RefreshCw class="h-3.5 w-3.5 {loadingPeers ? 'animate-spin' : ''}" />
+            </Button>
+          </Tooltip>
           <Dialog.Close
             class="rounded p-1 text-text-muted hover:bg-bg-hover hover:text-text-primary cursor-pointer"
             aria-label="Close"
@@ -593,12 +595,11 @@
                       </span>
                       <Badge tone="accent">one-time</Badge>
                     </div>
-                    <span
-                      class="text-[11px] text-text-muted"
-                      title={generatedInvite.expiresAt}
-                    >
-                      Expires {formatTimestamp(generatedInvite.expiresAt)}
-                    </span>
+                    <Tooltip text={generatedInvite.expiresAt} placement="top">
+                      <span class="text-[11px] text-text-muted">
+                        Expires {formatTimestamp(generatedInvite.expiresAt)}
+                      </span>
+                    </Tooltip>
                   </div>
 
                   <div class="flex items-center gap-1.5">
@@ -675,14 +676,15 @@
               Connected &amp; paired nodes
             </h3>
             {#if peersData?.localNode}
-              <Badge
-                tone="neutral"
-                mono
-                title="Local node ID: {peersData.localNode.nodeId} ({peersData.localNode.role})"
+              <Tooltip
+                text="Local node ID: {peersData.localNode.nodeId} ({peersData.localNode.role})"
+                placement="bottom"
               >
-                <Server class="h-2.5 w-2.5" />
-                This node: {peersData.localNode.name} ({shortId(peersData.localNode.nodeId)})
-              </Badge>
+                <Badge tone="neutral" mono>
+                  <Server class="h-2.5 w-2.5" />
+                  This node: {peersData.localNode.name} ({shortId(peersData.localNode.nodeId)})
+                </Badge>
+              </Tooltip>
             {/if}
           </div>
 
@@ -738,12 +740,11 @@
                           {peer.online ? "online" : "offline"}
                         </Badge>
                       </div>
-                      <p
-                        class="truncate font-mono text-[11px] text-text-muted"
-                        title={peer.hubUrl}
-                      >
-                        {peer.hubUrl}
-                      </p>
+                      <Tooltip text={peer.hubUrl} placement="top" class="max-w-full">
+                        <p class="truncate font-mono text-[11px] text-text-muted">
+                          {peer.hubUrl}
+                        </p>
+                      </Tooltip>
                       {#if !peer.online && peer.lastError}
                         <p class="flex items-center gap-1 text-[11px] text-status-warning">
                           <AlertTriangle class="h-3 w-3 shrink-0" />
@@ -813,13 +814,17 @@
                         </Badge>
                       </div>
                       <div class="flex flex-wrap items-center gap-2 text-[11px] text-text-muted">
-                        <span class="font-mono" title={peer.peerId}>
-                          {shortId(peer.peerId)}
-                        </span>
-                        {#if peer.lastSeenAt}
-                          <span title={peer.lastSeenAt}>
-                            Last seen {formatTimestamp(peer.lastSeenAt)}
+                        <Tooltip text={peer.peerId} placement="top">
+                          <span class="font-mono">
+                            {shortId(peer.peerId)}
                           </span>
+                        </Tooltip>
+                        {#if peer.lastSeenAt}
+                          <Tooltip text={peer.lastSeenAt} placement="top">
+                            <span>
+                              Last seen {formatTimestamp(peer.lastSeenAt)}
+                            </span>
+                          </Tooltip>
                         {/if}
                       </div>
                     </div>

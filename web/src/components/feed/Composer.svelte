@@ -1,19 +1,11 @@
 <script lang="ts">
-  import {
-    AlertTriangle,
-    Compass,
-    ListPlus,
-    Paperclip,
-    RotateCcw,
-    Send,
-    Square,
-    X,
-  } from "lucide-svelte";
   import type { Capabilities, Session } from "../../gen/client.js";
   import type { ComposerStore, InputMode } from "../../stores/composer.svelte.js";
   import type { SessionStore } from "../../stores/session.svelte.js";
   import Badge from "../ui/Badge.svelte";
   import Button from "../ui/Button.svelte";
+  import Icon from "../ui/Icon.svelte";
+  import Tooltip from "../ui/Tooltip.svelte";
 
   interface Props {
     nodeId: string;
@@ -22,6 +14,8 @@
     composer: ComposerStore;
     capabilities?: Capabilities;
     nodeOnline: boolean;
+    centered?: boolean;
+    isPhone?: boolean;
   }
 
   let {
@@ -31,6 +25,8 @@
     composer,
     capabilities,
     nodeOnline,
+    centered = false,
+    isPhone = false,
   }: Props = $props();
 
   let fileInputEl = $state<HTMLInputElement | null>(null);
@@ -112,6 +108,7 @@
   function handleKeydown(event: KeyboardEvent): void {
     if ((event.metaKey || event.ctrlKey) && event.key === "Enter") {
       event.preventDefault();
+      if (event.repeat || draft.submitting) return;
       void handleSubmit();
     }
   }
@@ -138,8 +135,12 @@
   }
 </script>
 
-<footer class="border-t border-border-subtle bg-bg-panel px-3 py-2.5 xl:px-4 xl:py-3">
-  <div class="mx-auto max-w-4xl space-y-2">
+<footer
+  data-testid="composer-footer"
+  data-centered={centered ? "true" : "false"}
+  class="zavod-column-track shrink-0 bg-bg-canvas {centered ? 'py-4' : 'pt-2 pb-[22px]'}"
+>
+  <div class="zavod-column-shell space-y-2" data-testid="composer-column">
     {#if draft.error || (pending && draft.outcomeUncertain)}
       <div
         role="alert"
@@ -149,7 +150,7 @@
       >
         <div class="min-w-0 flex-1 space-y-1">
           <div class="flex items-center gap-2">
-            <AlertTriangle class="h-3.5 w-3.5 shrink-0" />
+            <Icon name="triangle-alert" size={14} />
             <span>
               {draft.error ?? "Pending submission requires confirmation"}
               {#if pending}
@@ -196,7 +197,7 @@
               disabled={!nodeOnline || draft.submitting}
               onclick={() => composer.retryInput(nodeId, session.id)}
             >
-              <RotateCcw class="h-3 w-3" />
+              <Icon name="rotate-ccw" size={12} />
               Retry (same ID)
             </Button>
           {/if}
@@ -222,7 +223,7 @@
       <div class="flex flex-wrap gap-1.5">
         {#each draft.attachments as att (att.id)}
           <Badge tone="neutral" mono>
-            <Paperclip class="h-2.5 w-2.5" />
+            <Icon name="paperclip" size={10} />
             <span>{att.name}</span>
             <button
               type="button"
@@ -230,32 +231,38 @@
               class="ml-0.5 rounded hover:text-status-danger cursor-pointer"
               aria-label="Remove attachment {att.name}"
             >
-              <X class="h-2.5 w-2.5" />
+              <Icon name="x" size={10} />
             </button>
           </Badge>
         {/each}
       </div>
     {/if}
 
-    <div class="rounded-lg border border-border-default bg-bg-surface focus-within:border-accent">
+    <div
+      class="rounded-[22px] border border-border-default bg-bg-field px-[11px] pt-[10px] pb-[9px] transition-colors focus-within:border-border-strong"
+    >
       <textarea
-        rows="3"
+        rows={1}
         value={draft.text}
-        oninput={(e) =>
-          composer.setDraftText(nodeId, session.id, e.currentTarget.value)}
+        oninput={(e) => {
+          if (draft.submitting) return;
+          composer.setDraftText(nodeId, session.id, e.currentTarget.value);
+        }}
         onkeydown={handleKeydown}
-        disabled={draft.submitting}
+        readonly={draft.submitting}
+        aria-busy={draft.submitting ? "true" : undefined}
+        aria-label="Message to agent"
         placeholder={nodeOnline
           ? isBusySession
             ? "Session is running — queue next instruction" +
               (supportsSteer ? " or steer active turn..." : "...")
             : "Send instruction to session (Ctrl/Cmd+Enter)..."
           : "Node is offline. You can edit your draft."}
-        class="w-full resize-none bg-transparent px-3 pt-2.5 pb-1.5 text-[13px] text-text-primary placeholder:text-text-faint focus:outline-none disabled:opacity-50"
+        class="block w-full [field-sizing:content] min-h-[30px] max-h-[28dvh] overflow-y-auto resize-none bg-transparent px-1.5 pb-1.5 text-[16px] leading-[23.68px] text-text-primary placeholder:text-text-faint focus:outline-none read-only:opacity-60"
       ></textarea>
 
-      <div class="flex items-center justify-between gap-1.5 border-t border-border-subtle/70 px-2 py-1.5 xl:px-2.5">
-        <div class="flex min-w-0 items-center gap-1 xl:gap-1.5">
+      <div class="flex flex-wrap items-center justify-between gap-2 pt-3">
+        <div class="flex min-w-0 items-center gap-1.5">
           <!-- File attachment -->
           <input
             bind:this={fileInputEl}
@@ -264,96 +271,107 @@
             class="hidden"
             onchange={handleFileChange}
           />
-          <Button
-            variant="ghost"
-            size="xs"
-            class="shrink-0 px-1.5! xl:px-2!"
-            disabled={!nodeOnline || uploading}
-            onclick={() => fileInputEl?.click()}
-            title="Attach file to session uploads"
-            aria-label={uploading ? "Uploading attachment" : "Attach file"}
-          >
-            <Paperclip class="h-3.5 w-3.5" />
-            <span class="hidden xl:inline">{uploading ? "Uploading..." : "Attach"}</span>
-          </Button>
+          <Tooltip text={uploading ? "Uploading attachment..." : "Attach file"} placement="top">
+            <button
+              type="button"
+              disabled={!nodeOnline || uploading}
+              onclick={() => fileInputEl?.click()}
+              aria-label={uploading ? "Uploading attachment" : "Attach file"}
+              class="inline-flex shrink-0 items-center justify-center rounded-full text-text-secondary transition-colors hover:bg-bg-hover hover:text-text-primary disabled:cursor-not-allowed disabled:opacity-45 cursor-pointer {isPhone
+                ? 'h-11 w-11'
+                : 'h-8 w-8'}"
+            >
+              <Icon name="plus" size={16} />
+            </button>
+          </Tooltip>
 
           <!-- Mode selector (strictly capability- and status-driven) -->
-          <div class="inline-flex shrink-0 items-center rounded-md border border-border-subtle bg-bg-panel p-0.5">
+          <div class="inline-flex shrink-0 items-center rounded-lg border border-border-subtle bg-bg-panel p-0.5">
             <button
               type="button"
               disabled={isBusySession}
-              title={isBusySession
-                ? "Session is running — use queue or steer"
-                : "Send immediately"}
+              aria-pressed={effectiveMode === "send"}
               onclick={() => composer.setDraftMode(nodeId, session.id, "send")}
-              class="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] whitespace-nowrap transition-colors cursor-pointer disabled:cursor-not-allowed disabled:opacity-45 xl:px-2 {effectiveMode === 'send'
+              class="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs whitespace-nowrap transition-colors cursor-pointer disabled:cursor-not-allowed disabled:opacity-45 {effectiveMode === 'send'
                 ? 'bg-bg-active text-text-primary font-medium'
-                : 'text-text-muted hover:text-text-secondary'}"
+                : 'text-text-secondary hover:text-text-primary'}"
             >
-              <Send class="h-2.5 w-2.5 shrink-0" />
               send
             </button>
             <button
               type="button"
+              aria-pressed={effectiveMode === "queue"}
               onclick={() => composer.setDraftMode(nodeId, session.id, "queue")}
-              class="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] whitespace-nowrap transition-colors cursor-pointer xl:px-2 {effectiveMode === 'queue'
+              class="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs whitespace-nowrap transition-colors cursor-pointer {effectiveMode === 'queue'
                 ? 'bg-bg-active text-text-primary font-medium'
-                : 'text-text-muted hover:text-text-secondary'}"
+                : 'text-text-secondary hover:text-text-primary'}"
             >
-              <ListPlus class="h-2.5 w-2.5 shrink-0" />
               queue
             </button>
             {#if supportsSteer}
               <button
                 type="button"
                 disabled={!isBusySession}
-                title={!isBusySession
-                  ? "Steer is available while a turn is running"
-                  : "Steer active turn"}
+                aria-pressed={effectiveMode === "steer"}
                 onclick={() => composer.setDraftMode(nodeId, session.id, "steer")}
-                class="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] whitespace-nowrap transition-colors cursor-pointer disabled:cursor-not-allowed disabled:opacity-45 xl:px-2 {effectiveMode === 'steer'
+                class="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs whitespace-nowrap transition-colors cursor-pointer disabled:cursor-not-allowed disabled:opacity-45 {effectiveMode === 'steer'
                   ? 'bg-accent-soft text-accent font-medium'
-                  : 'text-text-muted hover:text-text-secondary'}"
+                  : 'text-text-secondary hover:text-text-primary'}"
               >
-                <Compass class="h-2.5 w-2.5 shrink-0" />
                 steer
               </button>
             {/if}
           </div>
         </div>
 
-        <div class="flex shrink-0 items-center gap-1 xl:gap-1.5">
+        <div class="flex shrink-0 items-center gap-1.5">
           {#if canStop}
-            <Button
-              variant="danger"
-              size="xs"
-              class="whitespace-nowrap"
-              disabled={stopping}
-              onclick={handleStop}
-            >
-              <Square class="h-3 w-3 shrink-0" />
-              Stop
-            </Button>
+            <Tooltip text="Stop active run" placement="top">
+              <button
+                type="button"
+                disabled={stopping}
+                onclick={handleStop}
+                aria-label="Stop active run"
+                class="inline-flex items-center justify-center rounded-full bg-primary-bg text-primary-fg transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-45 cursor-pointer {isPhone
+                  ? 'h-11 w-11'
+                  : 'h-8 w-8'}"
+              >
+                <Icon name="square" size={12} filled />
+              </button>
+            </Tooltip>
           {/if}
 
-          <Button
-            variant="primary"
-            size="sm"
-            class="whitespace-nowrap"
-            disabled={!canSubmit}
-            onclick={() => handleSubmit()}
+          <Tooltip
+            text={effectiveMode === "queue"
+              ? "Queue message"
+              : effectiveMode === "steer"
+                ? "Steer active turn"
+                : "Send message"}
+            shortcut="Ctrl+Enter"
+            placement="top"
           >
-            {#if effectiveMode === "queue"}
-              <ListPlus class="h-3.5 w-3.5 shrink-0" />
-              {draft.submitting ? "Queueing..." : "Queue"}
-            {:else if effectiveMode === "steer"}
-              <Compass class="h-3.5 w-3.5 shrink-0" />
-              {draft.submitting ? "Steering..." : "Steer"}
-            {:else}
-              <Send class="h-3.5 w-3.5 shrink-0" />
-              {draft.submitting ? "Sending..." : "Send"}
-            {/if}
-          </Button>
+            <button
+              type="button"
+              disabled={!canSubmit}
+              onclick={() => handleSubmit()}
+              aria-label={effectiveMode === "queue"
+                ? draft.submitting
+                  ? "Queueing message"
+                  : "Queue message"
+                : effectiveMode === "steer"
+                  ? draft.submitting
+                    ? "Steering active turn"
+                    : "Steer active turn"
+                  : draft.submitting
+                    ? "Sending message"
+                    : "Send message"}
+              class="inline-flex items-center justify-center rounded-full bg-primary-bg text-primary-fg transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-35 cursor-pointer {isPhone
+                ? 'h-11 w-11'
+                : 'h-8 w-8'}"
+            >
+              <Icon name="arrow-up" size={16} />
+            </button>
+          </Tooltip>
         </div>
       </div>
     </div>

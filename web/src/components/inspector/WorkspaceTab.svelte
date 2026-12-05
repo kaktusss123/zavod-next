@@ -12,6 +12,7 @@
   import type { SessionStore } from "../../stores/session.svelte.js";
   import Badge from "../ui/Badge.svelte";
   import Button from "../ui/Button.svelte";
+  import Tooltip from "../ui/Tooltip.svelte";
 
   interface Props {
     session: SessionStore;
@@ -129,7 +130,7 @@
 
 </script>
 
-<div class="flex h-full flex-col overflow-y-auto p-3 space-y-3">
+<div class="flex h-full flex-col overflow-y-auto overflow-x-hidden p-3 space-y-3">
   <div class="flex items-center justify-between">
     <span class="text-[11px] font-medium uppercase tracking-wider text-text-muted">
       Attached projects
@@ -169,9 +170,11 @@
   {#if workspace?.sessionDir}
     <div class="rounded-md border border-border-subtle bg-bg-surface px-2.5 py-2">
       <div class="text-[10px] uppercase tracking-wider text-text-muted">Session workspace</div>
-      <div class="mt-0.5 truncate font-mono text-[11px] text-text-secondary" title={workspace.sessionDir}>
-        {workspace.sessionDir}
-      </div>
+      <Tooltip text={workspace.sessionDir} placement="bottom" class="max-w-full">
+        <div class="mt-0.5 truncate font-mono text-[11px] text-text-secondary">
+          {workspace.sessionDir}
+        </div>
+      </Tooltip>
     </div>
   {/if}
 
@@ -195,23 +198,24 @@
                 </span>
                 <Badge tone="neutral" mono>{item.project.kind}</Badge>
               </div>
-              <div
-                class="mt-1 truncate font-mono text-[11px] text-text-muted"
-                title={item.project.canonicalPath}
-              >
-                {item.project.canonicalPath}
-              </div>
+              <Tooltip text={item.project.canonicalPath} placement="bottom" class="max-w-full">
+                <div class="mt-1 truncate font-mono text-[11px] text-text-muted">
+                  {item.project.canonicalPath}
+                </div>
+              </Tooltip>
             </div>
 
-            <Button
-              variant="ghost"
-              size="xs"
-              disabled={!nodeOnline || mutating}
-              onclick={() => handleDetach(item.project.name)}
-              title="Detach project"
-            >
-              <Trash2 class="h-3 w-3 text-status-danger" />
-            </Button>
+            <Tooltip text="Detach project" placement="left">
+              <Button
+                variant="ghost"
+                size="xs"
+                disabled={!nodeOnline || mutating}
+                onclick={() => handleDetach(item.project.name)}
+                aria-label="Detach project {item.project.name}"
+              >
+                <Trash2 class="h-3 w-3 text-status-danger" />
+              </Button>
+            </Tooltip>
           </div>
 
           <div class="mt-2 flex flex-wrap items-center gap-1.5">
@@ -266,15 +270,17 @@
                 {proj.canonicalPath}
               </div>
             </div>
-            <Button
-              variant="ghost"
-              size="xs"
-              disabled={!nodeOnline || mutating}
-              onclick={() => handleDetach(proj.name)}
-              title="Detach project"
-            >
-              <Trash2 class="h-3 w-3 text-status-danger" />
-            </Button>
+            <Tooltip text="Detach project" placement="left">
+              <Button
+                variant="ghost"
+                size="xs"
+                disabled={!nodeOnline || mutating}
+                onclick={() => handleDetach(proj.name)}
+                aria-label="Detach project {proj.name}"
+              >
+                <Trash2 class="h-3 w-3 text-status-danger" />
+              </Button>
+            </Tooltip>
           </div>
           {#if proj.agentKitTaskRef}
             <div class="mt-1.5">

@@ -1,0 +1,178 @@
+import { flushSync } from "svelte";
+import { vi } from "vitest";
+import type { Session, Stream, StreamEvent } from "../../gen/client.js";
+import type { ZavodApi } from "../../lib/api.js";
+import { createAppStores, type AppStores } from "../../stores/app.svelte.js";
+
+export function createMockApi(overrides: Partial<ZavodApi> = {}): ZavodApi {
+  const unimplemented = async () => {
+    throw new Error("Unexpected API call");
+  };
+  return {
+    listNodes: vi.fn<ZavodApi["listNodes"]>().mockResolvedValue({
+      localNodeId: "node-local",
+      nodes: [
+        {
+          nodeId: "node-local",
+          name: "work-mac",
+          role: "local",
+          state: "online",
+          nodeEpoch: "epoch-1",
+          capabilities: [
+            {
+              harness: "codex",
+              models: [
+                {
+                  id: "gpt-5.4",
+                  displayName: "GPT-5.4",
+                  thinkingLevels: ["low", "medium", "high"],
+                },
+              ],
+              supportsThinking: true,
+              supportsSteer: true,
+              supportsNativeResume: false,
+              supportsSubagents: true,
+              dialogAnswerMode: "protocol_acked",
+              permissionModes: ["workspace-write", "full-access"],
+            },
+          ],
+        },
+      ],
+    }),
+    createSession: unimplemented,
+    patchSession: vi.fn<ZavodApi["patchSession"]>().mockImplementation(
+      async (_nodeId, _sessionId, patch) => ({
+        ...makeSession(),
+        ...patch,
+      }),
+    ),
+    deleteSession: vi
+      .fn<ZavodApi["deleteSession"]>()
+      .mockResolvedValue({ sessionId: "sess-1", deleted: true }),
+    submitInput: unimplemented,
+    updateQueuedMessage: unimplemented,
+    deleteQueuedMessage: unimplemented,
+    resumeQueue: unimplemented,
+    stopSession: unimplemented,
+    restartSession: unimplemented,
+    respondDialog: unimplemented,
+    attachProject: unimplemented,
+    detachProject: unimplemented,
+    inspectWorkspace: vi.fn<ZavodApi["inspectWorkspace"]>().mockResolvedValue({
+      sessionDir: "/tmp/session",
+      projects: [],
+      sandboxRestartRequired: false,
+    }),
+    getLocalDiff: unimplemented,
+    readSessionFile: unimplemented,
+    uploadSessionFile: unimplemented,
+    listPeers: unimplemented,
+    createPeerInvite: unimplemented,
+    connectPeer: unimplemented,
+    removePeer: unimplemented,
+    ...overrides,
+  };
+}
+
+export function makeSession(overrides: Partial<Session> = {}): Session {
+  return {
+    id: "sess-1",
+    title: "Verify draft persistence with a deliberately long conversation title",
+    harness: "codex",
+    workspaceDir: "/tmp/session",
+    status: "idle",
+    hasUncertain: false,
+    queuePaused: false,
+    sandboxRestartRequired: false,
+    updatedAt: "2026-12-06T00:00:00Z",
+    createdAt: "2026-12-06T00:00:00Z",
+    modelId: "gpt-5.4",
+    thinkingLevel: "high",
+    permissionMode: "workspace-write",
+    ...overrides,
+  };
+}
+
+export function makeRootStream(overrides: Partial<Stream> = {}): Stream {
+  return {
+    id: "stream-root",
+    sessionId: "sess-1",
+    role: "root",
+    title: "Verify draft persistence",
+    harness: "codex",
+    status: "completed",
+    startedAt: "2026-12-06T00:00:00Z",
+    ...overrides,
+  };
+}
+
+export function createTestStores(apiOverrides: Partial<ZavodApi> = {}): AppStores {
+  const api = createMockApi(apiOverrides);
+  const stores = createAppStores({ api });
+  stores.ws.status = "connected";
+  stores.shell.localNodeId = "node-local";
+  stores.shell.nodes = {
+    "node-local": {
+      nodeId: "node-local",
+      name: "work-mac",
+      role: "local",
+      state: "online",
+      nodeEpoch: "epoch-1",
+      capabilities: [
+        {
+          harness: "codex",
+          models: [
+            {
+              id: "gpt-5.4",
+              displayName: "GPT-5.4",
+              thinkingLevels: ["low", "medium", "high"],
+            },
+          ],
+          supportsThinking: true,
+          supportsSteer: true,
+          supportsNativeResume: false,
+          supportsSubagents: true,
+          dialogAnswerMode: "protocol_acked",
+          permissionModes: ["workspace-write", "full-access"],
+        },
+      ],
+    },
+  };
+  stores.shell.sessionsByNode = {
+    "node-local": [
+      {
+        id: "sess-1",
+        nodeId: "node-local",
+        title: "Verify draft persistence",
+        harness: "codex",
+        status: "idle",
+        hasUncertain: false,
+        pendingDialogsCount: 0,
+        queuedCount: 0,
+        queuePaused: false,
+        createdAt: "2026-12-06T00:00:00Z",
+        updatedAt: "2026-12-06T00:00:00Z",
+      },
+    ],
+  };
+  return stores;
+}
+
+export function activateSession(
+  stores: AppStores,
+  events: StreamEvent[] = [],
+  sessionOverrides: Partial<Session> = {},
+): void {
+  stores.session.activeNodeId = "node-local";
+  stores.session.activeSessionId = sessionOverrides.id ?? "sess-1";
+  stores.session.session = makeSession(sessionOverrides);
+  stores.session.streams = [makeRootStream({ sessionId: stores.session.activeSessionId })];
+  stores.session.events = events;
+}
+
+export async function flushAll(): Promise<void> {
+  flushSync();
+  await Promise.resolve();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  flushSync();
+}

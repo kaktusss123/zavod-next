@@ -19,6 +19,7 @@
     type XRayToolCall,
   } from "../../lib/xray.js";
   import Badge from "../ui/Badge.svelte";
+  import Tooltip from "../ui/Tooltip.svelte";
 
   interface Props {
     tool: XRayToolCall;
@@ -86,19 +87,20 @@
     </Badge>
 
     <!-- Primary label -->
-    <span
-      class="min-w-0 flex-1 truncate font-mono text-[11px] text-text-primary"
-      title={tool.summary || tool.name}
-    >
-      {formatToolSummary(tool)}
-    </span>
+    <Tooltip text={tool.summary || tool.name} placement="top" class="min-w-0 flex-1">
+      <span class="min-w-0 flex-1 truncate font-mono text-[11px] text-text-primary">
+        {formatToolSummary(tool)}
+      </span>
+    </Tooltip>
 
     <!-- Metadata badges -->
     <div class="flex shrink-0 items-center gap-1">
       {#if tool.cwd}
-        <Badge tone="neutral" mono title="cwd: {tool.cwd}">
-          {tool.cwd.split("/").filter(Boolean).slice(-2).join("/") || tool.cwd}
-        </Badge>
+        <Tooltip text="cwd: {tool.cwd}" placement="top">
+          <Badge tone="neutral" mono>
+            {tool.cwd.split("/").filter(Boolean).slice(-2).join("/") || tool.cwd}
+          </Badge>
+        </Tooltip>
       {/if}
 
       {#if tool.exitCode !== undefined}
@@ -124,14 +126,16 @@
         </button>
 
         {#if onInspectSubagent}
-          <button
-            type="button"
-            onclick={() => onInspectSubagent(tool.childStreamId!)}
-            title="Inspect subagent in right panel"
-            class="rounded p-0.5 text-text-muted hover:bg-bg-hover hover:text-text-primary cursor-pointer"
-          >
-            <PanelRightOpen class="h-3.5 w-3.5" />
-          </button>
+          <Tooltip text="Inspect subagent in right panel" placement="top">
+            <button
+              type="button"
+              onclick={() => onInspectSubagent(tool.childStreamId!)}
+              aria-label="Inspect subagent in right panel"
+              class="rounded p-0.5 text-text-muted hover:bg-bg-hover hover:text-text-primary cursor-pointer"
+            >
+              <PanelRightOpen class="h-3.5 w-3.5" />
+            </button>
+          </Tooltip>
         {/if}
       {/if}
 

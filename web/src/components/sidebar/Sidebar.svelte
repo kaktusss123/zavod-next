@@ -1,24 +1,12 @@
 <script lang="ts">
-  import {
-    AlertTriangle,
-    ListOrdered,
-    MessageSquareWarning,
-    Network,
-    PanelLeftClose,
-    Pause,
-    Plus,
-    Search,
-    Server,
-    Wifi,
-    WifiOff,
-  } from "lucide-svelte";
   import type { Schemas, SessionSummary } from "../../gen/client.js";
   import type { SessionStore } from "../../stores/session.svelte.js";
   import type { ShellStore } from "../../stores/shell.svelte.js";
   import type { WSStore } from "../../stores/ws.svelte.js";
   import Badge from "../ui/Badge.svelte";
-  import Button from "../ui/Button.svelte";
+  import Icon from "../ui/Icon.svelte";
   import StatusBadge from "../ui/StatusBadge.svelte";
+  import Tooltip from "../ui/Tooltip.svelte";
 
   type StatusFilter = "all" | Schemas["SessionStatus"] | "uncertain";
 
@@ -26,25 +14,30 @@
     ws: WSStore;
     shell: ShellStore;
     session: SessionStore;
+    isPhone?: boolean;
     onOpenCreate: () => void;
     onOpenPeers?: () => void;
     onSelectSession: (nodeId: string, sessionId: string) => void;
     onCollapse?: () => void;
+    collapseButtonEl?: HTMLButtonElement | null;
   }
 
   let {
     ws,
     shell,
     session,
+    isPhone = false,
     onOpenCreate,
     onOpenPeers,
     onSelectSession,
     onCollapse,
+    collapseButtonEl = $bindable(null),
   }: Props = $props();
 
   let searchQuery = $state("");
   let statusFilter = $state<StatusFilter>("all");
   let selectedNodeFilter = $state<string>("all");
+  let searchInputEl = $state<HTMLInputElement | null>(null);
 
   const filterOptions: { value: StatusFilter; label: string }[] = [
     { value: "all", label: "All" },
@@ -80,78 +73,126 @@
     if (!epoch) return "—";
     return epoch.length > 8 ? epoch.slice(0, 8) : epoch;
   }
+
+  function focusSearch(): void {
+    searchInputEl?.focus();
+    searchInputEl?.select();
+  }
 </script>
 
-<aside class="flex h-full w-64 shrink-0 flex-col border-r border-border-subtle bg-bg-panel xl:w-72">
-  <!-- Brand + Connection + New Session -->
-  <div class="flex items-center justify-between gap-1.5 border-b border-border-subtle px-3 py-2.5">
+<aside
+  id="zavod-sidebar"
+  aria-label="Sessions sidebar"
+  class="flex h-full w-full flex-col bg-bg-panel text-text-primary"
+>
+  <!-- 50px header matching desktop reference: collapse button at left edge under same pointer -->
+  <div class="relative flex h-[var(--zavod-header-height)] shrink-0 items-center justify-between gap-1.5 border-b border-border-subtle pr-2 pl-[10px]">
     <div class="flex min-w-0 items-center gap-2">
-      <span class="font-mono text-xs font-semibold tracking-wider text-text-primary">
+      {#if onCollapse}
+        <Tooltip text="Hide sessions sidebar" placement="bottom">
+          <button
+            bind:this={collapseButtonEl}
+            type="button"
+            onclick={onCollapse}
+            aria-label="Hide sessions sidebar"
+            aria-expanded="true"
+            aria-controls="zavod-sidebar"
+            data-testid="sidebar-collapse-btn"
+            class="inline-flex shrink-0 items-center justify-center rounded-md text-text-secondary transition-colors hover:bg-bg-hover hover:text-text-primary cursor-pointer {isPhone
+              ? 'h-11 w-11'
+              : 'h-7 w-7'}"
+          >
+            <Icon name="panel-left-close" size={16} />
+          </button>
+        </Tooltip>
+      {/if}
+
+      <span class="font-mono text-xs font-semibold tracking-[0.14em] text-text-primary">
         ZAVOD
       </span>
-      <span
-        title="WebSocket: {ws.status}"
-        class="inline-flex items-center gap-1 rounded-full px-1.5 py-0.5 text-[10px] font-medium {ws.status === 'connected'
-          ? 'bg-status-online-soft text-status-online'
-          : ws.status === 'reconnecting' || ws.status === 'connecting'
-            ? 'bg-status-warning-soft text-status-warning'
-            : 'bg-status-danger-soft text-status-danger'}"
-      >
-        {#if ws.status === "connected"}
-          <Wifi class="h-2.5 w-2.5" />
-          live
-        {:else if ws.status === "reconnecting" || ws.status === "connecting"}
-          <Wifi class="h-2.5 w-2.5 animate-pulse" />
-          sync
-        {:else}
-          <WifiOff class="h-2.5 w-2.5" />
-          down
-        {/if}
-      </span>
+
+      <Tooltip text="WebSocket: {ws.status}" placement="bottom">
+        <span
+          class="inline-flex items-center gap-1 rounded-full px-1.5 py-0.5 text-[10px] font-medium {ws.status === 'connected'
+            ? 'bg-status-online-soft text-status-online'
+            : ws.status === 'reconnecting' || ws.status === 'connecting'
+              ? 'bg-status-warning-soft text-status-warning'
+              : 'bg-status-danger-soft text-status-danger'}"
+        >
+          {#if ws.status === "connected"}
+            <Icon name="wifi" size={10} />
+            live
+          {:else if ws.status === "reconnecting" || ws.status === "connecting"}
+            <Icon name="wifi" size={10} class="animate-pulse" />
+            sync
+          {:else}
+            <Icon name="wifi-off" size={10} />
+            down
+          {/if}
+        </span>
+      </Tooltip>
     </div>
 
-    <div class="flex shrink-0 items-center gap-1">
+    <div class="flex shrink-0 items-center gap-0.5">
+      <Tooltip text="Filter sessions" placement="bottom">
+        <button
+          type="button"
+          onclick={focusSearch}
+          aria-label="Filter sessions"
+          class="inline-flex items-center justify-center rounded-md text-text-secondary transition-colors hover:bg-bg-hover hover:text-text-primary cursor-pointer {isPhone
+            ? 'h-11 w-11'
+            : 'h-7 w-7'}"
+        >
+          <Icon name="search" size={15} />
+        </button>
+      </Tooltip>
+
       {#if onOpenPeers}
-        <Button
-          variant="ghost"
-          size="xs"
-          class="w-6 px-0!"
-          onclick={onOpenPeers}
-          title="Nodes & Peers"
-          aria-label="Nodes & Peers"
-        >
-          <Network class="h-3.5 w-3.5" />
-        </Button>
+        <Tooltip text="Nodes and peers" placement="bottom">
+          <button
+            type="button"
+            onclick={onOpenPeers}
+            aria-label="Nodes and peers"
+            class="inline-flex items-center justify-center rounded-md text-text-secondary transition-colors hover:bg-bg-hover hover:text-text-primary cursor-pointer {isPhone
+              ? 'h-11 w-11'
+              : 'h-7 w-7'}"
+          >
+            <Icon name="network" size={15} />
+          </button>
+        </Tooltip>
       {/if}
-      <Button variant="primary" size="xs" onclick={onOpenCreate} title="Create new session">
-        <Plus class="h-3.5 w-3.5" />
-        New
-      </Button>
-      {#if onCollapse}
-        <Button
-          variant="ghost"
-          size="xs"
-          class="w-6 px-0!"
-          onclick={onCollapse}
-          title="Collapse sidebar"
-          aria-label="Collapse sidebar"
+
+      <Tooltip text="New task session" placement="bottom">
+        <button
+          type="button"
+          onclick={onOpenCreate}
+          aria-label="New task session"
+          data-testid="sidebar-new-session-btn"
+          class="inline-flex items-center justify-center rounded-md text-text-secondary transition-colors hover:bg-bg-hover hover:text-text-primary cursor-pointer {isPhone
+            ? 'h-11 w-11'
+            : 'h-7 w-7'}"
         >
-          <PanelLeftClose class="h-3.5 w-3.5" />
-        </Button>
-      {/if}
+          <Icon name="plus" size={16} />
+        </button>
+      </Tooltip>
     </div>
   </div>
 
   <!-- Search & Filters -->
   <div class="space-y-2 border-b border-border-subtle px-3 py-2.5">
     <div class="relative">
-      <Search class="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-text-muted" />
+      <Icon
+        name="search"
+        size={14}
+        class="pointer-events-none absolute top-1/2 left-2.5 -translate-y-1/2 text-text-muted"
+      />
       <input
+        bind:this={searchInputEl}
         type="text"
         bind:value={searchQuery}
         placeholder="Filter sessions..."
         aria-label="Filter sessions"
-        class="w-full rounded-md border border-border-default bg-bg-surface py-1.5 pr-2.5 pl-8 text-xs text-text-primary placeholder:text-text-faint focus:border-accent focus:outline-none"
+        class="w-full rounded-md border border-border-default bg-bg-field py-1.5 pr-2.5 pl-8 text-xs text-text-primary placeholder:text-text-faint focus:border-accent focus:outline-none"
       />
     </div>
 
@@ -160,9 +201,10 @@
         <button
           type="button"
           onclick={() => (statusFilter = opt.value)}
+          aria-pressed={statusFilter === opt.value}
           class="truncate rounded px-1.5 py-1 text-center text-[11px] leading-none transition-colors cursor-pointer {statusFilter === opt.value
             ? 'bg-bg-active text-text-primary font-medium'
-            : 'bg-bg-surface/50 text-text-muted hover:bg-bg-hover hover:text-text-secondary'}"
+            : 'bg-bg-surface/60 text-text-muted hover:bg-bg-hover hover:text-text-secondary'}"
         >
           {opt.label}
         </button>
@@ -174,6 +216,7 @@
         <button
           type="button"
           onclick={() => (selectedNodeFilter = "all")}
+          aria-pressed={selectedNodeFilter === "all"}
           class="rounded border px-1.5 py-0.5 text-[10px] whitespace-nowrap cursor-pointer {selectedNodeFilter === 'all'
             ? 'border-accent/40 bg-accent-soft text-accent'
             : 'border-border-subtle bg-bg-surface text-text-muted hover:text-text-secondary'}"
@@ -184,6 +227,7 @@
           <button
             type="button"
             onclick={() => (selectedNodeFilter = node.nodeId)}
+            aria-pressed={selectedNodeFilter === node.nodeId}
             class="inline-flex items-center gap-1 rounded border px-1.5 py-0.5 text-[10px] whitespace-nowrap cursor-pointer {selectedNodeFilter === node.nodeId
               ? 'border-accent/40 bg-accent-soft text-accent'
               : 'border-border-subtle bg-bg-surface text-text-muted hover:text-text-secondary'}"
@@ -201,7 +245,7 @@
   </div>
 
   <!-- Nodes & Sessions Tree -->
-  <div class="flex-1 overflow-y-auto px-2 py-2">
+  <div class="flex-1 overflow-y-auto overflow-x-hidden px-2 py-2">
     {#if shell.error}
       <div class="mx-1 mb-2 rounded-md border border-status-danger/30 bg-status-danger-soft px-2.5 py-2 text-[11px] text-status-danger">
         {shell.error}
@@ -221,15 +265,15 @@
           <div>
             <div class="flex items-center justify-between gap-2 px-1.5 pb-1.5">
               <div class="flex min-w-0 items-center gap-1.5">
-                <Server class="h-3.5 w-3.5 shrink-0 text-text-muted" />
+                <Icon name="server" size={14} class="text-text-muted" />
                 <span class="truncate text-xs font-medium text-text-secondary">
                   {node.name}
                 </span>
                 <span
+                  aria-label="Node status: {node.state}"
                   class="h-1.5 w-1.5 shrink-0 rounded-full {node.state === 'online'
                     ? 'bg-status-online'
                     : 'bg-status-danger'}"
-                  title={node.state}
                 ></span>
               </div>
 
@@ -237,13 +281,15 @@
                 {#if node.state === "offline"}
                   <Badge tone="danger">offline</Badge>
                 {:else}
-                  <Badge
-                    tone="neutral"
-                    mono
-                    title="nodeEpoch: {node.nodeEpoch ?? cursor?.nodeEpoch ?? '—'} · seq: {cursor?.seq ?? 0}"
+                  <Tooltip
+                    text="nodeEpoch: {node.nodeEpoch ?? cursor?.nodeEpoch ?? '—'}"
+                    detail="seq: {cursor?.seq ?? 0}"
+                    placement="right"
                   >
-                    {shortEpoch(node.nodeEpoch ?? cursor?.nodeEpoch)}
-                  </Badge>
+                    <Badge tone="neutral" mono>
+                      {shortEpoch(node.nodeEpoch ?? cursor?.nodeEpoch)}
+                    </Badge>
+                  </Tooltip>
                 {/if}
               </div>
             </div>
@@ -261,7 +307,8 @@
                   <button
                     type="button"
                     onclick={() => onSelectSession(node.nodeId, item.id)}
-                    class="w-full rounded-md border px-2.5 py-2 text-left transition-colors cursor-pointer {active
+                    aria-current={active ? "true" : undefined}
+                    class="w-full rounded-lg border px-2.5 py-2 text-left transition-colors cursor-pointer {active
                       ? 'border-border-strong bg-bg-active'
                       : 'border-transparent bg-transparent hover:border-border-subtle hover:bg-bg-hover'}"
                   >
@@ -277,29 +324,22 @@
                       <StatusBadge status={item.status} />
 
                       {#if item.hasUncertain}
-                        <Badge tone="uncertain" title="Uncertain delivery state">
-                          <AlertTriangle class="h-2.5 w-2.5" />
+                        <Badge tone="uncertain">
+                          <Icon name="triangle-alert" size={10} />
                           uncertain
                         </Badge>
                       {/if}
 
                       {#if item.pendingDialogsCount > 0}
-                        <Badge tone="waiting" title="{item.pendingDialogsCount} pending dialog(s)">
-                          <MessageSquareWarning class="h-2.5 w-2.5" />
+                        <Badge tone="waiting">
+                          <Icon name="circle-alert" size={10} />
                           {item.pendingDialogsCount}
                         </Badge>
                       {/if}
 
                       {#if item.queuedCount > 0}
-                        <Badge
-                          tone={item.queuePaused ? "warning" : "neutral"}
-                          title="{item.queuedCount} queued message(s){item.queuePaused ? ' (paused)' : ''}"
-                        >
-                          {#if item.queuePaused}
-                            <Pause class="h-2.5 w-2.5" />
-                          {:else}
-                            <ListOrdered class="h-2.5 w-2.5" />
-                          {/if}
+                        <Badge tone={item.queuePaused ? "warning" : "neutral"}>
+                          <Icon name={item.queuePaused ? "pause" : "list"} size={10} />
                           {item.queuedCount}
                         </Badge>
                       {/if}

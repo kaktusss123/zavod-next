@@ -32,7 +32,9 @@
   }: Props = $props();
 </script>
 
-<div class="space-y-1.5 px-4 pt-2">
+{#if !nodeOnline || hasUncertain || resyncing || sandboxRestartRequired || restarting || restartError}
+<div class="zavod-column-track pt-2">
+  <div class="zavod-column-shell space-y-1.5">
   {#if !nodeOnline}
     <div
       role="status"
@@ -114,4 +116,6 @@
       </div>
     </div>
   {/if}
+  </div>
 </div>
+{/if}

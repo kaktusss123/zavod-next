@@ -1,16 +1,12 @@
 <script lang="ts">
-  import {
-    Check,
-    PanelLeftOpen,
-    PanelRightOpen,
-    Pencil,
-    Trash2,
-    X,
-  } from "lucide-svelte";
+  import { Popover } from "bits-ui";
+  import { tick } from "svelte";
   import type { Capabilities, NodeInfo, Session } from "../../gen/client.js";
+  import { restoreFocusWithoutTooltip } from "../../lib/focus.js";
   import type { SessionStore } from "../../stores/session.svelte.js";
   import Badge from "../ui/Badge.svelte";
   import Button from "../ui/Button.svelte";
+  import Icon from "../ui/Icon.svelte";
   import StatusBadge from "../ui/StatusBadge.svelte";
 
   interface Props {
@@ -19,10 +15,6 @@
     node?: NodeInfo;
     writeEnabled: boolean;
     capabilities?: Capabilities;
-    sidebarOpen?: boolean;
-    onToggleSidebar?: () => void;
-    inspectorOpen: boolean;
-    onToggleInspector: () => void;
   }
 
   let {
@@ -31,16 +23,15 @@
     node,
     writeEnabled,
     capabilities,
-    sidebarOpen = true,
-    onToggleSidebar,
-    inspectorOpen,
-    onToggleInspector,
   }: Props = $props();
 
+  let menuOpen = $state(false);
   let editingTitle = $state(false);
   let titleDraft = $state("");
   let busy = $state(false);
   let confirmingDelete = $state(false);
+  let titleInputEl = $state<HTMLInputElement | null>(null);
+  let titleTriggerEl = $state<HTMLButtonElement | null>(null);
 
   let activeModel = $derived(
     capabilities?.models.find((m) => m.id === session.modelId) ??
@@ -51,22 +42,35 @@
   );
   let permissionModes = $derived<string[]>(capabilities?.permissionModes ?? []);
 
-  function startEditTitle(): void {
+  async function startEditTitle(): Promise<void> {
+    menuOpen = false;
+    confirmingDelete = false;
     titleDraft = session.title;
     editingTitle = true;
+    await tick();
+    titleInputEl?.focus();
+    titleInputEl?.select();
+  }
+
+  async function cancelEditTitle(): Promise<void> {
+    editingTitle = false;
+    await tick();
+    restoreFocusWithoutTooltip(titleTriggerEl);
   }
 
   async function saveTitle(): Promise<void> {
     if (!writeEnabled || busy) return;
     const trimmed = titleDraft.trim();
     if (!trimmed || trimmed === session.title) {
-      editingTitle = false;
+      await cancelEditTitle();
       return;
     }
     busy = true;
     try {
       await sessionStore.patchSession({ title: trimmed });
       editingTitle = false;
+      await tick();
+      restoreFocusWithoutTooltip(titleTriggerEl);
     } finally {
       busy = false;
     }
@@ -108,139 +112,207 @@
     try {
       await sessionStore.deleteActiveSession();
       confirmingDelete = false;
+      menuOpen = false;
     } finally {
       busy = false;
     }
   }
+
+  function handleMenuOpenChange(next: boolean): void {
+    menuOpen = next;
+    if (!next) {
+      confirmingDelete = false;
+    }
+  }
 </script>
 
-<header class="flex flex-wrap items-center justify-between gap-2 border-b border-border-subtle bg-bg-panel px-4 py-2">
-  <div class="flex min-w-0 items-center gap-2">
-    {#if !sidebarOpen && onToggleSidebar}
-      <Button
-        variant="ghost"
-        size="xs"
-        class="w-6 shrink-0 px-0!"
-        onclick={onToggleSidebar}
-        title="Open sidebar"
-        aria-label="Open sidebar"
-      >
-        <PanelLeftOpen class="h-3.5 w-3.5" />
-      </Button>
-    {/if}
-
-    {#if editingTitle}
-      <form
-        onsubmit={(e) => {
-          e.preventDefault();
-          void saveTitle();
+<div class="flex min-w-0 flex-1 items-center gap-2">
+  {#if editingTitle}
+    <form
+      onsubmit={(e) => {
+        e.preventDefault();
+        void saveTitle();
+      }}
+      class="flex min-w-0 flex-1 items-center gap-1"
+    >
+      <input
+        bind:this={titleInputEl}
+        type="text"
+        bind:value={titleDraft}
+        aria-label="Session title"
+        onkeydown={(e) => {
+          if (e.key === "Escape") {
+            e.preventDefault();
+            void cancelEditTitle();
+          }
         }}
-        class="flex items-center gap-1"
-      >
-        <input
-          type="text"
-          bind:value={titleDraft}
-          class="w-56 rounded border border-accent bg-bg-surface px-2 py-0.5 text-xs text-text-primary focus:outline-none"
-        />
-        <Button type="submit" variant="primary" size="xs" disabled={!writeEnabled || busy}>
-          <Check class="h-3 w-3" />
-        </Button>
-        <Button variant="ghost" size="xs" onclick={() => (editingTitle = false)}>
-          <X class="h-3 w-3" />
-        </Button>
-      </form>
-    {:else}
-      <h1 class="truncate text-sm font-semibold text-text-primary">
-        {session.title || session.id}
-      </h1>
-      {#if writeEnabled}
-        <button
-          type="button"
-          onclick={startEditTitle}
-          class="rounded p-1 text-text-muted hover:bg-bg-hover hover:text-text-primary cursor-pointer"
-          title="Rename session"
-        >
-          <Pencil class="h-3 w-3" />
-        </button>
-      {/if}
-    {/if}
-
-    <StatusBadge status={session.status} />
-    {#if node}
-      <Badge tone={node.state === "online" ? "online" : "danger"} mono>{node.name}</Badge>
-    {/if}
-    <Badge tone="neutral" mono>{session.harness}</Badge>
-  </div>
-
-  <div class="flex flex-wrap items-center gap-1.5">
-    {#if capabilities && capabilities.models.length > 0}
-      <select
-        aria-label="Session model"
-        value={session.modelId ?? ""}
+        class="min-w-0 flex-1 rounded-[7px] border border-accent bg-bg-field px-2 py-1 text-[15px] font-medium leading-[21px] text-text-primary focus:outline-none"
+      />
+      <Button
+        type="submit"
+        variant="primary"
+        size="xs"
+        class="h-7 w-7 shrink-0 px-0!"
         disabled={!writeEnabled || busy}
-        onchange={(e) => handleModelChange(e.currentTarget.value)}
-        class="h-7 rounded-md border border-border-default bg-bg-surface px-2 text-[11px] text-text-secondary focus:border-accent focus:outline-none disabled:opacity-50"
+        aria-label="Save title"
       >
-        {#each capabilities.models as m (m.id)}
-          <option value={m.id}>{m.displayName}</option>
-        {/each}
-      </select>
-    {/if}
-
-    {#if thinkingLevels.length > 0}
-      <select
-        aria-label="Thinking level"
-        value={session.thinkingLevel ?? thinkingLevels[0]}
-        disabled={!writeEnabled || busy}
-        onchange={(e) => handleThinkingChange(e.currentTarget.value)}
-        class="h-7 rounded-md border border-border-default bg-bg-surface px-2 text-[11px] text-text-secondary focus:border-accent focus:outline-none disabled:opacity-50"
-      >
-        {#each thinkingLevels as level (level)}
-          <option value={level}>think: {level}</option>
-        {/each}
-      </select>
-    {/if}
-
-    {#if permissionModes.length > 0}
-      <select
-        aria-label="Permission mode"
-        value={session.permissionMode ?? permissionModes[0]}
-        disabled={!writeEnabled || busy}
-        onchange={(e) => handlePermissionChange(e.currentTarget.value)}
-        class="h-7 rounded-md border border-border-default bg-bg-surface px-2 text-[11px] text-text-secondary focus:border-accent focus:outline-none disabled:opacity-50"
-      >
-        {#each permissionModes as mode (mode)}
-          <option value={mode}>perm: {mode}</option>
-        {/each}
-      </select>
-    {/if}
-
-    {#if confirmingDelete}
-      <div class="inline-flex items-center gap-1 rounded border border-status-danger/35 bg-status-danger-soft px-1.5 py-0.5">
-        <span class="text-[11px] text-status-danger">Delete?</span>
-        <Button variant="danger" size="xs" onclick={handleDelete} disabled={!writeEnabled || busy}>
-          Yes
-        </Button>
-        <Button variant="ghost" size="xs" onclick={() => (confirmingDelete = false)}>
-          No
-        </Button>
-      </div>
-    {:else if writeEnabled}
+        <Icon name="check" size={14} />
+      </Button>
       <Button
         variant="ghost"
         size="xs"
-        onclick={() => (confirmingDelete = true)}
-        title="Delete session"
+        class="h-7 w-7 shrink-0 px-0!"
+        onclick={() => void cancelEditTitle()}
+        aria-label="Cancel rename"
       >
-        <Trash2 class="h-3.5 w-3.5 text-text-muted hover:text-status-danger" />
+        <Icon name="x" size={14} />
       </Button>
-    {/if}
+    </form>
+  {:else}
+    <Popover.Root open={menuOpen} onOpenChange={handleMenuOpenChange}>
+      <Popover.Trigger>
+        {#snippet child({ props })}
+          <button
+            {...props}
+            bind:this={titleTriggerEl}
+            type="button"
+            data-testid="session-title-menu-trigger"
+            class="-ml-[9px] inline-flex min-w-0 max-w-full items-center gap-1.5 rounded-[7px] px-[9px] py-[7px] text-left text-[15px] font-medium leading-[21px] text-text-primary transition-colors hover:bg-bg-hover cursor-pointer"
+          >
+            <span data-testid="session-title" class="truncate">
+              {session.title || session.id}
+            </span>
+            <Icon name="chevron-down" size={14} class="text-text-secondary" />
+          </button>
+        {/snippet}
+      </Popover.Trigger>
 
-    {#if !inspectorOpen}
-      <Button variant="secondary" size="xs" onclick={onToggleInspector} title="Open right inspector">
-        <PanelRightOpen class="h-3.5 w-3.5" />
-        Inspector
-      </Button>
-    {/if}
-  </div>
-</header>
+      <Popover.Portal>
+        <Popover.Content
+          align="start"
+          side="bottom"
+          sideOffset={6}
+          collisionPadding={8}
+          data-testid="session-title-menu"
+          style="z-index: var(--zavod-z-menu);"
+          class="relative z-[var(--zavod-z-menu)] w-[296px] max-w-[calc(100vw-16px)] max-h-[calc(100dvh-68px)] overflow-y-auto rounded-xl border border-border-default bg-bg-panel p-3 text-xs text-text-primary shadow-2xl"
+        >
+          <div class="space-y-3">
+            <!-- Session metadata -->
+            <div class="flex flex-wrap items-center gap-1.5 border-b border-border-subtle pb-2.5">
+              <StatusBadge status={session.status} />
+              {#if node}
+                <Badge tone={node.state === "online" ? "online" : "danger"} mono>
+                  {node.name}
+                </Badge>
+              {/if}
+              <Badge tone="neutral" mono>{session.harness}</Badge>
+            </div>
+
+            <!-- Session controls (always accessible at every viewport width) -->
+            {#if (capabilities && capabilities.models.length > 0) || thinkingLevels.length > 0 || permissionModes.length > 0}
+              <div class="space-y-2 border-b border-border-subtle pb-2.5">
+                {#if capabilities && capabilities.models.length > 0}
+                  <label class="block space-y-1">
+                    <span class="block text-[11px] text-text-secondary">Model</span>
+                    <select
+                      aria-label="Session model"
+                      value={session.modelId ?? ""}
+                      disabled={!writeEnabled || busy}
+                      onchange={(e) => handleModelChange(e.currentTarget.value)}
+                      class="h-8 w-full rounded-md border border-border-default bg-bg-field px-2 text-xs text-text-primary focus:border-accent focus:outline-none disabled:opacity-50"
+                    >
+                      {#each capabilities.models as m (m.id)}
+                        <option value={m.id}>{m.displayName}</option>
+                      {/each}
+                    </select>
+                  </label>
+                {/if}
+
+                {#if thinkingLevels.length > 0}
+                  <label class="block space-y-1">
+                    <span class="block text-[11px] text-text-secondary">Thinking level</span>
+                    <select
+                      aria-label="Thinking level"
+                      value={session.thinkingLevel ?? thinkingLevels[0]}
+                      disabled={!writeEnabled || busy}
+                      onchange={(e) => handleThinkingChange(e.currentTarget.value)}
+                      class="h-8 w-full rounded-md border border-border-default bg-bg-field px-2 text-xs text-text-primary focus:border-accent focus:outline-none disabled:opacity-50"
+                    >
+                      {#each thinkingLevels as level (level)}
+                        <option value={level}>{level}</option>
+                      {/each}
+                    </select>
+                  </label>
+                {/if}
+
+                {#if permissionModes.length > 0}
+                  <label class="block space-y-1">
+                    <span class="block text-[11px] text-text-secondary">Permission mode</span>
+                    <select
+                      aria-label="Permission mode"
+                      value={session.permissionMode ?? permissionModes[0]}
+                      disabled={!writeEnabled || busy}
+                      onchange={(e) => handlePermissionChange(e.currentTarget.value)}
+                      class="h-8 w-full rounded-md border border-border-default bg-bg-field px-2 text-xs text-text-primary focus:border-accent focus:outline-none disabled:opacity-50"
+                    >
+                      {#each permissionModes as mode (mode)}
+                        <option value={mode}>{mode}</option>
+                      {/each}
+                    </select>
+                  </label>
+                {/if}
+              </div>
+            {/if}
+
+            <!-- Session actions -->
+            {#if writeEnabled}
+              <div class="space-y-1">
+                <button
+                  type="button"
+                  onclick={() => void startEditTitle()}
+                  class="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs text-text-primary transition-colors hover:bg-bg-hover cursor-pointer"
+                >
+                  <Icon name="pencil" size={14} class="text-text-secondary" />
+                  Rename session
+                </button>
+
+                {#if confirmingDelete}
+                  <div class="flex items-center justify-between gap-2 rounded-md border border-status-danger/35 bg-status-danger-soft px-2 py-1.5">
+                    <span class="text-xs text-status-danger">Delete this session?</span>
+                    <div class="flex items-center gap-1">
+                      <Button
+                        variant="danger"
+                        size="xs"
+                        onclick={handleDelete}
+                        disabled={!writeEnabled || busy}
+                      >
+                        Delete
+                      </Button>
+                      <Button
+                        variant="ghost"
+                        size="xs"
+                        onclick={() => (confirmingDelete = false)}
+                      >
+                        Cancel
+                      </Button>
+                    </div>
+                  </div>
+                {:else}
+                  <button
+                    type="button"
+                    onclick={() => (confirmingDelete = true)}
+                    class="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs text-status-danger transition-colors hover:bg-status-danger-soft cursor-pointer"
+                  >
+                    <Icon name="trash-2" size={14} />
+                    Delete session
+                  </button>
+                {/if}
+              </div>
+            {/if}
+          </div>
+        </Popover.Content>
+      </Popover.Portal>
+    </Popover.Root>
+  {/if}
+</div>

@@ -57,7 +57,7 @@
   {#each turn.segments as segment (segment.id)}
     {#if segment.kind === "user_message"}
       {@const msg = segment.message}
-      <div class="rounded-lg border border-border-subtle bg-bg-surface px-3.5 py-2.5">
+      <div class="ml-auto w-fit max-w-[85%] rounded-[22px] border border-border-subtle bg-[#293f37] px-3.5 py-2.5">
         <div class="mb-1 flex items-center justify-between gap-2 text-[11px] text-text-muted">
           <span class="inline-flex items-center gap-1.5 font-medium text-text-secondary">
             <User class="h-3 w-3" />
@@ -79,7 +79,7 @@
           </div>
         </div>
 
-        <div class="whitespace-pre-wrap break-words text-[13px] leading-relaxed text-text-primary">
+        <div class="whitespace-pre-wrap break-words text-[15px] leading-[1.55] text-[#f0f5ef]">
           {msg.text}
         </div>
 
@@ -97,7 +97,7 @@
     {:else if segment.kind === "action_group"}
       {@const expanded = Boolean(expandedGroups[segment.id])}
       <!-- Inline X-Ray Action Strip (collapsed by default) -->
-      <div class="pl-1">
+      <div>
         <button
           type="button"
           onclick={() => toggleGroup(segment.id)}
@@ -156,7 +156,7 @@
       </div>
     {:else}
       {@const msg = segment.message}
-      <div class="px-1">
+      <div>
         {#if msg.text}
           <MarkdownBody content={msg.text} />
         {/if}
@@ -171,7 +171,7 @@
   {/each}
 
   {#if isActiveTurn && !hasAgentActivity}
-    <div class="flex items-center gap-2 px-1 text-xs text-text-muted" role="status">
+    <div class="flex items-center gap-2 text-xs text-text-muted" role="status">
       <Loader2 class="h-3.5 w-3.5 animate-spin text-status-running" />
       <span>Working...</span>
     </div>
@@ -179,7 +179,7 @@
 
   <!-- Turn footer (errors / interrupted / uncertain / token usage) -->
   {#if turn.status === "failed" || turn.status === "interrupted" || turn.status === "uncertain" || turn.usage}
-    <div class="flex flex-wrap items-center gap-2 px-1 text-[11px] text-text-muted">
+    <div class="flex flex-wrap items-center gap-2 text-[11px] text-text-muted">
       {#if turn.status === "uncertain"}
         <Badge tone="uncertain">
           <AlertTriangle class="h-2.5 w-2.5" />

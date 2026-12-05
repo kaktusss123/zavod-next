@@ -1,0 +1,596 @@
+import { mount, unmount } from "svelte";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import App from "../../App.svelte";
+import {
+  LEFT_DEFAULT_WIDTH,
+  LayoutStore,
+  RIGHT_DEFAULT_WIDTH,
+} from "../../stores/layout.svelte.js";
+import {
+  activateSession,
+  createTestStores,
+  flushAll,
+} from "./shellFixtures.js";
+
+describe("Responsive shell, breakpoints, focus restoration, gestures, and composer continuity", () => {
+  let host: HTMLDivElement;
+
+  beforeEach(() => {
+    host = document.createElement("div");
+    document.body.appendChild(host);
+    window.history.replaceState(null, "", "/");
+  });
+
+  afterEach(() => {
+    host.remove();
+    vi.restoreAllMocks();
+  });
+
+  it("enforces 1147/1148 and 960/961 transitions, bottom sheet swipe, and 44px phone controls", async () => {
+    const stores = createTestStores();
+    const layout = new LayoutStore({
+      viewportWidth: 1148,
+      scrollbarWidth: 6,
+      storage: null,
+    });
+
+    const component = mount(App, {
+      target: host,
+      props: { stores, layout, autoStart: false },
+    });
+
+    try {
+      await flushAll();
+
+      const shell = host.querySelector<HTMLElement>('[data-testid="app-shell"]')!;
+      expect(shell.dataset.layoutMode).toBe("pinned");
+      expect(shell.dataset.detailsMode).toBe("side");
+      expect(host.querySelector('[data-testid="pinned-left-pane"]')).not.toBeNull();
+      expect(host.querySelector('[data-testid="pinned-right-pane"]')).not.toBeNull();
+      expect(host.querySelectorAll("[title]").length).toBe(0);
+
+      // 1147 -> overlay mode
+      layout.setViewportWidth(1147);
+      await flushAll();
+      expect(shell.dataset.layoutMode).toBe("overlay");
+      expect(host.querySelector('[data-testid="pinned-left-pane"]')).toBeNull();
+
+      // 961 -> side overlay Details, icon not rotated
+      layout.setViewportWidth(961);
+      await flushAll();
+      expect(shell.dataset.layoutMode).toBe("overlay");
+      expect(shell.dataset.detailsMode).toBe("side");
+
+      const detailsBtn961 = host.querySelector<HTMLButtonElement>(
+        '[data-testid="details-toggle-btn"]',
+      )!;
+      expect(detailsBtn961.querySelector("svg")?.getAttribute("data-rotate")).toBeNull();
+      detailsBtn961.click();
+      await flushAll();
+      expect(document.body.querySelector('[data-testid="right-drawer"]')).not.toBeNull();
+      expect(document.body.querySelector('[data-testid="details-sheet"]')).toBeNull();
+
+      // 960 -> phone bottom sheet, icon rotated 90 deg, 44x44 controls (h-11 w-11 at 16px root)
+      layout.setViewportWidth(960);
+      await flushAll();
+      expect(shell.dataset.layoutMode).toBe("phone");
+      expect(shell.dataset.detailsMode).toBe("sheet");
+      expect(document.body.querySelector('[data-testid="details-sheet"]')).not.toBeNull();
+      expect(document.body.querySelector('[data-testid="right-drawer"]')).toBeNull();
+
+      const detailsBtn960 = host.querySelector<HTMLButtonElement>(
+        '[data-testid="details-toggle-btn"]',
+      )!;
+      expect(detailsBtn960.querySelector("svg")?.getAttribute("data-rotate")).toBe("90");
+      expect(detailsBtn960.className).toContain("h-11");
+      expect(detailsBtn960.className).toContain("w-11");
+
+      // Drag down on sheet handle closes bottom sheet without popping a tooltip
+      const dragHandle = document.body.querySelector<HTMLElement>(
+        '[data-testid="sheet-drag-handle"]',
+      )!;
+      dragHandle.dispatchEvent(
+        new MouseEvent("pointerdown", { bubbles: true, clientX: 180, clientY: 300 }),
+      );
+      dragHandle.dispatchEvent(
+        new MouseEvent("pointermove", { bubbles: true, clientX: 180, clientY: 420 }),
+      );
+      dragHandle.dispatchEvent(
+        new MouseEvent("pointerup", { bubbles: true, clientX: 180, clientY: 420 }),
+      );
+      await flushAll();
+
+      expect(document.body.querySelector('[data-testid="details-sheet"]')).toBeNull();
+      expect(document.body.querySelector('[role="tooltip"]')).toBeNull();
+    } finally {
+      unmount(component);
+    }
+  });
+
+  it("restores focus to live toggle buttons on Escape at 961/1147 and on pinned keyboard toggles without tooltip", async () => {
+    const stores = createTestStores();
+    const layout = new LayoutStore({ viewportWidth: 961, storage: null });
+
+    const component = mount(App, {
+      target: host,
+      props: { stores, layout, autoStart: false },
+    });
+
+    try {
+      await flushAll();
+
+      // Open Details at 961 -> focus enters close button without tooltip, Escape restores details-toggle-btn
+      const detailsBtn = host.querySelector<HTMLButtonElement>(
+        '[data-testid="details-toggle-btn"]',
+      )!;
+      detailsBtn.focus();
+      detailsBtn.click();
+      await flushAll();
+      const rightDrawer = document.body.querySelector<HTMLElement>(
+        '[data-testid="right-drawer"]',
+      )!;
+      expect(rightDrawer).not.toBeNull();
+      const rightDrawerCloseBtn = rightDrawer.querySelector<HTMLButtonElement>(
+        '[data-testid="details-close-btn"]',
+      )!;
+      expect(document.activeElement).toBe(rightDrawerCloseBtn);
+      expect(document.body.querySelector('[role="tooltip"]')).toBeNull();
+
+      rightDrawer.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Escape", bubbles: true }),
+      );
+      await flushAll();
+
+      expect(document.body.querySelector('[data-testid="right-drawer"]')).toBeNull();
+      expect(document.activeElement).toBe(detailsBtn);
+      expect(document.body.querySelector('[role="tooltip"]')).toBeNull();
+
+      // Open left drawer at 1147 -> focus enters collapse button without tooltip, Escape restores sidebar-open-btn
+      layout.setViewportWidth(1147);
+      await flushAll();
+      const sidebarOpenBtn = host.querySelector<HTMLButtonElement>(
+        '[data-testid="sidebar-open-btn"]',
+      )!;
+      sidebarOpenBtn.focus();
+      sidebarOpenBtn.click();
+      await flushAll();
+      const leftDrawer = document.body.querySelector<HTMLElement>(
+        '[data-testid="left-drawer"]',
+      )!;
+      expect(leftDrawer).not.toBeNull();
+      const leftDrawerCloseBtn = leftDrawer.querySelector<HTMLButtonElement>(
+        '[data-testid="sidebar-collapse-btn"]',
+      )!;
+      expect(document.activeElement).toBe(leftDrawerCloseBtn);
+      expect(document.body.querySelector('[role="tooltip"]')).toBeNull();
+
+      leftDrawer.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Escape", bubbles: true }),
+      );
+      await flushAll();
+
+      expect(document.body.querySelector('[data-testid="left-drawer"]')).toBeNull();
+      expect(document.activeElement).toBe(sidebarOpenBtn);
+      expect(document.body.querySelector('[role="tooltip"]')).toBeNull();
+
+      // Open bottom sheet at 960 -> focus enters close button without tooltip, Escape restores details-toggle-btn
+      layout.setViewportWidth(960);
+      await flushAll();
+      const sheetOpenBtn = host.querySelector<HTMLButtonElement>(
+        '[data-testid="details-toggle-btn"]',
+      )!;
+      sheetOpenBtn.focus();
+      sheetOpenBtn.click();
+      await flushAll();
+      const detailsSheet = document.body.querySelector<HTMLElement>(
+        '[data-testid="details-sheet"]',
+      )!;
+      expect(detailsSheet).not.toBeNull();
+      const sheetCloseBtn = detailsSheet.querySelector<HTMLButtonElement>(
+        '[data-testid="details-close-btn"]',
+      )!;
+      expect(document.activeElement).toBe(sheetCloseBtn);
+      expect(document.body.querySelector('[role="tooltip"]')).toBeNull();
+
+      detailsSheet.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Escape", bubbles: true }),
+      );
+      await flushAll();
+
+      expect(document.body.querySelector('[data-testid="details-sheet"]')).toBeNull();
+      expect(document.activeElement).toBe(sheetOpenBtn);
+      expect(document.body.querySelector('[role="tooltip"]')).toBeNull();
+
+      // Switch to pinned mode (1365) and toggle Details -> focus tracks open/close toggle without tooltip
+      layout.setViewportWidth(1365);
+      await flushAll();
+
+      const pinnedOpenBtn = host.querySelector<HTMLButtonElement>(
+        '[data-testid="details-toggle-btn"]',
+      )!;
+      pinnedOpenBtn.click();
+      await flushAll();
+
+      const pinnedCloseBtn = host.querySelector<HTMLButtonElement>(
+        '[data-testid="details-close-btn"]',
+      )!;
+      expect(document.activeElement).toBe(pinnedCloseBtn);
+      expect(document.body.querySelector('[role="tooltip"]')).toBeNull();
+
+      pinnedCloseBtn.click();
+      await flushAll();
+      expect(document.activeElement).toBe(
+        host.querySelector<HTMLButtonElement>('[data-testid="details-toggle-btn"]'),
+      );
+      expect(document.body.querySelector('[role="tooltip"]')).toBeNull();
+
+      // Pinned left sidebar collapse/open also restores focus via DOM refs without tooltip
+      const pinnedLeftCollapseBtn = host.querySelector<HTMLButtonElement>(
+        '[data-testid="sidebar-collapse-btn"]',
+      )!;
+      pinnedLeftCollapseBtn.click();
+      await flushAll();
+      const pinnedLeftOpenBtn = host.querySelector<HTMLButtonElement>(
+        '[data-testid="sidebar-open-btn"]',
+      )!;
+      expect(document.activeElement).toBe(pinnedLeftOpenBtn);
+      expect(document.body.querySelector('[role="tooltip"]')).toBeNull();
+
+      pinnedLeftOpenBtn.click();
+      await flushAll();
+      expect(document.activeElement).toBe(
+        host.querySelector<HTMLButtonElement>('[data-testid="sidebar-collapse-btn"]'),
+      );
+      expect(document.body.querySelector('[role="tooltip"]')).toBeNull();
+    } finally {
+      unmount(component);
+    }
+  });
+
+  it("resizes pinned panels, resets on double-click/Enter, and clears isResizing if handle unmounts at threshold", async () => {
+    const stores = createTestStores();
+    const layout = new LayoutStore({ viewportWidth: 1400, storage: null });
+    layout.openRight();
+
+    const component = mount(App, {
+      target: host,
+      props: { stores, layout, autoStart: false },
+    });
+
+    try {
+      await flushAll();
+
+      const leftHandle = host.querySelector<HTMLElement>(
+        '[data-testid="left-resize-handle"]',
+      )!;
+      leftHandle.dispatchEvent(
+        new MouseEvent("pointerdown", { bubbles: true, button: 0, clientX: 248 }),
+      );
+      expect(layout.isResizing).toBe(true);
+      leftHandle.dispatchEvent(
+        new MouseEvent("pointermove", { bubbles: true, clientX: 300 }),
+      );
+      leftHandle.dispatchEvent(
+        new MouseEvent("pointerup", { bubbles: true, clientX: 300 }),
+      );
+      await flushAll();
+      expect(layout.leftWidth).toBe(300);
+      expect(layout.isResizing).toBe(false);
+
+      // Double-click resets to 248
+      leftHandle.dispatchEvent(new MouseEvent("dblclick", { bubbles: true }));
+      await flushAll();
+      expect(layout.leftWidth).toBe(LEFT_DEFAULT_WIDTH);
+
+      // Dropping below pinning threshold mid-drag must clear isResizing
+      leftHandle.dispatchEvent(
+        new MouseEvent("pointerdown", { bubbles: true, button: 0, clientX: 248 }),
+      );
+      expect(layout.isResizing).toBe(true);
+      layout.setViewportWidth(1147);
+      await flushAll();
+      expect(layout.isResizing).toBe(false);
+
+      // Keyboard resize + Enter reset on right handle
+      layout.setViewportWidth(1400);
+      await flushAll();
+      const rightHandle = host.querySelector<HTMLElement>(
+        '[data-testid="right-resize-handle"]',
+      )!;
+      rightHandle.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "ArrowLeft", shiftKey: true, bubbles: true }),
+      );
+      await flushAll();
+      expect(layout.rightWidth).toBe(RIGHT_DEFAULT_WIDTH + 24);
+
+      rightHandle.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Enter", bubbles: true }),
+      );
+      await flushAll();
+      expect(layout.rightWidth).toBe(RIGHT_DEFAULT_WIDTH);
+    } finally {
+      unmount(component);
+    }
+  });
+
+  it("keeps composer centered on service session events and preserves textarea identity, focus, and selection when first real turn arrives", async () => {
+    const stores = createTestStores();
+    const layout = new LayoutStore({
+      viewportWidth: 1365,
+      scrollbarWidth: 6,
+      storage: null,
+    });
+    layout.openRight();
+
+    // Real newly created session already has a non-visible session event and a not_sent user message
+    activateSession(stores, [
+      {
+        seq: 1,
+        sessionId: "sess-1",
+        streamId: "stream-root",
+        createdAt: "2026-12-06T00:00:00Z",
+        payload: {
+          kind: "session",
+          action: "updated",
+        },
+      },
+      {
+        seq: 2,
+        sessionId: "sess-1",
+        streamId: "stream-root",
+        createdAt: "2026-12-06T00:00:01Z",
+        payload: {
+          kind: "message",
+          role: "user",
+          text: "Failed send",
+          deliveryState: "not_sent",
+        },
+      },
+    ]);
+
+    const component = mount(App, {
+      target: host,
+      props: { stores, layout, autoStart: false },
+    });
+
+    try {
+      await flushAll();
+
+      const shell = host.querySelector<HTMLElement>('[data-testid="app-shell"]')!;
+      const footerBefore = host.querySelector<HTMLElement>(
+        '[data-testid="composer-footer"]',
+      )!;
+      expect(footerBefore.dataset.centered).toBe("true");
+      expect(host.querySelector('[data-testid="stream-feed"]')).toBeNull();
+      expect(shell.style.getPropertyValue("--zavod-col-width")).toBe("729px");
+
+      // Focus textarea, enter draft, set selection range
+      const textareaBefore = host.querySelector<HTMLTextAreaElement>(
+        'textarea[aria-label="Message to agent"]',
+      )!;
+      textareaBefore.focus();
+      stores.composer.setDraftText("node-local", "sess-1", "Keep this draft selected");
+      await flushAll();
+      textareaBefore.setSelectionRange(5, 15);
+
+      // First visible turn arrives -> composer moves to bottom without remounting textarea
+      stores.session.events = [
+        ...stores.session.events,
+        {
+          seq: 3,
+          sessionId: "sess-1",
+          streamId: "stream-root",
+          turnId: "turn-1",
+          createdAt: "2026-12-06T00:00:02Z",
+          payload: {
+            kind: "turn",
+            status: "completed",
+          },
+        },
+      ];
+      await flushAll();
+      layout.setScrollbarWidth(6);
+      await flushAll();
+
+      const footerAfter = host.querySelector<HTMLElement>(
+        '[data-testid="composer-footer"]',
+      )!;
+      const textareaAfter = host.querySelector<HTMLTextAreaElement>(
+        'textarea[aria-label="Message to agent"]',
+      )!;
+
+      expect(footerAfter.dataset.centered).toBe("false");
+      expect(host.querySelector('[data-testid="stream-feed"]')).not.toBeNull();
+      expect(textareaAfter).toBe(textareaBefore);
+      expect(document.activeElement).toBe(textareaBefore);
+      expect(textareaAfter.selectionStart).toBe(5);
+      expect(textareaAfter.selectionEnd).toBe(15);
+
+      // Column width matches 1365 (723px) and stays constant when toggling pinned Details
+      expect(shell.style.getPropertyValue("--zavod-col-width")).toBe("723px");
+      layout.closeRight();
+      await flushAll();
+      expect(shell.style.getPropertyValue("--zavod-col-width")).toBe("723px");
+
+      // Wide 2048px with both panels open caps reading/input column at 740px
+      layout.setViewportWidth(2048);
+      layout.openRight();
+      await flushAll();
+      expect(layout.centerWidth).toBe(1460);
+      expect(shell.style.getPropertyValue("--zavod-col-width")).toBe("740px");
+
+      // Project selection remains accessible from New task session modal
+      host
+        .querySelector<HTMLButtonElement>('[data-testid="sidebar-new-session-btn"]')!
+        .click();
+      await flushAll();
+      expect(document.body.querySelector("#create-projects")).not.toBeNull();
+    } finally {
+      unmount(component);
+    }
+  });
+
+  it("keeps textarea focused and blocks duplicate Ctrl+Enter during in-flight first submission", async () => {
+    const stores = createTestStores();
+    activateSession(stores, []);
+    const layout = new LayoutStore({ viewportWidth: 1365, storage: null });
+
+    let resolveSubmit!: (value: {
+      commandId: string;
+      mode: "send" | "queue" | "steer";
+      accepted: boolean;
+      replayed: boolean;
+    }) => void;
+    const submitSpy = vi.spyOn(stores.api, "submitInput").mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolveSubmit = resolve;
+        }),
+    );
+
+    const component = mount(App, {
+      target: host,
+      props: { stores, layout, autoStart: false },
+    });
+
+    try {
+      await flushAll();
+
+      const textarea = host.querySelector<HTMLTextAreaElement>(
+        'textarea[aria-label="Message to agent"]',
+      )!;
+      textarea.focus();
+      stores.composer.setDraftText("node-local", "sess-1", "First prompt");
+      await flushAll();
+
+      // Trigger first submission with Ctrl+Enter
+      textarea.dispatchEvent(
+        new KeyboardEvent("keydown", {
+          key: "Enter",
+          ctrlKey: true,
+          bubbles: true,
+          cancelable: true,
+        }),
+      );
+      await flushAll();
+
+      // While submitting: readonly (not disabled), focus preserved, duplicate blocked
+      expect(submitSpy).toHaveBeenCalledTimes(1);
+      expect(textarea.disabled).toBe(false);
+      expect(textarea.readOnly).toBe(true);
+      expect(document.activeElement).toBe(textarea);
+
+      textarea.dispatchEvent(
+        new KeyboardEvent("keydown", {
+          key: "Enter",
+          ctrlKey: true,
+          bubbles: true,
+          cancelable: true,
+        }),
+      );
+      await flushAll();
+      expect(submitSpy).toHaveBeenCalledTimes(1);
+
+      // Complete submission and arrive first visible turn
+      resolveSubmit({ commandId: "cmd-1", mode: "send", accepted: true, replayed: false });
+      stores.session.events = [
+        {
+          seq: 1,
+          sessionId: "sess-1",
+          streamId: "stream-root",
+          turnId: "turn-1",
+          createdAt: "2026-12-06T00:00:02Z",
+          payload: { kind: "turn", status: "started" },
+        },
+      ];
+      await flushAll();
+
+      const textareaAfter = host.querySelector<HTMLTextAreaElement>(
+        'textarea[aria-label="Message to agent"]',
+      )!;
+      expect(textareaAfter).toBe(textarea);
+      expect(textareaAfter.readOnly).toBe(false);
+      expect(document.activeElement).toBe(textarea);
+    } finally {
+      unmount(component);
+    }
+  });
+
+  it("closes left and right overlay drawers via horizontal touch swipe from scrollable content", async () => {
+    const stores = createTestStores();
+    activateSession(stores);
+    const layout = new LayoutStore({ viewportWidth: 320, storage: null });
+
+    const component = mount(App, {
+      target: host,
+      props: { stores, layout, autoStart: false },
+    });
+
+    try {
+      await flushAll();
+
+      // Open left drawer on phone (320px) and swipe left from inside scrollable session list
+      host
+        .querySelector<HTMLButtonElement>('[data-testid="sidebar-open-btn"]')!
+        .click();
+      await flushAll();
+
+      const leftDrawer = document.body.querySelector<HTMLElement>(
+        '[data-testid="left-drawer"]',
+      )!;
+      expect(leftDrawer).not.toBeNull();
+      const sessionBtn = leftDrawer.querySelector<HTMLButtonElement>(
+        '#zavod-sidebar button[aria-current="true"]',
+      )!;
+      expect(sessionBtn).not.toBeNull();
+
+      sessionBtn.dispatchEvent(
+        new MouseEvent("pointerdown", { bubbles: true, clientX: 205, clientY: 215 }),
+      );
+      sessionBtn.dispatchEvent(
+        new MouseEvent("pointermove", { bubbles: true, clientX: 165, clientY: 215 }),
+      );
+      sessionBtn.dispatchEvent(
+        new MouseEvent("pointermove", { bubbles: true, clientX: 65, clientY: 215 }),
+      );
+      sessionBtn.dispatchEvent(
+        new MouseEvent("pointerup", { bubbles: true, clientX: 65, clientY: 215 }),
+      );
+      await flushAll();
+
+      expect(document.body.querySelector('[data-testid="left-drawer"]')).toBeNull();
+
+      // Switch to 961px side overlay and swipe right on right drawer
+      layout.setViewportWidth(961);
+      await flushAll();
+      host
+        .querySelector<HTMLButtonElement>('[data-testid="details-toggle-btn"]')!
+        .click();
+      await flushAll();
+
+      const rightDrawer = document.body.querySelector<HTMLElement>(
+        '[data-testid="right-drawer"]',
+      )!;
+      expect(rightDrawer).not.toBeNull();
+      const detailsPane = rightDrawer.querySelector<HTMLElement>("#zavod-details")!;
+
+      detailsPane.dispatchEvent(
+        new MouseEvent("pointerdown", { bubbles: true, clientX: 700, clientY: 215 }),
+      );
+      detailsPane.dispatchEvent(
+        new MouseEvent("pointermove", { bubbles: true, clientX: 760, clientY: 215 }),
+      );
+      detailsPane.dispatchEvent(
+        new MouseEvent("pointermove", { bubbles: true, clientX: 840, clientY: 215 }),
+      );
+      detailsPane.dispatchEvent(
+        new MouseEvent("pointerup", { bubbles: true, clientX: 840, clientY: 215 }),
+      );
+      await flushAll();
+
+      expect(document.body.querySelector('[data-testid="right-drawer"]')).toBeNull();
+    } finally {
+      unmount(component);
+    }
+  });
+});

@@ -5,24 +5,29 @@
   import TurnCard from "./TurnCard.svelte";
 
   interface Props {
+    projectedTurns?: XRayTurn[];
     streamId: string;
     events: readonly StreamEvent[];
     streams: readonly Stream[];
     sessionStatus?: Session["status"];
     nested?: boolean;
     onInspectSubagent?: (streamId: string) => void;
+    onScrollbarWidthChange?: (width: number) => void;
   }
 
   let {
+    projectedTurns,
     streamId,
     events,
     streams,
     sessionStatus,
     nested = false,
     onInspectSubagent,
+    onScrollbarWidthChange,
   }: Props = $props();
 
-  let turns = $derived<XRayTurn[]>(projectStreamTurns(events, streamId));
+  let wrapperEl = $state<HTMLDivElement | null>(null);
+  let turns = $derived<XRayTurn[]>(projectedTurns ?? projectStreamTurns(events, streamId));
 
   function isTurnActive(turn: XRayTurn, index: number): boolean {
     if (index !== turns.length - 1) return false;
@@ -34,11 +39,39 @@
       turn.status !== "interrupted"
     );
   }
+
+  $effect(() => {
+    if (nested || !wrapperEl || !onScrollbarWidthChange) return;
+    const scrollEl = wrapperEl.querySelector<HTMLElement>(".overflow-y-auto");
+    if (!scrollEl) {
+      onScrollbarWidthChange(0);
+      return;
+    }
+
+    const report = () => {
+      const sb = Math.max(0, scrollEl.offsetWidth - scrollEl.clientWidth);
+      onScrollbarWidthChange(sb);
+    };
+    report();
+
+    if (typeof ResizeObserver === "undefined") {
+      return () => onScrollbarWidthChange(0);
+    }
+
+    const ro = new ResizeObserver(report);
+    ro.observe(scrollEl);
+    return () => {
+      ro.disconnect();
+      onScrollbarWidthChange(0);
+    };
+  });
 </script>
 
 {#if turns.length === 0}
-  <div class="px-4 py-8 text-center text-xs text-text-muted">
-    No events in this stream yet.
+  <div class="zavod-column-track py-8">
+    <div class="zavod-column-shell text-center text-xs text-text-muted">
+      No events in this stream yet.
+    </div>
   </div>
 {:else if nested}
   <div class="divide-y divide-border-subtle/60">
@@ -53,25 +86,27 @@
     {/each}
   </div>
 {:else}
-  <VirtualList
-    items={turns}
-    estimateSize={() => 140}
-    getItemKey={(item) => item.id}
-    overscan={5}
-    followBottom={true}
-    class="h-full px-5"
-    contentClass="mx-auto max-w-4xl"
-  >
-    {#snippet row(turn, index)}
-      <div class="border-b border-border-subtle/60">
-        <TurnCard
-          {turn}
-          {streams}
-          allEvents={events}
-          isActiveTurn={isTurnActive(turn, index)}
-          {onInspectSubagent}
-        />
-      </div>
-    {/snippet}
-  </VirtualList>
+  <div bind:this={wrapperEl} class="h-full" data-testid="stream-feed">
+    <VirtualList
+      items={turns}
+      estimateSize={() => 140}
+      getItemKey={(item) => item.id}
+      overscan={5}
+      followBottom={true}
+      class="h-full px-[var(--zavod-col-gutter,24px)]"
+      contentClass="zavod-column-shell"
+    >
+      {#snippet row(turn, index)}
+        <div class="border-b border-border-subtle/60">
+          <TurnCard
+            {turn}
+            {streams}
+            allEvents={events}
+            isActiveTurn={isTurnActive(turn, index)}
+            {onInspectSubagent}
+          />
+        </div>
+      {/snippet}
+    </VirtualList>
+  </div>
 {/if}

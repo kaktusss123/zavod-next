@@ -11,7 +11,7 @@
   let html = $derived(renderMarkdown(content));
 </script>
 
-<div class="markdown-body break-words text-[13px] leading-relaxed text-text-primary {className}">
+<div class="markdown-body break-words text-[16px] leading-[1.64] text-text-primary {className}">
   {@html html}
 </div>
 
@@ -100,7 +100,7 @@
 
   .markdown-body :global(pre) {
     margin: 0.65rem 0;
-    padding: 0.75rem 0.875rem;
+    padding: 10px 12px;
     overflow-x: auto;
     border-radius: 0.5rem;
     background-color: var(--zavod-bg-code);

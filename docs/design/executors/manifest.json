@@ -1,0 +1,35 @@
+[
+  {
+    "name": "Codex",
+    "file": "codex.svg",
+    "url": "https://raw.githubusercontent.com/lobehub/lobe-icons/5034719d101444e1e5931831bdc1a858c9111f8a/packages/static-svg/icons/codex-color.svg",
+    "revision": "5034719d101444e1e5931831bdc1a858c9111f8a",
+    "license": "LICENSE-lobe",
+    "sha256": "59101542716a076ccb37281f9d47ade36b444c6be29f5f32016d3a9c50930ded",
+    "adapted": true
+  },
+  {
+    "name": "agy",
+    "file": "antigravity-color.svg",
+    "url": "https://raw.githubusercontent.com/lobehub/lobe-icons/5034719d101444e1e5931831bdc1a858c9111f8a/packages/static-svg/icons/antigravity-color.svg",
+    "revision": "5034719d101444e1e5931831bdc1a858c9111f8a",
+    "license": "LICENSE-lobe",
+    "sha256": "652128cf55a28bb958563ee372d0bd00208d9e6fd446f523f77aafd811eef8ca"
+  },
+  {
+    "name": "Pi",
+    "file": "pi.svg",
+    "url": "https://raw.githubusercontent.com/pheralb/svgl/88558885c311ff02a59017b3ba28569c796102bf/static/library/pi.svg",
+    "revision": "88558885c311ff02a59017b3ba28569c796102bf",
+    "license": "LICENSE-svgl",
+    "sha256": "f72789f3fc624e95bb4bcdac7632154146af7264cf6e1904811cd97f8870aa03"
+  },
+  {
+    "name": "Claude",
+    "file": "claude-color.svg",
+    "url": "https://raw.githubusercontent.com/lobehub/lobe-icons/5034719d101444e1e5931831bdc1a858c9111f8a/packages/static-svg/icons/claude-color.svg",
+    "revision": "5034719d101444e1e5931831bdc1a858c9111f8a",
+    "license": "LICENSE-lobe",
+    "sha256": "a3101f3047a119aa11825ad9369510f0c472428c8c52d420e31bc62db44a8364"
+  }
+]

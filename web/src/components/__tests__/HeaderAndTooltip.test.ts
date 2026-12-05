@@ -1,0 +1,264 @@
+import { createRawSnippet, flushSync, mount, unmount } from "svelte";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import App from "../../App.svelte";
+import { restoreFocusWithoutTooltip } from "../../lib/focus.js";
+import { LayoutStore } from "../../stores/layout.svelte.js";
+import Icon from "../ui/Icon.svelte";
+import Tooltip from "../ui/Tooltip.svelte";
+import {
+  activateSession,
+  createTestStores,
+  flushAll,
+} from "./shellFixtures.js";
+
+describe("Shared icons, portaled tooltips, and narrow-screen session header menu", () => {
+  let host: HTMLDivElement;
+
+  beforeEach(() => {
+    host = document.createElement("div");
+    document.body.appendChild(host);
+    window.history.replaceState(null, "", "/");
+  });
+
+  afterEach(() => {
+    host.remove();
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
+  it("renders shared Lucide icons as decorative SVGs with optional rotation and fill", () => {
+    const rotated = mount(Icon, {
+      target: host,
+      props: { name: "panel-right-open", rotate: 90 },
+    });
+    const filled = mount(Icon, {
+      target: host,
+      props: { name: "square", filled: true },
+    });
+
+    try {
+      flushSync();
+      const svgs = host.querySelectorAll("svg");
+      expect(svgs.length).toBe(2);
+      expect(svgs[0].getAttribute("aria-hidden")).toBe("true");
+      expect(svgs[0].getAttribute("focusable")).toBe("false");
+      expect(svgs[0].getAttribute("data-icon")).toBe("panel-right-open");
+      expect(svgs[0].getAttribute("data-rotate")).toBe("90");
+      expect(svgs[1].getAttribute("data-icon")).toBe("square");
+      expect(svgs[1].getAttribute("fill")).toBe("currentColor");
+    } finally {
+      unmount(rotated);
+      unmount(filled);
+    }
+  });
+
+  it("portals tooltips outside overflow-hidden containers, stays open when hovering tooltip, and suppresses on focus restore", async () => {
+    vi.useFakeTimers();
+    const clippedContainer = document.createElement("div");
+    clippedContainer.style.overflow = "hidden";
+    host.appendChild(clippedContainer);
+
+    const triggerSnippet = createRawSnippet(() => ({
+      render: () => `<button type="button" data-testid="tip-btn">Info</button>`,
+    }));
+
+    const component = mount(Tooltip, {
+      target: clippedContainer,
+      props: {
+        text: "Hide session details",
+        children: triggerSnippet,
+      },
+    });
+
+    try {
+      flushSync();
+      const trigger = clippedContainer.querySelector<HTMLElement>("span")!;
+      const btn = clippedContainer.querySelector<HTMLButtonElement>(
+        '[data-testid="tip-btn"]',
+      )!;
+
+      // Pointer enter opens tooltip portaled outside clippedContainer
+      trigger.dispatchEvent(
+        new MouseEvent("pointermove", { bubbles: true, clientX: 10, clientY: 10 }),
+      );
+      vi.advanceTimersByTime(150);
+      flushSync();
+
+      const tip = document.body.querySelector<HTMLElement>('[role="tooltip"]');
+      expect(tip).not.toBeNull();
+      expect(tip?.textContent).toContain("Hide session details");
+      expect(clippedContainer.contains(tip)).toBe(false);
+
+      // Floating wrapper sits on the tooltip z-index layer above the pinned header
+      const floatingWrapper = tip?.closest<HTMLElement>(
+        "[data-bits-floating-content-wrapper]",
+      );
+      expect(floatingWrapper).not.toBeNull();
+      expect(floatingWrapper?.style.zIndex).toBe("var(--zavod-z-tooltip)");
+
+      // Moving pointer into tooltip keeps it open
+      trigger.dispatchEvent(new MouseEvent("pointerleave", { bubbles: true }));
+      tip!.dispatchEvent(new MouseEvent("pointerenter", { bubbles: true }));
+      vi.advanceTimersByTime(250);
+      flushSync();
+      expect(document.body.querySelector('[role="tooltip"]')).not.toBeNull();
+
+      // Escape dismisses tooltip
+      document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+      flushSync();
+      expect(document.body.querySelector('[role="tooltip"]')).toBeNull();
+
+      // Keyboard focus on the wrapped child button opens the tooltip, and blur closes it
+      btn.focus();
+      flushSync();
+      expect(document.activeElement).toBe(btn);
+      expect(document.body.querySelector('[role="tooltip"]')).not.toBeNull();
+
+      btn.blur();
+      flushSync();
+      expect(document.body.querySelector('[role="tooltip"]')).toBeNull();
+
+      // Programmatic focus restore must NOT reopen tooltip
+      restoreFocusWithoutTooltip(btn);
+      flushSync();
+      expect(document.activeElement).toBe(btn);
+      expect(document.body.querySelector('[role="tooltip"]')).toBeNull();
+    } finally {
+      unmount(component);
+    }
+  });
+
+  it("reserves edge toggle space at 320px and exposes model, thinking, permission, rename, and delete via title popover", async () => {
+    const stores = createTestStores();
+    activateSession(stores);
+    const layout = new LayoutStore({ viewportWidth: 320, storage: null });
+
+    const component = mount(App, {
+      target: host,
+      props: { stores, layout, autoStart: false },
+    });
+
+    try {
+      await flushAll();
+
+      // Header reserves space on both sides for 44px phone toggles
+      const headerTrack = host.querySelector<HTMLElement>(
+        '[data-testid="center-header"] .zavod-column-track',
+      )!;
+      expect(headerTrack.style.paddingLeft).toContain("58px");
+      expect(headerTrack.style.paddingRight).toContain("56px");
+      expect(host.querySelectorAll("[title]").length).toBe(0);
+
+      // Open title popover menu -> all controls are accessible even at 320px
+      const trigger = host.querySelector<HTMLButtonElement>(
+        '[data-testid="session-title-menu-trigger"]',
+      )!;
+      trigger.click();
+      await flushAll();
+
+      const menu = document.body.querySelector<HTMLElement>(
+        '[data-testid="session-title-menu"]',
+      )!;
+      expect(menu).not.toBeNull();
+      expect(menu.querySelector('select[aria-label="Session model"]')).not.toBeNull();
+      expect(menu.querySelector('select[aria-label="Thinking level"]')).not.toBeNull();
+      expect(menu.querySelector('select[aria-label="Permission mode"]')).not.toBeNull();
+
+      // Rename action opens inline input inside the reserved header column
+      const renameBtn = Array.from(menu.querySelectorAll("button")).find((b) =>
+        b.textContent?.includes("Rename session"),
+      )!;
+      renameBtn.click();
+      await flushAll();
+
+      const renameInput = host.querySelector<HTMLInputElement>(
+        'input[aria-label="Session title"]',
+      )!;
+      expect(renameInput).not.toBeNull();
+      expect(document.activeElement).toBe(renameInput);
+
+      // Escape cancels rename and returns focus to title trigger
+      renameInput.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Escape", bubbles: true }),
+      );
+      await flushAll();
+      expect(host.querySelector('input[aria-label="Session title"]')).toBeNull();
+      expect(document.activeElement).toBe(
+        host.querySelector<HTMLButtonElement>('[data-testid="session-title-menu-trigger"]'),
+      );
+
+      // Reopen menu and confirm delete works
+      host
+        .querySelector<HTMLButtonElement>('[data-testid="session-title-menu-trigger"]')!
+        .click();
+      await flushAll();
+      const menuAgain = document.body.querySelector<HTMLElement>(
+        '[data-testid="session-title-menu"]',
+      )!;
+      const deleteBtn = Array.from(menuAgain.querySelectorAll("button")).find((b) =>
+        b.textContent?.includes("Delete session"),
+      )!;
+      deleteBtn.click();
+      await flushAll();
+
+      const confirmDeleteBtn = Array.from(menuAgain.querySelectorAll("button")).find(
+        (b) => b.textContent?.trim() === "Delete",
+      )!;
+      expect(confirmDeleteBtn).not.toBeNull();
+    } finally {
+      unmount(component);
+    }
+  });
+
+  it("keeps header column aligned with composer when toggling pinned Details at 1365px and reserves toggle clearance only when needed", async () => {
+    const stores = createTestStores();
+    activateSession(stores);
+    const layout = new LayoutStore({
+      viewportWidth: 1365,
+      scrollbarWidth: 6,
+      storage: null,
+    });
+
+    const component = mount(App, {
+      target: host,
+      props: { stores, layout, autoStart: false },
+    });
+
+    try {
+      await flushAll();
+
+      const shell = host.querySelector<HTMLElement>('[data-testid="app-shell"]')!;
+      const headerTrack = host.querySelector<HTMLElement>(
+        '[data-testid="center-header"] .zavod-column-track',
+      )!;
+
+      // At 1365px with left open and Details closed, centered column already clears
+      // the right toggle button, so header track must not add asymmetric padding.
+      expect(layout.leftOpen).toBe(true);
+      expect(layout.rightOpen).toBe(false);
+      expect(headerTrack.style.paddingLeft).toBe("");
+      expect(headerTrack.style.paddingRight).toBe("");
+
+      // 40 pinned Details toggles keep column width constant and header track symmetric
+      const initialColWidth = shell.style.getPropertyValue("--zavod-col-width");
+      for (let i = 0; i < 40; i++) {
+        layout.toggleRight();
+        await flushAll();
+        expect(shell.style.getPropertyValue("--zavod-col-width")).toBe(initialColWidth);
+        expect(headerTrack.style.paddingLeft).toBe("");
+        expect(headerTrack.style.paddingRight).toBe("");
+      }
+
+      // At 1148px with left closed and Details open, natural left edge is 31px < 46px,
+      // so header reserves 46px on the left to avoid overlapping the sidebar toggle button.
+      layout.setViewportWidth(1148);
+      layout.closeLeft();
+      layout.openRight();
+      await flushAll();
+      expect(headerTrack.style.paddingLeft).toBe("46px");
+      expect(headerTrack.style.paddingRight).toBe("");
+    } finally {
+      unmount(component);
+    }
+  });
+});

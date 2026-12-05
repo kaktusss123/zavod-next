@@ -34,6 +34,7 @@
   import type { ComposerStore } from "../../stores/composer.svelte.js";
   import Badge from "../ui/Badge.svelte";
   import Button from "../ui/Button.svelte";
+  import Tooltip from "../ui/Tooltip.svelte";
   import MCPElicitationForm from "./MCPElicitationForm.svelte";
 
   interface Props {
@@ -203,8 +204,8 @@
 </script>
 
 {#if dialogs.length > 0}
-  <section class="border-t border-border-subtle bg-bg-panel/95 px-4 py-2.5">
-    <div class="mx-auto max-w-4xl space-y-2">
+  <section class="zavod-column-track border-t border-border-subtle bg-bg-panel/95 py-2.5">
+    <div class="zavod-column-shell space-y-2">
       <div class="flex items-center gap-1.5 text-[11px] font-medium text-status-waiting">
         <MessageSquareWarning class="h-3.5 w-3.5" />
         <span>Open dialogs ({dialogs.length})</span>
@@ -493,20 +494,21 @@
             {:else}
               <div class="flex flex-wrap items-center gap-1.5">
                 {#each confirmDecisions as opt (opt.key)}
-                  <Button
-                    variant={opt.tone}
-                    size="xs"
-                    title={opt.description}
-                    disabled={!nodeOnline || draft.submitting}
-                    onclick={() => submitConfirm(dialog, opt.value)}
-                  >
-                    {#if opt.value === "accept" || opt.value === "approved"}
-                      <Check class="h-3 w-3" />
-                    {:else if opt.value === "decline" || opt.value === "denied" || (typeof opt.value === "object" && opt.value !== null && "denied" in opt.value)}
-                      <X class="h-3 w-3" />
-                    {/if}
-                    {opt.label}
-                  </Button>
+                  <Tooltip text={opt.description ?? ""} disabled={!opt.description} placement="top">
+                    <Button
+                      variant={opt.tone}
+                      size="xs"
+                      disabled={!nodeOnline || draft.submitting}
+                      onclick={() => submitConfirm(dialog, opt.value)}
+                    >
+                      {#if opt.value === "accept" || opt.value === "approved"}
+                        <Check class="h-3 w-3" />
+                      {:else if opt.value === "decline" || opt.value === "denied" || (typeof opt.value === "object" && opt.value !== null && "denied" in opt.value)}
+                        <X class="h-3 w-3" />
+                      {/if}
+                      {opt.label}
+                    </Button>
+                  </Tooltip>
                 {/each}
               </div>
             {/if}
