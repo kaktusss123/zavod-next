@@ -494,7 +494,10 @@ func runIntegrationFakeCodex(scenario string) {
 					if stdinMarker != "" {
 						_ = os.WriteFile(stdinMarker, []byte("partial"), 0o600)
 					}
-					select {}
+					// Stay alive without reading stdin or busy-looping until Stop terminates
+					// the process; select {} triggers a Go deadlock crash before Stop runs.
+					time.Sleep(time.Hour)
+					return
 				}
 			}
 		}
