@@ -68,11 +68,12 @@ func (d *Driver) Start(ctx context.Context, spec domain.LaunchSpec, onSpawned fu
 	nativeID := spec.NativeSessionID
 	if nativeID != "" {
 		err := validateSessionFile(dir, nativeID, true)
-		if errors.Is(err, domain.ErrNativeSessionNotFound) && spec.AllowMissingNativeSession {
+		switch {
+		case errors.Is(err, domain.ErrNativeSessionNotFound) && spec.AllowMissingNativeSession:
 			nativeID = ""
-		} else if err != nil {
+		case err != nil:
 			return nil, err
-		} else {
+		default:
 			args = append(args, "--session", nativeID)
 		}
 	}

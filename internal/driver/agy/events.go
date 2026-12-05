@@ -146,7 +146,7 @@ func (s *Session) handleNotification(method string, raw json.RawMessage) {
 		// ACP plan entries have no canonical event shape. Preserve any
 		// per-turn usage fields supplied alongside plan or usage metadata.
 		s.mu.Lock()
-		update.usageWire.apply(&turn.usage)
+		update.apply(&turn.usage)
 		update.Usage.apply(&turn.usage)
 		s.mu.Unlock()
 	}

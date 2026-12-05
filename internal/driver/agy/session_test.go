@@ -96,7 +96,7 @@ func TestStartSendAndCancelActivePrompt(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	receive(t, sink.exits)
+	_ = receive(t, sink.exits)
 }
 
 func TestPromptGuardFrameLimitAndAttachments(t *testing.T) {
@@ -378,9 +378,10 @@ func TestJournalObservationDegradesWithoutBreakingPrompt(t *testing.T) {
 					if state.Status == domain.TurnStatusStarted {
 						continue
 					}
-					if event.StreamID == "root" {
+					switch event.StreamID {
+					case "root":
 						rootEnd = state.Status
-					} else if event.StreamID == stream.ID {
+					case stream.ID:
 						childEnd = state.Status
 					}
 				case domain.StreamEventKindThinking:
@@ -426,9 +427,7 @@ func TestJournalFollowsLateTranscriptThroughLaterChildTurns(t *testing.T) {
 	session := startSession(t, New(cfg), domain.LaunchSpec{}, sink)
 	send(t, session, t.Context(), "root-turn", "child")
 	stream := receive(t, sink.streams)
-	select {
-	case <-time.After(150 * time.Millisecond):
-	}
+	time.Sleep(150 * time.Millisecond)
 	const first = `{"type":"USER_INPUT","content":"first task"}
 {"type":"PLANNER_RESPONSE","tool_calls":[{"id":"read","name":"read_file","step_index":11},{"id":"search","name":"search_files","step_index":12}]}
 {"type":"TOOL_RESULT","call_id":"read","call_step_index":12,"content":"conflicting"}
@@ -829,7 +828,7 @@ func TestSteerSettleTimeoutRetiresTransport(t *testing.T) {
 	if result.Status != domain.TurnStatusFailed || result.ErrorCode != "agy_steer_timeout" {
 		t.Fatalf("terminal result: %+v", result)
 	}
-	receive(t, sink.exits)
+	_ = receive(t, sink.exits)
 	checkSteerRejection(t, session.SendInput(t.Context(), domain.TurnInput{TurnID: "later", Text: "next"},
 		domain.DeliveryGuard{}), "transport_closed", transport.ErrTransportClosed)
 	if len(sink.events) != 0 {

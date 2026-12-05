@@ -24,35 +24,35 @@ const (
 
 // ClientConfig configures the outbound peer tunnel client running on a remote node.
 type ClientConfig struct {
-	HubURL       string // e.g. "https://home-vm:8443" or "ws://127.0.0.1:8080/api/peer/connect"
-	Credential   string
-	Engine       domain.EngineService
+	HubURL           string // e.g. "https://home-vm:8443" or "ws://127.0.0.1:8080/api/peer/connect"
+	Credential       string
+	Engine           domain.EngineService
 	Hub              *Hub   // Optional local Hub to register the remote peer bidirectionally
 	PeerName         string // Optional fallback display name for the remote peer
 	OnRemoteNodeInfo func(info domain.NodeInfo)
 	HTTPClient       *http.Client
-	BaseBackoff  time.Duration
-	MaxBackoff   time.Duration
-	DialTimeout  time.Duration
-	WriteTimeout time.Duration
-	Logger       *slog.Logger
+	BaseBackoff      time.Duration
+	MaxBackoff       time.Duration
+	DialTimeout      time.Duration
+	WriteTimeout     time.Duration
+	Logger           *slog.Logger
 }
 
 // Client maintains an outbound WebSocket tunnel to the Hub with exponential backoff
 // and serves incoming RPC commands and shell/session subscriptions against the local EngineService.
 type Client struct {
-	wsURL        string
-	credential   string
-	engine       domain.EngineService
+	wsURL            string
+	credential       string
+	engine           domain.EngineService
 	hub              *Hub
 	peerName         string
 	onRemoteNodeInfo func(info domain.NodeInfo)
 	httpClient       *http.Client
-	baseBackoff  time.Duration
-	maxBackoff   time.Duration
-	dialTimeout  time.Duration
-	writeTimeout time.Duration
-	logger       *slog.Logger
+	baseBackoff      time.Duration
+	maxBackoff       time.Duration
+	dialTimeout      time.Duration
+	writeTimeout     time.Duration
+	logger           *slog.Logger
 
 	mu               sync.Mutex
 	activeConn       *websocket.Conn
@@ -94,20 +94,20 @@ func NewClient(cfg ClientConfig) (*Client, error) {
 		logger = slog.Default()
 	}
 	return &Client{
-		wsURL:          wsURL,
-		credential:     strings.TrimSpace(cfg.Credential),
-		engine:         cfg.Engine,
+		wsURL:            wsURL,
+		credential:       strings.TrimSpace(cfg.Credential),
+		engine:           cfg.Engine,
 		hub:              cfg.Hub,
 		peerName:         strings.TrimSpace(cfg.PeerName),
 		onRemoteNodeInfo: cfg.OnRemoteNodeInfo,
 		httpClient:       cfg.HTTPClient,
-		baseBackoff:    baseBackoff,
-		maxBackoff:     maxBackoff,
-		dialTimeout:    dialTimeout,
-		writeTimeout:   writeTimeout,
-		logger:         logger,
-		connectCh:      make(chan struct{}),
-		firstAttemptCh: make(chan struct{}),
+		baseBackoff:      baseBackoff,
+		maxBackoff:       maxBackoff,
+		dialTimeout:      dialTimeout,
+		writeTimeout:     writeTimeout,
+		logger:           logger,
+		connectCh:        make(chan struct{}),
+		firstAttemptCh:   make(chan struct{}),
 	}, nil
 }
 

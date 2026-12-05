@@ -49,6 +49,13 @@ func TestACPHelper(t *testing.T) {
 	if mode == "" {
 		return
 	}
+	if code := runACPHelper(t, mode); code != 0 {
+		os.Exit(code)
+	}
+}
+
+func runACPHelper(t *testing.T, mode string) int {
+	t.Helper()
 	out := json.NewEncoder(os.Stdout)
 	var argv []string
 	if sep := slices.Index(os.Args, "--"); sep >= 0 {
@@ -189,7 +196,7 @@ func TestACPHelper(t *testing.T) {
 				chunk("agent_message_chunk", "Root stayed available")
 				reply(inbound.ID, map[string]string{"stopReason": "end_turn"})
 			case "exit":
-				os.Exit(11)
+				return 11
 			case "error":
 				fail(inbound.ID, -32000, "prompt rejected")
 			default:
@@ -233,6 +240,7 @@ func TestACPHelper(t *testing.T) {
 	if err := sc.Err(); err != nil {
 		t.Fatal(err)
 	}
+	return 0
 }
 
 func shellQuote(value string) string {
