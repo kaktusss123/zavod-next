@@ -1,9 +1,17 @@
 <script lang="ts">
   import { Tooltip as BitsTooltip } from "bits-ui";
   import type { Snippet } from "svelte";
-  import { isTooltipFocusSuppressed } from "../../lib/focus.js";
+  import {
+    isTooltipFocusSuppressed,
+    restoreFocusWithoutTooltip,
+  } from "../../lib/focus.js";
 
   type Placement = "top" | "bottom" | "left" | "right";
+
+  const ENABLED_CONTROL_SELECTOR =
+    'button:not([disabled]), a[href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+  const DISABLED_CONTROL_SELECTOR =
+    "button[disabled], input[disabled], select[disabled], textarea[disabled]";
 
   interface Props {
     text: string;
@@ -25,8 +33,75 @@
     children,
   }: Props = $props();
 
+  const uid = $props.id();
+  const descriptionId = `${uid}-desc`;
+
   let open = $state(false);
+  let wrapperEl = $state<HTMLSpanElement | null>(null);
+  let needsWrapperTabindex = $state(false);
   let effectiveDisabled = $derived(disabled || !text.trim());
+  let accessibleDescription = $derived(
+    [text.trim(), detail?.trim(), shortcut ? `Shortcut: ${shortcut}` : ""]
+      .filter(Boolean)
+      .join(". "),
+  );
+
+  function toggleDescribedBy(
+    el: HTMLElement | null,
+    id: string,
+    add: boolean,
+  ): void {
+    if (!el) return;
+    const tokens = (el.getAttribute("aria-describedby") ?? "")
+      .split(/\s+/)
+      .filter((t) => t && t !== id);
+    if (add) tokens.push(id);
+    if (tokens.length > 0) el.setAttribute("aria-describedby", tokens.join(" "));
+    else el.removeAttribute("aria-describedby");
+  }
+
+  $effect(() => {
+    const wrapper = wrapperEl;
+    if (effectiveDisabled || !wrapper) {
+      needsWrapperTabindex = false;
+      return;
+    }
+
+    let describedEl: HTMLElement | null = null;
+    const sync = () => {
+      const enabled = wrapper.querySelector<HTMLElement>(
+        ENABLED_CONTROL_SELECTOR,
+      );
+      const nextTarget =
+        enabled ?? wrapper.querySelector<HTMLElement>(DISABLED_CONTROL_SELECTOR);
+      if (describedEl !== nextTarget) {
+        toggleDescribedBy(describedEl, descriptionId, false);
+        toggleDescribedBy(nextTarget, descriptionId, true);
+        describedEl = nextTarget;
+      }
+      needsWrapperTabindex = !enabled;
+      if (enabled && document.activeElement === wrapper) {
+        restoreFocusWithoutTooltip(enabled);
+      }
+    };
+
+    sync();
+    if (typeof MutationObserver === "undefined") {
+      return () => toggleDescribedBy(describedEl, descriptionId, false);
+    }
+
+    const observer = new MutationObserver(sync);
+    observer.observe(wrapper, {
+      subtree: true,
+      childList: true,
+      attributes: true,
+      attributeFilter: ["disabled", "tabindex", "aria-disabled"],
+    });
+    return () => {
+      observer.disconnect();
+      toggleDescribedBy(describedEl, descriptionId, false);
+    };
+  });
 
   function handleOpenChange(next: boolean): void {
     if (next && isTooltipFocusSuppressed(document.activeElement)) {
@@ -78,12 +153,17 @@
           {@const {
             type: _type,
             tabindex: _tabindex,
+            "aria-describedby": _ariaDescribedBy,
             onfocus: triggerOnFocus,
             onblur: triggerOnBlur,
             ...triggerProps
           } = props}
+          <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
           <span
+            bind:this={wrapperEl}
             {...triggerProps}
+            tabindex={needsWrapperTabindex ? 0 : undefined}
+            aria-describedby={needsWrapperTabindex ? descriptionId : undefined}
             onfocusin={(e) => forwardFocusIn(e, triggerOnFocus)}
             onfocusout={(e) => forwardFocusOut(e, triggerOnBlur)}
             class="inline-flex {className}"
@@ -126,4 +206,5 @@
       </BitsTooltip.Portal>
     </BitsTooltip.Root>
   </BitsTooltip.Provider>
+  <span id={descriptionId} class="sr-only">{accessibleDescription}</span>
 {/if}

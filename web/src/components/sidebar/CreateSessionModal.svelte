@@ -11,10 +11,18 @@
     shell: ShellStore;
     composer: ComposerStore;
     onClose: () => void;
+    onAfterClose?: () => void;
     onCreated: (nodeId: string, sessionId: string) => void;
   }
 
-  let { open = $bindable(), shell, composer, onClose, onCreated }: Props = $props();
+  let {
+    open = $bindable(),
+    shell,
+    composer,
+    onClose,
+    onAfterClose,
+    onCreated,
+  }: Props = $props();
 
   let selectedNodeId = $state("");
   let selectedHarness = $state("");
@@ -147,6 +155,12 @@
   <Dialog.Portal>
     <Dialog.Overlay class="fixed inset-0 z-40 bg-black/65 backdrop-blur-[1px]" />
     <Dialog.Content
+      onCloseAutoFocus={onAfterClose
+        ? (event) => {
+            event.preventDefault();
+            onAfterClose();
+          }
+        : undefined}
       class="fixed top-1/2 left-1/2 z-50 w-full max-w-md -translate-x-1/2 -translate-y-1/2 rounded-lg border border-border-default bg-bg-panel p-5 shadow-2xl"
     >
       <div class="flex items-start justify-between gap-3 border-b border-border-subtle pb-3">

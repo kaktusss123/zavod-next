@@ -66,6 +66,26 @@
       (draft.text.trim().length > 0 || draft.attachments.length > 0),
   );
 
+  let submitDisabledReason = $derived.by<string | undefined>(() => {
+    if (!nodeOnline) return "Unavailable while node is offline";
+    if (draft.submitting) return "Sending message...";
+    if (draft.outcomeUncertain) {
+      return "Resolve or dismiss the uncertain submission first";
+    }
+    if (draft.text.trim().length === 0 && draft.attachments.length === 0) {
+      return "Enter a message or attach a file";
+    }
+    return undefined;
+  });
+
+  let attachDisabledReason = $derived<string | undefined>(
+    !nodeOnline
+      ? "Unavailable while node is offline"
+      : uploading
+        ? "Uploading attachment..."
+        : undefined,
+  );
+
   let pending = $derived(draft.pendingSubmission);
 
   let draftDiffersFromPending = $derived.by(() => {
@@ -191,15 +211,23 @@
 
         <div class="flex shrink-0 items-center gap-1.5">
           {#if pending}
-            <Button
-              variant="warning"
-              size="xs"
-              disabled={!nodeOnline || draft.submitting}
-              onclick={() => composer.retryInput(nodeId, session.id)}
+            <Tooltip
+              disabled={nodeOnline && !draft.submitting}
+              text={!nodeOnline
+                ? "Unavailable while node is offline"
+                : "Submission in progress"}
+              placement="top"
             >
-              <Icon name="rotate-ccw" size={12} />
-              Retry (same ID)
-            </Button>
+              <Button
+                variant="warning"
+                size="xs"
+                disabled={!nodeOnline || draft.submitting}
+                onclick={() => composer.retryInput(nodeId, session.id)}
+              >
+                <Icon name="rotate-ccw" size={12} />
+                Retry (same ID)
+              </Button>
+            </Tooltip>
           {/if}
           <Button
             variant="ghost"
@@ -271,7 +299,11 @@
             class="hidden"
             onchange={handleFileChange}
           />
-          <Tooltip text={uploading ? "Uploading attachment..." : "Attach file"} placement="top">
+          <Tooltip
+            text={uploading ? "Uploading attachment..." : "Attach file"}
+            detail={attachDisabledReason}
+            placement="top"
+          >
             <button
               type="button"
               disabled={!nodeOnline || uploading}
@@ -287,17 +319,23 @@
 
           <!-- Mode selector (strictly capability- and status-driven) -->
           <div class="inline-flex shrink-0 items-center rounded-lg border border-border-subtle bg-bg-panel p-0.5">
-            <button
-              type="button"
-              disabled={isBusySession}
-              aria-pressed={effectiveMode === "send"}
-              onclick={() => composer.setDraftMode(nodeId, session.id, "send")}
-              class="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs whitespace-nowrap transition-colors cursor-pointer disabled:cursor-not-allowed disabled:opacity-45 {effectiveMode === 'send'
-                ? 'bg-bg-active text-text-primary font-medium'
-                : 'text-text-secondary hover:text-text-primary'}"
+            <Tooltip
+              disabled={!isBusySession}
+              text="Unavailable while a turn is active"
+              placement="top"
             >
-              send
-            </button>
+              <button
+                type="button"
+                disabled={isBusySession}
+                aria-pressed={effectiveMode === "send"}
+                onclick={() => composer.setDraftMode(nodeId, session.id, "send")}
+                class="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs whitespace-nowrap transition-colors cursor-pointer disabled:cursor-not-allowed disabled:opacity-45 {effectiveMode === 'send'
+                  ? 'bg-bg-active text-text-primary font-medium'
+                  : 'text-text-secondary hover:text-text-primary'}"
+              >
+                send
+              </button>
+            </Tooltip>
             <button
               type="button"
               aria-pressed={effectiveMode === "queue"}
@@ -309,24 +347,34 @@
               queue
             </button>
             {#if supportsSteer}
-              <button
-                type="button"
-                disabled={!isBusySession}
-                aria-pressed={effectiveMode === "steer"}
-                onclick={() => composer.setDraftMode(nodeId, session.id, "steer")}
-                class="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs whitespace-nowrap transition-colors cursor-pointer disabled:cursor-not-allowed disabled:opacity-45 {effectiveMode === 'steer'
-                  ? 'bg-accent-soft text-accent font-medium'
-                  : 'text-text-secondary hover:text-text-primary'}"
+              <Tooltip
+                disabled={isBusySession}
+                text="Available only while a turn is active"
+                placement="top"
               >
-                steer
-              </button>
+                <button
+                  type="button"
+                  disabled={!isBusySession}
+                  aria-pressed={effectiveMode === "steer"}
+                  onclick={() => composer.setDraftMode(nodeId, session.id, "steer")}
+                  class="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs whitespace-nowrap transition-colors cursor-pointer disabled:cursor-not-allowed disabled:opacity-45 {effectiveMode === 'steer'
+                    ? 'bg-accent-soft text-accent font-medium'
+                    : 'text-text-secondary hover:text-text-primary'}"
+                >
+                  steer
+                </button>
+              </Tooltip>
             {/if}
           </div>
         </div>
 
         <div class="flex shrink-0 items-center gap-1.5">
           {#if canStop}
-            <Tooltip text="Stop active run" placement="top">
+            <Tooltip
+              text="Stop active run"
+              detail={stopping ? "Stopping active run..." : undefined}
+              placement="top"
+            >
               <button
                 type="button"
                 disabled={stopping}
@@ -347,6 +395,7 @@
               : effectiveMode === "steer"
                 ? "Steer active turn"
                 : "Send message"}
+            detail={submitDisabledReason}
             shortcut="Ctrl+Enter"
             placement="top"
           >

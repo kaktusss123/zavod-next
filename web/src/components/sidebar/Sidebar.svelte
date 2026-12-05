@@ -15,8 +15,8 @@
     shell: ShellStore;
     session: SessionStore;
     isPhone?: boolean;
-    onOpenCreate: () => void;
-    onOpenPeers?: () => void;
+    onOpenCreate: (triggerEl?: HTMLElement | null) => void;
+    onOpenPeers?: (triggerEl?: HTMLElement | null) => void;
     onSelectSession: (nodeId: string, sessionId: string) => void;
     onCollapse?: () => void;
     collapseButtonEl?: HTMLButtonElement | null;
@@ -86,8 +86,16 @@
   class="flex h-full w-full flex-col bg-bg-panel text-text-primary"
 >
   <!-- 50px header matching desktop reference: collapse button at left edge under same pointer -->
-  <div class="relative flex h-[var(--zavod-header-height)] shrink-0 items-center justify-between gap-1.5 border-b border-border-subtle pr-2 pl-[10px]">
-    <div class="flex min-w-0 items-center gap-2">
+  <div
+    class="relative flex h-[var(--zavod-header-height)] shrink-0 items-center justify-between border-b border-border-subtle {isPhone
+      ? 'gap-1 px-1.5'
+      : 'gap-1.5 pr-2 pl-[10px]'}"
+  >
+    <div
+      class="flex min-w-0 flex-1 items-center overflow-hidden {isPhone
+        ? 'gap-1'
+        : 'gap-2'}"
+    >
       {#if onCollapse}
         <Tooltip text="Hide sessions sidebar" placement="bottom">
           <button
@@ -107,13 +115,16 @@
         </Tooltip>
       {/if}
 
-      <span class="font-mono text-xs font-semibold tracking-[0.14em] text-text-primary">
-        ZAVOD
-      </span>
+      {#if !isPhone}
+        <span class="min-w-0 truncate font-mono text-xs font-semibold tracking-[0.14em] text-text-primary">
+          ZAVOD
+        </span>
+      {/if}
 
-      <Tooltip text="WebSocket: {ws.status}" placement="bottom">
+      <Tooltip text="WebSocket: {ws.status}" placement="bottom" class="shrink-0">
         <span
-          class="inline-flex items-center gap-1 rounded-full px-1.5 py-0.5 text-[10px] font-medium {ws.status === 'connected'
+          data-testid="ws-status-badge"
+          class="inline-flex shrink-0 items-center gap-1 rounded-full px-1.5 py-0.5 text-[10px] font-medium whitespace-nowrap {ws.status === 'connected'
             ? 'bg-status-online-soft text-status-online'
             : ws.status === 'reconnecting' || ws.status === 'connecting'
               ? 'bg-status-warning-soft text-status-warning'
@@ -133,12 +144,13 @@
       </Tooltip>
     </div>
 
-    <div class="flex shrink-0 items-center gap-0.5">
+    <div class="flex shrink-0 items-center {isPhone ? 'gap-0' : 'gap-0.5'}">
       <Tooltip text="Filter sessions" placement="bottom">
         <button
           type="button"
           onclick={focusSearch}
           aria-label="Filter sessions"
+          data-testid="sidebar-search-btn"
           class="inline-flex items-center justify-center rounded-md text-text-secondary transition-colors hover:bg-bg-hover hover:text-text-primary cursor-pointer {isPhone
             ? 'h-11 w-11'
             : 'h-7 w-7'}"
@@ -151,8 +163,9 @@
         <Tooltip text="Nodes and peers" placement="bottom">
           <button
             type="button"
-            onclick={onOpenPeers}
+            onclick={(e) => onOpenPeers(e.currentTarget)}
             aria-label="Nodes and peers"
+            data-testid="sidebar-peers-btn"
             class="inline-flex items-center justify-center rounded-md text-text-secondary transition-colors hover:bg-bg-hover hover:text-text-primary cursor-pointer {isPhone
               ? 'h-11 w-11'
               : 'h-7 w-7'}"
@@ -165,7 +178,7 @@
       <Tooltip text="New task session" placement="bottom">
         <button
           type="button"
-          onclick={onOpenCreate}
+          onclick={(e) => onOpenCreate(e.currentTarget)}
           aria-label="New task session"
           data-testid="sidebar-new-session-btn"
           class="inline-flex items-center justify-center rounded-md text-text-secondary transition-colors hover:bg-bg-hover hover:text-text-primary cursor-pointer {isPhone
@@ -212,7 +225,11 @@
     </div>
 
     {#if shell.nodeList.length > 1}
-      <div class="flex items-center gap-1 overflow-x-auto pt-0.5">
+      <div
+        data-horizontal-scroll
+        data-testid="sidebar-node-filters"
+        class="flex items-center gap-1 overflow-x-auto pt-0.5"
+      >
         <button
           type="button"
           onclick={() => (selectedNodeFilter = "all")}

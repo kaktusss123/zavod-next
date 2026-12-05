@@ -15,11 +15,18 @@
   import Button from "./components/ui/Button.svelte";
   import Icon from "./components/ui/Icon.svelte";
   import SidePanel from "./components/ui/SidePanel.svelte";
-  import { restoreFocusWithoutTooltip } from "./lib/focus.js";
+  import {
+    isUsableFocusTarget,
+    restoreFocusWithoutTooltip,
+    ShellFocusManager,
+  } from "./lib/focus.js";
   import { formatSessionHash, parseSessionHash } from "./lib/sessionRoute.js";
   import { projectStreamTurns } from "./lib/xray.js";
   import { createAppStores, type AppStores } from "./stores/app.svelte.js";
-  import { LayoutStore } from "./stores/layout.svelte.js";
+  import {
+    LayoutStore,
+    measureSystemScrollbarWidth,
+  } from "./stores/layout.svelte.js";
 
   interface Props {
     stores?: AppStores;
@@ -46,45 +53,65 @@
   let inspectorTab = $state<InspectorTab>("workspace");
   let routeReady = $state(false);
 
-  let returnTarget: HTMLElement | null = null;
+  const focusManager = new ShellFocusManager();
   let leftOpenBtn = $state<HTMLButtonElement | null>(null);
   let leftCollapseBtn = $state<HTMLButtonElement | null>(null);
   let rightOpenBtn = $state<HTMLButtonElement | null>(null);
   let rightCloseBtn = $state<HTMLButtonElement | null>(null);
 
+  const toggleRef = (side: "left" | "right", openNow: boolean) =>
+    side === "left"
+      ? openNow
+        ? leftCollapseBtn
+        : leftOpenBtn
+      : openNow
+        ? rightCloseBtn
+        : rightOpenBtn;
+
   async function focusToggle(side: "left" | "right", openNow: boolean) {
     await tick();
-    const target =
-      side === "left"
-        ? openNow
-          ? leftCollapseBtn
-          : leftOpenBtn
-        : openNow
-          ? rightCloseBtn
-          : rightOpenBtn;
-    restoreFocusWithoutTooltip(target);
+    restoreFocusWithoutTooltip(toggleRef(side, openNow));
   }
 
-  function handleOverlayAfterClose(side: "left" | "right") {
-    if (createModalOpen || peersModalOpen) {
-      returnTarget = null;
-      return;
-    }
-    const target = returnTarget;
-    returnTarget = null;
-    if (target?.isConnected) {
-      restoreFocusWithoutTooltip(target);
+  function handleOverlayAfterClose(side: "left" | "right"): void {
+    void tick().then(() => {
+      focusManager.restoreOverlay(
+        () => toggleRef(side, false),
+        createModalOpen || peersModalOpen,
+      );
+    });
+  }
+
+  function handleModalAfterClose(): void {
+    void tick().then(() => {
+      focusManager.restoreModal();
+    });
+  }
+
+  function openModal(
+    kind: "create" | "peers",
+    source: "sidebar" | "canvas",
+    triggerEl?: HTMLElement | null,
+  ): void {
+    if (source === "sidebar") {
+      const target = layout.isOverlay
+        ? (focusManager.getOverlayTarget() ?? leftOpenBtn)
+        : (triggerEl ?? null);
+      focusManager.rememberModal(target, () => leftOpenBtn);
     } else {
-      void focusToggle(side, false);
+      focusManager.rememberModal(triggerEl ?? null);
     }
+    if (kind === "create") createModalOpen = true;
+    else peersModalOpen = true;
+    if (source === "sidebar") layout.closeOverlay();
   }
 
-  function togglePanel(side: "left" | "right") {
+  function togglePanel(side: "left" | "right"): void {
     const openingOverlay =
       layout.isOverlay &&
       (side === "left" ? !layout.leftOpen : !layout.rightOpen);
     if (openingOverlay) {
-      returnTarget = document.activeElement as HTMLElement | null;
+      focusManager.rememberOverlay(toggleRef(side, false));
     }
     if (side === "left") layout.toggleLeft();
     else layout.toggleRight();
@@ -111,14 +138,20 @@
     if (typeof window !== "undefined" && window.innerWidth > 0) {
       layout.setViewportWidth(window.innerWidth);
     }
+    if (!externalLayout) {
+      layout.setScrollbarWidth(measureSystemScrollbarWidth());
+    }
   }
 
   onMount(() => {
     if (autoStart) {
       app.start();
     }
-    if (!externalLayout && typeof window !== "undefined" && window.innerWidth > 0) {
-      layout.setViewportWidth(window.innerWidth);
+    if (!externalLayout) {
+      if (typeof window !== "undefined" && window.innerWidth > 0) {
+        layout.setViewportWidth(window.innerWidth);
+      }
+      layout.setScrollbarWidth(measureSystemScrollbarWidth());
     }
     const initialRoute = parseSessionHash(window.location.hash);
     if (initialRoute) {
@@ -218,13 +251,6 @@
   );
   const hasHistory = $derived(rootTurns.length > 0);
 
-  // When no scrolling feed is mounted, there is no feed scrollbar to reserve.
-  $effect(() => {
-    if (!hasActiveSession || !hasHistory) {
-      layout.setScrollbarWidth(0);
-    }
-  });
-
   function handleSelectSession(nodeId: string, sessionId: string): void {
     app.session.open(nodeId, sessionId);
     if (layout.isOverlay && layout.overlayPanel === "left") {
@@ -236,7 +262,11 @@
     app.session.selectSubagent(streamId);
     inspectorTab = "subagent";
     if (layout.isOverlay) {
-      returnTarget = document.activeElement as HTMLElement | null;
+      focusManager.rememberOverlay(
+        isUsableFocusTarget(document.activeElement)
+          ? document.activeElement
+          : rightOpenBtn,
+      );
     }
     layout.openRight();
   }
@@ -244,7 +274,11 @@
   function handleOpenWorkspace(): void {
     inspectorTab = "workspace";
     if (layout.isOverlay) {
-      returnTarget = document.activeElement as HTMLElement | null;
+      focusManager.rememberOverlay(
+        isUsableFocusTarget(document.activeElement)
+          ? document.activeElement
+          : rightOpenBtn,
+      );
     }
     layout.openRight();
   }
@@ -263,14 +297,8 @@
       shell={app.shell}
       session={app.session}
       isPhone={layout.isPhone}
-      onOpenCreate={() => {
-        layout.closeOverlay();
-        createModalOpen = true;
-      }}
-      onOpenPeers={() => {
-        layout.closeOverlay();
-        peersModalOpen = true;
-      }}
+      onOpenCreate={(triggerEl) => openModal("create", "sidebar", triggerEl)}
+      onOpenPeers={(triggerEl) => openModal("peers", "sidebar", triggerEl)}
       onSelectSession={handleSelectSession}
       onCollapse={() => togglePanel("left")}
       bind:collapseButtonEl={leftCollapseBtn}
@@ -335,6 +363,7 @@
                 events={app.session.events}
                 streams={app.session.streams}
                 sessionStatus={app.session.session.status}
+                reserveScrollbarGutter={layout.scrollbarWidth > 0}
                 onInspectSubagent={handleInspectSubagent}
                 onScrollbarWidthChange={(sb) => layout.setScrollbarWidth(sb)}
               />
@@ -342,35 +371,38 @@
           {/if}
 
           <div
+            data-testid="composer-region"
             class="flex min-h-0 flex-col overflow-y-auto {hasHistory
               ? 'shrink-0 max-h-[65dvh]'
-              : 'flex-1 justify-center'}"
+              : 'flex-1'}"
           >
-            <DialogsPanel
-              nodeId={app.session.activeNodeId}
-              sessionId={app.session.session.id}
-              dialogs={app.session.openDialogs}
-              composer={app.composer}
-              nodeOnline={sessionWritable}
-            />
+            <div class="w-full {hasHistory ? '' : 'my-auto'}">
+              <DialogsPanel
+                nodeId={app.session.activeNodeId}
+                sessionId={app.session.session.id}
+                dialogs={app.session.openDialogs}
+                composer={app.composer}
+                nodeOnline={sessionWritable}
+              />
 
-            <QueuePanel
-              session={app.session.session}
-              queue={app.session.queue}
-              sessionStore={app.session}
-              nodeOnline={sessionWritable}
-            />
+              <QueuePanel
+                session={app.session.session}
+                queue={app.session.queue}
+                sessionStore={app.session}
+                nodeOnline={sessionWritable}
+              />
 
-            <Composer
-              nodeId={app.session.activeNodeId}
-              session={app.session.session}
-              sessionStore={app.session}
-              composer={app.composer}
-              capabilities={activeCapabilities}
-              nodeOnline={sessionWritable}
-              centered={!hasHistory}
-              isPhone={layout.isPhone}
-            />
+              <Composer
+                nodeId={app.session.activeNodeId}
+                session={app.session.session}
+                sessionStore={app.session}
+                composer={app.composer}
+                capabilities={activeCapabilities}
+                nodeOnline={sessionWritable}
+                centered={!hasHistory}
+                isPhone={layout.isPhone}
+              />
+            </div>
           </div>
         {/key}
       {:else}
@@ -393,10 +425,10 @@
       {/if}
     {:else}
       <!-- New conversation empty state: centered inside the exact same reading/input column -->
-      <div class="zavod-column-track flex min-h-0 flex-1 flex-col justify-center overflow-y-auto py-6">
+      <div class="zavod-column-track flex min-h-0 flex-1 flex-col overflow-y-auto py-6">
         <div
           data-testid="empty-conversation-column"
-          class="zavod-column-shell rounded-[22px] border border-border-default bg-bg-field p-5"
+          class="zavod-column-shell my-auto rounded-[22px] border border-border-default bg-bg-field p-5"
         >
           <div class="space-y-1.5">
             <h2 class="text-[15px] font-medium text-text-primary">
@@ -411,7 +443,7 @@
               variant="primary"
               size="md"
               class={layout.isPhone ? "min-h-[44px] px-4" : ""}
-              onclick={() => (createModalOpen = true)}
+              onclick={(e) => openModal("create", "canvas", e.currentTarget)}
             >
               <Icon name="plus" size={15} />
               New task session
@@ -420,7 +452,7 @@
               variant="secondary"
               size="md"
               class={layout.isPhone ? "min-h-[44px] px-4" : ""}
-              onclick={() => (peersModalOpen = true)}
+              onclick={(e) => openModal("peers", "canvas", e.currentTarget)}
             >
               <Icon name="server" size={15} />
               Nodes &amp; peers
@@ -452,6 +484,7 @@
   shell={app.shell}
   composer={app.composer}
   onClose={() => (createModalOpen = false)}
+  onAfterClose={handleModalAfterClose}
   onCreated={(nodeId, sessionId) => handleSelectSession(nodeId, sessionId)}
 />
 
@@ -459,5 +492,6 @@
   bind:open={peersModalOpen}
   api={app.api}
   onClose={() => (peersModalOpen = false)}
+  onAfterClose={handleModalAfterClose}
   onPeersChanged={() => void app.shell.loadNodes()}
 />

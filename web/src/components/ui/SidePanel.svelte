@@ -113,6 +113,35 @@
     event.preventDefault();
   }
 
+  function hasHorizontalScrollAncestor(
+    target: EventTarget | null,
+    boundary: HTMLElement | null,
+  ): boolean {
+    let node: HTMLElement | null =
+      target instanceof HTMLElement
+        ? target
+        : target instanceof Node
+          ? target.parentElement
+          : null;
+    while (node && node !== boundary) {
+      if (node.scrollWidth > node.clientWidth + 1) {
+        const overflowX =
+          typeof window !== "undefined"
+            ? window.getComputedStyle(node).overflowX
+            : "";
+        if (
+          node.hasAttribute("data-horizontal-scroll") ||
+          overflowX === "auto" ||
+          overflowX === "scroll"
+        ) {
+          return true;
+        }
+      }
+      node = node.parentElement;
+    }
+    return false;
+  }
+
   function startSwipe(event: PointerEvent) {
     if (sheet) {
       if (!sheetHandleEl?.contains(event.target as Node | null)) return;
@@ -124,6 +153,14 @@
       swipe = { id: event.pointerId, x: event.clientX, y: event.clientY, captured: true };
     } else {
       if (event.pointerType === "mouse") return;
+      if (
+        hasHorizontalScrollAncestor(
+          event.target,
+          event.currentTarget as HTMLElement | null,
+        )
+      ) {
+        return;
+      }
       swipe = { id: event.pointerId, x: event.clientX, y: event.clientY, captured: false };
     }
     offset = 0;
@@ -233,7 +270,7 @@
         onpointercancel={endSwipe}
         style="z-index: var(--zavod-z-overlay); {sheet
           ? `translate: 0 ${offset}px`
-          : `width: min(${width}px, 88vw); translate: ${offset}px 0`}"
+          : `width: min(${layout.isPhone && left ? `max(${width}px, 248px)` : `${width}px`}, 88vw); translate: ${offset}px 0`}"
         class="drawer fixed flex flex-col overflow-hidden bg-bg-panel shadow-2xl {sheet
           ? 'sheet inset-x-0 bottom-0 h-[82dvh] rounded-t-2xl border-t border-border-default'
           : left
@@ -262,11 +299,18 @@
    * so Chromium does not cancel horizontal swipe-to-close gestures inside
    * inner scroll containers while keeping vertical scroll and taps intact.
    */
-  :global(.drawer.left),
-  :global(.drawer.right),
-  :global(.drawer.left *),
-  :global(.drawer.right *) {
+  :global(.drawer:is(.left, .right)),
+  :global(.drawer:is(.left, .right) *) {
     touch-action: pan-y;
+  }
+  /*
+   * Re-enable horizontal touch panning inside independently scrollable regions
+   * (such as node filter strips and wide diff/code blocks) so touch scrolling
+   * is never blocked by the drawer swipe rule.
+   */
+  :global(.drawer:is(.left, .right) :is([data-horizontal-scroll], .overflow-x-auto, .overflow-auto)),
+  :global(.drawer:is(.left, .right) :is([data-horizontal-scroll], .overflow-x-auto, .overflow-auto) *) {
+    touch-action: pan-x pan-y;
   }
   :global(.drawer.left) {
     --slide: translateX(-100%);

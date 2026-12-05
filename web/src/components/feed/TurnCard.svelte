@@ -57,7 +57,7 @@
   {#each turn.segments as segment (segment.id)}
     {#if segment.kind === "user_message"}
       {@const msg = segment.message}
-      <div class="ml-auto w-fit max-w-[85%] rounded-[22px] border border-border-subtle bg-[#293f37] px-3.5 py-2.5">
+      <div class="ml-auto w-fit max-w-[85%] rounded-[22px] border border-border-subtle bg-user-bg px-3.5 py-2.5">
         <div class="mb-1 flex items-center justify-between gap-2 text-[11px] text-text-muted">
           <span class="inline-flex items-center gap-1.5 font-medium text-text-secondary">
             <User class="h-3 w-3" />
@@ -79,7 +79,7 @@
           </div>
         </div>
 
-        <div class="whitespace-pre-wrap break-words text-[15px] leading-[1.55] text-[#f0f5ef]">
+        <div class="whitespace-pre-wrap break-words text-[15px] leading-[1.55] text-user-text">
           {msg.text}
         </div>
 

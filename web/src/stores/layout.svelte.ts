@@ -31,6 +31,23 @@ export interface LayoutStoreOptions {
   storage?: Pick<Storage, "getItem" | "setItem"> | null;
 }
 
+export function measureSystemScrollbarWidth(): number {
+  if (typeof document === "undefined" || !document.body) return 0;
+  const probe = document.createElement("div");
+  probe.style.position = "fixed";
+  probe.style.top = "-9999px";
+  probe.style.left = "-9999px";
+  probe.style.width = "100px";
+  probe.style.height = "100px";
+  probe.style.overflowY = "scroll";
+  probe.style.visibility = "hidden";
+  probe.style.pointerEvents = "none";
+  document.body.appendChild(probe);
+  const width = Math.max(0, Math.round(probe.offsetWidth - probe.clientWidth));
+  probe.remove();
+  return width;
+}
+
 function clamp(value: number, min: number, max: number): number {
   if (!Number.isFinite(value)) return min;
   return Math.min(max, Math.max(min, Math.round(value)));

@@ -123,8 +123,100 @@ describe("Shared icons, portaled tooltips, and narrow-screen session header menu
       flushSync();
       expect(document.activeElement).toBe(btn);
       expect(document.body.querySelector('[role="tooltip"]')).toBeNull();
+
+      // Accessible description is attached directly to the enabled control, not only the wrapper
+      const describedBy = btn.getAttribute("aria-describedby");
+      expect(describedBy).toBeTruthy();
+      expect(trigger.getAttribute("tabindex")).toBeNull();
+      expect(trigger.getAttribute("aria-describedby")).toBeNull();
+      const descEl = document.getElementById(describedBy!);
+      expect(descEl?.textContent).toContain("Hide session details");
     } finally {
       unmount(component);
+    }
+  });
+
+  it("makes non-interactive and disabled tooltip targets keyboard-focusable with accessible descriptions", async () => {
+    const badgeSnippet = createRawSnippet(() => ({
+      render: () => `<span data-testid="non-interactive-target">/tmp/workspace</span>`,
+    }));
+
+    const nonInteractive = mount(Tooltip, {
+      target: host,
+      props: {
+        text: "/tmp/workspace/long-path",
+        detail: "Session directory",
+        children: badgeSnippet,
+      },
+    });
+
+    try {
+      await flushAll();
+      const target = host.querySelector<HTMLElement>('[data-testid="non-interactive-target"]')!;
+      const wrapper = target.parentElement!;
+
+      expect(wrapper.getAttribute("tabindex")).toBe("0");
+      const descId = wrapper.getAttribute("aria-describedby");
+      expect(descId).toBeTruthy();
+      expect(document.getElementById(descId!)?.textContent).toContain("/tmp/workspace/long-path");
+      expect(document.getElementById(descId!)?.textContent).toContain("Session directory");
+
+      wrapper.focus();
+      await flushAll();
+      const tip = document.body.querySelector<HTMLElement>('[role="tooltip"]');
+      expect(tip).not.toBeNull();
+      expect(tip?.textContent).toContain("/tmp/workspace/long-path");
+
+      wrapper.blur();
+      await flushAll();
+      expect(document.body.querySelector('[role="tooltip"]')).toBeNull();
+    } finally {
+      unmount(nonInteractive);
+    }
+
+    // Disabled button keeps aria-describedby on the button and makes the wrapper focusable;
+    // when enabled, wrapper tabindex is removed automatically.
+    const disabledHost = document.createElement("div");
+    host.appendChild(disabledHost);
+    const btnSnippet = createRawSnippet(() => ({
+      render: () => `<button type="button" disabled data-testid="disabled-tip-btn">Send</button>`,
+    }));
+    const disabledTip = mount(Tooltip, {
+      target: disabledHost,
+      props: {
+        text: "Send message",
+        detail: "Unavailable while node is offline",
+        children: btnSnippet,
+      },
+    });
+
+    try {
+      await flushAll();
+      const btn = disabledHost.querySelector<HTMLButtonElement>('[data-testid="disabled-tip-btn"]')!;
+      const wrapper = btn.parentElement!;
+
+      expect(wrapper.getAttribute("tabindex")).toBe("0");
+      const btnDescId = btn.getAttribute("aria-describedby");
+      expect(btnDescId).toBeTruthy();
+      expect(document.getElementById(btnDescId!)?.textContent).toContain(
+        "Unavailable while node is offline",
+      );
+
+      wrapper.focus();
+      await flushAll();
+      expect(document.body.querySelector('[role="tooltip"]')?.textContent).toContain(
+        "Unavailable while node is offline",
+      );
+
+      // Re-enabling a focused disabled control's wrapper moves focus to the button,
+      // removes wrapper tabindex, and keeps aria-describedby on the button.
+      btn.disabled = false;
+      await flushAll();
+      expect(wrapper.getAttribute("tabindex")).toBeNull();
+      expect(btn.getAttribute("aria-describedby")).toBe(btnDescId);
+      expect(document.activeElement).toBe(btn);
+    } finally {
+      unmount(disabledTip);
     }
   });
 

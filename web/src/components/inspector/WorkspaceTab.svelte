@@ -205,7 +205,15 @@
               </Tooltip>
             </div>
 
-            <Tooltip text="Detach project" placement="left">
+            <Tooltip
+              text="Detach project"
+              detail={!nodeOnline
+                ? "Unavailable while node is offline"
+                : mutating
+                  ? "Updating projects..."
+                  : undefined}
+              placement="left"
+            >
               <Button
                 variant="ghost"
                 size="xs"
@@ -270,7 +278,15 @@
                 {proj.canonicalPath}
               </div>
             </div>
-            <Tooltip text="Detach project" placement="left">
+            <Tooltip
+              text="Detach project"
+              detail={!nodeOnline
+                ? "Unavailable while node is offline"
+                : mutating
+                  ? "Updating projects..."
+                  : undefined}
+              placement="left"
+            >
               <Button
                 variant="ghost"
                 size="xs"
@@ -310,15 +326,25 @@
         placeholder="/path/to/repo-or-worktree"
         class="min-w-0 flex-1 rounded-md border border-border-default bg-bg-surface px-2.5 py-1.5 font-mono text-xs text-text-primary placeholder:text-text-faint focus:border-accent focus:outline-none disabled:opacity-50"
       />
-      <Button
-        type="submit"
-        variant="secondary"
-        size="sm"
-        disabled={!nodeOnline || mutating || !attachPath.trim()}
+      <Tooltip
+        disabled={nodeOnline && !mutating && Boolean(attachPath.trim())}
+        text={!nodeOnline
+          ? "Unavailable while node is offline"
+          : mutating
+            ? "Updating projects..."
+            : "Enter a project path to attach"}
+        placement="top"
       >
-        <FolderPlus class="h-3.5 w-3.5" />
-        Attach
-      </Button>
+        <Button
+          type="submit"
+          variant="secondary"
+          size="sm"
+          disabled={!nodeOnline || mutating || !attachPath.trim()}
+        >
+          <FolderPlus class="h-3.5 w-3.5" />
+          Attach
+        </Button>
+      </Tooltip>
     </div>
   </form>
 </div>

@@ -13,6 +13,62 @@ export function isTooltipFocusSuppressed(target: EventTarget | null): boolean {
   return closest !== null && suppressedTooltipTargets.has(closest);
 }
 
+export function isUsableFocusTarget(el: Element | null): el is HTMLElement {
+  return (
+    el instanceof HTMLElement &&
+    el.isConnected &&
+    el !== document.body &&
+    el !== document.documentElement
+  );
+}
+
+/**
+ * Tracks focus return targets across overlay panels and modals launched from
+ * inside drawers or the main canvas.
+ */
+export class ShellFocusManager {
+  private overlayTarget: HTMLElement | null = null;
+  private modalTarget: HTMLElement | null = null;
+  private modalFallback: (() => HTMLElement | null) | null = null;
+
+  rememberOverlay(target: HTMLElement | null): void {
+    this.overlayTarget = isUsableFocusTarget(target) ? target : null;
+  }
+
+  getOverlayTarget(): HTMLElement | null {
+    return isUsableFocusTarget(this.overlayTarget) ? this.overlayTarget : null;
+  }
+
+  restoreOverlay(
+    fallback: () => HTMLElement | null,
+    suppressed: boolean,
+  ): void {
+    const target = this.overlayTarget;
+    this.overlayTarget = null;
+    if (suppressed) return;
+    restoreFocusWithoutTooltip(
+      isUsableFocusTarget(target) ? target : fallback(),
+    );
+  }
+
+  rememberModal(
+    target: HTMLElement | null,
+    fallback?: () => HTMLElement | null,
+  ): void {
+    this.modalTarget = isUsableFocusTarget(target) ? target : null;
+    this.modalFallback = fallback ?? null;
+  }
+
+  restoreModal(): void {
+    const target = this.modalTarget;
+    const fallback = this.modalFallback;
+    this.modalTarget = null;
+    this.modalFallback = null;
+    const next = isUsableFocusTarget(target) ? target : (fallback?.() ?? null);
+    restoreFocusWithoutTooltip(next);
+  }
+}
+
 export function restoreFocusWithoutTooltip(
   element: HTMLElement | null | undefined,
 ): void {

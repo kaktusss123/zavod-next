@@ -362,7 +362,9 @@ describe("Responsive shell, breakpoints, focus restoration, gestures, and compos
       )!;
       expect(footerBefore.dataset.centered).toBe("true");
       expect(host.querySelector('[data-testid="stream-feed"]')).toBeNull();
-      expect(shell.style.getPropertyValue("--zavod-col-width")).toBe("729px");
+      // Classic scrollbar width (6px) is reserved before history arrives so column edges never jump
+      expect(shell.style.getPropertyValue("--zavod-col-width")).toBe("723px");
+      expect(shell.style.getPropertyValue("--zavod-scrollbar-reserve")).toBe("6px");
 
       // Focus textarea, enter draft, set selection range
       const textareaBefore = host.querySelector<HTMLTextAreaElement>(
@@ -388,8 +390,6 @@ describe("Responsive shell, breakpoints, focus restoration, gestures, and compos
           },
         },
       ];
-      await flushAll();
-      layout.setScrollbarWidth(6);
       await flushAll();
 
       const footerAfter = host.querySelector<HTMLElement>(

@@ -109,27 +109,43 @@
 
         <div class="flex items-center gap-1.5">
           {#if session.queuePaused}
-            <Button
-              variant="warning"
-              size="xs"
-              disabled={!nodeOnline || busy}
-              onclick={handleResume}
+            <Tooltip
+              disabled={nodeOnline && !busy}
+              text={!nodeOnline
+                ? "Unavailable while node is offline"
+                : "Waiting for the current operation to finish"}
+              placement="top"
             >
-              <Play class="h-3 w-3" />
-              Resume queue
-            </Button>
+              <Button
+                variant="warning"
+                size="xs"
+                disabled={!nodeOnline || busy}
+                onclick={handleResume}
+              >
+                <Play class="h-3 w-3" />
+                Resume queue
+              </Button>
+            </Tooltip>
           {/if}
 
           {#if session.status === "running" || session.status === "stopping"}
-            <Button
-              variant="danger"
-              size="xs"
-              disabled={!nodeOnline || busy}
-              onclick={handleStop}
+            <Tooltip
+              disabled={nodeOnline && !busy}
+              text={!nodeOnline
+                ? "Unavailable while node is offline"
+                : "Waiting for the current operation to finish"}
+              placement="top"
             >
-              <Square class="h-3 w-3" />
-              Stop
-            </Button>
+              <Button
+                variant="danger"
+                size="xs"
+                disabled={!nodeOnline || busy}
+                onclick={handleStop}
+              >
+                <Square class="h-3 w-3" />
+                Stop
+              </Button>
+            </Tooltip>
           {/if}
         </div>
       </div>

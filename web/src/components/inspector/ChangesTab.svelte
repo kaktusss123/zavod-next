@@ -268,7 +268,10 @@
               {#if file.binary}
                 <div class="px-3 py-2 text-[11px] text-text-muted">Binary file changed.</div>
               {:else if file.patch}
-                <pre class="max-h-80 overflow-auto p-2 font-mono text-[11px] leading-4.5">{#each file.patch.split("\n") as line, idx (idx)}<span class="block px-1 {diffLineClass(line)}">{line}</span>{/each}</pre>
+                <pre
+                  data-horizontal-scroll
+                  class="max-h-80 overflow-auto p-2 font-mono text-[11px] leading-4.5"
+                >{#each file.patch.split("\n") as line, idx (idx)}<span class="block px-1 {diffLineClass(line)}">{line}</span>{/each}</pre>
               {:else}
                 <div class="px-3 py-2 text-[11px] text-text-muted">No patch body available.</div>
               {/if}

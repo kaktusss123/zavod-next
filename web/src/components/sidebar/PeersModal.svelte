@@ -25,6 +25,7 @@
     formatJoinCliCommand,
     parseInviteInput,
   } from "../../lib/peerInvite.js";
+  import { restoreFocusWithoutTooltip } from "../../lib/focus.js";
   import Badge from "../ui/Badge.svelte";
   import Button from "../ui/Button.svelte";
   import Tooltip from "../ui/Tooltip.svelte";
@@ -35,10 +36,17 @@
     open: boolean;
     api: ZavodApi;
     onClose: () => void;
+    onAfterClose?: () => void;
     onPeersChanged?: () => void;
   }
 
-  let { open = $bindable(), api, onClose, onPeersChanged }: Props = $props();
+  let {
+    open = $bindable(),
+    api,
+    onClose,
+    onAfterClose,
+    onPeersChanged,
+  }: Props = $props();
 
   function defaultPublicUrl(): string {
     if (typeof window !== "undefined" && window.location?.origin) {
@@ -335,6 +343,19 @@
     <Dialog.Overlay class="fixed inset-0 z-40 bg-black/65 backdrop-blur-[1px]" />
     <Dialog.Content
       bind:ref={dialogEl}
+      onOpenAutoFocus={(event) => {
+        event.preventDefault();
+        const first = dialogEl?.querySelector<HTMLElement>(
+          "button:not([disabled]), input:not([disabled])",
+        );
+        restoreFocusWithoutTooltip(first ?? dialogEl);
+      }}
+      onCloseAutoFocus={onAfterClose
+        ? (event) => {
+            event.preventDefault();
+            onAfterClose();
+          }
+        : undefined}
       class="fixed top-1/2 left-1/2 z-50 flex max-h-[85vh] w-full max-w-xl -translate-x-1/2 -translate-y-1/2 flex-col overflow-hidden rounded-lg border border-border-default bg-bg-panel shadow-2xl"
     >
       <!-- Header -->

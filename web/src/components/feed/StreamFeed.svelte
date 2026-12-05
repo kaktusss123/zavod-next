@@ -11,6 +11,7 @@
     streams: readonly Stream[];
     sessionStatus?: Session["status"];
     nested?: boolean;
+    reserveScrollbarGutter?: boolean;
     onInspectSubagent?: (streamId: string) => void;
     onScrollbarWidthChange?: (width: number) => void;
   }
@@ -22,6 +23,7 @@
     streams,
     sessionStatus,
     nested = false,
+    reserveScrollbarGutter = false,
     onInspectSubagent,
     onScrollbarWidthChange,
   }: Props = $props();
@@ -49,20 +51,20 @@
     }
 
     const report = () => {
-      const sb = Math.max(0, scrollEl.offsetWidth - scrollEl.clientWidth);
+      if (scrollEl.offsetWidth <= 0) return;
+      const sb = Math.max(0, Math.round(scrollEl.offsetWidth - scrollEl.clientWidth));
       onScrollbarWidthChange(sb);
     };
     report();
 
     if (typeof ResizeObserver === "undefined") {
-      return () => onScrollbarWidthChange(0);
+      return;
     }
 
     const ro = new ResizeObserver(report);
     ro.observe(scrollEl);
     return () => {
       ro.disconnect();
-      onScrollbarWidthChange(0);
     };
   });
 </script>
@@ -93,7 +95,9 @@
       getItemKey={(item) => item.id}
       overscan={5}
       followBottom={true}
-      class="h-full px-[var(--zavod-col-gutter,24px)]"
+      class="h-full px-[var(--zavod-col-gutter,24px)] {reserveScrollbarGutter
+        ? '[scrollbar-gutter:stable]'
+        : ''}"
       contentClass="zavod-column-shell"
     >
       {#snippet row(turn, index)}
