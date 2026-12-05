@@ -301,7 +301,7 @@
                   <Tooltip
                     text="nodeEpoch: {node.nodeEpoch ?? cursor?.nodeEpoch ?? '—'}"
                     detail="seq: {cursor?.seq ?? 0}"
-                    placement="right"
+                    placement="bottom"
                   >
                     <Badge tone="neutral" mono>
                       {shortEpoch(node.nodeEpoch ?? cursor?.nodeEpoch)}

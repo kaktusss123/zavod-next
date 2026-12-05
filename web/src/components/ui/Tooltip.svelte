@@ -180,7 +180,7 @@
           avoidCollisions={true}
           role="tooltip"
           style="z-index: var(--zavod-z-tooltip);"
-          class="relative z-[var(--zavod-z-tooltip)] max-w-[260px] rounded-md border border-border-default bg-bg-elevated px-2.5 py-1.5 text-xs leading-snug text-text-primary shadow-lg"
+          class="relative z-[var(--zavod-z-tooltip)] max-w-[min(260px,calc(100vw_-_16px))] rounded-md border border-border-default bg-bg-elevated px-2.5 py-1.5 text-xs leading-snug text-text-primary shadow-lg"
         >
           {#snippet child({ wrapperProps, props })}
             <div
@@ -188,8 +188,8 @@
               style={mergeWrapperStyle(wrapperProps.style)}
             >
               <div {...props}>
-                <div class="flex items-center gap-2">
-                  <span class="break-words">{text}</span>
+                <div class="flex min-w-0 items-center gap-2">
+                  <span class="min-w-0 [overflow-wrap:anywhere]">{text}</span>
                   {#if shortcut}
                     <kbd class="shrink-0 rounded border border-border-subtle bg-bg-panel px-1 py-0.5 font-mono text-[10px] text-text-secondary">
                       {shortcut}
@@ -197,7 +197,7 @@
                   {/if}
                 </div>
                 {#if detail}
-                  <p class="mt-0.5 break-words text-[11px] text-text-secondary">{detail}</p>
+                  <p class="mt-0.5 min-w-0 [overflow-wrap:anywhere] text-[11px] text-text-secondary">{detail}</p>
                 {/if}
               </div>
             </div>
