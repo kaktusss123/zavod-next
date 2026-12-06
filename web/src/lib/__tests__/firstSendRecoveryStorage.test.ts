@@ -183,4 +183,36 @@ describe("firstSendRecoveryStorage", () => {
       expect(readFirstSendRecoveryRecord(storage)).toEqual({ kind: "corrupted" });
     },
   );
+
+  it.each(["opaque", "confirmed"] as const)(
+    "persists createConflict=%s only when sessionId is null and rejects invalid combinations",
+    (createConflict) => {
+      const storage = createMemoryStorage();
+      const record: FirstSendRecoveryRecord = {
+        version: 1,
+        nodeId: "work-mac",
+        supportsRecovery: true,
+        createCommandId: "c-1",
+        sessionId: null,
+        createConflict,
+        uploads: [],
+        inputCommandId: null,
+        inputAccepted: false,
+      };
+      expect(writeFirstSendRecoveryRecord(storage, record)).toBe(true);
+      expect(readFirstSendRecoveryRecord(storage)).toEqual({ kind: "ok", record });
+
+      storage.setItem(
+        FIRST_SEND_RECOVERY_STORAGE_KEY,
+        JSON.stringify({ ...record, sessionId: "sess-1" }),
+      );
+      expect(readFirstSendRecoveryRecord(storage)).toEqual({ kind: "corrupted" });
+
+      storage.setItem(
+        FIRST_SEND_RECOVERY_STORAGE_KEY,
+        JSON.stringify({ ...record, createConflict: "other" }),
+      );
+      expect(readFirstSendRecoveryRecord(storage)).toEqual({ kind: "corrupted" });
+    },
+  );
 });

@@ -393,6 +393,14 @@ export function matchExactAppCommand(
   );
   if (!matchedSpec) return null;
   return (
-    availableCommands.find((item) => item.commandId === matchedSpec.id) ?? null
+    availableCommands.find((item) => item.commandId === matchedSpec.id) ?? {
+      id: `cmd:${matchedSpec.id}`,
+      kind: "command",
+      commandId: matchedSpec.id,
+      icon: "folder",
+      label: matchedSpec.command,
+      disabled: true,
+      disabledReason: "Команда недоступна на этом экране.",
+    }
   );
 }

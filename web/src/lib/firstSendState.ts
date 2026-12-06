@@ -5,16 +5,22 @@ import type {
   Schemas,
 } from "../gen/client.js";
 import type { ApiErrorCode } from "./api.js";
+import type { FirstSendKeyConflict } from "./firstSendRecoveryStorage.js";
+
+export type { FirstSendKeyConflict };
 
 export interface TextSelection {
   readonly start: number;
   readonly end: number;
 }
 
+export type ConflictReason = "session_busy" | "idempotency_key_conflict";
+
 export interface FirstSendIssue {
   readonly code: ApiErrorCode | "validation" | "storage" | "policy";
   readonly message: string;
   readonly notFoundOnReconcile?: boolean;
+  readonly conflictReason?: ConflictReason;
 }
 
 export type FirstSendFileStatus =
@@ -66,6 +72,7 @@ export type FirstSendInputState =
       readonly kind: "uncertain";
       readonly commandId: string;
       readonly pending: FrozenPendingInput | null;
+      readonly conflict?: FirstSendKeyConflict;
     }
   | {
       readonly kind: "accepted";
@@ -84,6 +91,7 @@ export interface FirstSendAttempt {
   readonly fromStorage: boolean;
   readonly sessionId: string | null;
   readonly createUncertain: boolean;
+  readonly createConflict: FirstSendKeyConflict | null;
   readonly input: FirstSendInputState;
   readonly issue: FirstSendIssue | null;
 }
@@ -130,6 +138,7 @@ export interface ClassifiedFirstSendError {
   readonly issue: FirstSendIssue;
   readonly isUncertain: boolean;
   readonly isConflict: boolean;
+  readonly conflictReason: ConflictReason | null;
   readonly isNotFound: boolean;
   readonly isIntegrityConflict: boolean;
 }

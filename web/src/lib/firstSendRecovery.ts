@@ -1,11 +1,13 @@
 import { ApiError } from "./api.js";
 import type {
+  FirstSendKeyConflict,
   FirstSendPersistedUploadRecord,
   FirstSendPersistedUploadState,
   FirstSendRecoveryRecord,
 } from "./firstSendRecoveryStorage.js";
 import type {
   ClassifiedFirstSendError,
+  ConflictReason,
   FirstSendAttempt,
   FirstSendDraft,
   FirstSendErrorContext,
@@ -30,6 +32,27 @@ export const REATTACHED_RECONCILE_MESSAGE =
 export const REATTACHED_RELOAD_MESSAGE =
   "Содержимое повторно выбранного файла не подтверждено на машине. Выберите файл заново и нажмите «Продолжить в сессии» для проверки или уберите вложение (копия может остаться в сессии).";
 
+export function createConflictBlockedMessage(
+  conflict: FirstSendKeyConflict,
+  canRetryIdentical: boolean,
+): string {
+  if (conflict === "confirmed") {
+    return "Этот ключ создания сессии уже занят другим запросом. Привязка по квитанции отключена, чтобы не отправить данные в чужую сессию. Нажмите «Начать заново» — локальный черновик сохранится.";
+  }
+  return canRetryIdentical
+    ? "При создании сессии произошёл конфликт (409), привязка по квитанции отключена. Повторите отправку с тем же ключом или нажмите «Начать заново» — локальный черновик сохранится."
+    : "При создании сессии произошёл конфликт, а параметры запуска не сохранились после перезагрузки. Привязка по квитанции отключена, чтобы не отправить данные в чужую сессию. Нажмите «Начать заново» — локальный черновик сохранится.";
+}
+
+export function readConflictReason(err: ApiError): ConflictReason | null {
+  if (err.status !== 409 || err.code !== "conflict") return null;
+  const reason = err.details?.reason;
+  if (reason === "session_busy" || reason === "idempotency_key_conflict") {
+    return reason;
+  }
+  return null;
+}
+
 /**
  * Classifies errors into concise Russian diagnostics without exposing raw server
  * text or private paths. For writes, 5xx/404/408/proxy/network/invalid_response
@@ -39,6 +62,7 @@ export function classifyFirstSendError(
   err: unknown,
   context: FirstSendErrorContext,
   supportsRecovery = true,
+  hadPriorUncertainty = false,
 ): ClassifiedFirstSendError {
   const apiErr =
     err instanceof ApiError
@@ -50,6 +74,7 @@ export function classifyFirstSendError(
   const isIntegrityConflict =
     (context === "upload" || context === "upload_reconcile") &&
     (apiErr.isForbidden || apiErr.isConflict);
+  const conflictReason = isIntegrityConflict ? null : readConflictReason(apiErr);
   const isUncertain =
     apiErr.isUncertain ||
     (isWrite &&
@@ -85,10 +110,32 @@ export function classifyFirstSendError(
           ? "Ответ не получен, результат неизвестен. Нажмите «Сверить» перед повтором."
           : "Ответ не получен, результат неизвестен. Проверьте сессии перед новым действием.";
   } else if (apiErr.isConflict) {
-    message =
-      context === "input"
-        ? "Предыдущая отправка уже принята с другим содержимым. Введённый текст остался локально, нажмите «Сверить»."
-        : "Операция конфликтует с уже принятым запросом. Нажмите «Сверить».";
+    if (context === "input") {
+      if (conflictReason === "session_busy") {
+        message = hadPriorUncertainty
+          ? supportsRecovery
+            ? "Сессия сейчас занята. Исход прежней отправки остаётся неизвестным — нажмите «Сверить» или повторите с тем же ключом после освобождения."
+            : "Сессия сейчас занята. Исход прежней отправки остаётся неизвестным — откройте сессию и проверьте переписку."
+          : "Сессия сейчас занята другим ходом. Текст и вложения сохранены — дождитесь освобождения и нажмите «Продолжить в сессии».";
+      } else if (conflictReason === "idempotency_key_conflict") {
+        message = supportsRecovery
+          ? "Этот ключ отправки уже принят машиной с другим содержимым. Текущий текст остался локально, нажмите «Сверить»."
+          : "Этот ключ отправки уже принят машиной с другим содержимым. Текущий текст остался локально, откройте сессию и проверьте переписку.";
+      } else {
+        message = supportsRecovery
+          ? "Машина вернула конфликт (409), причина не уточнена: сессия может быть занята или ключ уже использован. Нажмите «Сверить» или повторите с тем же ключом."
+          : "Машина вернула конфликт (409), причина не уточнена: сессия может быть занята или ключ уже использован. Откройте сессию для проверки или повторите с тем же ключом.";
+      }
+    } else if (context === "create") {
+      message = createConflictBlockedMessage(
+        conflictReason === "idempotency_key_conflict" ? "confirmed" : "opaque",
+        conflictReason !== "idempotency_key_conflict",
+      );
+    } else {
+      message = supportsRecovery
+        ? "Машина вернула конфликт (409). Нажмите «Сверить» перед повтором."
+        : "Машина вернула конфликт (409). Проверьте состояние сессии перед повтором.";
+    }
   } else if (apiErr.code === "payload_too_large") {
     message =
       context === "upload"
@@ -124,9 +171,11 @@ export function classifyFirstSendError(
       (context === "reconcile" || context === "upload_reconcile")
         ? { notFoundOnReconcile: true }
         : {}),
+      ...(conflictReason ? { conflictReason } : {}),
     },
     isUncertain,
     isConflict: apiErr.isConflict,
+    conflictReason,
     isNotFound: apiErr.isNotFound,
     isIntegrityConflict,
   };
@@ -210,6 +259,9 @@ export function hydrateFromRecoveryRecord(record: FirstSendRecoveryRecord): {
           }
         : { kind: "uncertain", commandId: record.inputCommandId, pending: null };
 
+  const createConflict =
+    record.sessionId === null ? (record.createConflict ?? null) : null;
+
   const attempt: FirstSendAttempt = {
     nodeId: record.nodeId,
     supportsRecovery: record.supportsRecovery,
@@ -218,15 +270,20 @@ export function hydrateFromRecoveryRecord(record: FirstSendRecoveryRecord): {
     fromStorage: true,
     sessionId: record.sessionId,
     createUncertain: record.sessionId === null,
+    createConflict,
     input,
     issue: null,
   };
 
   let notice: string;
   if (record.sessionId === null) {
-    notice = record.supportsRecovery
-      ? "Создание сессии не подтверждено, текст не сохранился после перезагрузки. Нажмите «Сверить»."
-      : "Создание сессии не подтверждено. Эта машина не поддерживает сверку, проверьте существующие сессии.";
+    if (createConflict !== null) {
+      notice = createConflictBlockedMessage(createConflict, false);
+    } else {
+      notice = record.supportsRecovery
+        ? "Создание сессии не подтверждено, текст не сохранился после перезагрузки. Нажмите «Сверить»."
+        : "Создание сессии не подтверждено. Эта машина не поддерживает сверку, проверьте существующие сессии.";
+    }
   } else if (record.inputCommandId !== null && record.inputAccepted) {
     notice = record.supportsRecovery
       ? "Сообщение принято машиной, осталось проверить доставку исполнителю."
@@ -272,6 +329,9 @@ export function buildRecoveryRecord(
     supportsRecovery: attempt.supportsRecovery,
     createCommandId: attempt.createCommandId,
     sessionId: attempt.sessionId,
+    ...(attempt.sessionId === null && attempt.createConflict !== null
+      ? { createConflict: attempt.createConflict }
+      : {}),
     uploads,
     inputCommandId,
     inputAccepted,
@@ -284,6 +344,13 @@ export function findContinuationBlocker(
   targetNodeSupportsRecovery = attempt.supportsRecovery,
 ): string | null {
   const canUseRecovery = attempt.supportsRecovery && targetNodeSupportsRecovery;
+  if (
+    attempt.sessionId === null &&
+    attempt.createConflict !== null &&
+    (attempt.createConflict === "confirmed" || attempt.createRequest === null)
+  ) {
+    return createConflictBlockedMessage(attempt.createConflict, false);
+  }
   if (attempt.sessionId === null && attempt.createRequest === null) {
     return canUseRecovery
       ? "Параметры запуска не сохранились после перезагрузки. Нажмите «Сверить» или начните заново."
@@ -298,6 +365,14 @@ export function findContinuationBlocker(
       : "Сообщение уже принято машиной. Откройте сессию для проверки доставки.";
   }
   if (attempt.input.kind === "uncertain" && attempt.input.pending === null) {
+    if (
+      attempt.input.conflict === "confirmed" ||
+      attempt.issue?.conflictReason === "idempotency_key_conflict"
+    ) {
+      return canUseRecovery
+        ? "Этот ключ отправки уже принят машиной с другим содержимым. Нажмите «Сверить», откройте сессию или нажмите «Начать заново»."
+        : "Этот ключ отправки уже принят машиной с другим содержимым. Откройте сессию и проверьте переписку или нажмите «Начать заново».";
+    }
     return canUseRecovery
       ? "Исход отправки неизвестен, а исходный текст не сохранился. Нажмите «Сверить» или введите текст заново."
       : "Исход отправки неизвестен, а исходный текст не сохранился. Откройте сессию и проверьте переписку.";

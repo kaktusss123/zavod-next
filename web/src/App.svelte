@@ -267,9 +267,10 @@
     ),
   );
   const effectiveSessionWriteDisabledReason = $derived(
-    activeFirstSendLocked
-      ? "Для этой сессии не завершена первая отправка. Вернитесь к черновику для сверки или продолжения."
-      : writeDisabledReason,
+    writeDisabledReason ??
+      (activeFirstSendLocked
+        ? "Для этой сессии не завершена первая отправка. Вернитесь к черновику для сверки или продолжения."
+        : null),
   );
   let sessionWritable = $derived(writeDisabledReason === null);
 
@@ -629,6 +630,7 @@
             queue={app.session.queue}
             sessionStore={app.session}
             writeDisabledReason={effectiveSessionWriteDisabledReason}
+            stopDisabledReason={writeDisabledReason}
           />
         {/if}
 
@@ -645,6 +647,7 @@
           nodesError={app.shell.error}
           capabilities={activeCapabilities}
           writeDisabledReason={effectiveSessionWriteDisabledReason}
+          stopDisabledReason={writeDisabledReason}
           wsConnected={app.ws.status === "connected"}
           centered={!composerAtBottom}
           animateFirstSendGlide={isJustSubmitted}

@@ -343,7 +343,9 @@
   );
   const tooltipDetail = $derived.by<string | undefined>(() => {
     if (actions.primary.disabled && actions.primary.disabledReason) {
-      return actions.primary.disabledReason;
+      return hasEnabledMenuItem
+        ? `${actions.primary.disabledReason} · ПКМ, удержание или Shift+F10 — другие действия`
+        : actions.primary.disabledReason;
     }
     if (actions.primary.detail) return actions.primary.detail;
     if (hasAvailableAlternative && actions.alternative) {

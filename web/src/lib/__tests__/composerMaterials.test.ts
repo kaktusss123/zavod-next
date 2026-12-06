@@ -65,6 +65,21 @@ describe("composerTriggers", () => {
     expect(matchExactAppCommand("/unknown", items)).toBeNull();
     expect(matchExactAppCommand("/model extra text", items)).toBeNull();
 
+    const itemsWithoutProjects = buildCommandPopupItems({
+      mode: "session",
+      query: "",
+      canOpenModel: true,
+      canOpenAccess: true,
+      showProjects: false,
+      canOpenProjects: false,
+      canPickFile: true,
+    });
+    expect(matchExactAppCommand("/projects", itemsWithoutProjects)).toMatchObject({
+      commandId: "projects",
+      disabled: true,
+      disabledReason: "Команда недоступна на этом экране.",
+    });
+
     expect(removeLeadingCommandToken("/модель текст", 0, 7)).toEqual({
       text: "текст",
       cursor: 0,

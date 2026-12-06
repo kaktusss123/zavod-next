@@ -64,6 +64,7 @@
       attempt?.sessionId &&
         attempt.input.kind === "uncertain" &&
         attempt.input.pending === null &&
+        attempt.input.conflict !== "confirmed" &&
         !hasUnverifiedActiveFiles(firstSend.files) &&
         !firstSend.busy,
     ),
@@ -98,10 +99,34 @@
       return "Сообщение принято машиной";
     }
     if (attempt.input.kind === "uncertain") {
+      if (
+        attempt.input.conflict === "confirmed" ||
+        attempt.issue?.conflictReason === "idempotency_key_conflict"
+      ) {
+        return "Конфликт ключа отправки";
+      }
+      if (attempt.issue?.conflictReason === "session_busy") {
+        return "Сессия сейчас занята, исход прежней отправки неизвестен";
+      }
+      if (attempt.input.conflict === "opaque" || attempt.issue?.code === "conflict") {
+        return "Конфликт отправки, исход не подтверждён";
+      }
       return "Ответ на отправку сообщения не получен";
     }
     if (attempt.sessionId) {
+      if (
+        attempt.input.kind === "rejected" &&
+        attempt.issue?.conflictReason === "session_busy"
+      ) {
+        return "Сессия сейчас занята";
+      }
       return "Сессия уже создана";
+    }
+    if (attempt.createConflict === "confirmed") {
+      return "Конфликт ключа создания сессии";
+    }
+    if (attempt.createConflict === "opaque") {
+      return "Конфликт при создании сессии";
     }
     if (attempt.createUncertain) {
       return "Создание сессии не подтверждено";
@@ -308,7 +333,7 @@
       </div>
     {:else}
       <div class="flex flex-wrap items-center gap-1.5 pl-5">
-        {#if firstSend.targetNodeSupportsRecovery}
+        {#if firstSend.targetNodeSupportsRecovery && !(attempt.sessionId === null && attempt.createConflict !== null)}
           <Button
             variant="secondary"
             size="xs"
@@ -372,7 +397,9 @@
       </div>
     {/if}
   </div>
-{:else if validationError || firstSend.recoveryNotice}
+{/if}
+
+{#if validationError || (!firstSend.showRecoveryPanel && firstSend.recoveryNotice)}
   <div
     role="alert"
     data-testid="draft-validation-alert"

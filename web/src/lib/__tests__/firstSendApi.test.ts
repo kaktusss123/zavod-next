@@ -187,6 +187,16 @@ describe("First-send recovery API client", () => {
       )
       .mockResolvedValueOnce(
         Response.json({ code: "forbidden", message: "tampered" }, { status: 403 }),
+      )
+      .mockResolvedValueOnce(
+        Response.json(
+          {
+            code: "conflict",
+            message: "conflict: session is busy",
+            details: { reason: "session_busy" },
+          },
+          { status: 409 },
+        ),
       );
     const uploadFetch = vi.fn<typeof fetch>().mockResolvedValueOnce(
       Response.json({ code: "conflict", message: "different bytes" }, { status: 409 }),
@@ -211,6 +221,15 @@ describe("First-send recovery API client", () => {
       status: 403,
       isForbidden: true,
       isUncertain: false,
+    } satisfies Partial<ApiError>);
+
+    await expect(
+      api.submitInput("work-mac", "sess-1", "in-1", { mode: "send", text: "hi" }),
+    ).rejects.toMatchObject({
+      status: 409,
+      isConflict: true,
+      isUncertain: false,
+      details: { reason: "session_busy" },
     } satisfies Partial<ApiError>);
 
     const file = new File(["diff"], "notes.txt", { type: "text/plain" });

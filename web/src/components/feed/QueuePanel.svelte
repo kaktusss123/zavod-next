@@ -20,6 +20,7 @@
     queue: readonly QueuedMessage[];
     sessionStore: SessionStore;
     writeDisabledReason?: string | null;
+    stopDisabledReason?: string | null;
   }
 
   let {
@@ -27,13 +28,19 @@
     queue,
     sessionStore,
     writeDisabledReason = null,
+    stopDisabledReason,
   }: Props = $props();
 
   let canWrite = $derived(writeDisabledReason === null);
+  let effectiveStopDisabledReason = $derived(
+    stopDisabledReason === undefined ? writeDisabledReason : stopDisabledReason,
+  );
+  let canStop = $derived(effectiveStopDisabledReason === null);
 
   let editingId = $state<string | null>(null);
   let editText = $state("");
   let busy = $state(false);
+  let stopping = $state(false);
   let error = $state<string | null>(null);
 
   let showPanel = $derived(queue.length > 0 || session.queuePaused);
@@ -86,15 +93,15 @@
   }
 
   async function handleStop(): Promise<void> {
-    if (busy || !canWrite) return;
-    busy = true;
+    if (stopping || !canStop) return;
+    stopping = true;
     error = null;
     try {
       await sessionStore.stop();
     } catch (err) {
       error = err instanceof Error ? err.message : "Failed to stop session";
     } finally {
-      busy = false;
+      stopping = false;
     }
   }
 </script>
@@ -134,17 +141,16 @@
             </Tooltip>
           {/if}
 
-          {#if session.status === "running" || session.status === "stopping"}
+          {#if session.status === "running" || session.status === "stopping" || session.status === "waiting_input"}
             <Tooltip
-              disabled={canWrite && !busy}
-              text={writeDisabledReason ??
-                "Waiting for the current operation to finish"}
+              disabled={canStop && !stopping}
+              text={effectiveStopDisabledReason ?? "Stopping active run..."}
               placement="top"
             >
               <Button
                 variant="danger"
                 size="xs"
-                disabled={!canWrite || busy}
+                disabled={!canStop || stopping}
                 onclick={handleStop}
               >
                 <Square class="h-3 w-3" />

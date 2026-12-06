@@ -925,4 +925,215 @@ describe("Home first-send draft, single textarea continuity, and recovery UI", (
     expect(findButtonByText(row, "Загрузить заново")).toBeDefined();
     expect(findButtonByText(row, "Убрать")).toBeDefined();
   });
+
+  it("keeps immediate Stop available in Composer and QueuePanel during an unfinished first send while preserving write locks, drafts, and connectivity blocks", async () => {
+    const created = makeSession({
+      id: "sess-held",
+      title: "Held first send",
+      status: "running",
+      queuePaused: true,
+    });
+    const createSession = vi.fn<ZavodApi["createSession"]>(async (_nodeId, commandId) => ({
+      commandId,
+      created: true,
+      session: created,
+    }));
+    let resolveFirstInput!: (value: Awaited<ReturnType<ZavodApi["submitInput"]>>) => void;
+    const submitInput = vi.fn<ZavodApi["submitInput"]>(
+      () =>
+        new Promise((resolve) => {
+          resolveFirstInput = resolve;
+        }),
+    );
+    const stopSession = vi.fn<ZavodApi["stopSession"]>(async () => ({ ok: true }));
+
+    const stores = createTestStores({ createSession, submitInput, stopSession });
+    vi.spyOn(stores.ws, "send").mockReturnValue(true);
+    await mountApp(stores);
+
+    stores.firstSend.setText("Start long run");
+    await flushAll();
+    void stores.firstSend.submit();
+    await flushAll();
+    expect(stores.firstSend.busy).toBe(true);
+    expect(stores.firstSend.attempt?.sessionId).toBe("sess-held");
+
+    // Open the created running session while the first-send HTTP response is still held
+    await deliverSessionSnapshot(stores, created);
+    stores.session.queue = [
+      {
+        id: "q-1",
+        sessionId: "sess-held",
+        position: 1,
+        intakeCommandId: "cmd-q-1",
+        state: "queued",
+        text: "Queued item",
+        version: 1,
+        createdAt: "2026-12-06T00:00:01Z",
+        updatedAt: "2026-12-06T00:00:01Z",
+      },
+    ];
+    await flushAll();
+
+    expect(host.querySelector('[data-testid="session-first-send-lock-banner"]')).not.toBeNull();
+    const primaryBtn = () =>
+      host.querySelector<HTMLButtonElement>('[data-testid="composer-send"]')!;
+    const queueStopBtn = () => findButtonByText(host, "Stop");
+    const resumeBtn = () => findButtonByText(host, "Resume queue");
+
+    // Empty composer: primary Stop works, QueuePanel Stop works, queue mutations stay locked
+    expect(primaryBtn().dataset.action).toBe("stop");
+    expect(primaryBtn().disabled).toBe(false);
+    expect(resumeBtn().disabled).toBe(true);
+    expect(host.querySelector('button[aria-label="Edit queued message"]')).toBeNull();
+    expect(queueStopBtn().disabled).toBe(false);
+
+    primaryBtn().click();
+    await flushAll();
+    expect(stopSession).toHaveBeenCalledTimes(1);
+    expect(stopSession).toHaveBeenLastCalledWith("node-local", "sess-held");
+
+    // Draft in session composer: primary Queue stays locked, one-shot menu Stop and QueuePanel Stop remain enabled and preserve draft
+    const textarea = textareaEl(host);
+    setInputValue(textarea, "Local session draft");
+    await flushAll();
+    expect(primaryBtn().dataset.action).toBe("queue");
+    expect(primaryBtn().disabled).toBe(false);
+    expect(primaryBtn().getAttribute("aria-disabled")).toBe("true");
+    primaryBtn().click();
+    await flushAll();
+    expect(submitInput).toHaveBeenCalledTimes(1);
+
+    primaryBtn().dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
+    await flushAll();
+    const menu = document.body.querySelector<HTMLElement>('[data-testid="composer-actions"]')!;
+    const menuStop = menu.querySelector<HTMLButtonElement>('[data-action="stop"]')!;
+    expect(menuStop.disabled).toBe(false);
+    menuStop.click();
+    await flushAll();
+    expect(stopSession).toHaveBeenCalledTimes(2);
+    expect(textarea.value).toBe("Local session draft");
+
+    queueStopBtn().click();
+    await flushAll();
+    expect(stopSession).toHaveBeenCalledTimes(3);
+    expect(textarea.value).toBe("Local session draft");
+
+    // Real connectivity/resync block disables Stop in both Composer and QueuePanel
+    stores.session.resyncing = true;
+    await flushAll();
+    expect(primaryBtn().disabled).toBe(true);
+    expect(queueStopBtn().disabled).toBe(true);
+
+    // Resolve held first send cleanly; when unlocked and editing a queued item, QueuePanel Stop stays available and keeps edit text
+    stores.session.resyncing = false;
+    resolveFirstInput({
+      commandId: submitInput.mock.calls[0][2],
+      mode: "send",
+      accepted: true,
+      replayed: false,
+      deliveryAttemptId: "del-1",
+      deliveryState: "delivered",
+    });
+    await flushAll();
+    expect(host.querySelector('[data-testid="session-first-send-lock-banner"]')).toBeNull();
+    host.querySelector<HTMLButtonElement>('button[aria-label="Edit queued message"]')!.click();
+    await flushAll();
+    const queueEditTextarea = host.querySelector<HTMLTextAreaElement>("section textarea")!;
+    setInputValue(queueEditTextarea, "Edited queued draft");
+    await flushAll();
+    expect(queueStopBtn().disabled).toBe(false);
+    queueStopBtn().click();
+    await flushAll();
+    expect(stopSession).toHaveBeenCalledTimes(4);
+    expect(queueEditTextarea.value).toBe("Edited queued draft");
+  });
+
+  it("shows clear busy reason and safe continuation on initial session_busy 409 without claiming acceptance", async () => {
+    const created = makeSession({ id: "sess-busy-ui", title: "Busy race" });
+    const createSession = vi.fn<ZavodApi["createSession"]>(async (_n, commandId) => ({
+      commandId,
+      created: true,
+      session: created,
+    }));
+    const submitInput = vi
+      .fn<ZavodApi["submitInput"]>()
+      .mockRejectedValueOnce(
+        new ApiError(409, "conflict", "conflict: session is busy", { reason: "session_busy" }),
+      )
+      .mockImplementationOnce(async (_n, _s, commandId, body) => ({
+        commandId,
+        mode: body.mode,
+        accepted: true,
+        replayed: false,
+        deliveryAttemptId: "del-after-busy",
+        deliveryState: "delivered" as const,
+      }));
+
+    const stores = createTestStores({ createSession, submitInput });
+    vi.spyOn(stores.ws, "send").mockReturnValue(true);
+    await mountApp(stores);
+
+    setInputValue(textareaEl(host), "Wait for free session");
+    await flushAll();
+    sendButton(host).click();
+    await flushAll();
+
+    const panel = host.querySelector<HTMLElement>('[data-testid="draft-attempt-panel"]')!;
+    expect(panel.textContent).toContain("Сессия сейчас занята");
+    expect(panel.textContent).not.toContain("уже принята");
+    expect(textareaEl(host).value).toBe("Wait for free session");
+
+    const continueBtn = host.querySelector<HTMLButtonElement>('[data-testid="draft-continue"]')!;
+    expect(continueBtn.textContent?.trim()).toBe("Продолжить в сессии");
+    continueBtn.click();
+    await flushAll();
+
+    expect(createSession).toHaveBeenCalledTimes(1);
+    expect(submitInput).toHaveBeenCalledTimes(2);
+    expect(stores.firstSend.attempt).toBeNull();
+  });
+
+  it("hides reconcile and continue on confirmed create conflict (live and after reload) and preserves draft on abandon", async () => {
+    const storage = createMemoryStorage();
+    const createSession = vi.fn<ZavodApi["createSession"]>().mockRejectedValueOnce(
+      new ApiError(409, "conflict", "different body", {
+        reason: "idempotency_key_conflict",
+      }),
+    );
+    const getCreationReceipt = vi.fn<ZavodApi["getCreationReceipt"]>();
+    const stores = createTestStores({ createSession, getCreationReceipt }, storage);
+    vi.spyOn(stores.ws, "send").mockReturnValue(true);
+    await mountApp(stores);
+
+    setInputValue(textareaEl(host), "Keep my draft on conflict");
+    await flushAll();
+    sendButton(host).click();
+    await flushAll();
+
+    const panel = host.querySelector<HTMLElement>('[data-testid="draft-attempt-panel"]')!;
+    expect(panel.textContent).toContain("Конфликт ключа создания сессии");
+    expect(host.querySelector('[data-testid="draft-reconcile"]')).toBeNull();
+    expect(host.querySelector('[data-testid="draft-continue"]')).toBeNull();
+    expect(getCreationReceipt).not.toHaveBeenCalled();
+
+    // Reload with persisted createConflict does not auto-reconcile or show useless buttons.
+    const reloadedStores = createTestStores({ getCreationReceipt }, storage);
+    vi.spyOn(reloadedStores.ws, "send").mockReturnValue(true);
+    unmount(mounted.pop()!);
+    await mountApp(reloadedStores);
+    expect(getCreationReceipt).not.toHaveBeenCalled();
+    expect(host.querySelector('[data-testid="draft-reconcile"]')).toBeNull();
+    expect(host.querySelector('[data-testid="draft-continue"]')).toBeNull();
+
+    // Explicit abandon resets attempt and keeps local draft in the live session.
+    unmount(mounted.pop()!);
+    await mountApp(stores);
+    host.querySelector<HTMLButtonElement>('[data-testid="draft-abandon-trigger"]')!.click();
+    await flushAll();
+    host.querySelector<HTMLButtonElement>('[data-testid="draft-abandon-confirm-btn"]')!.click();
+    await flushAll();
+    expect(stores.firstSend.attempt).toBeNull();
+    expect(textareaEl(host).value).toBe("Keep my draft on conflict");
+  });
 });

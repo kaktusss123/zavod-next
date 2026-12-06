@@ -10,6 +10,8 @@ export interface KeyValueStorage {
   removeItem(key: string): void;
 }
 
+export type FirstSendKeyConflict = "opaque" | "confirmed";
+
 export type FirstSendPersistedUploadState =
   | "pending"
   | "uncertain"
@@ -34,6 +36,7 @@ export interface FirstSendRecoveryRecord {
   readonly supportsRecovery: boolean;
   readonly createCommandId: string;
   readonly sessionId: string | null;
+  readonly createConflict?: FirstSendKeyConflict;
   readonly uploads: readonly FirstSendPersistedUploadRecord[];
   readonly inputCommandId: string | null;
   readonly inputAccepted: boolean;
@@ -115,6 +118,7 @@ export function parseFirstSendRecoveryRecord(
     supportsRecovery,
     createCommandId,
     sessionId,
+    createConflict,
     uploads,
     inputCommandId,
     inputAccepted,
@@ -125,6 +129,9 @@ export function parseFirstSendRecoveryRecord(
     typeof supportsRecovery !== "boolean" ||
     !isSafeEntityId(createCommandId) ||
     (sessionId !== null && !isSafeEntityId(sessionId)) ||
+    (createConflict !== undefined &&
+      createConflict !== "opaque" &&
+      createConflict !== "confirmed") ||
     !Array.isArray(uploads) ||
     (inputCommandId !== null && !isSafeEntityId(inputCommandId)) ||
     typeof inputAccepted !== "boolean"
@@ -132,6 +139,9 @@ export function parseFirstSendRecoveryRecord(
     return null;
   }
 
+  if (sessionId !== null && createConflict !== undefined) {
+    return null;
+  }
   if (sessionId === null && (inputCommandId !== null || inputAccepted)) {
     return null;
   }
@@ -171,6 +181,7 @@ export function parseFirstSendRecoveryRecord(
     supportsRecovery,
     createCommandId,
     sessionId,
+    ...(createConflict !== undefined ? { createConflict } : {}),
     uploads: cleanUploads,
     inputCommandId,
     inputAccepted,
@@ -205,6 +216,10 @@ export function writeFirstSendRecoveryRecord(
     !isSafeEntityId(record.nodeId) ||
     !isSafeEntityId(record.createCommandId) ||
     (record.sessionId !== null && !isSafeEntityId(record.sessionId)) ||
+    (record.createConflict !== undefined &&
+      record.createConflict !== "opaque" &&
+      record.createConflict !== "confirmed") ||
+    (record.sessionId !== null && record.createConflict !== undefined) ||
     (record.inputCommandId !== null && !isSafeEntityId(record.inputCommandId))
   ) {
     return false;
@@ -231,6 +246,9 @@ export function writeFirstSendRecoveryRecord(
     supportsRecovery: Boolean(record.supportsRecovery),
     createCommandId: record.createCommandId,
     sessionId: record.sessionId,
+    ...(record.createConflict !== undefined
+      ? { createConflict: record.createConflict }
+      : {}),
     uploads: cleanUploads,
     inputCommandId: record.inputCommandId,
     inputAccepted: Boolean(record.inputAccepted),

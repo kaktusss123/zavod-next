@@ -13,6 +13,7 @@ import {
   acceptedDeliveryIssue,
   buildRecoveryRecord,
   classifyFirstSendError,
+  createConflictBlockedMessage,
   findContinuationBlocker,
   hydrateFromRecoveryRecord,
   INTEGRITY_CONFLICT_MESSAGE,
@@ -39,6 +40,7 @@ import {
   type FirstSendAttempt,
   type FirstSendDraft,
   type FirstSendFile,
+  type FirstSendKeyConflict,
   type TextSelection,
 } from "../lib/firstSendState.js";
 import { uuidv7 } from "../lib/uuidv7.js";
@@ -167,7 +169,12 @@ export class FirstSendStore {
   });
 
   canReconcile = $derived(
-    Boolean(this.attempt && this.targetNodeSupportsRecovery && !this.busy),
+    Boolean(
+      this.attempt &&
+        this.targetNodeSupportsRecovery &&
+        !this.busy &&
+        !(this.attempt.sessionId === null && this.attempt.createConflict !== null),
+    ),
   );
 
   acceptedAttachments = $derived.by<AttachmentRef[]>(() =>
@@ -402,6 +409,7 @@ export class FirstSendStore {
       fromStorage: false,
       sessionId: null,
       createUncertain: false,
+      createConflict: null,
       input: { kind: "idle" },
       issue: null,
     };
@@ -454,6 +462,12 @@ export class FirstSendStore {
     if (!cur?.sessionId || cur.input.kind !== "uncertain" || cur.input.pending !== null) {
       return { kind: "invalid", reason: "Нет потерянной после перезагрузки отправки для повтора." };
     }
+    if (cur.input.conflict === "confirmed") {
+      return this.needsAction(
+        "Этот ключ отправки уже принят машиной с другим содержимым. Нажмите «Сверить», откройте сессию или нажмите «Начать заново».",
+        cur.sessionId,
+      );
+    }
     const targetError = this.checkTargetOnline(cur.nodeId);
     if (targetError) return this.needsAction(targetError, cur.sessionId);
     if (hasUnverifiedActiveFiles(this.files)) {
@@ -472,6 +486,12 @@ export class FirstSendStore {
     if (this.activity !== "idle") return { kind: "busy" };
     const cur = this.attempt;
     if (!cur) return { kind: "invalid", reason: "Нет активной попытки для сверки." };
+    if (cur.sessionId === null && cur.createConflict !== null) {
+      return this.needsAction(
+        createConflictBlockedMessage(cur.createConflict, cur.createRequest !== null),
+        null,
+      );
+    }
     const targetError = this.checkTargetOnline(cur.nodeId);
     if (targetError) return this.needsAction(targetError, cur.sessionId);
     if (!this.canUseRecoveryNow(cur)) {
@@ -734,14 +754,43 @@ export class FirstSendStore {
       if (res.commandId !== cur.createCommandId || !isNonEmptyString(res.session?.id)) {
         throw new ApiError(200, "invalid_response", "Mismatched createSession response");
       }
-      this.attempt = { ...this.attempt!, sessionId: res.session.id, createUncertain: false, issue: null };
+      this.attempt = {
+        ...this.attempt!,
+        sessionId: res.session.id,
+        createUncertain: false,
+        createConflict: null,
+        issue: null,
+      };
       this.tryPersistAttempt();
       return null;
     } catch (err) {
       if (!this.isActive(epoch)) return { kind: "aborted" };
-      const classified = classifyFirstSendError(err, "create", cur.supportsRecovery);
-      if (cur.createUncertain || classified.isUncertain || classified.isConflict) {
-        this.attempt = { ...this.attempt!, createUncertain: true, issue: classified.issue };
+      const classified = classifyFirstSendError(
+        err,
+        "create",
+        cur.supportsRecovery,
+        cur.createUncertain,
+      );
+      const nextCreateConflict: FirstSendKeyConflict | null =
+        classified.conflictReason === "idempotency_key_conflict"
+          ? "confirmed"
+          : classified.isConflict
+            ? cur.createConflict === "confirmed"
+              ? "confirmed"
+              : "opaque"
+            : cur.createConflict;
+      if (
+        cur.createUncertain ||
+        cur.createConflict !== null ||
+        classified.isUncertain ||
+        classified.isConflict
+      ) {
+        this.attempt = {
+          ...this.attempt!,
+          createUncertain: true,
+          createConflict: nextCreateConflict,
+          issue: classified.issue,
+        };
         this.tryPersistAttempt();
       } else {
         this.attempt = null;
@@ -879,16 +928,38 @@ export class FirstSendStore {
       );
     } catch (err) {
       if (!this.isActive(epoch)) return { kind: "aborted" };
-      const classified = classifyFirstSendError(err, "input", cur.supportsRecovery);
+      const hadPriorUncertainty = prevInput.kind === "uncertain";
+      const prevConflict = prevInput.kind === "uncertain" ? prevInput.conflict : undefined;
+      const classified = classifyFirstSendError(
+        err,
+        "input",
+        cur.supportsRecovery,
+        hadPriorUncertainty,
+      );
+      const isReliableBusyRejection =
+        !hadPriorUncertainty && classified.conflictReason === "session_busy";
       const keepUncertain =
-        prevInput.kind === "uncertain" || classified.isUncertain || classified.isConflict;
+        hadPriorUncertainty ||
+        classified.isUncertain ||
+        (classified.isConflict && !isReliableBusyRejection);
+      const nextInputConflict: FirstSendKeyConflict | undefined =
+        classified.conflictReason === "idempotency_key_conflict"
+          ? "confirmed"
+          : classified.isConflict && classified.conflictReason !== "session_busy"
+            ? prevConflict === "confirmed"
+              ? "confirmed"
+              : "opaque"
+            : prevConflict;
+      const clearPending =
+        reuseLostKey || nextInputConflict === "confirmed";
       this.attempt = {
         ...this.attempt!,
         input: keepUncertain
           ? {
               kind: "uncertain",
               commandId: pending.commandId,
-              pending: reuseLostKey || classified.isConflict ? null : pending,
+              pending: clearPending ? null : pending,
+              ...(nextInputConflict ? { conflict: nextInputConflict } : {}),
             }
           : { kind: "rejected" },
         issue: classified.issue,
@@ -971,7 +1042,9 @@ export class FirstSendStore {
     const knownSentText =
       confirmedText ??
       (cur?.input.kind === "uncertain"
-        ? (cur.input.pending?.request.text ?? null)
+        ? cur.input.conflict
+          ? null
+          : (cur.input.pending?.request.text ?? null)
         : cur?.input.kind === "accepted"
           ? cur.input.sentText
           : null);

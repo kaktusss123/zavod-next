@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import type { AttachmentRef, Capabilities, NodeInfo, Session } from "../../gen/client.js";
 import { ApiError, type ZavodApi } from "../../lib/api.js";
+import { readConflictReason } from "../../lib/firstSendRecovery.js";
 import {
   FIRST_SEND_RECOVERY_STORAGE_KEY,
   type FirstSendRecoveryRecord,
@@ -1170,5 +1171,356 @@ describe("FirstSendStore: reload recovery, legacy nodes, and late-result fencing
     expect((await store.continueAttempt()).kind).toBe("completed");
     expect(uploadSessionFile).toHaveBeenCalledTimes(1);
     expect(putSessionUpload).not.toHaveBeenCalled();
+  });
+
+  it("handles initial reliable session_busy 409 without claiming acceptance, keeping session, files, editable text, and safe continuation", async () => {
+    const storage = createMemoryStorage();
+    const createSession = mockCreateSession("sess-busy");
+    const putSessionUpload = mockPutUpload();
+    const submitInput = vi
+      .fn<ZavodApi["submitInput"]>()
+      .mockRejectedValueOnce(
+        new ApiError(409, "conflict", "conflict: session is busy", { reason: "session_busy" }),
+      )
+      .mockImplementationOnce(async (_n, _s, key) => inputAck(key));
+
+    const { store } = createStore({
+      api: { createSession, putSessionUpload, submitInput },
+      storage,
+    });
+    store.setNodeId("work-mac");
+    store.setText("First prompt");
+    store.addFiles([makeFile("body", "spec.txt")]);
+
+    expect((await store.submit()).kind).toBe("needs_action");
+    expect(store.attempt?.sessionId).toBe("sess-busy");
+    expect(store.attempt?.input).toEqual({ kind: "rejected" });
+    expect(store.attempt?.issue?.conflictReason).toBe("session_busy");
+    expect(store.attempt?.issue?.message).toMatch(/занята/i);
+    expect(store.attempt?.issue?.message).not.toMatch(/принят/i);
+    expect(store.isTextLocked).toBe(false);
+    expect(store.isInputFrozen).toBe(false);
+    expect(store.draft.text).toBe("First prompt");
+    expect(store.files[0].status).toBe("accepted");
+
+    const persisted = storage.getItem(FIRST_SEND_RECOVERY_STORAGE_KEY)!;
+    expect(persisted).toContain('"inputCommandId":null');
+    expect(persisted).not.toContain("First prompt");
+
+    // Once the session is free, user can edit or continue safely without recreating session or re-uploading.
+    store.setText("First prompt refined");
+    expect((await store.continueAttempt()).kind).toBe("completed");
+    expect(createSession).toHaveBeenCalledTimes(1);
+    expect(putSessionUpload).toHaveBeenCalledTimes(1);
+    expect(submitInput).toHaveBeenCalledTimes(2);
+    expect(submitInput.mock.calls[1][2]).not.toBe(submitInput.mock.calls[0][2]);
+    expect(submitInput.mock.calls[1][3]).toMatchObject({
+      mode: "send",
+      text: "First prompt refined",
+    });
+  });
+
+  it("keeps uncertainty, key, and reconcile path when session_busy arrives after prior unknown outcome", async () => {
+    const storage = createMemoryStorage();
+    const submitInput = vi
+      .fn<ZavodApi["submitInput"]>()
+      .mockRejectedValueOnce(new ApiError(502, "peer_outcome_uncertain", "tunnel dropped"))
+      .mockRejectedValueOnce(
+        new ApiError(409, "conflict", "conflict: session is busy", { reason: "session_busy" }),
+      );
+    const getInputReceipt = vi.fn<ZavodApi["getInputReceipt"]>().mockResolvedValueOnce({
+      sessionId: "sess-1",
+      deliveryAttemptId: "del-1",
+      deliveryState: "delivered",
+    });
+
+    const { store } = createStore({
+      api: { createSession: mockCreateSession(), submitInput, getInputReceipt },
+      storage,
+    });
+    store.setNodeId("work-mac");
+    store.setText("Uncertain prompt");
+
+    await store.submit();
+    const firstKey = submitInput.mock.calls[0][2];
+    expect(store.attempt?.input).toMatchObject({ kind: "uncertain", commandId: firstKey });
+
+    // Busy 409 after prior 502 MUST NOT clear uncertainty or drop the key.
+    expect((await store.continueAttempt()).kind).toBe("needs_action");
+    expect(submitInput.mock.calls[1][2]).toBe(firstKey);
+    expect(store.attempt?.input).toMatchObject({ kind: "uncertain", commandId: firstKey });
+    expect(store.isInputFrozen).toBe(true);
+    expect(store.isTextLocked).toBe(true);
+    expect(store.attempt?.issue?.message).toMatch(/неизвестным/i);
+    expect(storage.getItem(FIRST_SEND_RECOVERY_STORAGE_KEY)).toContain(firstKey);
+
+    expect(await store.reconcile()).toMatchObject({ kind: "completed", deliveryState: "delivered" });
+    expect(getInputReceipt).toHaveBeenCalledWith("work-mac", "sess-1", firstKey);
+  });
+
+  it("handles generic 409 without reason on legacy node and create without claiming acceptance or losing in-memory text", async () => {
+    const nodes = {
+      "legacy-node": makeNode("legacy-node", { supportsFirstSendRecovery: false }),
+    };
+    const createSession = vi
+      .fn<ZavodApi["createSession"]>()
+      .mockRejectedValueOnce(new ApiError(409, "conflict", "conflict: opaque"))
+      .mockImplementationOnce(async (_n, key) => ({
+        commandId: key,
+        created: true,
+        session: makeSession("sess-legacy"),
+      }));
+    const submitInput = vi
+      .fn<ZavodApi["submitInput"]>()
+      .mockRejectedValueOnce(new ApiError(409, "conflict", "conflict: session is busy"))
+      .mockImplementationOnce(async (_n, _s, key) => inputAck(key));
+
+    const { store } = createStore({
+      api: { createSession, submitInput },
+      nodes,
+    });
+    store.setNodeId("legacy-node");
+    store.setText("Legacy prompt");
+
+    // Generic 409 on create never claims acceptance and retries with the same createCommandId.
+    expect((await store.submit()).kind).toBe("needs_action");
+    expect(store.attempt?.createUncertain).toBe(true);
+    expect(store.attempt?.issue?.message).not.toMatch(/принят/i);
+
+    // Generic 409 on input keeps in-memory pending payload, does not lie about lost text, and retries with same key.
+    expect((await store.continueAttempt()).kind).toBe("needs_action");
+    expect(createSession.mock.calls[1][1]).toBe(createSession.mock.calls[0][1]);
+    expect(store.attempt?.input.kind).toBe("uncertain");
+    if (store.attempt?.input.kind === "uncertain") {
+      expect(store.attempt.input.pending?.request.text).toBe("Legacy prompt");
+    }
+    expect(store.attempt?.issue?.message).not.toMatch(/принят|не сохранился/i);
+
+    const inputKey = submitInput.mock.calls[0][2];
+    expect((await store.continueAttempt()).kind).toBe("completed");
+    expect(submitInput.mock.calls[1][2]).toBe(inputKey);
+    expect(submitInput.mock.calls[1][3]).toEqual({ mode: "send", text: "Legacy prompt" });
+  });
+
+  it("preserves local text and never claims delivery of differing text on structured idempotency_key_conflict", async () => {
+    const storage = seedRecoveryStorage();
+    const submitInput = vi.fn<ZavodApi["submitInput"]>().mockRejectedValueOnce(
+      new ApiError(409, "conflict", "body_hash mismatch", {
+        reason: "idempotency_key_conflict",
+      }),
+    );
+    const getInputReceipt = vi.fn<ZavodApi["getInputReceipt"]>().mockResolvedValueOnce({
+      sessionId: "sess-9",
+      deliveryAttemptId: "del-9",
+      deliveryState: "delivered",
+    });
+    const { store } = createStore({ api: { submitInput, getInputReceipt }, storage });
+
+    store.setText("New local text");
+    expect((await store.replayLostInputWithSameKey()).kind).toBe("needs_action");
+    expect(store.attempt?.issue?.conflictReason).toBe("idempotency_key_conflict");
+    expect(store.draft.text).toBe("New local text");
+    expect(store.isTextLocked).toBe(false);
+
+    expect(await store.reconcile()).toEqual({
+      kind: "completed",
+      target: { nodeId: "work-mac", sessionId: "sess-9" },
+      shouldNavigate: false,
+      deliveryState: "delivered",
+    });
+    expect(store.draft.text).toBe("New local text");
+    expect(store.lastCompletedSession?.preservedLocalDraft).toBe(true);
+  });
+
+  it.each([
+    {
+      label: "structured idempotency_key_conflict",
+      error: new ApiError(409, "conflict", "body mismatch", {
+        reason: "idempotency_key_conflict",
+      }),
+      expectedConflict: "confirmed" as const,
+    },
+    {
+      label: "opaque 409 without details",
+      error: new ApiError(409, "conflict", "conflict"),
+      expectedConflict: "opaque" as const,
+    },
+  ])(
+    "blocks receipt-only binding to a foreign session on create $label (live and after reload) and preserves draft on abandon",
+    async ({ error, expectedConflict }) => {
+      const storage = createMemoryStorage();
+      const createSession = vi
+        .fn<ZavodApi["createSession"]>()
+        .mockRejectedValueOnce(error);
+      const getCreationReceipt = vi
+        .fn<ZavodApi["getCreationReceipt"]>()
+        .mockResolvedValue({ sessionId: "sess-foreign" });
+      const putSessionUpload = mockPutUpload();
+      const submitInput = mockSubmitInput();
+
+      const { store } = createStore({
+        api: { createSession, getCreationReceipt, putSessionUpload, submitInput },
+        storage,
+      });
+      store.setNodeId("work-mac");
+      store.setText("Private local draft");
+      store.addFiles([makeFile("secret", "plan.txt")]);
+
+      expect((await store.submit()).kind).toBe("needs_action");
+      expect(store.attempt?.sessionId).toBeNull();
+      expect(store.attempt?.createConflict).toBe(expectedConflict);
+      expect(store.canReconcile).toBe(false);
+      expect((await store.reconcile()).kind).toBe("needs_action");
+      expect(getCreationReceipt).not.toHaveBeenCalled();
+
+      const persisted = storage.getItem(FIRST_SEND_RECOVERY_STORAGE_KEY)!;
+      expect(persisted).toContain(`"createConflict":"${expectedConflict}"`);
+      expect(persisted).not.toContain("Private local draft");
+      expect(persisted).not.toContain("plan.txt");
+
+      if (expectedConflict === "confirmed") {
+        expect((await store.continueAttempt()).kind).toBe("needs_action");
+        expect(createSession).toHaveBeenCalledTimes(1);
+      }
+
+      // Reload keeps receipt-only binding and continuation blocked.
+      const reloaded = createStore({
+        api: { createSession, getCreationReceipt, putSessionUpload, submitInput },
+        storage,
+      }).store;
+      expect(reloaded.attempt?.createConflict).toBe(expectedConflict);
+      expect(reloaded.canReconcile).toBe(false);
+      expect((await reloaded.reconcile()).kind).toBe("needs_action");
+      expect((await reloaded.continueAttempt()).kind).toBe("needs_action");
+      expect(getCreationReceipt).not.toHaveBeenCalled();
+      expect(putSessionUpload).not.toHaveBeenCalled();
+      expect(submitInput).not.toHaveBeenCalled();
+
+      // Safe exit resets attempt while keeping local draft text and file.
+      expect(store.abandonAttempt({ clearDraft: false })).toBe(true);
+      expect(store.attempt).toBeNull();
+      expect(store.draft.text).toBe("Private local draft");
+      expect(store.files).toHaveLength(1);
+      expect(storage.getItem(FIRST_SEND_RECOVERY_STORAGE_KEY)).toBeNull();
+    },
+  );
+
+  it("allows identical create retry to prove addressability after opaque 409 and keeps normal receipt reconcile after 502", async () => {
+    const createSession = vi
+      .fn<ZavodApi["createSession"]>()
+      .mockRejectedValueOnce(new ApiError(409, "conflict", "opaque conflict"))
+      .mockImplementationOnce(async (_n, key) => ({
+        commandId: key,
+        created: true,
+        session: makeSession("sess-proven"),
+      }));
+    const submitInput = mockSubmitInput();
+    const { store } = createStore({ api: { createSession, submitInput } });
+    store.setNodeId("work-mac");
+    store.setText("Proven after retry");
+
+    expect((await store.submit()).kind).toBe("needs_action");
+    expect(store.attempt?.createConflict).toBe("opaque");
+    expect((await store.continueAttempt()).kind).toBe("completed");
+    expect(createSession.mock.calls[1][1]).toBe(createSession.mock.calls[0][1]);
+    expect(submitInput).toHaveBeenCalledWith(
+      "work-mac",
+      "sess-proven",
+      expect.any(String),
+      { mode: "send", text: "Proven after retry" },
+    );
+
+    // Lost create response (502, no observed conflict) still reconciles via receipt normally.
+    const getCreationReceipt = vi
+      .fn<ZavodApi["getCreationReceipt"]>()
+      .mockResolvedValueOnce({ sessionId: "sess-lost-ok" });
+    const { store: lostStore } = createStore({
+      api: {
+        createSession: vi
+          .fn<ZavodApi["createSession"]>()
+          .mockRejectedValueOnce(new ApiError(502, "peer_outcome_uncertain", "dropped")),
+        getCreationReceipt,
+      },
+    });
+    lostStore.setNodeId("work-mac");
+    lostStore.setText("Lost create");
+    expect((await lostStore.submit()).kind).toBe("needs_action");
+    expect(lostStore.attempt?.createConflict).toBeNull();
+    expect(lostStore.canReconcile).toBe(true);
+    await lostStore.reconcile();
+    expect(getCreationReceipt).toHaveBeenCalledTimes(1);
+    expect(lostStore.attempt?.sessionId).toBe("sess-lost-ok");
+  });
+
+  it("preserves local text on reconcile after in-memory generic input 409 and blocks replaying confirmed input collision", async () => {
+    const submitInput = vi
+      .fn<ZavodApi["submitInput"]>()
+      .mockRejectedValueOnce(new ApiError(409, "conflict", "opaque body collision"));
+    const getInputReceipt = vi.fn<ZavodApi["getInputReceipt"]>().mockResolvedValueOnce({
+      sessionId: "sess-1",
+      deliveryAttemptId: "del-other",
+      deliveryState: "delivered",
+    });
+    const { store } = createStore({
+      api: { createSession: mockCreateSession("sess-1"), submitInput, getInputReceipt },
+    });
+    store.setNodeId("work-mac");
+    store.setText("Fresh local text");
+
+    expect((await store.submit()).kind).toBe("needs_action");
+    expect(await store.reconcile()).toEqual({
+      kind: "completed",
+      target: { nodeId: "work-mac", sessionId: "sess-1" },
+      shouldNavigate: false,
+      deliveryState: "delivered",
+    });
+    expect(store.draft.text).toBe("Fresh local text");
+    expect(store.lastCompletedSession?.preservedLocalDraft).toBe(true);
+
+    // Confirmed idempotency_key_conflict refuses pointless same-key replay.
+    const storage = seedRecoveryStorage();
+    const replaySubmit = vi.fn<ZavodApi["submitInput"]>().mockRejectedValueOnce(
+      new ApiError(409, "conflict", "mismatch", { reason: "idempotency_key_conflict" }),
+    );
+    const { store: replayStore } = createStore({ api: { submitInput: replaySubmit }, storage });
+    replayStore.setText("Different text");
+    expect((await replayStore.replayLostInputWithSameKey()).kind).toBe("needs_action");
+    expect((await replayStore.replayLostInputWithSameKey()).kind).toBe("needs_action");
+    expect(replaySubmit).toHaveBeenCalledTimes(1);
+  });
+
+  it("requires both status 409 and code conflict in readConflictReason and stays cautious on contradictory responses", async () => {
+    expect(
+      readConflictReason(
+        new ApiError(409, "conflict", "busy", { reason: "session_busy" }),
+      ),
+    ).toBe("session_busy");
+    expect(
+      readConflictReason(
+        new ApiError(409, "conflict", "clash", { reason: "idempotency_key_conflict" }),
+      ),
+    ).toBe("idempotency_key_conflict");
+    for (const contradictory of [
+      new ApiError(500, "conflict", "bad", { reason: "session_busy" }),
+      new ApiError(409, "internal_error", "bad", { reason: "session_busy" }),
+      new ApiError(409, "bad_request", "bad", { reason: "idempotency_key_conflict" }),
+      new ApiError(200, "conflict", "bad", { reason: "idempotency_key_conflict" }),
+    ]) {
+      expect(readConflictReason(contradictory)).toBeNull();
+    }
+
+    const submitInput = vi
+      .fn<ZavodApi["submitInput"]>()
+      .mockRejectedValueOnce(
+        new ApiError(500, "conflict", "contradictory", { reason: "session_busy" }),
+      );
+    const { store } = createStore({
+      api: { createSession: mockCreateSession("sess-1"), submitInput },
+    });
+    store.setNodeId("work-mac");
+    store.setText("Keep uncertain");
+    expect((await store.submit()).kind).toBe("needs_action");
+    expect(store.attempt?.input.kind).toBe("uncertain");
+    expect(store.attempt?.issue?.conflictReason).toBeUndefined();
   });
 });

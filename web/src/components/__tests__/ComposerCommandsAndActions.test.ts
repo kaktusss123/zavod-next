@@ -636,4 +636,171 @@ describe("Composer slash commands, mid-token triggers, keyboard rules, single bu
       unmount(component);
     }
   });
+
+  it("unifies local / command handling across draft recovery continue, keyboard, and one-shot menu without breaking immutable key retries", async () => {
+    const created = makeSession({ id: "sess-cmd-rec", title: "Recovery commands" });
+    const createSession = vi.fn<ZavodApi["createSession"]>(async (_nodeId, commandId) => ({
+      commandId,
+      created: true,
+      session: created,
+    }));
+    const submitInput = vi
+      .fn<ZavodApi["submitInput"]>()
+      .mockRejectedValueOnce(new ApiError(400, "bad_request", "Rejected first send"))
+      .mockRejectedValueOnce(new ApiError(502, "peer_outcome_uncertain", "Tunnel dropped"))
+      .mockImplementationOnce(async (_n, _s, commandId, body) => ({
+        commandId,
+        mode: body.mode,
+        accepted: true,
+        replayed: true,
+        deliveryAttemptId: "del-retry",
+        deliveryState: "delivered" as const,
+      }))
+      .mockRejectedValueOnce(new ApiError(502, "peer_outcome_uncertain", "Session send lost"))
+      .mockImplementationOnce(async (_n, _s, commandId, body) => ({
+        commandId,
+        mode: body.mode,
+        accepted: true,
+        replayed: true,
+        deliveryState: "delivered" as const,
+      }));
+
+    const stores = createTestStores({ createSession, submitInput });
+    vi.spyOn(stores.ws, "send").mockReturnValue(true);
+    const layout = new LayoutStore({ viewportWidth: 1365, storage: null });
+    setPointerMedia("desktop");
+
+    const component = mount(App, {
+      target: host,
+      props: { stores, layout, autoStart: false },
+    });
+
+    try {
+      await flushAll();
+      const textarea = host.querySelector<HTMLTextAreaElement>(
+        'textarea[aria-label="Message to agent"]',
+      )!;
+      const fileInput = host.querySelector<HTMLInputElement>('input[type="file"][multiple]')!;
+      const fileClickSpy = vi.spyOn(fileInput, "click").mockImplementation(() => {});
+
+      // Trigger partial failure after createSession -> session created, text remains editable
+      textarea.focus();
+      textarea.value = "Initial prompt";
+      textarea.dispatchEvent(new Event("input", { bubbles: true }));
+      await flushAll();
+      host.querySelector<HTMLButtonElement>('[data-testid="composer-send"]')!.click();
+      await flushAll();
+      expect(submitInput).toHaveBeenCalledTimes(1);
+      expect(host.querySelector('[data-testid="draft-attempt-panel"]')).not.toBeNull();
+
+      // Edit text to /files, close popup with Escape, click "Продолжить в сессии" -> local file picker, never sent to executor
+      textarea.value = "/files";
+      textarea.setSelectionRange(6, 6);
+      textarea.dispatchEvent(new Event("input", { bubbles: true }));
+      await flushAll();
+      textarea.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+      await flushAll();
+      host.querySelector<HTMLButtonElement>('[data-testid="draft-continue"]')!.click();
+      await flushAll();
+      expect(fileClickSpy).toHaveBeenCalledTimes(1);
+      expect(textarea.value).toBe("");
+      expect(submitInput).toHaveBeenCalledTimes(1);
+
+      // Edit text to disabled /model during recovery -> shows honest reason, keeps text, never sent to executor
+      textarea.value = "/model";
+      textarea.setSelectionRange(6, 6);
+      textarea.dispatchEvent(new Event("input", { bubbles: true }));
+      await flushAll();
+      textarea.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+      await flushAll();
+      host.querySelector<HTMLButtonElement>('[data-testid="draft-continue"]')!.click();
+      await flushAll();
+      expect(submitInput).toHaveBeenCalledTimes(1);
+      expect(textarea.value).toBe("/model");
+      expect(
+        host.querySelector('[data-testid="draft-validation-alert"]')?.textContent,
+      ).toContain("Параметры запуска зафиксированы");
+
+      // Normal text -> 502 uncertain locks text and freezes immutable pending input;
+      // clicking "Продолжить в сессии" replays with the exact same commandId
+      textarea.value = "Real prompt after recovery";
+      textarea.dispatchEvent(new Event("input", { bubbles: true }));
+      await flushAll();
+      host.querySelector<HTMLButtonElement>('[data-testid="draft-continue"]')!.click();
+      await flushAll();
+      expect(submitInput).toHaveBeenCalledTimes(2);
+      const frozenCommandId = submitInput.mock.calls[1][2];
+
+      host.querySelector<HTMLButtonElement>('[data-testid="draft-continue"]')!.click();
+      await flushAll();
+      expect(submitInput).toHaveBeenCalledTimes(3);
+      expect(submitInput.mock.calls[2][2]).toBe(frozenCommandId);
+      expect(submitInput.mock.calls[2][3].text).toBe("Real prompt after recovery");
+
+      // Session mode: one-shot menu Steer and Ctrl+Enter run /files locally; unavailable command shows notice and keeps text;
+      // immutable Retry (same ID) still replays frozen pendingSubmission even when draft contains /files
+      activateSession(stores, [], { id: "sess-cmd-live", status: "running" });
+      await flushAll();
+
+      textarea.value = "/files";
+      textarea.setSelectionRange(6, 6);
+      textarea.dispatchEvent(new Event("input", { bubbles: true }));
+      await flushAll();
+      textarea.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+      await flushAll();
+
+      const primaryBtn = host.querySelector<HTMLButtonElement>('[data-testid="composer-send"]')!;
+      primaryBtn.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
+      await flushAll();
+      document.body
+        .querySelector<HTMLButtonElement>('[data-testid="composer-actions"] [data-action="steer"]')!
+        .click();
+      await flushAll();
+      expect(fileClickSpy).toHaveBeenCalledTimes(2);
+      expect(textarea.value).toBe("");
+      expect(submitInput).toHaveBeenCalledTimes(3);
+
+      // Ctrl+Enter on disabled command (while resyncing) shows honest reason and preserves text
+      stores.session.resyncing = true;
+      textarea.value = "/files";
+      textarea.dispatchEvent(new Event("input", { bubbles: true }));
+      await flushAll();
+      textarea.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Enter", ctrlKey: true, bubbles: true, cancelable: true }),
+      );
+      await flushAll();
+      expect(submitInput).toHaveBeenCalledTimes(3);
+      expect(textarea.value).toBe("/files");
+      expect(
+        host.querySelector('[data-testid="composer-command-notice"]')?.textContent,
+      ).toContain("Unavailable while resyncing session");
+
+      // Create uncertain session submission, edit draft to /files, then Retry (same ID) -> replays original message
+      stores.session.resyncing = false;
+      textarea.value = "Frozen session message";
+      textarea.dispatchEvent(new Event("input", { bubbles: true }));
+      await flushAll();
+      textarea.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }),
+      );
+      await flushAll();
+      expect(submitInput).toHaveBeenCalledTimes(4);
+      const sessionPendingCmdId = submitInput.mock.calls[3][2];
+
+      textarea.value = "/files";
+      textarea.dispatchEvent(new Event("input", { bubbles: true }));
+      await flushAll();
+      const retryBtn = Array.from(host.querySelectorAll<HTMLButtonElement>("button")).find((b) =>
+        b.textContent?.includes("Retry (same ID)"),
+      )!;
+      retryBtn.click();
+      await flushAll();
+      expect(submitInput).toHaveBeenCalledTimes(5);
+      expect(submitInput.mock.calls[4][2]).toBe(sessionPendingCmdId);
+      expect(submitInput.mock.calls[4][3].text).toBe("Frozen session message");
+      expect(textarea.value).toBe("/files");
+    } finally {
+      unmount(component);
+    }
+  });
 });

@@ -81,6 +81,7 @@
     nodesError?: string | null;
     capabilities?: Capabilities;
     writeDisabledReason?: string | null;
+    stopDisabledReason?: string | null;
     wsConnected: boolean;
     centered?: boolean;
     animateFirstSendGlide?: boolean;
@@ -110,6 +111,7 @@
     nodesError = null,
     capabilities,
     writeDisabledReason = null,
+    stopDisabledReason,
     wsConnected,
     centered = false,
     animateFirstSendGlide = false,
@@ -350,6 +352,16 @@
         : (writeDisabledReason ?? "Загрузка снимка сессии…")
       : null,
   );
+  const effectiveStopDisabledProp = $derived(
+    stopDisabledReason === undefined ? writeDisabledReason : stopDisabledReason,
+  );
+  const sessionStopDisabledReason = $derived<string | null>(
+    mode === "session"
+      ? sessionReady
+        ? effectiveStopDisabledProp
+        : (effectiveStopDisabledProp ?? "Загрузка снимка сессии…")
+      : null,
+  );
   const canWriteSession = $derived(
     sessionReady && sessionWriteDisabledReason === null,
   );
@@ -375,7 +387,12 @@
         session.status === "stopping" ||
         session.status === "waiting_input"),
   );
-  const canStop = $derived(mode === "session" && canWriteSession && isBusySession);
+  const canStop = $derived(
+    mode === "session" &&
+      sessionReady &&
+      sessionStopDisabledReason === null &&
+      isBusySession,
+  );
   const hasSessionInput = $derived(
     mode === "session" &&
       (sessionDraft.text.trim().length > 0 || acceptedAttachments.length > 0),
@@ -415,7 +432,7 @@
       sessionSubmitDisabledReason,
       canStop,
       stopping,
-      stopDisabledReason: sessionWriteDisabledReason ?? undefined,
+      stopDisabledReason: sessionStopDisabledReason ?? undefined,
     }),
   );
 
@@ -528,7 +545,15 @@
     canOpenModel:
       !paramsDisabled &&
       (mode === "draft" ? draftCapabilitiesList.length > 0 : Boolean(capabilities)),
-    modelDisabledReason: paramsDisabledReason,
+    modelDisabledReason:
+      paramsDisabledReason ??
+      (mode === "draft"
+        ? draftCapabilitiesList.length === 0
+          ? "Модели недоступны для выбранной машины"
+          : undefined
+        : !capabilities
+          ? "Модели недоступны для этой сессии"
+          : undefined),
     canOpenAccess: !paramsDisabled && activePermissionModes.length > 0,
     accessDisabledReason:
       paramsDisabledReason ??
@@ -536,7 +561,14 @@
     showProjects: mode === "draft" || Boolean(onOpenWorkspace),
     canOpenProjects:
       mode === "draft" ? !paramsDisabled : Boolean(onOpenWorkspace && sessionReady),
-    projectsDisabledReason: mode === "draft" ? paramsDisabledReason : undefined,
+    projectsDisabledReason:
+      mode === "draft"
+        ? paramsDisabledReason
+        : !onOpenWorkspace
+          ? "Проекты недоступны на этом экране"
+          : !sessionReady
+            ? "Загрузка снимка сессии…"
+            : undefined,
     canPickFile: !attachDisabled,
     fileDisabledReason: attachDisabledReason,
   });
@@ -612,18 +644,18 @@
   }
 
   function tryHandleExactAppCommand(): boolean {
+    if (textareaReadonly) return false;
     const exact = matchExactAppCommand(textareaValue, allCommandItems);
     if (!exact?.commandId) return false;
+    popup.reset();
     if (exact.disabled) {
       const reason = exact.disabledReason ?? "Команда сейчас недоступна.";
       if (mode === "draft") validationError = reason;
       else commandNotice = reason;
       return true;
     }
-    if (!textareaReadonly) {
-      setActiveDraftText("");
-      restoreTextareaCursor(0, false);
-    }
+    setActiveDraftText("");
+    restoreTextareaCursor(0, false);
     executeAppCommand(exact.commandId);
     return true;
   }
@@ -744,19 +776,37 @@
     }
   }
 
-  async function executeAction(kind: ComposerActionKind): Promise<void> {
+  async function runEditableTextAction(action: () => Promise<void>): Promise<void> {
     if (executingAction) return;
+    if (tryHandleExactAppCommand()) return;
+    executingAction = true;
+    try {
+      await action();
+    } finally {
+      executingAction = false;
+    }
+  }
+
+  async function executeAction(kind: ComposerActionKind): Promise<void> {
     if (kind === "stop") {
       await handleStop();
       return;
     }
-    if (tryHandleExactAppCommand()) return;
-    executingAction = true;
-    try {
-      await handleSubmit(kind);
-    } finally {
-      executingAction = false;
-    }
+    await runEditableTextAction(() => handleSubmit(kind));
+  }
+
+  async function handleDraftContinue(): Promise<void> {
+    await runEditableTextAction(async () => {
+      validationError = null;
+      handleFirstSendResult(await firstSend.continueAttempt());
+    });
+  }
+
+  async function handleDraftReplayLostInput(): Promise<void> {
+    await runEditableTextAction(async () => {
+      validationError = null;
+      handleFirstSendResult(await firstSend.replayLostInputWithSameKey());
+    });
   }
 
   export function openParameterMenu(menu: "access" | "model" | "projects"): void {
@@ -783,12 +833,21 @@
       const alt = actionsState.alternative;
       if (alt && !alt.disabled && !alt.busy) {
         void executeAction(alt.kind);
+      } else if (alt && !alt.busy) {
+        tryHandleExactAppCommand();
       }
       return;
     }
 
     if (event.ctrlKey && !event.metaKey) {
       event.preventDefault();
+      if (actionsState.primary.kind === "stop") {
+        if (!actionsState.primary.disabled && !actionsState.primary.busy) {
+          void executeAction("stop");
+        }
+        return;
+      }
+      if (tryHandleExactAppCommand()) return;
       if (!actionsState.primary.disabled && !actionsState.primary.busy) {
         void executeAction(actionsState.primary.kind);
       }
@@ -797,6 +856,12 @@
 
     if (touchPhone) return;
     event.preventDefault();
+    if (actionsState.primary.kind === "stop") {
+      if (!actionsState.primary.disabled && !actionsState.primary.busy) {
+        void executeAction("stop");
+      }
+      return;
+    }
     if (tryHandleExactAppCommand()) return;
     if (!actionsState.primary.disabled && !actionsState.primary.busy) {
       void executeAction(actionsState.primary.kind);
@@ -832,9 +897,12 @@
         {validationError}
         {isPhone}
         onClearValidationError={() => (validationError = null)}
-        onReconcile={() => void firstSend.reconcile().then(handleFirstSendResult)}
-        onContinue={() => void firstSend.continueAttempt().then(handleFirstSendResult)}
-        onReplayLostInput={() => void firstSend.replayLostInputWithSameKey().then(handleFirstSendResult)}
+        onReconcile={() => {
+          validationError = null;
+          void firstSend.reconcile().then(handleFirstSendResult);
+        }}
+        onContinue={() => void handleDraftContinue()}
+        onReplayLostInput={() => void handleDraftReplayLostInput()}
         onOpenSession={(nId, sId) => onOpenSession?.(nId, sId)}
         onPreviewFile={(item: FirstSendFile, idx: number, triggerEl: HTMLElement | null) => {
           previewTriggerEl = triggerEl;
