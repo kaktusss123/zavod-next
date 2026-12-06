@@ -1,5 +1,6 @@
 <script lang="ts">
   import { formatFileSize } from "../../lib/attachmentPreview.js";
+  import { RECOVERY_DOWNGRADED_UPLOAD_REASON } from "../../lib/firstSendRecovery.js";
   import {
     requiresExplicitRemoval,
     type FirstSendFile,
@@ -44,6 +45,14 @@
       case "failed":
         return "Ошибка загрузки";
       case "uncertain":
+        if (firstSend.attempt?.supportsRecovery && !firstSend.targetNodeSupportsRecovery) {
+          return "Статус неизвестен, сверка сейчас недоступна";
+        }
+        if (item.reattached) {
+          return item.file
+            ? "Выбран повторно, нужна проверка содержимого"
+            : "Нужно выбрать файл снова для проверки содержимого";
+        }
         return "Статус загрузки неизвестен";
       case "legacy_uncertain":
         return "Статус неизвестен, машина без сверки";
@@ -114,6 +123,12 @@
       (item.file?.size ?? item.ref?.sizeBytes ?? 0) > 0
         ? formatFileSize(item.file?.size ?? item.ref?.sizeBytes)
         : ""}
+    {@const recoveryDowngraded =
+      Boolean(firstSend.attempt?.supportsRecovery) && !firstSend.targetNodeSupportsRecovery}
+    {@const rowIssueMessage =
+      item.status === "uncertain" && recoveryDowngraded
+        ? RECOVERY_DOWNGRADED_UPLOAD_REASON
+        : (item.issue?.message ?? null)}
     {@const statusText = fileStatusLabel(item)}
     {@const displayName = fileDisplayName(item, index)}
     <div
@@ -245,7 +260,7 @@
               >
                 Выбрать заново
               </Button>
-            {:else if item.status === "integrity_conflict" || item.status === "legacy_uncertain"}
+            {:else if item.status === "legacy_uncertain" || (item.status === "integrity_conflict" && !recoveryDowngraded)}
               <Button
                 variant="secondary"
                 size="xs"
@@ -294,9 +309,9 @@
         </div>
       </div>
 
-      {#if item.issue}
+      {#if rowIssueMessage}
         <p role="alert" class="mt-1 pl-5 text-[12px] leading-snug text-status-danger">
-          {item.issue.message}
+          {rowIssueMessage}
         </p>
       {/if}
     </div>

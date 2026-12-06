@@ -158,4 +158,29 @@ describe("firstSendRecoveryStorage", () => {
     expect(probeStorageAvailability(throwingStorage)).toBe(false);
     expect(probeStorageAvailability(createMemoryStorage())).toBe(true);
   });
+
+  it.each(["integrity_conflict", "reattached_uncertain"] as const)(
+    "persists %s state without file metadata and rejects it when sessionId is null",
+    (state) => {
+      const storage = createMemoryStorage();
+      const record: FirstSendRecoveryRecord = {
+        version: 1,
+        nodeId: "work-mac",
+        supportsRecovery: true,
+        createCommandId: "c-1",
+        sessionId: "sess-1",
+        uploads: [{ attachmentId: "up-1", state }],
+        inputCommandId: null,
+        inputAccepted: false,
+      };
+      expect(writeFirstSendRecoveryRecord(storage, record)).toBe(true);
+      expect(readFirstSendRecoveryRecord(storage)).toEqual({ kind: "ok", record });
+
+      storage.setItem(
+        FIRST_SEND_RECOVERY_STORAGE_KEY,
+        JSON.stringify({ ...record, sessionId: null }),
+      );
+      expect(readFirstSendRecoveryRecord(storage)).toEqual({ kind: "corrupted" });
+    },
+  );
 });

@@ -88,6 +88,20 @@ function sendButton(host: HTMLElement): HTMLButtonElement {
   return host.querySelector<HTMLButtonElement>('button[aria-label="Send message"]')!;
 }
 
+async function pickDraftFile(
+  host: HTMLElement,
+  row: HTMLElement,
+  buttonText: string,
+  file: File,
+): Promise<void> {
+  findButtonByText(row, buttonText).click();
+  await flushAll();
+  const input = host.querySelector<HTMLInputElement>('input[type="file"]:not([multiple])')!;
+  Object.defineProperty(input, "files", { value: [file], configurable: true });
+  input.dispatchEvent(new Event("change", { bubbles: true }));
+  await flushAll();
+}
+
 async function deliverSessionSnapshot(stores: AppStores, session: Session): Promise<void> {
   stores.session.open("node-local", session.id);
   await flushAll();
@@ -810,5 +824,105 @@ describe("Home first-send draft, single textarea continuity, and recovery UI", (
       "Недоступна (node-remote-old)",
     );
     expect(sendButton(host).disabled).toBe(true);
+  });
+
+  it("hides continue on recovery downgrade and restores controls on return", async () => {
+    const uploadSessionFile = vi.fn<ZavodApi["uploadSessionFile"]>();
+    const stores = createTestStores({
+      createSession: vi.fn<ZavodApi["createSession"]>(async (_n, key) => ({
+        commandId: key,
+        created: true,
+        session: makeSession({ id: "sess-down" }),
+      })),
+      putSessionUpload: vi
+        .fn<ZavodApi["putSessionUpload"]>()
+        .mockRejectedValueOnce(new ApiError(502, "peer_outcome_uncertain", "lost PUT")),
+      uploadSessionFile,
+    });
+    await mountApp(stores);
+
+    stores.firstSend.setText("Check downgrade UI");
+    stores.firstSend.addFiles([new File(["v1"], "doc.txt", { type: "text/plain" })]);
+    await stores.firstSend.submit();
+    await flushAll();
+    expect(host.querySelector('[data-testid="draft-continue"]')).not.toBeNull();
+
+    stores.shell.nodes = {
+      ...stores.shell.nodes,
+      "node-local": { ...stores.shell.nodes["node-local"], supportsFirstSendRecovery: false },
+    };
+    await flushAll();
+    expect(host.querySelector('[data-testid="draft-continue"]')).toBeNull();
+    expect(host.querySelector('[data-testid="draft-attempt-panel"]')?.textContent).toContain(
+      "не поддерживает проверку загрузки по ID",
+    );
+    expect(
+      findButtonByText(host.querySelector('[data-testid="draft-file-row"]')!, "Убрать"),
+    ).toBeDefined();
+    expect(uploadSessionFile).not.toHaveBeenCalled();
+
+    stores.shell.nodes = {
+      ...stores.shell.nodes,
+      "node-local": { ...stores.shell.nodes["node-local"], supportsFirstSendRecovery: true },
+    };
+    await flushAll();
+    expect(host.querySelector('[data-testid="draft-reconcile"]')).not.toBeNull();
+    expect(host.querySelector('[data-testid="draft-continue"]')).not.toBeNull();
+  });
+
+  it("keeps reattached check after reload and surfaces 409 conflict on continue", async () => {
+    const storage = seedRecoveryStorage({
+      uploads: [{ attachmentId: "up-1", state: "reattached_uncertain" }],
+      inputCommandId: null,
+    });
+    const getSessionUpload = vi.fn<ZavodApi["getSessionUpload"]>();
+    const putSessionUpload = vi
+      .fn<ZavodApi["putSessionUpload"]>()
+      .mockRejectedValueOnce(new ApiError(409, "conflict", "different bytes"));
+    const stores = createTestStores({ getSessionUpload, putSessionUpload }, storage);
+    vi.spyOn(stores.ws, "send").mockReturnValue(true);
+    await mountApp(stores);
+
+    const row = () => host.querySelector<HTMLElement>('[data-testid="draft-file-row"]')!;
+    expect(getSessionUpload).not.toHaveBeenCalled();
+    expect(row().dataset.fileStatus).toBe("uncertain");
+    expect(row().textContent).toContain("копия может остаться в сессии");
+    expect(host.querySelector('[data-testid="draft-continue"]')).toBeNull();
+    expect(findButtonByText(row(), "Убрать")).toBeDefined();
+
+    setInputValue(textareaEl(host), "Keep my prompt");
+    const fileB = new File(["BBB"], "same.txt", { type: "text/plain" });
+    await pickDraftFile(host, row(), "Прикрепить тот же файл", fileB);
+
+    host.querySelector<HTMLButtonElement>('[data-testid="draft-continue"]')!.click();
+    await flushAll();
+    expect(putSessionUpload).toHaveBeenCalledWith("node-local", "sess-reloaded", "up-1", fileB);
+    expect(row().dataset.fileStatus).toBe("integrity_conflict");
+    expect(textareaEl(host).value).toBe("Keep my prompt");
+    expect(findButtonByText(row(), "Загрузить заново")).toBeDefined();
+    expect(findButtonByText(row(), "Убрать")).toBeDefined();
+  });
+
+  it("shows legacy_uncertain warning and re-upload after reload on upgraded node", async () => {
+    const storage = seedRecoveryStorage({
+      supportsRecovery: false,
+      uploads: [{ attachmentId: "up-old", state: "uncertain" }],
+      inputCommandId: null,
+    });
+    const getSessionUpload = vi.fn<ZavodApi["getSessionUpload"]>();
+    const stores = createTestStores({ getSessionUpload }, storage);
+    vi.spyOn(stores.ws, "send").mockReturnValue(true);
+    await mountApp(stores);
+
+    const row = host.querySelector<HTMLElement>('[data-testid="draft-file-row"]')!;
+    expect(getSessionUpload).not.toHaveBeenCalled();
+    expect(row.dataset.fileStatus).toBe("legacy_uncertain");
+    expect(row.textContent).toContain("машина без сверки");
+    expect(row.textContent).toContain("Копия могла остаться в сессии");
+    expect(host.textContent).toContain("до появления сверки");
+    expect(host.querySelector('[data-testid="draft-reconcile"]')).toBeNull();
+    expect(findButtonByText(row, "Прикрепить тот же файл")).toBeUndefined();
+    expect(findButtonByText(row, "Загрузить заново")).toBeDefined();
+    expect(findButtonByText(row, "Убрать")).toBeDefined();
   });
 });

@@ -51,7 +51,13 @@
   );
   const attempt = $derived(firstSend.attempt);
   const continuationBlocker = $derived(
-    attempt ? findContinuationBlocker(attempt, firstSend.files) : null,
+    attempt
+      ? findContinuationBlocker(
+          attempt,
+          firstSend.files,
+          firstSend.targetNodeSupportsRecovery,
+        )
+      : null,
   );
   const canReplayLost = $derived(
     Boolean(

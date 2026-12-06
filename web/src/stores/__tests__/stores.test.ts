@@ -855,7 +855,6 @@ describe("ComposerStore idempotency & dialog addressing", () => {
           accepted: true,
           replayed: true,
           deliveryState: "delivered",
-          seq: 12,
         };
       },
     );
@@ -925,7 +924,6 @@ describe("ComposerStore idempotency & dialog addressing", () => {
           accepted: true,
           replayed: true,
           deliveryState: "delivered",
-          seq: 25,
         };
       },
     );
@@ -1019,7 +1017,7 @@ describe("ComposerStore idempotency & dialog addressing", () => {
         }
         return {
           commandId, mode: body.mode, accepted: true, replayed: true,
-          deliveryState: "delivered", seq: 42,
+          deliveryState: "delivered",
         };
       },
     );
@@ -1066,7 +1064,7 @@ describe("ComposerStore idempotency & dialog addressing", () => {
       .mockRejectedValueOnce(new Error("socket hang up"))
       .mockResolvedValueOnce({
         commandId: "cmd-2", mode: "send", accepted: true, replayed: false,
-        deliveryState: "delivered", seq: 30,
+        deliveryState: "delivered",
       });
     let count = 0;
     const composer = new ComposerStore(
@@ -1128,7 +1126,6 @@ describe("ComposerStore idempotency & dialog addressing", () => {
         mode: body.mode,
         accepted: true,
         replayed: false,
-        seq: 15,
       }),
     );
     const composer = new ComposerStore(createMockApi({ submitInput }));
@@ -1172,8 +1169,116 @@ describe("ComposerStore idempotency & dialog addressing", () => {
     }
   });
 
+  it("keeps regular draft mode across one-shot override rejection, late edits, address switch, and uncertain retry", async () => {
+    type SubmitRes = Awaited<ReturnType<ZavodApi["submitInput"]>>;
+    let resolveLate!: (res: SubmitRes) => void;
+    const calls: Array<{ sessionId: string; commandId: string; mode: string; text: string }> = [];
+    const submitInput = vi
+      .fn<ZavodApi["submitInput"]>()
+      .mockImplementationOnce(async (_n, s, commandId, body) => {
+        calls.push({ sessionId: s, commandId, mode: body.mode, text: body.text });
+        throw new ApiError(409, "conflict", "Steer rejected");
+      })
+      .mockImplementationOnce(
+        (_n, s, commandId, body) =>
+          new Promise<SubmitRes>((resolve) => {
+            calls.push({ sessionId: s, commandId, mode: body.mode, text: body.text });
+            resolveLate = resolve;
+          }),
+      )
+      .mockImplementationOnce(async (_n, s, commandId, body) => {
+        calls.push({ sessionId: s, commandId, mode: body.mode, text: body.text });
+        throw new ApiError(502, "peer_outcome_uncertain", "Tunnel dropped");
+      })
+      .mockImplementationOnce(async (_n, s, commandId, body) => {
+        calls.push({ sessionId: s, commandId, mode: body.mode, text: body.text });
+        return { commandId, mode: body.mode, accepted: true, replayed: true, deliveryState: "delivered" };
+      });
+    const putSessionUpload = vi.fn<ZavodApi["putSessionUpload"]>(
+      async (_n, _s, id, file) => ({
+        id,
+        name: file.name,
+        relativePath: `uploads/${file.name}`,
+        mimeType: file.type || "text/plain",
+        sizeBytes: file.size,
+        createdAt: "2026-01-01T00:00:00Z",
+      }),
+    );
+    let seq = 0;
+    const composer = new ComposerStore(
+      createMockApi({ submitInput, putSessionUpload }),
+      () => `cmd-${++seq}`,
+    );
+
+    // 1. Server rejection on one-shot steer must not overwrite regular draft mode
+    composer.setDraftText("work-mac", "sess-A", "First steer");
+    composer.setDraftMode("work-mac", "sess-A", "queue");
+    expect(await composer.submitInput("work-mac", "sess-A", "steer")).toBeNull();
+    expect(composer.getDraft("work-mac", "sess-A")).toMatchObject({
+      mode: "queue",
+      text: "First steer",
+      pendingSubmission: null,
+      outcomeUncertain: false,
+    });
+
+    // 2. Late success on one-shot steer preserves edits, new uploads, mode changes, and other session drafts
+    composer.setDraftText("work-mac", "sess-B", "Other session draft");
+    const lateSubmit = composer.submitInput("work-mac", "sess-A", "steer");
+    composer.setDraftText("work-mac", "sess-A", "Next message");
+    composer.setDraftMode("work-mac", "sess-A", "send");
+    await composer.uploadFiles("work-mac", "sess-A", [new File(["x"], "f.txt", { type: "text/plain" })], {
+      supportsDedup: true,
+    });
+    resolveLate({
+      commandId: "cmd-2",
+      mode: "steer",
+      accepted: true,
+      replayed: false,
+      deliveryState: "delivered",
+    });
+    await lateSubmit;
+    expect(composer.getDraft("work-mac", "sess-A")).toMatchObject({
+      mode: "send",
+      text: "Next message",
+      pendingSubmission: null,
+    });
+    expect(composer.getDraft("work-mac", "sess-A").uploads).toHaveLength(1);
+    expect(composer.getDraft("work-mac", "sess-B").text).toBe("Other session draft");
+
+    // 3. Uncertain one-shot steer preserves regular mode, blocks queue submit, and retries with original mode & ID
+    expect(await composer.submitInput("work-mac", "sess-A", "steer")).toBeNull();
+    const uncertain = composer.getDraft("work-mac", "sess-A");
+    expect(uncertain.mode).toBe("send");
+    expect(uncertain.outcomeUncertain).toBe(true);
+    expect(uncertain.pendingSubmission).toMatchObject({
+      commandId: "cmd-4",
+      mode: "steer",
+      text: "Next message",
+    });
+    expect(await composer.submitInput("work-mac", "sess-A", "queue")).toBeNull();
+    expect(calls).toHaveLength(3);
+
+    // Selecting the same mode after an uncertain one-shot command must not reset on retry
+    composer.setDraftMode("work-mac", "sess-A", "steer");
+    const retried = await composer.retryInput("work-mac", "sess-A");
+    expect(retried).toMatchObject({ commandId: "cmd-4", mode: "steer", replayed: true });
+    expect(composer.getDraft("work-mac", "sess-A")).toMatchObject({
+      mode: "steer",
+      text: "",
+      uploads: [],
+      pendingSubmission: null,
+      outcomeUncertain: false,
+    });
+    expect(calls[3]).toEqual({
+      sessionId: "sess-A",
+      commandId: "cmd-4",
+      mode: "steer",
+      text: "Next message",
+    });
+  });
+
   it("drops late upload and submit responses after session deletion and preserves new uploads on late submit confirmation", async () => {
-    let resolveSubmit!: (res: Schemas["SubmitInputResponse"]) => void;
+    let resolveSubmit!: (res: Awaited<ReturnType<ZavodApi["submitInput"]>>) => void;
     let rejectUpload!: (err: unknown) => void;
     let resolveNewUpload!: (res: Schemas["AttachmentRef"]) => void;
 
@@ -1221,7 +1326,6 @@ describe("ComposerStore idempotency & dialog addressing", () => {
       accepted: true,
       replayed: false,
       deliveryState: "delivered",
-      seq: 1,
     });
     rejectUpload(new ApiError(502, "peer_outcome_uncertain", "Tunnel dropped"));
     await Promise.all([pendingSubmit, pendingUpload]);
@@ -1243,7 +1347,6 @@ describe("ComposerStore idempotency & dialog addressing", () => {
       accepted: true,
       replayed: false,
       deliveryState: "delivered",
-      seq: 2,
     });
     await submitKeep;
 

@@ -1,5 +1,6 @@
 import { ApiError } from "./api.js";
 import type {
+  FirstSendPersistedUploadRecord,
   FirstSendPersistedUploadState,
   FirstSendRecoveryRecord,
 } from "./firstSendRecoveryStorage.js";
@@ -13,6 +14,21 @@ import type {
   FirstSendInputState,
   FirstSendIssue,
 } from "./firstSendState.js";
+
+export const INTEGRITY_CONFLICT_MESSAGE =
+  "Проверка файла на машине не пройдена. Копия могла остаться в сессии. Уберите вложение или загрузите файл заново.";
+
+export const LEGACY_UNCERTAIN_MESSAGE =
+  "Ответ на загрузку не получен, а эта машина не проверяет статус файла. Копия могла остаться в сессии. Уберите вложение или загрузите файл заново.";
+
+export const RECOVERY_DOWNGRADED_UPLOAD_REASON =
+  "Эта машина больше не поддерживает проверку загрузки по ID. Повтор через обычную загрузку заблокирован, чтобы не создать дубликат. Дождитесь возврата поддержки, уберите вложение или начните заново.";
+
+export const REATTACHED_RECONCILE_MESSAGE =
+  "Сверка не проверяет содержимое повторно выбранного файла. Нажмите «Продолжить в сессии» для проверки или уберите вложение (копия может остаться в сессии).";
+
+export const REATTACHED_RELOAD_MESSAGE =
+  "Содержимое повторно выбранного файла не подтверждено на машине. Выберите файл заново и нажмите «Продолжить в сессии» для проверки или уберите вложение (копия может остаться в сессии).";
 
 /**
  * Classifies errors into concise Russian diagnostics without exposing raw server
@@ -46,8 +62,7 @@ export function classifyFirstSendError(
 
   let message: string;
   if (isIntegrityConflict) {
-    message =
-      "Проверка файла на машине не пройдена. Копия могла остаться в сессии. Уберите вложение или загрузите файл заново.";
+    message = INTEGRITY_CONFLICT_MESSAGE;
   } else if (apiErr.isNodeOffline) {
     message = isWrite
       ? supportsRecovery
@@ -65,7 +80,7 @@ export function classifyFirstSendError(
   } else if (isUncertain) {
     message =
       context === "upload" && !supportsRecovery
-        ? "Ответ на загрузку не получен, а эта машина не проверяет статус файла. Копия могла остаться в сессии. Уберите вложение или загрузите файл заново."
+        ? LEGACY_UNCERTAIN_MESSAGE
         : supportsRecovery
           ? "Ответ не получен, результат неизвестен. Нажмите «Сверить» перед повтором."
           : "Ответ не получен, результат неизвестен. Проверьте сессии перед новым действием.";
@@ -117,25 +132,70 @@ export function classifyFirstSendError(
   };
 }
 
+function hydrateUploadRecord(
+  upload: FirstSendPersistedUploadRecord,
+  supportsRecovery: boolean,
+): FirstSendFile {
+  const base = { attachmentId: upload.attachmentId, file: null, ref: null };
+  switch (upload.state) {
+    case "removed":
+      return { ...base, status: "removed", issue: null };
+    case "accepted":
+      return { ...base, status: "accepted", issue: null };
+    case "integrity_conflict":
+      return {
+        ...base,
+        status: "integrity_conflict",
+        issue: { code: "conflict", message: INTEGRITY_CONFLICT_MESSAGE },
+      };
+    case "reattached_uncertain":
+      return supportsRecovery
+        ? {
+            ...base,
+            status: "uncertain",
+            reattached: true,
+            issue: { code: "policy", message: REATTACHED_RELOAD_MESSAGE },
+          }
+        : {
+            ...base,
+            status: "legacy_uncertain",
+            issue: { code: "peer_outcome_uncertain", message: LEGACY_UNCERTAIN_MESSAGE },
+          };
+    case "uncertain":
+      return supportsRecovery
+        ? { ...base, status: "uncertain", issue: null }
+        : {
+            ...base,
+            status: "legacy_uncertain",
+            issue: { code: "peer_outcome_uncertain", message: LEGACY_UNCERTAIN_MESSAGE },
+          };
+    case "pending":
+      return { ...base, status: "missing_after_reload", issue: null };
+  }
+}
+
+function toPersistedUploadState(item: FirstSendFile): FirstSendPersistedUploadState {
+  if (item.status === "removed") return "removed";
+  if (item.status === "accepted") return "accepted";
+  if (item.status === "integrity_conflict") return "integrity_conflict";
+  if (
+    item.status === "uploading" ||
+    item.status === "uncertain" ||
+    item.status === "legacy_uncertain"
+  ) {
+    return item.reattached ? "reattached_uncertain" : "uncertain";
+  }
+  return "pending";
+}
+
 export function hydrateFromRecoveryRecord(record: FirstSendRecoveryRecord): {
   readonly files: FirstSendFile[];
   readonly attempt: FirstSendAttempt;
   readonly notice: string;
 } {
-  const files: FirstSendFile[] = record.uploads.map((upload) => ({
-    attachmentId: upload.attachmentId,
-    file: null,
-    ref: null,
-    status:
-      upload.state === "removed"
-        ? "removed"
-        : upload.state === "accepted"
-          ? "accepted"
-          : upload.state === "uncertain"
-            ? "uncertain"
-            : "missing_after_reload",
-    issue: null,
-  }));
+  const files: FirstSendFile[] = record.uploads.map((upload) =>
+    hydrateUploadRecord(upload, record.supportsRecovery),
+  );
 
   const input: FirstSendInputState =
     record.inputCommandId === null
@@ -190,24 +250,10 @@ export function buildRecoveryRecord(
   attempt: FirstSendAttempt,
   files: readonly FirstSendFile[],
 ): FirstSendRecoveryRecord {
-  const uploads = files.map((item) => {
-    let state: FirstSendPersistedUploadState;
-    if (item.status === "removed") {
-      state = "removed";
-    } else if (item.status === "accepted") {
-      state = "accepted";
-    } else if (
-      item.status === "uploading" ||
-      item.status === "uncertain" ||
-      item.status === "legacy_uncertain" ||
-      item.status === "integrity_conflict"
-    ) {
-      state = "uncertain";
-    } else {
-      state = "pending";
-    }
-    return { attachmentId: item.attachmentId, state };
-  });
+  const uploads = files.map((item) => ({
+    attachmentId: item.attachmentId,
+    state: toPersistedUploadState(item),
+  }));
 
   const inputCommandId =
     attempt.input.kind === "uncertain" ||
@@ -235,9 +281,11 @@ export function buildRecoveryRecord(
 export function findContinuationBlocker(
   attempt: FirstSendAttempt,
   files: readonly FirstSendFile[],
+  targetNodeSupportsRecovery = attempt.supportsRecovery,
 ): string | null {
+  const canUseRecovery = attempt.supportsRecovery && targetNodeSupportsRecovery;
   if (attempt.sessionId === null && attempt.createRequest === null) {
-    return attempt.supportsRecovery
+    return canUseRecovery
       ? "Параметры запуска не сохранились после перезагрузки. Нажмите «Сверить» или начните заново."
       : "Параметры запуска не сохранились после перезагрузки. Проверьте существующие сессии или начните заново.";
   }
@@ -245,12 +293,12 @@ export function findContinuationBlocker(
     attempt.input.kind === "accepted" &&
     attempt.input.deliveryState !== "not_sent"
   ) {
-    return attempt.supportsRecovery
+    return canUseRecovery
       ? "Сообщение уже принято машиной. Нажмите «Сверить» или откройте сессию."
       : "Сообщение уже принято машиной. Откройте сессию для проверки доставки.";
   }
   if (attempt.input.kind === "uncertain" && attempt.input.pending === null) {
-    return attempt.supportsRecovery
+    return canUseRecovery
       ? "Исход отправки неизвестен, а исходный текст не сохранился. Нажмите «Сверить» или введите текст заново."
       : "Исход отправки неизвестен, а исходный текст не сохранился. Откройте сессию и проверьте переписку.";
   }
@@ -258,21 +306,25 @@ export function findContinuationBlocker(
     if (item.status === "removed") continue;
     if (item.status === "accepted") {
       if (item.ref === null) {
-        return "Не загружены данные уже принятого файла. Нажмите «Сверить».";
+        return canUseRecovery
+          ? "Не загружены данные уже принятого файла. Нажмите «Сверить»."
+          : "Машина сейчас не поддерживает сверку ранее принятого файла. Дождитесь возврата поддержки, уберите вложение или начните заново.";
       }
       continue;
     }
     if (item.status === "integrity_conflict") {
-      return (
-        item.issue?.message ??
-        "Проверка файла не пройдена. Уберите вложение или загрузите файл заново."
-      );
+      return item.issue?.message ?? INTEGRITY_CONFLICT_MESSAGE;
     }
     if (item.status === "legacy_uncertain") {
       return "Статус загрузки файла неизвестен, машина не поддерживает сверку. Уберите вложение или загрузите файл заново.";
     }
+    if (attempt.supportsRecovery && !canUseRecovery) {
+      return RECOVERY_DOWNGRADED_UPLOAD_REASON;
+    }
     if (item.status === "uncertain" && item.file === null) {
-      return "Локальный файл незавершённой загрузки потерян после перезагрузки. Нажмите «Сверить», прикрепите тот же файл или уберите вложение.";
+      return item.reattached
+        ? REATTACHED_RELOAD_MESSAGE
+        : "Локальный файл незавершённой загрузки потерян после перезагрузки. Нажмите «Сверить», прикрепите тот же файл или уберите вложение.";
     }
     if (item.status === "missing_after_reload") {
       return "Файл потерян после перезагрузки. Выберите его заново или уберите перед отправкой.";
@@ -296,6 +348,14 @@ export function summarizeReconcileUploads(
   }
   if (active.some((f) => f.status === "integrity_conflict")) {
     return "Сессия найдена, но проверка файла не пройдена. Уберите вложение или загрузите файл заново.";
+  }
+  if (active.some((f) => f.status === "uncertain" && f.reattached)) {
+    const missingFile = active.some(
+      (f) => f.status === "uncertain" && f.reattached && f.file === null,
+    );
+    return missingFile
+      ? "Сессия найдена, но содержимое повторно выбранного файла не проверено. Выберите файл заново и нажмите «Продолжить в сессии», уберите вложение или начните заново."
+      : "Сессия найдена, но содержимое повторно выбранного файла не проверено. Нажмите «Продолжить в сессии» для проверки, уберите вложение или начните заново.";
   }
   if (
     active.some(

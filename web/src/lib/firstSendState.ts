@@ -35,6 +35,12 @@ export interface FirstSendFile {
   readonly ref: AttachmentRef | null;
   readonly status: FirstSendFileStatus;
   readonly issue: FirstSendIssue | null;
+  /**
+   * True when `file` was re-selected by the user after reload for an uncertain
+   * upload. GET metadata cannot prove the re-selected bytes match the node copy;
+   * only PUT under the same attachmentId proves parity or surfaces a conflict.
+   */
+  readonly reattached?: boolean;
 }
 
 export interface FirstSendDraft {

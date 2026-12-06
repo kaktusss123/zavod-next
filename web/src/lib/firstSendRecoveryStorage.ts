@@ -13,6 +13,8 @@ export interface KeyValueStorage {
 export type FirstSendPersistedUploadState =
   | "pending"
   | "uncertain"
+  | "reattached_uncertain"
+  | "integrity_conflict"
   | "accepted"
   | "removed";
 
@@ -46,6 +48,8 @@ const VALID_UPLOAD_STATES: ReadonlySet<string> =
   new Set<FirstSendPersistedUploadState>([
     "pending",
     "uncertain",
+    "reattached_uncertain",
+    "integrity_conflict",
     "accepted",
     "removed",
   ]);
@@ -147,7 +151,13 @@ export function parseFirstSendRecoveryRecord(
       return null;
     }
     const state = item.state as FirstSendPersistedUploadState;
-    if (sessionId === null && (state === "accepted" || state === "uncertain")) {
+    if (
+      sessionId === null &&
+      (state === "accepted" ||
+        state === "uncertain" ||
+        state === "reattached_uncertain" ||
+        state === "integrity_conflict")
+    ) {
       return null;
     }
     if (seenUploadIds.has(item.attachmentId)) return null;

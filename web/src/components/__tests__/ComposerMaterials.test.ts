@@ -356,7 +356,6 @@ describe("Composer materials (+, @, keyboard, paste/drop, preview, session uploa
       accepted: true,
       replayed: false,
       deliveryState: "delivered",
-      seq: 5,
     }));
 
     const stores = createTestStores({
@@ -455,5 +454,108 @@ describe("Composer materials (+, @, keyboard, paste/drop, preview, session uploa
     expect(legacyButtons).not.toContain("Повторить");
     expect(legacyButtons).toContain("Загрузить заново");
     expect(legacyButtons).toContain("Убрать");
+  });
+
+  it("blocks uncertain PUT retry on recovery downgrade and restores controls", async () => {
+    const putSessionUpload = vi
+      .fn<ZavodApi["putSessionUpload"]>()
+      .mockRejectedValueOnce(new ApiError(502, "peer_outcome_uncertain", "Tunnel dropped"));
+    const uploadSessionFile = vi.fn<ZavodApi["uploadSessionFile"]>();
+    const stores = createTestStores({ putSessionUpload, uploadSessionFile });
+    activateSession(stores, [], { id: "sess-down" });
+    await mountApp(stores);
+
+    dispatchDrop(
+      host.querySelector<HTMLElement>('[data-testid="composer-field-box"]')!,
+      [new File(["data"], "report.txt", { type: "text/plain" })],
+    );
+    await flushAll();
+
+    const uploadId = stores.composer.getDraft("node-local", "sess-down").uploads[0].localId;
+    const row = () => host.querySelector<HTMLElement>('[data-testid="session-attachment-row"]')!;
+    const labels = () => Array.from(row().querySelectorAll("button"), (b) => b.textContent?.trim());
+    expect(row().dataset.uploadStatus).toBe("uncertain");
+
+    stores.shell.nodes = {
+      ...stores.shell.nodes,
+      "node-local": { ...stores.shell.nodes["node-local"], supportsFirstSendRecovery: false },
+    };
+    await flushAll();
+    expect(labels()).not.toContain("Сверить");
+    expect(labels()).not.toContain("Повторить");
+    expect(labels()).toContain("Загрузить заново");
+    expect(labels()).toContain("Убрать");
+    expect(row().textContent).toContain("не поддерживает сверку");
+
+    await stores.composer.retryUpload("node-local", "sess-down", uploadId, false);
+    expect(uploadSessionFile).not.toHaveBeenCalled();
+
+    stores.shell.nodes = {
+      ...stores.shell.nodes,
+      "node-local": { ...stores.shell.nodes["node-local"], supportsFirstSendRecovery: true },
+    };
+    await flushAll();
+    expect(labels()).toContain("Сверить");
+    expect(labels()).toContain("Повторить");
+  });
+
+  it("guards in-flight removal, warns on uncertain copy, and isolates late reconcile", async () => {
+    let rejectUpload!: (err: unknown) => void;
+    let resolveReconcile!: (ref: AttachmentRef) => void;
+    const putSessionUpload = vi.fn<ZavodApi["putSessionUpload"]>(
+      () => new Promise<AttachmentRef>((_r, reject) => { rejectUpload = reject; }),
+    );
+    const getSessionUpload = vi.fn<ZavodApi["getSessionUpload"]>(
+      () => new Promise<AttachmentRef>((resolve) => { resolveReconcile = resolve; }),
+    );
+    const stores = createTestStores({ putSessionUpload, getSessionUpload });
+    activateSession(stores, [], { id: "sess-A" });
+    await mountApp(stores);
+
+    dispatchDrop(
+      host.querySelector<HTMLElement>('[data-testid="composer-field-box"]')!,
+      [new File(["data"], "inflight.txt", { type: "text/plain" })],
+    );
+    await flushAll();
+
+    const uploadId = stores.composer.getDraft("node-local", "sess-A").uploads[0].localId;
+    const row = () => host.querySelector<HTMLElement>('[data-testid="session-attachment-row"]')!;
+    const removeBtn = () =>
+      host.querySelector<HTMLButtonElement>('button[aria-label="Remove attachment inflight.txt"]')!;
+    const rowBtn = (text: string) =>
+      Array.from(row().querySelectorAll<HTMLButtonElement>("button")).find(
+        (b) => b.textContent?.trim() === text,
+      )!;
+
+    expect(removeBtn().disabled).toBe(true);
+    stores.composer.removeUpload("node-local", "sess-A", uploadId);
+    await flushAll();
+    expect(stores.composer.getDraft("node-local", "sess-A").uploads).toHaveLength(1);
+
+    rejectUpload(new ApiError(502, "peer_outcome_uncertain", "Tunnel dropped"));
+    await flushAll();
+    expect(row().dataset.uploadStatus).toBe("uncertain");
+    expect(row().textContent).toContain("Копия файла могла остаться в сессии");
+
+    rowBtn("Сверить").click();
+    await flushAll();
+    expect(rowBtn("Убрать").disabled).toBe(true);
+    stores.composer.removeUpload("node-local", "sess-A", uploadId);
+    expect(stores.composer.getDraft("node-local", "sess-A").uploads).toHaveLength(1);
+
+    // Switch to sess-B while reconcile is in-flight; late response updates only sess-A.
+    activateSession(stores, [], { id: "sess-B" });
+    await flushAll();
+    resolveReconcile(makeAttachmentRef(uploadId, "inflight.txt"));
+    await flushAll();
+    expect(stores.composer.getDraft("node-local", "sess-B").uploads).toHaveLength(0);
+    expect(stores.composer.getDraft("node-local", "sess-A").uploads[0].status).toBe("accepted");
+
+    activateSession(stores, [], { id: "sess-A" });
+    await flushAll();
+    expect(removeBtn().disabled).toBe(false);
+    removeBtn().click();
+    await flushAll();
+    expect(stores.composer.getDraft("node-local", "sess-A").uploads).toHaveLength(0);
   });
 });

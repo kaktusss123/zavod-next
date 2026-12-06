@@ -54,19 +54,24 @@ export function hasIncompleteSessionUploads(
 
 export function getIncompleteUploadsBlocker(
   uploads: readonly SessionUploadItem[],
+  nodeSupportsDedup = true,
 ): string | null {
   if (uploads.some((u) => u.status === "uploading" || u.reconciling)) {
     return "Дождитесь завершения загрузки вложений";
   }
-  if (
-    uploads.some(
-      (u) =>
-        u.status === "uncertain" ||
-        u.status === "legacy_uncertain" ||
-        u.status === "integrity_conflict",
-    )
-  ) {
-    return "Сверьте или уберите неподтверждённые вложения";
+  const unconfirmed = uploads.filter(
+    (u) =>
+      u.status === "uncertain" ||
+      u.status === "legacy_uncertain" ||
+      u.status === "integrity_conflict",
+  );
+  if (unconfirmed.length > 0) {
+    const canReconcileAny = unconfirmed.some(
+      (u) => u.status === "uncertain" && u.supportsDedup && nodeSupportsDedup,
+    );
+    return canReconcileAny
+      ? "Сверьте или уберите неподтверждённые вложения"
+      : "Уберите или загрузите заново неподтверждённые вложения";
   }
   if (uploads.some((u) => u.status === "failed")) {
     return "Повторите или уберите вложения с ошибкой";
@@ -83,7 +88,10 @@ export function isSessionUploadProblem(status: SessionUploadStatus): boolean {
   );
 }
 
-export function sessionUploadStatusLabel(item: SessionUploadItem): string {
+export function sessionUploadStatusLabel(
+  item: SessionUploadItem,
+  nodeSupportsDedup = true,
+): string {
   if (item.reconciling) return "Сверка…";
   switch (item.status) {
     case "uploading":
@@ -93,12 +101,33 @@ export function sessionUploadStatusLabel(item: SessionUploadItem): string {
     case "failed":
       return "Ошибка загрузки";
     case "uncertain":
-      return "Статус загрузки неизвестен";
+      return item.supportsDedup && !nodeSupportsDedup
+        ? "Статус неизвестен, сверка сейчас недоступна"
+        : "Статус загрузки неизвестен";
     case "legacy_uncertain":
       return "Статус неизвестен, машина без сверки";
     case "integrity_conflict":
       return "Ошибка проверки файла";
   }
+}
+
+const UNCERTAIN_COPY_WARNING = "Копия файла могла остаться в сессии.";
+const LEGACY_UPLOAD_UNCERTAIN_ERROR =
+  "Ответ на загрузку не получен, а эта машина не проверяет статус файла. Уберите вложение или загрузите файл заново.";
+
+export function resolveSessionUploadError(
+  item: SessionUploadItem,
+  nodeSupportsDedup = true,
+): string | null {
+  if (item.status === "uncertain" && item.supportsDedup && !nodeSupportsDedup) {
+    return `Эта машина сейчас не поддерживает сверку. Повтор тем же ключом недоступен. ${UNCERTAIN_COPY_WARNING} Дождитесь возврата поддержки, загрузите файл заново или уберите вложение.`;
+  }
+  if (item.status === "uncertain" || item.status === "legacy_uncertain") {
+    return item.error
+      ? `${item.error} ${UNCERTAIN_COPY_WARNING}`
+      : `Статус загрузки неизвестен. ${UNCERTAIN_COPY_WARNING}`;
+  }
+  return item.error;
 }
 
 export function getAcceptedAttachments(
@@ -154,6 +183,10 @@ export async function executeSessionFileUpload(
       resolved === "legacy_uncertain"
         ? resolved
         : "failed";
+    const baseMessage =
+      status === "legacy_uncertain"
+        ? LEGACY_UPLOAD_UNCERTAIN_ERROR
+        : classified.issue.message;
     const detail =
       err instanceof ApiError &&
       err.code === "payload_too_large" &&
@@ -163,7 +196,7 @@ export async function executeSessionFileUpload(
     return {
       ok: false,
       status,
-      error: `${classified.issue.message}${detail}`,
+      error: `${baseMessage}${detail}`,
     };
   }
 }

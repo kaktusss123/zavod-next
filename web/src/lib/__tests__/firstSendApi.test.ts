@@ -5,6 +5,10 @@ import {
   createZavodApi,
   supportsFirstSendRecovery,
 } from "../api.js";
+import {
+  validateCreateSessionResponse,
+  validateSubmitInputResponse,
+} from "../firstSendApi.js";
 
 function makeAttachment(id: string): AttachmentRef {
   return {
@@ -217,5 +221,64 @@ describe("First-send recovery API client", () => {
       isConflict: true,
       isUncertain: false,
     } satisfies Partial<ApiError>);
+  });
+
+  it("returns narrow validated projections without leaking unvalidated fields and validates legacy POST upload", async () => {
+    const created = validateCreateSessionResponse(
+      {
+        commandId: "cmd-1",
+        created: true,
+        session: { id: "sess-1", status: 12345, extraField: "unvalidated" },
+        unexpectedRoot: true,
+      },
+      "cmd-1",
+    );
+    expect(created).toEqual({
+      ok: true,
+      value: { commandId: "cmd-1", created: true, session: { id: "sess-1" } },
+    });
+
+    const submitted = validateSubmitInputResponse(
+      {
+        commandId: "in-1",
+        mode: "send",
+        accepted: true,
+        replayed: false,
+        deliveryAttemptId: "del-1",
+        deliveryState: "delivered",
+        seq: 7,
+        queuedMessage: { corrupted: true },
+      },
+      "in-1",
+      "send",
+    );
+    expect(submitted).toEqual({
+      ok: true,
+      value: {
+        commandId: "in-1",
+        mode: "send",
+        accepted: true,
+        replayed: false,
+        deliveryAttemptId: "del-1",
+        deliveryState: "delivered",
+      },
+    });
+
+    const uploadFetch = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(Response.json({ id: "up-post" }))
+      .mockResolvedValueOnce(new Response("not-json", { status: 200 }));
+    const api = createZavodApi(
+      createApiClient({ baseUrl: "https://hub.example" }),
+      "https://hub.example",
+      uploadFetch,
+    );
+    const file = new File(["ok"], "notes.txt", { type: "text/plain" });
+    await expect(
+      api.uploadSessionFile("work-mac", "sess-1", file),
+    ).rejects.toMatchObject({ code: "invalid_response", isUncertain: true });
+    await expect(
+      api.uploadSessionFile("work-mac", "sess-1", file),
+    ).rejects.toMatchObject({ code: "invalid_response", isUncertain: true });
   });
 });

@@ -1,7 +1,7 @@
 import { mount, unmount } from "svelte";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import App from "../../App.svelte";
-import type { ZavodApi } from "../../lib/api.js";
+import { ApiError, type ZavodApi } from "../../lib/api.js";
 import { LayoutStore } from "../../stores/layout.svelte.js";
 import {
   activateSession,
@@ -207,7 +207,6 @@ describe("Composer slash commands, mid-token triggers, keyboard rules, single bu
       accepted: true,
       replayed: false,
       deliveryState: "delivered",
-      seq: 10,
     }));
     const stopSession = vi.fn<ZavodApi["stopSession"]>(async () => ({ ok: true }));
     const stores = createTestStores({ submitInput, stopSession });
@@ -436,7 +435,6 @@ describe("Composer slash commands, mid-token triggers, keyboard rules, single bu
       accepted: true,
       replayed: false,
       deliveryState: "delivered",
-      seq: 20,
     }));
     const stopSession = vi.fn<ZavodApi["stopSession"]>(async () => ({ ok: true }));
     const stores = createTestStores({ submitInput, stopSession });
@@ -559,6 +557,81 @@ describe("Composer slash commands, mid-token triggers, keyboard rules, single bu
         await flushAll();
         expect(document.body.querySelector('[data-testid="composer-actions"]')).toBeNull();
       }
+    } finally {
+      unmount(component);
+    }
+  });
+
+  it("keeps primary Queue after one-shot Cmd+Enter Steer rejection or 502 and retries explicitly with original Steer mode", async () => {
+    const submitInput = vi
+      .fn<ZavodApi["submitInput"]>()
+      .mockRejectedValueOnce(new ApiError(409, "conflict", "Steer rejected"))
+      .mockRejectedValueOnce(new ApiError(502, "peer_outcome_uncertain", "Tunnel dropped"))
+      .mockImplementationOnce(async (_n, _s, commandId, body) => ({
+        commandId,
+        mode: body.mode,
+        accepted: true,
+        replayed: true,
+        deliveryState: "delivered",
+      }));
+    const stores = createTestStores({ submitInput });
+    activateSession(stores, [], { status: "running" });
+    const layout = new LayoutStore({ viewportWidth: 1365, storage: null });
+    setPointerMedia("desktop");
+
+    const component = mount(App, {
+      target: host,
+      props: { stores, layout, autoStart: false },
+    });
+
+    try {
+      await flushAll();
+      const textarea = host.querySelector<HTMLTextAreaElement>(
+        'textarea[aria-label="Message to agent"]',
+      )!;
+      const primaryBtn = () =>
+        host.querySelector<HTMLButtonElement>('[data-testid="composer-send"]')!;
+
+      textarea.focus();
+      textarea.value = "Urgent steer";
+      textarea.dispatchEvent(new Event("input", { bubbles: true }));
+      await flushAll();
+      expect(primaryBtn().dataset.action).toBe("queue");
+
+      // Server rejection on Cmd+Enter steer keeps primary button as Queue
+      textarea.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Enter", metaKey: true, bubbles: true, cancelable: true }),
+      );
+      await flushAll();
+      expect(submitInput).toHaveBeenCalledTimes(1);
+      expect(submitInput.mock.calls[0][3].mode).toBe("steer");
+      expect(primaryBtn().dataset.action).toBe("queue");
+
+      // 502 uncertain on Cmd+Enter steer keeps primary as Queue, shows unchanged pending STEER alert,
+      // and explicit Retry (same ID) resends with the original commandId and mode="steer"
+      textarea.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Enter", metaKey: true, bubbles: true, cancelable: true }),
+      );
+      await flushAll();
+      expect(primaryBtn().dataset.action).toBe("queue");
+      expect(primaryBtn().getAttribute("aria-disabled")).toBe("true");
+      primaryBtn().click();
+      await flushAll();
+      expect(submitInput).toHaveBeenCalledTimes(2);
+      const alert = host.querySelector<HTMLElement>('[role="alert"]')!;
+      expect(alert.textContent).toContain("steer");
+      expect(alert.textContent).toContain("Retry with the same command ID");
+      expect(alert.textContent).not.toContain("keeps your edits");
+
+      const retryBtn = Array.from(alert.querySelectorAll<HTMLButtonElement>("button")).find((b) =>
+        b.textContent?.includes("Retry (same ID)"),
+      )!;
+      retryBtn.click();
+      await flushAll();
+      expect(submitInput).toHaveBeenCalledTimes(3);
+      expect(submitInput.mock.calls[2][2]).toBe(submitInput.mock.calls[1][2]);
+      expect(submitInput.mock.calls[2][3]).toEqual({ mode: "steer", text: "Urgent steer" });
+      expect(textarea.value).toBe("");
     } finally {
       unmount(component);
     }

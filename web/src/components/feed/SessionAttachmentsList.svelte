@@ -2,6 +2,7 @@
   import { formatFileSize } from "../../lib/attachmentPreview.js";
   import {
     isSessionUploadProblem,
+    resolveSessionUploadError,
     sessionUploadStatusLabel,
     type SessionUploadItem,
   } from "../../lib/sessionUploads.js";
@@ -38,8 +39,10 @@
     {#each uploads as item (item.localId)}
       {@const hasProblem = isSessionUploadProblem(item.status)}
       {@const canDedup = item.supportsDedup && nodeSupportsDedup}
+      {@const inFlight = item.status === "uploading" || item.reconciling}
       {@const sizeText = item.sizeBytes > 0 ? formatFileSize(item.sizeBytes) : ""}
-      {@const statusText = sessionUploadStatusLabel(item)}
+      {@const statusText = sessionUploadStatusLabel(item, nodeSupportsDedup)}
+      {@const effectiveError = resolveSessionUploadError(item, nodeSupportsDedup)}
       <div
         data-testid="session-attachment-row"
         data-upload-status={item.status}
@@ -160,7 +163,7 @@
               >
                 Повторить
               </Button>
-            {:else if (item.status === "legacy_uncertain" || item.status === "integrity_conflict") && item.file}
+            {:else if (item.status === "legacy_uncertain" || item.status === "integrity_conflict" || (item.status === "uncertain" && !canDedup)) && item.file}
               <Button
                 variant="secondary"
                 size="xs"
@@ -177,7 +180,7 @@
                 variant="ghost"
                 size="xs"
                 class={isPhone ? "min-h-[44px] px-3" : ""}
-                disabled={item.reconciling}
+                disabled={inFlight}
                 onclick={() => onRemove(item.localId)}
               >
                 Убрать
@@ -185,8 +188,9 @@
             {:else}
               <button
                 type="button"
+                disabled={inFlight}
                 onclick={() => onRemove(item.localId)}
-                class="inline-flex shrink-0 items-center justify-center rounded-md text-text-secondary hover:bg-bg-hover hover:text-status-danger cursor-pointer {isPhone
+                class="inline-flex shrink-0 items-center justify-center rounded-md text-text-secondary hover:bg-bg-hover hover:text-status-danger disabled:cursor-not-allowed disabled:opacity-45 cursor-pointer {isPhone
                   ? 'h-11 w-11'
                   : 'h-6 w-6 text-text-muted'}"
                 aria-label="Remove attachment {item.name}"
@@ -197,9 +201,9 @@
           </div>
         </div>
 
-        {#if item.error}
+        {#if effectiveError}
           <p role="alert" class="mt-1 pl-5 text-[12px] leading-snug text-status-danger">
-            {item.error}
+            {effectiveError}
           </p>
         {/if}
       </div>

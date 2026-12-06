@@ -15,6 +15,10 @@ import {
   classifyFirstSendError,
   findContinuationBlocker,
   hydrateFromRecoveryRecord,
+  INTEGRITY_CONFLICT_MESSAGE,
+  REATTACHED_RECONCILE_MESSAGE,
+  REATTACHED_RELOAD_MESSAGE,
+  RECOVERY_DOWNGRADED_UPLOAD_REASON,
   resolveUploadFailureStatus,
   shouldPreserveLocalDraftOnDelivery,
   summarizeReconcileUploads,
@@ -53,6 +57,10 @@ const CORRUPTED_STORAGE_NOTICE =
   "Повреждённая запись восстановления очищена. Проверьте существующие сессии перед новым запуском.";
 const LEGACY_NODE_NOTICE =
   "Эта машина не поддерживает проверку статуса после обрыва. Загрузка файлов идёт без сверки.";
+const LEGACY_ATTEMPT_UPGRADED_NOTICE =
+  "Эта попытка начата до появления сверки на машине, поэтому проверка статуса для неё недоступна. Завершите её без сверки или начните заново.";
+const RECOVERY_DOWNGRADED_NOTICE =
+  "Эта машина временно не поддерживает проверку статуса после обрыва. Повтор загрузки заблокирован до возврата поддержки.";
 const DISCONNECTED_REASON =
   "Нет связи с сервером. Текст остался в этой вкладке, повторите после восстановления связи.";
 
@@ -140,12 +148,7 @@ export class FirstSendStore {
   });
 
   targetNodeSupportsRecovery = $derived.by<boolean>(() => {
-    if (this.attempt) {
-      return (
-        this.attempt.supportsRecovery &&
-        supportsFirstSendRecovery(this.getNode(this.attempt.nodeId))
-      );
-    }
+    if (this.attempt) return this.canUseRecoveryNow(this.attempt);
     return this.draft.nodeId
       ? supportsFirstSendRecovery(this.getNode(this.draft.nodeId))
       : false;
@@ -153,10 +156,14 @@ export class FirstSendStore {
 
   legacyNodeLimitationNotice = $derived.by<string | null>(() => {
     const nodeId = this.attempt?.nodeId ?? this.draft.nodeId;
-    if (this.attempt && !this.attempt.supportsRecovery) return LEGACY_NODE_NOTICE;
-    if (!nodeId) return null;
-    const node = this.getNode(nodeId);
-    return node && !supportsFirstSendRecovery(node) ? LEGACY_NODE_NOTICE : null;
+    const node = nodeId ? this.getNode(nodeId) : undefined;
+    if (this.attempt && !this.attempt.supportsRecovery) {
+      return node && supportsFirstSendRecovery(node)
+        ? LEGACY_ATTEMPT_UPGRADED_NOTICE
+        : LEGACY_NODE_NOTICE;
+    }
+    if (!node || supportsFirstSendRecovery(node)) return null;
+    return this.attempt?.supportsRecovery ? RECOVERY_DOWNGRADED_NOTICE : LEGACY_NODE_NOTICE;
   });
 
   canReconcile = $derived(
@@ -316,7 +323,13 @@ export class FirstSendStore {
     if (this.busy || this.isInputFrozen) return false;
     const item = this.files.find((f) => f.attachmentId === attachmentId);
     if (!item || !requiresExplicitRemoval(item)) return false;
-    this.updateFile(attachmentId, { status: "removed", file: null, ref: null, issue: null });
+    this.updateFile(attachmentId, {
+      status: "removed",
+      file: null,
+      ref: null,
+      reattached: false,
+      issue: null,
+    });
     if (this.attempt) this.tryPersistAttempt();
     return true;
   }
@@ -332,10 +345,18 @@ export class FirstSendStore {
   }
 
   reattachFileForRetry(attachmentId: string, file: File): boolean {
-    if (this.busy || this.isInputFrozen || !this.targetNodeSupportsRecovery) return false;
+    if (
+      this.busy ||
+      this.isInputFrozen ||
+      !this.attempt ||
+      !this.canUseRecoveryNow(this.attempt)
+    ) {
+      return false;
+    }
     const item = this.files.find((f) => f.attachmentId === attachmentId);
     if (!item || item.status !== "uncertain" || item.file !== null) return false;
-    this.updateFile(attachmentId, { file, issue: null });
+    this.updateFile(attachmentId, { file, ref: null, reattached: true, issue: null });
+    this.tryPersistAttempt();
     return true;
   }
 
@@ -410,7 +431,7 @@ export class FirstSendStore {
     if (!cur) return { kind: "invalid", reason: "Нет активной попытки запуска." };
     const targetError = this.checkTargetOnline(cur.nodeId);
     if (targetError) return this.needsAction(targetError, cur.sessionId);
-    const blocker = findContinuationBlocker(cur, this.files);
+    const blocker = findContinuationBlocker(cur, this.files, this.canUseRecoveryNow(cur));
     if (blocker) return this.needsAction(blocker, cur.sessionId);
 
     return this.runActivity("submitting", async (epoch) => {
@@ -453,7 +474,12 @@ export class FirstSendStore {
     if (!cur) return { kind: "invalid", reason: "Нет активной попытки для сверки." };
     const targetError = this.checkTargetOnline(cur.nodeId);
     if (targetError) return this.needsAction(targetError, cur.sessionId);
-    if (!this.targetNodeSupportsRecovery) return this.needsAction(LEGACY_NODE_NOTICE, cur.sessionId);
+    if (!this.canUseRecoveryNow(cur)) {
+      return this.needsAction(
+        cur.supportsRecovery ? RECOVERY_DOWNGRADED_NOTICE : LEGACY_NODE_NOTICE,
+        cur.sessionId,
+      );
+    }
 
     return this.runActivity("reconciling", async (epoch) => {
       if (!this.isActive(epoch)) return { kind: "aborted" };
@@ -595,6 +621,13 @@ export class FirstSendStore {
     this.recoveryNotice = hydrated.notice;
   }
 
+  private canUseRecoveryNow(attempt: FirstSendAttempt): boolean {
+    return (
+      attempt.supportsRecovery &&
+      supportsFirstSendRecovery(this.getNode(attempt.nodeId))
+    );
+  }
+
   private selectedCapability(): Capabilities | undefined {
     const node = this.draft.nodeId ? this.getNode(this.draft.nodeId) : undefined;
     return node?.capabilities.find((c) => c.harness === this.draft.harness);
@@ -724,10 +757,23 @@ export class FirstSendStore {
     const cur = this.attempt;
     if (!cur?.sessionId) return null;
     const sessionId = cur.sessionId;
-    const usePut = cur.supportsRecovery && supportsFirstSendRecovery(this.getNode(cur.nodeId));
 
     for (const item of this.files) {
       if (item.status === "removed" || item.status === "accepted") continue;
+      if (item.status === "integrity_conflict") {
+        return this.needsAction(item.issue?.message ?? INTEGRITY_CONFLICT_MESSAGE, sessionId);
+      }
+      if (item.status === "legacy_uncertain") {
+        return this.needsAction(
+          "Статус загрузки файла неизвестен, машина не поддерживает сверку. Уберите вложение или загрузите файл заново.",
+          sessionId,
+        );
+      }
+      // Never downgrade an idempotent PUT attempt to POST, including mid-list capability changes.
+      if (cur.supportsRecovery && !this.canUseRecoveryNow(cur)) {
+        return this.needsAction(RECOVERY_DOWNGRADED_UPLOAD_REASON, sessionId);
+      }
+      const usePut = cur.supportsRecovery;
       if (!item.file) return this.needsAction("Отсутствует локальный файл для загрузки.", sessionId);
       const prevStatus = item.status;
       this.updateFile(item.attachmentId, { status: "uploading", issue: null });
@@ -746,13 +792,23 @@ export class FirstSendStore {
         if (!isNonEmptyString(ref?.id) || (usePut && ref.id !== item.attachmentId)) {
           throw new ApiError(200, "invalid_response", "Mismatched attachmentId");
         }
-        this.updateFile(item.attachmentId, { status: "accepted", ref, issue: null });
+        this.updateFile(item.attachmentId, {
+          status: "accepted",
+          ref,
+          reattached: false,
+          issue: null,
+        });
         this.tryPersistAttempt();
       } catch (err) {
         if (!this.isActive(epoch)) return { kind: "aborted" };
         const classified = classifyFirstSendError(err, "upload", usePut);
         const nextStatus = resolveUploadFailureStatus(prevStatus, classified, usePut);
-        this.updateFile(item.attachmentId, { status: nextStatus, issue: classified.issue });
+        this.updateFile(item.attachmentId, {
+          status: nextStatus,
+          ref: null,
+          ...(nextStatus === "integrity_conflict" ? { reattached: false } : {}),
+          issue: classified.issue,
+        });
         this.tryPersistAttempt();
         return this.needsAction(classified.issue.message, sessionId);
       }
@@ -848,20 +904,44 @@ export class FirstSendStore {
     sessionId: string,
   ): Promise<boolean> {
     for (const item of this.files) {
-      if (item.status === "removed") continue;
+      if (item.status === "removed" || item.status === "integrity_conflict") continue;
+      if (item.reattached) {
+        // GET metadata cannot prove re-selected bytes match the remote file, even after
+        // reload when the local File handle is gone. Skip the useless GET and require PUT.
+        this.updateFile(item.attachmentId, {
+          status: "uncertain",
+          ref: null,
+          issue: {
+            code: "policy",
+            message:
+              item.file !== null ? REATTACHED_RECONCILE_MESSAGE : REATTACHED_RELOAD_MESSAGE,
+          },
+        });
+        continue;
+      }
       try {
         const ref = await this.api.getSessionUpload(nodeId, sessionId, item.attachmentId);
         if (!this.isActive(epoch)) return true;
         if (ref.id !== item.attachmentId || !isNonEmptyString(ref.name)) {
           throw new ApiError(200, "invalid_response", "Mismatched attachmentId");
         }
-        this.updateFile(item.attachmentId, { status: "accepted", ref, issue: null });
+        this.updateFile(item.attachmentId, {
+          status: "accepted",
+          ref,
+          reattached: false,
+          issue: null,
+        });
         this.tryPersistAttempt();
       } catch (err) {
         if (!this.isActive(epoch)) return true;
         const classified = classifyFirstSendError(err, "upload_reconcile", true);
         if (classified.isIntegrityConflict) {
-          this.updateFile(item.attachmentId, { status: "integrity_conflict", ref: null, issue: classified.issue });
+          this.updateFile(item.attachmentId, {
+            status: "integrity_conflict",
+            ref: null,
+            reattached: false,
+            issue: classified.issue,
+          });
           this.tryPersistAttempt();
         } else if (classified.isNotFound) {
           this.updateFile(item.attachmentId, {

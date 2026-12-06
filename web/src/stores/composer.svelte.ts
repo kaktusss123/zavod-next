@@ -1,5 +1,10 @@
 import type { AttachmentRef, Schemas } from "../gen/client.js";
-import { ApiError, type ApiErrorCode, type ZavodApi } from "../lib/api.js";
+import {
+  ApiError,
+  type ApiErrorCode,
+  type ValidatedSubmitInputResponse,
+  type ZavodApi,
+} from "../lib/api.js";
 import {
   createUploadingItem,
   executeSessionFileUpload,
@@ -82,18 +87,6 @@ function defaultDialogDraft(): DialogDraft {
   };
 }
 
-function buildInputSignature(
-  mode: InputMode,
-  text: string,
-  attachments: readonly AttachmentRef[],
-): string {
-  return JSON.stringify({
-    mode,
-    text,
-    attachments: attachments.map((a) => a.id),
-  });
-}
-
 function freezePendingSubmission(
   commandId: string,
   mode: InputMode,
@@ -111,16 +104,25 @@ function freezePendingSubmission(
   });
 }
 
+export function matchesSubmissionContent(
+  pending: PendingSubmission,
+  text: string,
+  attachments: readonly AttachmentRef[],
+): boolean {
+  return (
+    pending.text === text &&
+    pending.attachments.length === attachments.length &&
+    pending.attachments.every((att, idx) => att.id === attachments[idx]?.id)
+  );
+}
+
 function matchesPendingSubmission(
   pending: PendingSubmission,
   mode: InputMode,
   text: string,
   attachments: readonly AttachmentRef[],
 ): boolean {
-  return (
-    buildInputSignature(pending.mode, pending.text, pending.attachments) ===
-    buildInputSignature(mode, text, attachments)
-  );
+  return pending.mode === mode && matchesSubmissionContent(pending, text, attachments);
 }
 
 function cloneRecord(value: Record<string, unknown>): Record<string, unknown> {
@@ -205,6 +207,10 @@ export class ComposerStore {
     const key = makeSessionKey(nodeId, sessionId);
     const current = this.sessionDrafts[key];
     if (!current) return;
+    const target = current.uploads.find(
+      (u) => u.localId === localId || u.ref?.id === localId,
+    );
+    if (!target || target.status === "uploading" || target.reconciling) return;
     const uploads = current.uploads.filter(
       (u) => u.localId !== localId && u.ref?.id !== localId,
     );
@@ -418,7 +424,7 @@ export class ComposerStore {
     nodeId: string,
     sessionId: string,
     overrideMode?: InputMode,
-  ): Promise<Schemas["SubmitInputResponse"] | null> {
+  ): Promise<ValidatedSubmitInputResponse | null> {
     const key = makeSessionKey(nodeId, sessionId);
     const current = this.sessionDrafts[key] ?? defaultSessionDraft();
     if (current.submitting || hasIncompleteSessionUploads(current.uploads)) {
@@ -442,14 +448,13 @@ export class ComposerStore {
     }
 
     const submission = freezePendingSubmission(this.generateId(), mode, text, attachments);
-    this.sessionDrafts[key] = { ...current, mode };
     return this.sendInput(nodeId, sessionId, submission);
   }
 
   async retryInput(
     nodeId: string,
     sessionId: string,
-  ): Promise<Schemas["SubmitInputResponse"] | null> {
+  ): Promise<ValidatedSubmitInputResponse | null> {
     const current = this.getDraft(nodeId, sessionId);
     if (!current.pendingSubmission || current.submitting) {
       return null;
@@ -462,10 +467,10 @@ export class ComposerStore {
     nodeId: string,
     sessionId: string,
     submission: PendingSubmission,
-  ): Promise<Schemas["SubmitInputResponse"] | null> {
+  ): Promise<ValidatedSubmitInputResponse | null> {
     const key = makeSessionKey(nodeId, sessionId);
     const gen = this.getSessionGeneration(key);
-    const current = this.getDraft(nodeId, sessionId);
+    const current = this.sessionDrafts[key] ?? defaultSessionDraft();
     const wasUncertain = current.outcomeUncertain;
     this.sessionDrafts[key] = {
       ...current,
@@ -489,19 +494,13 @@ export class ComposerStore {
       }
       const latest = this.sessionDrafts[key];
       const latestAttachments = getAcceptedAttachments(latest.uploads);
-      const draftUnchanged =
+      const contentUnchanged =
         !hasIncompleteSessionUploads(latest.uploads) &&
-        matchesPendingSubmission(
-          submission,
-          latest.mode,
-          latest.text,
-          latestAttachments,
-        );
+        matchesSubmissionContent(submission, latest.text, latestAttachments);
       this.sessionDrafts[key] = {
         ...latest,
-        mode: draftUnchanged ? "send" : latest.mode,
-        text: draftUnchanged ? "" : latest.text,
-        uploads: draftUnchanged ? [] : latest.uploads,
+        text: contentUnchanged ? "" : latest.text,
+        uploads: contentUnchanged ? [] : latest.uploads,
         pendingSubmission: null,
         submitting: false,
         error: null,

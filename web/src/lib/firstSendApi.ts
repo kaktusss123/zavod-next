@@ -27,10 +27,32 @@ export function supportsFirstSendRecovery(
   return node?.supportsFirstSendRecovery === true;
 }
 
+export type ValidatedCreateSessionResponse = Readonly<
+  Pick<Schemas["CreateSessionResponse"], "commandId" | "created"> & {
+    readonly session: Readonly<Pick<Schemas["Session"], "id">>;
+  }
+>;
+
+export type ValidatedSubmitInputResponse = Readonly<
+  Pick<
+    Schemas["SubmitInputResponse"],
+    | "commandId"
+    | "mode"
+    | "accepted"
+    | "replayed"
+    | "deliveryAttemptId"
+    | "deliveryState"
+  >
+>;
+
 export function isDeliveryState(
   value: unknown,
 ): value is Schemas["DeliveryState"] {
   return typeof value === "string" && DELIVERY_STATES.has(value);
+}
+
+function isInputMode(value: unknown): value is Schemas["InputMode"] {
+  return typeof value === "string" && INPUT_MODES.has(value);
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -121,7 +143,7 @@ export function validateAttachmentRef(
 export function validateCreateSessionResponse(
   data: unknown,
   expectedCommandId?: string,
-): ValidationResult<Schemas["CreateSessionResponse"]> {
+): ValidationResult<ValidatedCreateSessionResponse> {
   if (
     !isRecord(data) ||
     !isNonEmptyString(data.commandId) ||
@@ -132,20 +154,26 @@ export function validateCreateSessionResponse(
   ) {
     return { ok: false, reason: "Invalid session creation response payload." };
   }
-  return { ok: true, value: data as unknown as Schemas["CreateSessionResponse"] };
+  return {
+    ok: true,
+    value: {
+      commandId: data.commandId,
+      created: data.created,
+      session: { id: data.session.id },
+    },
+  };
 }
 
 export function validateSubmitInputResponse(
   data: unknown,
   expectedCommandId?: string,
   expectedMode?: Schemas["InputMode"],
-): ValidationResult<Schemas["SubmitInputResponse"]> {
+): ValidationResult<ValidatedSubmitInputResponse> {
   if (
     !isRecord(data) ||
     !isNonEmptyString(data.commandId) ||
     (expectedCommandId !== undefined && data.commandId !== expectedCommandId) ||
-    typeof data.mode !== "string" ||
-    !INPUT_MODES.has(data.mode) ||
+    !isInputMode(data.mode) ||
     (expectedMode !== undefined && data.mode !== expectedMode) ||
     typeof data.accepted !== "boolean" ||
     typeof data.replayed !== "boolean"
@@ -161,5 +189,19 @@ export function validateSubmitInputResponse(
   ) {
     return { ok: false, reason: "Invalid deliveryAttemptId in input response." };
   }
-  return { ok: true, value: data as unknown as Schemas["SubmitInputResponse"] };
+  return {
+    ok: true,
+    value: {
+      commandId: data.commandId,
+      mode: data.mode,
+      accepted: data.accepted,
+      replayed: data.replayed,
+      ...(data.deliveryAttemptId !== undefined
+        ? { deliveryAttemptId: data.deliveryAttemptId }
+        : {}),
+      ...(data.deliveryState !== undefined
+        ? { deliveryState: data.deliveryState }
+        : {}),
+    },
+  };
 }

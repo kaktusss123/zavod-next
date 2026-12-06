@@ -19,10 +19,16 @@ import {
   validateInputReceipt,
   validateKnownProjectsResponse,
   validateSubmitInputResponse,
+  type ValidatedCreateSessionResponse,
+  type ValidatedSubmitInputResponse,
   type ValidationResult,
 } from "./firstSendApi.js";
 
-export { supportsFirstSendRecovery };
+export {
+  supportsFirstSendRecovery,
+  type ValidatedCreateSessionResponse,
+  type ValidatedSubmitInputResponse,
+};
 
 export type ApiErrorCode = ErrorCode | "network_error" | "invalid_response";
 
@@ -140,7 +146,7 @@ export interface ZavodApi {
     nodeId: string,
     idempotencyKey: string,
     body: Schemas["CreateSessionRequest"],
-  ): Promise<Schemas["CreateSessionResponse"]>;
+  ): Promise<ValidatedCreateSessionResponse>;
   patchSession(
     nodeId: string,
     sessionId: string,
@@ -155,7 +161,7 @@ export interface ZavodApi {
     sessionId: string,
     idempotencyKey: string,
     body: Schemas["SubmitInputRequest"],
-  ): Promise<Schemas["SubmitInputResponse"]>;
+  ): Promise<ValidatedSubmitInputResponse>;
   updateQueuedMessage(
     nodeId: string,
     sessionId: string,
@@ -587,7 +593,21 @@ export function createZavodApi(
           }
           throw toApiError(errBody, response);
         }
-        return (await response.json()) as AttachmentRef;
+        let parsed: unknown;
+        try {
+          parsed = await response.json();
+        } catch {
+          throw new ApiError(
+            response.status,
+            "invalid_response",
+            "Invalid JSON in upload response.",
+          );
+        }
+        const checked = validateAttachmentRef(parsed);
+        if (!checked.ok) {
+          throw new ApiError(response.status, "invalid_response", checked.reason);
+        }
+        return checked.value;
       } catch (err) {
         throw wrapNetworkError(err);
       }

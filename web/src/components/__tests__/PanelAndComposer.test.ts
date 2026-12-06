@@ -203,7 +203,6 @@ describe("Shell panel reset, creation focus, scrollbar alignment, and swipe gest
       replayed: false,
       deliveryAttemptId: "del-1",
       deliveryState: "delivered" as const,
-      seq: 1,
     }));
     const stores = createTestStores({
       createSession: createSessionMock,
@@ -596,7 +595,6 @@ describe("Shell panel reset, creation focus, scrollbar alignment, and swipe gest
         replayed: false,
         deliveryAttemptId: "del-1",
         deliveryState: "delivered",
-        seq: 1,
       })),
     });
     vi.spyOn(stores.ws, "send").mockReturnValue(true);
@@ -677,7 +675,6 @@ describe("Shell panel reset, creation focus, scrollbar alignment, and swipe gest
         replayed: false,
         deliveryAttemptId: "del-ext",
         deliveryState: "delivered",
-        seq: 1,
       });
       await flushAll();
       deliverSnapshot(extStores, delayed);
@@ -743,7 +740,6 @@ describe("Shell panel reset, creation focus, scrollbar alignment, and swipe gest
         replayed: false,
         deliveryAttemptId: "del-ok",
         deliveryState: "delivered",
-        seq: 1,
       });
       await flushAll();
       expect(stores.session.activeSessionId).toBe(created.id);

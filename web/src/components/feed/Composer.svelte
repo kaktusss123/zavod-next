@@ -50,6 +50,7 @@
   } from "../../lib/sessionUploads.js";
   import {
     defaultSessionDraft,
+    matchesSubmissionContent,
     type ComposerStore,
     type InputMode,
   } from "../../stores/composer.svelte.js";
@@ -317,7 +318,13 @@
       if (!draftNode || draftNode.state !== "online") {
         return "Исходная машина не в сети. Текст остался в этой вкладке.";
       }
-      return findContinuationBlocker(firstSend.attempt, firstSend.files) ?? undefined;
+      return (
+        findContinuationBlocker(
+          firstSend.attempt,
+          firstSend.files,
+          firstSend.targetNodeSupportsRecovery,
+        ) ?? undefined
+      );
     }
     if (!firstSend.draft.nodeId) {
       if (!nodesLoaded && nodesLoading) return "Загрузка списка машин…";
@@ -356,7 +363,9 @@
     mode === "session" && hasIncompleteSessionUploads(sessionDraft.uploads),
   );
   const sessionUploadBlocker = $derived(
-    mode === "session" ? getIncompleteUploadsBlocker(sessionDraft.uploads) : null,
+    mode === "session"
+      ? getIncompleteUploadsBlocker(sessionDraft.uploads, sessionNodeSupportsDedup)
+      : null,
   );
   const supportsSteer = $derived(Boolean(capabilities?.supportsSteer));
   const isBusySession = $derived(
@@ -411,15 +420,11 @@
   );
 
   const pending = $derived(mode === "session" ? sessionDraft.pendingSubmission : null);
-  const draftDiffersFromPending = $derived.by(() => {
-    if (!pending) return false;
-    const currentMode = actionsState.primary.kind === "stop" ? sessionDraft.mode : actionsState.primary.kind;
-    if (hasIncompleteUploads || currentMode !== pending.mode || sessionDraft.text !== pending.text) {
-      return true;
-    }
-    if (acceptedAttachments.length !== pending.attachments.length) return true;
-    return acceptedAttachments.some((att, idx) => att.id !== pending.attachments[idx]?.id);
-  });
+  const draftDiffersFromPending = $derived(
+    pending !== null &&
+      (hasIncompleteUploads ||
+        !matchesSubmissionContent(pending, sessionDraft.text, acceptedAttachments)),
+  );
 
   // --- Shared bindings ---
   const textareaValue = $derived(

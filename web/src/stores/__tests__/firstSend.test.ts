@@ -1018,4 +1018,157 @@ describe("FirstSendStore: reload recovery, legacy nodes, and late-result fencing
     expect(createSession).toHaveBeenCalledTimes(1);
     app.destroy();
   });
+
+  it("blocks PUT-to-POST fallback on recovery downgrade, including mid-list", async () => {
+    const nodes: Record<string, NodeInfo> = { "work-mac": makeNode("work-mac") };
+    const uploadSessionFile = vi.fn<ZavodApi["uploadSessionFile"]>();
+    const putSessionUpload = vi
+      .fn<ZavodApi["putSessionUpload"]>()
+      .mockImplementationOnce(async (_n, _s, id, file) => {
+        nodes["work-mac"] = makeNode("work-mac", { supportsFirstSendRecovery: false });
+        return makeRef(id, file.name);
+      })
+      .mockImplementation(async (_n, _s, id, file) => makeRef(id, file.name));
+
+    const { store, storage } = createStore({
+      api: {
+        createSession: mockCreateSession("sess-1"),
+        putSessionUpload,
+        uploadSessionFile,
+        submitInput: mockSubmitInput(),
+      },
+      nodes,
+    });
+    store.setNodeId("work-mac");
+    store.setText("Two files");
+    store.addFiles([makeFile("1", "one.txt"), makeFile("2", "two.txt")]);
+
+    expect((await store.submit()).kind).toBe("needs_action");
+    expect(store.files.map((f) => f.status)).toEqual(["accepted", "pending"]);
+    expect(putSessionUpload).toHaveBeenCalledTimes(1);
+    expect(uploadSessionFile).not.toHaveBeenCalled();
+
+    // Continuing while downgraded (live or after reload) stays blocked without POST.
+    const secondId = store.files[1].attachmentId;
+    expect(store.targetNodeSupportsRecovery).toBe(false);
+    expect((await store.continueAttempt()).kind).toBe("needs_action");
+    expect(store.draft.text).toBe("Two files");
+
+    const reloaded = createStore({
+      api: { putSessionUpload, uploadSessionFile, submitInput: mockSubmitInput() },
+      nodes,
+      storage,
+    }).store;
+    expect((await reloaded.continueAttempt()).kind).toBe("needs_action");
+    expect(putSessionUpload).toHaveBeenCalledTimes(1);
+    expect(uploadSessionFile).not.toHaveBeenCalled();
+
+    // Capability return resumes PUT under the exact same attachmentId.
+    nodes["work-mac"] = makeNode("work-mac", { supportsFirstSendRecovery: true });
+    expect((await store.continueAttempt()).kind).toBe("completed");
+    expect(uploadSessionFile).not.toHaveBeenCalled();
+    expect(putSessionUpload).toHaveBeenLastCalledWith(
+      "work-mac",
+      "sess-1",
+      secondId,
+      expect.any(File),
+    );
+  });
+
+  it("keeps reattached check across lost 409 and restores GET after confirmed PUT", async () => {
+    const storage = seedRecoveryStorage({
+      uploads: [{ attachmentId: "up-1", state: "uncertain" }],
+      inputCommandId: null,
+    });
+    const getSessionUpload = vi.fn<ZavodApi["getSessionUpload"]>();
+    const putSessionUpload = vi
+      .fn<ZavodApi["putSessionUpload"]>()
+      .mockRejectedValueOnce(new ApiError(502, "peer_outcome_uncertain", "lost 409"));
+    const { store } = createStore({ api: { getSessionUpload, putSessionUpload }, storage });
+
+    store.setText("Keep draft");
+    const fileB = makeFile("BBBB", "notes.txt");
+    expect(store.reattachFileForRetry("up-1", fileB)).toBe(true);
+    const saved = storage.getItem(FIRST_SEND_RECOVERY_STORAGE_KEY)!;
+    expect(saved).toContain("reattached_uncertain");
+    expect(saved).not.toContain("notes.txt");
+    expect(saved).not.toContain("BBBB");
+
+    // Lost 409 response keeps content-check requirement across reload and skips GET.
+    expect((await store.continueAttempt()).kind).toBe("needs_action");
+    expect(putSessionUpload).toHaveBeenCalledWith("work-mac", "sess-9", "up-1", fileB);
+    const reloaded = createStore({ api: { getSessionUpload }, storage }).store;
+    expect(reloaded.files[0]).toMatchObject({ status: "uncertain", ref: null, reattached: true });
+    expect((await reloaded.reconcile()).kind).toBe("needs_action");
+    expect(getSessionUpload).not.toHaveBeenCalled();
+
+    // Persisted integrity_conflict also skips GET after reload.
+    const conflictStorage = seedRecoveryStorage({
+      uploads: [{ attachmentId: "up-c", state: "integrity_conflict" }],
+      inputCommandId: null,
+    });
+    const conflictStore = createStore({ api: { getSessionUpload }, storage: conflictStorage }).store;
+    expect(conflictStore.files[0].status).toBe("integrity_conflict");
+    await conflictStore.reconcile();
+    expect(getSessionUpload).not.toHaveBeenCalled();
+
+    // Confirmed PUT clears reattached and returns to normal GET recovery.
+    const okStorage = seedRecoveryStorage({
+      uploads: [{ attachmentId: "up-2", state: "reattached_uncertain" }],
+      inputCommandId: null,
+    });
+    const okGet = vi
+      .fn<ZavodApi["getSessionUpload"]>()
+      .mockResolvedValueOnce(makeRef("up-2", "ok.txt"));
+    const { store: okStore } = createStore({
+      api: {
+        putSessionUpload: mockPutUpload(),
+        submitInput: vi
+          .fn<ZavodApi["submitInput"]>()
+          .mockRejectedValueOnce(new ApiError(502, "peer_outcome_uncertain", "lost input")),
+        getSessionUpload: okGet,
+        getInputReceipt: vi
+          .fn<ZavodApi["getInputReceipt"]>()
+          .mockRejectedValueOnce(new ApiError(404, "not_found", "missing")),
+      },
+      storage: okStorage,
+    });
+    okStore.setText("Send ok");
+    expect(okStore.reattachFileForRetry("up-2", makeFile("OK", "ok.txt"))).toBe(true);
+    expect((await okStore.continueAttempt()).kind).toBe("needs_action");
+    expect(okStore.files[0]).toMatchObject({ status: "accepted", reattached: false });
+    expect(okStorage.getItem(FIRST_SEND_RECOVERY_STORAGE_KEY)).toContain('"accepted"');
+    await okStore.reconcile();
+    expect(okGet).toHaveBeenCalledWith("work-mac", "sess-9", "up-2");
+  });
+
+  it("keeps legacy_uncertain on POST after reload on an upgraded node", async () => {
+    const storage = seedRecoveryStorage({
+      supportsRecovery: false,
+      uploads: [{ attachmentId: "up-legacy", state: "uncertain" }],
+      inputCommandId: null,
+    });
+    const getSessionUpload = vi.fn<ZavodApi["getSessionUpload"]>();
+    const putSessionUpload = vi.fn<ZavodApi["putSessionUpload"]>();
+    const uploadSessionFile = vi
+      .fn<ZavodApi["uploadSessionFile"]>()
+      .mockResolvedValueOnce(makeRef("post-ref", "fresh.txt"));
+    const { store } = createStore({
+      api: { getSessionUpload, putSessionUpload, uploadSessionFile, submitInput: mockSubmitInput() },
+      storage,
+    });
+
+    expect(store.files[0].status).toBe("legacy_uncertain");
+    expect(store.targetNodeSupportsRecovery).toBe(false);
+    expect((await store.reconcile()).kind).toBe("needs_action");
+    expect((await store.continueAttempt()).kind).toBe("needs_action");
+    expect(getSessionUpload).not.toHaveBeenCalled();
+    expect(putSessionUpload).not.toHaveBeenCalled();
+
+    store.setText("Retry via POST");
+    expect(store.replaceFile("up-legacy", makeFile("new", "fresh.txt"))).toBe(true);
+    expect((await store.continueAttempt()).kind).toBe("completed");
+    expect(uploadSessionFile).toHaveBeenCalledTimes(1);
+    expect(putSessionUpload).not.toHaveBeenCalled();
+  });
 });
