@@ -114,8 +114,16 @@ func TestEngineDeliveryEvidenceLifecycleAndStaleGuard(t *testing.T) {
 		t.Fatalf("expected idle after native completion, got %+v err=%v", idleSess, err)
 	}
 
-	// Emit post-receipt evidence (and a duplicate) while launch1 is still active:
-	// must persist and NOT invoke handleRootTurnEvent (session must stay idle).
+	// Subscribe live before duplicate registered evidence to confirm skipped duplicates
+	// never publish a zero or duplicate event to subscribers.
+	liveSub, err := eng.SubscribeSession(ctx, sess.ID, "", 0)
+	if err != nil {
+		t.Fatalf("SubscribeSession live: %v", err)
+	}
+	defer liveSub.Close()
+
+	// Emit post-receipt evidence (and a duplicate registered) while launch1 is still active:
+	// must persist exactly one registered and NOT invoke handleRootTurnEvent (session must stay idle).
 	for _, evKind := range []domain.DeliveryEvidence{
 		domain.DeliveryEvidenceAcknowledged,
 		domain.DeliveryEvidenceRegistered,
@@ -143,6 +151,23 @@ func TestEngineDeliveryEvidenceLifecycleAndStaleGuard(t *testing.T) {
 		TurnID: turn1, Kind: domain.StreamEventKindTurn, PayloadJSON: rawAttemptStatus,
 	}); err != nil {
 		t.Fatalf("sink1.OnEvent(delivery-addressed status): %v", err)
+	}
+	var liveEvents []domain.StreamEvent
+	for len(liveEvents) < 3 {
+		select {
+		case ev := <-liveSub.Events():
+			if ev.Seq <= 0 || ev.SessionID != sess.ID {
+				t.Fatalf("live subscriber received zero/invalid event: %+v", ev)
+			}
+			liveEvents = append(liveEvents, ev)
+		case <-time.After(time.Second):
+			t.Fatalf("timed out waiting for 3 live events, got %d", len(liveEvents))
+		}
+	}
+	select {
+	case extra := <-liveSub.Events():
+		t.Fatalf("unexpected extra live event after duplicate registered: %+v", extra)
+	case <-time.After(30 * time.Millisecond):
 	}
 	stillIdle, err := st.GetSession(ctx, sess.ID)
 	if err != nil || stillIdle.Status != domain.SessionStatusIdle {
@@ -172,7 +197,7 @@ func TestEngineDeliveryEvidenceLifecycleAndStaleGuard(t *testing.T) {
 		t.Fatalf("expected full snapshot on fresh subscribe, got %+v", sub.Initial())
 	}
 
-	var seqMsg, seqWritten, seqDelivered, seqCompleted, seqAck int64
+	var seqMsg, seqWritten, seqDelivered, seqCompleted, seqAck, seqReg int64
 	var registeredCount int
 	for _, ev := range snap.Events {
 		switch ev.Kind {
@@ -199,18 +224,19 @@ func TestEngineDeliveryEvidenceLifecycleAndStaleGuard(t *testing.T) {
 			case p.DeliveryAttemptID == att1 && p.DeliveryEvidence == domain.DeliveryEvidenceAcknowledged:
 				seqAck = ev.Seq
 			case p.DeliveryAttemptID == att1 && p.DeliveryEvidence == domain.DeliveryEvidenceRegistered:
+				seqReg = ev.Seq
 				registeredCount++
 			case p.DeliveryEvidence == domain.DeliveryEvidenceLeftPending:
 				t.Fatalf("stale launch evidence was persisted after StopSession: %+v", ev)
 			}
 		}
 	}
-	if seqMsg <= 0 || seqMsg >= seqWritten || seqWritten >= seqDelivered || seqDelivered >= seqCompleted || seqCompleted >= seqAck {
-		t.Fatalf("unexpected event order: msg=%d written=%d delivered=%d completed=%d ack=%d",
-			seqMsg, seqWritten, seqDelivered, seqCompleted, seqAck)
+	if seqMsg <= 0 || seqMsg >= seqWritten || seqWritten >= seqDelivered || seqDelivered >= seqCompleted || seqCompleted >= seqAck || seqAck >= seqReg {
+		t.Fatalf("unexpected event order: msg=%d written=%d delivered=%d completed=%d ack=%d reg=%d",
+			seqMsg, seqWritten, seqDelivered, seqCompleted, seqAck, seqReg)
 	}
-	if registeredCount != 2 {
-		t.Fatalf("expected 2 duplicate registered evidence events, got %d", registeredCount)
+	if registeredCount != 1 {
+		t.Fatalf("expected 1 deduplicated registered evidence event, got %d", registeredCount)
 	}
 
 	// Delta re-subscribe after seqDelivered must return the post-receipt evidence cleanly.
@@ -228,7 +254,7 @@ func TestEngineDeliveryEvidenceLifecycleAndStaleGuard(t *testing.T) {
 			}
 		}
 	}
-	if deltaEvidenceCount != 3 {
-		t.Fatalf("expected 3 post-receipt evidence events on delta re-subscribe, got %d", deltaEvidenceCount)
+	if deltaEvidenceCount != 2 {
+		t.Fatalf("expected 2 post-receipt evidence events on delta re-subscribe, got %d", deltaEvidenceCount)
 	}
 }

@@ -973,6 +973,21 @@ func (s *mockStore) UpsertStream(_ context.Context, st domain.Stream) (*domain.S
 	return nil, nil
 }
 
+func (s *mockStore) hasRegisteredEvidenceLocked(sessionID, streamID, turnID, attemptID string) bool {
+	for _, ev := range s.events[sessionID] {
+		if ev.StreamID != streamID || ev.TurnID != turnID || ev.Kind != domain.StreamEventKindTurn {
+			continue
+		}
+		var p domain.TurnEventPayload
+		if json.Unmarshal(ev.PayloadJSON, &p) == nil &&
+			p.DeliveryAttemptID == attemptID &&
+			p.DeliveryEvidence == domain.DeliveryEvidenceRegistered {
+			return true
+		}
+	}
+	return false
+}
+
 func (s *mockStore) AppendEvents(_ context.Context, sessionID string, events []domain.NewStreamEvent) ([]domain.StreamEvent, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -984,6 +999,15 @@ func (s *mockStore) AppendEvents(_ context.Context, sessionID string, events []d
 		streamID := ne.StreamID
 		if streamID == "" || streamID == "root" {
 			streamID = sessionID + ":root"
+		}
+		if ne.Kind == domain.StreamEventKindTurn {
+			var p domain.TurnEventPayload
+			if json.Unmarshal(ne.PayloadJSON, &p) == nil &&
+				p.DeliveryAttemptID != "" &&
+				p.DeliveryEvidence == domain.DeliveryEvidenceRegistered &&
+				s.hasRegisteredEvidenceLocked(sessionID, streamID, ne.TurnID, p.DeliveryAttemptID) {
+				continue
+			}
 		}
 		ev := domain.StreamEvent{
 			Seq:         s.nextSeqLocked(),

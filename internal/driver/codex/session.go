@@ -157,7 +157,7 @@ func (s *Session) SendInput(ctx context.Context, input domain.TurnInput, guard d
 	modelID := s.modelID
 	s.metaMu.RUnlock()
 
-	params := newTurnStartParams(s.spec, []userInput{}, threadID, input.TurnID, modelID)
+	params := newTurnStartParams(s.spec, []userInput{}, threadID, guard.DeliveryAttemptID, modelID)
 	budget, err := newInputFrameBudget("turn/start", params, s.cfg.MaxFrameBytes)
 	if err == nil {
 		params.Input, err = buildUserInputs(input, s.spec.WorkspaceDir, budget)
@@ -199,6 +199,9 @@ func (s *Session) SendInput(ctx context.Context, input domain.TurnInput, guard d
 		return domain.DeliveryOutcome{State: domain.DeliveryStateUncertain, ErrorCode: "invalid_response", Err: err}
 	}
 	s.observeTurnID(resp.Turn.ID, seq)
+	if guard.DeliveryAttemptID != "" {
+		s.emitDeliveryEvidence(ctx, s.canonicalTurnID(resp.Turn.ID), guard.DeliveryAttemptID, domain.DeliveryEvidenceAcknowledged, "")
+	}
 
 	return domain.DeliveryOutcome{State: domain.DeliveryStateDelivered}
 }
@@ -216,6 +219,10 @@ func (s *Session) Steer(ctx context.Context, input domain.TurnInput, guard domai
 
 	s.turnMu.Lock()
 	expectedTurnID := s.activeTurnID
+	canonicalTurnID := expectedTurnID
+	if localID := s.nativeTurnToCanonical[expectedTurnID]; localID != "" {
+		canonicalTurnID = localID
+	}
 	s.turnMu.Unlock()
 	if expectedTurnID == "" {
 		return domain.DeliveryOutcome{
@@ -233,8 +240,9 @@ func (s *Session) Steer(ctx context.Context, input domain.TurnInput, guard domai
 		}
 	}
 
+	threadID := s.NativeSessionID()
 	params := turnSteerParams{
-		ThreadID:            s.NativeSessionID(),
+		ThreadID:            threadID,
 		ClientUserMessageID: guard.DeliveryAttemptID,
 		Input:               []userInput{},
 		ExpectedTurnID:      expectedTurnID,
@@ -261,6 +269,9 @@ func (s *Session) Steer(ctx context.Context, input domain.TurnInput, guard domai
 	if err := json.Unmarshal(res.Result, &resp); err != nil || resp.TurnID != expectedTurnID {
 		err := errors.New("invalid turn/steer response: expected matching turnId")
 		return domain.DeliveryOutcome{State: domain.DeliveryStateUncertain, ErrorCode: "invalid_response", Err: err}
+	}
+	if guard.DeliveryAttemptID != "" {
+		s.emitDeliveryEvidence(ctx, canonicalTurnID, guard.DeliveryAttemptID, domain.DeliveryEvidenceAcknowledged, "")
 	}
 	return domain.DeliveryOutcome{State: domain.DeliveryStateDelivered}
 }
@@ -488,6 +499,22 @@ func (s *Session) observeTurnIDLocked(turnID string, generation uint64) bool {
 	s.pendingLocalTurnID = ""
 	s.notifyTurnStateLocked()
 	return true
+}
+
+func (s *Session) knownCanonicalTurnID(nativeTurnID string) (string, bool) {
+	if nativeTurnID == "" {
+		return "", false
+	}
+	s.turnMu.Lock()
+	defer s.turnMu.Unlock()
+	localID, ok := s.nativeTurnToCanonical[nativeTurnID]
+	if !ok {
+		return "", false
+	}
+	if localID != "" {
+		return localID, true
+	}
+	return nativeTurnID, true
 }
 
 func (s *Session) canonicalTurnID(nativeTurnID string) string {

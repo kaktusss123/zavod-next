@@ -172,12 +172,10 @@ func IsSafeDeliveryErrorCode(code string) bool {
 // independent driver delivery observation for attemptID on turnID.
 // StreamID is left empty so sink.OnEvent targets the root stream by default.
 func NewDeliveryEvidenceEvent(turnID, attemptID string, evidence DeliveryEvidence, errorCode string) (NewStreamEvent, error) {
-	turnID = strings.TrimSpace(turnID)
-	if turnID == "" {
+	if turnID == "" || strings.TrimSpace(turnID) != turnID {
 		return NewStreamEvent{}, fmt.Errorf("%w: turnId is required for delivery evidence", ErrBadRequest)
 	}
-	attemptID = strings.TrimSpace(attemptID)
-	if attemptID == "" {
+	if attemptID == "" || strings.TrimSpace(attemptID) != attemptID {
 		return NewStreamEvent{}, fmt.Errorf("%w: deliveryAttemptId is required for delivery evidence", ErrBadRequest)
 	}
 	if !evidence.Valid() {

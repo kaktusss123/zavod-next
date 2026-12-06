@@ -83,12 +83,25 @@ ORDER BY seq ASC
 LIMIT ?;
 
 -- name: GetMessageEventTurnByAttempt :one
-SELECT stream_id, turn_id, payload_json
+SELECT seq, stream_id, turn_id, payload_json
 FROM stream_events
 WHERE session_id = ?
   AND kind = 'message'
   AND CAST(json_extract(payload_json, '$.deliveryAttemptId') AS TEXT) = CAST(sqlc.arg(attempt_id) AS TEXT)
 ORDER BY seq DESC
+LIMIT 1;
+
+-- name: GetRegisteredDeliveryEvidenceSeq :one
+SELECT seq
+FROM stream_events
+WHERE session_id = sqlc.arg(session_id)
+  AND seq > sqlc.arg(after_seq)
+  AND stream_id = sqlc.arg(stream_id)
+  AND turn_id = sqlc.arg(turn_id)
+  AND kind = 'turn'
+  AND CAST(json_extract(payload_json, '$.deliveryAttemptId') AS TEXT) = CAST(sqlc.arg(attempt_id) AS TEXT)
+  AND json_extract(payload_json, '$.deliveryEvidence') = 'registered'
+ORDER BY seq ASC
 LIMIT 1;
 
 -- name: ListSubagentTurnsAheadOfLifecycle :many

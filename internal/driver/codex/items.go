@@ -20,6 +20,8 @@ func (s *Session) onItemNotification(ctx context.Context, params json.RawMessage
 	streamID := s.streamIDForThread(n.ThreadID)
 
 	switch item.Type {
+	case "userMessage":
+		s.onUserMessageItem(ctx, n.ThreadID, n.TurnID, item.ClientID)
 	case "agentMessage":
 		if completed && item.Text != "" {
 			s.emitEvent(ctx, streamID, n.TurnID, domain.StreamEventKindMessage, domain.MessageEventPayload{

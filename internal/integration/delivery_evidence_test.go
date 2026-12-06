@@ -98,8 +98,16 @@ func TestDeliveryEvidenceOrderGuardsAndResubscribe(t *testing.T) {
 		t.Fatalf("expected idle after native completion, got %+v err=%v", idleSess, err)
 	}
 
-	// Emit post-receipt evidence (and a duplicate) while launch1 is still active:
-	// must persist and NOT invoke handleRootTurnEvent (session must stay idle).
+	// Subscribe live before emitting post-receipt evidence so we verify skipped
+	// duplicate registered observations never publish a zero or duplicate event.
+	liveSub, err := eng.SubscribeSession(ctx, sess.ID, "", 0)
+	if err != nil {
+		t.Fatalf("SubscribeSession live: %v", err)
+	}
+	defer liveSub.Close()
+
+	// Emit post-receipt evidence (and a duplicate registered) while launch1 is still active:
+	// must persist exactly one registered and NOT invoke handleRootTurnEvent (session must stay idle).
 	for _, evKind := range []domain.DeliveryEvidence{
 		domain.DeliveryEvidenceAcknowledged,
 		domain.DeliveryEvidenceRegistered,
@@ -112,6 +120,23 @@ func TestDeliveryEvidenceOrderGuardsAndResubscribe(t *testing.T) {
 		if err := sink1.OnEvent(ctx, ev); err != nil {
 			t.Fatalf("sink1.OnEvent(%s): %v", evKind, err)
 		}
+	}
+	var liveSeqs []int64
+	for len(liveSeqs) < 2 {
+		select {
+		case ev := <-liveSub.Events():
+			if ev.Seq <= 0 || ev.SessionID != sess.ID {
+				t.Fatalf("live subscriber received zero/invalid event: %+v", ev)
+			}
+			liveSeqs = append(liveSeqs, ev.Seq)
+		case <-time.After(time.Second):
+			t.Fatalf("timed out waiting for 2 live evidence events, got %d", len(liveSeqs))
+		}
+	}
+	select {
+	case extra := <-liveSub.Events():
+		t.Fatalf("unexpected extra live event after duplicate registered: %+v", extra)
+	case <-time.After(30 * time.Millisecond):
 	}
 	stillIdle, err := st.GetSession(ctx, sess.ID)
 	if err != nil || stillIdle.Status != domain.SessionStatusIdle {
@@ -157,7 +182,7 @@ func TestDeliveryEvidenceOrderGuardsAndResubscribe(t *testing.T) {
 		t.Fatalf("expected full snapshot on fresh subscribe, got %+v", sub.Initial())
 	}
 
-	var seqMsg, seqWritten, seqDelivered, seqCompleted, seqAck int64
+	var seqMsg, seqWritten, seqDelivered, seqCompleted, seqAck, seqReg int64
 	var registeredCount int
 	for _, ev := range snap.Events {
 		switch ev.Kind {
@@ -187,18 +212,22 @@ func TestDeliveryEvidenceOrderGuardsAndResubscribe(t *testing.T) {
 			case p.DeliveryAttemptID == att1 && p.DeliveryEvidence == domain.DeliveryEvidenceAcknowledged:
 				seqAck = ev.Seq
 			case p.DeliveryAttemptID == att1 && p.DeliveryEvidence == domain.DeliveryEvidenceRegistered:
+				seqReg = ev.Seq
 				registeredCount++
 			case p.DeliveryEvidence == domain.DeliveryEvidenceLeftPending:
 				t.Fatalf("stale launch evidence was persisted after StopSession: %+v", ev)
 			}
 		}
 	}
-	if seqMsg <= 0 || seqMsg >= seqWritten || seqWritten >= seqDelivered || seqDelivered >= seqCompleted || seqCompleted >= seqAck {
-		t.Fatalf("unexpected event order: msg=%d written=%d delivered=%d completed=%d ack=%d",
-			seqMsg, seqWritten, seqDelivered, seqCompleted, seqAck)
+	if seqMsg <= 0 || seqMsg >= seqWritten || seqWritten >= seqDelivered || seqDelivered >= seqCompleted || seqCompleted >= seqAck || seqAck >= seqReg {
+		t.Fatalf("unexpected event order: msg=%d written=%d delivered=%d completed=%d ack=%d reg=%d",
+			seqMsg, seqWritten, seqDelivered, seqCompleted, seqAck, seqReg)
 	}
-	if registeredCount != 2 {
-		t.Fatalf("expected 2 duplicate registered evidence events, got %d", registeredCount)
+	if registeredCount != 1 {
+		t.Fatalf("expected 1 deduplicated registered evidence event, got %d", registeredCount)
+	}
+	if liveSeqs[0] != seqAck || liveSeqs[1] != seqReg {
+		t.Fatalf("live subscription seqs=%v, want [%d %d]", liveSeqs, seqAck, seqReg)
 	}
 
 	// Delta re-subscribe after seqDelivered must return the post-receipt evidence cleanly.
@@ -216,7 +245,7 @@ func TestDeliveryEvidenceOrderGuardsAndResubscribe(t *testing.T) {
 			}
 		}
 	}
-	if deltaEvidenceCount != 3 {
-		t.Fatalf("expected 3 post-receipt evidence events on delta re-subscribe, got %d", deltaEvidenceCount)
+	if deltaEvidenceCount != 2 {
+		t.Fatalf("expected 2 post-receipt evidence events on delta re-subscribe, got %d", deltaEvidenceCount)
 	}
 }

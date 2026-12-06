@@ -551,6 +551,111 @@ func TestDeliveryEvidenceExcludedFromCrashRecoveryAndReopen(t *testing.T) {
 	}
 }
 
+func TestAppendEventsDeduplicatesRegisteredDeliveryEvidence(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	st := openTestStore(t)
+
+	if _, err := st.CreateSession(ctx, domain.CreateSessionCmd{
+		SessionID: "sess-dedup",
+		Title:     "Dedup Registered",
+		Harness:   "codex",
+	}); err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+	for _, tc := range []struct {
+		cmdID, attID string
+		mode         domain.InputMode
+	}{
+		{"cmd-1", "att-1", domain.InputModeSend},
+		{"cmd-2", "att-2", domain.InputModeSteer},
+	} {
+		if _, err := st.BeginDirectInput(ctx, domain.BeginDirectInputReq{
+			CommandID: tc.cmdID,
+			BodyHash:  "hash-" + tc.cmdID,
+			SessionID: "sess-dedup",
+			TurnID:    "turn-1",
+			AttemptID: tc.attID,
+			Mode:      tc.mode,
+			Text:      tc.cmdID,
+		}); err != nil {
+			t.Fatalf("BeginDirectInput(%s): %v", tc.attID, err)
+		}
+	}
+
+	reg1 := mustEvidenceEvent(t, "turn-1", "att-1", domain.DeliveryEvidenceRegistered, "")
+	ack1 := mustEvidenceEvent(t, "turn-1", "att-1", domain.DeliveryEvidenceAcknowledged, "")
+	reg2 := mustEvidenceEvent(t, "turn-1", "att-2", domain.DeliveryEvidenceRegistered, "")
+
+	// Duplicate registered in the same batch commits only the first observation.
+	committed, err := st.AppendEvents(ctx, "sess-dedup", []domain.NewStreamEvent{reg1, reg1})
+	if err != nil {
+		t.Fatalf("AppendEvents(batch dup registered): %v", err)
+	}
+	if len(committed) != 1 {
+		t.Fatalf("batch duplicate registered committed %d events, want 1", len(committed))
+	}
+	firstRegSeq := committed[0].Seq
+
+	ackCommitted, err := st.AppendEvents(ctx, "sess-dedup", []domain.NewStreamEvent{ack1})
+	if err != nil || len(ackCommitted) != 1 {
+		t.Fatalf("AppendEvents(ack): committed=%d err=%v", len(ackCommitted), err)
+	}
+	ackSeq := ackCommitted[0].Seq
+
+	// Later duplicate registered returns empty slice and preserves first observation seq without advancing last_seq.
+	dupCommitted, err := st.AppendEvents(ctx, "sess-dedup", []domain.NewStreamEvent{reg1})
+	if err != nil {
+		t.Fatalf("AppendEvents(later dup registered): %v", err)
+	}
+	if len(dupCommitted) != 0 {
+		t.Fatalf("later duplicate registered committed %+v, want empty slice", dupCommitted)
+	}
+	snapBeforeAtt2, err := st.ReadSessionSnapshot(ctx, "sess-dedup")
+	if err != nil {
+		t.Fatalf("ReadSessionSnapshot: %v", err)
+	}
+	if snapBeforeAtt2.Seq != ackSeq {
+		t.Fatalf("duplicate registered advanced snapshot seq to %d, want %d", snapBeforeAtt2.Seq, ackSeq)
+	}
+
+	// A different attempt on the same turn is still registered independently.
+	att2Committed, err := st.AppendEvents(ctx, "sess-dedup", []domain.NewStreamEvent{reg2})
+	if err != nil || len(att2Committed) != 1 {
+		t.Fatalf("AppendEvents(att-2 registered): committed=%d err=%v", len(att2Committed), err)
+	}
+
+	snap, err := st.ReadSessionSnapshot(ctx, "sess-dedup")
+	if err != nil {
+		t.Fatalf("ReadSessionSnapshot final: %v", err)
+	}
+	var att1RegSeqs, att2RegSeqs []int64
+	for _, ev := range snap.Events {
+		if ev.Kind != domain.StreamEventKindTurn {
+			continue
+		}
+		var p domain.TurnEventPayload
+		if err := json.Unmarshal(ev.PayloadJSON, &p); err != nil {
+			t.Fatal(err)
+		}
+		if p.DeliveryEvidence != domain.DeliveryEvidenceRegistered {
+			continue
+		}
+		switch p.DeliveryAttemptID {
+		case "att-1":
+			att1RegSeqs = append(att1RegSeqs, ev.Seq)
+		case "att-2":
+			att2RegSeqs = append(att2RegSeqs, ev.Seq)
+		}
+	}
+	if len(att1RegSeqs) != 1 || att1RegSeqs[0] != firstRegSeq || firstRegSeq >= ackSeq {
+		t.Fatalf("att-1 registered seqs=%v, want [%d] (< ackSeq=%d)", att1RegSeqs, firstRegSeq, ackSeq)
+	}
+	if len(att2RegSeqs) != 1 || att2RegSeqs[0] != att2Committed[0].Seq {
+		t.Fatalf("att-2 registered seqs=%v, want [%d]", att2RegSeqs, att2Committed[0].Seq)
+	}
+}
+
 func mustEvidenceEvent(t *testing.T, turnID, attemptID string, evidence domain.DeliveryEvidence, errCode string) domain.NewStreamEvent {
 	t.Helper()
 	ev, err := domain.NewDeliveryEvidenceEvent(turnID, attemptID, evidence, errCode)

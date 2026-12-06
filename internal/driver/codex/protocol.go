@@ -226,6 +226,9 @@ type threadItemWire struct {
 	Type string `json:"type"`
 	ID   string `json:"id"`
 
+	// userMessage
+	ClientID string `json:"clientId,omitempty"`
+
 	// agentMessage / plan
 	Text string `json:"text,omitempty"`
 

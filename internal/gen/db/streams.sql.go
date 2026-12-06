@@ -101,7 +101,7 @@ func (q *Queries) GetLatestSubagentTurnToInterrupt(ctx context.Context, arg GetL
 }
 
 const getMessageEventTurnByAttempt = `-- name: GetMessageEventTurnByAttempt :one
-SELECT stream_id, turn_id, payload_json
+SELECT seq, stream_id, turn_id, payload_json
 FROM stream_events
 WHERE session_id = ?
   AND kind = 'message'
@@ -116,6 +116,7 @@ type GetMessageEventTurnByAttemptParams struct {
 }
 
 type GetMessageEventTurnByAttemptRow struct {
+	Seq         int64
 	StreamID    string
 	TurnID      string
 	PayloadJson string
@@ -124,8 +125,48 @@ type GetMessageEventTurnByAttemptRow struct {
 func (q *Queries) GetMessageEventTurnByAttempt(ctx context.Context, arg GetMessageEventTurnByAttemptParams) (GetMessageEventTurnByAttemptRow, error) {
 	row := q.db.QueryRowContext(ctx, getMessageEventTurnByAttempt, arg.SessionID, arg.AttemptID)
 	var i GetMessageEventTurnByAttemptRow
-	err := row.Scan(&i.StreamID, &i.TurnID, &i.PayloadJson)
+	err := row.Scan(
+		&i.Seq,
+		&i.StreamID,
+		&i.TurnID,
+		&i.PayloadJson,
+	)
 	return i, err
+}
+
+const getRegisteredDeliveryEvidenceSeq = `-- name: GetRegisteredDeliveryEvidenceSeq :one
+SELECT seq
+FROM stream_events
+WHERE session_id = ?1
+  AND seq > ?2
+  AND stream_id = ?3
+  AND turn_id = ?4
+  AND kind = 'turn'
+  AND CAST(json_extract(payload_json, '$.deliveryAttemptId') AS TEXT) = CAST(?5 AS TEXT)
+  AND json_extract(payload_json, '$.deliveryEvidence') = 'registered'
+ORDER BY seq ASC
+LIMIT 1
+`
+
+type GetRegisteredDeliveryEvidenceSeqParams struct {
+	SessionID string
+	AfterSeq  int64
+	StreamID  string
+	TurnID    string
+	AttemptID string
+}
+
+func (q *Queries) GetRegisteredDeliveryEvidenceSeq(ctx context.Context, arg GetRegisteredDeliveryEvidenceSeqParams) (int64, error) {
+	row := q.db.QueryRowContext(ctx, getRegisteredDeliveryEvidenceSeq,
+		arg.SessionID,
+		arg.AfterSeq,
+		arg.StreamID,
+		arg.TurnID,
+		arg.AttemptID,
+	)
+	var seq int64
+	err := row.Scan(&seq)
+	return seq, err
 }
 
 const getSubagentStreamStatus = `-- name: GetSubagentStreamStatus :one

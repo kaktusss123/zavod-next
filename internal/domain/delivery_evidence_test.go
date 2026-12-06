@@ -82,7 +82,9 @@ func TestNewDeliveryEvidenceEvent(t *testing.T) {
 	}{
 		{"empty_turn", "", "att-1", domain.DeliveryEvidenceWritten, ""},
 		{"blank_turn", "   ", "att-1", domain.DeliveryEvidenceWritten, ""},
+		{"padded_turn", " turn-1 ", "att-1", domain.DeliveryEvidenceWritten, ""},
 		{"empty_attempt", "turn-1", "", domain.DeliveryEvidenceWritten, ""},
+		{"padded_attempt", "turn-1", " att-1 ", domain.DeliveryEvidenceWritten, ""},
 		{"invalid_evidence", "turn-1", "att-1", domain.DeliveryEvidence("delivered"), ""},
 		{"error_code_with_space", "turn-1", "att-1", domain.DeliveryEvidenceFailed, "secret token leak"},
 		{"error_code_with_newline", "turn-1", "att-1", domain.DeliveryEvidenceFailed, "bad\ncode"},

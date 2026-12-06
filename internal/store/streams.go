@@ -206,8 +206,12 @@ func (s *Store) AppendEvents(
 		now := s.now()
 		for _, ne := range events {
 			resolvedStream := resolveStreamID(sessionID, ne.StreamID)
-			if err := validateTurnEventForAppendTx(ctx, q, sessionID, resolvedStream, ne); err != nil {
+			skip, err := prepareTurnEventForAppendTx(ctx, q, sessionID, resolvedStream, ne)
+			if err != nil {
 				return err
+			}
+			if skip {
+				continue
 			}
 			createdAt := ne.CreatedAt
 			if createdAt.IsZero() {
@@ -225,6 +229,9 @@ func (s *Store) AppendEvents(
 			if lifecycle != nil {
 				out = append(out, *lifecycle)
 			}
+		}
+		if len(out) == 0 {
+			return nil
 		}
 
 		return mapSQLiteErr(q.TouchSessionUpdatedAt(ctx, db.TouchSessionUpdatedAtParams{
