@@ -105,6 +105,7 @@ function createMockApi(overrides: Partial<ZavodApi> = {}): ZavodApi {
     patchSession: unimplemented,
     deleteSession: unimplemented,
     submitInput: unimplemented,
+    steerSession: unimplemented,
     updateQueuedMessage: unimplemented,
     deleteQueuedMessage: unimplemented,
     resumeQueue: unimplemented,
@@ -948,7 +949,6 @@ describe("ComposerStore idempotency & dialog addressing", () => {
     const fileEdited = new File(["other"], "other.txt", { type: "text/plain" });
 
     composer.setDraftText("work-mac", "sess-1", "Original prompt");
-    composer.setDraftMode("work-mac", "sess-1", "send");
     await composer.uploadFiles("work-mac", "sess-1", [fileOriginal], {
       supportsDedup: true,
     });
@@ -956,20 +956,21 @@ describe("ComposerStore idempotency & dialog addressing", () => {
       composer.getDraft("work-mac", "sess-1").uploads,
     )[0];
 
-    const firstResult = await composer.submitInput("work-mac", "sess-1");
+    const firstResult = await composer.submitInput("work-mac", "sess-1", "send");
     expect(firstResult).toBeNull();
 
-    // User edits text, changes mode (send -> queue), and swaps attachments before clicking Retry (same ID)
+    // User edits text and swaps attachments before clicking Retry (same ID)
     composer.setDraftText("work-mac", "sess-1", "Edited follow-up prompt");
-    composer.setDraftMode("work-mac", "sess-1", "queue");
     composer.removeUpload("work-mac", "sess-1", attOriginal.id);
     await composer.uploadFiles("work-mac", "sess-1", [fileEdited], {
       supportsDedup: true,
     });
 
     const pendingBeforeRetry = composer.getDraft("work-mac", "sess-1").pendingSubmission;
-    expect(pendingBeforeRetry).toEqual({
+    expect(pendingBeforeRetry).toMatchObject({
       commandId: "01960000-0000-7000-8000-000000000002",
+      nodeId: "work-mac",
+      sessionId: "sess-1",
       mode: "send",
       text: "Original prompt",
       attachments: [attOriginal],
@@ -998,7 +999,6 @@ describe("ComposerStore idempotency & dialog addressing", () => {
     expect(afterRetry.pendingSubmission).toBeNull();
     expect(afterRetry.outcomeUncertain).toBe(false);
     expect(afterRetry.text).toBe("Edited follow-up prompt");
-    expect(afterRetry.mode).toBe("queue");
     expect(getAcceptedAttachments(afterRetry.uploads).map((a) => a.id)).toEqual([
       "01960000-0000-7000-8000-000000000003",
     ]);
@@ -1033,8 +1033,7 @@ describe("ComposerStore idempotency & dialog addressing", () => {
     expect(draft().pendingSubmission?.commandId).toBe("cmd-1");
 
     composer.setDraftText("work-mac", "sess-3", "Draft B");
-    composer.setDraftMode("work-mac", "sess-3", "queue");
-    expect(await composer.submitInput("work-mac", "sess-3")).toBeNull();
+    expect(await composer.submitInput("work-mac", "sess-3", "queue")).toBeNull();
     expect(calls).toHaveLength(1);
     expect(generatedCount).toBe(1);
 
@@ -1044,10 +1043,9 @@ describe("ComposerStore idempotency & dialog addressing", () => {
     expect(draft().pendingSubmission?.commandId).toBe("cmd-1");
     expect((await composer.retryInput("work-mac", "sess-3"))?.commandId).toBe("cmd-1");
     expect(draft().text).toBe("Draft B");
-    expect(draft().mode).toBe("queue");
     expect(draft().pendingSubmission).toBeNull();
 
-    await composer.submitInput("work-mac", "sess-3");
+    await composer.submitInput("work-mac", "sess-3", "queue");
     expect(draft().pendingSubmission?.commandId).toBe("cmd-2");
     expect((await composer.retryInput("work-mac", "sess-3"))?.commandId).toBe("cmd-2");
     expect(calls).toEqual([
@@ -1142,7 +1140,7 @@ describe("ComposerStore idempotency & dialog addressing", () => {
 
     const cleared = composer.getDraft("work-mac", "sess-1");
     expect(cleared.text).toBe("");
-    expect(cleared.mode).toBe("send");
+    expect(cleared.pendingSubmission).toBeNull();
   });
 
   it("preserves the server's image size limit on upload", async () => {
@@ -1169,30 +1167,61 @@ describe("ComposerStore idempotency & dialog addressing", () => {
     }
   });
 
-  it("keeps regular draft mode across one-shot override rejection, late edits, address switch, and uncertain retry", async () => {
-    type SubmitRes = Awaited<ReturnType<ZavodApi["submitInput"]>>;
+  it("preserves draft across guarded steer rejection, late edits, address switch, and uncertain retry", async () => {
+    type SubmitRes = Awaited<ReturnType<ZavodApi["steerSession"]>>;
     let resolveLate!: (res: SubmitRes) => void;
-    const calls: Array<{ sessionId: string; commandId: string; mode: string; text: string }> = [];
-    const submitInput = vi
-      .fn<ZavodApi["submitInput"]>()
+    const calls: Array<{
+      sessionId: string;
+      commandId: string;
+      expectedTurnId: string;
+      text: string;
+    }> = [];
+    const steerSession = vi
+      .fn<ZavodApi["steerSession"]>()
       .mockImplementationOnce(async (_n, s, commandId, body) => {
-        calls.push({ sessionId: s, commandId, mode: body.mode, text: body.text });
+        calls.push({
+          sessionId: s,
+          commandId,
+          expectedTurnId: body.expectedTurnId,
+          text: body.text ?? "",
+        });
         throw new ApiError(409, "conflict", "Steer rejected");
       })
       .mockImplementationOnce(
         (_n, s, commandId, body) =>
           new Promise<SubmitRes>((resolve) => {
-            calls.push({ sessionId: s, commandId, mode: body.mode, text: body.text });
+            calls.push({
+              sessionId: s,
+              commandId,
+              expectedTurnId: body.expectedTurnId,
+              text: body.text ?? "",
+            });
             resolveLate = resolve;
           }),
       )
       .mockImplementationOnce(async (_n, s, commandId, body) => {
-        calls.push({ sessionId: s, commandId, mode: body.mode, text: body.text });
+        calls.push({
+          sessionId: s,
+          commandId,
+          expectedTurnId: body.expectedTurnId,
+          text: body.text ?? "",
+        });
         throw new ApiError(502, "peer_outcome_uncertain", "Tunnel dropped");
       })
       .mockImplementationOnce(async (_n, s, commandId, body) => {
-        calls.push({ sessionId: s, commandId, mode: body.mode, text: body.text });
-        return { commandId, mode: body.mode, accepted: true, replayed: true, deliveryState: "delivered" };
+        calls.push({
+          sessionId: s,
+          commandId,
+          expectedTurnId: body.expectedTurnId,
+          text: body.text ?? "",
+        });
+        return {
+          commandId,
+          mode: "steer",
+          accepted: true,
+          replayed: true,
+          deliveryState: "delivered",
+        };
       });
     const putSessionUpload = vi.fn<ZavodApi["putSessionUpload"]>(
       async (_n, _s, id, file) => ({
@@ -1206,29 +1235,35 @@ describe("ComposerStore idempotency & dialog addressing", () => {
     );
     let seq = 0;
     const composer = new ComposerStore(
-      createMockApi({ submitInput, putSessionUpload }),
+      createMockApi({ steerSession, putSessionUpload }),
       () => `cmd-${++seq}`,
     );
 
-    // 1. Server rejection on one-shot steer must not overwrite regular draft mode
+    // 1. Server rejection on guarded steer keeps draft intact
     composer.setDraftText("work-mac", "sess-A", "First steer");
-    composer.setDraftMode("work-mac", "sess-A", "queue");
-    expect(await composer.submitInput("work-mac", "sess-A", "steer")).toBeNull();
+    expect(
+      await composer.submitInput("work-mac", "sess-A", "steer", {
+        expectedTurnId: "turn-1",
+      }),
+    ).toBeNull();
     expect(composer.getDraft("work-mac", "sess-A")).toMatchObject({
-      mode: "queue",
       text: "First steer",
       pendingSubmission: null,
       outcomeUncertain: false,
     });
 
-    // 2. Late success on one-shot steer preserves edits, new uploads, mode changes, and other session drafts
+    // 2. Late success on guarded steer preserves edits, new uploads, and other session drafts
     composer.setDraftText("work-mac", "sess-B", "Other session draft");
-    const lateSubmit = composer.submitInput("work-mac", "sess-A", "steer");
-    composer.setDraftText("work-mac", "sess-A", "Next message");
-    composer.setDraftMode("work-mac", "sess-A", "send");
-    await composer.uploadFiles("work-mac", "sess-A", [new File(["x"], "f.txt", { type: "text/plain" })], {
-      supportsDedup: true,
+    const lateSubmit = composer.submitInput("work-mac", "sess-A", "steer", {
+      expectedTurnId: "turn-1",
     });
+    composer.setDraftText("work-mac", "sess-A", "Next message");
+    await composer.uploadFiles(
+      "work-mac",
+      "sess-A",
+      [new File(["x"], "f.txt", { type: "text/plain" })],
+      { supportsDedup: true },
+    );
     resolveLate({
       commandId: "cmd-2",
       mode: "steer",
@@ -1238,32 +1273,32 @@ describe("ComposerStore idempotency & dialog addressing", () => {
     });
     await lateSubmit;
     expect(composer.getDraft("work-mac", "sess-A")).toMatchObject({
-      mode: "send",
       text: "Next message",
       pendingSubmission: null,
     });
     expect(composer.getDraft("work-mac", "sess-A").uploads).toHaveLength(1);
     expect(composer.getDraft("work-mac", "sess-B").text).toBe("Other session draft");
 
-    // 3. Uncertain one-shot steer preserves regular mode, blocks queue submit, and retries with original mode & ID
-    expect(await composer.submitInput("work-mac", "sess-A", "steer")).toBeNull();
+    // 3. Uncertain guarded steer blocks queue submit and retries with original mode, turnId & ID
+    expect(
+      await composer.submitInput("work-mac", "sess-A", "steer", {
+        expectedTurnId: "turn-2",
+      }),
+    ).toBeNull();
     const uncertain = composer.getDraft("work-mac", "sess-A");
-    expect(uncertain.mode).toBe("send");
     expect(uncertain.outcomeUncertain).toBe(true);
     expect(uncertain.pendingSubmission).toMatchObject({
       commandId: "cmd-4",
       mode: "steer",
+      expectedTurnId: "turn-2",
       text: "Next message",
     });
     expect(await composer.submitInput("work-mac", "sess-A", "queue")).toBeNull();
     expect(calls).toHaveLength(3);
 
-    // Selecting the same mode after an uncertain one-shot command must not reset on retry
-    composer.setDraftMode("work-mac", "sess-A", "steer");
     const retried = await composer.retryInput("work-mac", "sess-A");
     expect(retried).toMatchObject({ commandId: "cmd-4", mode: "steer", replayed: true });
     expect(composer.getDraft("work-mac", "sess-A")).toMatchObject({
-      mode: "steer",
       text: "",
       uploads: [],
       pendingSubmission: null,
@@ -1272,7 +1307,7 @@ describe("ComposerStore idempotency & dialog addressing", () => {
     expect(calls[3]).toEqual({
       sessionId: "sess-A",
       commandId: "cmd-4",
-      mode: "steer",
+      expectedTurnId: "turn-2",
       text: "Next message",
     });
   });

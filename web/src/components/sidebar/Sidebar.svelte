@@ -40,6 +40,7 @@
     isPhone?: boolean;
     onOpenCreate: (triggerEl?: HTMLElement | null) => void;
     onOpenPeers?: (triggerEl?: HTMLElement | null) => void;
+    onOpenSettings?: (triggerEl?: HTMLElement | null) => void;
     onSelectSession: (nodeId: string, sessionId: string) => void;
     onCollapse?: () => void;
     onUndoArchive?: () => void;
@@ -47,6 +48,7 @@
     collapseButtonEl?: HTMLButtonElement | null;
     createButtonEl?: HTMLButtonElement | null;
     peersButtonEl?: HTMLButtonElement | null;
+    settingsButtonEl?: HTMLButtonElement | null;
   }
 
   let {
@@ -57,6 +59,7 @@
     isPhone = false,
     onOpenCreate,
     onOpenPeers,
+    onOpenSettings,
     onSelectSession,
     onCollapse,
     onUndoArchive,
@@ -64,6 +67,7 @@
     collapseButtonEl = $bindable(null),
     createButtonEl = $bindable(null),
     peersButtonEl = $bindable(null),
+    settingsButtonEl = $bindable(null),
   }: Props = $props();
 
   let sidebarEl = $state<HTMLElement | null>(null);
@@ -613,7 +617,9 @@
     offlineNodeCount={signals.offlineNodeCount}
     {isPhone}
     {onOpenPeers}
+    {onOpenSettings}
     bind:peersButtonEl
+    bind:settingsButtonEl
   />
 </aside>
 

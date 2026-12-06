@@ -13,6 +13,7 @@
   interface Props {
     actions: ComposerActionsState;
     targetKey: string;
+    editVersion?: number;
     isPhone?: boolean;
     onExecute: (kind: ComposerActionKind) => void;
   }
@@ -22,7 +23,13 @@
     readonly targetKey: string;
   }
 
-  let { actions, targetKey, isPhone = false, onExecute }: Props = $props();
+  let {
+    actions,
+    targetKey,
+    editVersion = 0,
+    isPhone = false,
+    onExecute,
+  }: Props = $props();
 
   const LONG_PRESS_MS = 450;
   const MOVE_CANCEL_PX = 10;
@@ -35,6 +42,7 @@
 
   let openedTargetKey = "";
   let lastTargetKey = "";
+  let lastEditVersion = 0;
   let suppressNextClick = false;
   let lastPointerPress: ActionSnapshot | null = null;
   let activePress: {
@@ -62,13 +70,25 @@
 
   $effect(() => {
     if (targetKey !== lastTargetKey) {
+      const hadTarget = lastTargetKey !== "";
+      const hadPendingGesture =
+        activePress !== null ||
+        lastPointerPress !== null ||
+        activeKeyPress !== null;
       lastTargetKey = targetKey;
       menuOpen = false;
       openedTargetKey = "";
-      suppressNextClick = false;
+      suppressNextClick = hadTarget && (hadPendingGesture || suppressNextClick);
       lastPointerPress = null;
       activeKeyPress = null;
       clearActivePress();
+    }
+  });
+
+  $effect(() => {
+    if (editVersion !== lastEditVersion) {
+      lastEditVersion = editVersion;
+      lastExecution = null;
     }
   });
 
@@ -407,7 +427,6 @@
     menuOpen = next;
     if (!next) {
       openedTargetKey = "";
-      suppressNextClick = false;
     }
   }}
 >
@@ -450,7 +469,10 @@
       >
         {#each actions.menuItems as item (item.kind)}
           {@const showShortcut =
-            actions.alternative?.kind === item.kind && !item.disabled && !item.busy}
+            enterSubmits &&
+            actions.alternative?.kind === item.kind &&
+            !item.disabled &&
+            !item.busy}
           <button
             type="button"
             role="menuitem"

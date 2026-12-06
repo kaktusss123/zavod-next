@@ -235,7 +235,7 @@ describe("Shell panel reset, creation focus, scrollbar alignment, and swipe gest
       await flushAll();
 
       host
-        .querySelector<HTMLButtonElement>('button[aria-label="Send message"]')!
+        .querySelector<HTMLButtonElement>('button[aria-label="Отправить сообщение"]')!
         .click();
       await flushAll();
 
@@ -611,7 +611,7 @@ describe("Shell panel reset, creation focus, scrollbar alignment, and swipe gest
       textarea.dispatchEvent(new Event("input", { bubbles: true }));
       await flushAll();
 
-      const sendBtn = host.querySelector<HTMLButtonElement>('button[aria-label="Send message"]')!;
+      const sendBtn = host.querySelector<HTMLButtonElement>('button[aria-label="Отправить сообщение"]')!;
       sendBtn.focus();
       sendBtn.click();
       sendBtn.blur();
@@ -661,7 +661,7 @@ describe("Shell panel reset, creation focus, scrollbar alignment, and swipe gest
       textarea.dispatchEvent(new Event("input", { bubbles: true }));
       await flushAll();
 
-      host.querySelector<HTMLButtonElement>('button[aria-label="Send message"]')!.click();
+      host.querySelector<HTMLButtonElement>('button[aria-label="Отправить сообщение"]')!.click();
       await flushAll();
 
       const externalBtn = host.querySelector<HTMLButtonElement>('[data-testid="sidebar-collapse-btn"]')!;
@@ -720,7 +720,7 @@ describe("Shell panel reset, creation focus, scrollbar alignment, and swipe gest
       textarea.dispatchEvent(new Event("input", { bubbles: true }));
       await flushAll();
 
-      host.querySelector<HTMLButtonElement>('button[aria-label="Send message"]')!.click();
+      host.querySelector<HTMLButtonElement>('button[aria-label="Отправить сообщение"]')!.click();
       await flushAll();
 
       expect(host.querySelector('[data-testid="draft-attempt-panel"]')).toBeNull();
@@ -778,7 +778,7 @@ describe("Shell panel reset, creation focus, scrollbar alignment, and swipe gest
       textarea.dispatchEvent(new Event("input", { bubbles: true }));
       await flushAll();
 
-      host.querySelector<HTMLButtonElement>('button[aria-label="Send message"]')!.click();
+      host.querySelector<HTMLButtonElement>('button[aria-label="Отправить сообщение"]')!.click();
       await flushAll();
 
       const panel = host.querySelector<HTMLElement>('[data-testid="draft-attempt-panel"]');

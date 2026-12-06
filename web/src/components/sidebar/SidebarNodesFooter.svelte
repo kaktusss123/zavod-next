@@ -13,7 +13,9 @@
     offlineNodeCount: number;
     isPhone?: boolean;
     onOpenPeers?: (triggerEl?: HTMLElement | null) => void;
+    onOpenSettings?: (triggerEl?: HTMLElement | null) => void;
     peersButtonEl?: HTMLButtonElement | null;
+    settingsButtonEl?: HTMLButtonElement | null;
   }
 
   let {
@@ -24,7 +26,9 @@
     offlineNodeCount,
     isPhone = false,
     onOpenPeers,
+    onOpenSettings,
     peersButtonEl = $bindable(null),
+    settingsButtonEl = $bindable(null),
   }: Props = $props();
 
   const wsDiagText = $derived(
@@ -40,8 +44,23 @@
 
 <div
   data-testid="sidebar-nodes-footer"
-  class="zavod-sidebar-footer shrink-0 border-t border-border-subtle px-2 py-1.5"
+  class="zavod-sidebar-footer shrink-0 space-y-0.5 border-t border-border-subtle px-2 py-1.5"
 >
+  {#if onOpenSettings}
+    <button
+      bind:this={settingsButtonEl}
+      type="button"
+      onclick={(e) => onOpenSettings(e.currentTarget)}
+      aria-label="Настройки"
+      data-testid="sidebar-settings-btn"
+      class="flex w-full items-center gap-2 rounded-md px-1.5 text-left text-[13px] leading-[20px] text-text-secondary transition-colors hover:bg-bg-hover hover:text-text-primary cursor-pointer {isPhone
+        ? 'min-h-[44px] py-2'
+        : 'h-8 py-1'}"
+    >
+      <Icon name="settings" size={14} class="shrink-0 text-text-muted" />
+      <span class="truncate">Настройки</span>
+    </button>
+  {/if}
   {#snippet statusBadge()}
     <span
       data-testid="ws-status-badge"

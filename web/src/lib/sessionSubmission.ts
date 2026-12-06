@@ -1,0 +1,244 @@
+import type { AttachmentRef, Schemas } from "../gen/client.js";
+import {
+  ApiError,
+  type ApiErrorCode,
+  type ValidatedSubmitInputResponse,
+  type ZavodApi,
+} from "./api.js";
+
+export type InputMode = Schemas["InputMode"];
+
+export const CONTINUE_MESSAGE_TEXT = "Продолжай";
+
+/**
+ * Immutable operation record frozen before the HTTP request is sent.
+ * Keeps target address, key, mode, optional guarded turnId, and payload intact
+ * across retries, turn changes, late responses, and future reload reconciliation.
+ */
+export interface PendingSubmission {
+  readonly commandId: string;
+  readonly nodeId: string;
+  readonly sessionId: string;
+  readonly mode: InputMode;
+  readonly expectedTurnId?: string;
+  readonly text: string;
+  readonly attachments: readonly AttachmentRef[];
+  readonly fromDraft: boolean;
+  readonly requestSeq: number;
+}
+
+export type SubmissionResponseOutcome =
+  | { readonly kind: "accepted" }
+  | { readonly kind: "not_sent"; readonly message: string }
+  | { readonly kind: "owner_uncertain"; readonly message: string };
+
+export interface NormalizedSubmitError {
+  readonly message: string;
+  readonly code: ApiErrorCode;
+  readonly isUncertain: boolean;
+}
+
+export function freezePendingSubmission(params: {
+  readonly commandId: string;
+  readonly nodeId: string;
+  readonly sessionId: string;
+  readonly mode: InputMode;
+  readonly expectedTurnId?: string;
+  readonly text: string;
+  readonly attachments: readonly AttachmentRef[];
+  readonly fromDraft: boolean;
+  readonly requestSeq: number;
+}): PendingSubmission {
+  const frozenAttachments = Object.freeze(
+    params.attachments.map((att) => Object.freeze({ ...att })),
+  );
+  return Object.freeze({
+    commandId: params.commandId,
+    nodeId: params.nodeId,
+    sessionId: params.sessionId,
+    mode: params.mode,
+    ...(params.expectedTurnId ? { expectedTurnId: params.expectedTurnId } : {}),
+    text: params.text,
+    attachments: frozenAttachments,
+    fromDraft: params.fromDraft,
+    requestSeq: params.requestSeq,
+  });
+}
+
+export function matchesSubmissionContent(
+  pending: PendingSubmission,
+  text: string,
+  attachments: readonly AttachmentRef[],
+): boolean {
+  return (
+    pending.text === text &&
+    pending.attachments.length === attachments.length &&
+    pending.attachments.every((att, idx) => att.id === attachments[idx]?.id)
+  );
+}
+
+export function matchesPendingSubmission(
+  pending: PendingSubmission,
+  mode: InputMode,
+  text: string,
+  attachments: readonly AttachmentRef[],
+  expectedTurnId?: string,
+): boolean {
+  return (
+    pending.mode === mode &&
+    (pending.expectedTurnId ?? undefined) === expectedTurnId &&
+    matchesSubmissionContent(pending, text, attachments)
+  );
+}
+
+/**
+ * Dispatches a frozen submission to the exact target endpoint.
+ * Guarded steer always uses `/steer` with `expectedTurnId` and never falls back
+ * to legacy unguarded `/input`.
+ */
+export async function dispatchSessionSubmission(
+  api: ZavodApi,
+  submission: PendingSubmission,
+): Promise<ValidatedSubmitInputResponse> {
+  const attachments =
+    submission.attachments.length > 0
+      ? submission.attachments.map((att) => ({ ...att }))
+      : undefined;
+
+  if (submission.mode === "steer") {
+    if (!submission.expectedTurnId) {
+      throw new ApiError(
+        400,
+        "bad_request",
+        "Для уточнения требуется подтверждённый активный ход",
+      );
+    }
+    return api.steerSession(
+      submission.nodeId,
+      submission.sessionId,
+      submission.commandId,
+      {
+        expectedTurnId: submission.expectedTurnId,
+        text: submission.text,
+        ...(attachments ? { attachments } : {}),
+      },
+    );
+  }
+
+  return api.submitInput(
+    submission.nodeId,
+    submission.sessionId,
+    submission.commandId,
+    {
+      mode: submission.mode,
+      text: submission.text,
+      ...(attachments ? { attachments } : {}),
+    },
+  );
+}
+
+/**
+ * Interprets HTTP 200 acceptance responses honestly: `not_sent`, `accepted: false`,
+ * and owner-returned `uncertain` are never treated as confirmed success.
+ */
+export function classifySubmissionResponse(
+  res: ValidatedSubmitInputResponse,
+): SubmissionResponseOutcome {
+  if (!res.accepted || res.deliveryState === "not_sent") {
+    return {
+      kind: "not_sent",
+      message:
+        "Сообщение не отправлено. Проверьте состояние сессии и при необходимости исправьте текст.",
+    };
+  }
+  if (res.deliveryState === "uncertain") {
+    return {
+      kind: "owner_uncertain",
+      message:
+        "Неизвестно, дошло ли сообщение. Проверьте журнал перед повторной отправкой.",
+    };
+  }
+  return { kind: "accepted" };
+}
+
+export function normalizeSubmissionError(err: unknown): NormalizedSubmitError {
+  if (err instanceof ApiError) {
+    if (err.code === "payload_too_large") {
+      return {
+        message: err.message,
+        code: err.code,
+        isUncertain: false,
+      };
+    }
+    if (err.isNodeOffline) {
+      return {
+        message: "Машина не в сети. Сообщение не отправлено.",
+        code: err.code,
+        isUncertain: false,
+      };
+    }
+    if (err.isUncertain) {
+      return {
+        message: "Ответ потерян до подтверждения. Повторите с тем же ключом.",
+        code: err.code,
+        isUncertain: true,
+      };
+    }
+    if (err.isConflict) {
+      const reason =
+        err.details && typeof err.details.reason === "string"
+          ? err.details.reason
+          : null;
+      if (reason === "idempotency_key_conflict") {
+        return {
+          message: "Этот ключ уже использован для другого сообщения.",
+          code: err.code,
+          isUncertain: false,
+        };
+      }
+      if (reason === "session_busy") {
+        return {
+          message: "Сессия занята другим ходом. Поставьте сообщение в очередь.",
+          code: err.code,
+          isUncertain: false,
+        };
+      }
+      return {
+        message: "Ход изменился или уже завершился. Сообщение не отправлено.",
+        code: err.code,
+        isUncertain: false,
+      };
+    }
+    if (err.isForbidden) {
+      return {
+        message: "Операция отклонена проверкой прав на машине.",
+        code: err.code,
+        isUncertain: false,
+      };
+    }
+    if (err.code === "unauthorized") {
+      return {
+        message: "Нужна авторизация.",
+        code: err.code,
+        isUncertain: false,
+      };
+    }
+    if (err.isNotFound) {
+      return {
+        message: "Сессия не найдена.",
+        code: err.code,
+        isUncertain: false,
+      };
+    }
+    return {
+      message: err.message || "Не удалось отправить сообщение.",
+      code: err.code,
+      isUncertain: false,
+    };
+  }
+  return {
+    message: "Связь оборвалась до ответа. Повторите с тем же ключом.",
+    code: "network_error",
+    isUncertain: true,
+  };
+}

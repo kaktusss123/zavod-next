@@ -41,7 +41,8 @@
   let editText = $state("");
   let busy = $state(false);
   let error = $state<string | null>(null);
-  let stopping = $derived(sessionStore.stopping);
+  let stopping = $derived(sessionStore.stopPending);
+  let stopBlocked = $derived(stopping || sessionStore.stopPhase === "uncertain");
 
   let showPanel = $derived(queue.length > 0 || session.queuePaused);
 
@@ -93,7 +94,7 @@
   }
 
   async function handleStop(): Promise<void> {
-    if (stopping || !canStop) return;
+    if (stopBlocked || !canStop) return;
     error = null;
     await sessionStore.stop();
   }
@@ -136,14 +137,17 @@
 
           {#if session.status === "running" || session.status === "stopping" || session.status === "waiting_input"}
             <Tooltip
-              disabled={canStop && !stopping}
-              text={effectiveStopDisabledReason ?? "Stopping active run..."}
+              disabled={canStop && !stopBlocked}
+              text={effectiveStopDisabledReason ??
+                (sessionStore.stopPhase === "uncertain"
+                  ? "Сначала сверьте состояние сессии или скройте предупреждение об остановке"
+                  : "Остановка процесса сессии…")}
               placement="top"
             >
               <Button
                 variant="danger"
                 size="xs"
-                disabled={!canStop || stopping}
+                disabled={!canStop || stopBlocked}
                 onclick={handleStop}
               >
                 <Square class="h-3 w-3" />

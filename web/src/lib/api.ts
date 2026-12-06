@@ -24,8 +24,11 @@ import {
   type ValidationResult,
 } from "./firstSendApi.js";
 
+import { supportsGuardedDelivery } from "./steerTarget.js";
+
 export {
   supportsFirstSendRecovery,
+  supportsGuardedDelivery,
   type ValidatedCreateSessionResponse,
   type ValidatedSubmitInputResponse,
 };
@@ -161,6 +164,12 @@ export interface ZavodApi {
     sessionId: string,
     idempotencyKey: string,
     body: Schemas["SubmitInputRequest"],
+  ): Promise<ValidatedSubmitInputResponse>;
+  steerSession(
+    nodeId: string,
+    sessionId: string,
+    idempotencyKey: string,
+    body: Schemas["SteerSessionRequest"],
   ): Promise<ValidatedSubmitInputResponse>;
   updateQueuedMessage(
     nodeId: string,
@@ -409,6 +418,23 @@ export function createZavodApi(
             body,
           }),
           (data) => validateSubmitInputResponse(data, idempotencyKey, body.mode),
+        );
+      } catch (err) {
+        throw wrapNetworkError(err);
+      }
+    },
+
+    async steerSession(nodeId, sessionId, idempotencyKey, body) {
+      try {
+        return unwrapValidated(
+          await client.POST("/api/nodes/{nodeId}/sessions/{id}/steer", {
+            params: {
+              path: { nodeId, id: sessionId },
+              header: { "Idempotency-Key": idempotencyKey },
+            },
+            body,
+          }),
+          (data) => validateSubmitInputResponse(data, idempotencyKey, "steer"),
         );
       } catch (err) {
         throw wrapNetworkError(err);

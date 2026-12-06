@@ -4,6 +4,10 @@ import { ArchiveStore } from "./archive.svelte.js";
 import { ComposerStore } from "./composer.svelte.js";
 import { FirstSendStore } from "./firstSend.svelte.js";
 import { InspectorStore } from "./inspector.svelte.js";
+import {
+  PreferencesStore,
+  type PreferencesStorage,
+} from "./preferences.svelte.js";
 import { ReadingStateStore } from "./readingState.svelte.js";
 import { SessionStore } from "./session.svelte.js";
 import { ShellStore } from "./shell.svelte.js";
@@ -19,6 +23,7 @@ export interface AppStores {
   inspector: InspectorStore;
   archive: ArchiveStore;
   readingState: ReadingStateStore;
+  preferences: PreferencesStore;
   start(): void;
   destroy(): void;
 }
@@ -27,10 +32,16 @@ export function createAppStores(options?: {
   api?: ZavodApi;
   wsOptions?: WSStoreOptions;
   firstSendStorage?: KeyValueStorage | null;
+  preferencesStorage?: PreferencesStorage | null;
 }): AppStores {
   const api = options?.api ?? createZavodApi();
   const ws = new WSStore(options?.wsOptions);
   const readingState = new ReadingStateStore();
+  const preferences = new PreferencesStore(
+    options && "preferencesStorage" in options
+      ? { storage: options.preferencesStorage }
+      : undefined,
+  );
   const session = new SessionStore(ws, api, undefined, (nodeId, sessionId) => {
     clearRemovedSessions(nodeId, [sessionId], true);
   });
@@ -87,6 +98,7 @@ export function createAppStores(options?: {
     inspector,
     archive,
     readingState,
+    preferences,
     start() {
       void shell.loadNodes();
       ws.connect();

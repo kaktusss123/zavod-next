@@ -10,8 +10,12 @@
   import {
     isTouchPhoneInput,
     resolveComposerActions,
-    type ComposerActionKind,
   } from "../../lib/composerActions.js";
+  import {
+    buildActionTargetKey,
+    ComposerActionRunner,
+    type ComposerActionContext,
+  } from "../../lib/composerActionRunner.svelte.js";
   import {
     ComposerPopupController,
     extractClipboardFiles,
@@ -49,14 +53,15 @@
     hasIncompleteSessionUploads,
     type SessionUploadItem,
   } from "../../lib/sessionUploads.js";
+  import { resolveSteerAvailability } from "../../lib/steerTarget.js";
   import { TextareaSelectionCache } from "../../lib/textareaSelectionCache.js";
   import {
     defaultSessionDraft,
     matchesSubmissionContent,
     type ComposerStore,
-    type InputMode,
   } from "../../stores/composer.svelte.js";
   import type { FirstSendStore } from "../../stores/firstSend.svelte.js";
+  import type { PreferencesStore } from "../../stores/preferences.svelte.js";
   import type { SessionStore } from "../../stores/session.svelte.js";
   import Icon from "../ui/Icon.svelte";
   import Tooltip from "../ui/Tooltip.svelte";
@@ -77,6 +82,7 @@
     sessionStore: SessionStore;
     composer: ComposerStore;
     firstSend: FirstSendStore;
+    preferences: PreferencesStore;
     nodes: readonly NodeInfo[];
     nodesLoaded?: boolean;
     nodesLoading?: boolean;
@@ -107,6 +113,7 @@
     sessionStore,
     composer,
     firstSend,
+    preferences,
     nodes,
     nodesLoaded = true,
     nodesLoading = false,
@@ -133,7 +140,6 @@
   let addButtonEl = $state<HTMLButtonElement | null>(null);
   let fieldBoxEl = $state<HTMLDivElement | null>(null);
   let columnEl = $state<HTMLDivElement | null>(null);
-  let executingAction = $state(false);
   let isComposing = $state(false);
   let validationError = $state<string | null>(null);
   let commandNotice = $state<string | null>(null);
@@ -145,11 +151,11 @@
   const fileDrop = new FileDropTracker();
   const transition = new ComposerTransitionController();
   const selectionCache = new TextareaSelectionCache();
+  const actionRunner = new ComposerActionRunner();
 
   let lastTargetKey = "";
   let lastSessionTarget: SessionParamTarget | null = null;
   let lastReconciledSnapshot = { key: "", rev: -1 };
-  let actionSeq = 0;
 
   const targetKey = $derived(
     mode === "draft"
@@ -187,8 +193,7 @@
     if (prevSessionTarget) {
       untrack(() => composer.sessionParams.clearSavedConfirmations(prevSessionTarget));
     }
-    actionSeq += 1;
-    executingAction = false;
+    actionRunner.reset();
     isComposing = false;
     validationError = null;
     commandNotice = null;
@@ -263,7 +268,6 @@
   const hasIncompleteUploads = $derived(
     mode === "session" && hasIncompleteSessionUploads(sessionDraft.uploads),
   );
-  const supportsSteer = $derived(Boolean(capabilities?.supportsSteer));
   const isBusySession = $derived(
     mode === "session" &&
       session !== null &&
@@ -271,6 +275,17 @@
         session.status === "running" ||
         session.status === "stopping" ||
         session.status === "waiting_input"),
+  );
+  const steerAvailability = $derived(
+    resolveSteerAvailability({
+      session: mode === "session" ? session : null,
+      streams: sessionStore.streams,
+      events: sessionStore.events,
+      node: sessionNode,
+      capabilities,
+      restarting: sessionStore.restarting,
+      activeRootTurnId: sessionStore.activeRootTurnId,
+    }),
   );
   const canStop = $derived(
     mode === "session" &&
@@ -281,6 +296,15 @@
   const hasSessionInput = $derived(
     mode === "session" &&
       (sessionDraft.text.trim().length > 0 || acceptedAttachments.length > 0),
+  );
+  const canContinueAfterStop = $derived(
+    mode === "session" &&
+      session !== null &&
+      sessionStore.confirmedStop &&
+      !hasSessionInput,
+  );
+  const actionTargetKey = $derived(
+    buildActionTargetKey(mode, targetKey, sessionStore.activeRootTurnId),
   );
 
   const modeView = $derived(
@@ -307,6 +331,17 @@
   const canSubmitSession = $derived(
     mode === "session" && modeView.submitDisabledReason === undefined,
   );
+  const canSubmitContinue = $derived(
+    mode === "session" && modeView.continueDisabledReason === undefined,
+  );
+  const showSteerFallbackOffer = $derived(
+    mode === "session" &&
+      isBusySession &&
+      hasSessionInput &&
+      preferences.busySubmitMode === "steer" &&
+      !steerAvailability.ok &&
+      canSubmitSession,
+  );
 
   const actionsState = $derived(
     resolveComposerActions({
@@ -315,17 +350,23 @@
       hasInput: hasSessionInput,
       hasQueuedMessages: mode === "session" && sessionStore.queue.length > 0,
       hasPendingDialogs: mode === "session" && sessionStore.openDialogs.length > 0,
-      preferredMode: sessionDraft.mode,
-      supportsSteer,
+      queuePaused: mode === "session" && Boolean(session?.queuePaused),
+      canContinueAfterStop,
+      preferredMode: preferences.busySubmitMode,
+      steerAvailability,
       canSubmitDraft,
       draftBusy: mode === "draft" && firstSend.busy,
       draftDisabledReason: mode === "draft" ? modeView.submitDisabledReason : undefined,
       canSubmitSession,
+      canSubmitContinue,
+      continueDisabledReason:
+        mode === "session" ? modeView.continueDisabledReason : undefined,
       sessionSubmitting: mode === "session" && sessionDraft.submitting,
       sessionSubmitDisabledReason:
         mode === "session" ? modeView.submitDisabledReason : undefined,
       canStop,
-      stopping: sessionStore.stopping,
+      stopping: sessionStore.stopPending,
+      stopUncertain: sessionStore.stopPhase === "uncertain",
       stopDisabledReason: sessionStopDisabledReason ?? undefined,
     }),
   );
@@ -341,9 +382,7 @@
     mode === "draft" ? firstSend.draft.text : sessionDraft.text,
   );
   const textareaReadonly = $derived(
-    mode === "draft"
-      ? firstSend.isTextLocked
-      : !sessionReady || sessionDraft.submitting,
+    mode === "draft" ? firstSend.isTextLocked : !sessionReady,
   );
   const textareaBusy = $derived(
     mode === "draft" ? firstSend.busy : sessionDraft.submitting,
@@ -417,6 +456,7 @@
   // --- App commands & suggestion popup ---
   function setActiveDraftText(next: string): void {
     commandNotice = null;
+    actionRunner.noteDraftEdit();
     if (mode === "draft") {
       validationError = null;
       firstSend.setText(next);
@@ -560,7 +600,7 @@
       onSelect: applyPopupItem,
       onDisabledEnter: allowExactCommandFallback
         ? () => {
-            if (!executingAction) tryHandleExactAppCommand();
+            if (!actionRunner.executing) tryHandleExactAppCommand();
           }
         : undefined,
       buttonEl: addButtonEl,
@@ -612,95 +652,35 @@
     }
   }
 
-  async function handleSubmit(overrideMode?: InputMode): Promise<void> {
-    if (mode === "draft") {
-      if (!canSubmitDraft) {
-        validationError = modeView.submitDisabledReason ?? null;
-        return;
-      }
-      validationError = null;
-      handleFirstSendResult(await firstSend.submit());
-      return;
-    }
-    if (!canSubmitSession || !nodeId || !session) return;
-    const fallbackMode: InputMode =
-      actionsState.primary.kind === "stop" ? "queue" : actionsState.primary.kind;
-    const targetMode = overrideMode ?? fallbackMode;
-    if (targetMode === "steer" && (!supportsSteer || !isBusySession)) return;
-    if (targetMode === "send" && isBusySession) return;
-    await composer.submitInput(nodeId, session.id, targetMode);
-  }
-
-  async function runEditableTextAction(action: () => Promise<void>): Promise<void> {
-    if (executingAction) return;
-    if (tryHandleExactAppCommand()) return;
-    const seq = ++actionSeq;
-    executingAction = true;
-    try {
-      await action();
-    } finally {
-      if (seq === actionSeq) executingAction = false;
-    }
-  }
-
-  async function executeAction(kind: ComposerActionKind): Promise<void> {
-    if (kind === "stop") {
-      if (canStop && !sessionStore.stopping) await sessionStore.stop();
-      return;
-    }
-    await runEditableTextAction(() => handleSubmit(kind));
-  }
-
-  async function handleDraftContinue(): Promise<void> {
-    await runEditableTextAction(async () => {
-      validationError = null;
-      handleFirstSendResult(await firstSend.continueAttempt());
-    });
-  }
-
-  async function handleDraftReplayLostInput(): Promise<void> {
-    await runEditableTextAction(async () => {
-      validationError = null;
-      handleFirstSendResult(await firstSend.replayLostInputWithSameKey());
-    });
-  }
-
-  // --- Keyboard submission rules ---
-  function triggerDescriptorFromKeyboard(
-    descriptor: { readonly kind: ComposerActionKind; readonly disabled: boolean; readonly busy: boolean } | null,
-  ): void {
-    if (!descriptor || descriptor.busy) return;
-    if (descriptor.kind === "stop") {
-      if (!descriptor.disabled) void executeAction("stop");
-      return;
-    }
-    if (descriptor.disabled) {
-      if (!executingAction) tryHandleExactAppCommand();
-      return;
-    }
-    void executeAction(descriptor.kind);
+  function getActionContext(): ComposerActionContext {
+    return {
+      mode,
+      nodeId,
+      session,
+      sessionStore,
+      composer,
+      firstSend,
+      actions: actionsState,
+      steerAvailability,
+      isBusySession,
+      canSubmitDraft,
+      draftDisabledReason: mode === "draft" ? modeView.submitDisabledReason : undefined,
+      canSubmitSession,
+      canContinueAfterStop,
+      canSubmitContinue,
+      canStop,
+      tryHandleExactAppCommand,
+      onValidationError: (reason) => {
+        validationError = reason;
+      },
+      onFirstSendResult: handleFirstSendResult,
+    };
   }
 
   function handleKeydown(event: KeyboardEvent): void {
     if (event.isComposing || isComposing || event.keyCode === 229) return;
     if (handlePopupNavigationKey(event, true)) return;
-    if (event.key !== "Enter" || event.shiftKey || event.altKey) return;
-
-    const touchPhone = isTouchPhoneInput(isPhone);
-    if (event.repeat) {
-      if (!touchPhone || event.ctrlKey || event.metaKey) event.preventDefault();
-      return;
-    }
-
-    if (event.metaKey && !event.ctrlKey) {
-      event.preventDefault();
-      triggerDescriptorFromKeyboard(actionsState.alternative);
-      return;
-    }
-
-    if (!event.ctrlKey && touchPhone) return;
-    event.preventDefault();
-    triggerDescriptorFromKeyboard(actionsState.primary);
+    actionRunner.handleEnterKeydown(event, isPhone, getActionContext());
   }
 </script>
 
@@ -729,8 +709,8 @@
           validationError = null;
           void firstSend.reconcile().then(handleFirstSendResult);
         }}
-        onContinue={() => void handleDraftContinue()}
-        onReplayLostInput={() => void handleDraftReplayLostInput()}
+        onContinue={() => void actionRunner.runDraftContinue(getActionContext())}
+        onReplayLostInput={() => void actionRunner.runDraftReplayLostInput(getActionContext())}
         onOpenSession={(nId, sId) => onOpenSession?.(nId, sId)}
         onPreviewFile={(item: FirstSendFile, idx: number, triggerEl: HTMLElement | null) => {
           previewTriggerEl = triggerEl;
@@ -763,10 +743,24 @@
         {draftDiffersFromPending}
         {canWriteSession}
         {sessionWriteDisabledReason}
+        {canStop}
+        stopping={sessionStore.stopPending}
+        stopPhase={sessionStore.stopPhase}
+        stopError={sessionStore.stopError}
+        resyncing={sessionStore.resyncing}
+        confirmedStop={sessionStore.confirmedStop}
+        {hasSessionInput}
+        queuePaused={Boolean(session.queuePaused)}
+        {showSteerFallbackOffer}
+        steerUnavailableReason={steerAvailability.ok ? null : steerAvailability.reason}
+        {isPhone}
         paramEntry={activeParamEntry}
         activeParams={modeView.params}
-        stopError={sessionStore.stopError}
         onDismissStopError={() => sessionStore.dismissStopError()}
+        onReconcileStop={() => sessionStore.reconcileStop()}
+        onReconcileSession={() => sessionStore.resubscribe(true)}
+        onStop={() => void actionRunner.stop(getActionContext())}
+        onQueueOnce={() => void actionRunner.execute("queue", getActionContext())}
         onRetryInput={() => composer.retryInput(nodeId, session.id)}
         onDiscardPending={() => composer.discardPendingSubmission(nodeId, session.id)}
         onRetryParamEdit={(field) =>
@@ -960,9 +954,10 @@
 
           <ComposerActionControl
             actions={actionsState}
-            {targetKey}
+            targetKey={actionTargetKey}
+            editVersion={actionRunner.draftEditVersion}
             {isPhone}
-            onExecute={(kind) => void executeAction(kind)}
+            onExecute={(kind) => void actionRunner.execute(kind, getActionContext())}
           />
         </div>
       </div>

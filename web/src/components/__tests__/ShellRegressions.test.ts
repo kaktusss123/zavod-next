@@ -158,13 +158,13 @@ describe("Responsive shell interaction and geometry", () => {
 
       // Disabled submit button exposes its blocking reason via aria-describedby without hover
       const submitBtn = host.querySelector<HTMLButtonElement>(
-        'button[aria-label="Send message"]',
+        'button[aria-label="Отправить сообщение"]',
       )!;
       expect(submitBtn.disabled).toBe(true);
       const descId = submitBtn.getAttribute("aria-describedby");
       expect(descId).toBeTruthy();
       expect(document.getElementById(descId!)?.textContent).toContain(
-        "Enter a message or attach a file",
+        "Введите сообщение или прикрепите файл",
       );
 
       // Desktop sidebar still displays both ZAVOD wordmark and connection badge

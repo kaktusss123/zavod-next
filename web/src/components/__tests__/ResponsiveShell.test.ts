@@ -555,10 +555,11 @@ describe("Responsive shell, breakpoints, focus restoration, gestures, and compos
       );
       await flushAll();
 
-      // While submitting: readonly (not disabled), focus preserved, duplicate blocked
+      // While submitting: editable (not disabled or readonly), aria-busy set, focus preserved, duplicate blocked
       expect(submitSpy).toHaveBeenCalledTimes(1);
       expect(textarea.disabled).toBe(false);
-      expect(textarea.readOnly).toBe(true);
+      expect(textarea.readOnly).toBe(false);
+      expect(textarea.getAttribute("aria-busy")).toBe("true");
       expect(document.activeElement).toBe(textarea);
 
       textarea.dispatchEvent(
@@ -591,6 +592,7 @@ describe("Responsive shell, breakpoints, focus restoration, gestures, and compos
       )!;
       expect(textareaAfter).toBe(textarea);
       expect(textareaAfter.readOnly).toBe(false);
+      expect(textareaAfter.getAttribute("aria-busy")).toBeNull();
       expect(document.activeElement).toBe(textarea);
     } finally {
       unmount(component);

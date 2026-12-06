@@ -12,6 +12,7 @@
   import ArchiveConfirmModal from "./components/sidebar/ArchiveConfirmModal.svelte";
   import ArchiveErrorBannerList from "./components/sidebar/ArchiveErrorBannerList.svelte";
   import PeersModal from "./components/sidebar/PeersModal.svelte";
+  import SettingsModal from "./components/sidebar/SettingsModal.svelte";
   import Sidebar from "./components/sidebar/Sidebar.svelte";
   import UndoToast from "./components/sidebar/UndoToast.svelte";
   import AppHeader from "./components/ui/AppHeader.svelte";
@@ -59,6 +60,7 @@
   const layout = externalLayout ?? new LayoutStore();
 
   let peersModalOpen = $state(false);
+  let settingsModalOpen = $state(false);
   let inspectorTab = $state<InspectorTab>("workspace");
 
   const navigation = new SessionNavigationController(
@@ -76,11 +78,13 @@
   let leftCollapseBtn = $state<HTMLButtonElement | null>(null);
   let leftCreateBtn = $state<HTMLButtonElement | null>(null);
   let leftPeersBtn = $state<HTMLButtonElement | null>(null);
+  let leftSettingsBtn = $state<HTMLButtonElement | null>(null);
   let rightOpenBtn = $state<HTMLButtonElement | null>(null);
   let rightCloseBtn = $state<HTMLButtonElement | null>(null);
 
   const hasOpenModal = () =>
     peersModalOpen ||
+    settingsModalOpen ||
     app.inspector.viewer.open ||
     app.archive.pendingConfirm !== null;
 
@@ -93,6 +97,7 @@
     getLeftCollapseBtn: () => leftCollapseBtn,
     getLeftCreateBtn: () => leftCreateBtn,
     getLeftPeersBtn: () => leftPeersBtn,
+    getLeftSettingsBtn: () => leftSettingsBtn,
     getRightOpenBtn: () => rightOpenBtn,
     getRightCloseBtn: () => rightCloseBtn,
   });
@@ -109,9 +114,15 @@
     source: "sidebar" | "canvas",
     triggerEl?: HTMLElement | null,
   ): void {
-    shellFocus.rememberModalOpen(source, triggerEl);
+    shellFocus.rememberModalOpen(source, triggerEl, "peers");
     peersModalOpen = true;
     if (source === "sidebar") layout.closeOverlay();
+  }
+
+  function openSettingsModal(triggerEl?: HTMLElement | null): void {
+    shellFocus.rememberModalOpen("sidebar", triggerEl, "settings");
+    settingsModalOpen = true;
+    layout.closeOverlay();
   }
 
   function togglePanel(side: "left" | "right"): void {
@@ -465,6 +476,7 @@
       isPhone={layout.isPhone}
       onOpenCreate={() => handleOpenHome()}
       onOpenPeers={(triggerEl) => openPeersModal("sidebar", triggerEl)}
+      onOpenSettings={(triggerEl) => openSettingsModal(triggerEl)}
       onSelectSession={handleSelectSession}
       onCollapse={() => togglePanel("left")}
       onUndoArchive={() => void shellFocus.runUndoAction()}
@@ -472,6 +484,7 @@
       bind:collapseButtonEl={leftCollapseBtn}
       bind:createButtonEl={leftCreateBtn}
       bind:peersButtonEl={leftPeersBtn}
+      bind:settingsButtonEl={leftSettingsBtn}
     />
   </SidePanel>
 
@@ -645,6 +658,7 @@
           sessionStore={app.session}
           composer={app.composer}
           firstSend={app.firstSend}
+          preferences={app.preferences}
           nodes={app.shell.nodeList}
           {nodesLoaded}
           nodesLoading={app.shell.loadingNodes}
@@ -717,6 +731,14 @@
   onClose={() => (peersModalOpen = false)}
   onAfterClose={() => shellFocus.handleModalAfterClose()}
   onPeersChanged={() => void app.shell.loadNodes()}
+/>
+
+<SettingsModal
+  bind:open={settingsModalOpen}
+  preferences={app.preferences}
+  isPhone={layout.isPhone}
+  onClose={() => (settingsModalOpen = false)}
+  onAfterClose={() => shellFocus.handleModalAfterClose()}
 />
 
 <ArchiveConfirmModal

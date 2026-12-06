@@ -35,6 +35,8 @@ export function createMockApi(overrides: Partial<ZavodApi> = {}): ZavodApi {
           role: "local",
           state: "online",
           nodeEpoch: "epoch-1",
+          supportsFirstSendRecovery: true,
+          supportsGuardedDelivery: true,
           capabilities: [
             {
               harness: "codex",
@@ -72,6 +74,7 @@ export function createMockApi(overrides: Partial<ZavodApi> = {}): ZavodApi {
       .fn<ZavodApi["deleteSession"]>()
       .mockResolvedValue({ sessionId: "sess-1", deleted: true }),
     submitInput: unimplemented,
+    steerSession: unimplemented,
     updateQueuedMessage: unimplemented,
     deleteQueuedMessage: unimplemented,
     resumeQueue: unimplemented,
@@ -133,7 +136,11 @@ export function createTestStores(
   firstSendStorage: KeyValueStorage | null = createMemoryStorage(),
 ): AppStores {
   const api = createMockApi(apiOverrides);
-  const stores = createAppStores({ api, firstSendStorage });
+  const stores = createAppStores({
+    api,
+    firstSendStorage,
+    preferencesStorage: createMemoryStorage(),
+  });
   stores.ws.status = "connected";
   stores.shell.localNodeId = "node-local";
   stores.shell.nodes = {
@@ -144,6 +151,7 @@ export function createTestStores(
       state: "online",
       nodeEpoch: "epoch-1",
       supportsFirstSendRecovery: true,
+      supportsGuardedDelivery: true,
       capabilities: [
         {
           harness: "codex",

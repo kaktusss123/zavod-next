@@ -209,7 +209,7 @@ describe("Session rename, disabled touch tooltips, and write availability reason
       expect(document.activeElement).toBe(wrapper);
       expect(
         document.body.querySelector('[role="tooltip"]')?.textContent,
-      ).toContain("Enter a message or attach a file");
+      ).toContain("Введите сообщение или прикрепите файл");
       expect(submitSpy).not.toHaveBeenCalled();
 
       // Repeat tap closes tooltip while keeping wrapper focused so synthetic mouse events do not reopen it
@@ -279,14 +279,14 @@ describe("Session rename, disabled touch tooltips, and write availability reason
       const primaryBtn = host.querySelector<HTMLButtonElement>(
         '[data-testid="composer-send"]',
       )!;
-      expect(primaryBtn.getAttribute("aria-label")).toBe("Stop active run");
+      expect(primaryBtn.getAttribute("aria-label")).toBe("Остановить процесс сессии");
       const stopDesc = document.getElementById(primaryBtn.getAttribute("aria-describedby")!);
       expect(stopDesc?.textContent).toContain("Unavailable while resyncing session");
 
       textarea.value = "Queued while resyncing";
       textarea.dispatchEvent(new Event("input", { bubbles: true }));
       await flushAll();
-      expect(primaryBtn.getAttribute("aria-label")).toBe("Queue message");
+      expect(primaryBtn.getAttribute("aria-label")).toBe("Уточнить сейчас");
       const queueDesc = document.getElementById(primaryBtn.getAttribute("aria-describedby")!);
       expect(queueDesc?.textContent).toContain("Unavailable while resyncing session");
 

@@ -375,7 +375,7 @@ describe("Composer materials (+, @, keyboard, paste/drop, preview, session uploa
 
     const fieldBox = host.querySelector<HTMLElement>('[data-testid="composer-field-box"]')!;
     const sendBtn = () =>
-      host.querySelector<HTMLButtonElement>('button[aria-label="Send message"]')!;
+      host.querySelector<HTMLButtonElement>('button[aria-label="Отправить сообщение"]')!;
 
     // Drop 2 files: first fails (413), second succeeds via PUT; Send stays blocked until failed file removed
     dispatchDrop(fieldBox, [

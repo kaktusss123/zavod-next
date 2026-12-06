@@ -21,6 +21,7 @@ export interface ShellFocusContext {
   readonly getLeftCollapseBtn: () => HTMLButtonElement | null;
   readonly getLeftCreateBtn: () => HTMLButtonElement | null;
   readonly getLeftPeersBtn: () => HTMLButtonElement | null;
+  readonly getLeftSettingsBtn?: () => HTMLButtonElement | null;
   readonly getRightOpenBtn: () => HTMLButtonElement | null;
   readonly getRightCloseBtn: () => HTMLButtonElement | null;
 }
@@ -135,9 +136,15 @@ export class ShellFocusController {
     });
   }
 
-  private sidebarModalFallback(): HTMLElement | null {
+  private sidebarModalFallback(
+    kind: "peers" | "settings" = "peers",
+  ): HTMLElement | null {
     if (this.ctx.layout.isPinned && this.ctx.layout.leftOpen) {
-      return this.ctx.getLeftPeersBtn() ?? this.ctx.getLeftCollapseBtn();
+      const preferred =
+        kind === "settings"
+          ? this.ctx.getLeftSettingsBtn?.()
+          : this.ctx.getLeftPeersBtn();
+      return preferred ?? this.ctx.getLeftCollapseBtn();
     }
     return this.ctx.getLeftOpenBtn();
   }
@@ -145,12 +152,15 @@ export class ShellFocusController {
   rememberModalOpen(
     source: "sidebar" | "canvas",
     triggerEl?: HTMLElement | null,
+    sidebarKind: "peers" | "settings" = "peers",
   ): void {
     if (source === "sidebar") {
       const target = this.ctx.layout.isOverlay
         ? (this.manager.getOverlayTarget() ?? this.ctx.getLeftOpenBtn())
         : (triggerEl ?? null);
-      this.manager.rememberModal(target, () => this.sidebarModalFallback());
+      this.manager.rememberModal(target, () =>
+        this.sidebarModalFallback(sidebarKind),
+      );
     } else {
       this.manager.rememberModal(triggerEl ?? null);
     }

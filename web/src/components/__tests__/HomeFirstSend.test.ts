@@ -86,7 +86,7 @@ function textareaEl(host: HTMLElement): HTMLTextAreaElement {
 }
 
 function sendButton(host: HTMLElement): HTMLButtonElement {
-  return host.querySelector<HTMLButtonElement>('button[aria-label="Send message"]')!;
+  return host.querySelector<HTMLButtonElement>('button[aria-label="Отправить сообщение"]')!;
 }
 
 async function pickDraftFile(
@@ -934,45 +934,57 @@ describe("Home first-send draft, single textarea continuity, and recovery UI", (
     expect(findButtonByText(row, "Убрать")).toBeDefined();
   });
 
-  it("keeps Stop available during an unfinished first send while preserving write locks, drafts, and connectivity blocks", async () => {
-    const created = makeSession({ id: "sess-held", title: "Held first send", status: "running", queuePaused: true });
-    let resolveFirstInput!: (value: Awaited<ReturnType<ZavodApi["submitInput"]>>) => void;
-    const submitInput = vi.fn<ZavodApi["submitInput"]>(
-      () => new Promise((resolve) => { resolveFirstInput = resolve; }),
-    );
-    const stopSession = vi.fn<ZavodApi["stopSession"]>(async () => ({ ok: true }));
-    const stores = createTestStores({
-      createSession: vi.fn<ZavodApi["createSession"]>(async (_n, commandId) => ({
-        commandId,
-        created: true,
-        session: created,
-      })),
-      submitInput,
-      stopSession,
-    });
-    vi.spyOn(stores.ws, "send").mockReturnValue(true);
-    await mountApp(stores);
+  it("keeps Stop available during an unfinished first send while blocking duplicate Stop and preserving write locks, drafts, and connectivity blocks", async () => {
+    const mountHeldFirstSend = async (sessionId: string) => {
+      while (mounted.length > 0) unmount(mounted.pop()!);
+      window.history.replaceState(null, "", "/");
+      const created = makeSession({
+        id: sessionId,
+        title: "Held first send",
+        status: "running",
+        queuePaused: true,
+      });
+      let resolveFirstInput!: (value: Awaited<ReturnType<ZavodApi["submitInput"]>>) => void;
+      const submitInput = vi.fn<ZavodApi["submitInput"]>(
+        () => new Promise((resolve) => { resolveFirstInput = resolve; }),
+      );
+      const stopSession = vi.fn<ZavodApi["stopSession"]>(async () => ({ ok: true }));
+      const stores = createTestStores({
+        createSession: vi.fn<ZavodApi["createSession"]>(async (_n, commandId) => ({
+          commandId,
+          created: true,
+          session: created,
+        })),
+        submitInput,
+        stopSession,
+      });
+      vi.spyOn(stores.ws, "send").mockReturnValue(true);
+      await mountApp(stores);
 
-    stores.firstSend.setText("Start long run");
-    await flushAll();
-    void stores.firstSend.submit();
-    await flushAll();
-    await deliverSessionSnapshot(stores, created);
-    stores.session.queue = [{
-      id: "q-1",
-      sessionId: "sess-held",
-      position: 1,
-      intakeCommandId: "cmd-q-1",
-      state: "queued",
-      text: "Queued item",
-      version: 1,
-      createdAt: "2026-12-06T00:00:01Z",
-      updatedAt: "2026-12-06T00:00:01Z",
-    }];
-    await flushAll();
+      stores.firstSend.setText("Start long run");
+      await flushAll();
+      void stores.firstSend.submit();
+      await flushAll();
+      await deliverSessionSnapshot(stores, created);
+      stores.session.queue = [{
+        id: "q-1",
+        sessionId,
+        position: 1,
+        intakeCommandId: "cmd-q-1",
+        state: "queued",
+        text: "Queued item",
+        version: 1,
+        createdAt: "2026-12-06T00:00:01Z",
+        updatedAt: "2026-12-06T00:00:01Z",
+      }];
+      await flushAll();
+      return { stores, submitInput, stopSession, resolveFirstInput };
+    };
 
     const primaryBtn = () => host.querySelector<HTMLButtonElement>('[data-testid="composer-send"]')!;
-    const queueStopBtn = () => findButtonByText(host, "Stop");
+
+    // 1. Primary Stop works during unfinished first send while other writes stay locked, and duplicate Stop is blocked
+    const primaryRun = await mountHeldFirstSend("sess-held-primary");
     expect(host.querySelector('[data-testid="session-first-send-lock-banner"]')).not.toBeNull();
     expect(primaryBtn().dataset.action).toBe("stop");
     expect(primaryBtn().disabled).toBe(false);
@@ -981,35 +993,53 @@ describe("Home first-send draft, single textarea continuity, and recovery UI", (
 
     primaryBtn().click();
     await flushAll();
-    expect(stopSession).toHaveBeenLastCalledWith("node-local", "sess-held");
+    expect(primaryRun.stopSession).toHaveBeenCalledTimes(1);
+    expect(primaryRun.stopSession).toHaveBeenLastCalledWith("node-local", "sess-held-primary");
+    expect(primaryRun.stores.session.stopPhase).toBe("requested");
+    expect(primaryBtn().disabled).toBe(true);
 
-    // With draft text, Queue stays locked while one-shot menu Stop and QueuePanel Stop work and keep text
+    // Duplicate Stop stays blocked while the first Stop outcome is still unknown
+    primaryBtn().click();
+    await primaryRun.stores.session.stop();
+    await flushAll();
+    expect(primaryRun.stopSession).toHaveBeenCalledTimes(1);
+
+    // 2. Independent state: resyncing/disconnect block Stop; with draft text Queue stays locked while one-shot menu Stop works and preserves text
+    const menuRun = await mountHeldFirstSend("sess-held-menu");
+    menuRun.stores.session.resyncing = true;
+    await flushAll();
+    expect(primaryBtn().disabled).toBe(true);
+
+    menuRun.stores.session.resyncing = false;
+    menuRun.stores.ws.status = "disconnected";
+    await flushAll();
+    expect(primaryBtn().disabled).toBe(true);
+
+    menuRun.stores.ws.status = "connected";
+    await flushAll();
+    expect(primaryBtn().disabled).toBe(false);
+
     const textarea = textareaEl(host);
     setInputValue(textarea, "Local session draft");
     await flushAll();
     expect(primaryBtn().getAttribute("aria-disabled")).toBe("true");
     primaryBtn().click();
     await flushAll();
-    expect(submitInput).toHaveBeenCalledTimes(1);
+    expect(menuRun.submitInput).toHaveBeenCalledTimes(1);
 
     primaryBtn().dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
     await flushAll();
     document.body.querySelector<HTMLButtonElement>('[data-testid="composer-actions"] [data-action="stop"]')!.click();
     await flushAll();
-    queueStopBtn().click();
-    await flushAll();
-    expect(stopSession).toHaveBeenCalledTimes(3);
+    expect(menuRun.stopSession).toHaveBeenCalledTimes(1);
+    expect(menuRun.stopSession).toHaveBeenLastCalledWith("node-local", "sess-held-menu");
     expect(textarea.value).toBe("Local session draft");
-
-    // Resyncing disables Stop in both places; resolving first send unlocks queue editing without blocking Stop
-    stores.session.resyncing = true;
-    await flushAll();
     expect(primaryBtn().disabled).toBe(true);
-    expect(queueStopBtn().disabled).toBe(true);
 
-    stores.session.resyncing = false;
-    resolveFirstInput({
-      commandId: submitInput.mock.calls[0][2],
+    // 3. Independent state: resolving first send unlocks queue editing, and Stop preserves the queued-message edit draft
+    const queueEditRun = await mountHeldFirstSend("sess-held-queue");
+    queueEditRun.resolveFirstInput({
+      commandId: queueEditRun.submitInput.mock.calls[0][2],
       mode: "send",
       accepted: true,
       replayed: false,
@@ -1022,9 +1052,10 @@ describe("Home first-send draft, single textarea continuity, and recovery UI", (
     const queueEditTextarea = host.querySelector<HTMLTextAreaElement>("section textarea")!;
     setInputValue(queueEditTextarea, "Edited queued draft");
     await flushAll();
-    queueStopBtn().click();
+    primaryBtn().click();
     await flushAll();
-    expect(stopSession).toHaveBeenCalledTimes(4);
+    expect(queueEditRun.stopSession).toHaveBeenCalledTimes(1);
+    expect(queueEditRun.stopSession).toHaveBeenLastCalledWith("node-local", "sess-held-queue");
     expect(queueEditTextarea.value).toBe("Edited queued draft");
   });
 

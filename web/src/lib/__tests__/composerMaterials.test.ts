@@ -89,12 +89,18 @@ describe("composerTriggers", () => {
   });
 
   it("resolves primary, alternative, and one-shot composer actions without silent Steer fallback", () => {
+    const steerOk = { ok: true as const, expectedTurnId: "turn-1" };
+    const steerUnsupported = {
+      ok: false as const,
+      reasonCode: "harness_unsupported" as const,
+      reason: "Этот исполнитель не поддерживает уточнение во время хода",
+    };
     const baseSession = {
       mode: "session" as const,
       isBusySession: true,
       hasInput: true,
-      preferredMode: "send" as const,
-      supportsSteer: true,
+      preferredMode: "queue" as const,
+      steerAvailability: steerOk,
       canSubmitDraft: false,
       draftBusy: false,
       canSubmitSession: true,
@@ -109,7 +115,11 @@ describe("composerTriggers", () => {
       isBusySession: false,
       canSubmitDraft: true,
     });
-    expect(draft.primary).toMatchObject({ kind: "send", ariaLabel: "Send message", disabled: false });
+    expect(draft.primary).toMatchObject({
+      kind: "send",
+      ariaLabel: "Отправить сообщение",
+      disabled: false,
+    });
     expect(draft.alternative).toBeNull();
     expect(draft.menuItems).toEqual([]);
     expect(draft.canOpenMenu).toBe(false);
@@ -119,20 +129,25 @@ describe("composerTriggers", () => {
       hasInput: false,
       canSubmitSession: false,
     });
-    expect(busyEmpty.primary).toMatchObject({ kind: "stop", ariaLabel: "Stop active run", disabled: false });
+    expect(busyEmpty.primary).toMatchObject({
+      kind: "stop",
+      ariaLabel: "Остановить процесс сессии",
+      disabled: false,
+    });
     expect(busyEmpty.alternative).toBeNull();
     expect(busyEmpty.menuItems).toEqual([]);
     expect(busyEmpty.canOpenMenu).toBe(false);
 
     const busyWithSteer = resolveComposerActions(baseSession);
     expect(busyWithSteer.primary.kind).toBe("queue");
+    expect(busyWithSteer.primary.ariaLabel).toBe("Поставить в очередь");
     expect(busyWithSteer.alternative?.kind).toBe("steer");
     expect(busyWithSteer.menuItems.map((i) => i.kind)).toEqual(["steer", "stop"]);
     expect(busyWithSteer.canOpenMenu).toBe(true);
 
     const busyWithoutSteer = resolveComposerActions({
       ...baseSession,
-      supportsSteer: false,
+      steerAvailability: steerUnsupported,
     });
     expect(busyWithoutSteer.primary).toMatchObject({ kind: "queue", disabled: false });
     expect(busyWithoutSteer.alternative).toBeNull();
@@ -141,40 +156,62 @@ describe("composerTriggers", () => {
       kind: "steer",
       disabled: true,
     });
-    expect(busyWithoutSteer.menuItems[0].disabledReason).toContain("Steer");
+    expect(busyWithoutSteer.menuItems[0].disabledReason).toContain("не поддерживает уточнение");
     expect(busyWithoutSteer.canOpenMenu).toBe(true);
 
     const unsupportedSteer = resolveComposerActions({
       ...baseSession,
       preferredMode: "steer",
-      supportsSteer: false,
+      steerAvailability: steerUnsupported,
     });
     expect(unsupportedSteer.primary.kind).toBe("steer");
+    expect(unsupportedSteer.primary.ariaLabel).toBe("Уточнить сейчас");
     expect(unsupportedSteer.primary.disabled).toBe(true);
-    expect(unsupportedSteer.primary.disabledReason).toContain("Steer");
+    expect(unsupportedSteer.primary.disabledReason).toContain("не поддерживает уточнение");
     expect(unsupportedSteer.alternative?.kind).toBe("queue");
     expect(unsupportedSteer.menuItems.map((i) => i.kind)).toEqual(["queue", "stop"]);
     expect(unsupportedSteer.canOpenMenu).toBe(true);
 
+    // Resyncing / offline write-block reason takes precedence over unconfirmed turn
+    const resyncingSteer = resolveComposerActions({
+      ...baseSession,
+      preferredMode: "steer",
+      steerAvailability: {
+        ok: false,
+        reasonCode: "turn_unconfirmed",
+        reason: "Текущий ход ещё не подтверждён, уточнение пока недоступно",
+      },
+      canSubmitSession: false,
+      sessionSubmitDisabledReason: "Unavailable while resyncing session",
+    });
+    expect(resyncingSteer.primary.kind).toBe("steer");
+    expect(resyncingSteer.primary.disabled).toBe(true);
+    expect(resyncingSteer.primary.disabledReason).toBe("Unavailable while resyncing session");
+
     const idleSend = resolveComposerActions({
       ...baseSession,
       isBusySession: false,
-      preferredMode: "send",
+      preferredMode: "queue",
     });
     expect(idleSend.primary.kind).toBe("send");
     expect(idleSend.alternative).toBeNull();
     expect(idleSend.menuItems.map((i) => i.kind)).toEqual(["queue"]);
     expect(idleSend.canOpenMenu).toBe(true);
 
-    const idleQueue = resolveComposerActions({
+    const continueAfterStop = resolveComposerActions({
       ...baseSession,
       isBusySession: false,
-      preferredMode: "queue",
+      hasInput: false,
+      canContinueAfterStop: true,
+      canSubmitContinue: true,
+      queuePaused: true,
     });
-    expect(idleQueue.primary.kind).toBe("queue");
-    expect(idleQueue.alternative).toBeNull();
-    expect(idleQueue.menuItems.map((i) => i.kind)).toEqual(["send"]);
-    expect(idleQueue.canOpenMenu).toBe(true);
+    expect(continueAfterStop.primary).toMatchObject({
+      kind: "continue",
+      ariaLabel: "Отправить «Продолжай»",
+      disabled: false,
+    });
+    expect(continueAfterStop.canOpenMenu).toBe(false);
   });
 
   it("replaces only the active token and formats paths safely in backticks", () => {

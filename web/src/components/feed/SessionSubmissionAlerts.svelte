@@ -7,6 +7,7 @@
     type SessionParamEntry,
   } from "../../lib/composerSessionParams.svelte.js";
   import type { PendingSubmission, SessionDraft } from "../../stores/composer.svelte.js";
+  import type { StopPhase } from "../../stores/session.svelte.js";
   import Button from "../ui/Button.svelte";
   import Icon from "../ui/Icon.svelte";
   import Tooltip from "../ui/Tooltip.svelte";
@@ -18,13 +19,27 @@
     draftDiffersFromPending: boolean;
     canWriteSession: boolean;
     sessionWriteDisabledReason: string | null;
+    canStop?: boolean;
+    stopping?: boolean;
+    stopPhase?: StopPhase;
+    stopError?: string | null;
+    resyncing?: boolean;
+    confirmedStop?: boolean;
+    hasSessionInput?: boolean;
+    queuePaused?: boolean;
+    showSteerFallbackOffer?: boolean;
+    steerUnavailableReason?: string | null;
+    isPhone?: boolean;
     paramEntry: SessionParamEntry;
     activeParams: Pick<
       ComposerParamsView,
       "activeCapability" | "modelId" | "thinkingLevel" | "permissionMode"
     >;
-    stopError?: string | null;
     onDismissStopError?: () => void;
+    onReconcileStop?: () => void;
+    onReconcileSession?: () => void;
+    onStop?: () => void;
+    onQueueOnce?: () => void;
     onRetryInput: () => void;
     onDiscardPending: () => void;
     onRetryParamEdit: (field: ParamEditField) => void;
@@ -37,10 +52,24 @@
     draftDiffersFromPending,
     canWriteSession,
     sessionWriteDisabledReason,
+    canStop = false,
+    stopping = false,
+    stopPhase = "idle",
+    stopError = null,
+    resyncing = false,
+    confirmedStop = false,
+    hasSessionInput = false,
+    queuePaused = false,
+    showSteerFallbackOffer = false,
+    steerUnavailableReason = null,
+    isPhone = false,
     paramEntry,
     activeParams,
-    stopError = null,
     onDismissStopError,
+    onReconcileStop,
+    onReconcileSession,
+    onStop,
+    onQueueOnce,
     onRetryInput,
     onDiscardPending,
     onRetryParamEdit,
@@ -53,6 +82,12 @@
     thinkingLevel: "Глубина рассуждения",
   };
 
+  const MODE_LABELS: Readonly<Record<PendingSubmission["mode"], string>> = {
+    send: "Отправка",
+    queue: "Очередь",
+    steer: "Уточнение",
+  };
+
   const failedParamEdits = $derived<readonly ParamEditIssue[]>(
     PARAM_EDIT_FIELDS
       .map((field) => paramEntry[field].issue)
@@ -62,14 +97,77 @@
   function summarizePendingText(text: string): string {
     const collapsed = text.replace(/\s+/g, " ").trim();
     if (collapsed.length <= 72) return collapsed;
-    return `${collapsed.slice(0, 69)}...`;
+    return `${collapsed.slice(0, 69)}…`;
   }
+
+  const touchActionClass = $derived(
+    isPhone ? "min-h-[44px] min-w-[44px] px-3" : "",
+  );
 </script>
 
-{#if stopError}
+{#if stopPhase === "requesting" || stopPhase === "requested"}
+  <div
+    role="status"
+    data-testid="session-stop-status"
+    data-stop-phase={stopPhase}
+    class="flex items-center gap-2 rounded-xl border border-status-warning/35 bg-status-warning-soft px-3 py-2 text-xs text-status-warning"
+  >
+    <Icon name="loader-circle" size={14} class="shrink-0 motion-safe:animate-spin" />
+    <span>
+      {stopPhase === "requesting"
+        ? "Отправляем остановку процесса сессии. Остановится работа на момент получения команды, даже если начнётся следующий ход, очередь встанет на паузу, открытые запросы могут отмениться."
+        : "Остановка процесса сессии получена. Ждём завершения работы, очередь на паузе, открытые запросы могут отмениться."}
+    </span>
+  </div>
+{:else if stopPhase === "uncertain"}
   <div
     role="alert"
     data-testid="session-stop-error"
+    data-stop-phase="uncertain"
+    class="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-status-uncertain/40 bg-status-uncertain-soft px-3 py-2 text-xs text-status-uncertain"
+  >
+    <div class="flex min-w-0 flex-1 items-start gap-2">
+      <Icon name="triangle-alert" size={14} class="mt-0.5 shrink-0" />
+      <span>
+        {resyncing
+          ? "Сверяем состояние сессии…"
+          : (stopError ??
+            "Связь оборвалась до подтверждения остановки процесса сессии. Сверьте состояние сессии.")}
+      </span>
+    </div>
+    <div class="flex shrink-0 items-center gap-1.5">
+      {#if onReconcileStop}
+        <Button
+          variant="warning"
+          size="xs"
+          class={touchActionClass}
+          data-testid="stop-reconcile-btn"
+          disabled={resyncing}
+          onclick={onReconcileStop}
+        >
+          <Icon name="refresh-cw" size={12} class={resyncing ? "motion-safe:animate-spin" : ""} />
+          Сверить
+        </Button>
+      {/if}
+      {#if onDismissStopError}
+        <button
+          type="button"
+          aria-label="Скрыть предупреждение об остановке"
+          onclick={onDismissStopError}
+          class="inline-flex shrink-0 items-center justify-center rounded p-1 hover:bg-bg-hover cursor-pointer {isPhone
+            ? 'h-11 w-11'
+            : ''}"
+        >
+          <Icon name="x" size={12} />
+        </button>
+      {/if}
+    </div>
+  </div>
+{:else if stopError}
+  <div
+    role="alert"
+    data-testid="session-stop-error"
+    data-stop-phase="failed"
     class="flex items-start justify-between gap-2 rounded-xl border border-status-danger/35 bg-status-danger-soft px-3 py-2 text-xs text-status-danger"
   >
     <div class="flex min-w-0 flex-1 items-start gap-2">
@@ -81,7 +179,36 @@
         type="button"
         aria-label="Скрыть ошибку остановки"
         onclick={onDismissStopError}
-        class="shrink-0 rounded p-0.5 hover:bg-bg-hover cursor-pointer"
+        class="inline-flex shrink-0 items-center justify-center rounded p-1 hover:bg-bg-hover cursor-pointer {isPhone
+          ? 'h-11 w-11'
+          : ''}"
+      >
+        <Icon name="x" size={12} />
+      </button>
+    {/if}
+  </div>
+{:else if stopPhase === "completed" && confirmedStop}
+  <div
+    role="status"
+    data-testid="session-stop-status"
+    data-stop-phase="completed"
+    class="flex items-center justify-between gap-2 rounded-xl border border-border-default bg-bg-surface px-3 py-2 text-xs text-text-secondary"
+  >
+    <span class="min-w-0 flex-1">
+      {#if hasSessionInput}
+        Процесс сессии остановлен{queuePaused ? ", очередь на паузе" : ""}.
+      {:else}
+        Процесс сессии остановлен{queuePaused ? ", очередь на паузе" : ""}. Стрелка отправит «Продолжай»{queuePaused ? " и сохранит паузу очереди" : ""}.
+      {/if}
+    </span>
+    {#if onDismissStopError}
+      <button
+        type="button"
+        aria-label="Скрыть уведомление об остановке"
+        onclick={onDismissStopError}
+        class="inline-flex shrink-0 items-center justify-center rounded p-1 text-text-muted hover:bg-bg-hover hover:text-text-primary cursor-pointer {isPhone
+          ? 'h-11 w-11'
+          : ''}"
       >
         <Icon name="x" size={12} />
       </button>
@@ -89,79 +216,141 @@
   </div>
 {/if}
 
+{#if showSteerFallbackOffer && steerUnavailableReason && onQueueOnce}
+  <div
+    role="status"
+    data-testid="steer-unavailable-banner"
+    class="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-status-warning/35 bg-status-warning-soft px-3 py-2 text-xs text-status-warning"
+  >
+    <span class="min-w-0 flex-1 break-words [overflow-wrap:anywhere]">
+      {steerUnavailableReason}. Можно поставить сообщение в очередь.
+    </span>
+    <Button
+      variant="warning"
+      size="xs"
+      data-testid="steer-fallback-queue-btn"
+      class="shrink-0 {touchActionClass}"
+      disabled={!canWriteSession || sessionDraft.submitting}
+      onclick={onQueueOnce}
+    >
+      Поставить в очередь
+    </Button>
+  </div>
+{/if}
+
+{#if sessionDraft.submitting && pending && canStop && onStop}
+  <div
+    role="status"
+    data-testid="session-submitting-banner"
+    class="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border-default bg-bg-surface px-3 py-2 text-xs text-text-secondary"
+  >
+    <div class="flex min-w-0 flex-1 items-center gap-2">
+      <Icon name="loader-circle" size={13} class="shrink-0 motion-safe:animate-spin" />
+      <span class="truncate">
+        {MODE_LABELS[pending.mode]} выполняется. Можно продолжить набор или остановить процесс сессии.
+      </span>
+    </div>
+    <Button
+      variant="danger"
+      size="xs"
+      data-testid="submitting-stop-btn"
+      class="shrink-0 {touchActionClass}"
+      disabled={stopping || stopPhase === "uncertain"}
+      onclick={onStop}
+    >
+      <Icon name="square" size={10} filled />
+      Остановить процесс сессии
+    </Button>
+  </div>
+{/if}
+
 {#if sessionDraft.error || (pending && sessionDraft.outcomeUncertain)}
   <div
     role="alert"
-    class="flex flex-wrap items-start justify-between gap-2 rounded-md border px-3 py-2 text-xs {sessionDraft.outcomeUncertain
+    data-testid="session-submission-alert"
+    data-owner-uncertain={sessionDraft.ownerUncertain ? "true" : "false"}
+    class="flex flex-wrap items-start justify-between gap-2 rounded-xl border px-3 py-2 text-xs {sessionDraft.outcomeUncertain
       ? 'border-status-uncertain/40 bg-status-uncertain-soft text-status-uncertain'
       : 'border-status-danger/35 bg-status-danger-soft text-status-danger'}"
   >
     <div class="min-w-0 flex-1 space-y-1">
       <div class="flex items-center gap-2">
-        <Icon name="triangle-alert" size={14} />
-        <span>
-          {sessionDraft.error ?? "Pending submission requires confirmation"}
-          {#if pending}
-            <code class="ml-1 text-[10px] opacity-85">
-              cmd={pending.commandId}
-            </code>
-          {/if}
+        <Icon name="triangle-alert" size={14} class="shrink-0" />
+        <span class="min-w-0 break-words [overflow-wrap:anywhere]">
+          {sessionDraft.error ?? "Требуется проверка прошлой отправки"}
         </span>
       </div>
 
       {#if pending}
         <div class="pl-5 text-[11px] opacity-90">
-          <span class="font-mono uppercase">{pending.mode}</span>
+          <span class="font-medium">{MODE_LABELS[pending.mode]}</span>
           {#if pending.text.trim()}
             <span class="mx-1">·</span>
-            <span>"{summarizePendingText(pending.text)}"</span>
+            <span>«{summarizePendingText(pending.text)}»</span>
           {/if}
           {#if pending.attachments.length > 0}
             <span class="mx-1">·</span>
-            <span>
-              {pending.attachments.length}
-              {pending.attachments.length === 1 ? "attachment" : "attachments"}
-            </span>
+            <span>файлов: {pending.attachments.length}</span>
           {/if}
         </div>
       {/if}
 
-      {#if sessionDraft.outcomeUncertain && pending}
+      {#if sessionDraft.ownerUncertain && pending}
+        <p class="pl-5 text-[11px] opacity-90">
+          Автоматический повтор не выполняется. Сверьте журнал перед новой отправкой.
+        </p>
+      {:else if sessionDraft.outcomeUncertain && pending}
         <p class="pl-5 text-[11px] opacity-90">
           {#if draftDiffersFromPending}
-            Retry or dismiss the previous submission before sending your draft. Retrying sends the original message and keeps your edits.
+            Повторите прошлую отправку с тем же ключом или скройте её. Ваш новый черновик сохранится.
           {:else}
-            Retry with the same command ID to avoid duplicates, or dismiss to abandon the retry.
+            Повторите с тем же ключом, чтобы избежать дубля, или скройте предупреждение.
           {/if}
         </p>
       {/if}
     </div>
 
-    <div class="flex shrink-0 items-center gap-1.5">
-      {#if pending}
+    <div class="flex shrink-0 flex-wrap items-center gap-1.5">
+      {#if pending && sessionDraft.ownerUncertain}
+        {#if onReconcileSession}
+          <Button
+            variant="warning"
+            size="xs"
+            class={touchActionClass}
+            disabled={resyncing}
+            onclick={onReconcileSession}
+          >
+            <Icon name="refresh-cw" size={12} class={resyncing ? "motion-safe:animate-spin" : ""} />
+            Сверить
+          </Button>
+        {/if}
+      {:else if pending}
         <Tooltip
           disabled={canWriteSession && !sessionDraft.submitting}
-          text={sessionWriteDisabledReason ?? "Submission in progress"}
+          text={sessionWriteDisabledReason ?? "Выполняется отправка…"}
           placement="top"
         >
           <Button
             variant="warning"
             size="xs"
+            data-testid="retry-same-id-btn"
+            class={touchActionClass}
             disabled={!canWriteSession || sessionDraft.submitting}
             onclick={onRetryInput}
           >
             <Icon name="rotate-ccw" size={12} />
-            Retry (same ID)
+            Повторить (тот же ключ)
           </Button>
         </Tooltip>
       {/if}
       <Button
         variant="ghost"
         size="xs"
+        class={touchActionClass}
         disabled={sessionDraft.submitting}
         onclick={onDiscardPending}
       >
-        Dismiss
+        Скрыть
       </Button>
     </div>
   </div>

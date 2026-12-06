@@ -460,7 +460,7 @@ describe("Reading stability on same-address metadata updates and live viewport r
       expect(composerWhileLoading.placeholder).not.toContain("You can edit your draft");
       expect(composerWhileLoading.placeholder).toContain("Загрузка сессии");
       const sendBtnWhileLoading = host.querySelector<HTMLButtonElement>(
-        'button[aria-label="Send message"]',
+        'button[aria-label="Отправить сообщение"]',
       )!;
       expect(sendBtnWhileLoading.disabled).toBe(true);
       composerWhileLoading.dispatchEvent(

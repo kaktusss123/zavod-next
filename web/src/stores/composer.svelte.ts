@@ -1,11 +1,21 @@
-import type { AttachmentRef, Schemas } from "../gen/client.js";
+import type { Schemas } from "../gen/client.js";
 import {
-  ApiError,
   type ApiErrorCode,
   type ValidatedSubmitInputResponse,
   type ZavodApi,
 } from "../lib/api.js";
 import { SessionParamController } from "../lib/composerSessionParams.svelte.js";
+import {
+  classifySubmissionResponse,
+  CONTINUE_MESSAGE_TEXT,
+  dispatchSessionSubmission,
+  freezePendingSubmission,
+  matchesPendingSubmission,
+  matchesSubmissionContent,
+  normalizeSubmissionError,
+  type InputMode,
+  type PendingSubmission,
+} from "../lib/sessionSubmission.js";
 import {
   createUploadingItem,
   executeSessionFileUpload,
@@ -16,25 +26,20 @@ import {
 } from "../lib/sessionUploads.js";
 import { uuidv7 } from "../lib/uuidv7.js";
 
-export type InputMode = Schemas["InputMode"];
+export { matchesSubmissionContent, type InputMode, type PendingSubmission };
 export type { SessionUploadItem, SessionUploadStatus } from "../lib/sessionUploads.js";
-
-export interface PendingSubmission {
-  readonly commandId: string;
-  readonly mode: InputMode;
-  readonly text: string;
-  readonly attachments: readonly AttachmentRef[];
-}
 
 export interface SessionDraft {
   text: string;
-  mode: InputMode;
   uploads: SessionUploadItem[];
   pendingSubmission: PendingSubmission | null;
   submitting: boolean;
   error: string | null;
   errorCode: ApiErrorCode | null;
   outcomeUncertain: boolean;
+  ownerUncertain: boolean;
+  notSent: boolean;
+  stopEpoch: number;
 }
 
 export interface DialogDraft {
@@ -64,13 +69,15 @@ function makeDialogKey(
 export function defaultSessionDraft(): SessionDraft {
   return {
     text: "",
-    mode: "send",
     uploads: [],
     pendingSubmission: null,
     submitting: false,
     error: null,
     errorCode: null,
     outcomeUncertain: false,
+    ownerUncertain: false,
+    notSent: false,
+    stopEpoch: 0,
   };
 }
 
@@ -88,69 +95,12 @@ function defaultDialogDraft(): DialogDraft {
   };
 }
 
-function freezePendingSubmission(
-  commandId: string,
-  mode: InputMode,
-  text: string,
-  attachments: readonly AttachmentRef[],
-): PendingSubmission {
-  const frozenAttachments = Object.freeze(
-    attachments.map((att) => Object.freeze({ ...att })),
-  );
-  return Object.freeze({
-    commandId,
-    mode,
-    text,
-    attachments: frozenAttachments,
-  });
-}
-
-export function matchesSubmissionContent(
-  pending: PendingSubmission,
-  text: string,
-  attachments: readonly AttachmentRef[],
-): boolean {
-  return (
-    pending.text === text &&
-    pending.attachments.length === attachments.length &&
-    pending.attachments.every((att, idx) => att.id === attachments[idx]?.id)
-  );
-}
-
-function matchesPendingSubmission(
-  pending: PendingSubmission,
-  mode: InputMode,
-  text: string,
-  attachments: readonly AttachmentRef[],
-): boolean {
-  return pending.mode === mode && matchesSubmissionContent(pending, text, attachments);
-}
-
 function cloneRecord(value: Record<string, unknown>): Record<string, unknown> {
   try {
     return JSON.parse(JSON.stringify(value)) as Record<string, unknown>;
   } catch {
     return { ...value };
   }
-}
-
-function normalizeError(err: unknown): {
-  message: string;
-  code: ApiErrorCode;
-  isUncertain: boolean;
-} {
-  if (err instanceof ApiError) {
-    return {
-      message: err.message,
-      code: err.code,
-      isUncertain: err.isUncertain,
-    };
-  }
-  return {
-    message: err instanceof Error ? err.message : "Unknown network error",
-    code: "network_error",
-    isUncertain: true,
-  };
 }
 
 /**
@@ -166,6 +116,7 @@ export class ComposerStore {
   private readonly api: ZavodApi;
   private readonly generateId: () => string;
   private readonly sessionGenerations: Record<string, number> = Object.create(null);
+  private requestSeq = 0;
 
   constructor(api: ZavodApi, generateId: () => string = uuidv7) {
     this.api = api;
@@ -193,15 +144,21 @@ export class ComposerStore {
       text,
       error: current.pendingSubmission ? current.error : null,
       errorCode: current.pendingSubmission ? current.errorCode : null,
+      notSent: current.pendingSubmission ? current.notSent : false,
     };
   }
 
-  setDraftMode(nodeId: string, sessionId: string, mode: InputMode): void {
+  /**
+   * Marks that Stop was requested for this session so any older in-flight
+   * submission response arriving afterwards never clears the current draft.
+   */
+  markStopRequested(nodeId: string, sessionId: string): void {
     const key = makeSessionKey(nodeId, sessionId);
-    const current = this.sessionDrafts[key] ?? defaultSessionDraft();
+    const current = this.sessionDrafts[key];
+    if (!current) return;
     this.sessionDrafts[key] = {
       ...current,
-      mode,
+      stopEpoch: current.stopEpoch + 1,
     };
   }
 
@@ -262,6 +219,8 @@ export class ComposerStore {
       error: null,
       errorCode: null,
       outcomeUncertain: false,
+      ownerUncertain: false,
+      notSent: false,
     };
   }
 
@@ -426,7 +385,8 @@ export class ComposerStore {
   async submitInput(
     nodeId: string,
     sessionId: string,
-    overrideMode?: InputMode,
+    mode: InputMode = "send",
+    options?: { readonly expectedTurnId?: string },
   ): Promise<ValidatedSubmitInputResponse | null> {
     const key = makeSessionKey(nodeId, sessionId);
     const current = this.sessionDrafts[key] ?? defaultSessionDraft();
@@ -434,7 +394,12 @@ export class ComposerStore {
       return null;
     }
 
-    const mode = overrideMode ?? current.mode;
+    const expectedTurnId =
+      mode === "steer" ? options?.expectedTurnId?.trim() || undefined : undefined;
+    if (mode === "steer" && !expectedTurnId) {
+      return null;
+    }
+
     const text = current.text;
     const attachments = getAcceptedAttachments(current.uploads).map((att) => ({ ...att }));
 
@@ -443,14 +408,61 @@ export class ComposerStore {
     }
 
     const pending = current.pendingSubmission;
-    if (pending && matchesPendingSubmission(pending, mode, text, attachments)) {
+    if (pending && current.ownerUncertain) {
+      return null;
+    }
+    if (
+      pending &&
+      matchesPendingSubmission(pending, mode, text, attachments, expectedTurnId)
+    ) {
       return this.retryInput(nodeId, sessionId);
     }
     if (pending && current.outcomeUncertain) {
       return null;
     }
 
-    const submission = freezePendingSubmission(this.generateId(), mode, text, attachments);
+    const submission = freezePendingSubmission({
+      commandId: this.generateId(),
+      nodeId,
+      sessionId,
+      mode,
+      expectedTurnId,
+      text,
+      attachments,
+      fromDraft: true,
+      requestSeq: ++this.requestSeq,
+    });
+    return this.sendInput(nodeId, sessionId, submission);
+  }
+
+  /**
+   * Sends exactly one visible "Продолжай" message via `/input` without touching
+   * or overwriting whatever the user may type while waiting.
+   */
+  async submitContinue(
+    nodeId: string,
+    sessionId: string,
+  ): Promise<ValidatedSubmitInputResponse | null> {
+    const key = makeSessionKey(nodeId, sessionId);
+    const current = this.sessionDrafts[key] ?? defaultSessionDraft();
+    if (
+      current.submitting ||
+      current.outcomeUncertain ||
+      hasIncompleteSessionUploads(current.uploads)
+    ) {
+      return null;
+    }
+
+    const submission = freezePendingSubmission({
+      commandId: this.generateId(),
+      nodeId,
+      sessionId,
+      mode: "send",
+      text: CONTINUE_MESSAGE_TEXT,
+      attachments: [],
+      fromDraft: false,
+      requestSeq: ++this.requestSeq,
+    });
     return this.sendInput(nodeId, sessionId, submission);
   }
 
@@ -459,11 +471,15 @@ export class ComposerStore {
     sessionId: string,
   ): Promise<ValidatedSubmitInputResponse | null> {
     const current = this.getDraft(nodeId, sessionId);
-    if (!current.pendingSubmission || current.submitting) {
+    if (!current.pendingSubmission || current.submitting || current.ownerUncertain) {
       return null;
     }
 
-    return this.sendInput(nodeId, sessionId, current.pendingSubmission);
+    return this.sendInput(
+      current.pendingSubmission.nodeId,
+      current.pendingSubmission.sessionId,
+      current.pendingSubmission,
+    );
   }
 
   private async sendInput(
@@ -475,55 +491,90 @@ export class ComposerStore {
     const gen = this.getSessionGeneration(key);
     const current = this.sessionDrafts[key] ?? defaultSessionDraft();
     const wasUncertain = current.outcomeUncertain;
+    const stopEpochBefore = current.stopEpoch;
     this.sessionDrafts[key] = {
       ...current,
       pendingSubmission: submission,
       submitting: true,
       error: null,
       errorCode: null,
+      ownerUncertain: false,
+      notSent: false,
     };
 
     try {
-      const res = await this.api.submitInput(nodeId, sessionId, submission.commandId, {
-        mode: submission.mode,
-        text: submission.text,
-        ...(submission.attachments.length > 0
-          ? { attachments: submission.attachments.map((att) => ({ ...att })) }
-          : {}),
-      });
+      const res = await dispatchSessionSubmission(this.api, submission);
 
       if (this.getSessionGeneration(key) !== gen || !(key in this.sessionDrafts)) {
         return res;
       }
       const latest = this.sessionDrafts[key];
+      const outcome = classifySubmissionResponse(res);
+
+      if (outcome.kind === "not_sent") {
+        this.sessionDrafts[key] = {
+          ...latest,
+          pendingSubmission: null,
+          submitting: false,
+          error: outcome.message,
+          errorCode: null,
+          outcomeUncertain: false,
+          ownerUncertain: false,
+          notSent: true,
+        };
+        return res;
+      }
+
+      if (outcome.kind === "owner_uncertain") {
+        this.sessionDrafts[key] = {
+          ...latest,
+          pendingSubmission: submission,
+          submitting: false,
+          error: outcome.message,
+          errorCode: null,
+          outcomeUncertain: true,
+          ownerUncertain: true,
+          notSent: false,
+        };
+        return res;
+      }
+
       const latestAttachments = getAcceptedAttachments(latest.uploads);
-      const contentUnchanged =
+      const stopRequestedDuringSubmit = latest.stopEpoch !== stopEpochBefore;
+      const shouldClearDraft =
+        submission.fromDraft &&
+        !stopRequestedDuringSubmit &&
         !hasIncompleteSessionUploads(latest.uploads) &&
         matchesSubmissionContent(submission, latest.text, latestAttachments);
       this.sessionDrafts[key] = {
         ...latest,
-        text: contentUnchanged ? "" : latest.text,
-        uploads: contentUnchanged ? [] : latest.uploads,
+        text: shouldClearDraft ? "" : latest.text,
+        uploads: shouldClearDraft ? [] : latest.uploads,
         pendingSubmission: null,
         submitting: false,
         error: null,
         errorCode: null,
         outcomeUncertain: false,
+        ownerUncertain: false,
+        notSent: false,
       };
       return res;
     } catch (err) {
       if (this.getSessionGeneration(key) !== gen || !(key in this.sessionDrafts)) {
         return null;
       }
-      const parsed = normalizeError(err);
+      const parsed = normalizeSubmissionError(err);
       const outcomeUncertain = wasUncertain || parsed.isUncertain;
       this.sessionDrafts[key] = {
         ...this.sessionDrafts[key],
-        pendingSubmission: outcomeUncertain || parsed.code === "node_offline" ? submission : null,
+        pendingSubmission:
+          outcomeUncertain || parsed.code === "node_offline" ? submission : null,
         submitting: false,
         error: parsed.message,
         errorCode: parsed.code,
         outcomeUncertain,
+        ownerUncertain: false,
+        notSent: false,
       };
       return null;
     }
@@ -609,7 +660,7 @@ export class ComposerStore {
       return res;
     } catch (err) {
       if (this.getSessionGeneration(sessionKey) !== gen) return null;
-      const parsed = normalizeError(err);
+      const parsed = normalizeSubmissionError(err);
       const latest = this.dialogDrafts[key] ?? current;
       this.dialogDrafts[key] = {
         ...latest,
@@ -673,7 +724,7 @@ export class ComposerStore {
       return res;
     } catch (err) {
       if (this.getSessionGeneration(sessionKey) !== gen) return null;
-      const parsed = normalizeError(err);
+      const parsed = normalizeSubmissionError(err);
       const latest = this.dialogDrafts[key] ?? current;
       this.dialogDrafts[key] = {
         ...latest,

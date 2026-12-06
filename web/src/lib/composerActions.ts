@@ -1,6 +1,7 @@
-import type { InputMode } from "../stores/composer.svelte.js";
+import type { BusySubmitPreference } from "../stores/preferences.svelte.js";
+import type { SteerAvailability } from "./steerTarget.js";
 
-export type ComposerActionKind = "send" | "queue" | "steer" | "stop";
+export type ComposerActionKind = "send" | "queue" | "steer" | "stop" | "continue";
 
 export interface ComposerActionDescriptor {
   readonly kind: ComposerActionKind;
@@ -25,21 +26,23 @@ export interface ResolveComposerActionsInput {
   readonly hasInput: boolean;
   readonly hasQueuedMessages?: boolean;
   readonly hasPendingDialogs?: boolean;
-  readonly preferredMode: InputMode;
-  readonly supportsSteer: boolean;
+  readonly queuePaused?: boolean;
+  readonly canContinueAfterStop?: boolean;
+  readonly preferredMode: BusySubmitPreference;
+  readonly steerAvailability: SteerAvailability;
   readonly canSubmitDraft: boolean;
   readonly draftBusy: boolean;
   readonly draftDisabledReason?: string;
   readonly canSubmitSession: boolean;
+  readonly canSubmitContinue?: boolean;
+  readonly continueDisabledReason?: string;
   readonly sessionSubmitting: boolean;
   readonly sessionSubmitDisabledReason?: string;
   readonly canStop: boolean;
   readonly stopping: boolean;
+  readonly stopUncertain?: boolean;
   readonly stopDisabledReason?: string;
 }
-
-const STEER_UNSUPPORTED_REASON =
-  "Эта среда не поддерживает Steer во время активного хода.";
 
 /**
  * Distinguishes a touch-primary phone from a narrow desktop window with a mouse.
@@ -58,31 +61,25 @@ export function isTouchPhoneInput(isPhoneLayout: boolean): boolean {
   return typeof navigator !== "undefined" && navigator.maxTouchPoints > 0;
 }
 
-function buildStopDetail(
-  hasQueuedMessages: boolean,
-  hasPendingDialogs: boolean,
-): string | undefined {
-  if (hasQueuedMessages && hasPendingDialogs) {
-    return "Поставит очередь на паузу и может отменить открытые запросы.";
-  }
-  if (hasQueuedMessages) {
-    return "Поставит очередь на паузу.";
-  }
-  if (hasPendingDialogs) {
-    return "Может отменить открытые запросы.";
-  }
-  return undefined;
-}
+const STOP_ACTION_DETAIL =
+  "Остановит работу этой сессии на момент получения команды, даже если начнётся следующий ход. Поставит очередь на паузу и может отменить открытые запросы.";
+
+const STOP_PENDING_DETAIL =
+  "Команда остановки в пути. Остановит работу этой сессии на момент получения, даже если начнётся следующий ход. Поставит очередь на паузу и может отменить открытые запросы.";
+
+const STOP_UNCERTAIN_REASON =
+  "Сначала сверьте состояние сессии или скройте предупреждение об остановке";
 
 function createSendDescriptor(
   busy: boolean,
   disabled: boolean,
   disabledReason?: string,
 ): ComposerActionDescriptor {
+  const label = busy ? "Отправка сообщения…" : "Отправить сообщение";
   return {
     kind: "send",
-    label: busy ? "Отправка сообщения…" : "Отправить сообщение",
-    ariaLabel: busy ? "Sending message" : "Send message",
+    label,
+    ariaLabel: label,
     disabled,
     disabledReason,
     busy,
@@ -94,9 +91,8 @@ function createSendDescriptor(
  * Cmd+Enter alternative, and the context/long-press/Shift+F10 one-shot menu.
  *
  * The menu contains only one-shot alternatives (never duplicating the primary
- * action), preserves English accessible names (`Send message`, `Queue message`,
- * `Steer active turn`, `Stop active run`), and never silently redirects an
- * unavailable Steer choice into Queue.
+ * action), uses matching short Russian visible labels and accessible names, and
+ * never silently redirects an unavailable Steer choice into Queue.
  */
 export function resolveComposerActions(
   input: ResolveComposerActionsInput,
@@ -114,38 +110,50 @@ export function resolveComposerActions(
     };
   }
 
+  const stopLabel = input.stopping
+    ? "Остановка процесса сессии…"
+    : "Остановить процесс сессии";
   const stopAction: ComposerActionDescriptor = {
     kind: "stop",
-    label: input.stopping ? "Остановка хода…" : "Остановить ход",
-    ariaLabel: input.stopping ? "Stopping active run" : "Stop active run",
-    detail: buildStopDetail(
-      Boolean(input.hasQueuedMessages),
-      Boolean(input.hasPendingDialogs),
-    ),
-    disabled: !input.canStop || input.stopping,
+    label: stopLabel,
+    ariaLabel: stopLabel,
+    detail: STOP_ACTION_DETAIL,
+    disabled: !input.canStop || input.stopping || Boolean(input.stopUncertain),
     disabledReason: input.stopping
-      ? "Stopping active run..."
-      : input.stopDisabledReason,
+      ? STOP_PENDING_DETAIL
+      : input.stopUncertain
+        ? STOP_UNCERTAIN_REASON
+        : input.stopDisabledReason,
     busy: input.stopping,
   };
 
+  const queueLabel = input.sessionSubmitting
+    ? "Постановка в очередь…"
+    : "Поставить в очередь";
   const queueAction: ComposerActionDescriptor = {
     kind: "queue",
-    label: input.sessionSubmitting ? "Постановка в очередь…" : "Поставить в очередь",
-    ariaLabel: input.sessionSubmitting ? "Queueing message" : "Queue message",
+    label: queueLabel,
+    ariaLabel: queueLabel,
     disabled: !input.canSubmitSession,
     disabledReason: input.sessionSubmitDisabledReason,
     busy: input.sessionSubmitting,
   };
 
+  const steerReady = input.steerAvailability.ok;
+  const steerLabel = input.sessionSubmitting
+    ? "Уточнение хода…"
+    : "Уточнить сейчас";
   const steerAction: ComposerActionDescriptor = {
     kind: "steer",
-    label: input.sessionSubmitting ? "Уточнение хода…" : "Уточнить ход",
-    ariaLabel: input.sessionSubmitting ? "Steering active turn" : "Steer active turn",
-    disabled: !input.supportsSteer || !input.canSubmitSession,
-    disabledReason: !input.supportsSteer
-      ? STEER_UNSUPPORTED_REASON
-      : input.sessionSubmitDisabledReason,
+    label: steerLabel,
+    ariaLabel: steerLabel,
+    disabled: !steerReady || !input.canSubmitSession,
+    disabledReason:
+      !input.canSubmitSession && input.sessionSubmitDisabledReason
+        ? input.sessionSubmitDisabledReason
+        : !steerReady
+          ? input.steerAvailability.reason
+          : undefined,
     busy: input.sessionSubmitting,
   };
 
@@ -170,7 +178,7 @@ export function resolveComposerActions(
       primary: wantsSteer ? steerAction : queueAction,
       alternative: wantsSteer
         ? queueAction
-        : input.supportsSteer
+        : steerReady
           ? steerAction
           : null,
       menuItems: wantsSteer
@@ -180,12 +188,33 @@ export function resolveComposerActions(
     };
   }
 
-  const prefersQueue = input.preferredMode === "queue";
-  const menuItems = input.hasInput
-    ? [prefersQueue ? sendAction : queueAction]
-    : [];
+  if (!input.hasInput && input.canContinueAfterStop) {
+    const canContinue = Boolean(input.canSubmitContinue);
+    const continueLabel = input.sessionSubmitting
+      ? "Отправка «Продолжай»…"
+      : "Отправить «Продолжай»";
+    const continueAction: ComposerActionDescriptor = {
+      kind: "continue",
+      label: continueLabel,
+      ariaLabel: continueLabel,
+      detail: input.queuePaused
+        ? "Отправит сообщение «Продолжай» и сохранит паузу очереди"
+        : "Отправит сообщение «Продолжай»",
+      disabled: !canContinue,
+      disabledReason: input.continueDisabledReason,
+      busy: input.sessionSubmitting,
+    };
+    return {
+      primary: continueAction,
+      alternative: null,
+      menuItems: [],
+      canOpenMenu: false,
+    };
+  }
+
+  const menuItems = input.hasInput ? [queueAction] : [];
   return {
-    primary: prefersQueue ? queueAction : sendAction,
+    primary: sendAction,
     alternative: null,
     menuItems,
     canOpenMenu: menuItems.length > 0,

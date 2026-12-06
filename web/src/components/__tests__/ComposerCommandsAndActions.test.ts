@@ -210,9 +210,30 @@ describe("Composer slash commands, mid-token triggers, keyboard rules, single bu
       replayed: false,
       deliveryState: "delivered",
     }));
+    const steerSession = vi.fn<ZavodApi["steerSession"]>(async (_n, _s, commandId) => ({
+      commandId,
+      mode: "steer",
+      accepted: true,
+      replayed: false,
+      deliveryState: "delivered",
+    }));
     const stopSession = vi.fn<ZavodApi["stopSession"]>(async () => ({ ok: true }));
-    const stores = createTestStores({ submitInput, stopSession });
-    activateSession(stores, [], { status: "running" });
+    const stores = createTestStores({ submitInput, steerSession, stopSession });
+    stores.preferences.setBusySubmitMode("queue");
+    activateSession(
+      stores,
+      [
+        {
+          seq: 1,
+          sessionId: "sess-1",
+          streamId: "stream-root",
+          turnId: "turn-1",
+          createdAt: "2026-12-06T00:00:00Z",
+          payload: { kind: "turn", status: "started" },
+        },
+      ],
+      { status: "running" },
+    );
     const layout = new LayoutStore({ viewportWidth: 1365, storage: null });
 
     const component = mount(App, {
@@ -239,15 +260,18 @@ describe("Composer slash commands, mid-token triggers, keyboard rules, single bu
       );
       expect(modeButtons).toHaveLength(0);
 
-      // Busy session + empty input -> Stop active run
-      expect(primaryBtn().getAttribute("aria-label")).toBe("Stop active run");
+      // Busy session + empty input -> Stop session process
+      expect(primaryBtn().getAttribute("aria-label")).toBe("Остановить процесс сессии");
+      expect(primaryTipDesc()).toContain("на момент получения команды");
+      expect(primaryTipDesc()).toContain("Поставит очередь на паузу");
+      expect(primaryTipDesc()).toContain("открытые запросы");
 
       // Busy session + input -> Queue message; Shift+Enter, IME, repeat do not submit
       textarea.focus();
       textarea.value = "Follow up";
       textarea.dispatchEvent(new Event("input", { bubbles: true }));
       await flushAll();
-      expect(primaryBtn().getAttribute("aria-label")).toBe("Queue message");
+      expect(primaryBtn().getAttribute("aria-label")).toBe("Поставить в очередь");
       expect(primaryTipDesc()).toContain("Shortcut: Enter · ⌘↵");
 
       textarea.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", shiftKey: true, bubbles: true, cancelable: true }));
@@ -256,11 +280,15 @@ describe("Composer slash commands, mid-token triggers, keyboard rules, single bu
       await flushAll();
       expect(submitInput).not.toHaveBeenCalled();
 
-      // Cmd+Enter executes one-shot Steer when supportsSteer is true
+      // Cmd+Enter executes one-shot guarded Steer when supportsSteer and supportsGuardedDelivery are true
       textarea.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", metaKey: true, bubbles: true, cancelable: true }));
       await flushAll();
-      expect(submitInput).toHaveBeenCalledTimes(1);
-      expect(submitInput.mock.calls[0][3].mode).toBe("steer");
+      expect(steerSession).toHaveBeenCalledTimes(1);
+      expect(steerSession.mock.calls[0][3]).toEqual({
+        expectedTurnId: "turn-1",
+        text: "Follow up",
+      });
+      expect(submitInput).not.toHaveBeenCalled();
 
       // Desktop plain Enter executes primary Queue
       textarea.value = "Queued via Enter";
@@ -268,8 +296,8 @@ describe("Composer slash commands, mid-token triggers, keyboard rules, single bu
       await flushAll();
       textarea.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
       await flushAll();
-      expect(submitInput).toHaveBeenCalledTimes(2);
-      expect(submitInput.mock.calls[1][3].mode).toBe("queue");
+      expect(submitInput).toHaveBeenCalledTimes(1);
+      expect(submitInput.mock.calls[0][3].mode).toBe("queue");
 
       // Right-click opens compact portaled one-shot menu (alternatives only, no duplicate primary);
       // selecting Stop executes stop and keeps text
@@ -305,7 +333,8 @@ describe("Composer slash commands, mid-token triggers, keyboard rules, single bu
       await flushAll();
       steerItem.click();
       await flushAll();
-      expect(submitInput).toHaveBeenCalledTimes(2);
+      expect(steerSession).toHaveBeenCalledTimes(1);
+      expect(submitInput).toHaveBeenCalledTimes(1);
 
       // When supportsSteer is false, Cmd+Enter must NOT silently redirect to queue;
       // one-shot menu shows disabled Steer explanation without shortcut, and Stop explains queue consequences
@@ -335,7 +364,8 @@ describe("Composer slash commands, mid-token triggers, keyboard rules, single bu
       await flushAll();
       textarea.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", metaKey: true, bubbles: true, cancelable: true }));
       await flushAll();
-      expect(submitInput).toHaveBeenCalledTimes(2);
+      expect(steerSession).toHaveBeenCalledTimes(1);
+      expect(submitInput).toHaveBeenCalledTimes(1);
       primaryBtn().dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
       await flushAll();
       const noSteerMenu = document.body.querySelector<HTMLElement>('[data-testid="composer-actions"]')!;
@@ -343,7 +373,7 @@ describe("Composer slash commands, mid-token triggers, keyboard rules, single bu
       const stopWithQueue = noSteerMenu.querySelector<HTMLButtonElement>('[data-action="stop"]')!;
       expect(disabledSteer.disabled).toBe(true);
       expect(disabledSteer.textContent).not.toContain("⌘");
-      expect(disabledSteer.textContent).toContain("не поддерживает Steer");
+      expect(disabledSteer.textContent).toContain("не поддерживает уточнение");
       expect(stopWithQueue.textContent).toContain("Поставит очередь на паузу");
       primaryBtn().click();
       stores.session.queue = [];
@@ -374,7 +404,7 @@ describe("Composer slash commands, mid-token triggers, keyboard rules, single bu
       expect(primaryTipDesc()).not.toContain("⌘↵");
       textarea.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
       await flushAll();
-      expect(submitInput).toHaveBeenCalledTimes(3);
+      expect(submitInput).toHaveBeenCalledTimes(2);
 
       // Touch phone (320px, coarse pointer): plain Enter inserts newline (no submit),
       // tooltip keeps Ctrl+Enter shortcut, and 1.6s long-press keeps menu open after release
@@ -390,7 +420,7 @@ describe("Composer slash commands, mid-token triggers, keyboard rules, single bu
       expect(primaryTipDesc()).not.toContain("⌘↵");
       textarea.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
       await flushAll();
-      expect(submitInput).toHaveBeenCalledTimes(3);
+      expect(submitInput).toHaveBeenCalledTimes(2);
 
       vi.useFakeTimers();
       dispatchPointer(primaryBtn(), "pointerdown", { pointerType: "touch", pointerId: 7 });
@@ -405,10 +435,11 @@ describe("Composer slash commands, mid-token triggers, keyboard rules, single bu
       primaryBtn().click();
       await flushAll();
       expect(document.body.querySelector('[data-testid="composer-actions"]')).not.toBeNull();
-      expect(submitInput).toHaveBeenCalledTimes(3);
+      expect(submitInput).toHaveBeenCalledTimes(2);
       expect(stopSession).toHaveBeenCalledTimes(1);
 
-      // Touch phone 320px: available alternative explains ⌘↵ and disabled state keeps blocking reason
+      // Touch phone 320px: available alternative explains ⌘↵ in tooltip,
+      // hides ⌘ shortcut badge inside the one-shot menu, and disabled state keeps blocking reason
       primaryBtn().click();
       stores.shell.nodes["node-local"] = {
         ...stores.shell.nodes["node-local"],
@@ -418,12 +449,22 @@ describe("Composer slash commands, mid-token triggers, keyboard rules, single bu
       };
       await flushAll();
       expect(primaryTipDesc()).toContain("Shortcut: Ctrl+Enter · ⌘↵");
-      expect(primaryTipDesc()).toContain("⌘↵ — Уточнить ход");
+      expect(primaryTipDesc()).toContain("⌘↵ — Уточнить сейчас");
+
+      primaryBtn().dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
+      await flushAll();
+      const phoneMenu = document.body.querySelector<HTMLElement>('[data-testid="composer-actions"]')!;
+      expect(phoneMenu).not.toBeNull();
+      const phoneSteerItem = phoneMenu.querySelector<HTMLButtonElement>('[data-action="steer"]')!;
+      expect(phoneSteerItem.disabled).toBe(false);
+      expect(phoneSteerItem.textContent).not.toContain("⌘");
+      primaryBtn().click();
+      await flushAll();
 
       stores.session.session = makeSession({ id: "sess-1", status: "idle" });
       stores.composer.setDraftText("node-local", "sess-1", "");
       await flushAll();
-      expect(primaryTipDesc()).toContain("Enter a message or attach a file");
+      expect(primaryTipDesc()).toContain("Введите сообщение или прикрепите файл");
       expect(primaryTipDesc()).toContain("Shortcut: Ctrl+Enter");
     } finally {
       unmount(component);
@@ -440,6 +481,7 @@ describe("Composer slash commands, mid-token triggers, keyboard rules, single bu
     }));
     const stopSession = vi.fn<ZavodApi["stopSession"]>(async () => ({ ok: true }));
     const stores = createTestStores({ submitInput, stopSession });
+    stores.preferences.setBusySubmitMode("queue");
     activateSession(stores, [], { status: "running" });
     const layout = new LayoutStore({ viewportWidth: 1365, storage: null });
     setPointerMedia("desktop");
@@ -564,20 +606,34 @@ describe("Composer slash commands, mid-token triggers, keyboard rules, single bu
     }
   });
 
-  it("keeps primary Queue after one-shot Cmd+Enter Steer rejection or 502 and retries explicitly with original Steer mode", async () => {
-    const submitInput = vi
-      .fn<ZavodApi["submitInput"]>()
+  it("keeps primary Queue after one-shot Cmd+Enter Steer rejection or 502 and retries explicitly with original Steer mode and expectedTurnId", async () => {
+    const steerSession = vi
+      .fn<ZavodApi["steerSession"]>()
       .mockRejectedValueOnce(new ApiError(409, "conflict", "Steer rejected"))
       .mockRejectedValueOnce(new ApiError(502, "peer_outcome_uncertain", "Tunnel dropped"))
-      .mockImplementationOnce(async (_n, _s, commandId, body) => ({
+      .mockImplementationOnce(async (_n, _s, commandId) => ({
         commandId,
-        mode: body.mode,
+        mode: "steer",
         accepted: true,
         replayed: true,
         deliveryState: "delivered",
       }));
-    const stores = createTestStores({ submitInput });
-    activateSession(stores, [], { status: "running" });
+    const stores = createTestStores({ steerSession });
+    stores.preferences.setBusySubmitMode("queue");
+    activateSession(
+      stores,
+      [
+        {
+          seq: 1,
+          sessionId: "sess-1",
+          streamId: "stream-root",
+          turnId: "turn-1",
+          createdAt: "2026-12-06T00:00:00Z",
+          payload: { kind: "turn", status: "started" },
+        },
+      ],
+      { status: "running" },
+    );
     const layout = new LayoutStore({ viewportWidth: 1365, storage: null });
     setPointerMedia("desktop");
 
@@ -605,12 +661,15 @@ describe("Composer slash commands, mid-token triggers, keyboard rules, single bu
         new KeyboardEvent("keydown", { key: "Enter", metaKey: true, bubbles: true, cancelable: true }),
       );
       await flushAll();
-      expect(submitInput).toHaveBeenCalledTimes(1);
-      expect(submitInput.mock.calls[0][3].mode).toBe("steer");
+      expect(steerSession).toHaveBeenCalledTimes(1);
+      expect(steerSession.mock.calls[0][3]).toEqual({
+        expectedTurnId: "turn-1",
+        text: "Urgent steer",
+      });
       expect(primaryBtn().dataset.action).toBe("queue");
 
       // 502 uncertain on Cmd+Enter steer keeps primary as Queue, shows unchanged pending STEER alert,
-      // and explicit Retry (same ID) resends with the original commandId and mode="steer"
+      // and explicit retry resends with the original commandId and expectedTurnId
       textarea.dispatchEvent(
         new KeyboardEvent("keydown", { key: "Enter", metaKey: true, bubbles: true, cancelable: true }),
       );
@@ -619,20 +678,21 @@ describe("Composer slash commands, mid-token triggers, keyboard rules, single bu
       expect(primaryBtn().getAttribute("aria-disabled")).toBe("true");
       primaryBtn().click();
       await flushAll();
-      expect(submitInput).toHaveBeenCalledTimes(2);
-      const alert = host.querySelector<HTMLElement>('[role="alert"]')!;
-      expect(alert.textContent).toContain("steer");
-      expect(alert.textContent).toContain("Retry with the same command ID");
-      expect(alert.textContent).not.toContain("keeps your edits");
+      expect(steerSession).toHaveBeenCalledTimes(2);
+      const alert = host.querySelector<HTMLElement>('[data-testid="session-submission-alert"]')!;
+      expect(alert.textContent).toContain("Уточнение");
+      expect(alert.textContent).toContain("Повторите с тем же ключом");
+      expect(alert.textContent).not.toContain("новый черновик сохранится");
 
-      const retryBtn = Array.from(alert.querySelectorAll<HTMLButtonElement>("button")).find((b) =>
-        b.textContent?.includes("Retry (same ID)"),
-      )!;
+      const retryBtn = alert.querySelector<HTMLButtonElement>('[data-testid="retry-same-id-btn"]')!;
       retryBtn.click();
       await flushAll();
-      expect(submitInput).toHaveBeenCalledTimes(3);
-      expect(submitInput.mock.calls[2][2]).toBe(submitInput.mock.calls[1][2]);
-      expect(submitInput.mock.calls[2][3]).toEqual({ mode: "steer", text: "Urgent steer" });
+      expect(steerSession).toHaveBeenCalledTimes(3);
+      expect(steerSession.mock.calls[2][2]).toBe(steerSession.mock.calls[1][2]);
+      expect(steerSession.mock.calls[2][3]).toEqual({
+        expectedTurnId: "turn-1",
+        text: "Urgent steer",
+      });
       expect(textarea.value).toBe("");
     } finally {
       unmount(component);
@@ -731,7 +791,21 @@ describe("Composer slash commands, mid-token triggers, keyboard rules, single bu
         deliveryState: "delivered" as const,
       }));
     const stores = createTestStores({ submitInput });
-    activateSession(stores, [], { id: "sess-cmd-live", status: "running" });
+    stores.preferences.setBusySubmitMode("queue");
+    activateSession(
+      stores,
+      [
+        {
+          seq: 1,
+          sessionId: "sess-cmd-live",
+          streamId: "stream-root",
+          turnId: "turn-1",
+          createdAt: "2026-12-06T00:00:00Z",
+          payload: { kind: "turn", status: "started" },
+        },
+      ],
+      { id: "sess-cmd-live", status: "running" },
+    );
     setPointerMedia("desktop");
     const component = mount(App, {
       target: host,
@@ -791,8 +865,8 @@ describe("Composer slash commands, mid-token triggers, keyboard rules, single bu
       textarea.value = "/files";
       textarea.dispatchEvent(new Event("input", { bubbles: true }));
       await flushAll();
-      Array.from(host.querySelectorAll<HTMLButtonElement>("button"))
-        .find((b) => b.textContent?.includes("Retry (same ID)"))!
+      host
+        .querySelector<HTMLButtonElement>('[data-testid="retry-same-id-btn"]')!
         .click();
       await flushAll();
       expect(submitInput).toHaveBeenCalledTimes(2);
@@ -886,7 +960,7 @@ describe("Composer slash commands, mid-token triggers, keyboard rules, single bu
       rejectStopB(new ApiError(403, "forbidden", "Denied B"));
       await flushAll();
       expect(host.querySelector('[data-testid="session-stop-error"]')?.textContent).toContain(
-        "Не удалось остановить ход",
+        "Не удалось остановить процесс сессии",
       );
       expect(primaryStop().disabled).toBe(false);
       expect(queueStop().disabled).toBe(false);

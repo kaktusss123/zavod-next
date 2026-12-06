@@ -23,6 +23,7 @@ export interface ComposerParamsView {
 export interface ComposerModeView {
   readonly placeholder: string;
   readonly submitDisabledReason: string | undefined;
+  readonly continueDisabledReason?: string | undefined;
   readonly attachDisabledReason: string | undefined;
   readonly paramsDisabledReason: string | undefined;
   readonly params: ComposerParamsView;
@@ -177,35 +178,36 @@ export function buildSessionComposerView(
     placeholder = opts.rawWriteDisabledReason
       ? `${opts.rawWriteDisabledReason}. Ввод станет доступен после загрузки сессии.`
       : "Загрузка сессии… Ввод станет доступен после получения снимка.";
-  } else if (sessionDraft.submitting) {
-    placeholder = "Отправка сообщения…";
   } else if (canWrite) {
     placeholder = opts.isBusySession
-      ? "Session is running — queue next instruction" +
-        (capabilities?.supportsSteer ? " or steer active turn..." : "...")
-      : "Send instruction to session...";
+      ? "Идёт работа — напишите уточнение или сообщение в очередь…"
+      : "Напишите сообщение…";
   } else {
     placeholder = `${effectiveWriteDisabledReason}. Можно редактировать черновик.`;
   }
 
-  let submitDisabledReason: string | undefined;
+  let baseSubmitBlocker: string | undefined;
   if (effectiveWriteDisabledReason) {
-    submitDisabledReason = effectiveWriteDisabledReason;
+    baseSubmitBlocker = effectiveWriteDisabledReason;
   } else if (sessionDraft.submitting) {
-    submitDisabledReason = "Sending message...";
+    baseSubmitBlocker = "Отправка сообщения…";
   } else if (sessionDraft.outcomeUncertain) {
-    submitDisabledReason = "Resolve or dismiss the uncertain submission first";
+    baseSubmitBlocker = sessionDraft.ownerUncertain
+      ? "Сначала проверьте или скройте предупреждение о прошлой отправке"
+      : "Сначала повторите или скройте прошлую отправку";
   } else {
     const uploadBlocker = getIncompleteUploadsBlocker(
       sessionDraft.uploads,
       opts.nodeSupportsDedup,
     );
     if (uploadBlocker) {
-      submitDisabledReason = uploadBlocker;
-    } else if (!opts.hasInput) {
-      submitDisabledReason = "Enter a message or attach a file";
+      baseSubmitBlocker = uploadBlocker;
     }
   }
+  const submitDisabledReason =
+    baseSubmitBlocker ??
+    (!opts.hasInput ? "Введите сообщение или прикрепите файл" : undefined);
+  const continueDisabledReason = baseSubmitBlocker;
 
   const writeReason = effectiveWriteDisabledReason ?? undefined;
   const activeCapability = session ? capabilities : undefined;
@@ -224,6 +226,7 @@ export function buildSessionComposerView(
   return {
     placeholder,
     submitDisabledReason,
+    continueDisabledReason,
     attachDisabledReason: writeReason,
     paramsDisabledReason: writeReason,
     params: {
