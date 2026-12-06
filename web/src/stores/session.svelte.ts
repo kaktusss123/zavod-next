@@ -579,6 +579,9 @@ export class SessionStore {
       }
 
       case "dialog": {
+        if (payload.restoredFromArchive === true) {
+          this.clearSessionArchivedAt();
+        }
         const idx = this.dialogs.findIndex(
           (d) => d.requestId === payload.dialog.requestId,
         );
@@ -594,12 +597,16 @@ export class SessionStore {
 
       case "queue": {
         if (this.session) {
-          this.session = {
+          const nextSession: Session = {
             ...this.session,
             queuePaused: payload.queuePaused,
             hasUncertain:
               this.session.hasUncertain || payload.action === "uncertain",
           };
+          if (payload.restoredFromArchive === true) {
+            delete nextSession.archivedAt;
+          }
+          this.session = nextSession;
         }
         if (payload.action === "deleted" || payload.action === "dispatched") {
           const targetId = payload.messageId ?? payload.message?.id;
@@ -668,10 +675,24 @@ export class SessionStore {
         return;
       }
 
-      case "message":
+      case "message": {
+        if (payload.restoredFromArchive === true) {
+          this.clearSessionArchivedAt();
+        }
+        return;
+      }
+
       case "thinking":
         return;
     }
+  }
+
+  private clearSessionArchivedAt(): void {
+    if (!this.session || this.session.archivedAt === undefined) {
+      return;
+    }
+    const { archivedAt: _removed, ...rest } = this.session;
+    this.session = rest;
   }
 
   private upsertQueueItem(msg: QueuedMessage): void {

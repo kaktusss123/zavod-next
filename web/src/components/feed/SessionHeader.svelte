@@ -1,20 +1,35 @@
 <script lang="ts">
   import { Popover } from "bits-ui";
   import { tick } from "svelte";
-  import type { Capabilities, NodeInfo, Session } from "../../gen/client.js";
+  import type {
+    Capabilities,
+    NodeInfo,
+    Session,
+    SessionSummary,
+  } from "../../gen/client.js";
   import {
     isUsableFocusTarget,
     restoreFocusWithoutTooltip,
   } from "../../lib/focus.js";
+  import {
+    getArchiveBlockReason,
+    isLegacyNodeSession,
+  } from "../../lib/archivePolicy.js";
+  import type { ArchiveStore } from "../../stores/archive.svelte.js";
   import type { SessionStore } from "../../stores/session.svelte.js";
+  import ArchiveErrorAlert from "../sidebar/ArchiveErrorAlert.svelte";
   import Badge from "../ui/Badge.svelte";
   import Button from "../ui/Button.svelte";
   import Icon from "../ui/Icon.svelte";
   import StatusBadge from "../ui/StatusBadge.svelte";
+  import Tooltip from "../ui/Tooltip.svelte";
 
   interface Props {
     session: Session;
     sessionStore: SessionStore;
+    archive: ArchiveStore;
+    summary?: SessionSummary;
+    wsConnected: boolean;
     node?: NodeInfo;
     writeEnabled: boolean;
     capabilities?: Capabilities;
@@ -23,6 +38,9 @@
   let {
     session,
     sessionStore,
+    archive,
+    summary,
+    wsConnected,
     node,
     writeEnabled,
     capabilities,
@@ -55,6 +73,58 @@
     capabilities?.supportsThinking ? (activeModel?.thinkingLevels ?? []) : [],
   );
   let permissionModes = $derived<string[]>(capabilities?.permissionModes ?? []);
+
+  const activeNodeId = $derived(sessionStore.activeNodeId);
+  const isArchived = $derived(Boolean(summary?.archivedAt ?? session.archivedAt));
+  const archiveInFlight = $derived(
+    activeNodeId ? archive.isInFlight(activeNodeId, session.id) : false,
+  );
+  const archiveReconciling = $derived(
+    activeNodeId ? archive.isReconciling(activeNodeId, session.id) : false,
+  );
+  const archiveError = $derived(
+    activeNodeId ? archive.getError(activeNodeId, session.id) : undefined,
+  );
+  const archiveBlock = $derived.by(() => {
+    if (!summary) {
+      return {
+        code: "offline" as const,
+        message: "Сводка задачи ещё не загружена",
+      };
+    }
+    return getArchiveBlockReason(summary, {
+      nodeOnline: node?.state === "online",
+      wsConnected,
+    });
+  });
+  const archiveActionDisabled = $derived(
+    !writeEnabled ||
+      !summary ||
+      archiveInFlight ||
+      archiveReconciling ||
+      (!isArchived && archiveBlock !== null),
+  );
+  const archiveTooltipText = $derived.by(() => {
+    if (archiveReconciling) return "Ожидается сверка состояния с узлом";
+    if (archiveInFlight) return isArchived ? "Восстановление..." : "Архивирование...";
+    if (!writeEnabled) return "Недоступно без связи с узлом";
+    if (!summary) return "Сводка задачи ещё не загружена";
+    if (!isArchived && archiveBlock) return archiveBlock.message;
+    if (isArchived && isLegacyNodeSession(summary)) {
+      return "Восстановить со старого узла без проверки версии";
+    }
+    return isArchived ? "Восстановить задачу из архива" : "Скрыть задачу в архив";
+  });
+
+  function handleArchiveToggle(): void {
+    if (!summary || archiveActionDisabled) return;
+    menuOpen = false;
+    if (isArchived) {
+      void archive.requestRestore(summary);
+    } else {
+      void archive.requestArchive(summary);
+    }
+  }
 
   async function startEditTitle(): Promise<void> {
     renameRequestId += 1;
@@ -330,8 +400,8 @@
             {/if}
 
             <!-- Session actions -->
-            {#if writeEnabled}
-              <div class="space-y-1">
+            <div class="space-y-1">
+              {#if writeEnabled}
                 <button
                   type="button"
                   onclick={() => void startEditTitle()}
@@ -340,7 +410,37 @@
                   <Icon name="pencil" size={14} class="text-text-secondary" />
                   Rename session
                 </button>
+              {/if}
 
+              <Tooltip text={archiveTooltipText} placement="bottom" class="w-full">
+                <button
+                  type="button"
+                  data-testid="session-header-archive-btn"
+                  disabled={archiveActionDisabled}
+                  onclick={handleArchiveToggle}
+                  class="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs text-text-primary transition-colors hover:bg-bg-hover disabled:opacity-45 cursor-pointer"
+                >
+                  <Icon
+                    name={isArchived ? "archive-restore" : "archive"}
+                    size={14}
+                    class="text-text-secondary"
+                  />
+                  <span>
+                    {isArchived ? "Восстановить из архива" : "Скрыть в архив"}
+                  </span>
+                </button>
+              </Tooltip>
+
+              {#if archiveError && activeNodeId}
+                <ArchiveErrorAlert
+                  error={archiveError}
+                  reconciling={archiveReconciling}
+                  testId="session-header-archive-error"
+                  onDismiss={() => archive.clearError(activeNodeId, session.id)}
+                />
+              {/if}
+
+              {#if writeEnabled}
                 {#if confirmingDelete}
                   <div class="flex items-center justify-between gap-2 rounded-md border border-status-danger/35 bg-status-danger-soft px-2 py-1.5">
                     <span class="text-xs text-status-danger">Delete this session?</span>
@@ -372,8 +472,8 @@
                     Delete session
                   </button>
                 {/if}
-              </div>
-            {/if}
+              {/if}
+            </div>
           </div>
         </Popover.Content>
       </Popover.Portal>

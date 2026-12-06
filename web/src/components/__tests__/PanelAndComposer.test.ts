@@ -263,6 +263,10 @@ describe("Shell panel reset, creation focus, scrollbar alignment, and swipe gest
       secondForm.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
       await flushAll();
 
+      host
+        .querySelector<HTMLButtonElement>('[data-testid="sidebar-search-btn"]')!
+        .click();
+      await flushAll();
       const searchInput = host.querySelector<HTMLInputElement>(
         'input[aria-label="Filter sessions"]',
       )!;

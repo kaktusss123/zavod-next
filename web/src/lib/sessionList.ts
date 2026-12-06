@@ -1,0 +1,485 @@
+import type {
+  NodeInfo,
+  ProjectRef,
+  Schemas,
+  SessionSummary,
+  Stream,
+} from "../gen/client.js";
+import type { WSConnectionStatus } from "../stores/ws.svelte.js";
+import { isArchivedGroupItem } from "./archivePolicy.js";
+
+export type SessionStatusFilter = "all" | Schemas["SessionStatus"] | "uncertain";
+
+export type SessionTone = "attention" | "error" | "running" | "result" | "calm";
+
+export interface ProjectSummaryView {
+  readonly text: string | null;
+  readonly known: boolean;
+}
+
+export interface TooltipProjectsView {
+  readonly label: string;
+  readonly text: string | null;
+  readonly known: boolean;
+  readonly fromOpenSession: boolean;
+}
+
+export type ActivityBarsView =
+  | { readonly kind: "none" }
+  | { readonly kind: "error"; readonly count: number; readonly label: string }
+  | {
+      readonly kind: "active";
+      readonly count: number;
+      readonly knownTotal: boolean;
+      readonly animated: boolean;
+      readonly label: string;
+    };
+
+export interface NodeSignalCounts {
+  readonly waiting: number;
+  readonly running: number;
+  readonly result: number;
+  readonly error: number;
+  readonly uncertain: number;
+  readonly active: number;
+  readonly archived: number;
+}
+
+export interface SidebarSignalSummary extends NodeSignalCounts {
+  readonly byNode: Readonly<Record<string, NodeSignalCounts>>;
+  readonly offlineNodeCount: number;
+  readonly wsDisconnected: boolean;
+}
+
+export interface ArchiveDayGroup {
+  readonly key: string;
+  readonly label: string;
+  readonly items: readonly SessionSummary[];
+}
+
+export function sessionAddressKey(nodeId: string, sessionId: string): string {
+  return `${nodeId}\u0000${sessionId}`;
+}
+
+/**
+ * Classifies card visual/semantic tone strictly from confirmed summary facts.
+ * Priority: waiting/dialog > execution error > running > confirmed result > calm.
+ * Never infers a completed result from `idle` alone.
+ */
+export function classifySessionTone(item: SessionSummary): SessionTone {
+  if (item.status === "waiting_input" || item.pendingDialogsCount > 0) {
+    return "attention";
+  }
+  if (item.status === "error") {
+    return "error";
+  }
+  if (item.status === "running" || item.status === "stopping") {
+    return "running";
+  }
+  if (item.result?.turnId) {
+    return item.result.status === "failed" ? "error" : "result";
+  }
+  return "calm";
+}
+
+export function describeSessionState(
+  item: SessionSummary,
+  stale: boolean,
+): string {
+  const parts: string[] = [];
+  if (stale) {
+    parts.push("Нет связи");
+  }
+  const tone = classifySessionTone(item);
+  switch (tone) {
+    case "attention":
+      parts.push(
+        item.pendingDialogsCount > 0
+          ? `Ждёт ответа (${item.pendingDialogsCount})`
+          : "Ждёт ответа",
+      );
+      break;
+    case "error":
+      parts.push("Ошибка исполнения");
+      break;
+    case "running":
+      if (stale) {
+        parts.push(
+          item.status === "stopping"
+            ? "Последнее состояние: останавливается"
+            : "Последнее состояние: выполнялось",
+        );
+      } else {
+        parts.push(
+          item.status === "stopping" ? "Останавливается" : "Выполняется",
+        );
+      }
+      break;
+    case "result":
+      parts.push("Есть результат");
+      break;
+    case "calm":
+      parts.push(item.status === "interrupted" ? "Прервано" : "Спокойно");
+      break;
+  }
+  if (item.hasUncertain) {
+    parts.push("Неопределённая доставка");
+  }
+  if (item.queuedCount > 0) {
+    parts.push(
+      item.queuePaused
+        ? `Очередь на паузе (${item.queuedCount})`
+        : `В очереди (${item.queuedCount})`,
+    );
+  }
+  if (item.archivedAt) {
+    parts.push("В архиве");
+  }
+  return parts.join(" · ");
+}
+
+export function formatProjectSummary(item: SessionSummary): ProjectSummaryView {
+  if (item.projectCount === undefined) {
+    if (item.firstProjectName) {
+      return { text: item.firstProjectName, known: true };
+    }
+    return { text: null, known: false };
+  }
+  if (item.projectCount <= 0) {
+    return { text: "Без проекта", known: true };
+  }
+  if (item.projectCount === 1) {
+    return {
+      text: item.firstProjectName || "1 проект",
+      known: true,
+    };
+  }
+  return {
+    text: item.firstProjectName
+      ? `${item.firstProjectName} +${item.projectCount - 1}`
+      : `${item.projectCount} проектов`,
+    known: true,
+  };
+}
+
+/**
+ * Formats project details for the hover summary tooltip.
+ * Uses all confirmed attached project names from the currently open session
+ * when its address matches, and falls back to the compact summary for
+ * background sessions without opening extra subscriptions.
+ */
+export function formatTooltipProjects(
+  item: SessionSummary,
+  openSessionProjects: readonly ProjectRef[] | null,
+): TooltipProjectsView {
+  if (openSessionProjects !== null) {
+    if (openSessionProjects.length === 0) {
+      return {
+        label: "Проект",
+        text: "Без проекта",
+        known: true,
+        fromOpenSession: true,
+      };
+    }
+    const names = openSessionProjects.map((project) => project.name);
+    return {
+      label: names.length > 1 ? "Проекты" : "Проект",
+      text: names.join(", "),
+      known: true,
+      fromOpenSession: true,
+    };
+  }
+  const summary = formatProjectSummary(item);
+  return {
+    label: (item.projectCount ?? 0) > 1 ? "Проекты" : "Проект",
+    text: summary.text,
+    known: summary.known,
+    fromOpenSession: false,
+  };
+}
+
+/**
+ * Formats the honest age since the last confirmed summary snapshot/delta for a node.
+ * Returns null when no sync timestamp is known (never substitutes `updatedAt`).
+ */
+export function formatSyncAge(
+  lastSyncedAt: number | undefined,
+  nowMs: number = Date.now(),
+): string | null {
+  if (lastSyncedAt === undefined || !Number.isFinite(lastSyncedAt)) {
+    return null;
+  }
+  const diffMs = Math.max(0, nowMs - lastSyncedAt);
+  if (diffMs < 15_000) {
+    return "только что";
+  }
+  if (diffMs < 60_000) {
+    return "меньше минуты назад";
+  }
+  const minutes = Math.floor(diffMs / 60_000);
+  if (minutes < 60) {
+    return `${minutes} мин назад`;
+  }
+  const hours = Math.floor(minutes / 60);
+  if (hours < 24) {
+    return `${hours} ч назад`;
+  }
+  const days = Math.floor(hours / 24);
+  return `${days} дн назад`;
+}
+
+/**
+ * Computes right-side activity bars strictly from proven live activity facts.
+ * - Root Stream.status defaults to "running" in SQLite even while the session
+ *   is idle, so root turn activity is derived ONLY from `item.status`.
+ * - When `stale` is true (WS disconnected or node offline), live activity is
+ *   never claimed.
+ * - For background sessions, distinguishes proven main-turn execution from
+ *   unknown child stream count (`knownTotal: false`).
+ */
+export function computeActivityBars(
+  item: SessionSummary,
+  openSessionStreams: readonly Stream[] | null,
+  stale: boolean,
+): ActivityBarsView {
+  if (item.status === "error") {
+    return {
+      kind: "error",
+      count: 1,
+      label: "Ошибка исполнения",
+    };
+  }
+
+  if (stale) {
+    return { kind: "none" };
+  }
+
+  const runningRoot = item.status === "running" || item.status === "stopping";
+
+  if (openSessionStreams !== null) {
+    const runningChildren = openSessionStreams.filter(
+      (s) => s.role === "subagent" && s.status === "running",
+    ).length;
+    const total = (runningRoot ? 1 : 0) + runningChildren;
+    if (total <= 0) {
+      return { kind: "none" };
+    }
+    const label =
+      runningRoot && runningChildren > 0
+        ? `Активных потоков: ${total} (основной и ${runningChildren} дочерних)`
+        : runningChildren > 0
+          ? `Активных дочерних потоков: ${runningChildren}`
+          : "Выполняется основной ход";
+    return {
+      kind: "active",
+      count: Math.min(total, 6),
+      knownTotal: true,
+      animated: true,
+      label,
+    };
+  }
+
+  if (runningRoot) {
+    return {
+      kind: "active",
+      count: 1,
+      knownTotal: false,
+      animated: true,
+      label:
+        "Выполняется основной ход (сведения о дочерних потоках недоступны в фоне)",
+    };
+  }
+
+  return { kind: "none" };
+}
+
+export function matchesSessionFilter(
+  item: SessionSummary,
+  nodeName: string,
+  query: string,
+  statusFilter: SessionStatusFilter,
+): boolean {
+  if (statusFilter === "uncertain") {
+    if (!item.hasUncertain) return false;
+  } else if (statusFilter !== "all" && item.status !== statusFilter) {
+    return false;
+  }
+  const q = query.trim().toLowerCase();
+  if (!q) return true;
+  return (
+    item.title.toLowerCase().includes(q) ||
+    item.harness.toLowerCase().includes(q) ||
+    item.id.toLowerCase().includes(q) ||
+    nodeName.toLowerCase().includes(q) ||
+    (item.firstProjectName?.toLowerCase().includes(q) ?? false) ||
+    (item.result?.text.toLowerCase().includes(q) ?? false)
+  );
+}
+
+export function filterArchiveItems(
+  items: readonly SessionSummary[],
+  nodesById: Readonly<Record<string, NodeInfo>>,
+  archiveQuery: string,
+): readonly SessionSummary[] {
+  const q = archiveQuery.trim();
+  if (!q) return items;
+  return items.filter((item) =>
+    matchesSessionFilter(
+      item,
+      nodesById[item.nodeId]?.name ?? item.nodeId,
+      q,
+      "all",
+    ),
+  );
+}
+
+export function computeSidebarSignals(
+  nodes: readonly NodeInfo[],
+  sessionsByNode: Readonly<Record<string, readonly SessionSummary[]>>,
+  wsStatus: WSConnectionStatus,
+): SidebarSignalSummary {
+  const byNode: Record<string, NodeSignalCounts> = {};
+  let waiting = 0;
+  let running = 0;
+  let result = 0;
+  let error = 0;
+  let uncertain = 0;
+  let active = 0;
+  let archived = 0;
+  let offlineNodeCount = 0;
+
+  for (const node of nodes) {
+    if (node.state === "offline") {
+      offlineNodeCount += 1;
+    }
+    const items = sessionsByNode[node.nodeId] ?? [];
+    let nWaiting = 0;
+    let nRunning = 0;
+    let nResult = 0;
+    let nError = 0;
+    let nUncertain = 0;
+    let nActive = 0;
+    let nArchived = 0;
+
+    for (const item of items) {
+      if (isArchivedGroupItem(item)) {
+        nArchived += 1;
+        continue;
+      }
+      nActive += 1;
+      if (item.hasUncertain) nUncertain += 1;
+      const tone = classifySessionTone(item);
+      if (tone === "attention") nWaiting += 1;
+      else if (tone === "running") nRunning += 1;
+      else if (tone === "result") nResult += 1;
+      else if (tone === "error") nError += 1;
+    }
+
+    byNode[node.nodeId] = {
+      waiting: nWaiting,
+      running: nRunning,
+      result: nResult,
+      error: nError,
+      uncertain: nUncertain,
+      active: nActive,
+      archived: nArchived,
+    };
+    waiting += nWaiting;
+    running += nRunning;
+    result += nResult;
+    error += nError;
+    uncertain += nUncertain;
+    active += nActive;
+    archived += nArchived;
+  }
+
+  return {
+    byNode,
+    waiting,
+    running,
+    result,
+    error,
+    uncertain,
+    active,
+    archived,
+    offlineNodeCount,
+    wsDisconnected: wsStatus !== "connected",
+  };
+}
+
+function localDayKey(date: Date): string {
+  const y = date.getFullYear();
+  const m = String(date.getMonth() + 1).padStart(2, "0");
+  const d = String(date.getDate()).padStart(2, "0");
+  return `${y}-${m}-${d}`;
+}
+
+function formatArchiveDayLabel(date: Date, now: Date): string {
+  const todayKey = localDayKey(now);
+  const key = localDayKey(date);
+  if (key === todayKey) return "Сегодня";
+
+  const yesterday = new Date(
+    now.getFullYear(),
+    now.getMonth(),
+    now.getDate() - 1,
+  );
+  if (key === localDayKey(yesterday)) return "Вчера";
+
+  const sameYear = date.getFullYear() === now.getFullYear();
+  try {
+    return new Intl.DateTimeFormat("ru-RU", {
+      day: "numeric",
+      month: "short",
+      ...(sameYear ? {} : { year: "numeric" }),
+    }).format(date);
+  } catch {
+    return key;
+  }
+}
+
+export function sortArchivedNewestFirst(
+  items: readonly SessionSummary[],
+): SessionSummary[] {
+  return [...items].sort((a, b) => {
+    const aTime = Date.parse(a.archivedAt ?? a.updatedAt);
+    const bTime = Date.parse(b.archivedAt ?? b.updatedAt);
+    const aValid = !Number.isNaN(aTime);
+    const bValid = !Number.isNaN(bTime);
+    if (aValid && bValid && aTime !== bTime) {
+      return bTime - aTime;
+    }
+    const nodeCmp = a.nodeId.localeCompare(b.nodeId);
+    if (nodeCmp !== 0) return nodeCmp;
+    return a.id.localeCompare(b.id);
+  });
+}
+
+export function groupArchiveByDay(
+  items: readonly SessionSummary[],
+  now: Date = new Date(),
+): ArchiveDayGroup[] {
+  const sorted = sortArchivedNewestFirst(items);
+  const groups: ArchiveDayGroup[] = [];
+  const byKey = new Map<string, SessionSummary[]>();
+
+  for (const item of sorted) {
+    const raw = item.archivedAt ?? item.updatedAt;
+    const parsed = new Date(raw);
+    const valid = !Number.isNaN(parsed.getTime());
+    const key = valid ? localDayKey(parsed) : "unknown";
+    let list = byKey.get(key);
+    if (!list) {
+      list = [];
+      byKey.set(key, list);
+      groups.push({
+        key,
+        label: valid ? formatArchiveDayLabel(parsed, now) : "Без даты",
+        items: list,
+      });
+    }
+    list.push(item);
+  }
+
+  return groups;
+}

@@ -10,9 +10,12 @@
   import RightInspector, {
     type InspectorTab,
   } from "./components/inspector/RightInspector.svelte";
+  import ArchiveConfirmModal from "./components/sidebar/ArchiveConfirmModal.svelte";
+  import ArchiveErrorBannerList from "./components/sidebar/ArchiveErrorBannerList.svelte";
   import CreateSessionModal from "./components/sidebar/CreateSessionModal.svelte";
   import PeersModal from "./components/sidebar/PeersModal.svelte";
   import Sidebar from "./components/sidebar/Sidebar.svelte";
+  import UndoToast from "./components/sidebar/UndoToast.svelte";
   import AppHeader from "./components/ui/AppHeader.svelte";
   import Button from "./components/ui/Button.svelte";
   import SidePanel from "./components/ui/SidePanel.svelte";
@@ -21,6 +24,7 @@
     restoreFocusWithoutTooltip,
     ShellFocusManager,
   } from "./lib/focus.js";
+  import { computeSidebarSignals } from "./lib/sessionList.js";
   import { parseSessionHash, syncSessionHash } from "./lib/sessionRoute.js";
   import { getSessionWriteDisabledReason } from "./lib/writeAccess.js";
   import { projectStreamTurns } from "./lib/xray.js";
@@ -99,7 +103,10 @@
     void tick().then(() => {
       focusManager.restoreOverlay(
         () => toggleRef(side, false),
-        createModalOpen || peersModalOpen || app.inspector.viewer.open,
+        createModalOpen ||
+          peersModalOpen ||
+          app.inspector.viewer.open ||
+          app.archive.pendingConfirm !== null,
       );
     });
   }
@@ -306,6 +313,24 @@
   let hasActiveSession = $derived(
     Boolean(app.session.activeNodeId && app.session.session),
   );
+  const activeSessionSummary = $derived(
+    app.session.activeNodeId && app.session.activeSessionId
+      ? app.shell.getSessionSummary(
+          app.session.activeNodeId,
+          app.session.activeSessionId,
+        )
+      : undefined,
+  );
+  const sidebarSignals = $derived(
+    computeSidebarSignals(
+      app.shell.nodeList,
+      app.shell.sessionsByNode,
+      app.ws.status,
+    ),
+  );
+  const archiveConfirmInvalidation = $derived(
+    app.archive.getPendingConfirmInvalidation(),
+  );
   const rootTurns = $derived(
     app.session.rootStream
       ? projectStreamTurns(app.session.events, app.session.rootStream.id)
@@ -375,7 +400,10 @@
   <SidePanel
     side="left"
     {layout}
-    suppressDismiss={createModalOpen || peersModalOpen || app.inspector.viewer.open}
+    suppressDismiss={createModalOpen ||
+      peersModalOpen ||
+      app.inspector.viewer.open ||
+      app.archive.pendingConfirm !== null}
     onAfterClose={() => handleOverlayAfterClose("left")}
     onUnpinnedByResize={() => void focusToggle("left", false, true)}
     onRestoredPinned={() => void focusToggle("left", layout.leftOpen, true)}
@@ -384,6 +412,7 @@
       ws={app.ws}
       shell={app.shell}
       session={app.session}
+      archive={app.archive}
       isPhone={layout.isPhone}
       onOpenCreate={(triggerEl) => openModal("create", "sidebar", triggerEl)}
       onOpenPeers={(triggerEl) => openModal("peers", "sidebar", triggerEl)}
@@ -404,6 +433,10 @@
       {layout}
       session={app.session.session}
       sessionStore={app.session}
+      archive={app.archive}
+      summary={activeSessionSummary}
+      signals={sidebarSignals}
+      wsConnected={app.ws.status === "connected"}
       openGeneration={app.session.openGeneration}
       node={activeNode}
       writeEnabled={sessionWritable}
@@ -414,6 +447,20 @@
       bind:leftToggleEl={leftOpenBtn}
       bind:rightToggleEl={rightOpenBtn}
     />
+
+    {#if !layout.leftOpen && app.archive.errorList.length > 0}
+      <div class="zavod-column-track shrink-0 pt-2">
+        <div class="zavod-column-shell">
+          <ArchiveErrorBannerList
+            errors={app.archive.errorList}
+            shell={app.shell}
+            archive={app.archive}
+            slotTestId="closed-sidebar-archive-errors"
+            class="max-h-[30dvh] overflow-y-auto overscroll-contain"
+          />
+        </div>
+      </div>
+    {/if}
 
     {#if app.session.activeNodeId && app.session.activeSessionId}
       {#if app.session.session}
@@ -520,12 +567,29 @@
         onOpenPeers={(triggerEl) => openModal("peers", "canvas", triggerEl)}
       />
     {/if}
+
+    {#if app.archive.undoToast && !layout.leftOpen}
+      <div class="pointer-events-none fixed bottom-3 left-3 z-[var(--zavod-z-menu)] w-[min(232px,calc(100vw-24px))]">
+        <div class="pointer-events-auto">
+          <UndoToast
+            toast={app.archive.undoToast}
+            onUndo={() => void app.archive.executeUndo()}
+            onDismiss={() => app.archive.dismissUndoToast()}
+            onHoverChange={(hovered) => app.archive.setUndoHover(hovered)}
+            onFocusChange={(focused) => app.archive.setUndoFocus(focused)}
+          />
+        </div>
+      </div>
+    {/if}
   </main>
 
   <SidePanel
     side="right"
     {layout}
-    suppressDismiss={createModalOpen || peersModalOpen || app.inspector.viewer.open}
+    suppressDismiss={createModalOpen ||
+      peersModalOpen ||
+      app.inspector.viewer.open ||
+      app.archive.pendingConfirm !== null}
     onAfterClose={() => handleOverlayAfterClose("right")}
     onUnpinnedByResize={() => void focusToggle("right", false, true)}
     onRestoredPinned={() => void focusToggle("right", layout.rightOpen, true)}
@@ -561,6 +625,19 @@
   onClose={() => (peersModalOpen = false)}
   onAfterClose={handleModalAfterClose}
   onPeersChanged={() => void app.shell.loadNodes()}
+/>
+
+<ArchiveConfirmModal
+  pending={app.archive.pendingConfirm}
+  invalidationMessage={archiveConfirmInvalidation}
+  busy={app.archive.pendingConfirm
+    ? app.archive.isInFlight(
+        app.archive.pendingConfirm.nodeId,
+        app.archive.pendingConfirm.sessionId,
+      )
+    : false}
+  onConfirm={() => void app.archive.confirmPendingAction()}
+  onCancel={() => app.archive.cancelPendingConfirm()}
 />
 
 <FileViewerModal

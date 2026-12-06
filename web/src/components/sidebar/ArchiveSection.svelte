@@ -1,0 +1,384 @@
+<script lang="ts">
+  import { tick, untrack } from "svelte";
+  import type {
+    NodeInfo,
+    ProjectRef,
+    SessionSummary,
+    Stream,
+  } from "../../gen/client.js";
+  import { restoreFocusWithoutTooltip } from "../../lib/focus.js";
+  import {
+    filterArchiveItems,
+    groupArchiveByDay,
+    sessionAddressKey,
+  } from "../../lib/sessionList.js";
+  import {
+    ARCHIVE_PAGE_SIZE,
+    type ArchiveStore,
+  } from "../../stores/archive.svelte.js";
+  import Icon from "../ui/Icon.svelte";
+  import Tooltip from "../ui/Tooltip.svelte";
+  import SessionCardList from "./SessionCardList.svelte";
+
+  interface Props {
+    items: readonly SessionSummary[];
+    nodesById: Readonly<Record<string, NodeInfo>>;
+    localNodeId: string | null;
+    activeNodeId: string | null;
+    activeSessionId: string | null;
+    openSessionStreams: readonly Stream[] | null;
+    openSessionProjects: readonly ProjectRef[] | null;
+    nodeLastSyncedAt: Readonly<Record<string, number>>;
+    nowMs: number;
+    wsConnected: boolean;
+    isPhone: boolean;
+    archive: ArchiveStore;
+    onSelect: (nodeId: string, sessionId: string) => void;
+    onArchive: (item: SessionSummary, triggerEl: HTMLElement | null) => void;
+    onRestore: (item: SessionSummary, triggerEl: HTMLElement | null) => void;
+    onCollapseFocusRecover?: (toggleEl: HTMLButtonElement | null) => void;
+  }
+
+  let {
+    items,
+    nodesById,
+    localNodeId,
+    activeNodeId,
+    activeSessionId,
+    openSessionStreams,
+    openSessionProjects,
+    nodeLastSyncedAt,
+    nowMs,
+    wsConnected,
+    isPhone,
+    archive,
+    onSelect,
+    onArchive,
+    onRestore,
+    onCollapseFocusRecover,
+  }: Props = $props();
+
+  let scrollEl = $state<HTMLDivElement | null>(null);
+  let headerToggleEl = $state<HTMLButtonElement | null>(null);
+  let loadMoreBtnEl = $state<HTMLButtonElement | null>(null);
+  let restoringScroll = false;
+
+  const isFiltering = $derived(archive.archiveQuery.trim().length > 0);
+
+  const filteredItems = $derived(
+    filterArchiveItems(items, nodesById, archive.archiveQuery),
+  );
+
+  const activeLimit = $derived(
+    isFiltering ? archive.archiveFilterVisibleLimit : archive.archiveVisibleLimit,
+  );
+  const visibleItems = $derived(filteredItems.slice(0, activeLimit));
+  const remainingCount = $derived(
+    Math.max(0, filteredItems.length - visibleItems.length),
+  );
+  const dayGroups = $derived(groupArchiveByDay(visibleItems));
+
+  // Restore saved normal-list scroll position on mount, open, expand/collapse, or filter exit.
+  $effect(() => {
+    const el = scrollEl;
+    const open = archive.archiveOpen;
+    const expanded = archive.archiveExpanded;
+    const filtering = isFiltering;
+    void expanded;
+    if (!open || !el || filtering) return;
+    const targetTop = untrack(() => archive.archiveScrollTop);
+    if (targetTop <= 0) return;
+    restoringScroll = true;
+    el.scrollTop = targetTop;
+    void tick().then(() => {
+      if (scrollEl === el && !isFiltering) {
+        el.scrollTop = targetTop;
+      }
+      restoringScroll = false;
+    });
+  });
+
+  function handleToggleOpen(): void {
+    const wasOpen = archive.archiveOpen;
+    if (wasOpen && scrollEl && !isFiltering) {
+      archive.archiveScrollTop = scrollEl.scrollTop;
+    }
+    archive.archiveOpen = !wasOpen;
+    if (!archive.archiveOpen) {
+      archive.archiveExpanded = false;
+      onCollapseFocusRecover?.(headerToggleEl);
+    }
+  }
+
+  async function handleToggleExpanded(): Promise<void> {
+    if (!isFiltering && scrollEl) {
+      archive.archiveScrollTop = scrollEl.scrollTop;
+    }
+    archive.archiveExpanded = !archive.archiveExpanded;
+    await tick();
+    if (!isFiltering && scrollEl) {
+      scrollEl.scrollTop = archive.archiveScrollTop;
+    }
+  }
+
+  function handleScroll(): void {
+    const el = scrollEl;
+    if (!el || restoringScroll) return;
+    if (!isFiltering) {
+      archive.archiveScrollTop = el.scrollTop;
+    }
+    // Require real scrollable overflow geometry so zero-size / unlaid-out boxes never auto-paginate.
+    if (
+      remainingCount > 0 &&
+      el.clientHeight > 0 &&
+      el.scrollHeight > el.clientHeight &&
+      el.scrollHeight - el.scrollTop - el.clientHeight < 140
+    ) {
+      if (isFiltering) {
+        archive.archiveFilterVisibleLimit += ARCHIVE_PAGE_SIZE;
+      } else {
+        archive.archiveVisibleLimit += ARCHIVE_PAGE_SIZE;
+      }
+    }
+  }
+
+  async function loadMore(): Promise<void> {
+    const prevCount = visibleItems.length;
+    const wasFocused =
+      loadMoreBtnEl !== null && document.activeElement === loadMoreBtnEl;
+    if (isFiltering) {
+      archive.archiveFilterVisibleLimit += ARCHIVE_PAGE_SIZE;
+    } else {
+      archive.archiveVisibleLimit += ARCHIVE_PAGE_SIZE;
+    }
+    if (!wasFocused) return;
+    await tick();
+    const firstNewItem = filteredItems[prevCount];
+    if (firstNewItem && scrollEl) {
+      const targetKey = sessionAddressKey(firstNewItem.nodeId, firstNewItem.id);
+      const card = Array.from(
+        scrollEl.querySelectorAll<HTMLElement>("[data-session-card-key]"),
+      ).find((el) => el.dataset.sessionCardKey === targetKey);
+      const selectBtn = card?.querySelector<HTMLButtonElement>(
+        'button[data-session-select-btn="true"]',
+      );
+      if (selectBtn) {
+        restoreFocusWithoutTooltip(selectBtn);
+        return;
+      }
+    }
+    restoreFocusWithoutTooltip(
+      loadMoreBtnEl?.isConnected ? loadMoreBtnEl : headerToggleEl,
+    );
+  }
+
+  function handleArchiveQueryChange(next: string): void {
+    const wasFiltering = archive.archiveQuery.trim().length > 0;
+    const nextFiltering = next.trim().length > 0;
+    if (!wasFiltering && nextFiltering && scrollEl) {
+      archive.archiveScrollTop = scrollEl.scrollTop;
+    }
+    archive.archiveQuery = next;
+    if (nextFiltering) {
+      archive.archiveFilterVisibleLimit = ARCHIVE_PAGE_SIZE;
+      if (scrollEl) {
+        scrollEl.scrollTop = 0;
+      }
+    }
+  }
+
+  function clearArchiveQuery(): void {
+    handleArchiveQueryChange("");
+  }
+</script>
+
+{#if items.length > 0}
+  <section
+    data-testid="archive-section"
+    data-expanded={archive.archiveExpanded ? "true" : "false"}
+    aria-label="Архив"
+    class="zavod-archive-section flex shrink-0 flex-col border-t border-border-subtle bg-bg-panel {archive.archiveExpanded
+      ? 'min-h-0 flex-1'
+      : ''}"
+  >
+    <div class="zavod-archive-header flex items-center justify-between gap-1 px-2 py-1.5">
+      <button
+        bind:this={headerToggleEl}
+        type="button"
+        data-testid="archive-group-toggle"
+        aria-expanded={archive.archiveOpen}
+        aria-controls="zavod-archive-panel"
+        onclick={handleToggleOpen}
+        class="flex min-w-0 flex-1 items-center justify-between gap-2 rounded-md px-1.5 py-1 text-left text-[13px] leading-[20px] text-text-secondary transition-colors hover:bg-bg-hover hover:text-text-primary cursor-pointer {isPhone
+          ? 'min-h-[36px]'
+          : ''}"
+      >
+        <span class="flex min-w-0 items-center gap-1.5">
+          <Icon
+            name={archive.archiveOpen ? "chevron-down" : "chevron-right"}
+            size={13}
+            class="text-text-muted"
+          />
+          <span class="truncate">Архив</span>
+        </span>
+        <span
+          data-testid="archive-group-count"
+          class="shrink-0 text-[12px] tabular-nums text-text-muted"
+        >
+          {items.length}
+        </span>
+      </button>
+
+      {#if archive.archiveOpen}
+        <Tooltip
+          text={archive.archiveExpanded
+            ? "Свернуть архив"
+            : "Развернуть архив на всю высоту"}
+          placement="top"
+        >
+          <button
+            type="button"
+            data-testid="archive-expand-toggle"
+            aria-label={archive.archiveExpanded
+              ? "Свернуть архив"
+              : "Развернуть архив на всю высоту"}
+            aria-pressed={archive.archiveExpanded}
+            onclick={() => void handleToggleExpanded()}
+            class="inline-flex shrink-0 items-center justify-center rounded-md text-text-muted transition-colors hover:bg-bg-hover hover:text-text-primary cursor-pointer {isPhone
+              ? 'h-9 w-9'
+              : 'h-6 w-6'}"
+          >
+            <Icon
+              name={archive.archiveExpanded ? "minimize-2" : "maximize-2"}
+              size={12}
+            />
+          </button>
+        </Tooltip>
+      {/if}
+    </div>
+
+    {#if archive.archiveOpen}
+      <div
+        id="zavod-archive-panel"
+        data-testid="archive-panel"
+        class="flex min-h-0 flex-1 flex-col"
+      >
+        <div class="zavod-archive-filter-wrap px-2 pb-1.5">
+          <div class="relative">
+            <Icon
+              name="search"
+              size={12}
+              class="pointer-events-none absolute top-1/2 left-2.5 -translate-y-1/2 text-text-muted"
+            />
+            <input
+              type="text"
+              data-testid="archive-filter-input"
+              aria-label="Фильтр архива"
+              placeholder="Фильтр архива..."
+              value={archive.archiveQuery}
+              oninput={(e) => handleArchiveQueryChange(e.currentTarget.value)}
+              onkeydown={(e) => {
+                if (e.key === "Escape" && archive.archiveQuery) {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  clearArchiveQuery();
+                }
+              }}
+              class="w-full rounded-md border border-border-default bg-bg-field py-1 pr-7 pl-7 text-xs text-text-primary placeholder:text-text-faint focus:border-accent focus:outline-none"
+            />
+            {#if archive.archiveQuery}
+              <button
+                type="button"
+                data-testid="archive-filter-clear"
+                aria-label="Очистить фильтр архива"
+                onclick={clearArchiveQuery}
+                class="absolute top-1/2 right-1.5 inline-flex h-4 w-4 -translate-y-1/2 items-center justify-center rounded text-text-muted hover:bg-bg-hover hover:text-text-primary cursor-pointer"
+              >
+                <Icon name="x" size={11} />
+              </button>
+            {/if}
+          </div>
+        </div>
+
+        <div
+          bind:this={scrollEl}
+          data-testid="archive-scroll-list"
+          data-expanded={archive.archiveExpanded ? "true" : "false"}
+          onscroll={handleScroll}
+          class="zavod-archive-scroll overflow-y-auto overflow-x-hidden overscroll-contain px-2 pb-2 {archive.archiveExpanded
+            ? 'min-h-0 flex-1'
+            : 'max-h-[38dvh]'}"
+        >
+          {#if dayGroups.length === 0}
+            <div
+              data-testid="archive-empty-filter"
+              class="px-2 py-4 text-center text-[11px] text-text-muted"
+            >
+              Ничего не найдено в архиве
+            </div>
+          {:else}
+            <div class="space-y-3">
+              {#each dayGroups as group (group.key)}
+                <div data-testid="archive-day-group-{group.key}">
+                  <div class="px-1.5 pb-1 text-[10px] font-medium tracking-wide text-text-muted uppercase">
+                    {group.label}
+                  </div>
+                  <SessionCardList
+                    items={group.items}
+                    {nodesById}
+                    {localNodeId}
+                    {activeNodeId}
+                    {activeSessionId}
+                    {openSessionStreams}
+                    {openSessionProjects}
+                    {nodeLastSyncedAt}
+                    {nowMs}
+                    {wsConnected}
+                    {isPhone}
+                    {archive}
+                    {onSelect}
+                    {onArchive}
+                    {onRestore}
+                  />
+                </div>
+              {/each}
+            </div>
+
+            {#if remainingCount > 0}
+              <div class="pt-2">
+                <button
+                  bind:this={loadMoreBtnEl}
+                  type="button"
+                  data-testid="archive-load-more-btn"
+                  onclick={() => void loadMore()}
+                  class="w-full rounded-md border border-border-subtle bg-bg-surface/70 px-2 py-1.5 text-center text-[11px] text-text-secondary transition-colors hover:bg-bg-hover hover:text-text-primary cursor-pointer"
+                >
+                  Показать ещё (осталось {remainingCount})
+                </button>
+              </div>
+            {/if}
+          {/if}
+        </div>
+      </div>
+    {/if}
+  </section>
+{/if}
+
+<style>
+  @media (max-height: 500px) {
+    .zavod-archive-header {
+      padding-top: 2px;
+      padding-bottom: 2px;
+    }
+    .zavod-archive-filter-wrap {
+      padding-bottom: 4px;
+    }
+    .zavod-archive-scroll:not([data-expanded="true"]) {
+      max-height: min(38dvh, 72px);
+      padding-bottom: 4px;
+    }
+    .zavod-archive-section[data-expanded="true"] {
+      min-height: 160px;
+    }
+  }
+</style>

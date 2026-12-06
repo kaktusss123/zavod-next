@@ -78,8 +78,30 @@ body { font-size: 14px; }
   --zavod-scrollbar-reserve: 0px;
 }
 
+@keyframes zavod-activity-wave {
+  0% {
+    opacity: 0.58;
+  }
+  5.5% {
+    opacity: 1;
+  }
+  12%,
+  100% {
+    opacity: 0.58;
+  }
+}
+
+.zavod-activity-bar-animated {
+  animation: zavod-activity-wave 6.4s cubic-bezier(0.45, 0, 0.55, 1) infinite;
+  animation-delay: calc(var(--bar-index, 0) * 80ms);
+}
+
 @media (prefers-reduced-motion: reduce) {
   .zavod-panel-motion {
     transition-duration: 0ms !important;
+  }
+  .zavod-activity-bar-animated {
+    animation: none !important;
+    opacity: 0.85;
   }
 }

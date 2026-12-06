@@ -33,6 +33,8 @@ export class ShellStore {
   nodes = $state<Record<string, NodeInfo>>({});
   sessionsByNode = $state<Record<string, SessionSummary[]>>({});
   shellCursor = $state<Record<string, NodeCursor>>({});
+  nodeSnapshotSeq = $state<Record<string, number>>({});
+  nodeLastSyncedAt = $state<Record<string, number>>({});
   loadingNodes = $state(false);
   error = $state<string | null>(null);
 
@@ -40,6 +42,7 @@ export class ShellStore {
   private readonly api?: ZavodApi;
   private catalogRequest = 0;
   private liveRevision = 0;
+  private nextSnapshotSeq = 0;
   private readonly nodeRevisions = new SvelteMap<string, number>();
 
   constructor(transport: ShellTransport, api?: ZavodApi) {
@@ -52,7 +55,9 @@ export class ShellStore {
       if (a.nodeId === this.localNodeId) return -1;
       if (b.nodeId === this.localNodeId) return 1;
       if (a.state !== b.state) return a.state === "online" ? -1 : 1;
-      return a.name.localeCompare(b.name);
+      const nameCmp = a.name.localeCompare(b.name, undefined, { numeric: true });
+      if (nameCmp !== 0) return nameCmp;
+      return a.nodeId.localeCompare(b.nodeId, undefined, { numeric: true });
     });
   });
 
@@ -82,6 +87,8 @@ export class ShellStore {
         } else if (!listed) {
           delete this.sessionsByNode[nodeId];
           delete this.shellCursor[nodeId];
+          delete this.nodeSnapshotSeq[nodeId];
+          delete this.nodeLastSyncedAt[nodeId];
           this.nodeRevisions.delete(nodeId);
         }
       }
@@ -114,6 +121,8 @@ export class ShellStore {
           nodeEpoch: frame.nodeEpoch,
           seq: frame.seq,
         };
+        this.nodeSnapshotSeq[frame.nodeId] = ++this.nextSnapshotSeq;
+        this.nodeLastSyncedAt[frame.nodeId] = Date.now();
         this.updateLiveNode(frame.nodeId, "online", frame.nodeEpoch);
         return;
       }
@@ -142,6 +151,7 @@ export class ShellStore {
           nodeEpoch: frame.nodeEpoch,
           seq: frame.seq,
         };
+        this.nodeLastSyncedAt[frame.nodeId] = Date.now();
         return;
       }
 
@@ -180,6 +190,19 @@ export class ShellStore {
 
   getNode(nodeId: string): NodeInfo | undefined {
     return this.nodes[nodeId];
+  }
+
+  getNodeEpoch(nodeId: string): string | undefined {
+    return this.nodes[nodeId]?.nodeEpoch ?? this.shellCursor[nodeId]?.nodeEpoch;
+  }
+
+  getSessionSummary(
+    nodeId: string,
+    sessionId: string,
+  ): SessionSummary | undefined {
+    return (this.sessionsByNode[nodeId] ?? []).find(
+      (item) => item.id === sessionId,
+    );
   }
 
   isNodeOnline(nodeId: string): boolean {

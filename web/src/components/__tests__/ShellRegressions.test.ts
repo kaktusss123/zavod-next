@@ -22,7 +22,7 @@ describe("Responsive shell interaction and geometry", () => {
     vi.restoreAllMocks();
   });
 
-  it("protects horizontal scrolling inside drawer node filters while keeping swipe-to-close elsewhere", async () => {
+  it("supports in-place node switcher inside drawer, protects horizontal scroll regions, and keeps swipe-to-close on session list", async () => {
     const stores = createTestStores();
     stores.shell.nodes = {
       ...stores.shell.nodes,
@@ -63,38 +63,25 @@ describe("Responsive shell interaction and geometry", () => {
       )!;
       expect(leftDrawer).not.toBeNull();
 
-      const nodeFilters = leftDrawer.querySelector<HTMLElement>(
-        '[data-testid="sidebar-node-filters"]',
+      // In-place node switcher expands and collapses on Escape without closing the drawer
+      const switcherToggle = leftDrawer.querySelector<HTMLButtonElement>(
+        '[data-testid="node-switcher-toggle"]',
       )!;
-      expect(nodeFilters).not.toBeNull();
-      expect(nodeFilters.hasAttribute("data-horizontal-scroll")).toBe(true);
-
-      // Simulate horizontal overflow in the node filter strip
-      Object.defineProperty(nodeFilters, "scrollWidth", {
-        value: 420,
-        configurable: true,
-      });
-      Object.defineProperty(nodeFilters, "clientWidth", {
-        value: 200,
-        configurable: true,
-      });
-
-      const filterBtn = nodeFilters.querySelector<HTMLButtonElement>("button")!;
-      filterBtn.dispatchEvent(
-        new MouseEvent("pointerdown", { bubbles: true, clientX: 200, clientY: 120 }),
-      );
-      filterBtn.dispatchEvent(
-        new MouseEvent("pointermove", { bubbles: true, clientX: 90, clientY: 120 }),
-      );
-      filterBtn.dispatchEvent(
-        new MouseEvent("pointerup", { bubbles: true, clientX: 90, clientY: 120 }),
+      expect(switcherToggle).not.toBeNull();
+      switcherToggle.click();
+      await flushAll();
+      const switcherList = leftDrawer.querySelector<HTMLElement>(
+        '[data-testid="node-switcher-list"]',
+      )!;
+      expect(switcherList).not.toBeNull();
+      switcherList.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Escape", bubbles: true }),
       );
       await flushAll();
-
-      // Horizontal swipe inside the overflowing filter strip must NOT close the drawer
+      expect(leftDrawer.querySelector('[data-testid="node-switcher-list"]')).toBeNull();
       expect(document.body.querySelector('[data-testid="left-drawer"]')).not.toBeNull();
 
-      // Swiping left on the vertical session list outside the horizontal scroller still closes it
+      // Swiping left on the vertical session list closes the drawer
       const sessionBtn = leftDrawer.querySelector<HTMLButtonElement>(
         '#zavod-sidebar button[aria-current="true"]',
       )!;

@@ -322,7 +322,7 @@
           avoidCollisions={true}
           role="tooltip"
           style="z-index: var(--zavod-z-tooltip);"
-          class="relative z-[var(--zavod-z-tooltip)] max-w-[min(260px,calc(100vw_-_16px))] rounded-md border border-border-default bg-bg-elevated px-2.5 py-1.5 text-xs leading-snug text-text-primary shadow-lg"
+          class="relative z-[var(--zavod-z-tooltip)] max-h-[min(220px,calc(100dvh_-_16px))] max-w-[min(260px,calc(100vw_-_16px))] overflow-y-auto overscroll-contain rounded-md border border-border-default bg-bg-elevated px-2.5 py-1.5 text-xs leading-snug text-text-primary shadow-lg"
         >
           {#snippet child({ wrapperProps, props })}
             <div
@@ -339,7 +339,7 @@
                   {/if}
                 </div>
                 {#if detail}
-                  <p class="mt-0.5 min-w-0 [overflow-wrap:anywhere] text-[11px] text-text-secondary">{detail}</p>
+                  <p class="mt-0.5 min-w-0 whitespace-pre-line [overflow-wrap:anywhere] text-[11px] text-text-secondary">{detail}</p>
                 {/if}
               </div>
             </div>

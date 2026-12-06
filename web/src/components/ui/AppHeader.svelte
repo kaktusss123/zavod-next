@@ -1,5 +1,12 @@
 <script lang="ts">
-  import type { Capabilities, NodeInfo, Session } from "../../gen/client.js";
+  import type {
+    Capabilities,
+    NodeInfo,
+    Session,
+    SessionSummary,
+  } from "../../gen/client.js";
+  import type { SidebarSignalSummary } from "../../lib/sessionList.js";
+  import type { ArchiveStore } from "../../stores/archive.svelte.js";
   import type { LayoutStore } from "../../stores/layout.svelte.js";
   import type { SessionStore } from "../../stores/session.svelte.js";
   import SessionHeader from "../feed/SessionHeader.svelte";
@@ -10,6 +17,10 @@
     layout: LayoutStore;
     session: Session | null;
     sessionStore: SessionStore;
+    archive: ArchiveStore;
+    summary?: SessionSummary;
+    signals: SidebarSignalSummary;
+    wsConnected: boolean;
     openGeneration: number;
     node?: NodeInfo;
     writeEnabled: boolean;
@@ -25,6 +36,10 @@
     layout,
     session,
     sessionStore,
+    archive,
+    summary,
+    signals,
+    wsConnected,
     openGeneration,
     node,
     writeEnabled,
@@ -35,6 +50,24 @@
     leftToggleEl = $bindable(null),
     rightToggleEl = $bindable(null),
   }: Props = $props();
+
+  const hasOfflineSignal = $derived(
+    signals.wsDisconnected || signals.offlineNodeCount > 0,
+  );
+
+  const leftToggleDetail = $derived.by(() => {
+    const parts: string[] = [];
+    if (signals.waiting > 0) parts.push(`Ждут ответа: ${signals.waiting}`);
+    if (signals.error > 0) parts.push(`Ошибки: ${signals.error}`);
+    if (signals.result > 0) parts.push(`Есть результат: ${signals.result}`);
+    if (signals.running > 0) parts.push(`В работе: ${signals.running}`);
+    if (signals.wsDisconnected) {
+      parts.push("Нет связи с сервером");
+    } else if (signals.offlineNodeCount > 0) {
+      parts.push(`Узлов без связи: ${signals.offlineNodeCount}`);
+    }
+    return parts.length > 0 ? parts.join(" · ") : undefined;
+  });
 
   let showLeftToggle = $derived(!layout.leftOpen || layout.isOverlay);
   let showRightToggle = $derived(!layout.rightOpen || layout.isOverlay);
@@ -77,7 +110,11 @@
 >
   {#if showLeftToggle}
     <div class="absolute top-1/2 left-[10px] z-20 -translate-y-1/2">
-      <Tooltip text="Open sessions sidebar" placement="bottom">
+      <Tooltip
+        text="Open sessions sidebar"
+        detail={leftToggleDetail}
+        placement="bottom"
+      >
         <button
           bind:this={leftToggleEl}
           type="button"
@@ -86,11 +123,43 @@
           aria-expanded={layout.leftOpen}
           aria-controls="zavod-sidebar"
           data-testid="sidebar-open-btn"
-          class="inline-flex items-center justify-center rounded-md text-text-secondary transition-colors hover:bg-bg-hover hover:text-text-primary cursor-pointer {layout.isPhone
+          class="relative inline-flex items-center justify-center rounded-md text-text-secondary transition-colors hover:bg-bg-hover hover:text-text-primary cursor-pointer {layout.isPhone
             ? 'h-11 w-11'
             : 'h-7 w-7'}"
         >
-          <Icon name={layout.isPhone ? "menu" : "panel-left-open"} size={16} />
+          <span class="relative inline-flex h-4 w-4 items-center justify-center">
+            <Icon name={layout.isPhone ? "menu" : "panel-left-open"} size={16} />
+
+            {#if signals.waiting > 0}
+              <span
+                data-testid="sidebar-signal-waiting"
+                class="pointer-events-none absolute -top-2 -right-2.5 inline-flex min-w-[16px] items-center justify-center rounded-full bg-status-waiting px-1 text-[10px] font-semibold leading-[16px] text-[#121212] tabular-nums"
+              >
+                {signals.waiting > 99 ? "99+" : signals.waiting}
+              </span>
+            {:else if signals.error > 0}
+              <span
+                data-testid="sidebar-signal-error"
+                class="pointer-events-none absolute -top-2 -right-2.5 inline-flex min-w-[16px] items-center justify-center rounded-full bg-status-danger px-1 text-[10px] font-semibold leading-[16px] text-[#121212] tabular-nums"
+              >
+                {signals.error > 99 ? "99+" : signals.error}
+              </span>
+            {:else if signals.result > 0}
+              <span
+                data-testid="sidebar-signal-result"
+                class="pointer-events-none absolute -top-0.5 -right-0.5 h-2 w-2 rounded-full bg-accent"
+              ></span>
+            {/if}
+
+            {#if hasOfflineSignal}
+              <span
+                data-testid="sidebar-signal-offline"
+                class="pointer-events-none absolute -right-2 -bottom-1.5 inline-flex h-3.5 w-3.5 items-center justify-center rounded-full border border-bg-panel bg-status-warning text-[#121212]"
+              >
+                <Icon name="wifi-off" size={8} />
+              </span>
+            {/if}
+          </span>
         </button>
       </Tooltip>
     </div>
@@ -110,6 +179,9 @@
           <SessionHeader
             {session}
             {sessionStore}
+            {archive}
+            {summary}
+            {wsConnected}
             {node}
             {writeEnabled}
             {capabilities}
