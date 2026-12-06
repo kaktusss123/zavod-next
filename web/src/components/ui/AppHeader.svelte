@@ -191,6 +191,7 @@
             {node}
             {writeEnabled}
             {capabilities}
+            isPhone={layout.isPhone}
           />
         {/key}
       {:else}

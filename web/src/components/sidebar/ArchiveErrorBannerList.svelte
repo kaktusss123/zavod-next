@@ -11,6 +11,7 @@
     errors: readonly ScopedArchiveError[];
     shell: ShellStore;
     archive: ArchiveStore;
+    isPhone?: boolean;
     slotTestId: string;
     itemTestIdPrefix?: string;
     class?: string;
@@ -20,6 +21,7 @@
     errors,
     shell,
     archive,
+    isPhone = false,
     slotTestId,
     itemTestIdPrefix = "archive-detached-error",
     class: className = "",
@@ -42,6 +44,7 @@
       <ArchiveErrorAlert
         error={err}
         reconciling={archive.isReconciling(err.nodeId, err.sessionId)}
+        {isPhone}
         contextLabel={formatContextLabel(err)}
         testId="{itemTestIdPrefix}-{err.nodeId}-{err.sessionId}"
         dismissTestId="archive-error-dismiss-{err.nodeId}-{err.sessionId}"

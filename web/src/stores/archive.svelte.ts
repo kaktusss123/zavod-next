@@ -1,10 +1,18 @@
 import type { SessionSummary } from "../gen/client.js";
-import { ApiError, type ZavodApi } from "../lib/api.js";
+import type { ZavodApi } from "../lib/api.js";
 import {
-  getArchiveBlockReason,
-  getArchiveWarningInfo,
+  classifyArchivePatchError,
+  evaluatePendingConfirmInvalidation,
+  planArchiveUndo,
+  prepareArchiveRequest,
   validateGuardedArchiveResponse,
-} from "../lib/archivePolicy.js";
+  type ArchiveAction,
+  type ArchiveConfirmationEnv,
+  type ArchiveErrorKind,
+  type ClassifiedArchiveError,
+  type PendingArchiveConfirmation,
+} from "../lib/archiveDecision.js";
+import { getArchiveWarningInfo } from "../lib/archivePolicy.js";
 import {
   sessionAddressKey,
   type SessionStatusFilter,
@@ -17,16 +25,20 @@ import {
 } from "./undoTimer.svelte.js";
 import type { WSStore } from "./ws.svelte.js";
 
-export { UNDO_DURATION_MS, type UndoToastState };
+export { UNDO_DURATION_MS };
 export const ARCHIVE_PAGE_SIZE = 40;
 
-export type ArchiveErrorKind =
-  | "conflict"
-  | "doubtful"
-  | "uncertain"
-  | "offline"
-  | "epoch"
-  | "error";
+export type ArchivePatchClient = Pick<ZavodApi, "patchSession">;
+export type ArchiveShellReader = Pick<
+  ShellStore,
+  | "nodeSnapshotSeq"
+  | "getNodeEpoch"
+  | "getSessionSummary"
+  | "isNodeOnline"
+  | "isNodeSummarySynced"
+  | "subscribe"
+>;
+export type ArchiveConnectionReader = Pick<WSStore, "status">;
 
 export interface ScopedArchiveError {
   readonly nodeId: string;
@@ -37,25 +49,6 @@ export interface ScopedArchiveError {
   readonly requiresResync: boolean;
 }
 
-export type PendingArchiveConfirmation =
-  | {
-      readonly mode: "guarded_hide";
-      readonly nodeId: string;
-      readonly sessionId: string;
-      readonly title: string;
-      readonly expectedRevision: number;
-      readonly nodeEpoch: string | undefined;
-      readonly warningMessage: string;
-      readonly warningSignature: string;
-    }
-  | {
-      readonly mode: "legacy_restore";
-      readonly nodeId: string;
-      readonly sessionId: string;
-      readonly title: string;
-      readonly nodeEpoch: string | undefined;
-    };
-
 export interface ArchiveActionOutcome {
   readonly status:
     | "completed"
@@ -64,6 +57,19 @@ export interface ArchiveActionOutcome {
     | "reconciling"
     | "failed";
   readonly message?: string;
+}
+
+interface GuardedArchiveRequest {
+  readonly nodeId: string;
+  readonly sessionId: string;
+  readonly title: string;
+  readonly action: ArchiveAction;
+  readonly expectedRevision: number;
+  readonly confirm: boolean;
+  readonly nodeEpoch: string | undefined;
+  readonly showUndo: boolean;
+  readonly isUndo?: boolean;
+  readonly undoRequiresConfirmation?: boolean;
 }
 
 /**
@@ -99,13 +105,17 @@ export class ArchiveStore {
   >({});
   errorsByKey = $state<Record<string, ScopedArchiveError>>({});
 
-  private readonly api: ZavodApi;
-  private readonly shell: ShellStore;
-  private readonly ws: WSStore;
+  private readonly api: ArchivePatchClient;
+  private readonly shell: ArchiveShellReader;
+  private readonly ws: ArchiveConnectionReader;
   private readonly undo = new UndoTimerStore();
   private nextMutationSeq = 0;
 
-  constructor(api: ZavodApi, shell: ShellStore, ws: WSStore) {
+  constructor(
+    api: ArchivePatchClient,
+    shell: ArchiveShellReader,
+    ws: ArchiveConnectionReader,
+  ) {
     this.api = api;
     this.shell = shell;
     this.ws = ws;
@@ -126,8 +136,7 @@ export class ArchiveStore {
   isReconciling(nodeId: string, sessionId: string): boolean {
     const entry = this.reconcilingByKey[sessionAddressKey(nodeId, sessionId)];
     if (!entry) return false;
-    const currentSnapshotSeq = this.shell.nodeSnapshotSeq[entry.nodeId] ?? 0;
-    return currentSnapshotSeq <= entry.baselineSnapshotSeq;
+    return (this.shell.nodeSnapshotSeq[entry.nodeId] ?? 0) <= entry.baselineSnapshotSeq;
   }
 
   getError(nodeId: string, sessionId: string): ScopedArchiveError | undefined {
@@ -142,9 +151,41 @@ export class ArchiveStore {
     this.errorsByKey = next;
   }
 
-  private setError(err: ScopedArchiveError): void {
-    const key = sessionAddressKey(err.nodeId, err.sessionId);
-    this.errorsByKey = { ...this.errorsByKey, [key]: err };
+  private readConfirmationEnv(
+    nodeId: string,
+    sessionId: string,
+  ): ArchiveConfirmationEnv {
+    return {
+      summary: this.shell.getSessionSummary(nodeId, sessionId),
+      currentEpoch: this.shell.getNodeEpoch(nodeId),
+      wsConnected: this.ws.status === "connected",
+      nodeOnline: this.shell.isNodeOnline(nodeId),
+      summarySynced: this.shell.isNodeSummarySynced(nodeId),
+    };
+  }
+
+  private recordFailure(
+    nodeId: string,
+    sessionId: string,
+    title: string,
+    failure: ClassifiedArchiveError,
+  ): ArchiveActionOutcome {
+    const requiresResync = failure.shouldReconcile
+      ? this.requestReconciliation(nodeId, sessionId)
+      : false;
+    const key = sessionAddressKey(nodeId, sessionId);
+    this.errorsByKey = {
+      ...this.errorsByKey,
+      [key]: {
+        nodeId,
+        sessionId,
+        title,
+        message: failure.message,
+        kind: failure.kind,
+        requiresResync,
+      },
+    };
+    return { status: "failed", message: failure.message };
   }
 
   private markInFlight(nodeId: string, sessionId: string, busy: boolean): void {
@@ -161,8 +202,7 @@ export class ArchiveStore {
   private requestReconciliation(nodeId: string, sessionId: string): boolean {
     const key = sessionAddressKey(nodeId, sessionId);
     const baselineSnapshotSeq = this.shell.nodeSnapshotSeq[nodeId] ?? 0;
-    const sent = this.shell.subscribe();
-    if (!sent) {
+    if (!this.shell.subscribe()) {
       if (key in this.reconcilingByKey) {
         const next = { ...this.reconcilingByKey };
         delete next[key];
@@ -177,101 +217,81 @@ export class ArchiveStore {
     return true;
   }
 
-  getPendingConfirmInvalidation(): string | null {
-    const pending = this.pendingConfirm;
-    if (!pending) return null;
-
-    const summary = this.shell.getSessionSummary(
-      pending.nodeId,
-      pending.sessionId,
-    );
-    if (!summary) {
-      return "Задача больше не найдена в сводке узла.";
-    }
-    const currentEpoch = this.shell.getNodeEpoch(pending.nodeId);
-    if (pending.nodeEpoch !== undefined && currentEpoch !== pending.nodeEpoch) {
-      return "Эпоха узла изменилась. Закройте окно и проверьте актуальное состояние задачи.";
-    }
-    if (this.ws.status !== "connected") {
-      return "Связь с сервером потеряна.";
-    }
-    if (!this.shell.isNodeOnline(pending.nodeId)) {
-      return "Узел не в сети.";
-    }
-    if (!this.shell.isNodeSummarySynced(pending.nodeId)) {
-      return "Ожидается сверка состояния с узлом.";
-    }
-
-    if (pending.mode === "guarded_hide") {
-      if (summary.archivedAt) {
-        return "Задача уже перенесена в архив.";
-      }
-      const block = getArchiveBlockReason(summary, {
-        nodeOnline: true,
-        wsConnected: true,
-        summarySynced: true,
-      });
-      if (block) {
-        return `Состояние задачи изменилось: ${block.message.toLowerCase()}.`;
-      }
-      if (
-        !summary.archive ||
-        summary.archive.revision !== pending.expectedRevision
-      ) {
-        return "Состояние задачи обновилось на узле. Проверьте актуальную версию перед скрытием.";
-      }
-      const currentWarning = getArchiveWarningInfo(summary);
-      if (currentWarning.signature !== pending.warningSignature) {
-        return "Условия предупреждения изменились. Проверьте актуальное состояние задачи.";
-      }
-    } else if (!summary.archivedAt) {
-      return "Задача уже восстановлена из архива.";
-    }
-
-    return null;
-  }
-
-  async requestArchive(item: SessionSummary): Promise<ArchiveActionOutcome> {
-    if (this.isInFlight(item.nodeId, item.id)) {
+  private checkBusyOrReconciling(
+    nodeId: string,
+    sessionId: string,
+  ): ArchiveActionOutcome | null {
+    if (this.isInFlight(nodeId, sessionId)) {
       return { status: "blocked", message: "Операция уже выполняется." };
     }
-    if (this.isReconciling(item.nodeId, item.id)) {
+    if (this.isReconciling(nodeId, sessionId)) {
       return {
         status: "reconciling",
         message: "Дождитесь завершения сверки состояния с узлом.",
       };
     }
+    return null;
+  }
 
-    const block = getArchiveBlockReason(item, {
-      nodeOnline: this.shell.isNodeOnline(item.nodeId),
-      wsConnected: this.ws.status === "connected",
-      summarySynced: this.shell.isNodeSummarySynced(item.nodeId),
-    });
-    if (block) {
+  private prepareDirectAction(
+    action: ArchiveAction,
+    item: SessionSummary,
+  ):
+    | { readonly ok: true; readonly live: SessionSummary; readonly nodeEpoch: string | undefined }
+    | { readonly ok: false; readonly outcome: ArchiveActionOutcome } {
+    const busy = this.checkBusyOrReconciling(item.nodeId, item.id);
+    if (busy) return { ok: false, outcome: busy };
+
+    const prepared = prepareArchiveRequest(
+      action,
+      item,
+      this.readConfirmationEnv(item.nodeId, item.id),
+    );
+    if (prepared.kind === "blocked") {
       return {
-        status: block.code === "reconciling" ? "reconciling" : "blocked",
-        message: block.message,
+        ok: false,
+        outcome: { status: prepared.status, message: prepared.message },
       };
     }
-
-    const policy = item.archive;
-    if (!policy) {
+    if (prepared.kind === "fail") {
       return {
-        status: "blocked",
-        message:
-          "Узел не поддерживает безопасное архивирование с проверкой версии",
+        ok: false,
+        outcome: this.recordFailure(
+          item.nodeId,
+          item.id,
+          item.title || item.id,
+          prepared.failure,
+        ),
       };
     }
+    return { ok: true, live: prepared.live, nodeEpoch: prepared.nodeEpoch };
+  }
 
-    const warning = getArchiveWarningInfo(item);
-    const nodeEpoch = this.shell.getNodeEpoch(item.nodeId);
+  getPendingConfirmInvalidation(): string | null {
+    const pending = this.pendingConfirm;
+    if (!pending) return null;
+    return (
+      evaluatePendingConfirmInvalidation(
+        pending,
+        this.readConfirmationEnv(pending.nodeId, pending.sessionId),
+      )?.message ?? null
+    );
+  }
+
+  async requestArchive(item: SessionSummary): Promise<ArchiveActionOutcome> {
+    const prep = this.prepareDirectAction("hide", item);
+    if (!prep.ok) return prep.outcome;
+
+    const { live, nodeEpoch } = prep;
+    const policy = live.archive!;
+    const warning = getArchiveWarningInfo(live);
 
     if (warning.requiresConfirmation) {
       this.pendingConfirm = {
         mode: "guarded_hide",
-        nodeId: item.nodeId,
-        sessionId: item.id,
-        title: item.title || item.id,
+        nodeId: live.nodeId,
+        sessionId: live.id,
+        title: live.title || live.id,
         expectedRevision: policy.revision,
         nodeEpoch,
         warningMessage: warning.message,
@@ -281,9 +301,9 @@ export class ArchiveStore {
     }
 
     return this.sendGuardedArchive({
-      nodeId: item.nodeId,
-      sessionId: item.id,
-      title: item.title || item.id,
+      nodeId: live.nodeId,
+      sessionId: live.id,
+      title: live.title || live.id,
       action: "hide",
       expectedRevision: policy.revision,
       confirm: false,
@@ -293,49 +313,31 @@ export class ArchiveStore {
   }
 
   async requestRestore(item: SessionSummary): Promise<ArchiveActionOutcome> {
-    if (this.isInFlight(item.nodeId, item.id)) {
-      return { status: "blocked", message: "Операция уже выполняется." };
-    }
-    if (this.isReconciling(item.nodeId, item.id)) {
-      return {
-        status: "reconciling",
-        message: "Дождитесь завершения сверки состояния с узлом.",
-      };
-    }
-    if (this.ws.status !== "connected") {
-      return { status: "blocked", message: "Недоступно без связи с сервером" };
-    }
-    if (!this.shell.isNodeOnline(item.nodeId)) {
-      return { status: "blocked", message: "Недоступно, пока узел не в сети" };
-    }
-    if (!this.shell.isNodeSummarySynced(item.nodeId)) {
-      return {
-        status: "reconciling",
-        message: "Дождитесь завершения сверки состояния с узлом.",
-      };
-    }
+    const prep = this.prepareDirectAction("restore", item);
+    if (!prep.ok) return prep.outcome;
 
-    const nodeEpoch = this.shell.getNodeEpoch(item.nodeId);
-    if (!item.archive) {
+    const { live, nodeEpoch } = prep;
+    if (!live.archive) {
       this.pendingConfirm = {
         mode: "legacy_restore",
-        nodeId: item.nodeId,
-        sessionId: item.id,
-        title: item.title || item.id,
+        nodeId: live.nodeId,
+        sessionId: live.id,
+        title: live.title || live.id,
         nodeEpoch,
       };
       return { status: "confirm_required" };
     }
 
     return this.sendGuardedArchive({
-      nodeId: item.nodeId,
-      sessionId: item.id,
-      title: item.title || item.id,
+      nodeId: live.nodeId,
+      sessionId: live.id,
+      title: live.title || live.id,
       action: "restore",
-      expectedRevision: item.archive.revision,
+      expectedRevision: live.archive.revision,
       confirm: false,
       nodeEpoch,
       showUndo: true,
+      undoRequiresConfirmation: live.archive.requiresConfirmation,
     });
   }
 
@@ -345,23 +347,26 @@ export class ArchiveStore {
 
   async confirmPendingAction(): Promise<ArchiveActionOutcome> {
     const pending = this.pendingConfirm;
-    if (!pending) {
-      return { status: "blocked" };
-    }
+    if (!pending) return { status: "blocked" };
 
-    const invalidation = this.getPendingConfirmInvalidation();
+    const busyOutcome = this.checkBusyOrReconciling(
+      pending.nodeId,
+      pending.sessionId,
+    );
+    if (busyOutcome) return busyOutcome;
+
+    const invalidation = evaluatePendingConfirmInvalidation(
+      pending,
+      this.readConfirmationEnv(pending.nodeId, pending.sessionId),
+    );
     if (invalidation) {
-      this.requestReconciliation(pending.nodeId, pending.sessionId);
-      this.setError({
-        nodeId: pending.nodeId,
-        sessionId: pending.sessionId,
-        title: pending.title,
-        message: invalidation,
-        kind: "conflict",
-        requiresResync: true,
-      });
       this.pendingConfirm = null;
-      return { status: "failed", message: invalidation };
+      return this.recordFailure(
+        pending.nodeId,
+        pending.sessionId,
+        pending.title,
+        invalidation,
+      );
     }
 
     this.pendingConfirm = null;
@@ -374,6 +379,7 @@ export class ArchiveStore {
       );
     }
 
+    const isUndo = Boolean(pending.isUndo);
     return this.sendGuardedArchive({
       nodeId: pending.nodeId,
       sessionId: pending.sessionId,
@@ -382,7 +388,8 @@ export class ArchiveStore {
       expectedRevision: pending.expectedRevision,
       confirm: true,
       nodeEpoch: pending.nodeEpoch,
-      showUndo: true,
+      showUndo: !isUndo,
+      isUndo,
     });
   }
 
@@ -398,40 +405,31 @@ export class ArchiveStore {
         archived: false,
       });
       if (response.id !== sessionId || response.archivedAt) {
-        const msg =
-          response.id !== sessionId
-            ? "Сервер вернул ответ для другой задачи. Запрошена сверка состояния."
-            : "Сервер вернул ответ 200, но задача осталась в архиве. Запрошена сверка состояния.";
-        const resynced = this.requestReconciliation(nodeId, sessionId);
-        this.setError({
-          nodeId,
-          sessionId,
-          title,
-          message: msg,
+        return this.recordFailure(nodeId, sessionId, title, {
           kind: "doubtful",
-          requiresResync: resynced,
+          message:
+            response.id !== sessionId
+              ? "Сервер вернул ответ для другой задачи. Запрошена сверка состояния."
+              : "Сервер вернул ответ 200, но задача осталась в архиве. Запрошена сверка состояния.",
+          shouldReconcile: true,
         });
-        return { status: "failed", message: msg };
       }
       return { status: "completed" };
     } catch (err) {
-      return this.handlePatchFailure(nodeId, sessionId, title, err, false);
+      return this.recordFailure(
+        nodeId,
+        sessionId,
+        title,
+        classifyArchivePatchError(err, false),
+      );
     } finally {
       this.markInFlight(nodeId, sessionId, false);
     }
   }
 
-  private async sendGuardedArchive(params: {
-    readonly nodeId: string;
-    readonly sessionId: string;
-    readonly title: string;
-    readonly action: "hide" | "restore";
-    readonly expectedRevision: number;
-    readonly confirm: boolean;
-    readonly nodeEpoch: string | undefined;
-    readonly showUndo: boolean;
-    readonly isUndo?: boolean;
-  }): Promise<ArchiveActionOutcome> {
+  private async sendGuardedArchive(
+    params: GuardedArchiveRequest,
+  ): Promise<ArchiveActionOutcome> {
     const {
       nodeId,
       sessionId,
@@ -442,39 +440,8 @@ export class ArchiveStore {
       nodeEpoch,
       showUndo,
       isUndo = false,
+      undoRequiresConfirmation,
     } = params;
-
-    const currentEpoch = this.shell.getNodeEpoch(nodeId);
-    if (nodeEpoch !== undefined && currentEpoch !== nodeEpoch) {
-      const msg = isUndo
-        ? "Не удалось отменить: эпоха узла изменилась. Запрошена актуальная сводка."
-        : "Эпоха узла изменилась до отправки команды. Запрошена актуальная сводка.";
-      const resynced = this.requestReconciliation(nodeId, sessionId);
-      this.setError({
-        nodeId,
-        sessionId,
-        title,
-        message: msg,
-        kind: "epoch",
-        requiresResync: resynced,
-      });
-      return { status: "failed", message: msg };
-    }
-
-    if (!this.shell.isNodeSummarySynced(nodeId)) {
-      const msg = isUndo
-        ? "Не удалось отменить: ожидается сверка состояния с узлом."
-        : "Ожидается сверка состояния с узлом. Повторите после получения актуальной сводки.";
-      this.setError({
-        nodeId,
-        sessionId,
-        title,
-        message: msg,
-        kind: "offline",
-        requiresResync: false,
-      });
-      return { status: "failed", message: msg };
-    }
 
     const requestSeq = ++this.nextMutationSeq;
     this.markInFlight(nodeId, sessionId, true);
@@ -494,29 +461,33 @@ export class ArchiveStore {
         sessionId,
       );
       if (!validation.ok) {
-        const msg = `${validation.reason} Повтор без сверки отключён; запрошена свежая сводка.`;
-        const resynced = this.requestReconciliation(nodeId, sessionId);
-        this.setError({
-          nodeId,
-          sessionId,
-          title,
-          message: msg,
+        return this.recordFailure(nodeId, sessionId, title, {
           kind: "doubtful",
-          requiresResync: resynced,
+          message: `${validation.reason} Повтор без сверки отключён; запрошена свежая сводка.`,
+          shouldReconcile: true,
         });
-        return { status: "failed", message: msg };
       }
 
       if (showUndo) {
-        const postEpoch = this.shell.getNodeEpoch(nodeId);
+        const postEnv = this.readConfirmationEnv(nodeId, sessionId);
         const epochStillValid =
-          nodeEpoch === undefined ? true : postEpoch === nodeEpoch;
+          nodeEpoch === undefined || postEnv.currentEpoch === nodeEpoch;
         const stillReachable =
-          this.ws.status === "connected" &&
-          this.shell.isNodeOnline(nodeId) &&
-          this.shell.isNodeSummarySynced(nodeId);
+          postEnv.wsConnected && postEnv.nodeOnline && postEnv.summarySynced;
+        const postArchive = postEnv.summary?.archive;
+        const summaryStillFresh =
+          postEnv.summary !== undefined &&
+          (!postArchive ||
+            postArchive.revision < validation.archiveRevision ||
+            (postArchive.revision === validation.archiveRevision &&
+              Boolean(postEnv.summary.archivedAt) === (action === "hide")));
 
-        if (epochStillValid && stillReachable) {
+        if (epochStillValid && stillReachable && summaryStillFresh) {
+          const effectiveUndoRequiresConfirmation =
+            action === "restore" &&
+            postArchive?.revision === validation.archiveRevision
+              ? postArchive.requiresConfirmation
+              : undoRequiresConfirmation;
           this.undo.open({
             requestSeq,
             nodeId,
@@ -526,6 +497,7 @@ export class ArchiveStore {
             undoAction: action === "hide" ? "restore" : "hide",
             expectedRevision: validation.archiveRevision,
             nodeEpoch,
+            undoRequiresConfirmation: effectiveUndoRequiresConfirmation,
           });
         } else if (!epochStillValid) {
           this.requestReconciliation(nodeId, sessionId);
@@ -533,74 +505,15 @@ export class ArchiveStore {
       }
       return { status: "completed" };
     } catch (err) {
-      return this.handlePatchFailure(nodeId, sessionId, title, err, isUndo);
+      return this.recordFailure(
+        nodeId,
+        sessionId,
+        title,
+        classifyArchivePatchError(err, isUndo),
+      );
     } finally {
       this.markInFlight(nodeId, sessionId, false);
     }
-  }
-
-  private handlePatchFailure(
-    nodeId: string,
-    sessionId: string,
-    title: string,
-    err: unknown,
-    isUndo: boolean,
-  ): ArchiveActionOutcome {
-    const apiErr = err instanceof ApiError ? err : null;
-    if (apiErr?.isConflict) {
-      const msg = isUndo
-        ? "Не удалось отменить: в задаче появилась новая активность или изменилась версия. Запрошена свежая сводка."
-        : "Конфликт версии: состояние задачи изменилось на узле. Сверяем актуальную сводку перед повторной попыткой.";
-      const resynced = this.requestReconciliation(nodeId, sessionId);
-      this.setError({
-        nodeId,
-        sessionId,
-        title,
-        message: msg,
-        kind: "conflict",
-        requiresResync: resynced,
-      });
-      return { status: "failed", message: msg };
-    }
-    if (apiErr?.isUncertain) {
-      const msg =
-        "Ответ от узла потерян — исход операции неизвестен. Запрошена свежая сводка без автоматического повтора.";
-      const resynced = this.requestReconciliation(nodeId, sessionId);
-      this.setError({
-        nodeId,
-        sessionId,
-        title,
-        message: msg,
-        kind: "uncertain",
-        requiresResync: resynced,
-      });
-      return { status: "failed", message: msg };
-    }
-    if (apiErr?.isNodeOffline) {
-      const msg = "Узел не в сети. Повторите после восстановления связи.";
-      this.setError({
-        nodeId,
-        sessionId,
-        title,
-        message: msg,
-        kind: "offline",
-        requiresResync: false,
-      });
-      return { status: "failed", message: msg };
-    }
-    const msg =
-      err instanceof Error && err.message
-        ? err.message
-        : "Не удалось изменить состояние архива.";
-    this.setError({
-      nodeId,
-      sessionId,
-      title,
-      message: msg,
-      kind: "error",
-      requiresResync: false,
-    });
-    return { status: "failed", message: msg };
   }
 
   setUndoHover(hovered: boolean): void {
@@ -617,34 +530,31 @@ export class ArchiveStore {
 
   async executeUndo(): Promise<ArchiveActionOutcome> {
     const toast = this.undo.toast;
-    if (!toast || toast.busy) {
-      return { status: "blocked" };
-    }
-    if (this.ws.status !== "connected") {
-      const msg = "Не удалось отменить: нет связи с сервером.";
-      this.setError({
-        nodeId: toast.nodeId,
-        sessionId: toast.sessionId,
-        title: toast.title,
-        message: msg,
-        kind: "offline",
-        requiresResync: false,
-      });
+    if (!toast || toast.busy) return { status: "blocked" };
+
+    const busyOutcome = this.checkBusyOrReconciling(
+      toast.nodeId,
+      toast.sessionId,
+    );
+    if (busyOutcome) return busyOutcome;
+
+    const plan = planArchiveUndo(
+      toast,
+      this.readConfirmationEnv(toast.nodeId, toast.sessionId),
+    );
+    if (plan.kind === "fail") {
       this.undo.dismiss(toast.id);
-      return { status: "failed", message: msg };
+      return this.recordFailure(
+        toast.nodeId,
+        toast.sessionId,
+        toast.title,
+        plan.failure,
+      );
     }
-    if (!this.shell.isNodeOnline(toast.nodeId)) {
-      const msg = "Не удалось отменить: узел не в сети.";
-      this.setError({
-        nodeId: toast.nodeId,
-        sessionId: toast.sessionId,
-        title: toast.title,
-        message: msg,
-        kind: "offline",
-        requiresResync: false,
-      });
+    if (plan.kind === "confirm") {
       this.undo.dismiss(toast.id);
-      return { status: "failed", message: msg };
+      this.pendingConfirm = plan.pending;
+      return { status: "confirm_required", message: plan.message };
     }
 
     this.undo.setBusy(toast.id, true);

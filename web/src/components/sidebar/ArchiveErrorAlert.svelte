@@ -5,6 +5,7 @@
   interface Props {
     error: ScopedArchiveError;
     reconciling?: boolean;
+    isPhone?: boolean;
     contextLabel?: string;
     testId?: string;
     dismissTestId?: string;
@@ -15,6 +16,7 @@
   let {
     error,
     reconciling = false,
+    isPhone = false,
     contextLabel,
     testId,
     dismissTestId,
@@ -53,7 +55,9 @@
       e.stopPropagation();
       onDismiss();
     }}
-    class="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded hover:bg-bg-hover cursor-pointer"
+    class="inline-flex shrink-0 items-center justify-center rounded hover:bg-bg-hover cursor-pointer {isPhone
+      ? 'h-11 w-11 -my-1.5 -mr-1.5'
+      : 'h-5 w-5'}"
   >
     <Icon name="x" size={11} />
   </button>

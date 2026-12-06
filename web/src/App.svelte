@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onDestroy, onMount, tick } from "svelte";
+  import { onDestroy, onMount } from "svelte";
   import Composer from "./components/feed/Composer.svelte";
   import DialogsPanel from "./components/feed/DialogsPanel.svelte";
   import EmptyConversation from "./components/feed/EmptyConversation.svelte";
@@ -22,10 +22,10 @@
   import {
     isUsableFocusTarget,
     restoreFocusWithoutTooltip,
-    ShellFocusManager,
   } from "./lib/focus.js";
   import { computeSidebarSignals } from "./lib/sessionList.js";
   import { SessionNavigationController } from "./lib/sessionNavigation.js";
+  import { ShellFocusController } from "./lib/shellFocus.js";
   import { getSessionWriteDisabledReason } from "./lib/writeAccess.js";
   import { projectStreamTurns } from "./lib/xray.js";
   import { createAppStores, type AppStores } from "./stores/app.svelte.js";
@@ -62,7 +62,6 @@
     app.session,
     app.readingState,
   );
-  const focusManager = new ShellFocusManager();
   let composerTextareaEl = $state<HTMLTextAreaElement | null>(null);
   let pendingCreatedSession = $state<{ nodeId: string; sessionId: string } | null>(null);
   let createModalClosing = $state(false);
@@ -73,85 +72,32 @@
   let rightOpenBtn = $state<HTMLButtonElement | null>(null);
   let rightCloseBtn = $state<HTMLButtonElement | null>(null);
 
-  const toggleRef = (side: "left" | "right", openNow: boolean) =>
-    side === "left"
-      ? (openNow ? leftCollapseBtn : leftOpenBtn)
-      : (openNow ? rightCloseBtn : rightOpenBtn);
+  const hasOpenModal = () =>
+    createModalOpen ||
+    peersModalOpen ||
+    app.inspector.viewer.open ||
+    app.archive.pendingConfirm !== null;
 
-  async function focusToggle(
-    side: "left" | "right",
-    openNow: boolean,
-    onlyIfLost = false,
-  ) {
-    await tick();
-    if (onlyIfLost && isUsableFocusTarget(document.activeElement)) return;
-    restoreFocusWithoutTooltip(toggleRef(side, openNow));
-  }
-
-  let wasPinned: boolean | null = null;
-  $effect.pre(() => {
-    const isPinnedNow = layout.isPinned;
-    const becamePinned = wasPinned === false && isPinnedNow;
-    wasPinned = isPinnedNow;
-    if (!becamePinned) return;
-    const active = document.activeElement;
-    if (active === leftOpenBtn && layout.leftOpen) {
-      void focusToggle("left", true, true);
-    } else if (active === rightOpenBtn && layout.rightOpen) {
-      void focusToggle("right", true, true);
-    }
+  const shellFocus = new ShellFocusController({
+    layout,
+    archive: app.archive,
+    inspector: app.inspector,
+    hasOpenModal,
+    getLeftOpenBtn: () => leftOpenBtn,
+    getLeftCollapseBtn: () => leftCollapseBtn,
+    getLeftCreateBtn: () => leftCreateBtn,
+    getLeftPeersBtn: () => leftPeersBtn,
+    getRightOpenBtn: () => rightOpenBtn,
+    getRightCloseBtn: () => rightCloseBtn,
   });
 
-  function handleOverlayAfterClose(side: "left" | "right"): void {
-    void tick().then(() => {
-      focusManager.restoreOverlay(
-        () => toggleRef(side, false),
-        createModalOpen ||
-          peersModalOpen ||
-          app.inspector.viewer.open ||
-          app.archive.pendingConfirm !== null,
-      );
-    });
-  }
+  $effect.pre(() => {
+    shellFocus.syncPinnedTransition(layout.isPinned);
+  });
 
-  function handleModalAfterClose(): void {
-    void tick().then(() => {
-      createModalClosing = false;
-      focusManager.restoreModal();
-    });
-  }
-
-  function findFileViewerTrigger(fileKey: string | null): HTMLElement | null {
-    if (!fileKey || typeof document === "undefined") return null;
-    const details = document.getElementById("zavod-details");
-    if (!details) return null;
-    for (const el of details.querySelectorAll<HTMLElement>("[data-file-viewer-key]")) {
-      if (el.dataset.fileViewerKey === fileKey && isUsableFocusTarget(el)) {
-        return el;
-      }
-    }
-    return null;
-  }
-
-  function handleFileViewerAfterClose(): void {
-    const { triggerEl, fileKey } = app.inspector.consumeViewerFocusTarget();
-    if (!triggerEl && !fileKey) return;
-    void tick().then(() => {
-      if (isUsableFocusTarget(document.activeElement)) return;
-      const target =
-        (isUsableFocusTarget(triggerEl) ? triggerEl : null) ??
-        (layout.rightOpen ? findFileViewerTrigger(fileKey) : null) ??
-        (layout.rightOpen ? rightCloseBtn : rightOpenBtn);
-      restoreFocusWithoutTooltip(target);
-    });
-  }
-
-  function sidebarModalFallback(kind: "create" | "peers"): HTMLElement | null {
-    if (layout.isPinned && layout.leftOpen) {
-      return (kind === "create" ? leftCreateBtn : leftPeersBtn) ?? leftCollapseBtn;
-    }
-    return leftOpenBtn;
-  }
+  $effect.pre(() => {
+    shellFocus.syncArchiveConfirmOpen();
+  });
 
   function openModal(
     kind: "create" | "peers",
@@ -159,14 +105,7 @@
     triggerEl?: HTMLElement | null,
   ): void {
     pendingCreatedSession = null;
-    if (source === "sidebar") {
-      const target = layout.isOverlay
-        ? (focusManager.getOverlayTarget() ?? leftOpenBtn)
-        : (triggerEl ?? null);
-      focusManager.rememberModal(target, () => sidebarModalFallback(kind));
-    } else {
-      focusManager.rememberModal(triggerEl ?? null);
-    }
+    shellFocus.rememberModalOpen(kind, source, triggerEl);
     if (kind === "create") {
       createModalClosing = false;
       createModalOpen = true;
@@ -181,12 +120,15 @@
       layout.isOverlay &&
       (side === "left" ? !layout.leftOpen : !layout.rightOpen);
     if (openingOverlay) {
-      focusManager.rememberOverlay(toggleRef(side, false));
+      shellFocus.rememberOverlay(shellFocus.toggleRef(side, false));
     }
     if (side === "left") layout.toggleLeft();
     else layout.toggleRight();
     if (layout.isPinned) {
-      void focusToggle(side, side === "left" ? layout.leftOpen : layout.rightOpen);
+      void shellFocus.focusToggle(
+        side,
+        side === "left" ? layout.leftOpen : layout.rightOpen,
+      );
     }
   }
 
@@ -344,7 +286,7 @@
 
   function handleSessionCreated(nodeId: string, sessionId: string): void {
     createModalClosing = true;
-    focusManager.clearModal();
+    shellFocus.clearModal();
     pendingCreatedSession = { nodeId, sessionId };
     handleSelectSession(nodeId, sessionId);
   }
@@ -372,7 +314,7 @@
   function openInspectorTab(tab: InspectorTab): void {
     inspectorTab = tab;
     if (layout.isOverlay) {
-      focusManager.rememberOverlay(
+      shellFocus.rememberOverlay(
         isUsableFocusTarget(document.activeElement)
           ? document.activeElement
           : rightOpenBtn,
@@ -397,13 +339,11 @@
   <SidePanel
     side="left"
     {layout}
-    suppressDismiss={createModalOpen ||
-      peersModalOpen ||
-      app.inspector.viewer.open ||
-      app.archive.pendingConfirm !== null}
-    onAfterClose={() => handleOverlayAfterClose("left")}
-    onUnpinnedByResize={() => void focusToggle("left", false, true)}
-    onRestoredPinned={() => void focusToggle("left", layout.leftOpen, true)}
+    suppressDismiss={hasOpenModal()}
+    onAfterClose={() => shellFocus.handleOverlayAfterClose("left")}
+    onUnpinnedByResize={() => void shellFocus.focusToggle("left", false, true)}
+    onRestoredPinned={() =>
+      void shellFocus.focusToggle("left", layout.leftOpen, true)}
   >
     <Sidebar
       ws={app.ws}
@@ -415,6 +355,8 @@
       onOpenPeers={(triggerEl) => openModal("peers", "sidebar", triggerEl)}
       onSelectSession={handleSelectSession}
       onCollapse={() => togglePanel("left")}
+      onUndoArchive={() => void shellFocus.runUndoAction()}
+      onDismissUndoToast={() => shellFocus.dismissUndoToast()}
       bind:collapseButtonEl={leftCollapseBtn}
       bind:createButtonEl={leftCreateBtn}
       bind:peersButtonEl={leftPeersBtn}
@@ -453,6 +395,7 @@
             errors={app.archive.errorList}
             shell={app.shell}
             archive={app.archive}
+            isPhone={layout.isPhone}
             slotTestId="closed-sidebar-archive-errors"
             class="max-h-[30dvh] overflow-y-auto overscroll-contain"
           />
@@ -573,12 +516,13 @@
     {/if}
 
     {#if app.archive.undoToast && !layout.leftOpen}
-      <div class="pointer-events-none fixed bottom-3 left-3 z-[var(--zavod-z-menu)] w-[min(232px,calc(100vw-24px))]">
+      <div class="pointer-events-none fixed bottom-3 left-3 z-[var(--zavod-z-menu)] w-[min(264px,calc(100vw-24px))]">
         <div class="pointer-events-auto">
           <UndoToast
             toast={app.archive.undoToast}
-            onUndo={() => void app.archive.executeUndo()}
-            onDismiss={() => app.archive.dismissUndoToast()}
+            isPhone={layout.isPhone}
+            onUndo={() => void shellFocus.runUndoAction()}
+            onDismiss={() => shellFocus.dismissUndoToast()}
             onHoverChange={(hovered) => app.archive.setUndoHover(hovered)}
             onFocusChange={(focused) => app.archive.setUndoFocus(focused)}
           />
@@ -590,13 +534,11 @@
   <SidePanel
     side="right"
     {layout}
-    suppressDismiss={createModalOpen ||
-      peersModalOpen ||
-      app.inspector.viewer.open ||
-      app.archive.pendingConfirm !== null}
-    onAfterClose={() => handleOverlayAfterClose("right")}
-    onUnpinnedByResize={() => void focusToggle("right", false, true)}
-    onRestoredPinned={() => void focusToggle("right", layout.rightOpen, true)}
+    suppressDismiss={hasOpenModal()}
+    onAfterClose={() => shellFocus.handleOverlayAfterClose("right")}
+    onUnpinnedByResize={() => void shellFocus.focusToggle("right", false, true)}
+    onRestoredPinned={() =>
+      void shellFocus.focusToggle("right", layout.rightOpen, true)}
   >
     {#key app.session.openGeneration}
       <RightInspector
@@ -620,7 +562,10 @@
   shell={app.shell}
   composer={app.composer}
   onClose={() => (createModalOpen = false)}
-  onAfterClose={handleModalAfterClose}
+  onAfterClose={() =>
+    shellFocus.handleModalAfterClose(() => {
+      createModalClosing = false;
+    })}
   onCreated={handleSessionCreated}
 />
 
@@ -628,7 +573,7 @@
   bind:open={peersModalOpen}
   api={app.api}
   onClose={() => (peersModalOpen = false)}
-  onAfterClose={handleModalAfterClose}
+  onAfterClose={() => shellFocus.handleModalAfterClose()}
   onPeersChanged={() => void app.shell.loadNodes()}
 />
 
@@ -641,8 +586,13 @@
         app.archive.pendingConfirm.sessionId,
       )
     : false}
-  onConfirm={() => void app.archive.confirmPendingAction()}
+  isPhone={layout.isPhone}
+  onConfirm={() => {
+    shellFocus.markArchiveConfirmSubmitted();
+    void app.archive.confirmPendingAction();
+  }}
   onCancel={() => app.archive.cancelPendingConfirm()}
+  onAfterClose={() => shellFocus.handleArchiveConfirmAfterClose()}
 />
 
 <FileViewerModal
@@ -652,5 +602,5 @@
   file={app.inspector.viewer.file}
   requestedPath={app.inspector.viewer.requestedPath}
   onClose={() => app.inspector.closeFile()}
-  onAfterClose={handleFileViewerAfterClose}
+  onAfterClose={() => shellFocus.handleFileViewerAfterClose()}
 />

@@ -1,4 +1,4 @@
-import type { Schemas, Session, SessionSummary } from "../gen/client.js";
+import type { Schemas, SessionSummary } from "../gen/client.js";
 
 export type ArchiveBlockReason = Schemas["ArchiveBlockReason"];
 
@@ -12,10 +12,6 @@ export interface ArchiveWarningInfo {
   readonly message: string;
   readonly signature: string;
 }
-
-export type GuardedArchiveValidation =
-  | { readonly ok: true; readonly archiveRevision: number }
-  | { readonly ok: false; readonly reason: string };
 
 const BLOCKED_BY_MESSAGES: Readonly<Record<ArchiveBlockReason, string>> = {
   running: "Нельзя скрыть в архив во время выполнения хода",
@@ -102,73 +98,50 @@ export function getArchiveBlockReason(
   return null;
 }
 
+/**
+ * Builds the confirmation warning for guarded archive hides.
+ * Distinguishes a genuinely paused queue from non-paused queued entries
+ * when `queuePaused` is false, and calls out delivery uncertainty separately.
+ */
 export function getArchiveWarningInfo(item: SessionSummary): ArchiveWarningInfo {
   const requiresConfirmation = Boolean(item.archive?.requiresConfirmation);
   const hasPausedQueue = item.queuePaused && item.queuedCount > 0;
-  const hasQueued = item.queuedCount > 0;
+  const hasNonRunnableQueue = !item.queuePaused && item.queuedCount > 0;
   const hasUncertain = item.hasUncertain;
 
   let message = "";
   if (requiresConfirmation) {
-    if ((hasPausedQueue || hasQueued) && hasUncertain) {
-      message =
-        "В задаче сохранены очередь на паузе и неопределённый статус доставки. После скрытия в архив пауза очереди и неопределённость останутся без изменений до сверки.";
-    } else if (hasPausedQueue || hasQueued) {
-      message =
-        "В задаче есть сообщения в очереди на паузе. После скрытия в архив пауза очереди сохранится, сообщения не отправятся автоматически.";
-    } else if (hasUncertain) {
-      message =
-        "В задаче есть неопределённый статус доставки. После скрытия в архив неопределённость сохранится до сверки.";
-    } else {
-      message =
-        "В задаче есть неразобранное состояние (пауза очереди или неопределённая доставка). При скрытии в архив оно сохранится.";
+    const parts: string[] = [];
+    if (hasPausedQueue) {
+      parts.push(
+        "Очередь на паузе — после скрытия пауза сохранится, сообщения не отправятся автоматически.",
+      );
+    } else if (hasNonRunnableQueue) {
+      parts.push(
+        "Очередь не на паузе. После исправления сообщения отправка может начаться автоматически, и задача вернётся в список.",
+      );
     }
+    if (hasUncertain) {
+      parts.push(
+        "Есть неопределённый статус доставки — он сохранится в архиве до сверки.",
+      );
+    }
+    if (parts.length === 0) {
+      parts.push(
+        "В задаче есть неразобранное состояние очереди или доставки. После скрытия оно сохранится до сверки.",
+      );
+    }
+    message = parts.join(" ");
   }
 
   const signature = [
     requiresConfirmation ? "1" : "0",
     item.archive?.blockedBy ?? "",
-    hasPausedQueue ? "pq" : hasQueued ? "q" : "",
+    item.queuePaused ? "p" : "r",
+    hasPausedQueue ? "pq" : hasNonRunnableQueue ? "nrq" : "",
     hasUncertain ? "u" : "",
     String(item.queuedCount),
   ].join("|");
 
   return { requiresConfirmation, message, signature };
-}
-
-export function validateGuardedArchiveResponse(
-  response: Session,
-  action: "hide" | "restore",
-  expectedSessionId?: string,
-): GuardedArchiveValidation {
-  if (expectedSessionId !== undefined && response.id !== expectedSessionId) {
-    return {
-      ok: false,
-      reason: "Сервер вернул ответ для другой задачи (несовпадение ID).",
-    };
-  }
-  if (
-    typeof response.archiveRevision !== "number" ||
-    !Number.isInteger(response.archiveRevision) ||
-    response.archiveRevision < 1
-  ) {
-    return {
-      ok: false,
-      reason: "Сервер не подтвердил версию архива (отсутствует archiveRevision).",
-    };
-  }
-  const isArchived = Boolean(response.archivedAt);
-  if (action === "hide" && !isArchived) {
-    return {
-      ok: false,
-      reason: "Сервер вернул ответ 200, но задача не перешла в архив.",
-    };
-  }
-  if (action === "restore" && isArchived) {
-    return {
-      ok: false,
-      reason: "Сервер вернул ответ 200, но задача осталась в архиве.",
-    };
-  }
-  return { ok: true, archiveRevision: response.archiveRevision };
 }

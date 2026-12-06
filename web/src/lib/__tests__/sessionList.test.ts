@@ -1,10 +1,10 @@
 import { describe, expect, it } from "vitest";
 import type { NodeInfo, Session, SessionSummary, Stream } from "../../gen/client.js";
+import { validateGuardedArchiveResponse } from "../archiveDecision.js";
 import {
   getArchiveBlockReason,
   getArchiveWarningInfo,
   isLegacyPinnedInMain,
-  validateGuardedArchiveResponse,
 } from "../archivePolicy.js";
 import { getExecutorIconUrl } from "../executors.js";
 import {

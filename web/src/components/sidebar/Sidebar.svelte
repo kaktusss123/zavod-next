@@ -3,6 +3,8 @@
   import type { SessionSummary } from "../../gen/client.js";
   import { isArchivedGroupItem } from "../../lib/archivePolicy.js";
   import {
+    findSessionCardSelectButton,
+    isDisabledControl,
     isUsableFocusTarget,
     restoreFocusWithoutTooltip,
   } from "../../lib/focus.js";
@@ -37,6 +39,8 @@
     onOpenPeers?: (triggerEl?: HTMLElement | null) => void;
     onSelectSession: (nodeId: string, sessionId: string) => void;
     onCollapse?: () => void;
+    onUndoArchive?: () => void;
+    onDismissUndoToast?: () => void;
     collapseButtonEl?: HTMLButtonElement | null;
     createButtonEl?: HTMLButtonElement | null;
     peersButtonEl?: HTMLButtonElement | null;
@@ -52,6 +56,8 @@
     onOpenPeers,
     onSelectSession,
     onCollapse,
+    onUndoArchive,
+    onDismissUndoToast,
     collapseButtonEl = $bindable(null),
     createButtonEl = $bindable(null),
     peersButtonEl = $bindable(null),
@@ -232,7 +238,7 @@
     });
   });
 
-  // Recover focus cleanly if an archived/restored card unmounts while focused.
+  // Recover focus cleanly if an archived/restored card unmounts or disables while focused.
   $effect(() => {
     const recovery = pendingFocusRecovery;
     if (!recovery) return;
@@ -241,11 +247,18 @@
     const stillInSource = sourceItems.some(
       (item) => sessionAddressKey(item.nodeId, item.id) === recovery.removedKey,
     );
-    if (stillInSource && isUsableFocusTarget(document.activeElement)) {
+    const hasUsableFocus = () =>
+      isUsableFocusTarget(document.activeElement) &&
+      !isDisabledControl(document.activeElement);
+    if (stillInSource && hasUsableFocus()) {
       return;
     }
+    // Restoring the last archived card will unmount the archive group toggle itself.
+    const archiveToggleWillSurvive =
+      recovery.source === "active" ||
+      archivedSessions.length > (stillInSource ? 1 : 0);
     void tick().then(() => {
-      if (isUsableFocusTarget(document.activeElement)) {
+      if (hasUsableFocus()) {
         if (!stillInSource) pendingFocusRecovery = null;
         return;
       }
@@ -253,23 +266,20 @@
       const root = sidebarEl;
       if (root) {
         for (const key of recovery.fallbackKeys) {
-          const card = Array.from(
-            root.querySelectorAll<HTMLElement>("[data-session-card-key]"),
-          ).find((el) => el.dataset.sessionCardKey === key);
-          const btn = card?.querySelector<HTMLButtonElement>(
-            'button[data-session-select-btn="true"]',
-          );
-          if (btn && isUsableFocusTarget(btn)) {
+          const btn = findSessionCardSelectButton(root, key);
+          if (btn) {
             restoreFocusWithoutTooltip(btn);
             return;
           }
         }
-        const archiveToggle = root.querySelector<HTMLButtonElement>(
-          '[data-testid="archive-group-toggle"]',
-        );
-        if (archiveToggle && isUsableFocusTarget(archiveToggle)) {
-          restoreFocusWithoutTooltip(archiveToggle);
-          return;
+        if (archiveToggleWillSurvive) {
+          const archiveToggle = root.querySelector<HTMLButtonElement>(
+            '[data-testid="archive-group-toggle"]',
+          );
+          if (archiveToggle && isUsableFocusTarget(archiveToggle)) {
+            restoreFocusWithoutTooltip(archiveToggle);
+            return;
+          }
         }
       }
       restoreFocusWithoutTooltip(collapseButtonEl ?? createButtonEl);
@@ -591,8 +601,13 @@
     >
       <UndoToast
         toast={archive.undoToast}
-        onUndo={() => void archive.executeUndo()}
-        onDismiss={() => archive.dismissUndoToast()}
+        {isPhone}
+        onUndo={() =>
+          onUndoArchive ? onUndoArchive() : void archive.executeUndo()}
+        onDismiss={() =>
+          onDismissUndoToast
+            ? onDismissUndoToast()
+            : archive.dismissUndoToast()}
         onHoverChange={(hovered) => archive.setUndoHover(hovered)}
         onFocusChange={(focused) => archive.setUndoFocus(focused)}
       />
@@ -603,6 +618,7 @@
     errors={detachedArchiveErrors}
     {shell}
     {archive}
+    {isPhone}
     slotTestId="sidebar-archive-errors"
     class="shrink-0 max-h-[30dvh] overflow-y-auto overscroll-contain px-2 pb-1.5"
   />

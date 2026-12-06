@@ -6,7 +6,10 @@
     SessionSummary,
     Stream,
   } from "../../gen/client.js";
-  import { restoreFocusWithoutTooltip } from "../../lib/focus.js";
+  import {
+    findSessionCardSelectButton,
+    restoreFocusWithoutTooltip,
+  } from "../../lib/focus.js";
   import {
     filterArchiveItems,
     groupArchiveByDay,
@@ -158,12 +161,7 @@
     const firstNewItem = filteredItems[prevCount];
     if (firstNewItem && scrollEl) {
       const targetKey = sessionAddressKey(firstNewItem.nodeId, firstNewItem.id);
-      const card = Array.from(
-        scrollEl.querySelectorAll<HTMLElement>("[data-session-card-key]"),
-      ).find((el) => el.dataset.sessionCardKey === targetKey);
-      const selectBtn = card?.querySelector<HTMLButtonElement>(
-        'button[data-session-select-btn="true"]',
-      );
+      const selectBtn = findSessionCardSelectButton(scrollEl, targetKey);
       if (selectBtn) {
         restoreFocusWithoutTooltip(selectBtn);
         return;
@@ -212,7 +210,7 @@
         aria-controls="zavod-archive-panel"
         onclick={handleToggleOpen}
         class="flex min-w-0 flex-1 items-center justify-between gap-2 rounded-md px-1.5 py-1 text-left text-[13px] leading-[20px] text-text-secondary transition-colors hover:bg-bg-hover hover:text-text-primary cursor-pointer {isPhone
-          ? 'min-h-[36px]'
+          ? 'min-h-[44px]'
           : ''}"
       >
         <span class="flex min-w-0 items-center gap-1.5">
@@ -247,7 +245,7 @@
             aria-pressed={archive.archiveExpanded}
             onclick={() => void handleToggleExpanded()}
             class="inline-flex shrink-0 items-center justify-center rounded-md text-text-muted transition-colors hover:bg-bg-hover hover:text-text-primary cursor-pointer {isPhone
-              ? 'h-9 w-9'
+              ? 'h-11 w-11'
               : 'h-6 w-6'}"
           >
             <Icon
@@ -286,7 +284,9 @@
                   clearArchiveQuery();
                 }
               }}
-              class="w-full rounded-md border border-border-default bg-bg-field py-1 pr-7 pl-7 text-xs text-text-primary placeholder:text-text-faint focus:border-accent focus:outline-none"
+              class="w-full rounded-md border border-border-default bg-bg-field pl-7 text-xs text-text-primary placeholder:text-text-faint focus:border-accent focus:outline-none {isPhone
+                ? 'min-h-[44px] py-2 pr-11'
+                : 'py-1 pr-7'}"
             />
             {#if archive.archiveQuery}
               <button
@@ -294,7 +294,9 @@
                 data-testid="archive-filter-clear"
                 aria-label="Очистить фильтр архива"
                 onclick={clearArchiveQuery}
-                class="absolute top-1/2 right-1.5 inline-flex h-4 w-4 -translate-y-1/2 items-center justify-center rounded text-text-muted hover:bg-bg-hover hover:text-text-primary cursor-pointer"
+                class="absolute top-1/2 inline-flex -translate-y-1/2 items-center justify-center rounded text-text-muted hover:bg-bg-hover hover:text-text-primary cursor-pointer {isPhone
+                  ? 'right-0 h-11 w-11'
+                  : 'right-1.5 h-4 w-4'}"
               >
                 <Icon name="x" size={11} />
               </button>
@@ -354,7 +356,9 @@
                   type="button"
                   data-testid="archive-load-more-btn"
                   onclick={() => void loadMore()}
-                  class="w-full rounded-md border border-border-subtle bg-bg-surface/70 px-2 py-1.5 text-center text-[11px] text-text-secondary transition-colors hover:bg-bg-hover hover:text-text-primary cursor-pointer"
+                  class="w-full rounded-md border border-border-subtle bg-bg-surface/70 px-2 py-1.5 text-center text-[11px] text-text-secondary transition-colors hover:bg-bg-hover hover:text-text-primary cursor-pointer {isPhone
+                    ? 'min-h-[44px]'
+                    : ''}"
                 >
                   Показать ещё (осталось {remainingCount})
                 </button>

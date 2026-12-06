@@ -22,6 +22,54 @@ export function isUsableFocusTarget(el: Element | null): el is HTMLElement {
   );
 }
 
+export function isDisabledControl(el: Element | null): boolean {
+  return (
+    el instanceof HTMLElement &&
+    ((el as { disabled?: boolean }).disabled === true ||
+      el.hasAttribute("disabled"))
+  );
+}
+
+export function findSessionCard(
+  root: ParentNode | null,
+  key: string | null,
+): HTMLElement | null {
+  if (!root || !key) return null;
+  for (const card of root.querySelectorAll<HTMLElement>("[data-session-card-key]")) {
+    if (card.dataset.sessionCardKey === key) return card;
+  }
+  return null;
+}
+
+export function getSessionCardSelectButton(
+  card: Element | null,
+): HTMLButtonElement | null {
+  if (!card) return null;
+  const btn = card.querySelector<HTMLButtonElement>(
+    'button[data-session-select-btn="true"]',
+  );
+  return isUsableFocusTarget(btn) ? btn : null;
+}
+
+export function findSessionCardSelectButton(
+  root: ParentNode | null,
+  key: string | null,
+): HTMLButtonElement | null {
+  return getSessionCardSelectButton(findSessionCard(root, key));
+}
+
+export function findAdjacentSessionCardSelectButton(
+  root: ParentNode | null,
+  key: string | null,
+): HTMLButtonElement | null {
+  const card = findSessionCard(root, key);
+  if (!card) return null;
+  return (
+    getSessionCardSelectButton(card.nextElementSibling) ??
+    getSessionCardSelectButton(card.previousElementSibling)
+  );
+}
+
 /**
  * Tracks focus return targets across overlay panels and modals launched from
  * inside drawers or the main canvas.

@@ -34,6 +34,7 @@
     node?: NodeInfo;
     writeEnabled: boolean;
     capabilities?: Capabilities;
+    isPhone?: boolean;
   }
 
   let {
@@ -46,6 +47,7 @@
     node,
     writeEnabled,
     capabilities,
+    isPhone = false,
   }: Props = $props();
 
   let menuOpen = $state(false);
@@ -423,7 +425,9 @@
                   data-testid="session-header-archive-btn"
                   disabled={archiveActionDisabled}
                   onclick={handleArchiveToggle}
-                  class="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs text-text-primary transition-colors hover:bg-bg-hover disabled:opacity-45 cursor-pointer"
+                  class="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs text-text-primary transition-colors hover:bg-bg-hover disabled:opacity-45 cursor-pointer {isPhone
+                    ? 'min-h-[44px]'
+                    : ''}"
                 >
                   <Icon
                     name={isArchived ? "archive-restore" : "archive"}
@@ -440,6 +444,7 @@
                 <ArchiveErrorAlert
                   error={archiveError}
                   reconciling={archiveReconciling}
+                  {isPhone}
                   testId="session-header-archive-error"
                   onDismiss={() => archive.clearError(activeNodeId, session.id)}
                 />

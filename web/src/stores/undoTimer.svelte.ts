@@ -11,6 +11,7 @@ export interface UndoToastState {
   readonly undoAction: "hide" | "restore";
   readonly expectedRevision: number;
   readonly nodeEpoch: string | undefined;
+  readonly undoRequiresConfirmation?: boolean;
   readonly remainingMs: number;
   readonly durationMs: number;
   readonly paused: boolean;
@@ -26,6 +27,7 @@ export interface OpenUndoToastParams {
   readonly undoAction: "hide" | "restore";
   readonly expectedRevision: number;
   readonly nodeEpoch: string | undefined;
+  readonly undoRequiresConfirmation?: boolean;
 }
 
 /**

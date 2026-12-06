@@ -207,14 +207,12 @@
             data-session-select-btn="true"
             aria-current={active ? "true" : undefined}
             onclick={() => onSelect(item.nodeId, item.id)}
-            class="block w-full rounded-[9px] px-[10px] py-[8px] text-left cursor-pointer"
+            class="block w-full rounded-[9px] py-[8px] pl-[10px] text-left cursor-pointer {isPhone
+              ? 'pr-[50px]'
+              : 'pr-[10px]'}"
           >
             <!-- Line 1: executor icon + single-line normal-weight title (reserve action space only when action is visible) -->
-            <div
-              class="zavod-card-title-row flex items-center gap-[6px] {isPhone
-                ? 'pr-[34px]'
-                : ''}"
-            >
+            <div class="zavod-card-title-row flex items-center gap-[6px]">
               <ExecutorIcon
                 harness={item.harness}
                 size={15}
@@ -416,9 +414,9 @@
 
   <!-- Single hover/focus/touch Archive or Restore action (no ellipsis menu) -->
   <div
-    class="zavod-card-action absolute top-[6px] right-[6px] transition-opacity {isPhone
-      ? 'opacity-100 pointer-events-auto'
-      : 'opacity-0 pointer-events-none'}"
+    class="zavod-card-action absolute transition-opacity {isPhone
+      ? 'top-[2px] right-[2px] opacity-100 pointer-events-auto'
+      : 'top-[6px] right-[6px] opacity-0 pointer-events-none'}"
   >
     <Tooltip text={actionTooltipText} placement="top">
       <button
@@ -437,7 +435,7 @@
           }
         }}
         class="inline-flex items-center justify-center rounded-md bg-bg-panel/95 text-text-secondary transition-colors hover:bg-bg-hover hover:text-text-primary disabled:opacity-40 cursor-pointer {isPhone
-          ? 'h-9 w-9'
+          ? 'h-11 w-11'
           : 'h-6 w-6'}"
       >
         <Icon name={isArchived ? "archive-restore" : "archive"} size={13} />
@@ -449,6 +447,7 @@
     <ArchiveErrorAlert
       {error}
       {reconciling}
+      {isPhone}
       testId="session-archive-error-{item.nodeId}-{item.id}"
       class="mx-2 mb-2"
       onDismiss={() => onDismissError(item.nodeId, item.id)}
@@ -457,6 +456,31 @@
 </div>
 
 <style>
+  @keyframes zavod-activity-wave {
+    0% {
+      opacity: 0.58;
+    }
+    5.5% {
+      opacity: 1;
+    }
+    12%,
+    100% {
+      opacity: 0.58;
+    }
+  }
+
+  .zavod-activity-bar-animated {
+    animation: zavod-activity-wave 6.4s cubic-bezier(0.45, 0, 0.55, 1) infinite;
+    animation-delay: calc(var(--bar-index, 0) * 80ms);
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .zavod-activity-bar-animated {
+      animation: none !important;
+      opacity: 0.85;
+    }
+  }
+
   .zavod-session-card:hover .zavod-card-action,
   .zavod-session-card:has(:focus-visible) .zavod-card-action,
   .zavod-card-action:focus-within {
