@@ -1,0 +1,205 @@
+<script lang="ts">
+  import { onDestroy } from "svelte";
+  import {
+    formatMessageTime,
+    resolveUserMessageDeliveryView,
+    type DeliveryNoticeTone,
+    type UserBubbleVariant,
+  } from "../../lib/deliveryPresentation.js";
+  import type { TurnStatus, XRayMessage } from "../../lib/xray.js";
+  import Badge from "../ui/Badge.svelte";
+  import Icon from "../ui/Icon.svelte";
+
+  interface Props {
+    segmentId: string;
+    message: XRayMessage;
+    turnStatus?: TurnStatus;
+  }
+
+  let { segmentId, message, turnStatus }: Props = $props();
+
+  let copyState = $state<"idle" | "copied" | "error">("idle");
+  let copyTimer: ReturnType<typeof setTimeout> | null = null;
+
+  const view = $derived(resolveUserMessageDeliveryView(message, turnStatus));
+  const formattedTime = $derived(formatMessageTime(message.createdAt));
+
+  const bubbleClasses: Readonly<Record<UserBubbleVariant, string>> = {
+    normal: "border border-border-subtle bg-user-bg",
+    pending_steer: "border border-dashed border-border-strong bg-user-bg/75",
+    warning: "border border-status-warning/45 bg-user-bg",
+    uncertain: "border border-status-uncertain/45 bg-user-bg",
+    danger: "border border-status-danger/45 bg-user-bg",
+  };
+
+  const noticeClasses: Readonly<Record<DeliveryNoticeTone, string>> = {
+    neutral: "border-border-default bg-bg-surface text-text-secondary",
+    running: "border-status-running/30 bg-status-running-soft text-status-running",
+    warning: "border-status-warning/35 bg-status-warning-soft text-status-warning",
+    uncertain:
+      "border-status-uncertain/40 bg-status-uncertain-soft text-status-uncertain",
+    danger: "border-status-danger/35 bg-status-danger-soft text-status-danger",
+  };
+
+  function clearCopyTimer(): void {
+    if (copyTimer !== null) {
+      clearTimeout(copyTimer);
+      copyTimer = null;
+    }
+  }
+
+  onDestroy(() => {
+    clearCopyTimer();
+  });
+
+  async function handleCopy(): Promise<void> {
+    clearCopyTimer();
+    try {
+      if (
+        typeof navigator === "undefined" ||
+        !navigator.clipboard ||
+        typeof navigator.clipboard.writeText !== "function"
+      ) {
+        throw new Error("Clipboard API unavailable");
+      }
+      await navigator.clipboard.writeText(message.text);
+      copyState = "copied";
+    } catch {
+      copyState = "error";
+    }
+    copyTimer = setTimeout(() => {
+      copyState = "idle";
+      copyTimer = null;
+    }, 2000);
+  }
+</script>
+
+<div
+  data-segment-id={segmentId}
+  data-segment-kind="user_message"
+  data-message-id={message.id}
+  data-delivery-attempt-id={message.deliveryAttemptId}
+  data-command-id={message.commandId}
+  data-queue-message-id={message.queueMessageId}
+  data-delivery-outcome={message.delivery?.outcome}
+  data-steer-pending={view.isPendingSteer ? "true" : undefined}
+  class="group/user-msg ml-auto flex w-full max-w-[85%] min-w-0 flex-col items-end gap-1"
+>
+  <div
+    data-user-bubble="true"
+    class="w-fit max-w-full min-w-0 rounded-[22px] px-3.5 py-2.5 text-user-text {bubbleClasses[view.bubbleVariant]}"
+  >
+    <div
+      data-message-body="true"
+      class="whitespace-pre-wrap break-words [overflow-wrap:anywhere] text-[15px] leading-[1.55] text-user-text"
+    >
+      {message.text}
+    </div>
+
+    {#if message.attachments.length > 0}
+      <div class="mt-2 flex flex-wrap gap-1.5">
+        {#each message.attachments as att (att.id)}
+          <Badge tone="neutral" mono class="max-w-full whitespace-normal break-all">
+            <Icon name="paperclip" size={11} class="shrink-0" />
+            <span>{att.name}</span>
+          </Badge>
+        {/each}
+      </div>
+    {/if}
+  </div>
+
+  <div
+    class="zavod-msg-meta flex items-center justify-end gap-1.5 px-1 text-[11px] text-text-muted transition-opacity {copyState !==
+    'idle'
+      ? 'opacity-100'
+      : '[@media(hover:hover)]:opacity-0 [@media(hover:hover)]:group-hover/user-msg:opacity-100 [@media(hover:hover)]:group-focus-within/user-msg:opacity-100'}"
+  >
+    {#if formattedTime}
+      <time datetime={message.createdAt} class="tabular-nums text-text-faint">
+        {formattedTime}
+      </time>
+    {/if}
+
+    <button
+      type="button"
+      data-copy-message="true"
+      aria-label={copyState === "copied"
+        ? "Сообщение скопировано"
+        : copyState === "error"
+          ? "Не удалось скопировать сообщение"
+          : "Скопировать сообщение"}
+      onclick={() => void handleCopy()}
+      class="zavod-copy-btn inline-flex items-center justify-center gap-1 rounded-md px-1.5 py-0.5 text-text-muted transition-colors hover:bg-bg-hover hover:text-text-primary active:bg-bg-hover active:text-text-primary focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-accent cursor-pointer"
+    >
+      {#if copyState === "copied"}
+        <Icon name="check" size={12} class="shrink-0 text-status-online" />
+        <span class="text-status-online" role="status">Скопировано</span>
+      {:else if copyState === "error"}
+        <Icon name="circle-alert" size={12} class="shrink-0 text-status-danger" />
+        <span class="text-status-danger" role="alert">Не удалось скопировать</span>
+      {:else}
+        <Icon name="copy" size={12} class="shrink-0" />
+      {/if}
+    </button>
+  </div>
+
+  {#if view.showNotice && view.headline}
+    {#if view.boxed}
+      <div
+        role={view.role}
+        data-delivery-notice="true"
+        data-delivery-tone={view.tone}
+        class="w-fit max-w-full min-w-0 rounded-xl border px-3 py-2 text-xs leading-relaxed break-words [overflow-wrap:anywhere] {noticeClasses[view.tone]}"
+      >
+        <div class="flex items-start gap-1.5 font-medium">
+          {#if view.tone === "danger"}
+            <Icon name="circle-x" size={13} class="mt-0.5 shrink-0" />
+          {:else}
+            <Icon name="triangle-alert" size={13} class="mt-0.5 shrink-0" />
+          {/if}
+          <span>{view.headline}</span>
+        </div>
+
+        {#if view.details.length > 0}
+          <div class="mt-1 space-y-0.5 pl-5 text-[11px] opacity-90">
+            {#each view.details as detail (detail)}
+              <p>{detail}</p>
+            {/each}
+          </div>
+        {/if}
+      </div>
+    {:else}
+      <div
+        role={view.role}
+        data-delivery-notice="true"
+        data-delivery-tone={view.tone}
+        class="flex max-w-full min-w-0 items-center gap-1.5 px-1 text-[11px] leading-snug break-words [overflow-wrap:anywhere] {view.tone ===
+        'running'
+          ? 'text-status-running'
+          : 'text-text-secondary'}"
+      >
+        {#if view.tone === "running"}
+          <Icon name="loader-circle" size={12} class="shrink-0 animate-spin" />
+        {/if}
+        <span>{view.headline}</span>
+      </div>
+    {/if}
+  {/if}
+</div>
+
+<style>
+  @media (pointer: coarse), (hover: none) {
+    .zavod-msg-meta {
+      min-height: 28px;
+    }
+
+    .zavod-copy-btn {
+      min-width: 44px;
+      min-height: 44px;
+      margin-top: -4px;
+      margin-bottom: -12px;
+      margin-right: -8px;
+      color: var(--color-text-secondary);
+    }
+  }
+</style>

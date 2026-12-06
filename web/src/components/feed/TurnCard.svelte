@@ -4,9 +4,7 @@
     ChevronDown,
     ChevronRight,
     Loader2,
-    Paperclip,
     Sparkles,
-    User,
   } from "lucide-svelte";
   import type { Stream, StreamEvent } from "../../gen/client.js";
   import type { XRayTurn } from "../../lib/xray.js";
@@ -18,6 +16,7 @@
   import MarkdownBody from "../ui/MarkdownBody.svelte";
   import StreamFeed from "./StreamFeed.svelte";
   import ToolCallRow from "./ToolCallRow.svelte";
+  import UserMessageBubble from "./UserMessageBubble.svelte";
 
   interface Props {
     turn: XRayTurn;
@@ -75,52 +74,11 @@
 <article class="space-y-3 py-3" data-turn-id={turn.id}>
   {#each turn.segments as segment (segment.id)}
     {#if segment.kind === "user_message"}
-      {@const msg = segment.message}
-      <div
-        data-segment-id={segment.id}
-        data-segment-kind="user_message"
-        data-message-id={msg.id}
-        class="ml-auto w-fit max-w-[85%] rounded-[22px] border border-border-subtle bg-user-bg px-3.5 py-2.5"
-      >
-        <div class="mb-1 flex items-center justify-between gap-2 text-[11px] text-text-muted">
-          <span class="inline-flex items-center gap-1.5 font-medium text-text-secondary">
-            <User class="h-3 w-3" />
-            Operator
-          </span>
-          <div class="flex items-center gap-1.5">
-            {#if msg.deliveryState && msg.deliveryState !== "delivered"}
-              <Badge
-                tone={msg.deliveryState === "uncertain"
-                  ? "uncertain"
-                  : msg.deliveryState === "not_sent"
-                    ? "danger"
-                    : "running"}
-              >
-                {msg.deliveryState}
-              </Badge>
-            {/if}
-            <span class="font-mono text-[10px] text-text-faint">#{msg.seq}</span>
-          </div>
-        </div>
-
-        <div
-          data-message-body="true"
-          class="whitespace-pre-wrap break-words text-[15px] leading-[1.55] text-user-text"
-        >
-          {msg.text}
-        </div>
-
-        {#if msg.attachments.length > 0}
-          <div class="mt-2 flex flex-wrap gap-1.5">
-            {#each msg.attachments as att (att.id)}
-              <Badge tone="neutral" mono>
-                <Paperclip class="h-2.5 w-2.5" />
-                {att.name}
-              </Badge>
-            {/each}
-          </div>
-        {/if}
-      </div>
+      <UserMessageBubble
+        segmentId={segment.id}
+        message={segment.message}
+        turnStatus={turn.status}
+      />
     {:else if segment.kind === "action_group"}
       {@const expanded = isGroupExpanded(segment.id)}
       <!-- Inline X-Ray Action Strip (collapsed by default) -->
@@ -205,7 +163,7 @@
         {/if}
         {#if msg.streaming}
           <span
-            aria-label="Streaming response"
+            aria-label="Ответ поступает"
             class="{msg.text ? 'mt-1' : ''} inline-block h-3 w-1.5 animate-pulse bg-accent align-middle"
           ></span>
         {/if}
@@ -216,7 +174,7 @@
   {#if isActiveTurn && !hasAgentActivity}
     <div class="flex items-center gap-2 text-xs text-text-muted" role="status">
       <Loader2 class="h-3.5 w-3.5 animate-spin text-status-running" />
-      <span>Working...</span>
+      <span>Выполняется...</span>
     </div>
   {/if}
 
@@ -226,13 +184,13 @@
       {#if turn.status === "uncertain"}
         <Badge tone="uncertain">
           <AlertTriangle class="h-2.5 w-2.5" />
-          turn outcome uncertain
+          Исход хода не подтверждён
         </Badge>
       {:else if turn.status === "interrupted"}
-        <Badge tone="warning">interrupted</Badge>
+        <Badge tone="warning">Прервано</Badge>
       {:else if turn.status === "failed"}
         <Badge tone="danger">
-          failed{turn.errorCode ? `: ${turn.errorCode}` : ""}
+          Ошибка{turn.errorCode ? `: ${turn.errorCode}` : ""}
         </Badge>
       {/if}
 

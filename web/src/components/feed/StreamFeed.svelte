@@ -6,7 +6,11 @@
     FeedReadingController,
     type VirtualListHandle,
   } from "../../lib/feedReadingController.js";
-  import { projectStreamTurns, type XRayTurn } from "../../lib/xray.js";
+  import {
+    isTurnActiveInFeed,
+    projectStreamTurns,
+    type XRayTurn,
+  } from "../../lib/xray.js";
   import {
     makeReadingStreamKey,
     type ReadingStateStore,
@@ -61,7 +65,10 @@
   });
 
   let turns = $derived<XRayTurn[]>(
-    projectedTurns ?? projectStreamTurns(events, streamId),
+    projectedTurns ??
+      projectStreamTurns(events, streamId, {
+        ...(sessionId ? { sessionId } : {}),
+      }),
   );
   let streamKey = $derived<string | null>(
     nodeId && sessionId
@@ -85,14 +92,7 @@
   });
 
   function isTurnActive(turn: XRayTurn, index: number): boolean {
-    if (index !== turns.length - 1) return false;
-    if (turn.status === "started") return true;
-    return (
-      sessionStatus === "running" &&
-      turn.status !== "completed" &&
-      turn.status !== "failed" &&
-      turn.status !== "interrupted"
-    );
+    return isTurnActiveInFeed(turn, index === turns.length - 1, sessionStatus);
   }
 
   // Keep restoration controller in sync with feed data, loading state, and DOM handles.
@@ -185,7 +185,7 @@
 {#if turns.length === 0}
   <div class="zavod-column-track py-8">
     <div class="zavod-column-shell text-center text-xs text-text-muted">
-      No events in this stream yet.
+      В этом потоке пока нет событий.
     </div>
   </div>
 {:else if nested}

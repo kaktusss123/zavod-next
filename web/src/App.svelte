@@ -335,7 +335,11 @@
   );
   const rootTurns = $derived(
     app.session.rootStream
-      ? projectStreamTurns(app.session.events, app.session.rootStream.id)
+      ? projectStreamTurns(app.session.events, app.session.rootStream.id, {
+          ...(app.session.activeSessionId
+            ? { sessionId: app.session.activeSessionId }
+            : {}),
+        })
       : [],
   );
   const hasHistory = $derived(rootTurns.length > 0);

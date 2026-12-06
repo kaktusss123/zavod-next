@@ -7,6 +7,10 @@ import {
   RIGHT_DEFAULT_WIDTH,
 } from "../../stores/layout.svelte.js";
 import {
+  installReadingGeometryMock,
+  settleFrames,
+} from "./readingFixtures.js";
+import {
   activateSession,
   createTestStores,
   flushAll,
@@ -322,7 +326,7 @@ describe("Responsive shell, breakpoints, focus restoration, gestures, and compos
     });
     layout.openRight();
 
-    // Real newly created session already has a non-visible session event and a not_sent user message
+    // Real newly created session already has a non-visible service session event
     activateSession(stores, [
       {
         seq: 1,
@@ -332,18 +336,6 @@ describe("Responsive shell, breakpoints, focus restoration, gestures, and compos
         payload: {
           kind: "session",
           action: "updated",
-        },
-      },
-      {
-        seq: 2,
-        sessionId: "sess-1",
-        streamId: "stream-root",
-        createdAt: "2026-12-06T00:00:01Z",
-        payload: {
-          kind: "message",
-          role: "user",
-          text: "Failed send",
-          deliveryState: "not_sent",
         },
       },
     ]);
@@ -449,6 +441,73 @@ describe("Responsive shell, breakpoints, focus restoration, gestures, and compos
       expect(document.activeElement).toBe(projectsTrigger);
     } finally {
       unmount(component);
+    }
+  });
+
+  it("shows a historical not_sent user message without deliveryAttemptId in the feed", async () => {
+    const geometry = installReadingGeometryMock();
+    const stores = createTestStores();
+    const layout = new LayoutStore({
+      viewportWidth: 1365,
+      scrollbarWidth: 6,
+      storage: null,
+    });
+
+    activateSession(stores, [
+      {
+        seq: 1,
+        sessionId: "sess-1",
+        streamId: "stream-root",
+        createdAt: "2026-12-06T00:00:00Z",
+        payload: {
+          kind: "session",
+          action: "updated",
+        },
+      },
+      {
+        seq: 2,
+        sessionId: "sess-1",
+        streamId: "stream-root",
+        createdAt: "2026-12-06T00:00:01Z",
+        payload: {
+          kind: "message",
+          role: "user",
+          text: "Failed historical send",
+          deliveryState: "not_sent",
+        },
+      },
+    ]);
+
+    const component = mount(App, {
+      target: host,
+      props: { stores, layout, autoStart: false },
+    });
+
+    try {
+      await flushAll();
+      await settleFrames();
+
+      const footer = host.querySelector<HTMLElement>(
+        '[data-testid="composer-footer"]',
+      )!;
+      expect(footer.dataset.centered).toBe("false");
+      expect(host.querySelector('[data-testid="stream-feed"]')).not.toBeNull();
+
+      const msgEl = host.querySelector<HTMLElement>('[data-message-id="msg-2"]')!;
+      expect(msgEl).not.toBeNull();
+      expect(msgEl.dataset.deliveryAttemptId).toBeUndefined();
+      expect(msgEl.dataset.deliveryOutcome).toBe("not_sent");
+      expect(msgEl.textContent).toContain("Failed historical send");
+
+      const notice = msgEl.querySelector<HTMLElement>(
+        '[data-delivery-notice="true"]',
+      )!;
+      expect(notice).not.toBeNull();
+      expect(notice.getAttribute("role")).toBe("alert");
+      expect(notice.textContent).toContain("Сообщение не отправлено");
+    } finally {
+      unmount(component);
+      geometry.restore();
     }
   });
 

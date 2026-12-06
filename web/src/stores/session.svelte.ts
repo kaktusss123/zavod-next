@@ -145,7 +145,11 @@ export class SessionStore {
     if (this.queue.some((q) => q.state === "uncertain")) return true;
     if (this.dialogs.some((d) => d.state === "uncertain")) return true;
     return this.events.some(
-      (e) => e.payload.kind === "turn" && e.payload.status === "uncertain",
+      (e) =>
+        e.payload.kind === "turn" &&
+        (e.payload.status === "uncertain" ||
+          e.payload.deliveryState === "uncertain" ||
+          e.payload.deliveryEvidence === "uncertain"),
     );
   });
 
@@ -747,7 +751,12 @@ export class SessionStore {
       case "turn": {
         // Session updates carry the engine's status for the current root turn.
         // Turn events also include delivery receipts and child turns.
-        if (this.session && payload.status === "uncertain") {
+        if (
+          this.session &&
+          (payload.status === "uncertain" ||
+            payload.deliveryState === "uncertain" ||
+            payload.deliveryEvidence === "uncertain")
+        ) {
           this.session = { ...this.session, hasUncertain: true };
         }
         if (
