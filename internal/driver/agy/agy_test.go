@@ -92,7 +92,8 @@ func runACPHelper(t *testing.T, mode string) int {
 	chunk := func(kind, text string) {
 		update(map[string]any{"sessionUpdate": kind, "content": map[string]string{"type": "text", "text": text}})
 	}
-	var outstanding, steering json.RawMessage
+	var outstanding json.RawMessage
+	var steers []json.RawMessage
 	sc := bufio.NewScanner(os.Stdin)
 	sc.Buffer(make([]byte, 4096), transport.DefaultMaxFrameBytes)
 	for sc.Scan() {
@@ -143,15 +144,45 @@ func runACPHelper(t *testing.T, mode string) int {
 				outstanding = inbound.ID
 				chunk("agent_message_chunk", "Primary accepted")
 			case "steer-hold", "steer-settle-primary":
-				if outstanding == nil || steering != nil {
+				if outstanding == nil || len(steers) != 0 {
 					t.Fatal("expected a steer over the primary prompt")
 				}
-				steering = inbound.ID
+				steers = append(steers, inbound.ID)
 				if params.Prompt[0].Text == "steer-settle-primary" {
 					reply(outstanding, map[string]any{"stopReason": "end_turn", "usage": map[string]int{"inputTokens": 21}})
 					outstanding = nil
 				}
 				chunk("agent_thought_chunk", "Steer accepted")
+			case "steer-followup":
+				steers = append(steers, inbound.ID)
+				chunk("agent_thought_chunk", "Followup accepted")
+			case "steer-settle-self":
+				reply(inbound.ID, map[string]any{"stopReason": "end_turn", "usage": map[string]int{"outputTokens": 5}})
+			case "steer-reject-waiting-dialog":
+				fail(inbound.ID, -32603, "Can't add this prompt to session native-1: the running prompt is waiting for a permission or question answer; answer it or send session/cancel, then send this prompt again")
+			case "steer-reject-wrong-session":
+				fail(inbound.ID, -32603, "Can't add this prompt to session other-session: the running prompt is waiting for a permission or question answer; answer it or send session/cancel, then send this prompt again")
+			case "steer-internal-error":
+				fail(inbound.ID, -32603, "Internal error")
+			case "steer-rpc-error":
+				fail(inbound.ID, -32000, "continuation failed")
+			case "steer-permission-then-settle":
+				if outstanding == nil {
+					t.Fatal("expected primary prompt before steer-permission-then-settle")
+				}
+				steers = append(steers, inbound.ID)
+				reply(outstanding, map[string]any{"stopReason": "end_turn", "usage": map[string]int{"inputTokens": 21}})
+				outstanding = nil
+				write(map[string]any{"id": "p-steer", "method": permissionMethod, "params": map[string]any{
+					"sessionId": "native-1", "toolCall": map[string]string{"title": "Run steered command"},
+					"options": []map[string]any{
+						{"optionId": "option-A", "name": "Allow once", "kind": "allow_once"},
+						{"optionId": "option-B", "name": "Deny once", "kind": "reject_once"},
+					},
+				}})
+			case "permission-delayed":
+				outstanding = inbound.ID
+				chunk("agent_message_chunk", "Waiting before permission")
 			case "hold":
 				outstanding = inbound.ID
 				chunk("agent_thought_chunk", "Thinking")
@@ -204,35 +235,65 @@ func runACPHelper(t *testing.T, mode string) int {
 				reply(inbound.ID, map[string]any{"stopReason": "end_turn", "usage": map[string]int{"inputTokens": 15, "outputTokens": 6}})
 			}
 		case "session/cancel":
-			if outstanding == nil || len(inbound.ID) != 0 {
+			if (outstanding == nil && len(steers) == 0) || len(inbound.ID) != 0 {
 				t.Fatal("expected cancellation notification for active prompt")
 			}
 			if mode == "hold-cancel" {
 				continue
 			}
-			reply(outstanding, map[string]any{"stopReason": "cancelled", "usage": map[string]int{"outputTokens": 9}})
-			outstanding = nil
-		case "test/settle":
-			if steering == nil {
-				t.Fatal("expected a pending steer prompt")
-			}
-			reason := "end_turn"
 			if outstanding != nil {
-				reason = "cancelled"
-				reply(outstanding, map[string]any{"stopReason": reason})
+				reply(outstanding, map[string]any{"stopReason": "cancelled", "usage": map[string]int{"outputTokens": 9}})
 				outstanding = nil
-			} else {
-				chunk("agent_message_chunk", "Response after primary settled")
 			}
-			reply(steering, map[string]any{"stopReason": reason, "usage": map[string]int{"outputTokens": 9}})
-			steering = nil
+			for _, id := range steers {
+				reply(id, map[string]any{"stopReason": "cancelled"})
+			}
+			steers = nil
+		case "test/open-permission":
+			write(map[string]any{"id": "p-delayed", "method": permissionMethod, "params": map[string]any{
+				"sessionId": "native-1", "toolCall": map[string]string{"title": "Run delayed command"},
+				"options": []map[string]any{
+					{"optionId": "option-A", "name": "Allow once", "kind": "allow_once"},
+					{"optionId": "option-B", "name": "Deny once", "kind": "reject_once"},
+				},
+			}})
+		case "test/exit":
+			return 11
+		case "test/settle":
+			if outstanding == nil && len(steers) == 0 {
+				t.Fatal("expected a pending prompt")
+			}
+			switch {
+			case outstanding != nil && len(steers) > 0:
+				reply(outstanding, map[string]any{"stopReason": "cancelled"})
+				outstanding = nil
+				for _, id := range steers {
+					reply(id, map[string]any{"stopReason": "cancelled", "usage": map[string]int{"outputTokens": 9}})
+				}
+				steers = nil
+			case outstanding != nil:
+				reply(outstanding, map[string]any{"stopReason": "end_turn", "usage": map[string]int{"inputTokens": 21}})
+				outstanding = nil
+			default:
+				chunk("agent_message_chunk", "Response after primary settled")
+				for _, id := range steers {
+					reply(id, map[string]any{"stopReason": "end_turn", "usage": map[string]int{"outputTokens": 9}})
+				}
+				steers = nil
+			}
 		case "":
-			if outstanding == nil {
+			switch {
+			case outstanding != nil:
+				chunk("agent_message_chunk", string(inbound.Result))
+				reply(outstanding, map[string]string{"stopReason": "end_turn"})
+				outstanding = nil
+			case len(steers) > 0:
+				chunk("agent_message_chunk", string(inbound.Result))
+				reply(steers[0], map[string]any{"stopReason": "end_turn", "usage": map[string]int{"outputTokens": 9}})
+				steers = steers[1:]
+			default:
 				t.Fatal("unexpected response to inactive request")
 			}
-			chunk("agent_message_chunk", string(inbound.Result))
-			reply(outstanding, map[string]string{"stopReason": "end_turn"})
-			outstanding = nil
 		default:
 			t.Fatalf("unexpected method %q", inbound.Method)
 		}

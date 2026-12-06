@@ -814,27 +814,41 @@ func TestSteerStopTurn(t *testing.T) {
 	wantMethods(t, log, "initialize", "session/new", "session/prompt", "session/prompt", "session/cancel", "test/settle")
 }
 
-func TestSteerSettleTimeoutRetiresTransport(t *testing.T) {
+func TestSteerWaitsWithoutTimeoutAfterEarlyPrimaryEndTurn(t *testing.T) {
 	cfg, log := fakeConfig(t, "normal")
-	cfg.SteerSettleTimeout = 100 * time.Millisecond
 	sink := recordingSink()
-	session := startSession(t, New(cfg), domain.LaunchSpec{}, sink)
+	session := startSession(t, New(cfg), domain.LaunchSpec{}, sink).(*Session)
 	send(t, session, t.Context(), "turn", "steer-primary")
-	steer := domain.TurnInput{TurnID: "turn", Text: "steer-settle-primary"}
+	_ = receive(t, sink.events)
+	steer := domain.TurnInput{TurnID: "turn", Text: "steer-permission-then-settle"}
 	if outcome := session.Steer(t.Context(), steer, domain.DeliveryGuard{}); outcome.State != domain.DeliveryStateDelivered {
 		t.Fatalf("steer prompt: %+v", outcome)
 	}
+	dialog := receive(t, sink.dialogs)
+	waitForPrimarySettlement(t, session)
+	// Confirm the turn remains open without retiring the transport while the
+	// steered continuation waits on a permission dialog.
+	select {
+	case event := <-sink.events:
+		t.Fatalf("steered turn settled prematurely: %+v", event)
+	case err := <-sink.exits:
+		t.Fatalf("transport exited during steered wait: %v", err)
+	case <-time.After(150 * time.Millisecond):
+	}
+	answer := session.RespondDialog(t.Context(), dialog.RequestID, []byte(`{"decision":"approved"}`), domain.DeliveryGuard{})
+	if answer.State != domain.DeliveryStateDelivered {
+		t.Fatalf("dialog answer: %+v", answer)
+	}
 	result, _ := terminal(t, sink, "turn")
-	if result.Status != domain.TurnStatusFailed || result.ErrorCode != "agy_steer_timeout" {
+	if result.Status != domain.TurnStatusCompleted {
 		t.Fatalf("terminal result: %+v", result)
 	}
-	_ = receive(t, sink.exits)
-	checkSteerRejection(t, session.SendInput(t.Context(), domain.TurnInput{TurnID: "later", Text: "next"},
-		domain.DeliveryGuard{}), "transport_closed", transport.ErrTransportClosed)
-	if len(sink.events) != 0 {
-		t.Fatalf("unexpected events after timeout: %d", len(sink.events))
+	send(t, session, t.Context(), "later", "next")
+	later, _ := terminal(t, sink, "later")
+	if later.Status != domain.TurnStatusCompleted {
+		t.Fatalf("subsequent turn failed: %+v", later)
 	}
-	wantMethods(t, log, "initialize", "session/new", "session/prompt", "session/prompt")
+	wantMethods(t, log, "initialize", "session/new", "session/prompt", "session/prompt", "", "session/prompt")
 }
 
 func checkSteerRejection(t *testing.T, outcome domain.DeliveryOutcome, code string, err error) {
