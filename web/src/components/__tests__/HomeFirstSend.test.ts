@@ -469,10 +469,10 @@ describe("Home first-send draft, single textarea continuity, and recovery UI", (
 
     resolveOldNodeProjects({ paths: ["/stale/old-node-path"] });
     await flushAll();
-    expect(stores.firstSend.knownProjectsByNode["node-local"]).not.toContain(
+    expect(stores.firstSend.knownProjects.get("node-local").paths).not.toContain(
       "/stale/old-node-path",
     );
-    expect(stores.firstSend.knownProjectsByNode["node-remote"]).toBeUndefined();
+    expect(stores.firstSend.knownProjects.get("node-remote").paths).toEqual([]);
   });
 
   it("handles elevated never access, capability conflict banner, send button contrast, and 320px phone controls", async () => {
@@ -1097,5 +1097,261 @@ describe("Home first-send draft, single textarea continuity, and recovery UI", (
     await flushAll();
     expect(stores.firstSend.attempt).toBeNull();
     expect(textareaEl(host).value).toBe("Keep my draft on conflict");
+  });
+
+  async function setLocalCapabilities(
+    stores: AppStores,
+    capabilities: Capabilities[],
+  ): Promise<void> {
+    stores.shell.nodes = {
+      ...stores.shell.nodes,
+      "node-local": { ...stores.shell.nodes["node-local"], capabilities },
+    };
+    await flushAll();
+  }
+
+  async function openMenu(triggerTestId: string, menuTestId: string): Promise<HTMLElement> {
+    host.querySelector<HTMLButtonElement>(`[data-testid="${triggerTestId}"]`)!.click();
+    await flushAll();
+    return document.body.querySelector<HTMLElement>(`[data-testid="${menuTestId}"]`)!;
+  }
+
+  async function closeMenu(menu: HTMLElement): Promise<void> {
+    menu.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    await flushAll();
+  }
+
+  it("recovers stale draft parameters individually without global reset, handles single/empty executors, and keeps active-session menus honest", async () => {
+    const createSession = vi.fn<ZavodApi["createSession"]>(async (_n, commandId, body) => ({
+      commandId,
+      created: true,
+      session: makeSession({ id: "sess-default-model", harness: body.harness, modelId: undefined }),
+    }));
+    const submitInput = vi.fn<ZavodApi["submitInput"]>(async (_n, _s, commandId) => ({
+      commandId,
+      mode: "send" as const,
+      accepted: true,
+      replayed: false,
+      deliveryAttemptId: "del-default",
+      deliveryState: "delivered" as const,
+    }));
+    const putSessionUpload = vi.fn<ZavodApi["putSessionUpload"]>(async (_n, _s, id, file) => ({
+      id,
+      name: file.name,
+      relativePath: `uploads/${id}-${file.name}`,
+      mimeType: file.type || "text/plain",
+      sizeBytes: file.size,
+      createdAt: "2026-12-06T00:00:00Z",
+    }));
+    const patchSession = vi.fn<ZavodApi["patchSession"]>();
+    const stores = createTestStores({ createSession, putSessionUpload, submitInput, patchSession });
+    const baseCap = stores.shell.nodes["node-local"].capabilities[0];
+    vi.spyOn(stores.ws, "send").mockReturnValue(true);
+    await mountApp(stores);
+
+    setInputValue(textareaEl(host), "Preserve my prompt");
+    stores.firstSend.addFiles([new File(["data"], "spec.txt", { type: "text/plain" })]);
+    await flushAll();
+
+    // Simultaneous loss: models -> [] and permissions -> elevated-only; no global reset button
+    await setLocalCapabilities(stores, [{ ...baseCap, models: [], permissionModes: ["full-access"] }]);
+    expect(host.querySelector('[data-testid="draft-reset-capabilities"]')).toBeNull();
+    expect(sendButton(host).disabled).toBe(true);
+
+    // Model menu clears ONLY model+thinking and omits redundant empty-model notices while stale
+    const modelMenu = await openMenu("composer-model", "composer-model-menu");
+    expect(modelMenu.textContent).not.toContain("Используется модель среды по умолчанию");
+    expect(modelMenu.textContent).not.toContain("Список моделей пуст");
+    modelMenu.querySelector<HTMLButtonElement>('[data-testid="composer-model-clear"]')!.click();
+    await flushAll();
+    expect(stores.firstSend.draft).toMatchObject({
+      modelId: null,
+      thinkingLevel: null,
+      permissionMode: "workspace-write",
+      text: "Preserve my prompt",
+    });
+    expect(stores.firstSend.files).toHaveLength(1);
+
+    // Access menu clears to environment policy without auto-escalating
+    const accessMenu = await openMenu("composer-access", "composer-access-menu");
+    accessMenu.querySelector<HTMLButtonElement>('[data-testid="composer-access-clear"]')!.click();
+    await flushAll();
+    expect(stores.firstSend.draft.permissionMode).toBeNull();
+
+    // Disappeared executor with 1 fallback remains selectable; 0 executors avoids "Выберите другую"
+    await setLocalCapabilities(stores, [{ ...baseCap, harness: "pi", models: [{ id: "sonnet", displayName: "Sonnet" }] }]);
+    const fallbackMenu = await openMenu("composer-model", "composer-model-menu");
+    findButtonByText(fallbackMenu, "pi").click();
+    await flushAll();
+    expect(stores.firstSend.draft.harness).toBe("pi");
+
+    await setLocalCapabilities(stores, []);
+    const conflictText = host.querySelector('[data-testid="draft-capability-conflict"]')?.textContent ?? "";
+    expect(conflictText).toContain("нет доступных сред");
+    expect(conflictText).not.toContain("Выберите другую");
+    expect(stores.firstSend.draft.harness).toBe("pi");
+
+    // Empty-models/empty-permissions executor submits cleanly without omitted fields
+    await setLocalCapabilities(stores, [{ ...baseCap, harness: "pi", models: [], permissionModes: [] }]);
+    stores.firstSend.setModelId(null);
+    stores.firstSend.setPermissionMode(null);
+    await flushAll();
+    sendButton(host).click();
+    await flushAll();
+    expect(createSession).toHaveBeenCalledTimes(1);
+    expect(createSession.mock.calls[0][2]).not.toHaveProperty("modelId");
+    expect(createSession.mock.calls[0][2]).not.toHaveProperty("permissionMode");
+
+    // Active session: no unsupported clear buttons, and unavailable access with empty modes disables both button and /access command
+    await deliverSessionSnapshot(
+      stores,
+      makeSession({ id: "sess-live", harness: "pi", modelId: "retired", permissionMode: "retired-access" }),
+    );
+    await openMenu("composer-model", "composer-model-menu");
+    expect(document.body.querySelector('[data-testid="composer-model-clear"]')).toBeNull();
+    expect(host.querySelector<HTMLButtonElement>('[data-testid="composer-access"]')!.disabled).toBe(true);
+    const ta = textareaEl(host);
+    setInputValue(ta, "/access");
+    ta.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+    await flushAll();
+    expect(host.querySelector('[data-testid="composer-command-notice"]')?.textContent).toContain(
+      "Режимы доступа недоступны",
+    );
+    expect(patchSession).not.toHaveBeenCalled();
+  });
+
+  it("exposes honest aria-pressed selection state across draft and active session menus", async () => {
+    const patchSession = vi
+      .fn<ZavodApi["patchSession"]>()
+      .mockRejectedValueOnce(new ApiError(400, "bad_request", "Denied"))
+      .mockResolvedValueOnce(makeSession({ id: "sess-a11y", permissionMode: "full-access" }));
+    const stores = createTestStores({ patchSession });
+    const baseCap = stores.shell.nodes["node-local"].capabilities[0];
+    stores.shell.nodes = {
+      "node-local": {
+        ...stores.shell.nodes["node-local"],
+        capabilities: [
+          { ...baseCap, models: [{ id: "gpt-5.4", displayName: "GPT-5.4", thinkingLevels: ["low", "high"] }] },
+          { ...baseCap, harness: "pi", models: [{ id: "sonnet", displayName: "Sonnet" }] },
+        ],
+      },
+      "node-remote": makeRemoteNode(stores.shell.nodes["node-local"], "node-remote", "remote-vm"),
+    };
+    vi.spyOn(stores.ws, "send").mockReturnValue(true);
+    await mountApp(stores);
+
+    const nodeMenu = await openMenu("draft-node", "draft-node-menu");
+    expect(nodeMenu.querySelector('button[aria-label="work-mac"]')?.getAttribute("aria-pressed")).toBe("true");
+    expect(nodeMenu.querySelector('button[aria-label="remote-vm"]')?.getAttribute("aria-pressed")).toBe("false");
+    await closeMenu(nodeMenu);
+
+    const modelMenu = await openMenu("composer-model", "composer-model-menu");
+    expect(findButtonByText(modelMenu, "codex").getAttribute("aria-pressed")).toBe("true");
+    expect(findButtonByText(modelMenu, "GPT-5.4").getAttribute("aria-pressed")).toBe("true");
+    expect(findButtonByText(modelMenu, "low").getAttribute("aria-pressed")).toBe("true");
+    expect(findButtonByText(modelMenu, "high").getAttribute("aria-pressed")).toBe("false");
+    await closeMenu(modelMenu);
+
+    // Active session: stale value leaves options unpressed; rejected PATCH keeps actual pressed; WS update flips it
+    await deliverSessionSnapshot(stores, makeSession({ id: "sess-a11y", permissionMode: "retired-mode" }));
+    const staleMenu = await openMenu("composer-access", "composer-access-menu");
+    expect(staleMenu.querySelector('[data-permission-mode="workspace-write"]')?.getAttribute("aria-pressed")).toBe("false");
+    await closeMenu(staleMenu);
+
+    await deliverSessionSnapshot(stores, makeSession({ id: "sess-a11y", permissionMode: "workspace-write" }));
+    const liveMenu = await openMenu("composer-access", "composer-access-menu");
+    liveMenu.querySelector<HTMLButtonElement>('[data-permission-mode="full-access"]')!.click();
+    await flushAll();
+    expect(liveMenu.querySelector('[data-permission-mode="workspace-write"]')?.getAttribute("aria-pressed")).toBe("true");
+    expect(liveMenu.querySelector('[data-permission-mode="full-access"]')?.getAttribute("aria-pressed")).toBe("false");
+
+    liveMenu.querySelector<HTMLButtonElement>('[data-permission-mode="full-access"]')!.click();
+    await flushAll();
+    expect(patchSession).toHaveBeenCalledTimes(2);
+    stores.session.handleFrame({
+      type: "session.events",
+      subId: stores.session.activeSubId!,
+      nodeId: "node-local",
+      sessionId: "sess-a11y",
+      nodeEpoch: "epoch-1",
+      events: [{
+        seq: 2,
+        sessionId: "sess-a11y",
+        streamId: "stream-root",
+        createdAt: "2026-12-06T00:01:00Z",
+        payload: {
+          kind: "session",
+          action: "updated",
+          session: makeSession({ id: "sess-a11y", permissionMode: "full-access" }),
+        },
+      }],
+    });
+    await flushAll();
+    const updatedMenu = await openMenu("composer-access", "composer-access-menu");
+    expect(updatedMenu.querySelector('[data-permission-mode="full-access"]')?.getAttribute("aria-pressed")).toBe("true");
+    expect(updatedMenu.querySelector('[data-permission-mode="workspace-write"]')?.getAttribute("aria-pressed")).toBe("false");
+  });
+
+  it("restores focus to the neighboring add button and preserves text and selection when clearing stale permission mode hides the access button", async () => {
+    const stores = createTestStores();
+    const baseCap = stores.shell.nodes["node-local"].capabilities[0];
+    await mountApp(stores);
+
+    const ta = textareaEl(host);
+    ta.focus();
+    setInputValue(ta, "Keep selection");
+    ta.setSelectionRange(5, 14);
+    ta.dispatchEvent(new Event("select", { bubbles: true }));
+
+    await setLocalCapabilities(stores, [{ ...baseCap, permissionModes: [] }]);
+    const menu = await openMenu("composer-access", "composer-access-menu");
+    menu.querySelector<HTMLButtonElement>('[data-testid="composer-access-clear"]')!.click();
+    await flushAll();
+
+    expect(host.querySelector('[data-testid="composer-access"]')).toBeNull();
+    expect(document.activeElement).toBe(
+      host.querySelector<HTMLButtonElement>('[data-testid="composer-add"]'),
+    );
+    expect(ta.value).toBe("Keep selection");
+    expect(ta.selectionStart).toBe(5);
+    expect(ta.selectionEnd).toBe(14);
+  });
+
+  it("disables active-session param retry when the option disappears from capabilities and re-enables it on return", async () => {
+    const patchSession = vi
+      .fn<ZavodApi["patchSession"]>()
+      .mockRejectedValueOnce(new ApiError(403, "forbidden", "Full access forbidden"))
+      .mockResolvedValueOnce(makeSession({ id: "sess-a3", permissionMode: "never" }));
+    const stores = createTestStores({ patchSession });
+    const baseCap = stores.shell.nodes["node-local"].capabilities[0];
+    vi.spyOn(stores.ws, "send").mockReturnValue(true);
+    await mountApp(stores);
+    await setLocalCapabilities(stores, [{ ...baseCap, permissionModes: ["on-request", "never"] }]);
+    await deliverSessionSnapshot(stores, makeSession({ id: "sess-a3", permissionMode: "on-request" }));
+
+    const menu = await openMenu("composer-access", "composer-access-menu");
+    menu.querySelector<HTMLButtonElement>('[data-permission-mode="never"]')!.click();
+    await flushAll();
+    const alert = () => host.querySelector<HTMLElement>('[data-testid="session-param-error"]')!;
+    expect(alert().dataset.uncertain).toBe("false");
+    expect(findButtonByText(alert(), "Повторить").disabled).toBe(false);
+
+    // Capabilities drop "never" -> Retry disabled with reason, no second PATCH; Dismiss stays enabled
+    await setLocalCapabilities(stores, [{ ...baseCap, permissionModes: ["on-request"] }]);
+    const disabledRetry = findButtonByText(alert(), "Повторить");
+    expect(disabledRetry.disabled).toBe(true);
+    expect(host.querySelector('[data-testid="session-param-retry-reason"]')?.textContent).toContain("never");
+    expect(findButtonByText(alert(), "Скрыть").disabled).toBe(false);
+    disabledRetry.click();
+    await flushAll();
+    expect(patchSession).toHaveBeenCalledTimes(1);
+
+    // Capability returns -> Retry re-enabled and explicit click sends PATCH
+    await setLocalCapabilities(stores, [{ ...baseCap, permissionModes: ["on-request", "never"] }]);
+    findButtonByText(alert(), "Повторить").click();
+    await flushAll();
+    expect(patchSession).toHaveBeenCalledTimes(2);
+    expect(patchSession.mock.calls[1][2]).toEqual({ permissionMode: "never" });
+    expect(host.querySelector('[data-testid="session-param-error"]')).toBeNull();
   });
 });

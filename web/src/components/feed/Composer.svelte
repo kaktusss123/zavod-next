@@ -17,7 +17,11 @@
     extractClipboardFiles,
     FileDropTracker,
   } from "../../lib/composerPopupController.svelte.js";
-  import { SessionParamController } from "../../lib/composerSessionParams.svelte.js";
+  import {
+    getFailedEditRetryUnavailableReason,
+    SessionParamController,
+    type ParamEditField,
+  } from "../../lib/composerSessionParams.svelte.js";
   import { ComposerTransitionController } from "../../lib/composerTransition.svelte.js";
   import {
     buildCommandPopupItems,
@@ -35,7 +39,11 @@
     resolvePopupFooterNote,
   } from "./composerViewModel.js";
   import type { FirstSendActionResult, FirstSendFile } from "../../lib/firstSendState.js";
-  import { restoreFocusWithoutTooltip } from "../../lib/focus.js";
+  import {
+    isFocusableElement,
+    isUsableFocusTarget,
+    restoreFocusWithoutTooltip,
+  } from "../../lib/focus.js";
   import {
     getAcceptedAttachments,
     hasIncompleteSessionUploads,
@@ -119,6 +127,8 @@
     onRetryNodes,
   }: Props = $props();
 
+  type ComposerMenu = "access" | "model" | "projects";
+
   let fileInputEl = $state<HTMLInputElement | null>(null);
   let addButtonEl = $state<HTMLButtonElement | null>(null);
   let fieldBoxEl = $state<HTMLDivElement | null>(null);
@@ -127,9 +137,7 @@
   let isComposing = $state(false);
   let validationError = $state<string | null>(null);
   let commandNotice = $state<string | null>(null);
-  let accessMenuOpen = $state(false);
-  let modelMenuOpen = $state(false);
-  let projectsMenuOpen = $state(false);
+  let activeMenu = $state<ComposerMenu | null>(null);
   let previewTarget = $state<AttachmentPreviewTarget | null>(null);
   let previewTriggerEl: HTMLElement | null = null;
 
@@ -153,6 +161,10 @@
     selectionCache.clear();
   });
 
+  function getActiveTextarea(key: string): HTMLTextAreaElement | null {
+    return lastTargetKey === key ? textareaEl : null;
+  }
+
   function captureTextareaSelection(): void {
     const selection = selectionCache.capture(targetKey, textareaEl);
     if (selection && mode === "draft") {
@@ -170,35 +182,17 @@
     isComposing = false;
     validationError = null;
     commandNotice = null;
-    accessMenuOpen = false;
-    modelMenuOpen = false;
-    projectsMenuOpen = false;
+    activeMenu = null;
     popup.reset();
     fileDrop.reset();
     sessionParams.reset();
     previewTarget = null;
 
-    const cached = selectionCache.get(key);
-    const savedSelection =
-      (mode === "draft" ? untrack(() => firstSend.draft.selection) : null) ??
-      cached ??
-      null;
-    const savedScrollTop = cached?.scrollTop ?? 0;
-
-    void tick().then(() => {
-      if (lastTargetKey !== key || !textareaEl?.isConnected) return;
-      if (savedSelection) {
-        const len = textareaEl.value.length;
-        const start = Math.max(0, Math.min(len, savedSelection.start));
-        const end = Math.max(start, Math.min(len, savedSelection.end));
-        try {
-          textareaEl.setSelectionRange(start, end);
-        } catch {
-          // Ignore selection errors in unsupported environments.
-        }
-      }
-      textareaEl.scrollTop = savedScrollTop;
-    });
+    selectionCache.restoreViewport(
+      key,
+      getActiveTextarea,
+      mode === "draft" ? untrack(() => firstSend.draft.selection) : null,
+    );
   });
 
   $effect.pre(() => {
@@ -222,14 +216,6 @@
   );
   const draftNode = $derived(
     draftNodeId ? nodes.find((n) => n.nodeId === draftNodeId) : undefined,
-  );
-  const draftCapabilitiesList = $derived<readonly Capabilities[]>(
-    draftNode?.capabilities ?? [],
-  );
-  const draftActiveCapability = $derived<Capabilities | undefined>(
-    mode === "draft"
-      ? draftCapabilitiesList.find((c) => c.harness === firstSend.draft.harness)
-      : undefined,
   );
 
   const sessionReady = $derived(mode === "session" && Boolean(nodeId && session));
@@ -354,22 +340,14 @@
     mode === "draft" ? firstSend.busy : sessionDraft.submitting,
   );
 
-  const activePermissionModes = $derived<readonly string[]>(
-    mode === "draft"
-      ? (draftActiveCapability?.permissionModes ?? [])
-      : (capabilities?.permissionModes ?? []),
-  );
-  const activePermissionValue = $derived<string | null>(
-    mode === "draft" ? firstSend.draft.permissionMode : (session?.permissionMode ?? null),
-  );
-  const activeHarness = $derived<string | null>(
-    mode === "draft" ? firstSend.draft.harness : (session?.harness ?? null),
-  );
-  const activeModelId = $derived<string | null>(
-    mode === "draft" ? firstSend.draft.modelId : (session?.modelId ?? null),
-  );
-  const activeThinkingLevel = $derived<string | null>(
-    mode === "draft" ? firstSend.draft.thinkingLevel : (session?.thinkingLevel ?? null),
+  const failedParamRetryDisabledReason = $derived(
+    mode === "session"
+      ? getFailedEditRetryUnavailableReason(
+          sessionParams.failedEdit,
+          modeView.params.activeCapability,
+          modeView.params.modelId,
+        )
+      : null,
   );
 
   const materialProjects = $derived(
@@ -419,28 +397,66 @@
   }
 
   function restoreTextareaCursor(cursor: number, refocus: boolean): void {
-    const key = targetKey;
-    const capturedMode = mode;
+    selectionCache.restoreCursor(
+      targetKey,
+      getActiveTextarea,
+      cursor,
+      refocus,
+      captureTextareaSelection,
+    );
+  }
+
+  function setMenuOpen(menu: ComposerMenu, next: boolean): void {
+    if (next) {
+      if (menu === "projects" && mode !== "draft") return;
+      popup.reset();
+      activeMenu = menu;
+    } else if (activeMenu === menu) {
+      activeMenu = null;
+    }
+  }
+
+  export function openParameterMenu(menu: ComposerMenu): void {
+    setMenuOpen(menu, true);
+  }
+
+  function restoreFocusAfterHiddenAccessTrigger(key: string): void {
     void tick().then(() => {
-      if (lastTargetKey !== key || !textareaEl?.isConnected) return;
-      if (refocus) restoreFocusWithoutTooltip(textareaEl);
-      try {
-        textareaEl.setSelectionRange(cursor, cursor);
-      } catch {
-        // Ignore selection errors in unsupported environments.
-      }
-      const selection = selectionCache.capture(key, textareaEl);
-      if (selection && capturedMode === "draft") {
-        firstSend.setSelection(selection);
+      if (lastTargetKey !== key || isUsableFocusTarget(document.activeElement)) return;
+      if (isFocusableElement(addButtonEl)) {
+        restoreFocusWithoutTooltip(addButtonEl);
       }
     });
   }
 
-  export function openParameterMenu(menu: "access" | "model" | "projects"): void {
-    popup.reset();
-    accessMenuOpen = menu === "access";
-    modelMenuOpen = menu === "model";
-    projectsMenuOpen = menu === "projects" && mode === "draft";
+  function handleParamChange(
+    field: ParamEditField,
+    value: string | null,
+  ): void | Promise<boolean> {
+    if (mode === "draft") {
+      validationError = null;
+      if (field === "permissionMode") {
+        const willHideTrigger =
+          value === null && (modeView.params.activeCapability?.permissionModes.length ?? 0) === 0;
+        const key = targetKey;
+        firstSend.setPermissionMode(value);
+        if (willHideTrigger) restoreFocusAfterHiddenAccessTrigger(key);
+      } else if (field === "modelId") {
+        firstSend.setModelId(value);
+      } else {
+        firstSend.setThinkingLevel(value);
+      }
+      return;
+    }
+    if (value === null) return Promise.resolve(false);
+    return sessionParams.patch(
+      sessionStore,
+      canWriteSession,
+      field,
+      value,
+      modeView.params.activeCapability,
+      modeView.params.modelId,
+    );
   }
 
   function executeAppCommand(commandId: ComposerCommandId): void {
@@ -521,9 +537,7 @@
   function toggleMaterialMenu(): void {
     if (addButtonDisabled) return;
     if (popup.toggleButton()) {
-      accessMenuOpen = false;
-      modelMenuOpen = false;
-      projectsMenuOpen = false;
+      activeMenu = null;
     }
   }
 
@@ -716,15 +730,20 @@
         {canWriteSession}
         {sessionWriteDisabledReason}
         failedParamEdit={sessionParams.failedEdit}
-        {activePermissionValue}
-        {activeThinkingLevel}
-        {activeModelId}
+        {failedParamRetryDisabledReason}
+        activeParams={modeView.params}
         paramSaving={sessionParams.saving}
         stopError={sessionStore.stopError}
         onDismissStopError={() => sessionStore.dismissStopError()}
         onRetryInput={() => composer.retryInput(nodeId, session.id)}
         onDiscardPending={() => composer.discardPendingSubmission(nodeId, session.id)}
-        onRetryParamEdit={() => sessionParams.retryFailed(sessionStore, canWriteSession)}
+        onRetryParamEdit={() =>
+          void sessionParams.retryFailed(
+            sessionStore,
+            canWriteSession,
+            modeView.params.activeCapability,
+            modeView.params.modelId,
+          )}
         onDismissParamEdit={() => sessionParams.dismissFailedEdit()}
       />
 
@@ -865,26 +884,17 @@
           </Tooltip>
 
           <ComposerAccessMenu
-            bind:open={accessMenuOpen}
-            modes={activePermissionModes}
-            value={activePermissionValue}
+            bind:open={() => activeMenu === "access", (v) => setMenuOpen("access", v)}
+            modes={modeView.params.activeCapability?.permissionModes ?? []}
+            value={modeView.params.permissionMode}
+            hasCapability={Boolean(modeView.params.activeCapability)}
             disabled={paramsDisabled}
             disabledReason={modeView.paramsDisabledReason}
             saving={sessionParams.saving}
-            errorSummary={sessionParams.accessIssue?.message ?? null}
-            failedAttemptValue={sessionParams.accessIssue?.attemptedValue ?? null}
-            failedAttemptUncertain={sessionParams.accessIssue?.uncertain ?? false}
+            issue={sessionParams.accessIssue}
+            canClear={mode === "draft"}
             {isPhone}
-            closeKey={targetKey}
-            onSelect={(nextMode) => {
-              if (mode === "draft") {
-                firstSend.setPermissionMode(nextMode);
-                return;
-              }
-              return sessionParams.patch(sessionStore, canWriteSession, {
-                permissionMode: nextMode,
-              });
-            }}
+            onChange={(nextMode) => handleParamChange("permissionMode", nextMode)}
           />
         </div>
 
@@ -894,46 +904,20 @@
             : 'shrink-0 gap-1.5'}"
         >
           <ComposerModelMenu
-            bind:open={modelMenuOpen}
+            bind:open={() => activeMenu === "model", (v) => setMenuOpen("model", v)}
             {mode}
-            capabilitiesList={mode === "draft"
-              ? draftCapabilitiesList
-              : capabilities
-                ? [capabilities]
-                : []}
-            activeCapability={mode === "draft" ? draftActiveCapability : capabilities}
-            harness={activeHarness}
-            modelId={activeModelId}
-            thinkingLevel={activeThinkingLevel}
+            params={modeView.params}
             disabled={paramsDisabled}
             disabledReason={modeView.paramsDisabledReason}
             saving={sessionParams.saving}
             savedNote={sessionParams.savedNote}
-            errorSummary={sessionParams.modelIssue?.message ?? null}
-            failedField={sessionParams.modelIssue?.field ?? null}
-            failedAttemptValue={sessionParams.modelIssue?.attemptedValue ?? null}
-            failedAttemptUncertain={sessionParams.modelIssue?.uncertain ?? false}
+            issue={sessionParams.modelIssue}
             {isPhone}
-            closeKey={targetKey}
-            onSelectHarness={(nextHarness) => firstSend.setHarness(nextHarness)}
-            onSelectModel={(nextModel) => {
-              if (mode === "draft") {
-                firstSend.setModelId(nextModel);
-                return;
-              }
-              return sessionParams.patch(sessionStore, canWriteSession, {
-                modelId: nextModel,
-              });
+            onSelectHarness={(nextHarness) => {
+              validationError = null;
+              firstSend.setHarness(nextHarness);
             }}
-            onSelectThinking={(nextLevel) => {
-              if (mode === "draft") {
-                firstSend.setThinkingLevel(nextLevel);
-                return;
-              }
-              return sessionParams.patch(sessionStore, canWriteSession, {
-                thinkingLevel: nextLevel,
-              });
-            }}
+            onChange={(field, value) => handleParamChange(field, value)}
           />
 
           <ComposerActionControl
@@ -954,7 +938,7 @@
         {nodesLoading}
         {nodesError}
         {isPhone}
-        bind:projectsMenuOpen
+        bind:projectsMenuOpen={() => activeMenu === "projects", (v) => setMenuOpen("projects", v)}
         {onOpenPeers}
       />
     {:else if transition.fadingLaunchLabels}

@@ -28,10 +28,12 @@ import {
   deduplicatePaths,
   findDraftCapabilityConflicts,
   freezePendingInput,
+  getAllowedThinkingLevels,
   hasUnverifiedActiveFiles,
   populateMissingDraftCapabilities,
   reconcileDraftWithCapabilities,
   requiresExplicitRemoval,
+  resolveThinkingLevelForModel,
   validateLaunchDraft,
   type CompletedSessionNotice,
   type FirstSendActionResult,
@@ -40,6 +42,7 @@ import {
   type FirstSendFile,
   type TextSelection,
 } from "../lib/firstSendState.js";
+import { KnownProjectsCatalog } from "../lib/knownProjectsCatalog.svelte.js";
 import {
   applyCreateFailure,
   applyInputFailure,
@@ -99,9 +102,7 @@ export class FirstSendStore {
   storageRiskAcknowledged = $state(false);
   storageWarning = $state<string | null>(null);
   recoveryNotice = $state<string | null>(null);
-  knownProjectsByNode = $state<Record<string, readonly string[]>>({});
-  knownProjectsLoading = $state<Record<string, boolean>>({});
-  knownProjectsError = $state<Record<string, string | null>>({});
+  readonly knownProjects: KnownProjectsCatalog;
 
   private attemptNeedsRecovery = $state(false);
   private readonly api: ZavodApi;
@@ -110,7 +111,6 @@ export class FirstSendStore {
   private readonly storage: KeyValueStorage | null;
   private readonly generateId: () => string;
   private attemptEpoch = 0;
-  private readonly knownProjectsSeq: Record<string, number> = {};
 
   constructor(options: FirstSendStoreOptions) {
     this.api = options.api;
@@ -119,6 +119,7 @@ export class FirstSendStore {
     this.storage =
       options.storage === undefined ? getDefaultSessionStorage() : options.storage;
     this.generateId = options.generateId ?? uuidv7;
+    this.knownProjects = new KnownProjectsCatalog(this.api, this.getNode);
 
     this.storageAvailable = probeStorageAvailability(this.storage);
     if (!this.storageAvailable) {
@@ -218,13 +219,7 @@ export class FirstSendStore {
 
   setNodeId(nodeId: string | null): void {
     if (this.isLaunchLocked || this.draft.nodeId === nodeId) return;
-    const prevNodeId = this.draft.nodeId;
-    if (prevNodeId) {
-      this.knownProjectsSeq[prevNodeId] = (this.knownProjectsSeq[prevNodeId] ?? 0) + 1;
-      if (this.knownProjectsLoading[prevNodeId]) {
-        this.knownProjectsLoading = { ...this.knownProjectsLoading, [prevNodeId]: false };
-      }
-    }
+    this.knownProjects.cancel(this.draft.nodeId);
     const node = nodeId ? this.getNode(nodeId) : undefined;
     const base: FirstSendDraft = { ...this.draft, nodeId, projectPaths: [] };
     this.draft = node
@@ -256,20 +251,29 @@ export class FirstSendStore {
 
   setModelId(modelId: string | null): void {
     if (this.isLaunchLocked) return;
-    const node = this.draft.nodeId ? this.getNode(this.draft.nodeId) : undefined;
-    this.draft =
-      node && this.draft.harness
-        ? reconcileDraftWithCapabilities({ ...this.draft, modelId }, node.capabilities)
-        : { ...this.draft, modelId, thinkingLevel: null };
+    if (modelId === null) {
+      this.draft = { ...this.draft, modelId: null, thinkingLevel: null };
+      return;
+    }
+    const cap = this.selectedCapability();
+    const model = cap?.models.find((m) => m.id === modelId);
+    if (!cap || !model) return;
+    this.draft = {
+      ...this.draft,
+      modelId: model.id,
+      thinkingLevel: resolveThinkingLevelForModel(cap, model, this.draft.thinkingLevel),
+    };
   }
 
   setThinkingLevel(thinkingLevel: string | null): void {
     if (this.isLaunchLocked) return;
-    if (thinkingLevel !== null) {
-      const cap = this.selectedCapability();
-      const model = cap?.models.find((m) => m.id === this.draft.modelId);
-      const levels = cap?.supportsThinking && model?.thinkingLevels ? model.thinkingLevels : [];
-      if (!levels.includes(thinkingLevel)) return;
+    if (
+      thinkingLevel !== null &&
+      !getAllowedThinkingLevels(this.selectedCapability(), this.draft.modelId).includes(
+        thinkingLevel,
+      )
+    ) {
+      return;
     }
     this.draft = { ...this.draft, thinkingLevel };
   }
@@ -295,7 +299,7 @@ export class FirstSendStore {
       ...this.files,
       ...newFiles.map((file) => createPendingFile(this.generateId(), file)),
     ];
-    if (this.attempt) this.tryPersistAttempt();
+    if (this.attempt) this.persistAttempt();
   }
 
   confirmFileForCurrentNode(attachmentId: string): boolean {
@@ -321,7 +325,7 @@ export class FirstSendStore {
     if (!item || requiresExplicitRemoval(item)) return false;
     if (this.attempt) {
       this.updateFile(attachmentId, { status: "removed", file: null, ref: null, issue: null });
-      this.tryPersistAttempt();
+      this.persistAttempt();
       return true;
     }
     this.files = this.files.filter((f) => f.attachmentId !== attachmentId);
@@ -339,7 +343,7 @@ export class FirstSendStore {
       reattached: false,
       issue: null,
     });
-    if (this.attempt) this.tryPersistAttempt();
+    if (this.attempt) this.persistAttempt();
     return true;
   }
 
@@ -349,7 +353,7 @@ export class FirstSendStore {
     if (!item || !REPLACEABLE_STATUSES.has(item.status)) return false;
     const replacement = createPendingFile(this.generateId(), newFile);
     this.files = this.files.map((f) => (f.attachmentId === attachmentId ? replacement : f));
-    if (this.attempt) this.tryPersistAttempt();
+    if (this.attempt) this.persistAttempt();
     return true;
   }
 
@@ -365,33 +369,8 @@ export class FirstSendStore {
     const item = this.files.find((f) => f.attachmentId === attachmentId);
     if (!item || item.status !== "uncertain" || item.file !== null) return false;
     this.updateFile(attachmentId, { file, ref: null, reattached: true, issue: null });
-    this.tryPersistAttempt();
+    this.persistAttempt();
     return true;
-  }
-
-  async loadKnownProjects(nodeId: string): Promise<readonly string[] | null> {
-    const node = this.getNode(nodeId);
-    if (!node || node.state !== "online" || !supportsFirstSendRecovery(node)) return null;
-    const seq = (this.knownProjectsSeq[nodeId] ?? 0) + 1;
-    this.knownProjectsSeq[nodeId] = seq;
-    this.knownProjectsLoading = { ...this.knownProjectsLoading, [nodeId]: true };
-    this.knownProjectsError = { ...this.knownProjectsError, [nodeId]: null };
-    try {
-      const res = await this.api.listKnownProjects(nodeId);
-      if (this.knownProjectsSeq[nodeId] !== seq) return null;
-      const paths = deduplicatePaths(res.paths);
-      this.knownProjectsByNode = { ...this.knownProjectsByNode, [nodeId]: paths };
-      return paths;
-    } catch (err) {
-      if (this.knownProjectsSeq[nodeId] !== seq) return null;
-      const classified = classifyFirstSendError(err, "known_projects");
-      this.knownProjectsError = { ...this.knownProjectsError, [nodeId]: classified.issue.message };
-      return null;
-    } finally {
-      if (this.knownProjectsSeq[nodeId] === seq) {
-        this.knownProjectsLoading = { ...this.knownProjectsLoading, [nodeId]: false };
-      }
-    }
   }
 
   async submit(): Promise<FirstSendActionResult> {
@@ -416,18 +395,8 @@ export class FirstSendStore {
       issue: null,
     };
 
-    const persisted = writeFirstSendRecoveryRecord(
-      this.storage,
-      buildRecoveryRecord(candidate, this.files),
-    );
-    if (!persisted) {
-      this.storageAvailable = false;
-      this.storageWarning = STORAGE_UNAVAILABLE_WARNING;
-      if (!this.storageRiskAcknowledged) {
-        return this.needsAction(STORAGE_UNAVAILABLE_WARNING, null, true);
-      }
-    } else {
-      this.storageAvailable = true;
+    if (!this.persistAttempt(candidate)) {
+      return this.needsAction(STORAGE_UNAVAILABLE_WARNING, null, true);
     }
 
     this.attempt = candidate;
@@ -521,7 +490,7 @@ export class FirstSendStore {
             createUncertain: false,
             issue: null,
           };
-          this.tryPersistAttempt();
+          this.persistAttempt();
         } catch (err) {
           if (!this.isActive(epoch)) return { kind: "aborted" };
           const classified = classifyFirstSendError(err, "reconcile", true);
@@ -616,9 +585,7 @@ export class FirstSendStore {
   destroy(): void {
     this.attemptEpoch++;
     this.activity = "idle";
-    for (const key of Object.keys(this.knownProjectsSeq)) {
-      this.knownProjectsSeq[key] = (this.knownProjectsSeq[key] ?? 0) + 1;
-    }
+    this.knownProjects.destroy();
   }
 
   private hydrateFromStorage(): void {
@@ -710,47 +677,35 @@ export class FirstSendStore {
     }
   }
 
-  private persistOrBlock(): boolean {
-    if (!this.attempt) return false;
-    if (writeFirstSendRecoveryRecord(this.storage, buildRecoveryRecord(this.attempt, this.files))) {
+  private persistAttempt(
+    attempt: FirstSendAttempt | null = this.attempt,
+    clearUnsafeConflictOnFailure = false,
+  ): boolean {
+    if (!attempt) return false;
+    if (writeFirstSendRecoveryRecord(this.storage, buildRecoveryRecord(attempt, this.files))) {
       this.storageAvailable = true;
       return true;
     }
     this.storageAvailable = false;
-    this.storageWarning = STORAGE_UNAVAILABLE_WARNING;
-    return this.storageRiskAcknowledged;
-  }
-
-  private tryPersistAttempt(clearUnsafeConflictOnFailure = false): void {
-    if (!this.attempt) return;
-    if (
-      writeFirstSendRecoveryRecord(
-        this.storage,
-        buildRecoveryRecord(this.attempt, this.files),
-      )
-    ) {
-      this.storageAvailable = true;
-      return;
-    }
-    this.storageAvailable = false;
     if (
       clearUnsafeConflictOnFailure &&
-      this.attempt.sessionId === null &&
-      this.attempt.createConflict !== null &&
+      attempt.sessionId === null &&
+      attempt.createConflict !== null &&
       !clearFirstSendRecoveryRecord(this.storage)
     ) {
       this.storageRiskAcknowledged = false;
       this.storageWarning = STALE_CONFLICT_STORAGE_WARNING;
-      return;
+      return false;
     }
     this.storageWarning = STORAGE_UNAVAILABLE_WARNING;
+    return this.storageRiskAcknowledged;
   }
 
   private async executeCreateStep(epoch: number): Promise<FirstSendActionResult | null> {
     const cur = this.attempt;
     if (!cur?.createRequest) return null;
     this.attempt = { ...cur, issue: null };
-    if (!this.persistOrBlock()) {
+    if (!this.persistAttempt()) {
       this.attempt = {
         ...this.attempt,
         issue: { code: "storage", message: STORAGE_UNAVAILABLE_WARNING },
@@ -768,14 +723,14 @@ export class FirstSendStore {
         createConflict: null,
         issue: null,
       };
-      this.tryPersistAttempt();
+      this.persistAttempt();
       return null;
     } catch (err) {
       if (!this.isActive(epoch)) return { kind: "aborted" };
       const outcome = applyCreateFailure(this.attempt!, err);
       if (outcome.nextAttempt) {
         this.attempt = outcome.nextAttempt;
-        this.tryPersistAttempt(outcome.nextAttempt.createConflict !== null);
+        this.persistAttempt(this.attempt, outcome.nextAttempt.createConflict !== null);
       } else {
         this.attempt = null;
         this.attemptNeedsRecovery = false;
@@ -810,7 +765,7 @@ export class FirstSendStore {
       if (!item.file) return this.needsAction("Отсутствует локальный файл для загрузки.", sessionId);
       const prevStatus = item.status;
       this.updateFile(item.attachmentId, { status: "uploading", issue: null });
-      if (!this.persistOrBlock()) {
+      if (!this.persistAttempt()) {
         this.updateFile(item.attachmentId, {
           status: prevStatus,
           issue: { code: "storage", message: STORAGE_UNAVAILABLE_WARNING },
@@ -829,12 +784,12 @@ export class FirstSendStore {
           reattached: false,
           issue: null,
         });
-        this.tryPersistAttempt();
+        this.persistAttempt();
       } catch (err) {
         if (!this.isActive(epoch)) return { kind: "aborted" };
         const failure = applyUploadFailure(prevStatus, err, usePut);
         this.updateFile(item.attachmentId, failure.patch);
-        this.tryPersistAttempt();
+        this.persistAttempt();
         return this.needsAction(failure.reason, sessionId);
       }
     }
@@ -881,7 +836,7 @@ export class FirstSendStore {
       },
       issue: null,
     };
-    if (!this.persistOrBlock()) {
+    if (!this.persistAttempt()) {
       this.attempt = {
         ...this.attempt,
         input: prevInput,
@@ -912,7 +867,7 @@ export class FirstSendStore {
       if (!this.isActive(epoch)) return { kind: "aborted" };
       const failure = applyInputFailure(this.attempt!, prevInput, pending, reuseLostKey, err);
       this.attempt = failure.nextAttempt;
-      this.tryPersistAttempt();
+      this.persistAttempt();
       return this.needsAction(failure.reason, sessionId);
     }
   }
@@ -948,12 +903,12 @@ export class FirstSendStore {
           reattached: false,
           issue: null,
         });
-        this.tryPersistAttempt();
+        this.persistAttempt();
       } catch (err) {
         if (!this.isActive(epoch)) return true;
         const failure = applyUploadReconcileFailure(item, err);
         this.updateFile(item.attachmentId, failure.patch);
-        if (failure.shouldPersist) this.tryPersistAttempt();
+        if (failure.shouldPersist) this.persistAttempt();
       }
     }
     return false;
@@ -1019,7 +974,7 @@ export class FirstSendStore {
         },
         issue: acceptedDeliveryIssue(deliveryState),
       };
-      this.tryPersistAttempt();
+      this.persistAttempt();
     }
     return {
       kind: "accepted_not_delivered",

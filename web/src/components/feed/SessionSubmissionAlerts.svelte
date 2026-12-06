@@ -1,17 +1,10 @@
 <script lang="ts">
+  import type { ParamEditIssue } from "../../lib/composerSessionParams.svelte.js";
   import type { PendingSubmission, SessionDraft } from "../../stores/composer.svelte.js";
   import Button from "../ui/Button.svelte";
   import Icon from "../ui/Icon.svelte";
   import Tooltip from "../ui/Tooltip.svelte";
-
-  export type ParamEditField = "modelId" | "thinkingLevel" | "permissionMode";
-
-  export interface ParamEditIssue {
-    readonly field: ParamEditField;
-    readonly attemptedValue: string;
-    readonly uncertain: boolean;
-    readonly message: string;
-  }
+  import type { ComposerParamsView } from "./composerViewModel.js";
 
   interface Props {
     sessionDraft: SessionDraft;
@@ -20,9 +13,8 @@
     canWriteSession: boolean;
     sessionWriteDisabledReason: string | null;
     failedParamEdit: ParamEditIssue | null;
-    activePermissionValue: string | null;
-    activeThinkingLevel: string | null;
-    activeModelId: string | null;
+    failedParamRetryDisabledReason?: string | null;
+    activeParams: Pick<ComposerParamsView, "modelId" | "thinkingLevel" | "permissionMode">;
     paramSaving: boolean;
     stopError?: string | null;
     onDismissStopError?: () => void;
@@ -39,9 +31,8 @@
     canWriteSession,
     sessionWriteDisabledReason,
     failedParamEdit,
-    activePermissionValue,
-    activeThinkingLevel,
-    activeModelId,
+    failedParamRetryDisabledReason = null,
+    activeParams,
     paramSaving,
     stopError = null,
     onDismissStopError,
@@ -160,12 +151,9 @@
 {/if}
 
 {#if failedParamEdit}
-  {@const currentParamValue =
-    failedParamEdit.field === "permissionMode"
-      ? (activePermissionValue ?? "не задано")
-      : failedParamEdit.field === "thinkingLevel"
-        ? (activeThinkingLevel ?? "не задано")
-        : (activeModelId ?? "не задано")}
+  {@const currentParamValue = activeParams[failedParamEdit.field] ?? "не задано"}
+  {@const retryDisabled =
+    !canWriteSession || paramSaving || failedParamRetryDisabledReason !== null}
   <div
     role="alert"
     data-testid="session-param-error"
@@ -181,16 +169,30 @@
           ? "исход неизвестен"
           : "отклонено"})
       </div>
+      {#if failedParamRetryDisabledReason}
+        <div
+          data-testid="session-param-retry-reason"
+          class="text-[11px] text-text-secondary"
+        >
+          Повтор недоступен: {failedParamRetryDisabledReason}
+        </div>
+      {/if}
     </div>
     <div class="flex shrink-0 items-center gap-1.5">
-      <Button
-        variant="secondary"
-        size="xs"
-        disabled={!canWriteSession || paramSaving}
-        onclick={onRetryParamEdit}
+      <Tooltip
+        disabled={!failedParamRetryDisabledReason}
+        text={failedParamRetryDisabledReason ?? ""}
+        placement="top"
       >
-        Повторить
-      </Button>
+        <Button
+          variant="secondary"
+          size="xs"
+          disabled={retryDisabled}
+          onclick={onRetryParamEdit}
+        >
+          Повторить
+        </Button>
+      </Tooltip>
       <Button
         variant="ghost"
         size="xs"

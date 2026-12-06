@@ -499,15 +499,15 @@ describe("FirstSendStore: happy path, guards, node switch, and storage gate", ()
     app.destroy();
   });
 
-  it("cancels late known-projects responses on node switch, preserves isolation, and reloads cleanly on return", async () => {
+  it("cancels late known-projects responses on node switch, preserves isolation and cached paths on error, and reloads cleanly on return", async () => {
     const firstA = deferred<string[]>();
     let aCalls = 0;
     const listKnownProjects = vi.fn<ZavodApi["listKnownProjects"]>((nodeId) => {
       if (nodeId === "node-a") {
         aCalls += 1;
-        return aCalls === 1
-          ? firstA.promise.then((paths) => ({ paths }))
-          : Promise.resolve({ paths: ["/a/fresh", "/a "] });
+        if (aCalls === 1) return firstA.promise.then((paths) => ({ paths }));
+        if (aCalls === 2) return Promise.resolve({ paths: ["/a/fresh", "/a "] });
+        return Promise.reject(new ApiError(503, "node_offline", "Node offline"));
       }
       return Promise.resolve({ paths: ["/b/repo"] });
     });
@@ -518,28 +518,92 @@ describe("FirstSendStore: happy path, guards, node switch, and storage gate", ()
 
     store.setNodeId("node-a");
     store.setProjectPaths(["/a/repo"]);
-    const reqA = store.loadKnownProjects("node-a");
-    expect(store.knownProjectsLoading["node-a"]).toBe(true);
+    const reqA = store.knownProjects.load("node-a");
+    expect(store.knownProjects.get("node-a").loading).toBe(true);
 
     store.setNodeId("node-b");
-    expect(store.knownProjectsLoading["node-a"]).toBe(false);
+    expect(store.knownProjects.get("node-a").loading).toBe(false);
     expect(store.draft.projectPaths).toEqual([]);
-    await store.loadKnownProjects("node-b");
+    await store.knownProjects.load("node-b");
 
     firstA.resolve(["/a/late"]);
     await expect(reqA).resolves.toBeNull();
-    expect(store.knownProjectsByNode["node-a"]).toBeUndefined();
-    expect(store.knownProjectsLoading["node-a"]).toBe(false);
-    expect(store.knownProjectsByNode["node-b"]).toEqual(["/b/repo"]);
+    expect(store.knownProjects.get("node-a").paths).toEqual([]);
+    expect(store.knownProjects.get("node-a").loading).toBe(false);
+    expect(store.knownProjects.get("node-b").paths).toEqual(["/b/repo"]);
     expect(store.draft.nodeId).toBe("node-b");
     expect(store.draft.projectPaths).toEqual([]);
 
     // Returning to node-a must not be stuck loading and loads fresh verbatim paths
     store.setNodeId("node-a");
-    expect(store.knownProjectsLoading["node-a"]).toBe(false);
-    await expect(store.loadKnownProjects("node-a")).resolves.toEqual(["/a/fresh", "/a "]);
-    expect(store.knownProjectsByNode["node-a"]).toEqual(["/a/fresh", "/a "]);
-    expect(store.knownProjectsLoading["node-a"]).toBe(false);
+    expect(store.knownProjects.get("node-a").loading).toBe(false);
+    await expect(store.knownProjects.load("node-a")).resolves.toEqual(["/a/fresh", "/a "]);
+    expect(store.knownProjects.get("node-a")).toEqual({
+      paths: ["/a/fresh", "/a "],
+      loading: false,
+      error: null,
+    });
+
+    // Transient error preserves last successful paths while surfacing error
+    await expect(store.knownProjects.load("node-a")).resolves.toBeNull();
+    expect(store.knownProjects.get("node-a").paths).toEqual(["/a/fresh", "/a "]);
+    expect(store.knownProjects.get("node-a").loading).toBe(false);
+    expect(store.knownProjects.get("node-a").error).toBeTruthy();
+  });
+
+  it("ignores stale same-node known-projects responses across newer load, cancel, and destroy", async () => {
+    let rejectReq1!: (err: Error) => void;
+    const req2 = deferred<string[]>();
+    const req3 = deferred<string[]>();
+    const req4 = deferred<string[]>();
+    const req5 = deferred<string[]>();
+    const listKnownProjects = vi
+      .fn<ZavodApi["listKnownProjects"]>()
+      .mockImplementationOnce(() => new Promise((_res, rej) => { rejectReq1 = rej; }))
+      .mockImplementationOnce(() => req2.promise.then((paths) => ({ paths })))
+      .mockImplementationOnce(() => req3.promise.then((paths) => ({ paths })))
+      .mockImplementationOnce(() => req4.promise.then((paths) => ({ paths })))
+      .mockImplementationOnce(() => req5.promise.then((paths) => ({ paths })));
+    const { store } = createStore({ api: { listKnownProjects } });
+
+    // Newer same-node load supersedes earlier in-flight load (late error ignored)
+    const p1 = store.knownProjects.load("work-mac");
+    const p2 = store.knownProjects.load("work-mac");
+    req2.resolve(["/fresh"]);
+    await expect(p2).resolves.toEqual(["/fresh"]);
+    rejectReq1(new ApiError(503, "node_offline", "Stale failure"));
+    await expect(p1).resolves.toBeNull();
+    expect(store.knownProjects.get("work-mac")).toEqual({
+      paths: ["/fresh"],
+      loading: false,
+      error: null,
+    });
+
+    // Cancel + new load on same node: late resolution of cancelled load must not overwrite or clear loading
+    const p3 = store.knownProjects.load("work-mac");
+    store.knownProjects.cancel("work-mac");
+    const p4 = store.knownProjects.load("work-mac");
+    req3.resolve(["/cancelled-stale"]);
+    await expect(p3).resolves.toBeNull();
+    expect(store.knownProjects.get("work-mac")).toEqual({
+      paths: ["/fresh"],
+      loading: true,
+      error: null,
+    });
+    req4.resolve(["/after-cancel"]);
+    await expect(p4).resolves.toEqual(["/after-cancel"]);
+    expect(store.knownProjects.get("work-mac").paths).toEqual(["/after-cancel"]);
+
+    // Destroy clears entries and invalidates in-flight load
+    const p5 = store.knownProjects.load("work-mac");
+    store.destroy();
+    req5.resolve(["/after-destroy"]);
+    await expect(p5).resolves.toBeNull();
+    expect(store.knownProjects.get("work-mac")).toEqual({
+      paths: [],
+      loading: false,
+      error: null,
+    });
   });
 
   it("preserves trailing-space known project paths verbatim all the way to createSession API", async () => {
@@ -552,7 +616,7 @@ describe("FirstSendStore: happy path, guards, node switch, and storage gate", ()
     });
 
     store.setNodeId("work-mac");
-    expect(await store.loadKnownProjects("work-mac")).toEqual(["/a", "/a "]);
+    expect(await store.knownProjects.load("work-mac")).toEqual(["/a", "/a "]);
 
     store.setProjectPaths(["/a "]);
     store.setText("Inspect trailing space project");
@@ -1510,5 +1574,80 @@ describe("FirstSendStore: reload recovery, legacy nodes, and late-result fencing
     expect((await deniedStore.submit()).kind).toBe("needs_action");
     expect(deniedStore.storageRiskAcknowledged).toBe(false);
     expect(deniedStore.storageWarning).toContain("устаревшие данные");
+  });
+
+  it("handles per-parameter stale capability recovery reactively without cross-param resets, escalation, or draft loss", async () => {
+    const app = createAppStores({ api: makeMockApi(), firstSendStorage: createMemoryStorage() });
+    const setCaps = (capabilities: Capabilities[]) => {
+      app.shell.nodes = { "work-mac": makeNode("work-mac", { capabilities }) };
+      app.firstSend.syncCapabilities("work-mac", capabilities);
+    };
+
+    app.ws.status = "connected";
+    setCaps([makeCap()]);
+    app.firstSend.setNodeId("work-mac");
+    app.firstSend.setText("Keep draft text");
+    app.firstSend.setProjectPaths(["/srv/repo"]);
+    app.firstSend.setThinkingLevel("high");
+    app.firstSend.addFiles([makeFile("abc", "note.txt")]);
+
+    // Simultaneous loss of model (to []) and permission (elevated-only): clearing model must not touch permissionMode
+    setCaps([makeCap({ models: [], permissionModes: ["full-access"] })]);
+    expect(app.firstSend.capabilityConflicts).toHaveLength(2);
+    expect((await app.firstSend.submit()).kind).toBe("invalid");
+
+    app.firstSend.setModelId(null);
+    expect(app.firstSend.draft).toMatchObject({
+      harness: "codex",
+      modelId: null,
+      thinkingLevel: null,
+      permissionMode: "workspace-write",
+      text: "Keep draft text",
+      projectPaths: ["/srv/repo"],
+    });
+    expect(app.firstSend.files).toHaveLength(1);
+    expect(app.firstSend.capabilityConflicts).toHaveLength(1);
+
+    // Clearing stale permissionMode leaves model/thinking untouched and never auto-escalates
+    app.firstSend.setPermissionMode(null);
+    expect(app.firstSend.draft.permissionMode).toBeNull();
+    expect(app.firstSend.capabilityConflicts).toEqual([]);
+
+    // Selecting a new model must not reset a stale permissionMode
+    setCaps([makeCap({ models: [{ id: "o3", displayName: "o3", thinkingLevels: ["medium"] }], permissionModes: ["workspace-write"] })]);
+    app.firstSend.setModelId("o3");
+    app.firstSend.setPermissionMode("workspace-write");
+    setCaps([makeCap({ models: [{ id: "gpt-5.5", displayName: "GPT-5.5" }], permissionModes: ["full-access"] })]);
+    app.firstSend.setModelId("gpt-5.5");
+    expect(app.firstSend.draft.modelId).toBe("gpt-5.5");
+    expect(app.firstSend.draft.permissionMode).toBe("workspace-write");
+
+    // Thinking-only disappearance allows clearing only thinkingLevel
+    setCaps([makeCap({ models: [{ id: "gpt-5.5", displayName: "GPT-5.5", thinkingLevels: ["high"] }] })]);
+    app.firstSend.setThinkingLevel("high");
+    setCaps([makeCap({ supportsThinking: false, models: [{ id: "gpt-5.5", displayName: "GPT-5.5" }] })]);
+    expect(app.firstSend.capabilityConflicts).toHaveLength(1);
+    app.firstSend.setThinkingLevel(null);
+    expect(app.firstSend.draft).toMatchObject({ modelId: "gpt-5.5", thinkingLevel: null });
+    expect(app.firstSend.capabilityConflicts).toEqual([]);
+
+    // Empty capabilities preserve params without reset and avoid contradictory "Выберите другую"
+    setCaps([]);
+    expect(app.firstSend.draft).toMatchObject({ harness: "codex", modelId: "gpt-5.5", text: "Keep draft text" });
+    expect(app.firstSend.capabilityConflicts[0]).toContain("нет доступных сред");
+    expect(app.firstSend.capabilityConflicts[0]).not.toContain("Выберите другую");
+    expect((await app.firstSend.submit()).kind).toBe("invalid");
+    app.destroy();
+
+    // Locked attempt ignores per-param clears and preserves recovery storage
+    const lockedStorage = seedRecoveryStorage();
+    const rawBefore = lockedStorage.getItem(FIRST_SEND_RECOVERY_STORAGE_KEY);
+    const { store: lockedStore } = createStore({ storage: lockedStorage });
+    const draftBefore = lockedStore.draft;
+    lockedStore.setModelId(null);
+    lockedStore.setThinkingLevel(null);
+    lockedStore.setPermissionMode(null);
+    expect(lockedStore.draft).toBe(draftBefore);
+    expect(lockedStorage.getItem(FIRST_SEND_RECOVERY_STORAGE_KEY)).toBe(rawBefore);
   });
 });

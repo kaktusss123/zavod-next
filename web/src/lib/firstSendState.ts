@@ -216,11 +216,25 @@ export function freezePendingInput(
   return Object.freeze({ commandId, request });
 }
 
-function allowedThinkingLevels(
-  cap: Capabilities,
-  model: Capabilities["models"][number] | null | undefined,
+export function getAllowedThinkingLevels(
+  cap: Capabilities | null | undefined,
+  modelOrId: Capabilities["models"][number] | string | null | undefined,
 ): readonly string[] {
-  return cap.supportsThinking && model?.thinkingLevels ? model.thinkingLevels : [];
+  if (!cap?.supportsThinking || !modelOrId) return [];
+  const model =
+    typeof modelOrId === "string"
+      ? cap.models.find((entry) => entry.id === modelOrId)
+      : modelOrId;
+  return model?.thinkingLevels ?? [];
+}
+
+export function resolveThinkingLevelForModel(
+  cap: Capabilities | null | undefined,
+  model: Capabilities["models"][number] | null | undefined,
+  currentLevel: string | null,
+): string | null {
+  const levels = getAllowedThinkingLevels(cap, model);
+  return currentLevel && levels.includes(currentLevel) ? currentLevel : (levels[0] ?? null);
 }
 
 /**
@@ -244,11 +258,7 @@ export function reconcileDraftWithCapabilities(
     capabilities.find((entry) => entry.harness === draft.harness) ?? capabilities[0];
   const model =
     cap.models.find((entry) => entry.id === draft.modelId) ?? cap.models[0] ?? null;
-  const levels = allowedThinkingLevels(cap, model);
-  const thinkingLevel =
-    draft.thinkingLevel && levels.includes(draft.thinkingLevel)
-      ? draft.thinkingLevel
-      : (levels[0] ?? null);
+  const thinkingLevel = resolveThinkingLevelForModel(cap, model, draft.thinkingLevel);
   const permissionMode =
     draft.permissionMode && cap.permissionModes.includes(draft.permissionMode)
       ? draft.permissionMode
@@ -282,7 +292,7 @@ export function populateMissingDraftCapabilities(
       : draft.modelId;
   const selectedModel =
     modelId !== null ? (cap.models.find((entry) => entry.id === modelId) ?? null) : null;
-  const levels = allowedThinkingLevels(cap, selectedModel);
+  const levels = getAllowedThinkingLevels(cap, selectedModel);
   const thinkingLevel =
     draft.thinkingLevel === null && levels.length > 0 ? levels[0] : draft.thinkingLevel;
   const permissionMode =
@@ -315,7 +325,9 @@ export function findDraftCapabilityConflicts(
   const cap = capabilities.find((entry) => entry.harness === draft.harness);
   if (!cap) {
     conflicts.push(
-      `Выбранная среда запуска «${draft.harness}» больше недоступна на этой машине. Выберите другую.`,
+      capabilities.length === 0
+        ? `Среда «${draft.harness}» недоступна: на этой машине нет доступных сред. Дождитесь обновления каталога или выберите другую машину.`
+        : `Среда «${draft.harness}» больше недоступна на этой машине. Выберите доступную среду.`,
     );
     return conflicts;
   }
@@ -324,19 +336,21 @@ export function findDraftCapabilityConflicts(
     const model = cap.models.find((entry) => entry.id === draft.modelId);
     if (!model) {
       conflicts.push(
-        `Выбранная модель «${draft.modelId}» больше недоступна на этой машине. Выберите другую.`,
+        cap.models.length === 0
+          ? `Модель «${draft.modelId}» больше не предлагается узлом. Сбросьте выбор в меню модели.`
+          : `Модель «${draft.modelId}» больше недоступна на этой машине. Выберите доступную модель.`,
       );
     } else if (
       draft.thinkingLevel !== null &&
-      !allowedThinkingLevels(cap, model).includes(draft.thinkingLevel)
+      !getAllowedThinkingLevels(cap, model).includes(draft.thinkingLevel)
     ) {
       conflicts.push(
-        `Глубина рассуждения «${draft.thinkingLevel}» больше не поддерживается моделью «${model.displayName}».`,
+        `Глубина «${draft.thinkingLevel}» больше не поддерживается моделью «${model.displayName}».`,
       );
     }
   } else if (draft.thinkingLevel !== null) {
     conflicts.push(
-      `Глубина рассуждения «${draft.thinkingLevel}» недоступна без выбранной модели.`,
+      `Глубина «${draft.thinkingLevel}» недоступна без выбранной модели.`,
     );
   }
 
@@ -344,8 +358,15 @@ export function findDraftCapabilityConflicts(
     draft.permissionMode !== null &&
     !cap.permissionModes.includes(draft.permissionMode)
   ) {
+    const hasNonElevated = cap.permissionModes.some(
+      (mode) => !isElevatedPermissionMode(mode),
+    );
     conflicts.push(
-      `Выбранный режим доступа «${draft.permissionMode}» больше недоступен на этой машине. Выберите другой.`,
+      cap.permissionModes.length === 0
+        ? `Режим доступа «${draft.permissionMode}» больше не предлагается узлом. Снимите выбор в меню доступа.`
+        : !hasNonElevated
+          ? `Режим доступа «${draft.permissionMode}» больше недоступен. Выберите доступный вариант или снимите выбор в меню доступа.`
+          : `Режим доступа «${draft.permissionMode}» больше недоступен. Выберите другой вариант в меню доступа.`,
     );
   }
   return conflicts;
@@ -385,7 +406,7 @@ export function validateLaunchDraft(
 
   if (
     draft.thinkingLevel !== null &&
-    !allowedThinkingLevels(cap, selectedModel).includes(draft.thinkingLevel)
+    !getAllowedThinkingLevels(cap, selectedModel).includes(draft.thinkingLevel)
   ) {
     return { ok: false, reason: "Выбранный уровень рассуждения не поддерживается этой моделью." };
   }

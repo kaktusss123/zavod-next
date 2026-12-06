@@ -1,81 +1,73 @@
 <script lang="ts">
   import { Popover } from "bits-ui";
   import type { Capabilities } from "../../gen/client.js";
+  import type { ParamEditIssue } from "../../lib/composerSessionParams.svelte.js";
   import { getExecutorAccentClass } from "../../lib/executors.js";
+  import { getAllowedThinkingLevels } from "../../lib/firstSendState.js";
   import { restoreFocusWithoutTooltip } from "../../lib/focus.js";
   import ExecutorIcon from "../ui/ExecutorIcon.svelte";
   import Icon from "../ui/Icon.svelte";
   import Tooltip from "../ui/Tooltip.svelte";
+  import type { ComposerParamsView } from "./composerViewModel.js";
 
   interface Props {
     open?: boolean;
     mode: "draft" | "session";
-    capabilitiesList: readonly Capabilities[];
-    activeCapability?: Capabilities;
-    harness: string | null;
-    modelId: string | null;
-    thinkingLevel: string | null;
+    params: ComposerParamsView;
     disabled?: boolean;
     disabledReason?: string;
     saving?: boolean;
     savedNote?: string | null;
-    errorSummary?: string | null;
-    failedField?: "modelId" | "thinkingLevel" | null;
-    failedAttemptValue?: string | null;
-    failedAttemptUncertain?: boolean;
+    issue?: ParamEditIssue | null;
     isPhone?: boolean;
-    closeKey?: string;
     onSelectHarness?: (harness: string) => void;
-    onSelectModel: (modelId: string) => void | Promise<boolean>;
-    onSelectThinking: (level: string) => void | Promise<boolean>;
+    onChange: (
+      field: "modelId" | "thinkingLevel",
+      value: string | null,
+    ) => void | Promise<boolean>;
   }
 
   let {
     open = $bindable(false),
     mode,
-    capabilitiesList,
-    activeCapability,
-    harness,
-    modelId,
-    thinkingLevel,
+    params,
     disabled = false,
     disabledReason,
     saving = false,
     savedNote = null,
-    errorSummary = null,
-    failedField = null,
-    failedAttemptValue = null,
-    failedAttemptUncertain = false,
+    issue = null,
     isPhone = false,
-    closeKey = "",
     onSelectHarness,
-    onSelectModel,
-    onSelectThinking,
+    onChange,
   }: Props = $props();
 
   let triggerEl = $state<HTMLButtonElement | null>(null);
-  let lastCloseKey = $state("");
 
-  $effect(() => {
-    if (closeKey !== lastCloseKey) {
-      lastCloseKey = closeKey;
-      open = false;
-    }
-  });
+  const capabilitiesList = $derived(params.capabilitiesList);
+  const activeCapability = $derived(params.activeCapability);
+  const catalogKnown = $derived(params.catalogKnown);
+  const harness = $derived(params.harness);
+  const modelId = $derived(params.modelId);
+  const thinkingLevel = $derived(params.thinkingLevel);
+
+  const errorSummary = $derived(issue?.message ?? null);
+  const failedField = $derived(
+    issue && issue.field !== "permissionMode" ? issue.field : null,
+  );
+  const failedAttemptValue = $derived(issue?.attemptedValue ?? null);
+  const failedAttemptUncertain = $derived(issue?.uncertain ?? false);
 
   const models = $derived(activeCapability?.models ?? []);
   const selectedModel = $derived(
     models.find((m) => m.id === modelId) ?? null,
   );
   const thinkingLevels = $derived<readonly string[]>(
-    activeCapability?.supportsThinking && selectedModel?.thinkingLevels
-      ? selectedModel.thinkingLevels
-      : [],
+    getAllowedThinkingLevels(activeCapability, selectedModel),
   );
   const harnessUnavailable = $derived(
     mode === "draft" &&
+      catalogKnown &&
       harness !== null &&
-      capabilitiesList.length > 0 &&
       !activeCapability,
   );
   const modelUnavailable = $derived(
@@ -84,18 +76,35 @@
       !selectedModel,
   );
   const thinkingUnavailable = $derived(
-    Boolean(selectedModel) &&
+    Boolean(activeCapability) &&
       thinkingLevel !== null &&
       !thinkingLevels.includes(thinkingLevel),
   );
   const hasConflict = $derived(
     harnessUnavailable || modelUnavailable || thinkingUnavailable,
   );
+  const canClearModel = $derived(
+    mode === "draft" && modelUnavailable && models.length === 0,
+  );
+  const canClearThinking = $derived(
+    mode === "draft" &&
+      !harnessUnavailable &&
+      !modelUnavailable &&
+      thinkingUnavailable &&
+      thinkingLevels.length === 0,
+  );
   const canSwitchHarness = $derived(
-    mode === "draft" && capabilitiesList.length > 1 && Boolean(onSelectHarness),
+    mode === "draft" &&
+      Boolean(onSelectHarness) &&
+      capabilitiesList.some((c) => c.harness !== harness),
   );
   const hasAnyOptions = $derived(
-    canSwitchHarness || models.length > 0 || thinkingLevels.length > 0,
+    canSwitchHarness ||
+      models.length > 0 ||
+      thinkingLevels.length > 0 ||
+      canClearModel ||
+      canClearThinking ||
+      harnessUnavailable,
   );
   const isDisabled = $derived(
     disabled || saving || (!hasAnyOptions && !activeCapability && capabilitiesList.length === 0),
@@ -104,7 +113,7 @@
     disabledReason ??
       (saving
         ? "Сохранение параметров модели…"
-        : !activeCapability && capabilitiesList.length === 0
+        : !activeCapability && capabilitiesList.length === 0 && !harnessUnavailable
           ? "Нет доступных возможностей на выбранной машине"
           : undefined),
   );
@@ -131,25 +140,26 @@
   );
 
   async function handleModelClick(
-    targetModelId: string,
-    targetThinkingLevels?: readonly string[],
+    targetModel: Capabilities["models"][number],
   ): Promise<void> {
-    const res = await onSelectModel(targetModelId);
+    const res = await onChange("modelId", targetModel.id);
     if (res === false) return;
-    if (
-      !activeCapability?.supportsThinking ||
-      !targetThinkingLevels ||
-      targetThinkingLevels.length === 0
-    ) {
+    if (getAllowedThinkingLevels(activeCapability, targetModel).length === 0) {
       open = false;
     }
   }
 
   async function handleThinkingClick(level: string): Promise<void> {
-    const res = await onSelectThinking(level);
+    const res = await onChange("thinkingLevel", level);
     if (res !== false) {
       open = false;
     }
+  }
+
+  function handleClear(field: "modelId" | "thinkingLevel"): void {
+    if (disabled || saving) return;
+    void onChange(field, null);
+    open = false;
   }
 </script>
 
@@ -157,9 +167,11 @@
   <Tooltip
     text="Среда, модель и рассуждение"
     detail={errorSummary ??
-      (hasConflict
-        ? "Выбранная модель или глубина больше недоступны на этой машине"
-        : effectiveDisabledReason)}
+      (disabled && effectiveDisabledReason
+        ? effectiveDisabledReason
+        : hasConflict
+          ? "Выбранная модель или глубина больше недоступны на этой машине"
+          : effectiveDisabledReason)}
     disabled={open || (!effectiveDisabledReason && !errorSummary && !hasConflict)}
     placement="top"
   >
@@ -234,14 +246,53 @@
           {#if hasConflict}
             <div
               role="alert"
-              class="rounded-md border border-status-warning/35 bg-status-warning-soft px-2.5 py-1.5 text-[11px] leading-snug text-status-warning"
+              class="space-y-1.5 rounded-md border border-status-warning/35 bg-status-warning-soft px-2.5 py-1.5 text-[11px] leading-snug text-status-warning"
             >
-              {#if harnessUnavailable}
-                Выбранная среда «{harness}» больше недоступна. Выберите доступную среду ниже.
-              {:else if modelUnavailable}
-                Выбранная модель «{modelId}» больше не предлагается узлом. Выберите доступную модель.
-              {:else if thinkingUnavailable}
-                Глубина «{thinkingLevel}» больше не поддерживается выбранной моделью.
+              <div>
+                {#if harnessUnavailable}
+                  {#if capabilitiesList.length === 0}
+                    Среда «{harness}» недоступна: на этой машине нет доступных сред.
+                  {:else}
+                    Среда «{harness}» больше недоступна. Выберите доступную ниже.
+                  {/if}
+                {:else if modelUnavailable}
+                  {#if models.length === 0}
+                    Модель «{modelId}» больше не предлагается узлом.
+                  {:else}
+                    Модель «{modelId}» больше не предлагается узлом. Выберите доступную ниже.
+                  {/if}
+                {:else if thinkingUnavailable}
+                  {#if thinkingLevels.length === 0}
+                    Глубина «{thinkingLevel}» не поддерживается выбранной моделью.
+                  {:else}
+                    Глубина «{thinkingLevel}» не поддерживается выбранной моделью. Выберите доступную ниже.
+                  {/if}
+                {/if}
+              </div>
+              {#if canClearModel}
+                <button
+                  type="button"
+                  data-testid="composer-model-clear"
+                  disabled={disabled || saving}
+                  onclick={() => handleClear("modelId")}
+                  class="inline-flex items-center rounded-md border border-status-warning/45 bg-bg-elevated px-2 py-1 text-[11px] font-medium text-status-warning transition-colors hover:bg-bg-hover disabled:opacity-45 cursor-pointer {isPhone
+                    ? 'min-h-[44px] px-3 text-xs'
+                    : ''}"
+                >
+                  Использовать модель среды по умолчанию
+                </button>
+              {:else if canClearThinking}
+                <button
+                  type="button"
+                  data-testid="composer-thinking-clear"
+                  disabled={disabled || saving}
+                  onclick={() => handleClear("thinkingLevel")}
+                  class="inline-flex items-center rounded-md border border-status-warning/45 bg-bg-elevated px-2 py-1 text-[11px] font-medium text-status-warning transition-colors hover:bg-bg-hover disabled:opacity-45 cursor-pointer {isPhone
+                    ? 'min-h-[44px] px-3 text-xs'
+                    : ''}"
+                >
+                  Сбросить глубину рассуждения
+                </button>
               {/if}
             </div>
           {/if}
@@ -262,6 +313,7 @@
                   {@const active = cap.harness === harness}
                   <button
                     type="button"
+                    aria-pressed={active}
                     disabled={disabled || (capabilitiesList.length <= 1 && active)}
                     onclick={() => onSelectHarness?.(cap.harness)}
                     class="inline-flex items-center gap-1.5 rounded-lg border px-2 py-1 text-xs transition-colors cursor-pointer disabled:cursor-default {isPhone
@@ -294,51 +346,54 @@
             </div>
           {/if}
 
-          <div>
-            <div class="px-1.5 pb-1 text-[11px] font-medium text-text-muted">
-              Модель
+          {#if activeCapability && (models.length > 0 || !modelUnavailable)}
+            <div>
+              <div class="px-1.5 pb-1 text-[11px] font-medium text-text-muted">
+                Модель
+              </div>
+              {#if models.length === 0}
+                <div class="rounded-lg bg-bg-surface px-2.5 py-2 text-xs text-text-secondary">
+                  Используется модель среды по умолчанию.
+                </div>
+              {:else}
+                <div class="space-y-0.5">
+                  {#each models as model (model.id)}
+                    {@const active = model.id === modelId}
+                    {@const attempted =
+                      failedField === "modelId" && failedAttemptValue === model.id && !active}
+                    <button
+                      type="button"
+                      aria-pressed={active}
+                      disabled={disabled || saving}
+                      onclick={() => void handleModelClick(model)}
+                      class="flex w-full items-center justify-between gap-2 rounded-lg px-2 py-1.5 text-left text-[13px] transition-colors hover:bg-bg-hover disabled:opacity-45 cursor-pointer {isPhone
+                        ? 'min-h-[44px] py-2'
+                        : ''} {active
+                        ? 'bg-bg-active text-text-primary font-medium'
+                        : attempted
+                          ? failedAttemptUncertain
+                            ? 'border border-status-uncertain/40 bg-status-uncertain-soft/35 text-text-primary'
+                            : 'border border-status-danger/35 bg-status-danger-soft/40 text-text-primary'
+                          : 'text-text-secondary hover:text-text-primary'}"
+                    >
+                      <span class="truncate">{model.displayName}</span>
+                      {#if active}
+                        <Icon name="check" size={14} class="shrink-0 text-accent" />
+                      {:else if attempted}
+                        <span
+                          class="shrink-0 text-[10px] {failedAttemptUncertain
+                            ? 'text-status-uncertain'
+                            : 'text-status-danger'}"
+                        >
+                          {failedAttemptUncertain ? "исход неизвестен" : "отклонено"}
+                        </span>
+                      {/if}
+                    </button>
+                  {/each}
+                </div>
+              {/if}
             </div>
-            {#if models.length === 0}
-              <div class="rounded-lg bg-bg-surface px-2.5 py-2 text-xs text-text-secondary">
-                Каталог моделей пуст — используется модель среды по умолчанию.
-              </div>
-            {:else}
-              <div class="space-y-0.5">
-                {#each models as model (model.id)}
-                  {@const active = model.id === modelId}
-                  {@const attempted =
-                    failedField === "modelId" && failedAttemptValue === model.id && !active}
-                  <button
-                    type="button"
-                    disabled={disabled || saving}
-                    onclick={() => void handleModelClick(model.id, model.thinkingLevels)}
-                    class="flex w-full items-center justify-between gap-2 rounded-lg px-2 py-1.5 text-left text-[13px] transition-colors hover:bg-bg-hover disabled:opacity-45 cursor-pointer {isPhone
-                      ? 'min-h-[44px] py-2'
-                      : ''} {active
-                      ? 'bg-bg-active text-text-primary font-medium'
-                      : attempted
-                        ? failedAttemptUncertain
-                          ? 'border border-status-uncertain/40 bg-status-uncertain-soft/35 text-text-primary'
-                          : 'border border-status-danger/35 bg-status-danger-soft/40 text-text-primary'
-                        : 'text-text-secondary hover:text-text-primary'}"
-                  >
-                    <span class="truncate">{model.displayName}</span>
-                    {#if active}
-                      <Icon name="check" size={14} class="shrink-0 text-accent" />
-                    {:else if attempted}
-                      <span
-                        class="shrink-0 text-[10px] {failedAttemptUncertain
-                          ? 'text-status-uncertain'
-                          : 'text-status-danger'}"
-                      >
-                        {failedAttemptUncertain ? "исход неизвестен" : "отклонено"}
-                      </span>
-                    {/if}
-                  </button>
-                {/each}
-              </div>
-            {/if}
-          </div>
+          {/if}
 
           {#if thinkingLevels.length > 0}
             <div>
@@ -354,6 +409,7 @@
                     !active}
                   <button
                     type="button"
+                    aria-pressed={active}
                     disabled={disabled || saving}
                     onclick={() => void handleThinkingClick(level)}
                     class="rounded-lg border px-2.5 py-1 text-xs transition-colors cursor-pointer disabled:opacity-45 {isPhone

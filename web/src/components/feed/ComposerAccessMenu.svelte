@@ -1,5 +1,7 @@
 <script lang="ts">
   import { Popover } from "bits-ui";
+  import type { ParamEditIssue } from "../../lib/composerSessionParams.svelte.js";
+  import { isElevatedPermissionMode } from "../../lib/firstSendState.js";
   import { getPermissionModeMeta } from "../../lib/firstSendTarget.js";
   import { restoreFocusWithoutTooltip } from "../../lib/focus.js";
   import Icon from "../ui/Icon.svelte";
@@ -9,54 +11,55 @@
     open?: boolean;
     modes: readonly string[];
     value: string | null;
+    hasCapability?: boolean;
     disabled?: boolean;
     disabledReason?: string;
     saving?: boolean;
-    errorSummary?: string | null;
-    failedAttemptValue?: string | null;
-    failedAttemptUncertain?: boolean;
+    issue?: ParamEditIssue | null;
+    canClear?: boolean;
     isPhone?: boolean;
-    closeKey?: string;
-    onSelect: (mode: string) => void | Promise<boolean>;
+    onChange: (mode: string | null) => void | Promise<boolean>;
   }
 
   let {
     open = $bindable(false),
     modes,
     value,
+    hasCapability = true,
     disabled = false,
     disabledReason,
     saving = false,
-    errorSummary = null,
-    failedAttemptValue = null,
-    failedAttemptUncertain = false,
+    issue = null,
+    canClear = false,
     isPhone = false,
-    closeKey = "",
-    onSelect,
+    onChange,
   }: Props = $props();
 
   let triggerEl = $state<HTMLButtonElement | null>(null);
-  let lastCloseKey = $state("");
 
-  $effect(() => {
-    if (closeKey !== lastCloseKey) {
-      lastCloseKey = closeKey;
-      open = false;
-    }
-  });
-
+  const errorSummary = $derived(issue?.message ?? null);
+  const failedAttemptValue = $derived(issue?.attemptedValue ?? null);
+  const failedAttemptUncertain = $derived(issue?.uncertain ?? false);
   const activeMeta = $derived(value ? getPermissionModeMeta(value) : null);
   const isElevated = $derived(Boolean(activeMeta?.elevated));
+  const hasNonElevatedModes = $derived(
+    modes.some((m) => !isElevatedPermissionMode(m)),
+  );
   const valueUnavailable = $derived(
-    value !== null && modes.length > 0 && !modes.includes(value),
+    hasCapability && value !== null && !modes.includes(value),
+  );
+  const canClearUnavailable = $derived(
+    valueUnavailable && !hasNonElevatedModes && canClear,
   );
   const label = $derived(activeMeta ? activeMeta.label : "Доступ");
-  const isDisabled = $derived(disabled || saving || modes.length === 0);
+  const isDisabled = $derived(
+    disabled || saving || (modes.length === 0 && !canClearUnavailable),
+  );
   const effectiveDisabledReason = $derived(
     disabledReason ??
       (saving
         ? "Сохранение режима доступа…"
-        : modes.length === 0
+        : modes.length === 0 && !canClearUnavailable
           ? "Режимы доступа недоступны"
           : undefined),
   );
@@ -67,10 +70,16 @@
       open = false;
       return;
     }
-    const res = await onSelect(mode);
+    const res = await onChange(mode);
     if (res !== false) {
       open = false;
     }
+  }
+
+  function handleClear(): void {
+    if (!canClear || disabled || saving) return;
+    void onChange(null);
+    open = false;
   }
 </script>
 
@@ -78,9 +87,11 @@
   <Tooltip
     text="Режим доступа"
     detail={errorSummary ??
-      (valueUnavailable
-        ? `Выбранный режим «${value}» больше недоступен на этой машине`
-        : effectiveDisabledReason)}
+      (disabled && effectiveDisabledReason
+        ? effectiveDisabledReason
+        : valueUnavailable
+          ? `Выбранный режим «${value}» больше недоступен на этой машине`
+          : effectiveDisabledReason)}
     disabled={open || (!effectiveDisabledReason && !errorSummary && !valueUnavailable)}
     placement="top"
   >
@@ -137,9 +148,34 @@
           {#if valueUnavailable && value}
             <div
               role="alert"
-              class="mx-1.5 mb-1.5 rounded-md border border-status-warning/35 bg-status-warning-soft px-2 py-1.5 text-[11px] leading-snug text-status-warning"
+              class="mx-1.5 mb-1.5 space-y-1.5 rounded-md border border-status-warning/35 bg-status-warning-soft px-2 py-1.5 text-[11px] leading-snug text-status-warning"
             >
-              Выбранный режим «{value}» больше не предлагается узлом. Выберите доступный вариант ниже.
+              <div>
+                {#if modes.length === 0}
+                  {#if canClearUnavailable}
+                    Режим «{value}» больше не предлагается узлом. Снимите выбор, чтобы использовать политику среды.
+                  {:else}
+                    Режим «{value}» больше не предлагается узлом.
+                  {/if}
+                {:else if canClearUnavailable}
+                  Режим «{value}» недоступен. Остались только повышенные режимы — выберите вариант ниже или снимите выбор.
+                {:else}
+                  Режим «{value}» больше недоступен. Выберите вариант ниже.
+                {/if}
+              </div>
+              {#if canClearUnavailable}
+                <button
+                  type="button"
+                  data-testid="composer-access-clear"
+                  disabled={disabled || saving}
+                  onclick={handleClear}
+                  class="inline-flex items-center rounded-md border border-status-warning/45 bg-bg-elevated px-2 py-1 text-[11px] font-medium text-status-warning transition-colors hover:bg-bg-hover disabled:opacity-45 cursor-pointer {isPhone
+                    ? 'min-h-[44px] px-3 text-xs'
+                    : ''}"
+                >
+                  Снять выбор (политика среды)
+                </button>
+              {/if}
             </div>
           {/if}
 
@@ -150,6 +186,7 @@
               {@const attempted = mode === failedAttemptValue && mode !== value}
               <button
                 type="button"
+                aria-pressed={active}
                 disabled={disabled || saving}
                 data-permission-mode={mode}
                 data-elevated={meta.elevated ? "true" : "false"}

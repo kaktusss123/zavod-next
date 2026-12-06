@@ -10,11 +10,22 @@ import { getIncompleteUploadsBlocker } from "../../lib/sessionUploads.js";
 import type { SessionDraft } from "../../stores/composer.svelte.js";
 import type { FirstSendStore } from "../../stores/firstSend.svelte.js";
 
+export interface ComposerParamsView {
+  readonly capabilitiesList: readonly Capabilities[];
+  readonly activeCapability: Capabilities | undefined;
+  readonly catalogKnown: boolean;
+  readonly harness: string | null;
+  readonly modelId: string | null;
+  readonly thinkingLevel: string | null;
+  readonly permissionMode: string | null;
+}
+
 export interface ComposerModeView {
   readonly placeholder: string;
   readonly submitDisabledReason: string | undefined;
   readonly attachDisabledReason: string | undefined;
   readonly paramsDisabledReason: string | undefined;
+  readonly params: ComposerParamsView;
   readonly commandBuildBase: Omit<BuildCommandItemsOptions, "query">;
 }
 
@@ -34,6 +45,7 @@ export function buildDraftComposerView(
   const activeCapability = capabilitiesList.find(
     (c) => c.harness === firstSend.draft.harness,
   );
+  const catalogKnown = Boolean(draftNode && draftNode.state === "online");
   const permissionModesCount = activeCapability?.permissionModes.length ?? 0;
 
   let placeholder = "С чего начнём?";
@@ -78,8 +90,11 @@ export function buildDraftComposerView(
       : undefined;
 
   let paramsDisabledReason: string | undefined;
-  if (firstSend.isLaunchLocked) {
-    paramsDisabledReason = "Параметры запуска зафиксированы для текущей попытки";
+  if (firstSend.busy) {
+    paramsDisabledReason = "Параметры запуска зафиксированы на время отправки";
+  } else if (firstSend.attempt !== null) {
+    paramsDisabledReason =
+      "Параметры запуска зафиксированы для текущей попытки. Чтобы изменить их, нажмите «Начать заново».";
   } else if (!draftNode) {
     paramsDisabledReason =
       !firstSend.draft.nodeId && !nodesStatus.loaded && nodesStatus.loading
@@ -91,20 +106,40 @@ export function buildDraftComposerView(
     paramsDisabledReason = "Выбранная машина не в сети";
   }
 
+  const hasStaleHarness =
+    catalogKnown &&
+    firstSend.draft.harness !== null &&
+    !activeCapability;
+  const hasStalePermissionMode =
+    activeCapability !== undefined &&
+    firstSend.draft.permissionMode !== null &&
+    !activeCapability.permissionModes.includes(firstSend.draft.permissionMode);
+
   const modelDisabledReason =
     paramsDisabledReason ??
-    (capabilitiesList.length === 0
+    (capabilitiesList.length === 0 && !hasStaleHarness
       ? "Модели недоступны для выбранной машины"
       : undefined);
   const accessDisabledReason =
     paramsDisabledReason ??
-    (permissionModesCount === 0 ? "Режимы доступа недоступны" : undefined);
+    (permissionModesCount === 0 && !hasStalePermissionMode
+      ? "Режимы доступа недоступны"
+      : undefined);
 
   return {
     placeholder,
     submitDisabledReason,
     attachDisabledReason,
     paramsDisabledReason,
+    params: {
+      capabilitiesList,
+      activeCapability,
+      catalogKnown,
+      harness: firstSend.draft.harness,
+      modelId: firstSend.draft.modelId,
+      thinkingLevel: firstSend.draft.thinkingLevel,
+      permissionMode: firstSend.draft.permissionMode,
+    },
     commandBuildBase: {
       mode: "draft",
       canOpenModel: modelDisabledReason === undefined,
@@ -173,9 +208,10 @@ export function buildSessionComposerView(
   }
 
   const writeReason = effectiveWriteDisabledReason ?? undefined;
-  const permissionModesCount = capabilities?.permissionModes.length ?? 0;
+  const activeCapability = session ? capabilities : undefined;
+  const permissionModesCount = activeCapability?.permissionModes.length ?? 0;
   const modelDisabledReason =
-    writeReason ?? (!capabilities ? "Модели недоступны для этой сессии" : undefined);
+    writeReason ?? (!activeCapability ? "Модели недоступны для этой сессии" : undefined);
   const accessDisabledReason =
     writeReason ??
     (permissionModesCount === 0 ? "Режимы доступа недоступны" : undefined);
@@ -190,6 +226,15 @@ export function buildSessionComposerView(
     submitDisabledReason,
     attachDisabledReason: writeReason,
     paramsDisabledReason: writeReason,
+    params: {
+      capabilitiesList: activeCapability ? [activeCapability] : [],
+      activeCapability,
+      catalogKnown: Boolean(activeCapability),
+      harness: session?.harness ?? null,
+      modelId: session?.modelId ?? null,
+      thinkingLevel: session?.thinkingLevel ?? null,
+      permissionMode: session?.permissionMode ?? null,
+    },
     commandBuildBase: {
       mode: "session",
       canOpenModel: modelDisabledReason === undefined,

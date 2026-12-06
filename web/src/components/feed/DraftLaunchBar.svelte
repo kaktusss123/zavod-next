@@ -79,15 +79,7 @@
       (!effectiveNodeId && !nodesLoaded && Boolean(nodesError)),
   );
 
-  const knownProjects = $derived(
-    effectiveNodeId ? (firstSend.knownProjectsByNode[effectiveNodeId] ?? []) : [],
-  );
-  const knownProjectsLoading = $derived(
-    effectiveNodeId ? Boolean(firstSend.knownProjectsLoading[effectiveNodeId]) : false,
-  );
-  const knownProjectsError = $derived(
-    effectiveNodeId ? (firstSend.knownProjectsError[effectiveNodeId] ?? null) : null,
-  );
+  const knownProjects = $derived(firstSend.knownProjects.get(effectiveNodeId));
 
   const projectsDisabled = $derived(
     firstSend.isLaunchLocked || !selectedNode || selectedNode.state !== "online",
@@ -201,6 +193,7 @@
                   {@const duplicate = hasDuplicateNodeName(node, nodes)}
                   <button
                     type="button"
+                    aria-pressed={active}
                     onclick={() => handleSelectNode(node.nodeId)}
                     aria-label={duplicate
                       ? `${node.name}, ID ${node.nodeId}${offline ? " (не в сети)" : ""}`
@@ -267,13 +260,13 @@
     nodeId={effectiveNodeId}
     nodeDisplayName={selectedNode ? formatNodeDisplayName(selectedNode, nodes) : ""}
     selectedPaths={firstSend.draft.projectPaths}
-    {knownProjects}
-    loading={knownProjectsLoading}
-    error={knownProjectsError}
+    knownProjects={knownProjects.paths}
+    loading={knownProjects.loading}
+    error={knownProjects.error}
     disabled={projectsDisabled}
     disabledReason={projectsDisabledReason}
     {isPhone}
-    onLoadKnownProjects={(nId) => void firstSend.loadKnownProjects(nId)}
+    onLoadKnownProjects={(nId) => void firstSend.knownProjects.load(nId)}
     onApply={(paths) => firstSend.setProjectPaths(paths)}
   />
 </div>

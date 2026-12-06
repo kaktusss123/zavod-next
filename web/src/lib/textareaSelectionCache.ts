@@ -1,4 +1,6 @@
+import { tick } from "svelte";
 import type { TextSelection } from "./firstSendState.js";
+import { restoreFocusWithoutTooltip } from "./focus.js";
 
 export interface CachedTextareaViewport {
   readonly start: number;
@@ -7,6 +9,21 @@ export interface CachedTextareaViewport {
 }
 
 const MAX_CACHED_TARGETS = 32;
+
+function applyClampedRange(
+  textareaEl: HTMLTextAreaElement,
+  start: number,
+  end: number,
+): void {
+  const len = textareaEl.value.length;
+  const clampedStart = Math.max(0, Math.min(len, start));
+  const clampedEnd = Math.max(clampedStart, Math.min(len, end));
+  try {
+    textareaEl.setSelectionRange(clampedStart, clampedEnd);
+  } catch {
+    // Ignore selection errors in unsupported environments.
+  }
+}
 
 /**
  * Bounded per-target cache for textarea selection range and scroll offset,
@@ -34,6 +51,45 @@ export class TextareaSelectionCache {
       if (oldest !== undefined) this.entries.delete(oldest);
     }
     return { start, end };
+  }
+
+  restoreViewport(
+    targetKey: string,
+    getActiveTextarea: (targetKey: string) => HTMLTextAreaElement | null,
+    preferredSelection: TextSelection | null = null,
+  ): void {
+    const cached = this.entries.get(targetKey);
+    const savedSelection = preferredSelection ?? cached ?? null;
+    const savedScrollTop = cached?.scrollTop ?? 0;
+
+    void tick().then(() => {
+      const textareaEl = getActiveTextarea(targetKey);
+      if (!textareaEl?.isConnected) return;
+      if (savedSelection) {
+        applyClampedRange(textareaEl, savedSelection.start, savedSelection.end);
+      }
+      textareaEl.scrollTop = savedScrollTop;
+    });
+  }
+
+  restoreCursor(
+    targetKey: string,
+    getActiveTextarea: (targetKey: string) => HTMLTextAreaElement | null,
+    cursor: number,
+    refocus: boolean,
+    onApplied?: () => void,
+  ): void {
+    void tick().then(() => {
+      const textareaEl = getActiveTextarea(targetKey);
+      if (!textareaEl?.isConnected) return;
+      if (refocus) restoreFocusWithoutTooltip(textareaEl);
+      applyClampedRange(textareaEl, cursor, cursor);
+      if (onApplied) {
+        onApplied();
+      } else {
+        this.capture(targetKey, textareaEl);
+      }
+    });
   }
 
   clear(): void {

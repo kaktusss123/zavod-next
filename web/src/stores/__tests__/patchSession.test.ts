@@ -1,6 +1,10 @@
 import { describe, expect, it, vi } from "vitest";
-import { createApiClient, type Session, type StreamEvent } from "../../gen/client.js";
-import { createZavodApi, type ZavodApi } from "../../lib/api.js";
+import { createApiClient, type Capabilities, type Session, type StreamEvent } from "../../gen/client.js";
+import { ApiError, createZavodApi, type ZavodApi } from "../../lib/api.js";
+import {
+  getFailedEditRetryUnavailableReason,
+  SessionParamController,
+} from "../../lib/composerSessionParams.svelte.js";
 import { SessionStore } from "../session.svelte.js";
 
 function makeSession(id: string, overrides: Partial<Session> = {}): Session {
@@ -180,5 +184,71 @@ describe("SessionStore.patchSession authoritative WS ordering", () => {
     p.resolve(makeSession("shared-id", { title: "Node A late" }));
     await expect(req).resolves.toBeNull();
     expect(store.session?.title).toBe("Node B");
+  });
+});
+
+describe("SessionParamController capability-gated retry", () => {
+  const baseCaps: Capabilities = {
+    harness: "pi",
+    supportsSteer: true,
+    supportsThinking: true,
+    supportsNativeResume: true,
+    supportsSubagents: true,
+    dialogAnswerMode: "protocol_acked",
+    models: [
+      { id: "gpt-5.4", displayName: "GPT-5.4", thinkingLevels: ["low", "high"] },
+      { id: "o3", displayName: "o3", thinkingLevels: ["medium"] },
+    ],
+    permissionModes: ["on-request", "never"],
+  };
+
+  it("blocks invalid retries across permissionMode, modelId, thinkingLevel, and missing capabilities, then re-enables when valid again", async () => {
+    const patchSession = vi
+      .fn<ZavodApi["patchSession"]>()
+      .mockRejectedValueOnce(new ApiError(403, "forbidden", "Denied"))
+      .mockResolvedValueOnce(makeSession("sess-1", { permissionMode: "never" }))
+      .mockRejectedValueOnce(new ApiError(502, "peer_outcome_uncertain", "Lost"))
+      .mockResolvedValueOnce(makeSession("sess-1", { thinkingLevel: "high" }));
+
+    const store = createStore(patchSession);
+    openWithSnapshot(store, "node-A", makeSession("sess-1", { permissionMode: "on-request" }));
+    const ctrl = new SessionParamController();
+
+    // permissionMode rejected -> disappears -> retry blocked -> returns -> explicit retry succeeds
+    await ctrl.patch(store, true, "permissionMode", "never", baseCaps, "gpt-5.4");
+    expect(ctrl.failedEdit).toMatchObject({ field: "permissionMode", uncertain: false });
+    const narrowedCaps: Capabilities = { ...baseCaps, permissionModes: ["on-request"] };
+    expect(getFailedEditRetryUnavailableReason(ctrl.failedEdit, narrowedCaps, "gpt-5.4")).toContain("never");
+    expect(await ctrl.retryFailed(store, true, narrowedCaps, "gpt-5.4")).toBe(false);
+    expect(patchSession).toHaveBeenCalledTimes(1);
+
+    expect(getFailedEditRetryUnavailableReason(ctrl.failedEdit, baseCaps, "gpt-5.4")).toBeNull();
+    expect(await ctrl.retryFailed(store, true, baseCaps, "gpt-5.4")).toBe(true);
+    expect(patchSession).toHaveBeenCalledTimes(2);
+    expect(ctrl.failedEdit).toBeNull();
+
+    // thinkingLevel uncertain -> blocked on model change, supportsThinking: false, or missing caps; uncertain preserved
+    await ctrl.patch(store, true, "thinkingLevel", "high", baseCaps, "gpt-5.4");
+    expect(ctrl.failedEdit?.uncertain).toBe(true);
+    expect(getFailedEditRetryUnavailableReason(ctrl.failedEdit, baseCaps, "o3")).toContain("o3");
+    expect(
+      getFailedEditRetryUnavailableReason(ctrl.failedEdit, { ...baseCaps, supportsThinking: false }, "gpt-5.4"),
+    ).toContain("не поддерживается");
+    expect(getFailedEditRetryUnavailableReason(ctrl.failedEdit, undefined, "gpt-5.4")).toContain("недоступны");
+    expect(await ctrl.retryFailed(store, true, baseCaps, "o3")).toBe(false);
+    expect(ctrl.failedEdit?.uncertain).toBe(true);
+    expect(patchSession).toHaveBeenCalledTimes(3);
+
+    expect(await ctrl.retryFailed(store, true, baseCaps, "gpt-5.4")).toBe(true);
+    expect(patchSession).toHaveBeenCalledTimes(4);
+
+    // modelId missing from catalog is blocked at action time too
+    expect(
+      getFailedEditRetryUnavailableReason(
+        { field: "modelId", attemptedValue: "retired", uncertain: false, message: "err" },
+        baseCaps,
+        "gpt-5.4",
+      ),
+    ).toContain("retired");
   });
 });

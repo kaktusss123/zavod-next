@@ -1,11 +1,74 @@
-import { ApiError } from "./api.js";
+import type { Capabilities } from "../gen/client.js";
 import type { SessionStore } from "../stores/session.svelte.js";
-import type { ParamEditIssue } from "../components/feed/SessionSubmissionAlerts.svelte";
+import { ApiError } from "./api.js";
+import { getAllowedThinkingLevels } from "./firstSendState.js";
 
-export interface SessionParamPatch {
-  readonly modelId?: string;
-  readonly thinkingLevel?: string;
-  readonly permissionMode?: string;
+export type ParamEditField = "modelId" | "thinkingLevel" | "permissionMode";
+
+export interface ParamEditIssue {
+  readonly field: ParamEditField;
+  readonly attemptedValue: string;
+  readonly uncertain: boolean;
+  readonly message: string;
+}
+
+/**
+ * Single validity check for active-session parameter PATCH actions and retries
+ * against live node capabilities and the session's current model.
+ */
+export function getSessionParamUnavailableReason(
+  field: ParamEditField,
+  value: string,
+  capabilities: Capabilities | undefined,
+  currentModelId: string | null,
+): string | null {
+  if (!capabilities) {
+    return "Возможности среды сейчас недоступны.";
+  }
+  if (field === "permissionMode") {
+    if (!capabilities.permissionModes.includes(value)) {
+      return capabilities.permissionModes.length === 0
+        ? "Режимы доступа больше не предлагаются узлом."
+        : `Режим доступа «${value}» больше не предлагается узлом.`;
+    }
+    return null;
+  }
+  if (field === "modelId") {
+    if (!capabilities.models.some((m) => m.id === value)) {
+      return capabilities.models.length === 0
+        ? "Каталог моделей пуст."
+        : `Модель «${value}» больше не предлагается узлом.`;
+    }
+    return null;
+  }
+  if (!capabilities.supportsThinking) {
+    return "Глубина рассуждения больше не поддерживается этой средой.";
+  }
+  const model = currentModelId
+    ? capabilities.models.find((m) => m.id === currentModelId)
+    : undefined;
+  if (!model) {
+    return "Текущая модель недоступна в каталоге — выбрать глубину рассуждения нельзя.";
+  }
+  if (!getAllowedThinkingLevels(capabilities, model).includes(value)) {
+    return `Глубина рассуждения «${value}» не поддерживается моделью «${model.displayName}».`;
+  }
+  return null;
+}
+
+export function getFailedEditRetryUnavailableReason(
+  failed: ParamEditIssue | null,
+  capabilities: Capabilities | undefined,
+  currentModelId: string | null,
+): string | null {
+  return failed
+    ? getSessionParamUnavailableReason(
+        failed.field,
+        failed.attemptedValue,
+        capabilities,
+        currentModelId,
+      )
+    : null;
 }
 
 /**
@@ -24,12 +87,10 @@ export class SessionParamController {
     return this.failedEdit?.field === "permissionMode" ? this.failedEdit : null;
   }
 
-  get modelIssue():
-    | (ParamEditIssue & { readonly field: "modelId" | "thinkingLevel" })
-    | null {
-    const failed = this.failedEdit;
-    if (!failed || failed.field === "permissionMode") return null;
-    return { ...failed, field: failed.field };
+  get modelIssue(): ParamEditIssue | null {
+    return this.failedEdit && this.failedEdit.field !== "permissionMode"
+      ? this.failedEdit
+      : null;
   }
 
   reset(): void {
@@ -46,22 +107,23 @@ export class SessionParamController {
   async patch(
     sessionStore: SessionStore,
     canWrite: boolean,
-    patch: SessionParamPatch,
+    field: ParamEditField,
+    value: string,
+    capabilities: Capabilities | undefined,
+    currentModelId: string | null = sessionStore.session?.modelId ?? null,
   ): Promise<boolean> {
     if (!canWrite || this.saving) return false;
+    if (
+      getSessionParamUnavailableReason(field, value, capabilities, currentModelId) !== null
+    ) {
+      return false;
+    }
     const seq = ++this.requestSeq;
-    const field: ParamEditIssue["field"] =
-      patch.permissionMode !== undefined
-        ? "permissionMode"
-        : patch.thinkingLevel !== undefined
-          ? "thinkingLevel"
-          : "modelId";
-    const attemptedValue =
-      patch.permissionMode ?? patch.thinkingLevel ?? patch.modelId ?? "";
+    const patchBody: Partial<Record<ParamEditField, string>> = { [field]: value };
     this.saving = true;
     this.savedNote = null;
     try {
-      const updated = await sessionStore.patchSession(patch);
+      const updated = await sessionStore.patchSession(patchBody);
       if (seq !== this.requestSeq) return false;
       if (updated) {
         this.failedEdit = null;
@@ -85,7 +147,7 @@ export class SessionParamController {
         : err instanceof ApiError && err.message.trim()
           ? err.message
           : "Узел отклонил изменение параметра.";
-      this.failedEdit = { field, attemptedValue, uncertain, message };
+      this.failedEdit = { field, attemptedValue: value, uncertain, message };
       return false;
     } finally {
       if (seq === this.requestSeq) {
@@ -94,15 +156,21 @@ export class SessionParamController {
     }
   }
 
-  retryFailed(sessionStore: SessionStore, canWrite: boolean): void {
+  retryFailed(
+    sessionStore: SessionStore,
+    canWrite: boolean,
+    capabilities: Capabilities | undefined,
+    currentModelId: string | null = sessionStore.session?.modelId ?? null,
+  ): Promise<boolean> {
     const failed = this.failedEdit;
-    if (!failed) return;
-    if (failed.field === "permissionMode") {
-      void this.patch(sessionStore, canWrite, { permissionMode: failed.attemptedValue });
-    } else if (failed.field === "thinkingLevel") {
-      void this.patch(sessionStore, canWrite, { thinkingLevel: failed.attemptedValue });
-    } else {
-      void this.patch(sessionStore, canWrite, { modelId: failed.attemptedValue });
-    }
+    if (!failed) return Promise.resolve(false);
+    return this.patch(
+      sessionStore,
+      canWrite,
+      failed.field,
+      failed.attemptedValue,
+      capabilities,
+      currentModelId,
+    );
   }
 }
