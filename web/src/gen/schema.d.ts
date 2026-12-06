@@ -119,8 +119,35 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Submit user input to a session (send, queue, or steer) */
+        /**
+         * Submit user input to a session (send, queue, or legacy unguarded steer)
+         * @description Submits user input in `send`, `queue`, or legacy unguarded `steer` mode.
+         *     Guarded-steer addressing fields (`expectedTurnId` and `queuedMessage`, matched case-insensitively in JSON) are rejected with `400 Bad Request`; use `POST /api/nodes/{nodeId}/sessions/{id}/steer` for turn-guarded steer or atomic queued-message promotion.
+         */
         post: operations["submitInput"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/nodes/{nodeId}/sessions/{id}/steer": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Steer a specific active turn (directly or by atomically promoting a versioned queued message)
+         * @description Delivers a steer to the exact active turn identified by `expectedTurnId`.
+         *     Accepts two mutually exclusive input forms: regular `text` and/or `attachments` (like `/input`), or `queuedMessage` (`{id, version}`) without `text` or `attachments` to atomically remove that exact pending version from the queue and deliver it as a steer.
+         *     Returns `409 Conflict` when no turn is active, the active turn does not match `expectedTurnId`, the queued message version/state is incompatible, or the `Idempotency-Key` conflicts with a different request.
+         *     Failure never starts a new turn, never falls back to queueing, and never unpauses the queue.
+         */
+        post: operations["steerSession"];
         delete?: never;
         options?: never;
         head?: never;
@@ -450,6 +477,8 @@ export interface components {
             lastSeenAt?: string;
             /** @description Explicit confirmation from the owning node that it supports all first-send recovery operations (known projects listing, creation and direct-input receipt lookups, and idempotent attachment upload/lookup by client UUID). Omission or false indicates an older node that does not guarantee these operations. */
             supportsFirstSendRecovery?: boolean;
+            /** @description Explicit confirmation from the owning node that it supports guarded delivery operations (versioned queued message edit/delete and turn-guarded steer, including atomic queued-message promotion). Omission or false indicates an older node that does not guarantee these operations. */
+            supportsGuardedDelivery?: boolean;
             capabilities: components["schemas"]["Capabilities"][];
         };
         ListNodesResponse: {
@@ -678,10 +707,31 @@ export interface components {
             /** Format: int64 */
             seq?: number;
         };
+        /**
+         * @description Legacy input submission payload for `send`, `queue`, or unguarded `steer`.
+         *     Must not contain `expectedTurnId` or `queuedMessage` (rejected with `400 Bad Request`); use `SteerSessionRequest` on `/steer` for turn-guarded steer or atomic queued-message promotion.
+         */
         SubmitInputRequest: {
             mode: components["schemas"]["InputMode"];
             text: string;
             attachments?: components["schemas"]["AttachmentRef"][];
+        };
+        /** @description Exact pending queued message reference to atomically promote into the active turn. */
+        SteerQueuedMessageRef: {
+            id: string;
+            /** Format: int64 */
+            version: number;
+        };
+        /**
+         * @description Turn-guarded steer payload. `expectedTurnId` is required and non-empty.
+         *     Provide either non-whitespace `text` and/or `attachments` OR `queuedMessage` (mutually exclusive).
+         *     Contradictory `mode` values (anything other than omitted or `steer`) are rejected with `400 Bad Request`.
+         */
+        SteerSessionRequest: {
+            expectedTurnId: string;
+            text?: string;
+            attachments?: components["schemas"]["AttachmentRef"][];
+            queuedMessage?: components["schemas"]["SteerQueuedMessageRef"];
         };
         SubmitInputResponse: {
             commandId: string;
@@ -1406,6 +1456,46 @@ export interface operations {
             };
             400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            413: components["responses"]["PayloadTooLarge"];
+            502: components["responses"]["PeerOutcomeUncertain"];
+            503: components["responses"]["NodeOffline"];
+        };
+    };
+    steerSession: {
+        parameters: {
+            query?: never;
+            header: {
+                /** @description Client-generated intake command ID (e.g. UUIDv7) reused on retry */
+                "Idempotency-Key": components["parameters"]["IdempotencyKey"];
+            };
+            path: {
+                /** @description Target node ID or alias `local` */
+                nodeId: components["parameters"]["NodeId"];
+                /** @description Session ID */
+                id: components["parameters"]["SessionId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SteerSessionRequest"];
+            };
+        };
+        responses: {
+            /** @description Steer accepted (or idempotent replay) */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SubmitInputResponse"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
             409: components["responses"]["Conflict"];
             413: components["responses"]["PayloadTooLarge"];

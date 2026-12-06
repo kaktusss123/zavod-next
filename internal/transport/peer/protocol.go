@@ -44,6 +44,7 @@ const (
 	MethodGuardedArchive             = "guarded_archive"
 	MethodDeleteSession              = "delete_session"
 	MethodSubmitInput                = "submit_input"
+	MethodSteerSession               = "steer_session"
 	MethodLookupInputReceipt         = "lookup_input_receipt"
 	MethodUpdateQueuedMessage        = "update_queued_message"
 	MethodUpdateQueuedMessageVersion = "update_queued_message_version"

@@ -116,6 +116,7 @@ type EngineService interface {
 	PatchSession(ctx context.Context, cmd PatchSessionCmd) (Session, error)
 	DeleteSession(ctx context.Context, sessionID string) error
 	SubmitInput(ctx context.Context, cmd SubmitInputCmd) (SubmitInputResult, error)
+	SteerSession(ctx context.Context, cmd SteerSessionCmd) (SubmitInputResult, error)
 	LookupInputReceipt(ctx context.Context, sessionID, commandID string) (InputReceipt, error)
 	UpdateQueuedMessage(ctx context.Context, sessionID, msgID, text string) (QueuedMessage, error)
 	UpdateQueuedMessageVersion(ctx context.Context, sessionID, msgID string, expectedVersion int64, text string) (QueuedMessage, error)

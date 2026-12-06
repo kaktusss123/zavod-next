@@ -99,22 +99,24 @@ type DeleteResult struct {
 }
 
 type BeginDirectInputReq struct {
-	CommandID   string
-	BodyHash    string
-	SessionID   string
-	StreamID    string
-	TurnID      string
-	AttemptID   string
-	Mode        InputMode
-	Text        string
-	Attachments []AttachmentRef
+	CommandID     string
+	BodyHash      string
+	SessionID     string
+	StreamID      string
+	TurnID        string
+	AttemptID     string
+	Mode          InputMode
+	Text          string
+	Attachments   []AttachmentRef
+	QueuedMessage *SteerQueuedMessageRef
 }
 
 type DirectInputLease struct {
-	Replayed bool
-	Receipt  CommandReceipt
-	Attempt  DeliveryAttempt
-	Event    *StreamEvent
+	Replayed   bool
+	Receipt    CommandReceipt
+	Attempt    DeliveryAttempt
+	Event      *StreamEvent
+	QueueEvent *StreamEvent
 }
 
 type EnqueueCmd struct {
@@ -170,7 +172,111 @@ type SubmitInputCmd struct {
 	Attachments []AttachmentRef
 }
 
-const inputRequestHashPrefix = "input-v2:"
+const (
+	inputRequestHashPrefix = "input-v2:"
+	steerRequestHashPrefix = "steer-v1:"
+)
+
+// SteerQueuedMessageRef addresses an exact pending queued message version to promote into an active turn.
+type SteerQueuedMessageRef struct {
+	ID      string `json:"id"`
+	Version int64  `json:"version"`
+}
+
+// SteerSessionCmd is a turn-guarded steer command (direct text/attachments or atomic queued-message promotion).
+// It intentionally carries no client-supplied BodyHash; the owning node always derives the receipt hash itself.
+type SteerSessionCmd struct {
+	CommandID      string                 `json:"commandId"`
+	SessionID      string                 `json:"sessionId"`
+	ExpectedTurnID string                 `json:"expectedTurnId"`
+	Text           *string                `json:"text,omitempty"`
+	Attachments    []AttachmentRef        `json:"attachments,omitempty"`
+	QueuedMessage  *SteerQueuedMessageRef `json:"queuedMessage,omitempty"`
+}
+
+// TextValue returns the steer text or empty string when omitted.
+func (cmd SteerSessionCmd) TextValue() string {
+	if cmd.Text == nil {
+		return ""
+	}
+	return *cmd.Text
+}
+
+// HasInputContent reports whether an input carries non-whitespace text or at least one attachment.
+func HasInputContent(text string, attachments []AttachmentRef) bool {
+	return strings.TrimSpace(text) != "" || len(attachments) > 0
+}
+
+// Validate enforces structural invariants for SteerSessionCmd across HTTP, peer, and engine boundaries.
+func (cmd SteerSessionCmd) Validate() error {
+	if strings.TrimSpace(cmd.SessionID) == "" {
+		return fmt.Errorf("%w: sessionId is required", ErrBadRequest)
+	}
+	if strings.TrimSpace(cmd.CommandID) == "" {
+		return fmt.Errorf("%w: commandId is required", ErrBadRequest)
+	}
+	if cmd.ExpectedTurnID == "" || strings.TrimSpace(cmd.ExpectedTurnID) != cmd.ExpectedTurnID {
+		return fmt.Errorf("%w: expectedTurnId is required", ErrBadRequest)
+	}
+	if cmd.QueuedMessage != nil {
+		if cmd.Text != nil || cmd.Attachments != nil {
+			return fmt.Errorf("%w: queuedMessage cannot be combined with text or attachments", ErrBadRequest)
+		}
+		if cmd.QueuedMessage.ID == "" || strings.TrimSpace(cmd.QueuedMessage.ID) != cmd.QueuedMessage.ID {
+			return fmt.Errorf("%w: queuedMessage.id is required", ErrBadRequest)
+		}
+		if cmd.QueuedMessage.Version < 1 {
+			return fmt.Errorf("%w: queuedMessage.version must be >= 1", ErrBadRequest)
+		}
+		return nil
+	}
+	if !HasInputContent(cmd.TextValue(), cmd.Attachments) {
+		return fmt.Errorf("%w: steer requires non-empty text, attachments, or queuedMessage", ErrBadRequest)
+	}
+	return nil
+}
+
+// RequestBodyHash authoritatively identifies the original guarded steer request
+// before upload resolution or queue lookup.
+func (cmd SteerSessionCmd) RequestBodyHash() (string, error) {
+	if cmd.QueuedMessage != nil {
+		raw, err := json.Marshal(struct {
+			ExpectedTurnID string
+			QueuedMessage  SteerQueuedMessageRef
+		}{
+			ExpectedTurnID: cmd.ExpectedTurnID,
+			QueuedMessage:  *cmd.QueuedMessage,
+		})
+		if err != nil {
+			return "", err
+		}
+		sum := sha256.Sum256(raw)
+		return steerRequestHashPrefix + hex.EncodeToString(sum[:]), nil
+	}
+	attachments := cmd.Attachments
+	if len(attachments) == 0 {
+		attachments = nil
+	}
+	raw, err := json.Marshal(struct {
+		ExpectedTurnID string
+		Text           string
+		Attachments    []AttachmentRef
+	}{
+		ExpectedTurnID: cmd.ExpectedTurnID,
+		Text:           cmd.TextValue(),
+		Attachments:    attachments,
+	})
+	if err != nil {
+		return "", err
+	}
+	sum := sha256.Sum256(raw)
+	return steerRequestHashPrefix + hex.EncodeToString(sum[:]), nil
+}
+
+// IsInputV2BodyHash reports whether hash was produced by SubmitInputCmd.RequestBodyHash.
+func IsInputV2BodyHash(hash string) bool {
+	return strings.HasPrefix(hash, inputRequestHashPrefix)
+}
 
 // RequestBodyHash identifies the original request independently of upload storage.
 func (cmd SubmitInputCmd) RequestBodyHash() (string, error) {
@@ -191,7 +297,8 @@ func (cmd SubmitInputCmd) RequestBodyHash() (string, error) {
 // UsesLegacyInputBodyHash reports whether a stored hash may depend on the verified
 // references that older versions used when recording the receipt.
 func UsesLegacyInputBodyHash(hash string) bool {
-	return !strings.HasPrefix(hash, inputRequestHashPrefix)
+	return !strings.HasPrefix(hash, inputRequestHashPrefix) &&
+		!strings.HasPrefix(hash, steerRequestHashPrefix)
 }
 
 // MatchesLegacyBodyHash compares the saved verified references with the original

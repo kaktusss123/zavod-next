@@ -218,11 +218,43 @@ func (s *localResponder) dispatchRPC(ctx context.Context, method string, raw jso
 		return nil, eng.DeleteSession(ctx, req.SessionID)
 
 	case MethodSubmitInput:
-		var cmd domain.SubmitInputCmd
-		if err := json.Unmarshal(raw, &cmd); err != nil {
+		var req struct {
+			domain.SubmitInputCmd
+			ExpectedTurnID json.RawMessage `json:"expectedTurnId"`
+			QueuedMessage  json.RawMessage `json:"queuedMessage"`
+		}
+		if err := json.Unmarshal(raw, &req); err != nil {
 			return nil, fmt.Errorf("%w: %w", domain.ErrBadRequest, err)
 		}
+		if len(req.ExpectedTurnID) > 0 {
+			return nil, fmt.Errorf("%w: expectedTurnId is not supported on %s; use %s", domain.ErrBadRequest, MethodSubmitInput, MethodSteerSession)
+		}
+		if len(req.QueuedMessage) > 0 {
+			return nil, fmt.Errorf("%w: queuedMessage is not supported on %s; use %s", domain.ErrBadRequest, MethodSubmitInput, MethodSteerSession)
+		}
+		cmd := req.SubmitInputCmd
+		cmd.BodyHash = ""
 		return eng.SubmitInput(ctx, cmd)
+
+	case MethodSteerSession:
+		var req struct {
+			domain.SteerSessionCmd
+			Mode json.RawMessage `json:"mode"`
+		}
+		if err := json.Unmarshal(raw, &req); err != nil {
+			return nil, fmt.Errorf("%w: %w", domain.ErrBadRequest, err)
+		}
+		if len(req.Mode) > 0 {
+			var mode domain.InputMode
+			if err := json.Unmarshal(req.Mode, &mode); err != nil || mode != domain.InputModeSteer {
+				return nil, fmt.Errorf("%w: mode on %s must be omitted or %q", domain.ErrBadRequest, MethodSteerSession, domain.InputModeSteer)
+			}
+		}
+		cmd := req.SteerSessionCmd
+		if err := cmd.Validate(); err != nil {
+			return nil, err
+		}
+		return eng.SteerSession(ctx, cmd)
 
 	case MethodLookupInputReceipt:
 		var req inputReceiptReq

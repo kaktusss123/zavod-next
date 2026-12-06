@@ -68,3 +68,15 @@ SELECT
           )
     ) AS can_replace
 FROM args;
+
+-- name: HasQueuedAmbiguousAttempt :one
+SELECT CAST(
+    CASE WHEN EXISTS (
+        SELECT 1
+        FROM delivery_attempts
+        WHERE session_id = ?
+          AND source_kind = 'queue'
+          AND source_id = ?
+          AND state IN ('dispatching', 'uncertain')
+    ) THEN 1 ELSE 0 END
+AS INTEGER) AS has_ambiguous;

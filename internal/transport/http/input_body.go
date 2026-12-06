@@ -29,6 +29,12 @@ func (l inputBodyLimiter) SubmitInput(w http.ResponseWriter, r *http.Request, no
 	}
 }
 
+func (l inputBodyLimiter) SteerSession(w http.ResponseWriter, r *http.Request, nodeID api.NodeId, id api.SessionId, params api.SteerSessionParams) {
+	if l.limit(w, r) {
+		l.ServerInterface.SteerSession(w, r, nodeID, id, params)
+	}
+}
+
 func (l inputBodyLimiter) UpdateQueuedMessage(w http.ResponseWriter, r *http.Request, nodeID api.NodeId, id api.SessionId, msgID api.MessageId) {
 	if l.limit(w, r) {
 		l.ServerInterface.UpdateQueuedMessage(w, r, nodeID, id, msgID)

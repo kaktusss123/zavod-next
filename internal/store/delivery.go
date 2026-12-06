@@ -113,7 +113,7 @@ func lookupInputReceiptTx(
 			if receipt.BodyHash == bodyHash {
 				return receipt, nil
 			}
-			if allowLegacyHash && cmd.BodyHash == "" && domain.UsesLegacyInputBodyHash(receipt.BodyHash) {
+			if allowLegacyHash && cmd.BodyHash == "" && domain.IsInputV2BodyHash(bodyHash) && domain.UsesLegacyInputBodyHash(receipt.BodyHash) {
 				matches, err := matchesLegacyInputReceipt(ctx, q, cmd, receipt)
 				if err != nil {
 					return nil, err
@@ -198,6 +198,26 @@ func (s *Store) BeginDirectInput(
 
 		now := s.now()
 		nowStr := formatTime(now)
+		text := req.Text
+		attachments := req.Attachments
+		var (
+			queueMessageID string
+			queueEv        *domain.StreamEvent
+		)
+		if req.QueuedMessage != nil {
+			if req.Mode != domain.InputModeSteer {
+				return fmt.Errorf("%w: queuedMessage promotion is only valid for steer mode", domain.ErrBadRequest)
+			}
+			promoted, qEv, err := s.promoteQueuedForDirectInputTx(ctx, q, req.SessionID, *req.QueuedMessage, now)
+			if err != nil {
+				return err
+			}
+			text = promoted.Text
+			attachments = promoted.Attachments
+			queueMessageID = promoted.ID
+			queueEv = &qEv
+		}
+
 		attemptID := req.AttemptID
 		if attemptID == "" {
 			attemptID = uuid.NewString()
@@ -238,12 +258,13 @@ func (s *Store) BeginDirectInput(
 		ev, err := s.appendEventTx(ctx, q, req.SessionID, req.StreamID, req.TurnID, domain.StreamEventKindMessage, domain.MessageEventPayload{
 			Kind:                domain.StreamEventKindMessage,
 			Role:                "user",
-			Text:                req.Text,
-			Attachments:         req.Attachments,
+			Text:                text,
+			Attachments:         attachments,
 			DeliveryAttemptID:   attemptID,
 			DeliveryState:       domain.DeliveryStateDispatching,
 			InputMode:           req.Mode,
 			CommandID:           req.CommandID,
+			QueueMessageID:      queueMessageID,
 			RestoredFromArchive: restored,
 		}, now)
 		if err != nil {
@@ -288,10 +309,11 @@ func (s *Store) BeginDirectInput(
 		}
 
 		lease = domain.DirectInputLease{
-			Replayed: false,
-			Receipt:  receipt,
-			Attempt:  attempt,
-			Event:    &ev,
+			Replayed:   false,
+			Receipt:    receipt,
+			Attempt:    attempt,
+			Event:      &ev,
+			QueueEvent: queueEv,
 		}
 		return nil
 	})

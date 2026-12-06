@@ -1182,6 +1182,9 @@ type NodeInfo struct {
 
 	// SupportsFirstSendRecovery Explicit confirmation from the owning node that it supports all first-send recovery operations (known projects listing, creation and direct-input receipt lookups, and idempotent attachment upload/lookup by client UUID). Omission or false indicates an older node that does not guarantee these operations.
 	SupportsFirstSendRecovery *bool `json:"supportsFirstSendRecovery,omitempty"`
+
+	// SupportsGuardedDelivery Explicit confirmation from the owning node that it supports guarded delivery operations (versioned queued message edit/delete and turn-guarded steer, including atomic queued-message promotion). Omission or false indicates an older node that does not guarantee these operations.
+	SupportsGuardedDelivery *bool `json:"supportsGuardedDelivery,omitempty"`
 }
 
 // NodeRole defines model for NodeRole.
@@ -1499,6 +1502,24 @@ type ShellSnapshotFrame struct {
 // ShellSnapshotFrameType defines model for ShellSnapshotFrame.Type.
 type ShellSnapshotFrameType string
 
+// SteerQueuedMessageRef Exact pending queued message reference to atomically promote into the active turn.
+type SteerQueuedMessageRef struct {
+	Id      string `json:"id"`
+	Version int64  `json:"version"`
+}
+
+// SteerSessionRequest Turn-guarded steer payload. `expectedTurnId` is required and non-empty.
+// Provide either non-whitespace `text` and/or `attachments` OR `queuedMessage` (mutually exclusive).
+// Contradictory `mode` values (anything other than omitted or `steer`) are rejected with `400 Bad Request`.
+type SteerSessionRequest struct {
+	Attachments    []AttachmentRef `json:"attachments,omitempty"`
+	ExpectedTurnId string          `json:"expectedTurnId"`
+
+	// QueuedMessage Exact pending queued message reference to atomically promote into the active turn.
+	QueuedMessage *SteerQueuedMessageRef `json:"queuedMessage,omitempty"`
+	Text          *string                `json:"text,omitempty"`
+}
+
 // Stream defines model for Stream.
 type Stream struct {
 	FinishedAt       *time.Time   `json:"finishedAt,omitempty"`
@@ -1544,7 +1565,8 @@ type StreamRole string
 // StreamStatus defines model for StreamStatus.
 type StreamStatus string
 
-// SubmitInputRequest defines model for SubmitInputRequest.
+// SubmitInputRequest Legacy input submission payload for `send`, `queue`, or unguarded `steer`.
+// Must not contain `expectedTurnId` or `queuedMessage` (rejected with `400 Bad Request`); use `SteerSessionRequest` on `/steer` for turn-guarded steer or atomic queued-message promotion.
 type SubmitInputRequest struct {
 	Attachments []AttachmentRef `json:"attachments,omitempty"`
 	Mode        InputMode       `json:"mode"`
@@ -1793,6 +1815,12 @@ type DetachProjectParams struct {
 	Name string `form:"name" json:"name"`
 }
 
+// SteerSessionParams defines parameters for SteerSession.
+type SteerSessionParams struct {
+	// IdempotencyKey Client-generated intake command ID (e.g. UUIDv7) reused on retry
+	IdempotencyKey IdempotencyKey `json:"Idempotency-Key"`
+}
+
 // UploadSessionFileMultipartBody defines body for UploadSessionFile for multipart/form-data ContentType.
 type UploadSessionFileMultipartBody struct {
 	File openapi_types.File `json:"file"`
@@ -1823,6 +1851,9 @@ type UpdateQueuedMessageJSONRequestBody = UpdateQueuedMessageRequest
 
 // UpdateQueuedMessageVersionJSONRequestBody defines body for UpdateQueuedMessageVersion for application/json ContentType.
 type UpdateQueuedMessageVersionJSONRequestBody = UpdateQueuedMessageRequest
+
+// SteerSessionJSONRequestBody defines body for SteerSession for application/json ContentType.
+type SteerSessionJSONRequestBody = SteerSessionRequest
 
 // UploadSessionFileMultipartRequestBody defines body for UploadSessionFile for multipart/form-data ContentType.
 type UploadSessionFileMultipartRequestBody UploadSessionFileMultipartBody
@@ -2666,7 +2697,7 @@ type ServerInterface interface {
 	// ReadSessionFile Read an authorized file strictly within sessionDir or session_projects
 	// (GET /api/nodes/{nodeId}/sessions/{id}/file)
 	ReadSessionFile(w http.ResponseWriter, r *http.Request, nodeId NodeId, id SessionId, params ReadSessionFileParams)
-	// SubmitInput Submit user input to a session (send, queue, or steer)
+	// SubmitInput Submit user input to a session (send, queue, or legacy unguarded steer)
 	// (POST /api/nodes/{nodeId}/sessions/{id}/input)
 	SubmitInput(w http.ResponseWriter, r *http.Request, nodeId NodeId, id SessionId, params SubmitInputParams)
 	// GetInputReceipt Look up a direct-input acceptance receipt by commandId within a session
@@ -2696,6 +2727,9 @@ type ServerInterface interface {
 	// RestartSession Replace the CLI with the current project roots while preserving the queue pause setting
 	// (POST /api/nodes/{nodeId}/sessions/{id}/restart)
 	RestartSession(w http.ResponseWriter, r *http.Request, nodeId NodeId, id SessionId)
+	// SteerSession Steer a specific active turn (directly or by atomically promoting a versioned queued message)
+	// (POST /api/nodes/{nodeId}/sessions/{id}/steer)
+	SteerSession(w http.ResponseWriter, r *http.Request, nodeId NodeId, id SessionId, params SteerSessionParams)
 	// StopSession Immediately pause queue, revoke active launch, and interrupt active turn
 	// (POST /api/nodes/{nodeId}/sessions/{id}/stop)
 	StopSession(w http.ResponseWriter, r *http.Request, nodeId NodeId, id SessionId)
@@ -2770,7 +2804,7 @@ func (_ Unimplemented) ReadSessionFile(w http.ResponseWriter, r *http.Request, n
 	w.WriteHeader(http.StatusNotImplemented)
 }
 
-// SubmitInput Submit user input to a session (send, queue, or steer)
+// SubmitInput Submit user input to a session (send, queue, or legacy unguarded steer)
 // (POST /api/nodes/{nodeId}/sessions/{id}/input)
 func (_ Unimplemented) SubmitInput(w http.ResponseWriter, r *http.Request, nodeId NodeId, id SessionId, params SubmitInputParams) {
 	w.WriteHeader(http.StatusNotImplemented)
@@ -2827,6 +2861,12 @@ func (_ Unimplemented) UpdateQueuedMessageVersion(w http.ResponseWriter, r *http
 // RestartSession Replace the CLI with the current project roots while preserving the queue pause setting
 // (POST /api/nodes/{nodeId}/sessions/{id}/restart)
 func (_ Unimplemented) RestartSession(w http.ResponseWriter, r *http.Request, nodeId NodeId, id SessionId) {
+	w.WriteHeader(http.StatusNotImplemented)
+}
+
+// SteerSession Steer a specific active turn (directly or by atomically promoting a versioned queued message)
+// (POST /api/nodes/{nodeId}/sessions/{id}/steer)
+func (_ Unimplemented) SteerSession(w http.ResponseWriter, r *http.Request, nodeId NodeId, id SessionId, params SteerSessionParams) {
 	w.WriteHeader(http.StatusNotImplemented)
 }
 
@@ -3725,6 +3765,69 @@ func (siw *ServerInterfaceWrapper) RestartSession(w http.ResponseWriter, r *http
 	handler.ServeHTTP(w, r)
 }
 
+// SteerSession operation middleware
+func (siw *ServerInterfaceWrapper) SteerSession(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "nodeId" -------------
+	var nodeId NodeId
+
+	err = runtime.BindStyledParameterWithOptions("simple", "nodeId", chi.URLParam(r, "nodeId"), &nodeId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: r.URL.RawPath == ""})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "nodeId", Err: err})
+		return
+	}
+
+	// ------------- Path parameter "id" -------------
+	var id SessionId
+
+	err = runtime.BindStyledParameterWithOptions("simple", "id", chi.URLParam(r, "id"), &id, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: r.URL.RawPath == ""})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "id", Err: err})
+		return
+	}
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params SteerSessionParams
+
+	headers := r.Header
+
+	// ------------- Required header parameter "Idempotency-Key" -------------
+	if valueList, found := headers[http.CanonicalHeaderKey("Idempotency-Key")]; found {
+		var IdempotencyKey IdempotencyKey
+		n := len(valueList)
+		if n != 1 {
+			siw.ErrorHandlerFunc(w, r, &TooManyValuesForParamError{ParamName: "Idempotency-Key", Count: n})
+			return
+		}
+
+		err = runtime.BindStyledParameterWithOptions("simple", "Idempotency-Key", valueList[0], &IdempotencyKey, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: true, Type: "string", Format: ""})
+		if err != nil {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "Idempotency-Key", Err: err})
+			return
+		}
+
+		params.IdempotencyKey = IdempotencyKey
+
+	} else {
+		err := fmt.Errorf("Header parameter Idempotency-Key is required, but not found")
+		siw.ErrorHandlerFunc(w, r, &RequiredHeaderError{ParamName: "Idempotency-Key", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.SteerSession(w, r, nodeId, id, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
 // StopSession operation middleware
 func (siw *ServerInterfaceWrapper) StopSession(w http.ResponseWriter, r *http.Request) {
 
@@ -4052,6 +4155,9 @@ func HandlerWithOptions(si ServerInterface, options ChiServerOptions) http.Handl
 	})
 	r.Group(func(r chi.Router) {
 		r.Post(options.BaseURL+"/api/nodes/{nodeId}/sessions/{id}/input", wrapper.SubmitInput)
+	})
+	r.Group(func(r chi.Router) {
+		r.Post(options.BaseURL+"/api/nodes/{nodeId}/sessions/{id}/steer", wrapper.SteerSession)
 	})
 	r.Group(func(r chi.Router) {
 		r.Get(options.BaseURL+"/api/nodes/{nodeId}/sessions/{id}/input-receipts/{commandId}", wrapper.GetInputReceipt)
@@ -6056,6 +6162,145 @@ func (response RestartSession503JSONResponse) VisitRestartSessionResponse(w http
 	return err
 }
 
+type SteerSessionRequestObject struct {
+	NodeId NodeId    `json:"nodeId"`
+	Id     SessionId `json:"id"`
+	Params SteerSessionParams
+	Body   *SteerSessionJSONRequestBody
+}
+
+type SteerSessionResponseObject interface {
+	VisitSteerSessionResponse(w http.ResponseWriter) error
+}
+
+type SteerSession200JSONResponse SubmitInputResponse
+
+func (response SteerSession200JSONResponse) VisitSteerSessionResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type SteerSession400JSONResponse struct{ BadRequestJSONResponse }
+
+func (response SteerSession400JSONResponse) VisitSteerSessionResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.BadRequestJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(400)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type SteerSession401JSONResponse struct{ UnauthorizedJSONResponse }
+
+func (response SteerSession401JSONResponse) VisitSteerSessionResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnauthorizedJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type SteerSession403JSONResponse struct{ ForbiddenJSONResponse }
+
+func (response SteerSession403JSONResponse) VisitSteerSessionResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ForbiddenJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(403)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type SteerSession404JSONResponse struct{ NotFoundJSONResponse }
+
+func (response SteerSession404JSONResponse) VisitSteerSessionResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.NotFoundJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type SteerSession409JSONResponse struct{ ConflictJSONResponse }
+
+func (response SteerSession409JSONResponse) VisitSteerSessionResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ConflictJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(409)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type SteerSession413JSONResponse struct{ PayloadTooLargeJSONResponse }
+
+func (response SteerSession413JSONResponse) VisitSteerSessionResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.PayloadTooLargeJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(413)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type SteerSession502JSONResponse struct {
+	PeerOutcomeUncertainJSONResponse
+}
+
+func (response SteerSession502JSONResponse) VisitSteerSessionResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.PeerOutcomeUncertainJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(502)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type SteerSession503JSONResponse struct{ NodeOfflineJSONResponse }
+
+func (response SteerSession503JSONResponse) VisitSteerSessionResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.NodeOfflineJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(503)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
 type StopSessionRequestObject struct {
 	NodeId NodeId    `json:"nodeId"`
 	Id     SessionId `json:"id"`
@@ -6606,7 +6851,7 @@ type StrictServerInterface interface {
 	// ReadSessionFile Read an authorized file strictly within sessionDir or session_projects
 	// (GET /api/nodes/{nodeId}/sessions/{id}/file)
 	ReadSessionFile(ctx context.Context, request ReadSessionFileRequestObject) (ReadSessionFileResponseObject, error)
-	// SubmitInput Submit user input to a session (send, queue, or steer)
+	// SubmitInput Submit user input to a session (send, queue, or legacy unguarded steer)
 	// (POST /api/nodes/{nodeId}/sessions/{id}/input)
 	SubmitInput(ctx context.Context, request SubmitInputRequestObject) (SubmitInputResponseObject, error)
 	// GetInputReceipt Look up a direct-input acceptance receipt by commandId within a session
@@ -6636,6 +6881,9 @@ type StrictServerInterface interface {
 	// RestartSession Replace the CLI with the current project roots while preserving the queue pause setting
 	// (POST /api/nodes/{nodeId}/sessions/{id}/restart)
 	RestartSession(ctx context.Context, request RestartSessionRequestObject) (RestartSessionResponseObject, error)
+	// SteerSession Steer a specific active turn (directly or by atomically promoting a versioned queued message)
+	// (POST /api/nodes/{nodeId}/sessions/{id}/steer)
+	SteerSession(ctx context.Context, request SteerSessionRequestObject) (SteerSessionResponseObject, error)
 	// StopSession Immediately pause queue, revoke active launch, and interrupt active turn
 	// (POST /api/nodes/{nodeId}/sessions/{id}/stop)
 	StopSession(ctx context.Context, request StopSessionRequestObject) (StopSessionResponseObject, error)
@@ -7259,6 +7507,41 @@ func (sh *strictHandler) RestartSession(w http.ResponseWriter, r *http.Request, 
 		sh.options.ResponseErrorHandlerFunc(w, r, err)
 	} else if validResponse, ok := response.(RestartSessionResponseObject); ok {
 		if err := validResponse.VisitRestartSessionResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// SteerSession operation middleware
+func (sh *strictHandler) SteerSession(w http.ResponseWriter, r *http.Request, nodeId NodeId, id SessionId, params SteerSessionParams) {
+	var request SteerSessionRequestObject
+
+	request.NodeId = nodeId
+	request.Id = id
+	request.Params = params
+
+	var body SteerSessionJSONRequestBody
+	if err := runtime.BindJSONBody(r, &body); err != nil {
+		sh.options.RequestErrorHandlerFunc(w, r, fmt.Errorf("can't decode JSON body: %w", err))
+		return
+	}
+	request.Body = &body
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.SteerSession(ctx, request.(SteerSessionRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "SteerSession")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(SteerSessionResponseObject); ok {
+		if err := validResponse.VisitSteerSessionResponse(w); err != nil {
 			sh.options.ResponseErrorHandlerFunc(w, r, err)
 		}
 	} else if response != nil {

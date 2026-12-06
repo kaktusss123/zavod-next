@@ -20,6 +20,7 @@ type PeerRouter interface {
 	PatchSession(ctx context.Context, nodeID string, cmd domain.PatchSessionCmd) (domain.Session, error)
 	DeleteSession(ctx context.Context, nodeID, sessionID string) error
 	SubmitInput(ctx context.Context, nodeID string, cmd domain.SubmitInputCmd) (domain.SubmitInputResult, error)
+	SteerSession(ctx context.Context, nodeID string, cmd domain.SteerSessionCmd) (domain.SubmitInputResult, error)
 	LookupInputReceipt(ctx context.Context, nodeID, sessionID, commandID string) (domain.InputReceipt, error)
 	UpdateQueuedMessage(ctx context.Context, nodeID, sessionID, msgID, text string) (domain.QueuedMessage, error)
 	UpdateQueuedMessageVersion(ctx context.Context, nodeID, sessionID, msgID string, expectedVersion int64, text string) (domain.QueuedMessage, error)
@@ -264,7 +265,59 @@ func (s *Server) SubmitInput(ctx context.Context, req api.SubmitInputRequestObje
 		return nil, err
 	}
 
-	resp := api.SubmitInput200JSONResponse{
+	return api.SubmitInput200JSONResponse(submitInputResultToAPI(res)), nil
+}
+
+func (s *Server) SteerSession(ctx context.Context, req api.SteerSessionRequestObject) (api.SteerSessionResponseObject, error) {
+	if req.Body == nil {
+		return nil, fmt.Errorf("%w: request body is required", domain.ErrBadRequest)
+	}
+	var queuedRef *domain.SteerQueuedMessageRef
+	if req.Body.QueuedMessage != nil {
+		queuedRef = &domain.SteerQueuedMessageRef{
+			ID:      req.Body.QueuedMessage.Id,
+			Version: req.Body.QueuedMessage.Version,
+		}
+	}
+	attachments := convert.AttachmentRefsFromAPI(req.Body.Attachments)
+	if req.Body.Attachments != nil && attachments == nil {
+		attachments = []domain.AttachmentRef{}
+	}
+	cmd := domain.SteerSessionCmd{
+		CommandID:      req.Params.IdempotencyKey,
+		SessionID:      req.Id,
+		ExpectedTurnID: req.Body.ExpectedTurnId,
+		Text:           req.Body.Text,
+		Attachments:    attachments,
+		QueuedMessage:  queuedRef,
+	}
+	if err := cmd.Validate(); err != nil {
+		return nil, err
+	}
+
+	isLocal, err := s.isLocalNode(ctx, req.NodeId)
+	if err != nil {
+		return nil, err
+	}
+
+	var res domain.SubmitInputResult
+	if isLocal {
+		res, err = s.engine.SteerSession(ctx, cmd)
+	} else {
+		peers, pErr := s.requirePeers()
+		if pErr != nil {
+			return nil, pErr
+		}
+		res, err = peers.SteerSession(ctx, req.NodeId, cmd)
+	}
+	if err != nil {
+		return nil, err
+	}
+	return api.SteerSession200JSONResponse(submitInputResultToAPI(res)), nil
+}
+
+func submitInputResultToAPI(res domain.SubmitInputResult) api.SubmitInputResponse {
+	resp := api.SubmitInputResponse{
 		CommandId: res.CommandID,
 		Mode:      api.InputMode(res.Mode),
 		Accepted:  res.Accepted,
@@ -286,7 +339,7 @@ func (s *Server) SubmitInput(ctx context.Context, req api.SubmitInputRequestObje
 		seq := res.Seq
 		resp.Seq = &seq
 	}
-	return resp, nil
+	return resp
 }
 
 func (s *Server) StopSession(ctx context.Context, req api.StopSessionRequestObject) (api.StopSessionResponseObject, error) {

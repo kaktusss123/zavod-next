@@ -535,13 +535,62 @@ func (s *mockStore) BeginDirectInput(_ context.Context, req domain.BeginDirectIn
 	}
 	if r, ok := s.receipts[req.CommandID]; ok {
 		if r.BodyHash != req.BodyHash {
-			return domain.DirectInputLease{}, domain.ErrConflict
+			return domain.DirectInputLease{}, &domain.ConflictError{
+				Reason:  domain.ConflictReasonIdempotencyKeyConflict,
+				Message: "body hash mismatch",
+			}
 		}
 		var saved domain.DeliveryAttempt
 		if err := json.Unmarshal(r.ResultJSON, &saved); err != nil {
 			return domain.DirectInputLease{}, err
 		}
 		return domain.DirectInputLease{Replayed: true, Receipt: r, Attempt: s.attempts[saved.AttemptID]}, nil
+	}
+	text := req.Text
+	attachments := req.Attachments
+	var (
+		queueMessageID string
+		queueEv        *domain.StreamEvent
+	)
+	if req.QueuedMessage != nil {
+		if req.Mode != domain.InputModeSteer {
+			return domain.DirectInputLease{}, domain.ErrBadRequest
+		}
+		items := s.queue[req.SessionID]
+		idx := -1
+		for i := range items {
+			if items[i].ID == req.QueuedMessage.ID {
+				idx = i
+				break
+			}
+		}
+		if idx < 0 {
+			return domain.DirectInputLease{}, domain.ErrNotFound
+		}
+		msg := items[idx]
+		if msg.State != domain.QueuedMessageStateQueued && msg.State != domain.QueuedMessageStatePaused {
+			return domain.DirectInputLease{}, domain.ErrConflict
+		}
+		if msg.Version != req.QueuedMessage.Version {
+			return domain.DirectInputLease{}, domain.ErrConflict
+		}
+		for _, att := range s.attempts {
+			if att.SessionID == req.SessionID && att.SourceKind == domain.DeliverySourceQueue && att.SourceID == msg.ID &&
+				(att.State == domain.DeliveryStateDispatching || att.State == domain.DeliveryStateUncertain) {
+				return domain.DirectInputLease{}, domain.ErrConflict
+			}
+		}
+		s.queue[req.SessionID] = append(items[:idx], items[idx+1:]...)
+		text = msg.Text
+		attachments = msg.Attachments
+		queueMessageID = msg.ID
+		qEv := s.appendEventLocked(req.SessionID, "", "", domain.StreamEventKindQueue, domain.QueueEventPayload{
+			Kind:        domain.StreamEventKindQueue,
+			Action:      domain.QueueActionDeleted,
+			QueuePaused: s.sessions[req.SessionID].QueuePaused,
+			MessageID:   msg.ID,
+		})
+		queueEv = &qEv
 	}
 	now := time.Now().UTC()
 	att := domain.DeliveryAttempt{
@@ -555,8 +604,9 @@ func (s *mockStore) BeginDirectInput(_ context.Context, req domain.BeginDirectIn
 	}
 	s.attempts[att.AttemptID] = att
 	ev := s.appendEventLocked(req.SessionID, req.StreamID, req.TurnID, domain.StreamEventKindMessage, domain.MessageEventPayload{
-		Kind: domain.StreamEventKindMessage, Role: "user", Text: req.Text,
-		Attachments: req.Attachments, DeliveryAttemptID: att.AttemptID, DeliveryState: att.State,
+		Kind: domain.StreamEventKindMessage, Role: "user", Text: text,
+		Attachments: attachments, DeliveryAttemptID: att.AttemptID, DeliveryState: att.State,
+		InputMode: req.Mode, CommandID: req.CommandID, QueueMessageID: queueMessageID,
 	})
 	raw, _ := json.Marshal(att)
 	rec := domain.CommandReceipt{
@@ -564,7 +614,7 @@ func (s *mockStore) BeginDirectInput(_ context.Context, req domain.BeginDirectIn
 		TargetID: req.SessionID, BodyHash: req.BodyHash, ResultJSON: raw, CreatedAt: now,
 	}
 	s.receipts[req.CommandID] = rec
-	return domain.DirectInputLease{Replayed: false, Receipt: rec, Attempt: att, Event: &ev}, nil
+	return domain.DirectInputLease{Replayed: false, Receipt: rec, Attempt: att, Event: &ev, QueueEvent: queueEv}, nil
 }
 
 func (s *mockStore) FinishDelivery(ctx context.Context, attemptID string, state domain.DeliveryState, errCode string) (domain.StreamEvent, error) {

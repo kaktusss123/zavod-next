@@ -196,7 +196,10 @@ paths:
   /api/nodes/{nodeId}/sessions/{id}/input:
     post:
       operationId: submitInput
-      summary: Submit user input to a session (send, queue, or steer)
+      summary: Submit user input to a session (send, queue, or legacy unguarded steer)
+      description: |
+        Submits user input in `send`, `queue`, or legacy unguarded `steer` mode.
+        Guarded-steer addressing fields (`expectedTurnId` and `queuedMessage`, matched case-insensitively in JSON) are rejected with `400 Bad Request`; use `POST /api/nodes/{nodeId}/sessions/{id}/steer` for turn-guarded steer or atomic queued-message promotion.
       parameters:
         - $ref: '#/components/parameters/NodeId'
         - $ref: '#/components/parameters/SessionId'
@@ -218,6 +221,49 @@ paths:
           $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '502':
+          $ref: '#/components/responses/PeerOutcomeUncertain'
+        '503':
+          $ref: '#/components/responses/NodeOffline'
+
+  /api/nodes/{nodeId}/sessions/{id}/steer:
+    post:
+      operationId: steerSession
+      summary: Steer a specific active turn (directly or by atomically promoting a versioned queued message)
+      description: |
+        Delivers a steer to the exact active turn identified by `expectedTurnId`.
+        Accepts two mutually exclusive input forms: regular `text` and/or `attachments` (like `/input`), or `queuedMessage` (`{id, version}`) without `text` or `attachments` to atomically remove that exact pending version from the queue and deliver it as a steer.
+        Returns `409 Conflict` when no turn is active, the active turn does not match `expectedTurnId`, the queued message version/state is incompatible, or the `Idempotency-Key` conflicts with a different request.
+        Failure never starts a new turn, never falls back to queueing, and never unpauses the queue.
+      parameters:
+        - $ref: '#/components/parameters/NodeId'
+        - $ref: '#/components/parameters/SessionId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SteerSessionRequest'
+      responses:
+        '200':
+          description: Steer accepted (or idempotent replay)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SubmitInputResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
         '409':
@@ -1076,6 +1122,9 @@ components:
         supportsFirstSendRecovery:
           type: boolean
           description: Explicit confirmation from the owning node that it supports all first-send recovery operations (known projects listing, creation and direct-input receipt lookups, and idempotent attachment upload/lookup by client UUID). Omission or false indicates an older node that does not guarantee these operations.
+        supportsGuardedDelivery:
+          type: boolean
+          description: Explicit confirmation from the owning node that it supports guarded delivery operations (versioned queued message edit/delete and turn-guarded steer, including atomic queued-message promotion). Omission or false indicates an older node that does not guarantee these operations.
         capabilities:
           type: array
           items:
@@ -1515,6 +1564,9 @@ components:
 
     SubmitInputRequest:
       type: object
+      description: |
+        Legacy input submission payload for `send`, `queue`, or unguarded `steer`.
+        Must not contain `expectedTurnId` or `queuedMessage` (rejected with `400 Bad Request`); use `SteerSessionRequest` on `/steer` for turn-guarded steer or atomic queued-message promotion.
       required: [mode, text]
       properties:
         mode:
@@ -1525,6 +1577,39 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/AttachmentRef'
+
+    SteerQueuedMessageRef:
+      type: object
+      description: Exact pending queued message reference to atomically promote into the active turn.
+      required: [id, version]
+      properties:
+        id:
+          type: string
+          minLength: 1
+        version:
+          type: integer
+          format: int64
+          minimum: 1
+
+    SteerSessionRequest:
+      type: object
+      description: |
+        Turn-guarded steer payload. `expectedTurnId` is required and non-empty.
+        Provide either non-whitespace `text` and/or `attachments` OR `queuedMessage` (mutually exclusive).
+        Contradictory `mode` values (anything other than omitted or `steer`) are rejected with `400 Bad Request`.
+      required: [expectedTurnId]
+      properties:
+        expectedTurnId:
+          type: string
+          minLength: 1
+        text:
+          type: string
+        attachments:
+          type: array
+          items:
+            $ref: '#/components/schemas/AttachmentRef'
+        queuedMessage:
+          $ref: '#/components/schemas/SteerQueuedMessageRef'
 
     SubmitInputResponse:
       type: object

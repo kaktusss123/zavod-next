@@ -17,6 +17,7 @@ import (
 // Compile-time + runtime smoke stub for the transport consumer (internal/transport).
 type stubTransportServer struct {
 	inputHandler          func(ctx context.Context, req api.SubmitInputRequestObject) (api.SubmitInputResponseObject, error)
+	steerHandler          func(ctx context.Context, req api.SteerSessionRequestObject) (api.SteerSessionResponseObject, error)
 	updateQueueVerHandler func(ctx context.Context, req api.UpdateQueuedMessageVersionRequestObject) (api.UpdateQueuedMessageVersionResponseObject, error)
 	deleteQueueVerHandler func(ctx context.Context, req api.DeleteQueuedMessageVersionRequestObject) (api.DeleteQueuedMessageVersionResponseObject, error)
 }
@@ -66,6 +67,18 @@ func (s *stubTransportServer) SubmitInput(ctx context.Context, req api.SubmitInp
 	return api.SubmitInput200JSONResponse{
 		CommandId: req.Params.IdempotencyKey,
 		Mode:      req.Body.Mode,
+		Accepted:  true,
+		Replayed:  false,
+	}, nil
+}
+
+func (s *stubTransportServer) SteerSession(ctx context.Context, req api.SteerSessionRequestObject) (api.SteerSessionResponseObject, error) {
+	if s.steerHandler != nil {
+		return s.steerHandler(ctx, req)
+	}
+	return api.SteerSession200JSONResponse{
+		CommandId: req.Params.IdempotencyKey,
+		Mode:      api.InputModeSteer,
 		Accepted:  true,
 		Replayed:  false,
 	}, nil
@@ -324,6 +337,87 @@ func TestQueuedMessageVersionRoutes(t *testing.T) {
 			}
 			if tc.checkOK != nil {
 				tc.checkOK(t, rec.Body.Bytes())
+			}
+		})
+	}
+}
+
+func TestSteerSessionRouteContract(t *testing.T) {
+	srv := &stubTransportServer{
+		steerHandler: func(_ context.Context, req api.SteerSessionRequestObject) (api.SteerSessionResponseObject, error) {
+			switch req.NodeId {
+			case "offline":
+				return api.SteerSession503JSONResponse{Code: api.ErrorCodeNodeOffline, Message: "offline"}, nil
+			case "uncertain":
+				return api.SteerSession502JSONResponse{Code: api.ErrorCodePeerOutcomeUncertain, Message: "uncertain"}, nil
+			case "conflict":
+				return api.SteerSession409JSONResponse{Code: api.ErrorCodeConflict, Message: "turn mismatch"}, nil
+			case "forbidden":
+				return api.SteerSession403JSONResponse{Code: api.ErrorCodeForbidden, Message: "forbidden"}, nil
+			case "missing":
+				return api.SteerSession404JSONResponse{Code: api.ErrorCodeNotFound, Message: "not found"}, nil
+			default:
+				if req.Body == nil || req.Body.ExpectedTurnId == "" {
+					return api.SteerSession400JSONResponse{Code: api.ErrorCodeBadRequest, Message: "expectedTurnId required"}, nil
+				}
+				attID := "att-steer-1"
+				state := api.DeliveryStateDelivered
+				return api.SteerSession200JSONResponse{
+					CommandId:         req.Params.IdempotencyKey,
+					Mode:              api.InputModeSteer,
+					Accepted:          true,
+					Replayed:          false,
+					DeliveryAttemptId: &attID,
+					DeliveryState:     &state,
+				}, nil
+			}
+		},
+	}
+
+	handler := api.HandlerFromMux(api.NewStrictHandler(srv, nil), chi.NewRouter())
+
+	cases := []struct {
+		name       string
+		nodeID     string
+		body       string
+		wantStatus int
+		wantCode   api.ErrorCode
+	}{
+		{"direct text ok", "local", `{"expectedTurnId":"turn-1","text":"adjust"}`, http.StatusOK, ""},
+		{"queuedMessage ok", "local", `{"expectedTurnId":"turn-1","queuedMessage":{"id":"m-1","version":2}}`, http.StatusOK, ""},
+		{"missing expectedTurnId", "local", `{"text":"adjust"}`, http.StatusBadRequest, api.ErrorCodeBadRequest},
+		{"conflict", "conflict", `{"expectedTurnId":"turn-stale","text":"adjust"}`, http.StatusConflict, api.ErrorCodeConflict},
+		{"forbidden", "forbidden", `{"expectedTurnId":"turn-1","text":"adjust"}`, http.StatusForbidden, api.ErrorCodeForbidden},
+		{"not found", "missing", `{"expectedTurnId":"turn-1","queuedMessage":{"id":"m-1","version":1}}`, http.StatusNotFound, api.ErrorCodeNotFound},
+		{"peer uncertain", "uncertain", `{"expectedTurnId":"turn-1","text":"adjust"}`, http.StatusBadGateway, api.ErrorCodePeerOutcomeUncertain},
+		{"node offline", "offline", `{"expectedTurnId":"turn-1","text":"adjust"}`, http.StatusServiceUnavailable, api.ErrorCodeNodeOffline},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodPost, "/api/nodes/"+tc.nodeID+"/sessions/s-1/steer", bytes.NewReader([]byte(tc.body)))
+			req.Header.Set("Content-Type", "application/json")
+			req.Header.Set("Idempotency-Key", "cmd-steer-1")
+			rec := httptest.NewRecorder()
+			handler.ServeHTTP(rec, req)
+			if rec.Code != tc.wantStatus {
+				t.Fatalf("status = %d, want %d (body: %s)", rec.Code, tc.wantStatus, rec.Body.String())
+			}
+			if tc.wantCode != "" {
+				var errResp api.ErrorResponse
+				if err := json.Unmarshal(rec.Body.Bytes(), &errResp); err != nil {
+					t.Fatalf("decode error: %v", err)
+				}
+				if errResp.Code != tc.wantCode {
+					t.Fatalf("code = %q, want %q", errResp.Code, tc.wantCode)
+				}
+				return
+			}
+			var resp api.SubmitInputResponse
+			if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+				t.Fatalf("decode response: %v", err)
+			}
+			if resp.CommandId != "cmd-steer-1" || resp.Mode != api.InputModeSteer || !resp.Accepted {
+				t.Fatalf("unexpected steer response: %+v", resp)
 			}
 		})
 	}

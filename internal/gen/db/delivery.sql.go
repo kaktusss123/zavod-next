@@ -104,6 +104,31 @@ func (q *Queries) GetDeliveryAttempt(ctx context.Context, attemptID string) (Del
 	return i, err
 }
 
+const hasQueuedAmbiguousAttempt = `-- name: HasQueuedAmbiguousAttempt :one
+SELECT CAST(
+    CASE WHEN EXISTS (
+        SELECT 1
+        FROM delivery_attempts
+        WHERE session_id = ?
+          AND source_kind = 'queue'
+          AND source_id = ?
+          AND state IN ('dispatching', 'uncertain')
+    ) THEN 1 ELSE 0 END
+AS INTEGER) AS has_ambiguous
+`
+
+type HasQueuedAmbiguousAttemptParams struct {
+	SessionID string
+	SourceID  string
+}
+
+func (q *Queries) HasQueuedAmbiguousAttempt(ctx context.Context, arg HasQueuedAmbiguousAttemptParams) (int64, error) {
+	row := q.db.QueryRowContext(ctx, hasQueuedAmbiguousAttempt, arg.SessionID, arg.SourceID)
+	var has_ambiguous int64
+	err := row.Scan(&has_ambiguous)
+	return has_ambiguous, err
+}
+
 const insertCommandReceipt = `-- name: InsertCommandReceipt :exec
 INSERT INTO command_receipts (
     command_id, session_id, operation, target_id, body_hash, result_json, created_at

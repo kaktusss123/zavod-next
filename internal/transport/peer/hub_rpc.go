@@ -155,6 +155,25 @@ func (h *Hub) SubmitInput(ctx context.Context, nodeID string, cmd domain.SubmitI
 	return res, err
 }
 
+func (h *Hub) SteerSession(ctx context.Context, nodeID string, cmd domain.SteerSessionCmd) (domain.SubmitInputResult, error) {
+	if err := cmd.Validate(); err != nil {
+		return domain.SubmitInputResult{}, err
+	}
+	pc, ok := h.getPeer(nodeID)
+	if !ok {
+		return domain.SubmitInputResult{}, domain.ErrNodeOffline
+	}
+	var res domain.SubmitInputResult
+	if err := h.callStrictRPCOnPeer(ctx, pc, MethodSteerSession, cmd, nil, &res); err != nil {
+		return domain.SubmitInputResult{}, err
+	}
+	if !res.Accepted || res.CommandID != cmd.CommandID || res.Mode != domain.InputModeSteer ||
+		res.DeliveryAttemptID == "" || !res.DeliveryState.Valid() {
+		return domain.SubmitInputResult{}, fmt.Errorf("%w: peer returned invalid steer response", domain.ErrPeerUncertain)
+	}
+	return res, nil
+}
+
 func (h *Hub) UpdateQueuedMessage(ctx context.Context, nodeID, sessionID, msgID, text string) (domain.QueuedMessage, error) {
 	var res domain.QueuedMessage
 	err := h.callRPC(ctx, nodeID, MethodUpdateQueuedMessage, updateQueuedReq{

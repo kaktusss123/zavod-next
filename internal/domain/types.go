@@ -214,6 +214,7 @@ type NodeInfo struct {
 	NodeEpoch                 string
 	LastSeenAt                *time.Time
 	SupportsFirstSendRecovery bool `json:",omitempty"`
+	SupportsGuardedDelivery   bool `json:",omitempty"`
 	Capabilities              []Capabilities
 }
 
