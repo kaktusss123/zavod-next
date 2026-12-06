@@ -135,19 +135,14 @@ export class ShellFocusController {
     });
   }
 
-  private sidebarModalFallback(kind: "create" | "peers"): HTMLElement | null {
+  private sidebarModalFallback(): HTMLElement | null {
     if (this.ctx.layout.isPinned && this.ctx.layout.leftOpen) {
-      return (
-        (kind === "create"
-          ? this.ctx.getLeftCreateBtn()
-          : this.ctx.getLeftPeersBtn()) ?? this.ctx.getLeftCollapseBtn()
-      );
+      return this.ctx.getLeftPeersBtn() ?? this.ctx.getLeftCollapseBtn();
     }
     return this.ctx.getLeftOpenBtn();
   }
 
   rememberModalOpen(
-    kind: "create" | "peers",
     source: "sidebar" | "canvas",
     triggerEl?: HTMLElement | null,
   ): void {
@@ -155,7 +150,7 @@ export class ShellFocusController {
       const target = this.ctx.layout.isOverlay
         ? (this.manager.getOverlayTarget() ?? this.ctx.getLeftOpenBtn())
         : (triggerEl ?? null);
-      this.manager.rememberModal(target, () => this.sidebarModalFallback(kind));
+      this.manager.rememberModal(target, () => this.sidebarModalFallback());
     } else {
       this.manager.rememberModal(triggerEl ?? null);
     }

@@ -2,7 +2,24 @@ import { flushSync } from "svelte";
 import { vi } from "vitest";
 import type { Session, Stream, StreamEvent } from "../../gen/client.js";
 import type { ZavodApi } from "../../lib/api.js";
+import type { KeyValueStorage } from "../../lib/firstSendRecoveryStorage.js";
 import { createAppStores, type AppStores } from "../../stores/app.svelte.js";
+
+export function createMemoryStorage(): KeyValueStorage & {
+  data: Map<string, string>;
+} {
+  const data = new Map<string, string>();
+  return {
+    data,
+    getItem: (key) => data.get(key) ?? null,
+    setItem: (key, value) => {
+      data.set(key, value);
+    },
+    removeItem: (key) => {
+      data.delete(key);
+    },
+  };
+}
 
 export function createMockApi(overrides: Partial<ZavodApi> = {}): ZavodApi {
   const unimplemented = async () => {
@@ -111,9 +128,12 @@ export function makeRootStream(overrides: Partial<Stream> = {}): Stream {
   };
 }
 
-export function createTestStores(apiOverrides: Partial<ZavodApi> = {}): AppStores {
+export function createTestStores(
+  apiOverrides: Partial<ZavodApi> = {},
+  firstSendStorage: KeyValueStorage | null = createMemoryStorage(),
+): AppStores {
   const api = createMockApi(apiOverrides);
-  const stores = createAppStores({ api });
+  const stores = createAppStores({ api, firstSendStorage });
   stores.ws.status = "connected";
   stores.shell.localNodeId = "node-local";
   stores.shell.nodes = {
@@ -123,6 +143,7 @@ export function createTestStores(apiOverrides: Partial<ZavodApi> = {}): AppStore
       role: "local",
       state: "online",
       nodeEpoch: "epoch-1",
+      supportsFirstSendRecovery: true,
       capabilities: [
         {
           harness: "codex",

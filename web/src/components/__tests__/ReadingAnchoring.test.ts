@@ -441,13 +441,32 @@ describe("Reading stability on same-address metadata updates and live viewport r
       });
       await settleFrames();
 
+      const composerBeforeWait = host.querySelector<HTMLTextAreaElement>(
+        'textarea[aria-label="Message to agent"]',
+      )!;
+      expect(composerBeforeWait).not.toBeNull();
+      const submitInputSpy = vi.spyOn(stores.composer, "submitInput");
+
       clickSessionCard(host, "node-local", "sess-1");
       await flushAll();
 
-      // Composer is not mounted while sess-1 snapshot is still loading
-      expect(
-        host.querySelector('textarea[aria-label="Message to agent"]'),
-      ).toBeNull();
+      // Same physical textarea stays mounted while sess-1 snapshot is loading,
+      // stays read-only with an honest Russian placeholder, and blocks invalid sends
+      const composerWhileLoading = host.querySelector<HTMLTextAreaElement>(
+        'textarea[aria-label="Message to agent"]',
+      )!;
+      expect(composerWhileLoading).toBe(composerBeforeWait);
+      expect(composerWhileLoading.readOnly).toBe(true);
+      expect(composerWhileLoading.placeholder).not.toContain("You can edit your draft");
+      expect(composerWhileLoading.placeholder).toContain("Загрузка сессии");
+      const sendBtnWhileLoading = host.querySelector<HTMLButtonElement>(
+        'button[aria-label="Send message"]',
+      )!;
+      expect(sendBtnWhileLoading.disabled).toBe(true);
+      composerWhileLoading.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Enter", ctrlKey: true, bubbles: true }),
+      );
+      expect(submitInputSpy).not.toHaveBeenCalled();
 
       // Deliver snapshot and mount DOM synchronously before deferred frame restore settles
       deliverSnapshot(stores, {
@@ -462,12 +481,13 @@ describe("Reading stability on same-address metadata updates and live viewport r
       const returnedFeed = getFeedScroll(host);
       expect(document.activeElement).not.toBe(returnedFeed);
 
-      // User explicitly focuses the newly mounted composer and sets a new selection range
+      // User explicitly focuses the persistent composer and sets a new selection range
       // while multi-frame reading restoration is still pending
       const composer = host.querySelector<HTMLTextAreaElement>(
         'textarea[aria-label="Message to agent"]',
       )!;
-      expect(composer).not.toBeNull();
+      expect(composer).toBe(composerBeforeWait);
+      expect(composer.readOnly).toBe(false);
       composer.focus();
       composer.value = "Draft reply";
       composer.dispatchEvent(new Event("input", { bubbles: true }));

@@ -11,12 +11,6 @@ export interface PendingSubmission {
   readonly attachments: readonly AttachmentRef[];
 }
 
-interface PendingCreation {
-  readonly nodeId: string;
-  readonly commandId: string;
-  readonly request: Schemas["CreateSessionRequest"];
-}
-
 export interface SessionDraft {
   text: string;
   mode: InputMode;
@@ -156,9 +150,6 @@ export class ComposerStore {
   sessionDrafts = $state<Record<string, SessionDraft>>({});
   dialogDrafts = $state<Record<string, DialogDraft>>({});
 
-  private pendingCreation = $state.raw<PendingCreation | null>(null);
-  creating = $state(false);
-  creationUncertain = $state(false);
   private readonly api: ZavodApi;
   private readonly generateId: () => string;
 
@@ -493,48 +484,6 @@ export class ComposerStore {
         outcomeUncertain: wasUncertain || parsed.isUncertain,
       };
       return null;
-    }
-  }
-
-  get pendingCreationNodeId(): string | null {
-    return this.pendingCreation?.nodeId ?? null;
-  }
-
-  createSession(nodeId: string, request: Schemas["CreateSessionRequest"]) {
-    if (this.pendingCreation) return null;
-    const projectPaths = request.projectPaths;
-    this.pendingCreation = {
-      nodeId,
-      commandId: this.generateId(),
-      request: { ...request, ...(projectPaths ? { projectPaths: [...projectPaths] } : {}) },
-    };
-    return this.retryCreateSession();
-  }
-
-  discardPendingCreation(): void {
-    if (this.creating) return;
-    this.pendingCreation = null;
-    this.creationUncertain = false;
-  }
-
-  async retryCreateSession() {
-    const attempt = this.pendingCreation;
-    if (!attempt || this.creating) return null;
-    const { nodeId, commandId, request } = attempt;
-    this.creating = true;
-    try {
-      const result = await this.api.createSession(nodeId, commandId, request);
-      this.pendingCreation = null;
-      this.creationUncertain = false;
-      return { nodeId, sessionId: result.session.id };
-    } catch (err) {
-      this.creationUncertain ||= normalizeError(err).isUncertain;
-      if (!this.creationUncertain && !(err instanceof ApiError && err.isNodeOffline)) {
-        this.pendingCreation = null;
-      }
-      throw err;
-    } finally {
-      this.creating = false;
     }
   }
 }

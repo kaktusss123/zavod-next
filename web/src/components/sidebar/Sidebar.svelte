@@ -414,9 +414,17 @@
       {/if}
 
       {#if !isPhone}
-        <span class="min-w-0 truncate text-[12px] font-semibold tracking-[0.22em] text-text-primary uppercase">
-          ZAVOD
-        </span>
+        <Tooltip text="Новая сессия" placement="bottom">
+          <button
+            type="button"
+            onclick={(e) => onOpenCreate(e.currentTarget)}
+            aria-label="Новая сессия"
+            data-testid="sidebar-brand-home-btn"
+            class="min-w-0 truncate rounded-md px-1 py-0.5 text-[12px] font-semibold tracking-[0.22em] text-text-primary uppercase transition-colors hover:bg-bg-hover cursor-pointer"
+          >
+            ZAVOD
+          </button>
+        </Tooltip>
       {/if}
     </div>
 

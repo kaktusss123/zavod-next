@@ -419,12 +419,34 @@ describe("Responsive shell, breakpoints, focus restoration, gestures, and compos
       expect(layout.centerWidth).toBe(1460);
       expect(shell.style.getPropertyValue("--zavod-col-width")).toBe("740px");
 
-      // Project selection remains accessible from New task session modal
+      // Project selection remains accessible from the unified home draft form
       host
         .querySelector<HTMLButtonElement>('[data-testid="sidebar-new-session-btn"]')!
         .click();
       await flushAll();
-      expect(document.body.querySelector("#create-projects")).not.toBeNull();
+      expect(
+        host.querySelector<HTMLElement>('[data-testid="composer-footer"]')?.dataset
+          .mode,
+      ).toBe("draft");
+      const projectsTrigger = host.querySelector<HTMLButtonElement>(
+        '[data-testid="draft-projects"]',
+      )!;
+      expect(projectsTrigger).not.toBeNull();
+      projectsTrigger.click();
+      await flushAll();
+      const projectsMenu = document.body.querySelector<HTMLElement>(
+        '[data-testid="draft-projects-menu"]',
+      )!;
+      expect(projectsMenu).not.toBeNull();
+      expect(
+        projectsMenu.querySelector('input[aria-label="Путь к каталогу проекта"]'),
+      ).not.toBeNull();
+      projectsMenu.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Escape", bubbles: true }),
+      );
+      await flushAll();
+      expect(document.body.querySelector('[data-testid="draft-projects-menu"]')).toBeNull();
+      expect(document.activeElement).toBe(projectsTrigger);
     } finally {
       unmount(component);
     }

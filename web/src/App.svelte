@@ -1,8 +1,7 @@
 <script lang="ts">
-  import { onDestroy, onMount } from "svelte";
+  import { onDestroy, onMount, tick } from "svelte";
   import Composer from "./components/feed/Composer.svelte";
   import DialogsPanel from "./components/feed/DialogsPanel.svelte";
-  import EmptyConversation from "./components/feed/EmptyConversation.svelte";
   import QueuePanel from "./components/feed/QueuePanel.svelte";
   import StatusBanners from "./components/feed/StatusBanners.svelte";
   import StreamFeed from "./components/feed/StreamFeed.svelte";
@@ -12,14 +11,16 @@
   } from "./components/inspector/RightInspector.svelte";
   import ArchiveConfirmModal from "./components/sidebar/ArchiveConfirmModal.svelte";
   import ArchiveErrorBannerList from "./components/sidebar/ArchiveErrorBannerList.svelte";
-  import CreateSessionModal from "./components/sidebar/CreateSessionModal.svelte";
   import PeersModal from "./components/sidebar/PeersModal.svelte";
   import Sidebar from "./components/sidebar/Sidebar.svelte";
   import UndoToast from "./components/sidebar/UndoToast.svelte";
   import AppHeader from "./components/ui/AppHeader.svelte";
   import Button from "./components/ui/Button.svelte";
   import SidePanel from "./components/ui/SidePanel.svelte";
+  import { pickInitialDraftNodeId } from "./lib/firstSendTarget.js";
   import {
+    hasExternalTextSelection,
+    isFocusableElement,
     isUsableFocusTarget,
     restoreFocusWithoutTooltip,
   } from "./lib/focus.js";
@@ -54,7 +55,6 @@
   // svelte-ignore state_referenced_locally
   const layout = externalLayout ?? new LayoutStore();
 
-  let createModalOpen = $state(false);
   let peersModalOpen = $state(false);
   let inspectorTab = $state<InspectorTab>("workspace");
 
@@ -62,9 +62,17 @@
     app.session,
     app.readingState,
   );
+  let composerRegionEl = $state<HTMLDivElement | null>(null);
   let composerTextareaEl = $state<HTMLTextAreaElement | null>(null);
-  let pendingCreatedSession = $state<{ nodeId: string; sessionId: string } | null>(null);
-  let createModalClosing = $state(false);
+  let composerGliding = $state(false);
+  let justSubmittedSession = $state<{ nodeId: string; sessionId: string } | null>(
+    null,
+  );
+  let pendingFirstSendFocus = $state<{
+    nodeId: string;
+    sessionId: string;
+  } | null>(null);
+  let autoReconciledCommandId = "";
   let leftOpenBtn = $state<HTMLButtonElement | null>(null);
   let leftCollapseBtn = $state<HTMLButtonElement | null>(null);
   let leftCreateBtn = $state<HTMLButtonElement | null>(null);
@@ -73,7 +81,6 @@
   let rightCloseBtn = $state<HTMLButtonElement | null>(null);
 
   const hasOpenModal = () =>
-    createModalOpen ||
     peersModalOpen ||
     app.inspector.viewer.open ||
     app.archive.pendingConfirm !== null;
@@ -99,19 +106,12 @@
     shellFocus.syncArchiveConfirmOpen();
   });
 
-  function openModal(
-    kind: "create" | "peers",
+  function openPeersModal(
     source: "sidebar" | "canvas",
     triggerEl?: HTMLElement | null,
   ): void {
-    pendingCreatedSession = null;
-    shellFocus.rememberModalOpen(kind, source, triggerEl);
-    if (kind === "create") {
-      createModalClosing = false;
-      createModalOpen = true;
-    } else {
-      peersModalOpen = true;
-    }
+    shellFocus.rememberModalOpen(source, triggerEl);
+    peersModalOpen = true;
     if (source === "sidebar") layout.closeOverlay();
   }
 
@@ -165,6 +165,51 @@
     }
   });
 
+  const isSessionRoute = $derived(
+    Boolean(app.session.activeNodeId && app.session.activeSessionId),
+  );
+
+  $effect(() => {
+    app.firstSend.setOnHomeView(!isSessionRoute);
+  });
+
+  // Populate initial draft node once nodes arrive, and keep capabilities synced
+  // without ever overwriting valid user selections or auto-switching an offline node.
+  $effect(() => {
+    const nodes = app.shell.nodeList;
+    if (app.firstSend.attempt !== null) return;
+    const selectedNodeId = app.firstSend.draft.nodeId;
+    if (selectedNodeId === null) {
+      const initial = pickInitialDraftNodeId(nodes, app.shell.localNodeId);
+      if (initial) {
+        app.firstSend.setNodeId(initial);
+      }
+      return;
+    }
+    const node = app.shell.getNode(selectedNodeId);
+    if (node) {
+      app.firstSend.syncCapabilities(node.nodeId, node.capabilities);
+    }
+  });
+
+  // Automatically read first-send receipts once after reload when the original node
+  // is confirmed online; never retries any write automatically.
+  $effect(() => {
+    const attempt = app.firstSend.attempt;
+    if (!attempt?.fromStorage) return;
+    if (attempt.createCommandId === autoReconciledCommandId) return;
+    if (app.ws.status !== "connected" || !app.firstSend.canReconcile) return;
+    const node = app.shell.getNode(attempt.nodeId);
+    if (!node || node.state !== "online") return;
+
+    autoReconciledCommandId = attempt.createCommandId;
+    void app.firstSend.reconcile().then((result) => {
+      if (result.kind === "completed") {
+        handleFirstSendCompleted(result.target, result.shouldNavigate);
+      }
+    });
+  });
+
   $effect(() => {
     app.inspector.syncActiveSession(
       app.session.activeNodeId,
@@ -208,6 +253,19 @@
       resyncing: app.session.resyncing,
       subscriptionError,
     }),
+  );
+  const activeFirstSendLocked = $derived(
+    Boolean(
+      isSessionRoute &&
+        app.firstSend.attempt &&
+        app.session.activeNodeId === app.firstSend.attempt.nodeId &&
+        app.session.activeSessionId === app.firstSend.attempt.sessionId,
+    ),
+  );
+  const effectiveSessionWriteDisabledReason = $derived(
+    activeFirstSendLocked
+      ? "Для этой сессии не завершена первая отправка. Вернитесь к черновику для сверки или продолжения."
+      : writeDisabledReason,
   );
   let sessionWritable = $derived(writeDisabledReason === null);
 
@@ -276,6 +334,29 @@
       : [],
   );
   const hasHistory = $derived(rootTurns.length > 0);
+  const isJustSubmitted = $derived(
+    Boolean(
+      justSubmittedSession &&
+        app.session.activeNodeId === justSubmittedSession.nodeId &&
+        app.session.activeSessionId === justSubmittedSession.sessionId,
+    ),
+  );
+  const composerAtBottom = $derived(
+    isSessionRoute &&
+      (hasHistory || isJustSubmitted || app.session.session === null),
+  );
+
+  $effect(() => {
+    if (
+      justSubmittedSession &&
+      (!isSessionRoute ||
+        app.session.activeNodeId !== justSubmittedSession.nodeId ||
+        app.session.activeSessionId !== justSubmittedSession.sessionId ||
+        hasHistory)
+    ) {
+      justSubmittedSession = null;
+    }
+  });
 
   function handleSelectSession(nodeId: string, sessionId: string): void {
     navigation.selectSession(nodeId, sessionId);
@@ -284,32 +365,125 @@
     }
   }
 
-  function handleSessionCreated(nodeId: string, sessionId: string): void {
-    createModalClosing = true;
-    shellFocus.clearModal();
-    pendingCreatedSession = { nodeId, sessionId };
-    handleSelectSession(nodeId, sessionId);
+  function handleOpenHome(): void {
+    navigation.navigateToEmpty();
+    if (layout.isOverlay && layout.overlayPanel === "left") {
+      shellFocus.rememberOverlay(composerTextareaEl);
+      layout.closeLeft();
+    }
+    void tick().then(() => {
+      if (composerTextareaEl?.isConnected) {
+        restoreFocusWithoutTooltip(composerTextareaEl);
+      }
+    });
+  }
+
+  function canReturnFirstSendFocus(allowComposerControls: boolean): boolean {
+    if (hasOpenModal()) return false;
+    if (layout.isOverlay && layout.overlayPanel !== null) return false;
+    const active = document.activeElement;
+    if (isUsableFocusTarget(active)) {
+      if (active === composerTextareaEl) return true;
+      if (!allowComposerControls || !composerRegionEl?.contains(active)) {
+        return false;
+      }
+    }
+    if (hasExternalTextSelection(composerRegionEl)) return false;
+    return isFocusableElement(composerTextareaEl);
+  }
+
+  function focusComposerForFirstSend(
+    target: { nodeId: string; sessionId: string },
+    allowComposerControls: boolean,
+    clearOnAttempt: boolean,
+  ): void {
+    void tick().then(() => {
+      const pending = pendingFirstSendFocus;
+      if (
+        !pending ||
+        pending.nodeId !== target.nodeId ||
+        pending.sessionId !== target.sessionId
+      ) {
+        return;
+      }
+      if (
+        app.session.activeNodeId !== target.nodeId ||
+        app.session.activeSessionId !== target.sessionId ||
+        app.session.subscriptionError === "not_found"
+      ) {
+        pendingFirstSendFocus = null;
+        return;
+      }
+      if (
+        canReturnFirstSendFocus(allowComposerControls) &&
+        composerTextareaEl &&
+        document.activeElement !== composerTextareaEl
+      ) {
+        restoreFocusWithoutTooltip(composerTextareaEl);
+      }
+      if (clearOnAttempt) {
+        pendingFirstSendFocus = null;
+      }
+    });
   }
 
   $effect(() => {
-    const pending = pendingCreatedSession;
+    const pending = pendingFirstSendFocus;
+    if (!pending || typeof document === "undefined") return;
+    const onFocusIn = (event: FocusEvent): void => {
+      const target = event.target;
+      if (target instanceof Node && target !== composerTextareaEl) {
+        pendingFirstSendFocus = null;
+      }
+    };
+    const onSelectionChange = (): void => {
+      if (hasExternalTextSelection(composerRegionEl)) {
+        pendingFirstSendFocus = null;
+      }
+    };
+    document.addEventListener("focusin", onFocusIn, true);
+    document.addEventListener("selectionchange", onSelectionChange);
+    return () => {
+      document.removeEventListener("focusin", onFocusIn, true);
+      document.removeEventListener("selectionchange", onSelectionChange);
+    };
+  });
+
+  $effect(() => {
+    const pending = pendingFirstSendFocus;
     if (!pending) return;
-    const target = composerTextareaEl;
-    const wrongRoute =
-      app.session.activeNodeId !== pending.nodeId ||
-      app.session.activeSessionId !== pending.sessionId;
-    if (wrongRoute || app.session.subscriptionError || peersModalOpen || layout.overlayPanel !== null) {
-      pendingCreatedSession = null;
+    const stillOnTarget =
+      isSessionRoute &&
+      app.session.activeNodeId === pending.nodeId &&
+      app.session.activeSessionId === pending.sessionId &&
+      app.session.subscriptionError !== "not_found";
+    if (
+      !stillOnTarget ||
+      hasOpenModal() ||
+      (layout.isOverlay && layout.overlayPanel !== null)
+    ) {
+      pendingFirstSendFocus = null;
       return;
     }
-    if (createModalOpen || createModalClosing || app.session.session?.id !== pending.sessionId || !target?.isConnected) {
-      return;
-    }
-    pendingCreatedSession = null;
-    if (!isUsableFocusTarget(document.activeElement)) {
-      restoreFocusWithoutTooltip(target);
+    if (app.session.session?.id === pending.sessionId) {
+      focusComposerForFirstSend(pending, false, true);
     }
   });
+
+  function handleFirstSendCompleted(
+    target: { nodeId: string; sessionId: string },
+    shouldNavigate: boolean,
+  ): void {
+    if (!shouldNavigate) return;
+    justSubmittedSession = target;
+    handleSelectSession(target.nodeId, target.sessionId);
+    if (canReturnFirstSendFocus(true)) {
+      pendingFirstSendFocus = target;
+      focusComposerForFirstSend(target, true, false);
+    } else {
+      pendingFirstSendFocus = null;
+    }
+  }
 
   function openInspectorTab(tab: InspectorTab): void {
     inspectorTab = tab;
@@ -351,8 +525,8 @@
       session={app.session}
       archive={app.archive}
       isPhone={layout.isPhone}
-      onOpenCreate={(triggerEl) => openModal("create", "sidebar", triggerEl)}
-      onOpenPeers={(triggerEl) => openModal("peers", "sidebar", triggerEl)}
+      onOpenCreate={() => handleOpenHome()}
+      onOpenPeers={(triggerEl) => openPeersModal("sidebar", triggerEl)}
       onSelectSession={handleSelectSession}
       onCollapse={() => togglePanel("left")}
       onUndoArchive={() => void shellFocus.runUndoAction()}
@@ -373,6 +547,7 @@
       session={app.session.session}
       sessionStore={app.session}
       archive={app.archive}
+      firstSend={app.firstSend}
       summary={activeSessionSummary}
       signals={sidebarSignals}
       wsConnected={app.ws.status === "connected"}
@@ -403,7 +578,7 @@
       </div>
     {/if}
 
-    {#if app.session.activeNodeId && app.session.activeSessionId}
+    {#if isSessionRoute}
       {#if app.session.session}
         {#if loadError && subscriptionError !== "node_offline"}
           <div class="zavod-column-track pt-2">
@@ -420,7 +595,7 @@
 
         {#key app.session.openGeneration}
           <StatusBanners
-            nodeName={activeNodeName ?? app.session.activeNodeId}
+            nodeName={activeNodeName ?? app.session.activeNodeId!}
             nodeOnline={!activeNodeOffline}
             hasUncertain={app.session.hasUncertain}
             resyncing={app.session.resyncing}
@@ -436,8 +611,8 @@
           {#if hasHistory && app.session.rootStream}
             <div class="min-h-0 flex-1 overflow-hidden">
               <StreamFeed
-                nodeId={app.session.activeNodeId}
-                sessionId={app.session.activeSessionId}
+                nodeId={app.session.activeNodeId!}
+                sessionId={app.session.activeSessionId!}
                 nodeEpoch={activeNodeEpoch}
                 loading={app.session.loading}
                 resyncing={app.session.resyncing}
@@ -452,43 +627,9 @@
                 onScrollbarWidthChange={(sb) => layout.setScrollbarWidth(sb)}
               />
             </div>
+          {:else if composerAtBottom}
+            <div class="min-h-0 flex-1"></div>
           {/if}
-
-          <div
-            data-testid="composer-region"
-            class="flex min-h-0 flex-col overflow-y-auto {layout.scrollbarWidth > 0
-              ? 'zavod-scroll-region'
-              : ''} {hasHistory ? 'shrink-0 max-h-[65dvh]' : 'flex-1'}"
-          >
-            <div class="w-full {hasHistory ? '' : 'my-auto'}">
-              <DialogsPanel
-                nodeId={app.session.activeNodeId}
-                sessionId={app.session.session.id}
-                dialogs={app.session.openDialogs}
-                composer={app.composer}
-                nodeOnline={sessionWritable}
-              />
-
-              <QueuePanel
-                session={app.session.session}
-                queue={app.session.queue}
-                sessionStore={app.session}
-                {writeDisabledReason}
-              />
-
-              <Composer
-                nodeId={app.session.activeNodeId}
-                session={app.session.session}
-                sessionStore={app.session}
-                composer={app.composer}
-                capabilities={activeCapabilities}
-                {writeDisabledReason}
-                centered={!hasHistory}
-                isPhone={layout.isPhone}
-                bind:textareaEl={composerTextareaEl}
-              />
-            </div>
-          </div>
         {/key}
       {:else}
         <div class="flex flex-1 flex-col items-center justify-center gap-2 text-xs text-text-muted">
@@ -506,14 +647,81 @@
           {/if}
         </div>
       {/if}
-    {:else}
-      <EmptyConversation
-        isPhone={layout.isPhone}
-        reserveScrollbar={layout.scrollbarWidth > 0}
-        onOpenCreate={(triggerEl) => openModal("create", "canvas", triggerEl)}
-        onOpenPeers={(triggerEl) => openModal("peers", "canvas", triggerEl)}
-      />
     {/if}
+
+    <!-- Single persistent composer region: physical textarea never unmounts across draft, snapshot wait, or session switches -->
+    <div
+      bind:this={composerRegionEl}
+      data-testid="composer-region"
+      data-gliding={composerGliding ? "true" : "false"}
+      hidden={isSessionRoute && subscriptionError === "not_found"}
+      class="flex min-h-0 flex-col {composerGliding
+        ? 'overflow-visible'
+        : `overflow-y-auto ${layout.scrollbarWidth > 0 ? 'zavod-scroll-region' : ''}`} {composerAtBottom
+        ? 'shrink-0 max-h-[65dvh]'
+        : 'flex-1'}"
+    >
+      <div
+        class="w-full {composerAtBottom
+          ? ''
+          : 'my-auto pb-[var(--zavod-header-height)]'}"
+      >
+        {#if activeFirstSendLocked}
+          <div class="zavod-column-track pt-2">
+            <div
+              role="alert"
+              data-testid="session-first-send-lock-banner"
+              class="zavod-column-shell flex flex-wrap items-center justify-between gap-2 rounded-xl border border-status-warning/35 bg-status-warning-soft px-3 py-2 text-xs text-status-warning"
+            >
+              <span>
+                Для этой сессии не завершена первая отправка. Завершите или сверьте её в форме запуска.
+              </span>
+              <Button variant="warning" size="xs" onclick={handleOpenHome}>
+                Вернуться к первой отправке
+              </Button>
+            </div>
+          </div>
+        {/if}
+
+        {#if isSessionRoute && app.session.activeNodeId && app.session.session}
+          <DialogsPanel
+            nodeId={app.session.activeNodeId}
+            sessionId={app.session.session.id}
+            dialogs={app.session.openDialogs}
+            composer={app.composer}
+            nodeOnline={sessionWritable}
+          />
+
+          <QueuePanel
+            session={app.session.session}
+            queue={app.session.queue}
+            sessionStore={app.session}
+            writeDisabledReason={effectiveSessionWriteDisabledReason}
+          />
+        {/if}
+
+        <Composer
+          mode={isSessionRoute ? "session" : "draft"}
+          nodeId={app.session.activeNodeId}
+          session={app.session.session}
+          sessionStore={app.session}
+          composer={app.composer}
+          firstSend={app.firstSend}
+          nodes={app.shell.nodeList}
+          capabilities={activeCapabilities}
+          writeDisabledReason={effectiveSessionWriteDisabledReason}
+          wsConnected={app.ws.status === "connected"}
+          centered={!composerAtBottom}
+          animateFirstSendGlide={isJustSubmitted}
+          isPhone={layout.isPhone}
+          bind:textareaEl={composerTextareaEl}
+          onGlideStateChange={(gliding) => (composerGliding = gliding)}
+          onFirstSendCompleted={handleFirstSendCompleted}
+          onOpenSession={handleSelectSession}
+          onOpenPeers={(triggerEl) => openPeersModal("canvas", triggerEl)}
+        />
+      </div>
+    </div>
 
     {#if app.archive.undoToast && !layout.leftOpen}
       <div class="pointer-events-none fixed bottom-3 left-3 z-[var(--zavod-z-menu)] w-[min(264px,calc(100vw-24px))]">
@@ -558,18 +766,6 @@
     {/key}
   </SidePanel>
 </div>
-
-<CreateSessionModal
-  bind:open={createModalOpen}
-  shell={app.shell}
-  composer={app.composer}
-  onClose={() => (createModalOpen = false)}
-  onAfterClose={() =>
-    shellFocus.handleModalAfterClose(() => {
-      createModalClosing = false;
-    })}
-  onCreated={handleSessionCreated}
-/>
 
 <PeersModal
   bind:open={peersModalOpen}

@@ -29,6 +29,26 @@ export function isDisabledControl(el: Element | null): boolean {
   );
 }
 
+export function isFocusableElement(el: Element | null): el is HTMLElement {
+  return (
+    el instanceof HTMLElement &&
+    el.isConnected &&
+    !isDisabledControl(el) &&
+    !el.closest("[hidden], [inert]") &&
+    el.getAttribute("aria-hidden") !== "true"
+  );
+}
+
+export function hasExternalTextSelection(container: Node | null): boolean {
+  if (typeof window === "undefined") return false;
+  const sel = window.getSelection();
+  if (!sel || sel.rangeCount === 0 || sel.isCollapsed) return false;
+  if (!container) return true;
+  const anchorInside = sel.anchorNode !== null && container.contains(sel.anchorNode);
+  const focusInside = sel.focusNode !== null && container.contains(sel.focusNode);
+  return !(anchorInside && focusInside);
+}
+
 export function findSessionCard(
   root: ParentNode | null,
   key: string | null,
@@ -93,6 +113,8 @@ export class ShellFocusManager {
     const target = this.overlayTarget;
     this.overlayTarget = null;
     if (suppressed) return;
+    const active = document.activeElement;
+    if (isUsableFocusTarget(active) && !active.closest("[inert]")) return;
     restoreFocusWithoutTooltip(
       isUsableFocusTarget(target) ? target : fallback(),
     );

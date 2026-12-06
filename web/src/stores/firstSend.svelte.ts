@@ -28,6 +28,7 @@ import {
   type FirstSendFile,
   type TextSelection,
 } from "../lib/firstSendState.js";
+import { needsCapabilityReconcile } from "../lib/firstSendTarget.js";
 import { uuidv7 } from "../lib/uuidv7.js";
 
 export interface FirstSendStoreOptions {
@@ -71,6 +72,7 @@ export class FirstSendStore {
   knownProjectsLoading = $state<Record<string, boolean>>({});
   knownProjectsError = $state<Record<string, string | null>>({});
 
+  private attemptNeedsRecovery = $state(false);
   private readonly api: ZavodApi;
   private readonly getNode: (nodeId: string) => NodeInfo | undefined;
   private readonly isConnected: () => boolean;
@@ -98,6 +100,12 @@ export class FirstSendStore {
   busy = $derived(this.activity !== "idle");
   reconciling = $derived(this.activity === "reconciling");
   isLaunchLocked = $derived(this.busy || this.attempt !== null);
+  showRecoveryPanel = $derived(
+    this.attempt !== null &&
+      (this.attemptNeedsRecovery ||
+        this.activity !== "submitting" ||
+        this.attempt.fromStorage),
+  );
 
   isInputFrozen = $derived.by<boolean>(() => {
     const cur = this.attempt;
@@ -234,6 +242,12 @@ export class FirstSendStore {
       if (!cap || !cap.permissionModes.includes(permissionMode)) return;
     }
     this.draft = { ...this.draft, permissionMode };
+  }
+
+  syncCapabilities(nodeId: string, capabilities: readonly Capabilities[]): void {
+    if (this.isLaunchLocked || this.draft.nodeId !== nodeId) return;
+    if (!needsCapabilityReconcile(this.draft, capabilities)) return;
+    this.draft = reconcileDraftWithCapabilities(this.draft, capabilities);
   }
 
   addFiles(newFiles: readonly File[]): void {
@@ -558,6 +572,7 @@ export class FirstSendStore {
     // Do not set draft.nodeId from unverified storage as a default target.
     this.files = hydrated.files;
     this.attempt = hydrated.attempt;
+    this.attemptNeedsRecovery = true;
     this.recoveryNotice = hydrated.notice;
   }
 
@@ -595,6 +610,7 @@ export class FirstSendStore {
 
   private resetAttemptState(clearDraft: boolean): void {
     this.attempt = null;
+    this.attemptNeedsRecovery = false;
     this.recoveryNotice = null;
     clearFirstSendRecoveryRecord(this.storage);
     if (clearDraft) {
@@ -618,7 +634,12 @@ export class FirstSendStore {
     try {
       return await fn(epoch);
     } finally {
-      if (epoch === this.attemptEpoch) this.activity = "idle";
+      if (epoch === this.attemptEpoch) {
+        if (this.attempt !== null) {
+          this.attemptNeedsRecovery = true;
+        }
+        this.activity = "idle";
+      }
     }
   }
 
@@ -669,6 +690,7 @@ export class FirstSendStore {
         this.tryPersistAttempt();
       } else {
         this.attempt = null;
+        this.attemptNeedsRecovery = false;
         clearFirstSendRecoveryRecord(this.storage);
         this.recoveryNotice = classified.issue.message;
       }
@@ -848,6 +870,7 @@ export class FirstSendStore {
     if (deliveryState === "delivered") {
       clearFirstSendRecoveryRecord(this.storage);
       this.attempt = null;
+      this.attemptNeedsRecovery = false;
       this.draft = createEmptyFirstSendDraft();
       this.files = [];
       this.recoveryNotice = null;

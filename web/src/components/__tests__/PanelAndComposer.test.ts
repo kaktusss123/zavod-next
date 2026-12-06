@@ -1,6 +1,7 @@
 import { mount, unmount } from "svelte";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import App from "../../App.svelte";
+import type { ZavodApi } from "../../lib/api.js";
 import {
   LEFT_DEFAULT_WIDTH,
   LayoutStore,
@@ -47,15 +48,22 @@ function pointerEvent(
 
 describe("Shell panel reset, creation focus, scrollbar alignment, and swipe gestures", () => {
   let host: HTMLDivElement;
+  let origMatchMedia: typeof window.matchMedia | undefined;
 
   beforeEach(() => {
     host = document.createElement("div");
     document.body.appendChild(host);
     window.history.replaceState(null, "", "/");
+    origMatchMedia = window.matchMedia;
   });
 
   afterEach(() => {
     host.remove();
+    if (origMatchMedia === undefined) {
+      delete (window as { matchMedia?: typeof window.matchMedia }).matchMedia;
+    } else {
+      window.matchMedia = origMatchMedia;
+    }
     vi.restoreAllMocks();
   });
 
@@ -181,22 +189,26 @@ describe("Shell panel reset, creation focus, scrollbar alignment, and swipe gest
     }
   });
 
-  it("focuses the new session composer after async creation, restores focus on cancel, avoids stealing focus on late snapshots, and keeps the create modal scrollable", async () => {
+  it("keeps the same physical textarea from home draft through snapshot wait and first turn, and avoids stealing focus on late snapshots", async () => {
     const firstSession = makeSession({ id: "sess-created-1", title: "Fresh task" });
-    const secondSession = makeSession({ id: "sess-created-2", title: "Second task" });
-    const createSessionMock = vi
-      .fn()
-      .mockResolvedValueOnce({
-        commandId: "cmd-create-1",
-        created: true,
-        session: firstSession,
-      })
-      .mockResolvedValueOnce({
-        commandId: "cmd-create-2",
-        created: true,
-        session: secondSession,
-      });
-    const stores = createTestStores({ createSession: createSessionMock });
+    const createSessionMock = vi.fn(async (_nodeId, commandId) => ({
+      commandId,
+      created: true,
+      session: firstSession,
+    }));
+    const submitInputMock = vi.fn(async (_nodeId, _sessionId, commandId) => ({
+      commandId,
+      mode: "send" as const,
+      accepted: true,
+      replayed: false,
+      deliveryAttemptId: "del-1",
+      deliveryState: "delivered" as const,
+      seq: 1,
+    }));
+    const stores = createTestStores({
+      createSession: createSessionMock,
+      submitInput: submitInputMock,
+    });
     vi.spyOn(stores.ws, "send").mockReturnValue(true);
     const layout = new LayoutStore({ viewportWidth: 1365, storage: null });
 
@@ -208,61 +220,39 @@ describe("Shell panel reset, creation focus, scrollbar alignment, and swipe gest
     try {
       await flushAll();
 
-      const canvasCreateBtn = Array.from(
-        host.querySelectorAll<HTMLButtonElement>(
-          '[data-testid="empty-conversation-column"] button',
-        ),
-      ).find((b) => b.textContent?.includes("New task session"))!;
-      expect(canvasCreateBtn).not.toBeNull();
-
-      // Cancelling via Escape restores focus to the canvas button and modal supports scrolling
-      canvasCreateBtn.focus();
-      canvasCreateBtn.click();
-      await flushAll();
-      const dialogCancel = document.body.querySelector<HTMLElement>('[role="dialog"]')!;
-      expect(dialogCancel).not.toBeNull();
-      expect(dialogCancel.className).toContain("overflow-y-auto");
-      expect(dialogCancel.className).toContain("max-h-");
-      dialogCancel.dispatchEvent(
-        new KeyboardEvent("keydown", { key: "Escape", bubbles: true }),
-      );
-      await flushAll();
-      expect(document.activeElement).toBe(canvasCreateBtn);
-
-      // Re-open from empty canvas and submit to create a new session
-      canvasCreateBtn.click();
-      await flushAll();
-      const form = document.body.querySelector<HTMLFormElement>('[role="dialog"] form')!;
-      form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
-      await flushAll();
-
-      // Modal closed, empty canvas destroyed, session snapshot still loading asynchronously
-      expect(document.body.querySelector('[role="dialog"]')).toBeNull();
-      expect(host.querySelector('[data-testid="empty-conversation-column"]')).toBeNull();
-      expect(stores.session.activeSessionId).toBe("sess-created-1");
-      expect(stores.session.session).toBeNull();
-      const firstSubId = stores.session.activeSubId!;
-      expect(firstSubId).toBeTruthy();
-
-      // Deliver async session.snapshot -> focus lands in the new session's composer textarea
-      deliverSnapshot(stores, firstSession);
-      await flushAll();
-
       const textarea = host.querySelector<HTMLTextAreaElement>(
         'textarea[aria-label="Message to agent"]',
       )!;
       expect(textarea).not.toBeNull();
-      expect(document.activeElement).toBe(textarea);
+      expect(
+        host.querySelector<HTMLElement>('[data-testid="composer-footer"]')?.dataset
+          .centered,
+      ).toBe("true");
 
-      // Late snapshot must not steal focus if the user already moved focus to another control
+      // Submit first message directly from the unified home draft
+      textarea.focus();
+      textarea.value = "First prompt from home";
+      textarea.dispatchEvent(new Event("input", { bubbles: true }));
+      await flushAll();
+
       host
-        .querySelector<HTMLButtonElement>('[data-testid="sidebar-new-session-btn"]')!
+        .querySelector<HTMLButtonElement>('button[aria-label="Send message"]')!
         .click();
       await flushAll();
-      const secondForm = document.body.querySelector<HTMLFormElement>('[role="dialog"] form')!;
-      secondForm.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
-      await flushAll();
 
+      // Navigated to new session while snapshot is still loading; same textarea stays mounted at bottom
+      expect(stores.session.activeSessionId).toBe("sess-created-1");
+      expect(stores.session.session).toBeNull();
+      const textareaWhileLoading = host.querySelector<HTMLTextAreaElement>(
+        'textarea[aria-label="Message to agent"]',
+      )!;
+      expect(textareaWhileLoading).toBe(textarea);
+      expect(
+        host.querySelector<HTMLElement>('[data-testid="composer-footer"]')?.dataset
+          .centered,
+      ).toBe("false");
+
+      // Move focus to sidebar search before snapshot arrives -> late snapshot must not steal focus
       host
         .querySelector<HTMLButtonElement>('[data-testid="sidebar-search-btn"]')!
         .click();
@@ -273,15 +263,18 @@ describe("Shell panel reset, creation focus, scrollbar alignment, and swipe gest
       searchInput.focus();
       expect(document.activeElement).toBe(searchInput);
 
-      deliverSnapshot(stores, secondSession);
+      deliverSnapshot(stores, firstSession);
       await flushAll();
+      expect(
+        host.querySelector<HTMLTextAreaElement>('textarea[aria-label="Message to agent"]'),
+      ).toBe(textarea);
       expect(document.activeElement).toBe(searchInput);
     } finally {
       unmount(component);
     }
   });
 
-  it("avoids double scrollbar reservation on composer and empty regions across classic and overlay scrollbars", async () => {
+  it("avoids double scrollbar reservation on composer regions across classic and overlay scrollbars", async () => {
     const stores = createTestStores();
     const layout = new LayoutStore({
       viewportWidth: 1365,
@@ -298,18 +291,15 @@ describe("Shell panel reset, creation focus, scrollbar alignment, and swipe gest
     try {
       await flushAll();
       const shell = host.querySelector<HTMLElement>('[data-testid="app-shell"]')!;
-      const emptyRegion = host.querySelector<HTMLElement>(
-        '[data-testid="empty-conversation-region"]',
-      )!;
-
-      expect(shell.style.getPropertyValue("--zavod-col-width")).toBe("723px");
-      expect(emptyRegion.classList.contains("zavod-scroll-region")).toBe(true);
-
-      activateSession(stores, []);
-      await flushAll();
       const composerRegion = host.querySelector<HTMLElement>(
         '[data-testid="composer-region"]',
       )!;
+
+      expect(shell.style.getPropertyValue("--zavod-col-width")).toBe("723px");
+      expect(composerRegion.classList.contains("zavod-scroll-region")).toBe(true);
+
+      activateSession(stores, []);
+      await flushAll();
       expect(composerRegion.classList.contains("zavod-scroll-region")).toBe(true);
       expect(shell.style.getPropertyValue("--zavod-col-width")).toBe("723px");
 
@@ -487,6 +477,320 @@ describe("Shell panel reset, creation focus, scrollbar alignment, and swipe gest
       expect(document.body.querySelector('[data-testid="details-sheet"]')).toBeNull();
     } finally {
       unmount(component);
+    }
+  });
+
+  it("opens all four composer/draft popovers with Escape focus return, keeps draft header unclipped, and skips first-send glide on ordinary session switch", async () => {
+    const stores = createTestStores();
+    stores.shell.nodes = {
+      ...stores.shell.nodes,
+      "node-remote": {
+        nodeId: "node-remote",
+        name: "build-box",
+        role: "node",
+        state: "online",
+        nodeEpoch: "epoch-2",
+        capabilities: stores.shell.nodes["node-local"].capabilities,
+      },
+    };
+    const layout = new LayoutStore({ viewportWidth: 1365, storage: null });
+
+    const component = mount(App, {
+      target: host,
+      props: { stores, layout, autoStart: false },
+    });
+
+    try {
+      await flushAll();
+
+      // Draft title button uses 550 weight and avoids negative-margin shrink inside Tooltip wrapper
+      const draftTitleBtn = host.querySelector<HTMLButtonElement>(
+        '[data-testid="draft-title"]',
+      )!;
+      const draftTitleHeading = host.querySelector<HTMLElement>(
+        '[data-testid="new-session-title"]',
+      )!;
+      expect(draftTitleBtn.className).not.toContain("-ml-[9px]");
+      expect(draftTitleHeading.className).toContain("font-[550]");
+
+      // All four popovers open cleanly and restore focus to their trigger on Escape
+      for (const [triggerId, menuId] of [
+        ["draft-node", "draft-node-menu"],
+        ["draft-projects", "draft-projects-menu"],
+        ["composer-access", "composer-access-menu"],
+        ["composer-model", "composer-model-menu"],
+      ] as const) {
+        const trigger = host.querySelector<HTMLButtonElement>(
+          `[data-testid="${triggerId}"]`,
+        )!;
+        expect(trigger).not.toBeNull();
+        trigger.click();
+        await flushAll();
+
+        const menu = document.body.querySelector<HTMLElement>(
+          `[data-testid="${menuId}"]`,
+        )!;
+        expect(menu).not.toBeNull();
+        menu.dispatchEvent(
+          new KeyboardEvent("keydown", { key: "Escape", bubbles: true }),
+        );
+        await flushAll();
+        expect(document.body.querySelector(`[data-testid="${menuId}"]`)).toBeNull();
+        expect(document.activeElement).toBe(trigger);
+      }
+
+      // Ordinary session switch from home draft to an existing session with history
+      // must not trigger the first-send glide or retain interactive launch bar controls
+      const columnEl = host.querySelector<HTMLElement>('[data-testid="composer-column"]')!;
+      const footerEl = host.querySelector<HTMLElement>('[data-testid="composer-footer"]')!;
+      vi.spyOn(columnEl, "getBoundingClientRect").mockImplementation(() => {
+        const top = footerEl.dataset.centered === "true" ? 395 : 783;
+        return {
+          x: 272,
+          y: top,
+          top,
+          bottom: top + 117,
+          left: 272,
+          right: 995,
+          width: 723,
+          height: 117,
+          toJSON: () => ({}),
+        };
+      });
+
+      activateSession(stores, [
+        {
+          seq: 1,
+          sessionId: "sess-1",
+          streamId: "stream-root",
+          turnId: "turn-1",
+          createdAt: "2026-12-06T00:00:00Z",
+          payload: { kind: "turn", status: "completed" },
+        },
+      ]);
+      await flushAll();
+
+      const region = host.querySelector<HTMLElement>('[data-testid="composer-region"]')!;
+      expect(region.dataset.gliding).toBe("false");
+      expect(columnEl.style.transform).toBe("");
+      expect(host.querySelector('[data-testid="draft-launch-bar"]')).toBeNull();
+      expect(host.querySelector('[data-testid="draft-node"]')).toBeNull();
+      expect(host.querySelector('[data-testid="draft-projects"]')).toBeNull();
+    } finally {
+      unmount(component);
+    }
+  });
+
+  it("restores focus to composer after first-send click without stealing external focus", async () => {
+    const created = makeSession({ id: "sess-click-focus", title: "Click focus task" });
+    const stores = createTestStores({
+      createSession: vi.fn<ZavodApi["createSession"]>(async (_nodeId, commandId) => ({
+        commandId,
+        created: true,
+        session: created,
+      })),
+      submitInput: vi.fn<ZavodApi["submitInput"]>(async (_nodeId, _sessionId, commandId) => ({
+        commandId,
+        mode: "send",
+        accepted: true,
+        replayed: false,
+        deliveryAttemptId: "del-1",
+        deliveryState: "delivered",
+        seq: 1,
+      })),
+    });
+    vi.spyOn(stores.ws, "send").mockReturnValue(true);
+    const component = mount(App, {
+      target: host,
+      props: { stores, layout: new LayoutStore({ viewportWidth: 1365, storage: null }), autoStart: false },
+    });
+
+    try {
+      await flushAll();
+      const textarea = host.querySelector<HTMLTextAreaElement>('textarea[aria-label="Message to agent"]')!;
+      textarea.focus();
+      textarea.value = "Prompt via click";
+      textarea.dispatchEvent(new Event("input", { bubbles: true }));
+      await flushAll();
+
+      const sendBtn = host.querySelector<HTMLButtonElement>('button[aria-label="Send message"]')!;
+      sendBtn.focus();
+      sendBtn.click();
+      sendBtn.blur();
+      expect(document.activeElement).toBe(document.body);
+      await flushAll();
+
+      expect(stores.session.activeSessionId).toBe(created.id);
+      expect(document.activeElement).toBe(textarea);
+
+      deliverSnapshot(stores, created);
+      await flushAll();
+      expect(document.activeElement).toBe(textarea);
+      expect(textarea.readOnly).toBe(false);
+    } finally {
+      unmount(component);
+    }
+
+    // Explicit URL reset: previous mount navigated to the created session route
+    window.history.replaceState(null, "", "/");
+
+    type SubmitInputRes = Awaited<ReturnType<ZavodApi["submitInput"]>>;
+    let resolveInput!: (value: SubmitInputRes) => void;
+    const delayed = makeSession({ id: "sess-ext-focus", title: "External focus task" });
+    const extStores = createTestStores({
+      createSession: vi.fn<ZavodApi["createSession"]>(async (_nodeId, commandId) => ({
+        commandId,
+        created: true,
+        session: delayed,
+      })),
+      submitInput: vi.fn<ZavodApi["submitInput"]>(
+        (_nodeId, _sessionId, commandId) =>
+          new Promise<SubmitInputRes>((resolve) => {
+            resolveInput = (val) => resolve({ ...val, commandId });
+          }),
+      ),
+    });
+    vi.spyOn(extStores.ws, "send").mockReturnValue(true);
+    const extComponent = mount(App, {
+      target: host,
+      props: { stores: extStores, layout: new LayoutStore({ viewportWidth: 1365, storage: null }), autoStart: false },
+    });
+
+    try {
+      await flushAll();
+      const textarea = host.querySelector<HTMLTextAreaElement>('textarea[aria-label="Message to agent"]')!;
+      textarea.value = "Prompt with external focus";
+      textarea.dispatchEvent(new Event("input", { bubbles: true }));
+      await flushAll();
+
+      host.querySelector<HTMLButtonElement>('button[aria-label="Send message"]')!.click();
+      await flushAll();
+
+      const externalBtn = host.querySelector<HTMLButtonElement>('[data-testid="sidebar-collapse-btn"]')!;
+      externalBtn.focus();
+      expect(document.activeElement).toBe(externalBtn);
+
+      resolveInput({
+        commandId: "",
+        mode: "send",
+        accepted: true,
+        replayed: false,
+        deliveryAttemptId: "del-ext",
+        deliveryState: "delivered",
+        seq: 1,
+      });
+      await flushAll();
+      deliverSnapshot(extStores, delayed);
+      await flushAll();
+
+      expect(extStores.session.activeSessionId).toBe(delayed.id);
+      expect(document.activeElement).toBe(externalBtn);
+    } finally {
+      unmount(extComponent);
+    }
+  });
+
+  it("hides draft recovery panel during normal first-send and shows error panel on failure", async () => {
+    type CreateSessionRes = Awaited<ReturnType<ZavodApi["createSession"]>>;
+    type SubmitInputRes = Awaited<ReturnType<ZavodApi["submitInput"]>>;
+    let resolveCreate!: (value: CreateSessionRes) => void;
+    let resolveInput!: (value: SubmitInputRes) => void;
+    const created = makeSession({ id: "sess-normal-1", title: "Normal first send" });
+    const stores = createTestStores({
+      createSession: vi.fn<ZavodApi["createSession"]>(
+        (_nodeId, commandId) =>
+          new Promise<CreateSessionRes>((resolve) => {
+            resolveCreate = (val) => resolve({ ...val, commandId });
+          }),
+      ),
+      submitInput: vi.fn<ZavodApi["submitInput"]>(
+        (_nodeId, _sessionId, commandId) =>
+          new Promise<SubmitInputRes>((resolve) => {
+            resolveInput = (val) => resolve({ ...val, commandId });
+          }),
+      ),
+    });
+    vi.spyOn(stores.ws, "send").mockReturnValue(true);
+    const component = mount(App, {
+      target: host,
+      props: { stores, layout: new LayoutStore({ viewportWidth: 1365, storage: null }), autoStart: false },
+    });
+
+    try {
+      await flushAll();
+      const textarea = host.querySelector<HTMLTextAreaElement>('textarea[aria-label="Message to agent"]')!;
+      textarea.value = "Simple message";
+      textarea.dispatchEvent(new Event("input", { bubbles: true }));
+      await flushAll();
+
+      host.querySelector<HTMLButtonElement>('button[aria-label="Send message"]')!.click();
+      await flushAll();
+
+      expect(host.querySelector('[data-testid="draft-attempt-panel"]')).toBeNull();
+      expect(host.querySelector('[data-testid="composer-busy-status"]')?.textContent).toContain(
+        "Создание сессии",
+      );
+      expect(textarea.getAttribute("aria-busy")).toBe("true");
+
+      resolveCreate({ commandId: "", created: true, session: created });
+      await flushAll();
+      expect(host.querySelector('[data-testid="draft-attempt-panel"]')).toBeNull();
+
+      resolveInput({
+        commandId: "",
+        mode: "send",
+        accepted: true,
+        replayed: false,
+        deliveryAttemptId: "del-ok",
+        deliveryState: "delivered",
+        seq: 1,
+      });
+      await flushAll();
+      expect(stores.session.activeSessionId).toBe(created.id);
+      expect(host.querySelector('[data-testid="draft-attempt-panel"]')).toBeNull();
+    } finally {
+      unmount(component);
+    }
+
+    // Explicit URL reset before mounting the failure case on home route
+    window.history.replaceState(null, "", "/");
+
+    const failedStores = createTestStores({
+      createSession: vi.fn<ZavodApi["createSession"]>(async (_nodeId, commandId) => ({
+        commandId,
+        created: true,
+        session: makeSession({ id: "sess-fail-1" }),
+      })),
+      submitInput: vi.fn<ZavodApi["submitInput"]>(async () => {
+        throw new Error("Network down");
+      }),
+    });
+    vi.spyOn(failedStores.ws, "send").mockReturnValue(true);
+    const failedComponent = mount(App, {
+      target: host,
+      props: {
+        stores: failedStores,
+        layout: new LayoutStore({ viewportWidth: 1365, storage: null }),
+        autoStart: false,
+      },
+    });
+
+    try {
+      await flushAll();
+      const textarea = host.querySelector<HTMLTextAreaElement>('textarea[aria-label="Message to agent"]')!;
+      textarea.value = "Will fail";
+      textarea.dispatchEvent(new Event("input", { bubbles: true }));
+      await flushAll();
+
+      host.querySelector<HTMLButtonElement>('button[aria-label="Send message"]')!.click();
+      await flushAll();
+
+      const panel = host.querySelector<HTMLElement>('[data-testid="draft-attempt-panel"]');
+      expect(panel).not.toBeNull();
+      expect(panel?.textContent).toContain("sess-fail-1");
+      expect(failedStores.firstSend.attempt?.issue).not.toBeNull();
+    } finally {
+      unmount(failedComponent);
     }
   });
 });

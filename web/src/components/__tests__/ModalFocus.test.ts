@@ -7,12 +7,10 @@ import {
   activateSession,
   createTestStores,
   flushAll,
-  makeRootStream,
-  makeSession,
 } from "./shellFixtures.js";
 
-type SidebarModalBtn = "sidebar-new-session-btn" | "sidebar-peers-btn";
-type CloseMode = "escape" | "close-btn" | "cancel-btn";
+type SidebarModalBtn = "sidebar-peers-btn";
+type CloseMode = "escape" | "close-btn";
 
 describe("Modal focus retention and restoration across breakpoint transitions", () => {
   let host: HTMLDivElement;
@@ -60,20 +58,13 @@ describe("Modal focus retention and restoration across breakpoint transitions", 
   async function closeDialog(dialog: HTMLElement, mode: CloseMode): Promise<void> {
     if (mode === "escape") {
       dialog.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
-    } else if (mode === "close-btn") {
-      dialog.querySelector<HTMLButtonElement>('button[aria-label="Close"]')!.click();
     } else {
-      Array.from(dialog.querySelectorAll<HTMLButtonElement>("button"))
-        .find((b) => b.textContent?.trim() === "Cancel")!
-        .click();
+      dialog.querySelector<HTMLButtonElement>('button[aria-label="Close"]')!.click();
     }
     await flushAll();
   }
 
   it.each<[SidebarModalBtn, CloseMode]>([
-    ["sidebar-new-session-btn", "escape"],
-    ["sidebar-new-session-btn", "close-btn"],
-    ["sidebar-new-session-btn", "cancel-btn"],
     ["sidebar-peers-btn", "escape"],
     ["sidebar-peers-btn", "close-btn"],
   ])(
@@ -110,7 +101,7 @@ describe("Modal focus retention and restoration across breakpoint transitions", 
       layout.setViewportWidth(390);
       await flushAll();
 
-      const dialog = await openFromNarrowDrawer("sidebar-new-session-btn");
+      const dialog = await openFromNarrowDrawer("sidebar-peers-btn");
       layout.setViewportWidth(1365);
       await flushAll();
       await closeDialog(dialog, "escape");
@@ -124,7 +115,7 @@ describe("Modal focus retention and restoration across breakpoint transitions", 
     }
   });
 
-  it.each<SidebarModalBtn>(["sidebar-new-session-btn", "sidebar-peers-btn"])(
+  it.each<SidebarModalBtn>(["sidebar-peers-btn"])(
     "restores sidebar-open-btn on reverse transition 1365 -> 390 for %s",
     async (btnTestId) => {
       const { layout, component } = setupApp(1365);
@@ -150,49 +141,29 @@ describe("Modal focus retention and restoration across breakpoint transitions", 
     },
   );
 
-  it("focuses the new session composer after creation across 390 -> 1365", async () => {
-    const createdSession = makeSession({ id: "sess-created-wide", title: "Created after widen" });
-    const { stores, layout, component } = setupApp(390, {
-      createSession: vi.fn<ZavodApi["createSession"]>().mockResolvedValue({
-        commandId: "cmd-create-wide",
-        created: true,
-        session: createdSession,
-      }),
-    });
+  it("navigates to home draft and focuses composer when clicking sidebar-new-session-btn from narrow drawer across 390 -> 1365", async () => {
+    const { stores, layout, component } = setupApp(390);
 
     try {
       await flushAll();
-      const dialog = await openFromNarrowDrawer("sidebar-new-session-btn");
+      host.querySelector<HTMLButtonElement>('[data-testid="sidebar-open-btn"]')!.click();
+      await flushAll();
+      document.body
+        .querySelector<HTMLButtonElement>('[data-testid="sidebar-new-session-btn"]')!
+        .click();
+      await flushAll();
+
+      expect(document.body.querySelector('[data-testid="left-drawer"]')).toBeNull();
+      expect(stores.session.activeSessionId).toBeNull();
+      const textarea = host.querySelector<HTMLTextAreaElement>(
+        'textarea[aria-label="Message to agent"]',
+      )!;
+      expect(document.activeElement).toBe(textarea);
+      expect(document.body.querySelector('[role="tooltip"]')).toBeNull();
+
       layout.setViewportWidth(1365);
       await flushAll();
-
-      dialog
-        .querySelector<HTMLFormElement>("form")!
-        .dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
-      await flushAll();
-
-      stores.session.handleFrame({
-        type: "session.snapshot",
-        subId: stores.session.activeSubId!,
-        nodeId: "node-local",
-        sessionId: createdSession.id,
-        nodeEpoch: "epoch-1",
-        seq: 1,
-        state: {
-          session: createdSession,
-          streams: [makeRootStream({ sessionId: createdSession.id })],
-          events: [],
-          queue: [],
-          dialogs: [],
-          projects: [],
-          sandboxRestartRequired: false,
-        },
-      });
-      await flushAll();
-
-      expect(document.activeElement).toBe(
-        host.querySelector<HTMLTextAreaElement>('textarea[aria-label="Message to agent"]'),
-      );
+      expect(document.activeElement).toBe(textarea);
       expect(document.body.querySelector('[role="tooltip"]')).toBeNull();
     } finally {
       unmount(component);
@@ -242,7 +213,7 @@ describe("Modal focus retention and restoration across breakpoint transitions", 
     },
   );
 
-  it.each<SidebarModalBtn>(["sidebar-new-session-btn", "sidebar-peers-btn"])(
+  it.each<SidebarModalBtn>(["sidebar-peers-btn"])(
     "preserves focus when Escape closes %s right before 390 -> 1365 resize",
     async (btnTestId) => {
       const { layout, component } = setupApp(390);

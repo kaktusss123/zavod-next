@@ -114,11 +114,15 @@ describe("Responsive shell interaction and geometry", () => {
     try {
       await flushAll();
 
-      // Empty conversation scroller must not apply justify-center (which clips overflowed top content)
-      const emptyCard = host.querySelector<HTMLElement>(
-        '[data-testid="empty-conversation-column"]',
+      // Home draft scroller must not apply justify-center (which clips overflowed top content)
+      const homeRegion = host.querySelector<HTMLElement>(
+        '[data-testid="composer-region"]',
       )!;
-      expect(emptyCard.parentElement?.classList.contains("justify-center")).toBe(false);
+      expect(homeRegion.classList.contains("justify-center")).toBe(false);
+      expect(
+        host.querySelector<HTMLElement>('[data-testid="composer-footer"]')?.dataset
+          .centered,
+      ).toBe("true");
 
       // Phone sidebar header omits ZAVOD wordmark so connection badge cannot collide with search button
       host
@@ -231,7 +235,7 @@ describe("Responsive shell interaction and geometry", () => {
       expect(document.activeElement).toBe(sidebarOpenBtn);
       expect(document.body.querySelector('[role="tooltip"]')).toBeNull();
 
-      // Open left drawer -> open Create Session modal -> Escape restores sidebar-open-btn
+      // Open left drawer -> click New Session -> drawer closes and focuses unified draft textarea
       sidebarOpenBtn.click();
       await flushAll();
       document.body
@@ -240,14 +244,7 @@ describe("Responsive shell interaction and geometry", () => {
       await flushAll();
 
       expect(document.body.querySelector('[data-testid="left-drawer"]')).toBeNull();
-      const createDialog = document.body.querySelector<HTMLElement>('[role="dialog"]')!;
-      expect(createDialog).not.toBeNull();
-      createDialog.dispatchEvent(
-        new KeyboardEvent("keydown", { key: "Escape", bubbles: true }),
-      );
-      await flushAll();
-      expect(document.body.querySelector('[role="dialog"]')).toBeNull();
-      expect(document.activeElement).toBe(sidebarOpenBtn);
+      expect(document.activeElement).toBe(textarea);
       expect(document.body.querySelector('[role="tooltip"]')).toBeNull();
 
       // Open left drawer -> open Peers modal -> Escape closes modal and restores sidebar-open-btn

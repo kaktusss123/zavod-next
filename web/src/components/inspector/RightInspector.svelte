@@ -132,7 +132,7 @@
       data-testid="details-empty-state"
       class="px-3.5 py-4 text-sm leading-relaxed text-text-secondary"
     >
-      Select or start a session to inspect workspace projects, local changes, and subagents.
+      Здесь появятся план, файлы и исполнители новой сессии.
     </div>
   {/if}
 </aside>

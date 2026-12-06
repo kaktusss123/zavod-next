@@ -1,15 +1,19 @@
 <script lang="ts">
+  import { tick } from "svelte";
   import type {
     Capabilities,
     NodeInfo,
     Session,
     SessionSummary,
   } from "../../gen/client.js";
+  import { restoreFocusWithoutTooltip } from "../../lib/focus.js";
   import type { SidebarSignalSummary } from "../../lib/sessionList.js";
   import type { ArchiveStore } from "../../stores/archive.svelte.js";
+  import type { FirstSendStore } from "../../stores/firstSend.svelte.js";
   import type { LayoutStore } from "../../stores/layout.svelte.js";
   import type { SessionStore } from "../../stores/session.svelte.js";
   import SessionHeader from "../feed/SessionHeader.svelte";
+  import Button from "./Button.svelte";
   import Icon from "./Icon.svelte";
   import Tooltip from "./Tooltip.svelte";
 
@@ -18,6 +22,7 @@
     session: Session | null;
     sessionStore: SessionStore;
     archive: ArchiveStore;
+    firstSend?: FirstSendStore;
     summary?: SessionSummary;
     signals: SidebarSignalSummary;
     wsConnected: boolean;
@@ -38,6 +43,7 @@
     session,
     sessionStore,
     archive,
+    firstSend,
     summary,
     signals,
     wsConnected,
@@ -52,6 +58,39 @@
     leftToggleEl = $bindable(null),
     rightToggleEl = $bindable(null),
   }: Props = $props();
+
+  let editingDraftTitle = $state(false);
+  let draftTitleInput = $state("");
+  let draftTitleInputEl = $state<HTMLInputElement | null>(null);
+  let draftTitleTriggerEl = $state<HTMLButtonElement | null>(null);
+
+  $effect(() => {
+    if (hasActiveSession || firstSend?.isLaunchLocked) {
+      editingDraftTitle = false;
+    }
+  });
+
+  async function startDraftTitleEdit(): Promise<void> {
+    if (!firstSend || firstSend.isLaunchLocked) return;
+    draftTitleInput = firstSend.draft.title;
+    editingDraftTitle = true;
+    await tick();
+    draftTitleInputEl?.focus();
+    draftTitleInputEl?.select();
+  }
+
+  function saveDraftTitle(): void {
+    if (firstSend && !firstSend.isLaunchLocked) {
+      firstSend.setTitle(draftTitleInput.trim());
+    }
+    editingDraftTitle = false;
+    void tick().then(() => restoreFocusWithoutTooltip(draftTitleTriggerEl));
+  }
+
+  function cancelDraftTitleEdit(): void {
+    editingDraftTitle = false;
+    void tick().then(() => restoreFocusWithoutTooltip(draftTitleTriggerEl));
+  }
 
   const hasOfflineSignal = $derived(
     signals.wsDisconnected || signals.offlineNodeCount > 0,
@@ -194,13 +233,77 @@
             isPhone={layout.isPhone}
           />
         {/key}
-      {:else}
-        <h1
-          data-testid="new-session-title"
-          class="truncate text-[15px] font-medium leading-[21px] text-text-primary"
+      {:else if editingDraftTitle && firstSend}
+        <form
+          onsubmit={(e) => {
+            e.preventDefault();
+            saveDraftTitle();
+          }}
+          class="flex min-w-0 flex-1 items-center gap-1"
         >
-          New session
-        </h1>
+          <input
+            bind:this={draftTitleInputEl}
+            type="text"
+            bind:value={draftTitleInput}
+            placeholder="Новая сессия"
+            aria-label="Название новой сессии"
+            onkeydown={(e) => {
+              if (e.key === "Escape") {
+                e.preventDefault();
+                cancelDraftTitleEdit();
+              }
+            }}
+            class="min-w-0 flex-1 rounded-[7px] border border-accent bg-bg-field px-2 py-1 text-[15px] font-[550] leading-[21px] text-text-primary placeholder:text-text-muted focus:outline-none"
+          />
+          <Button
+            type="submit"
+            variant="primary"
+            size="xs"
+            class="h-7 w-7 shrink-0 px-0!"
+            aria-label="Сохранить название"
+          >
+            <Icon name="check" size={14} />
+          </Button>
+          <Button
+            type="button"
+            variant="ghost"
+            size="xs"
+            class="h-7 w-7 shrink-0 px-0!"
+            aria-label="Отменить редактирование названия"
+            onclick={cancelDraftTitleEdit}
+          >
+            <Icon name="x" size={14} />
+          </Button>
+        </form>
+      {:else}
+        <Tooltip
+          text="Задать название новой сессии"
+          detail={firstSend?.isLaunchLocked
+            ? "Название зафиксировано для текущей попытки"
+            : "Необязательно — можно оставить пустым"}
+          disabled={!firstSend}
+          placement="bottom"
+          class="min-w-0 max-w-full"
+        >
+          <button
+            bind:this={draftTitleTriggerEl}
+            type="button"
+            data-testid="draft-title"
+            disabled={!firstSend || firstSend.isLaunchLocked}
+            onclick={() => void startDraftTitleEdit()}
+            class="inline-flex min-w-0 max-w-full items-center gap-1.5 rounded-[7px] px-[9px] py-[7px] text-left transition-colors hover:bg-bg-hover disabled:cursor-default disabled:hover:bg-transparent cursor-pointer"
+          >
+            <h1
+              data-testid="new-session-title"
+              class="truncate text-[15px] font-[550] leading-[21px] text-text-primary"
+            >
+              {firstSend?.draft.title.trim() || "Новая сессия"}
+            </h1>
+            {#if firstSend && !firstSend.isLaunchLocked}
+              <Icon name="pencil" size={12} class="shrink-0 text-text-faint opacity-70" />
+            {/if}
+          </button>
+        </Tooltip>
       {/if}
     </div>
   </div>

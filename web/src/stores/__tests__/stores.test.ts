@@ -1208,41 +1208,6 @@ describe("ComposerStore idempotency & dialog addressing", () => {
 });
 
 describe("Pilot session recovery", () => {
-  it("preserves the create target, body and key across uncertain and offline responses", async () => {
-    const created = { commandId: "create-1", created: false, session: makeSession("recovered") };
-    const createSession = vi.fn<ZavodApi["createSession"]>()
-      .mockRejectedValueOnce(new ApiError(502, "peer_outcome_uncertain", "Lost result"))
-      .mockRejectedValueOnce(new ApiError(503, "node_offline", "Node is offline"))
-      .mockResolvedValue(created);
-    const generateId = vi.fn(() => "create-1");
-    const composer = new ComposerStore(createMockApi({ createSession }), generateId);
-    const request = { harness: "codex", title: "Original", projectPaths: ["/original"] };
-    await expect(composer.createSession("office", request)).rejects.toMatchObject({
-      code: "peer_outcome_uncertain",
-    });
-
-    expect(composer.creationUncertain).toBe(true);
-    request.title = "Edited";
-    request.projectPaths[0] = "/replaced";
-    expect(composer.createSession("home", request)).toBeNull();
-
-    await expect(composer.retryCreateSession()).rejects.toMatchObject({ code: "node_offline" });
-    expect(composer.creationUncertain).toBe(true);
-    await expect(composer.retryCreateSession()).resolves.toEqual({
-      nodeId: "office",
-      sessionId: "recovered",
-    });
-    expect(composer.pendingCreationNodeId).toBeNull();
-    expect(generateId).toHaveBeenCalledTimes(1);
-    expect(createSession.mock.calls).toEqual(
-      Array.from({ length: 3 }, () => [
-        "office",
-        "create-1",
-        { harness: "codex", title: "Original", projectPaths: ["/original"] },
-      ]),
-    );
-  });
-
   it("finishes loading on an addressed failure and recovers on the original subscription", () => {
     const transport = createFakeTransport();
     const session = new SessionStore(transport);
