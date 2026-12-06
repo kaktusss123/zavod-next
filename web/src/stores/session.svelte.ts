@@ -77,16 +77,19 @@ export class SessionStore {
   private readonly transport: SessionTransport;
   private readonly api?: ZavodApi;
   private readonly generateSubId: () => string;
+  private readonly onSessionNotFound?: (nodeId: string, sessionId: string) => void;
   private history: SessionHistoryAssembly | null = null;
 
   constructor(
     transport: SessionTransport,
     api?: ZavodApi,
     generateSubId: () => string = uuidv7,
+    onSessionNotFound?: (nodeId: string, sessionId: string) => void,
   ) {
     this.transport = transport;
     this.api = api;
     this.generateSubId = generateSubId;
+    this.onSessionNotFound = onSessionNotFound;
   }
 
   rootStream = $derived.by<Stream | null>(() => {
@@ -310,6 +313,7 @@ export class SessionStore {
           this.generation += 1;
           this.resetActiveView();
           this.clearCursor(frame.nodeId, frame.sessionId);
+          this.onSessionNotFound?.(frame.nodeId, frame.sessionId);
         }
         this.setSubscriptionError(frame.code);
         return;

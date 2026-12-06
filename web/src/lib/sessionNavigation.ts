@@ -99,9 +99,6 @@ export class SessionNavigationController {
     isNotFound: boolean,
   ): void {
     if (!this.ready) return;
-    if (isNotFound && activeNodeId && activeSessionId) {
-      this.readingState.clearSession(activeNodeId, activeSessionId);
-    }
     syncSessionHash(activeNodeId, activeSessionId, isNotFound, "replace");
   }
 

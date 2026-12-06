@@ -9,14 +9,6 @@ import {
   ReadingStateStore,
   type ReadingSnapshot,
 } from "../readingState.svelte.js";
-import { SessionStore } from "../session.svelte.js";
-
-function createFakeTransport() {
-  return {
-    status: "connected",
-    send: vi.fn(() => true),
-  };
-}
 
 function makeSnapshot(overrides: Partial<ReadingSnapshot> = {}): ReadingSnapshot {
   return {
@@ -358,9 +350,9 @@ describe("SessionNavigationController", () => {
   });
 
   it("pushes one history entry for deliberate transitions and never duplicates on initial sync, technical updates, or back/forward", () => {
-    const transport = createFakeTransport();
-    const session = new SessionStore(transport);
-    const readingState = new ReadingStateStore();
+    const app = createAppStores();
+    const { session, readingState } = app;
+    vi.spyOn(app.ws, "send").mockReturnValue(true);
     const capturedSessions: Array<string | null> = [];
     readingState.registerCapture(() => {
       capturedSessions.push(
@@ -416,12 +408,23 @@ describe("SessionNavigationController", () => {
       expect(pushSpy).toHaveBeenCalledTimes(2);
       expect(replaceSpy).toHaveBeenCalledTimes(0);
 
-      // Technical not_found error replaces hash without creating a history entry and clears reading state
+      // Authoritative not_found frame clears reading state, and hash sync replaces URL without creating a history entry
       readingState.saveSnapshot(
         { nodeId: "node-1", sessionId: "sess-1", streamId: "stream-root" },
         makeSnapshot(),
       );
-      nav.syncEffect("node-1", "sess-1", true);
+      session.handleFrame({
+        type: "session.subscription_error",
+        subId: session.activeSubId!,
+        nodeId: "node-1",
+        sessionId: "sess-1",
+        code: "not_found",
+      });
+      nav.syncEffect(
+        session.activeNodeId,
+        session.activeSessionId,
+        session.subscriptionError === "not_found",
+      );
       expect(pushSpy).toHaveBeenCalledTimes(2);
       expect(replaceSpy).toHaveBeenCalledTimes(1);
       expect(window.location.hash).toBe("");
@@ -434,6 +437,7 @@ describe("SessionNavigationController", () => {
       ).toBeUndefined();
     } finally {
       unmount();
+      app.destroy();
     }
   });
 });

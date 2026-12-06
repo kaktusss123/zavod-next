@@ -1,0 +1,235 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  createMockApi,
+  makeSession,
+} from "../../components/__tests__/shellFixtures.js";
+import type { FileContent, Schemas, WorkspaceDiff } from "../../gen/client.js";
+import type { ZavodApi } from "../../lib/api.js";
+import { createAppStores, type AppStores } from "../../stores/app.svelte.js";
+import type { ReadingSnapshot } from "../../stores/readingState.svelte.js";
+import { computeTextFingerprint } from "../feedReadingAnchor.js";
+import { SessionNavigationController } from "../sessionNavigation.js";
+import { formatSessionHash } from "../sessionRoute.js";
+
+function makeReadingSnapshot(nodeEpoch = "epoch-1"): ReadingSnapshot {
+  return {
+    followBottom: false,
+    anchor: {
+      turnId: "turn-2",
+      segmentId: "msg-2",
+      blockIndex: 0,
+      blockTag: "P",
+      blockFingerprint: computeTextFingerprint("Anchored text"),
+      offsetPx: 40,
+      withinBlockRatio: 0,
+    },
+    selection: null,
+    focus: null,
+    nodeEpoch,
+    capturedAt: 1000,
+  };
+}
+
+function seedSessionMetadata(
+  app: AppStores,
+  nodeId: string,
+  sessionId: string,
+  tag: string,
+  scopeKey?: string,
+) {
+  const addr = { nodeId, sessionId, streamId: "root" };
+  app.readingState.saveSnapshot(addr, makeReadingSnapshot(`epoch-${tag}`));
+  app.readingState.toggleGroup(addr, "grp-1");
+  app.inspector.setAttachPath(nodeId, sessionId, `/repo/${tag}`);
+  app.inspector.changes.setProjectFilter(nodeId, sessionId, `repo-${tag}`);
+  app.inspector.changes.toggleExpandedPath(nodeId, sessionId, `${tag}.ts`);
+  if (scopeKey) {
+    app.inspector.changes.setScrollTop(nodeId, sessionId, scopeKey, 180);
+  }
+  return addr;
+}
+
+function expectMetadataCleared(
+  app: AppStores,
+  nodeId: string,
+  sessionId: string,
+): void {
+  const addr = { nodeId, sessionId, streamId: "root" };
+  expect(app.readingState.getSnapshot(addr)).toBeUndefined();
+  expect(app.readingState.isGroupExpanded(addr, "grp-1")).toBe(false);
+  expect(app.inspector.getWorkspaceState(nodeId, sessionId)).toEqual({
+    attachPath: "",
+    mutating: false,
+    mutationError: null,
+  });
+  expect(app.inspector.changes.getSessionState(nodeId, sessionId)).toEqual({
+    projectFilter: "",
+    expandedPaths: {},
+    scrollTop: 0,
+    scrollScopeKey: null,
+  });
+}
+
+describe("Authoritative not_found cleanup via SessionStore and hash sync via SessionNavigationController", () => {
+  beforeEach(() => {
+    window.history.replaceState(null, "", "/");
+  });
+
+  afterEach(() => {
+    window.history.replaceState(null, "", "/");
+    vi.restoreAllMocks();
+  });
+
+  it("clears ReadingStateStore and InspectorStore once on verified not_found, drops late responses and captures, preserves sibling nodes, and clears URL hash", async () => {
+    let rejectAttach!: (err: Error) => void;
+    let resolveDiff!: (diff: WorkspaceDiff) => void;
+    let resolveFile!: (file: FileContent) => void;
+
+    const api = createMockApi({
+      attachProject: vi.fn<ZavodApi["attachProject"]>().mockImplementationOnce(
+        () => new Promise((_resolve, reject) => (rejectAttach = reject)),
+      ),
+      getLocalDiff: vi.fn<ZavodApi["getLocalDiff"]>().mockImplementationOnce(
+        () => new Promise((resolve) => (resolveDiff = resolve)),
+      ),
+      readSessionFile: vi.fn<ZavodApi["readSessionFile"]>().mockImplementationOnce(
+        () => new Promise((resolve) => (resolveFile = resolve)),
+      ),
+    });
+    const app = createAppStores({ api });
+    const { session, readingState, inspector } = app;
+    const clearReadingSpy = vi.spyOn(readingState, "clearSessions");
+    const clearInspectorSpy = vi.spyOn(inspector, "clearSessions");
+    const nav = new SessionNavigationController(session, readingState);
+    const unmountNav = nav.mount();
+
+    try {
+      // Deliberately omit shell.snapshot so ShellStore has no record of shared-id.
+      const subId = session.open("node-a", "shared-id");
+      session.handleFrame({
+        type: "session.snapshot",
+        subId,
+        nodeId: "node-a",
+        sessionId: "shared-id",
+        nodeEpoch: "epoch-a",
+        seq: 1,
+        state: {
+          session: makeSession({ id: "shared-id" }),
+          streams: [],
+          events: [],
+          queue: [],
+          dialogs: [],
+          projects: [],
+          sandboxRestartRequired: false,
+        },
+      });
+      nav.syncEffect(session.activeNodeId, session.activeSessionId, false);
+      expect(window.location.hash).toBe(formatSessionHash("node-a", "shared-id"));
+
+      const scopeKey = JSON.stringify(["node-a", "shared-id", "", "[]"]);
+      const scopeA = {
+        nodeId: "node-a",
+        sessionId: "shared-id",
+        openGeneration: session.openGeneration,
+        scopeKey,
+        project: "",
+        revision: session.workspaceRevision,
+      };
+      const addrA = seedSessionMetadata(app, "node-a", "shared-id", "a", scopeKey);
+      const addrB = seedSessionMetadata(app, "node-b", "shared-id", "b");
+
+      const captureSpy = vi.fn(() => {
+        readingState.saveSnapshot(addrA, makeReadingSnapshot("epoch-a"));
+      });
+      const unregisterCapture = readingState.registerCapture(captureSpy, addrA);
+
+      const pendingAttach = inspector.attachProject("node-a", "shared-id");
+      const pendingDiff = inspector.changes.refresh(scopeA);
+      const pendingFile = inspector.openFile("node-a", "shared-id", "a.ts", "/repo/a/a.ts");
+
+      // Negative controls: stale subId, non-not_found error, offline status, WS disconnect.
+      session.handleFrame({
+        type: "session.subscription_error",
+        subId: "stale-sub-id",
+        nodeId: "node-a",
+        sessionId: "shared-id",
+        code: "not_found",
+      });
+      session.handleFrame({
+        type: "session.subscription_error",
+        subId,
+        nodeId: "node-a",
+        sessionId: "shared-id",
+        code: "node_offline",
+      });
+      session.handleFrame({
+        type: "node.status",
+        nodeId: "node-a",
+        state: "offline",
+        nodeEpoch: "epoch-a",
+      });
+      app.ws.disconnect();
+
+      expect(clearReadingSpy).not.toHaveBeenCalled();
+      expect(clearInspectorSpy).not.toHaveBeenCalled();
+      expect(readingState.getSnapshot(addrA)).toBeDefined();
+      expect(inspector.viewer.open).toBe(true);
+
+      // Authoritative not_found clears both stores exactly once; navigation only clears hash.
+      session.handleFrame({
+        type: "session.subscription_error",
+        subId,
+        nodeId: "node-a",
+        sessionId: "shared-id",
+        code: "not_found",
+      });
+      nav.syncEffect(
+        session.activeNodeId,
+        session.activeSessionId,
+        session.subscriptionError === "not_found",
+      );
+
+      expect(clearReadingSpy).toHaveBeenCalledTimes(1);
+      expect(clearInspectorSpy).toHaveBeenCalledTimes(1);
+      expect(window.location.hash).toBe("");
+      expectMetadataCleared(app, "node-a", "shared-id");
+      expect(inspector.viewer.open).toBe(false);
+      expect(inspector.changes.getView(scopeA).data).toBeNull();
+
+      // Leaving the not_found view must not re-save deleted reading state via late capture.
+      nav.navigateToEmpty();
+      expect(captureSpy).not.toHaveBeenCalled();
+      expect(readingState.getSnapshot(addrA)).toBeUndefined();
+
+      // Sibling node-b/shared-id stays untouched.
+      expect(readingState.getSnapshot(addrB)).toBeDefined();
+      expect(readingState.isGroupExpanded(addrB, "grp-1")).toBe(true);
+      expect(inspector.getWorkspaceState("node-b", "shared-id").attachPath).toBe("/repo/b");
+      expect(inspector.changes.getSessionState("node-b", "shared-id").projectFilter).toBe("repo-b");
+
+      // Late HTTP results must not resurrect cleared metadata, diff, or viewer.
+      rejectAttach(new Error("Session deleted"));
+      expect(await pendingAttach).toBe(false);
+      resolveDiff({ files: [] as Schemas["DiffFile"][], truncated: false });
+      await pendingDiff;
+      resolveFile({
+        path: "/repo/a/a.ts",
+        content: "stale",
+        sizeBytes: 5,
+        truncated: false,
+        binary: false,
+      });
+      await pendingFile;
+
+      expectMetadataCleared(app, "node-a", "shared-id");
+      expect(inspector.changes.getView(scopeA).data).toBeNull();
+      expect(inspector.viewer.open).toBe(false);
+      expect(inspector.viewer.file).toBeNull();
+
+      unregisterCapture();
+    } finally {
+      unmountNav();
+      app.destroy();
+    }
+  });
+});
