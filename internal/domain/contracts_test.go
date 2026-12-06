@@ -396,3 +396,36 @@ func (*stubStore) CanReplaceMissingNativeSession(context.Context, string, string
 func (*stubStore) RecordOpenedNativeSession(context.Context, string, domain.SessionStatus, string) (domain.Session, domain.StreamEvent, error) {
 	return domain.Session{}, domain.StreamEvent{}, nil
 }
+
+func TestPickFreeProjectName(t *testing.T) {
+	set := func(names ...string) map[string]struct{} {
+		m := make(map[string]struct{}, len(names))
+		for _, n := range names {
+			m[n] = struct{}{}
+		}
+		return m
+	}
+
+	cases := []struct {
+		name      string
+		preferred string
+		taken     map[string]struct{}
+		reserved  map[string]struct{}
+		want      string
+	}{
+		{name: "free preferred", preferred: "repo", want: "repo"},
+		{name: "preferred taken", preferred: "repo", taken: set("repo"), want: "repo-2"},
+		{name: "skip taken suffix", preferred: "repo", taken: set("repo", "repo-2"), want: "repo-3"},
+		{name: "skip reserved batch suffix", preferred: "repo", taken: set("repo"), reserved: set("repo-2"), want: "repo-3"},
+		{name: "reuse freed base name", preferred: "repo", taken: set("repo-2"), want: "repo"},
+		{name: "reuse freed middle suffix", preferred: "repo", taken: set("repo", "repo-3"), want: "repo-2"},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := domain.PickFreeProjectName(tc.preferred, tc.taken, tc.reserved); got != tc.want {
+				t.Fatalf("PickFreeProjectName(%q) = %q, want %q", tc.preferred, got, tc.want)
+			}
+		})
+	}
+}

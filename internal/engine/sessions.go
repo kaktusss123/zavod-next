@@ -132,36 +132,23 @@ func (e *Engine) resolveCreateProjects(existing []domain.ProjectRef, rawPaths []
 		return existing, nil
 	}
 
-	assignedNames := make(map[string]struct{}, len(existing)+len(newRefs))
-	reservedNames := make(map[string]struct{}, len(existing)+len(newRefs))
+	taken := make(map[string]struct{}, len(existing)+len(newRefs))
+	reserved := make(map[string]struct{}, len(newRefs))
 	for _, p := range existing {
-		assignedNames[p.Name] = struct{}{}
-		reservedNames[p.Name] = struct{}{}
+		taken[p.Name] = struct{}{}
 	}
 	for _, ref := range newRefs {
-		reservedNames[ref.Name] = struct{}{}
+		reserved[ref.Name] = struct{}{}
 	}
 
 	out := make([]domain.ProjectRef, 0, len(existing)+len(newRefs))
 	out = append(out, existing...)
 	for _, ref := range newRefs {
-		if _, taken := assignedNames[ref.Name]; taken {
-			ref.Name = nextFreeProjectName(ref.Name, reservedNames)
-		}
-		assignedNames[ref.Name] = struct{}{}
-		reservedNames[ref.Name] = struct{}{}
+		ref.Name = domain.PickFreeProjectName(ref.Name, taken, reserved)
+		taken[ref.Name] = struct{}{}
 		out = append(out, ref)
 	}
 	return out, nil
-}
-
-func nextFreeProjectName(base string, reserved map[string]struct{}) string {
-	for suffix := 2; ; suffix++ {
-		candidate := fmt.Sprintf("%s-%d", base, suffix)
-		if _, taken := reserved[candidate]; !taken {
-			return candidate
-		}
-	}
 }
 
 func (e *Engine) LookupCreateReceipt(ctx context.Context, commandID string) (string, error) {

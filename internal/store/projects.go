@@ -24,6 +24,19 @@ func (s *Store) AttachProject(
 			return mapSQLiteErr(err, "attach project session lookup")
 		}
 
+		existingRows, err := q.ListSessionProjects(ctx, sessionID)
+		if err != nil {
+			return fmt.Errorf("list session projects on attach: %w", err)
+		}
+		taken := make(map[string]struct{}, len(existingRows))
+		for _, row := range existingRows {
+			if row.CanonicalPath == p.CanonicalPath {
+				return fmt.Errorf("insert session project: %w", domain.ErrConflict)
+			}
+			taken[row.Name] = struct{}{}
+		}
+		p.Name = domain.PickFreeProjectName(p.Name, taken, nil)
+
 		now := s.now()
 		if p.AddedAt.IsZero() {
 			p.AddedAt = now
