@@ -900,4 +900,189 @@ describe("Composer slash commands, mid-token triggers, keyboard rules, single bu
       unmount(component);
     }
   });
+
+  function pressKey(
+    target: EventTarget,
+    key: string,
+    init: KeyboardEventInit = {},
+  ): KeyboardEvent {
+    const ev = new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true, ...init });
+    target.dispatchEvent(ev);
+    return ev;
+  }
+
+  async function setTextAtEnd(textarea: HTMLTextAreaElement, value: string): Promise<void> {
+    textarea.focus();
+    textarea.value = value;
+    textarea.setSelectionRange(value.length, value.length);
+    textarea.dispatchEvent(new Event("input", { bubbles: true }));
+    await flushAll();
+  }
+
+  function setupDisabledAccessPopupApp(overrides: Partial<ZavodApi> = {}) {
+    const createSession = vi.fn<ZavodApi["createSession"]>(async (_n, commandId) => ({
+      commandId,
+      created: true,
+      session: makeSession({ id: "sess-created" }),
+    }));
+    const submitInput = vi.fn<ZavodApi["submitInput"]>(async (_n, _s, commandId, body) => ({
+      commandId,
+      mode: body.mode,
+      accepted: true,
+      replayed: false,
+      deliveryState: "delivered",
+    }));
+    const stores = createTestStores({ createSession, submitInput, ...overrides });
+    stores.shell.nodes["node-local"] = {
+      ...stores.shell.nodes["node-local"],
+      capabilities: [{ ...stores.shell.nodes["node-local"].capabilities[0], permissionModes: [] }],
+    };
+    const layout = new LayoutStore({ viewportWidth: 1365, storage: null });
+    setPointerMedia("desktop");
+    return { stores, layout, createSession, submitInput };
+  }
+
+  it("absorbs Enter on disabled /acc popup in draft mode with attachment while preserving IME, Shift+Enter, exact /access notice, and Tab/Shift+Tab on + menu", async () => {
+    const { stores, layout, createSession, submitInput } = setupDisabledAccessPopupApp();
+    stores.firstSend.setNodeId("node-local");
+    stores.firstSend.addFiles([new File(["draft-body"], "note.txt", { type: "text/plain" })]);
+
+    const component = mount(App, {
+      target: host,
+      props: { stores, layout, autoStart: false },
+    });
+
+    try {
+      await flushAll();
+      const textarea = host.querySelector<HTMLTextAreaElement>(
+        'textarea[aria-label="Message to agent"]',
+      )!;
+      const addBtn = host.querySelector<HTMLButtonElement>('[data-testid="composer-add"]')!;
+      const fileClickSpy = vi
+        .spyOn(host.querySelector<HTMLInputElement>('input[type="file"][multiple]')!, "click")
+        .mockImplementation(() => {});
+
+      // Draft mode with attachment: disabled /access absorbs Enter and repeat Enter without creating session
+      await setTextAtEnd(textarea, "/acc");
+      expect(
+        document.body.querySelector('[data-testid="composer-suggestion-popup"]')?.textContent,
+      ).toContain("/access");
+
+      const enterDraft = pressKey(textarea, "Enter");
+      const repeatDraft = pressKey(textarea, "Enter", { repeat: true });
+      await flushAll();
+      expect(enterDraft.defaultPrevented).toBe(true);
+      expect(repeatDraft.defaultPrevented).toBe(true);
+      expect(createSession).not.toHaveBeenCalled();
+      expect(submitInput).not.toHaveBeenCalled();
+      expect(textarea.value).toBe("/acc");
+      expect(document.body.querySelector('[data-testid="composer-access-menu"]')).toBeNull();
+
+      // IME and Shift+Enter are not swallowed while popup is open
+      expect(pressKey(textarea, "Enter", { isComposing: true }).defaultPrevented).toBe(false);
+      expect(pressKey(textarea, "Enter", { shiftKey: true }).defaultPrevented).toBe(false);
+
+      // Exact disabled /access still surfaces explicit validation notice without submitting
+      await setTextAtEnd(textarea, "/access");
+      pressKey(textarea, "Enter");
+      await flushAll();
+      expect(createSession).not.toHaveBeenCalled();
+      expect(host.querySelector('[data-testid="draft-validation-alert"]')?.textContent).toContain(
+        "Режимы доступа недоступны",
+      );
+
+      // Shift+Tab from + material popup closes popup without preventing default or opening file picker
+      addBtn.focus();
+      addBtn.click();
+      await flushAll();
+      expect(document.body.querySelector('[data-testid="composer-suggestion-popup"]')).not.toBeNull();
+      const shiftTabAdd = pressKey(addBtn, "Tab", { shiftKey: true });
+      await flushAll();
+      expect(shiftTabAdd.defaultPrevented).toBe(false);
+      expect(fileClickSpy).not.toHaveBeenCalled();
+      expect(document.body.querySelector('[data-testid="composer-suggestion-popup"]')).toBeNull();
+
+      // Plain Tab on + button still activates the enabled file picker item
+      addBtn.click();
+      await flushAll();
+      const tabAdd = pressKey(addBtn, "Tab");
+      await flushAll();
+      expect(tabAdd.defaultPrevented).toBe(true);
+      expect(fileClickSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      unmount(component);
+    }
+  });
+
+  it("absorbs Enter on disabled /acc popup in session mode with attachment while preserving Shift+Tab, unmatched /zzz submit, and touch-phone newline", async () => {
+    const putSessionUpload = vi.fn<ZavodApi["putSessionUpload"]>(
+      async (_n, _s, attachmentId, file) => ({
+        id: attachmentId,
+        name: file.name,
+        relativePath: `uploads/${file.name}`,
+        mimeType: file.type || "text/plain",
+        sizeBytes: file.size,
+        createdAt: "2026-12-06T00:00:00Z",
+      }),
+    );
+    const { stores, layout, submitInput } = setupDisabledAccessPopupApp({ putSessionUpload });
+    activateSession(stores, [], { id: "sess-acc", status: "idle" });
+
+    const component = mount(App, {
+      target: host,
+      props: { stores, layout, autoStart: false },
+    });
+
+    try {
+      await flushAll();
+      await stores.composer.uploadFiles(
+        "node-local",
+        "sess-acc",
+        [new File(["session-body"], "report.txt", { type: "text/plain" })],
+        { supportsDedup: true },
+      );
+      await flushAll();
+      expect(stores.composer.getDraft("node-local", "sess-acc").uploads).toHaveLength(1);
+
+      const textarea = host.querySelector<HTMLTextAreaElement>(
+        'textarea[aria-label="Message to agent"]',
+      )!;
+
+      // Session mode with attached file: /acc with disabled /access absorbs Enter without sending text or attachments
+      await setTextAtEnd(textarea, "/acc");
+      const enterSession = pressKey(textarea, "Enter");
+      await flushAll();
+      expect(enterSession.defaultPrevented).toBe(true);
+      expect(submitInput).not.toHaveBeenCalled();
+      expect(textarea.value).toBe("/acc");
+
+      // Shift+Tab in textarea with open / popup closes popup naturally without selecting
+      const shiftTabTextarea = pressKey(textarea, "Tab", { shiftKey: true });
+      await flushAll();
+      expect(shiftTabTextarea.defaultPrevented).toBe(false);
+      expect(document.body.querySelector('[data-testid="composer-suggestion-popup"]')).toBeNull();
+      expect(textarea.value).toBe("/acc");
+
+      // Empty query /zzz hides popup so desktop Enter submits text and attached file normally
+      await setTextAtEnd(textarea, "/zzz");
+      expect(document.body.querySelector('[data-testid="composer-suggestion-popup"]')).toBeNull();
+      pressKey(textarea, "Enter");
+      await flushAll();
+      expect(submitInput).toHaveBeenCalledTimes(1);
+      expect(submitInput.mock.calls[0][3].text).toBe("/zzz");
+      expect(submitInput.mock.calls[0][3].attachments).toHaveLength(1);
+
+      // Touch phone: Enter with open /acc popup is not prevented (keeps newline) and does not submit
+      setPointerMedia("touchPhone");
+      layout.setViewportWidth(360);
+      await flushAll();
+      await setTextAtEnd(textarea, "/acc");
+      const phoneEnter = pressKey(textarea, "Enter");
+      await flushAll();
+      expect(phoneEnter.defaultPrevented).toBe(false);
+      expect(submitInput).toHaveBeenCalledTimes(1);
+    } finally {
+      unmount(component);
+    }
+  });
 });

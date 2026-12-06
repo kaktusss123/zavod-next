@@ -210,11 +210,12 @@ export class ComposerPopupController {
     options: {
       readonly isTouchPhone: boolean;
       readonly onSelect: (item: ComposerPopupItem) => void;
+      readonly onDisabledEnter?: (item: ComposerPopupItem | undefined) => void;
       readonly buttonEl?: HTMLElement | null;
       readonly textareaEl?: HTMLElement | null;
     },
   ): boolean {
-    if (!this.isOpen(items) || event.isComposing) return false;
+    if (!this.isOpen(items) || event.isComposing || event.keyCode === 229) return false;
     if (event.key === "ArrowDown") {
       event.preventDefault();
       this.moveActive(items, 1);
@@ -233,15 +234,14 @@ export class ComposerPopupController {
       });
       return true;
     }
-    if (
-      event.key === "Tab" ||
-      (event.key === "Enter" &&
-        !options.isTouchPhone &&
-        !event.shiftKey &&
-        !event.ctrlKey &&
-        !event.metaKey &&
-        !event.altKey)
-    ) {
+    if (event.key === "Tab") {
+      if (event.ctrlKey || event.metaKey || event.altKey) {
+        return false;
+      }
+      if (event.shiftKey) {
+        this.close();
+        return false;
+      }
       if (event.repeat) {
         event.preventDefault();
         return true;
@@ -252,6 +252,28 @@ export class ComposerPopupController {
         options.onSelect(selected);
         return true;
       }
+      this.close();
+      return false;
+    }
+    if (
+      event.key === "Enter" &&
+      !options.isTouchPhone &&
+      !event.shiftKey &&
+      !event.ctrlKey &&
+      !event.metaKey &&
+      !event.altKey
+    ) {
+      event.preventDefault();
+      if (event.repeat) {
+        return true;
+      }
+      const selected = items[this.activeIndex];
+      if (selected && !selected.disabled) {
+        options.onSelect(selected);
+      } else {
+        options.onDisabledEnter?.(selected);
+      }
+      return true;
     }
     return false;
   }

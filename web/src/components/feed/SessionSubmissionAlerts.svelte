@@ -182,11 +182,11 @@
     data-testid="session-param-error"
     data-param-field={issue.field}
     data-uncertain={issue.uncertain ? "true" : "false"}
-    class="flex flex-wrap items-center justify-between gap-2 rounded-xl border px-3 py-2 text-xs {issue.uncertain
+    class="flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2 rounded-xl border px-3 py-2 text-xs {issue.uncertain
       ? 'border-status-uncertain/40 bg-status-uncertain-soft text-status-uncertain'
       : 'border-status-danger/35 bg-status-danger-soft text-status-danger'}"
   >
-    <div class="min-w-0 flex-1 space-y-0.5">
+    <div class="min-w-0 flex-1 basis-48 space-y-0.5 break-words [overflow-wrap:anywhere]">
       <div>{PARAM_FIELD_LABELS[issue.field]}: {issue.message}</div>
       <div class="text-[11px] text-text-secondary">
         В настройках: {currentParamValue} · Выбрано: {issue.attemptedValue} ({issue.uncertain
@@ -202,15 +202,20 @@
         </div>
       {/if}
     </div>
-    <div class="flex shrink-0 items-center gap-1.5">
+    <div
+      data-testid="session-param-error-actions"
+      class="zavod-param-alert-actions flex min-w-0 max-w-full flex-wrap items-center gap-1.5"
+    >
       <Tooltip
         disabled={!retryDisabledReason}
         text={retryDisabledReason ?? ""}
         placement="top"
+        class="max-w-full"
       >
         <Button
           variant="secondary"
           size="xs"
+          class="zavod-param-alert-action max-w-full"
           disabled={retryDisabled}
           onclick={() => onRetryParamEdit(issue.field)}
         >
@@ -220,6 +225,7 @@
       <Button
         variant="ghost"
         size="xs"
+        class="zavod-param-alert-action max-w-full"
         onclick={() => onDismissParamEdit(issue.field)}
       >
         Скрыть
@@ -227,3 +233,16 @@
     </div>
   </div>
 {/each}
+
+<style>
+  @media (pointer: coarse), (max-width: 960px) {
+    .zavod-param-alert-actions :global(.zavod-param-alert-action) {
+      height: auto;
+      min-height: 44px;
+      min-width: 44px;
+      padding: 0.5rem 0.75rem;
+      font-size: 0.75rem;
+      white-space: normal;
+    }
+  }
+</style>

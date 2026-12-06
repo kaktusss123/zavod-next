@@ -57,6 +57,7 @@ export function createAppStores(options?: {
       composer.clearSessions(nodeId, removedIds);
       firstSend.clearSessions(nodeId, removedIds);
     } else {
+      composer.sessionParams.clearSessions(nodeId, removedIds);
       firstSend.clearCompletedSessions(nodeId, removedIds);
     }
   }

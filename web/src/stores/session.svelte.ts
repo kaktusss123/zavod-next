@@ -525,11 +525,26 @@ export class SessionStore {
   }
 
   async deleteActiveSession(): Promise<boolean> {
-    const deleted = await this.runActiveRequest(
-      (api, nodeId, sessionId) => api.deleteSession(nodeId, sessionId),
-      () => this.close(),
-    );
-    return deleted !== null;
+    const { api, activeNodeId: nodeId, activeSessionId: sessionId, generation } = this;
+    if (!api || !nodeId || !sessionId) return false;
+    const isCurrent = () =>
+      generation === this.generation &&
+      nodeId === this.activeNodeId &&
+      sessionId === this.activeSessionId;
+    let deleted: Schemas["DeleteSessionResponse"];
+    try {
+      deleted = await api.deleteSession(nodeId, sessionId);
+    } catch (error) {
+      if (!isCurrent()) return false;
+      throw error;
+    }
+    if (deleted.deleted) {
+      this.clearCursor(nodeId, sessionId);
+      this.onSessionNotFound?.(nodeId, sessionId);
+    }
+    if (!isCurrent()) return false;
+    this.close();
+    return true;
   }
 
   inspectWorkspace(): Promise<WorkspaceView | null> {

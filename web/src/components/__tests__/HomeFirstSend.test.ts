@@ -1825,4 +1825,48 @@ describe("Home first-send draft, single textarea continuity, and recovery UI", (
     const menuAfterLaterWs = await openMenu("composer-model", "composer-model-menu");
     expect(menuAfterLaterWs.querySelector('[data-testid="composer-thinking-saved-note"]')).toBeNull();
   });
+
+  it("keeps Retry and Dismiss actions interactive in session param error alert on narrow phone", async () => {
+    const patchSession = vi
+      .fn<ZavodApi["patchSession"]>()
+      .mockRejectedValueOnce(new ApiError(403, "forbidden", "Режим доступа отклонён политикой узла"))
+      .mockRejectedValueOnce(new ApiError(403, "forbidden", "Режим доступа всё ещё отклонён"));
+    const stores = createTestStores({ patchSession });
+    const baseCap = stores.shell.nodes["node-local"].capabilities[0];
+    vi.spyOn(stores.ws, "send").mockReturnValue(true);
+
+    await mountApp(stores, { viewportWidth: 320 });
+    await setLocalCapabilities(stores, [{ ...baseCap, permissionModes: ["on-request", "never"] }]);
+    await deliverSessionSnapshot(stores, makeSession({ id: "sess-phone-alert", permissionMode: "on-request" }));
+
+    const menu = await openMenu("composer-access", "composer-access-menu");
+    menu.querySelector<HTMLButtonElement>('[data-permission-mode="never"]')!.click();
+    await flushAll();
+
+    const alertEl = () => host.querySelector<HTMLElement>('[data-testid="session-param-error"]');
+    const retryBtn = () => findButtonByText(alertEl()!, "Повторить");
+    const dismissBtn = () => findButtonByText(alertEl()!, "Скрыть");
+
+    expect(alertEl()).not.toBeNull();
+    expect(retryBtn().disabled).toBe(false);
+    expect(dismissBtn().disabled).toBe(false);
+
+    // Capability loss disables Retry with explanation while Dismiss stays interactive
+    await setLocalCapabilities(stores, [{ ...baseCap, permissionModes: ["on-request"] }]);
+    expect(retryBtn().disabled).toBe(true);
+    expect(alertEl()?.querySelector('[data-testid="session-param-retry-reason"]')).not.toBeNull();
+    expect(dismissBtn().disabled).toBe(false);
+
+    // Restoring capability re-enables Retry; both Retry and Dismiss work cleanly on phone
+    await setLocalCapabilities(stores, [{ ...baseCap, permissionModes: ["on-request", "never"] }]);
+    expect(retryBtn().disabled).toBe(false);
+    retryBtn().click();
+    await flushAll();
+    expect(patchSession).toHaveBeenCalledTimes(2);
+    expect(alertEl()).not.toBeNull();
+
+    dismissBtn().click();
+    await flushAll();
+    expect(alertEl()).toBeNull();
+  });
 });

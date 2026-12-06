@@ -1,10 +1,17 @@
 import { describe, expect, it, vi } from "vitest";
-import { createApiClient, type Capabilities, type Session, type StreamEvent } from "../../gen/client.js";
+import {
+  createApiClient,
+  type Capabilities,
+  type Session,
+  type SessionSummary,
+  type StreamEvent,
+} from "../../gen/client.js";
 import { ApiError, createZavodApi, type ZavodApi } from "../../lib/api.js";
 import {
   getFailedEditRetryUnavailableReason,
   SessionParamController,
 } from "../../lib/composerSessionParams.svelte.js";
+import { createAppStores } from "../app.svelte.js";
 import { SessionStore } from "../session.svelte.js";
 
 function makeSession(id: string, overrides: Partial<Session> = {}): Session {
@@ -402,5 +409,157 @@ describe("SessionParamController capability-gated retry", () => {
     await expect(reqAccessB).resolves.toBe(false);
     expect(ctrl.getEntry(targetB).permissionMode.issue).toBeNull();
     expect(ctrl.entries).toEqual({});
+  });
+
+  it("clears background sessionParams and invalidates late PATCH on direct delete, shell.delta, and full shell.snapshot while preserving sibling nodes, drafts, and first-send recovery", async () => {
+    const [pDirect, pDelta, pSnap, pSibling] = [
+      deferred<Session>(),
+      deferred<Session>(),
+      deferred<Session>(),
+      deferred<Session>(),
+    ];
+    const deleteDef = deferred<{ sessionId: string; deleted: boolean }>();
+    const patchSession = vi
+      .fn<ZavodApi["patchSession"]>()
+      .mockReturnValueOnce(pDirect.promise)
+      .mockReturnValueOnce(pDelta.promise)
+      .mockReturnValueOnce(pSnap.promise)
+      .mockReturnValueOnce(pSibling.promise);
+    const deleteSession = vi
+      .fn<ZavodApi["deleteSession"]>()
+      .mockReturnValueOnce(deleteDef.promise);
+    const createSession = vi.fn<ZavodApi["createSession"]>(async (_n, commandId) => ({
+      commandId,
+      created: true,
+      session: makeSession("sess-delta"),
+    }));
+    const submitInput = vi
+      .fn<ZavodApi["submitInput"]>()
+      .mockRejectedValueOnce(new ApiError(502, "peer_outcome_uncertain", "Lost"));
+
+    const baseApi = createZavodApi(
+      createApiClient({
+        baseUrl: "https://hub.example",
+        fetch: async () => {
+          throw new Error("Unexpected API call");
+        },
+      }),
+    );
+    const app = createAppStores({
+      api: { ...baseApi, patchSession, deleteSession, createSession, submitInput },
+      firstSendStorage: null,
+    });
+    const ctx = { canWrite: true, capabilities: baseCaps, currentModelId: "gpt-5.4" };
+    const makeNode = (nodeId: string, name: string, role: "local" | "node") => ({
+      nodeId,
+      name,
+      role,
+      state: "online" as const,
+      supportsFirstSendRecovery: true,
+      capabilities: [baseCaps],
+    });
+    const summary = (nodeId: string, id: string): SessionSummary => ({
+      id,
+      nodeId,
+      title: id,
+      harness: "pi",
+      status: "idle",
+      queuePaused: false,
+      hasUncertain: false,
+      pendingDialogsCount: 0,
+      queuedCount: 0,
+      createdAt: "2026-01-01T00:00:00Z",
+      updatedAt: "2026-01-01T00:00:00Z",
+    });
+    const entry = (nodeId: string, sessionId: string) =>
+      app.composer.sessionParams.getEntry({ nodeId, sessionId });
+    const startPatch = (
+      nodeId: string,
+      sessionId: string,
+      field: "permissionMode" | "modelId" | "thinkingLevel",
+      value: string,
+    ) => app.composer.sessionParams.patch(app.session, { nodeId, sessionId }, field, value, ctx);
+    const pushSnapshot = (nodeId: string, seq: number, ids: readonly string[]) => {
+      app.shell.handleFrame({
+        type: "shell.snapshot",
+        nodeId,
+        nodeEpoch: "e-a1",
+        seq,
+        items: ids.map((id) => summary(nodeId, id)),
+      });
+    };
+
+    try {
+      app.ws.status = "connected";
+      app.shell.nodes = {
+        "node-A": makeNode("node-A", "A", "local"),
+        "node-B": makeNode("node-B", "B", "node"),
+      };
+
+      // Seed an unfinished home first-send attempt for sess-delta so shell removal must not drop it
+      app.firstSend.acknowledgeStorageUnavailable();
+      app.firstSend.setNodeId("node-A");
+      app.firstSend.setText("Keep recovery safe");
+      expect((await app.firstSend.submit()).kind).toBe("needs_action");
+      expect(app.firstSend.attempt?.sessionId).toBe("sess-delta");
+
+      const reqDirect = startPatch("node-A", "sess-direct", "permissionMode", "never");
+      const reqDelta = startPatch("node-A", "sess-delta", "modelId", "o3");
+      const reqSnap = startPatch("node-A", "sess-snap", "thinkingLevel", "high");
+      const reqSibling = startPatch("node-B", "sess-delta", "modelId", "o3");
+      app.composer.setDraftText("node-A", "sess-delta", "Keep draft on shell removal");
+
+      // First snapshot (no prior cursor), offline status, and stale seq must not clear sessionParams
+      pushSnapshot("node-A", 10, ["sess-delta", "sess-snap"]);
+      expect(entry("node-A", "sess-direct").permissionMode.pending).not.toBeNull();
+      app.shell.handleFrame({ type: "node.status", nodeId: "node-B", state: "offline", nodeEpoch: "e-b1" });
+      pushSnapshot("node-A", 9, []);
+      expect(entry("node-A", "sess-delta").modelId.pending).not.toBeNull();
+      expect(entry("node-B", "sess-delta").modelId.pending).not.toBeNull();
+
+      // 1. Direct deleteActiveSession clears sessionParams even after switching away and drops late PATCH
+      openWithSnapshot(app.session, "node-A", makeSession("sess-direct"));
+      const pendingDelete = app.session.deleteActiveSession();
+      openWithSnapshot(app.session, "node-B", makeSession("sess-delta"), 1, "e-b1");
+      deleteDef.resolve({ sessionId: "sess-direct", deleted: true });
+      await expect(pendingDelete).resolves.toBe(false);
+      expect(app.session.activeNodeId).toBe("node-B");
+      expect(entry("node-A", "sess-direct").permissionMode.pending).toBeNull();
+      pDirect.reject(new ApiError(503, "internal_error", "Late direct"));
+      await expect(reqDirect).resolves.toBe(false);
+      expect(entry("node-A", "sess-direct").permissionMode.issue).toBeNull();
+
+      // 2. shell.delta keeps upserted sess-snap, clears sess-delta sessionParams, and preserves sibling, draft, and recovery
+      app.shell.handleFrame({
+        type: "shell.delta",
+        nodeId: "node-A",
+        nodeEpoch: "e-a1",
+        seq: 11,
+        removedIds: ["sess-delta", "sess-snap"],
+        upserts: [summary("node-A", "sess-snap")],
+      });
+      expect(entry("node-A", "sess-delta").modelId.pending).toBeNull();
+      expect(entry("node-A", "sess-snap").thinkingLevel.pending).not.toBeNull();
+      expect(entry("node-B", "sess-delta").modelId.pending).not.toBeNull();
+      expect(app.composer.getDraft("node-A", "sess-delta").text).toBe("Keep draft on shell removal");
+      expect(app.firstSend.attempt?.sessionId).toBe("sess-delta");
+
+      pDelta.resolve(makeSession("sess-delta", { modelId: "o3" }));
+      await expect(reqDelta).resolves.toBe(false);
+      expect(entry("node-A", "sess-delta").modelId.saved).toBeNull();
+
+      // 3. Disappearance from next full shell.snapshot clears sess-snap and drops late PATCH; sibling resolves cleanly
+      pushSnapshot("node-A", 12, []);
+      expect(entry("node-A", "sess-snap").thinkingLevel.pending).toBeNull();
+      pSnap.reject(new ApiError(403, "forbidden", "Late snap"));
+      await expect(reqSnap).resolves.toBe(false);
+      expect(entry("node-A", "sess-snap").thinkingLevel.issue).toBeNull();
+
+      pSibling.resolve(makeSession("sess-delta", { modelId: "o3" }));
+      await expect(reqSibling).resolves.toBe(true);
+      expect(entry("node-B", "sess-delta").modelId.saved).toMatchObject({ value: "o3" });
+    } finally {
+      app.destroy();
+    }
   });
 });

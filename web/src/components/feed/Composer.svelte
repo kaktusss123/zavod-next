@@ -551,10 +551,18 @@
     }
   }
 
-  function handlePopupNavigationKey(event: KeyboardEvent): boolean {
+  function handlePopupNavigationKey(
+    event: KeyboardEvent,
+    allowExactCommandFallback = false,
+  ): boolean {
     return popup.handleKeydown(event, activePopupItems, {
       isTouchPhone: isTouchPhoneInput(isPhone),
       onSelect: applyPopupItem,
+      onDisabledEnter: allowExactCommandFallback
+        ? () => {
+            if (!executingAction) tryHandleExactAppCommand();
+          }
+        : undefined,
       buttonEl: addButtonEl,
       textareaEl,
     });
@@ -675,7 +683,7 @@
 
   function handleKeydown(event: KeyboardEvent): void {
     if (event.isComposing || isComposing || event.keyCode === 229) return;
-    if (handlePopupNavigationKey(event)) return;
+    if (handlePopupNavigationKey(event, true)) return;
     if (event.key !== "Enter" || event.shiftKey || event.altKey) return;
 
     const touchPhone = isTouchPhoneInput(isPhone);
@@ -905,7 +913,7 @@
               aria-expanded={activePopupOpen && !isCommandPopup ? "true" : "false"}
               aria-controls={activePopupOpen && activePopupItems.length > 0 ? popupListId : undefined}
               onclick={toggleMaterialMenu}
-              onkeydown={handlePopupNavigationKey}
+              onkeydown={(e) => handlePopupNavigationKey(e)}
               aria-label="Добавить материалы"
               class="inline-flex shrink-0 items-center justify-center rounded-full text-text-secondary transition-colors hover:bg-bg-hover hover:text-text-primary disabled:cursor-not-allowed disabled:opacity-45 cursor-pointer {activePopupOpen && !isCommandPopup
                 ? 'bg-bg-hover text-text-primary'

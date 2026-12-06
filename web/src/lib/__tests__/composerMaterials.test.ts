@@ -13,7 +13,9 @@ import {
   matchExactAppCommand,
   removeLeadingCommandToken,
   replaceTextRange,
+  type ComposerPopupItem,
 } from "../composerTriggers.js";
+import { ComposerPopupController } from "../composerPopupController.svelte.js";
 import { resolveComposerActions } from "../composerActions.js";
 
 describe("composerTriggers", () => {
@@ -217,6 +219,136 @@ describe("composerTriggers", () => {
       openedByTrigger: true,
     });
     expect(emptyTrigger).toEqual([]);
+  });
+});
+
+describe("ComposerPopupController keyboard rules", () => {
+  const disabledAccess: ComposerPopupItem = {
+    id: "cmd:access",
+    kind: "command",
+    commandId: "access",
+    icon: "shield",
+    label: "/access — Режим доступа",
+    disabled: true,
+    disabledReason: "Режимы доступа недоступны",
+  };
+  const enabledFile: ComposerPopupItem = {
+    id: "action:local-file",
+    kind: "local-file",
+    icon: "paperclip",
+    label: "Выбрать файл с устройства…",
+  };
+
+  function makeKey(
+    key: string,
+    init: KeyboardEventInit & { keyCode?: number } = {},
+  ): KeyboardEvent {
+    const ev = new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true, ...init });
+    if (init.keyCode !== undefined) {
+      Object.defineProperty(ev, "keyCode", { value: init.keyCode });
+    }
+    return ev;
+  }
+
+  it("absorbs desktop Enter and repeat on disabled or empty open popups while preserving IME, Shift+Enter, phone, and empty trigger", () => {
+    const ctrl = new ComposerPopupController(["@", "/"]);
+    ctrl.source = "trigger";
+    ctrl.triggerMatch = { trigger: "/", start: 0, end: 4, query: "acc" };
+    const onSelect = vi.fn();
+    const onDisabledEnter = vi.fn();
+
+    // Disabled item absorbs Enter without selecting and invokes optional exact-command fallback
+    const enterDisabled = makeKey("Enter");
+    expect(
+      ctrl.handleKeydown(enterDisabled, [disabledAccess], {
+        isTouchPhone: false,
+        onSelect,
+        onDisabledEnter,
+      }),
+    ).toBe(true);
+    expect(enterDisabled.defaultPrevented).toBe(true);
+    expect(onSelect).not.toHaveBeenCalled();
+    expect(onDisabledEnter).toHaveBeenCalledTimes(1);
+
+    // Repeat Enter absorbs without invoking onSelect or onDisabledEnter
+    const repeatEnter = makeKey("Enter", { repeat: true });
+    expect(
+      ctrl.handleKeydown(repeatEnter, [disabledAccess], {
+        isTouchPhone: false,
+        onSelect,
+        onDisabledEnter,
+      }),
+    ).toBe(true);
+    expect(repeatEnter.defaultPrevented).toBe(true);
+    expect(onSelect).not.toHaveBeenCalled();
+    expect(onDisabledEnter).toHaveBeenCalledTimes(1);
+
+    // IME, keyCode 229, Shift+Enter, and touch phone Enter are never intercepted
+    for (const ev of [
+      makeKey("Enter", { isComposing: true }),
+      makeKey("Enter", { keyCode: 229 }),
+      makeKey("Enter", { shiftKey: true }),
+    ]) {
+      expect(
+        ctrl.handleKeydown(ev, [disabledAccess], { isTouchPhone: false, onSelect }),
+      ).toBe(false);
+      expect(ev.defaultPrevented).toBe(false);
+    }
+    const phoneEnter = makeKey("Enter");
+    expect(
+      ctrl.handleKeydown(phoneEnter, [disabledAccess], { isTouchPhone: true, onSelect }),
+    ).toBe(false);
+    expect(phoneEnter.defaultPrevented).toBe(false);
+
+    // Empty trigger popup is closed -> Enter is not intercepted
+    const emptyTriggerEnter = makeKey("Enter");
+    expect(
+      ctrl.handleKeydown(emptyTriggerEnter, [], { isTouchPhone: false, onSelect }),
+    ).toBe(false);
+
+    // Open button popup with empty items still absorbs Enter
+    ctrl.toggleButton();
+    const emptyButtonEnter = makeKey("Enter");
+    expect(
+      ctrl.handleKeydown(emptyButtonEnter, [], { isTouchPhone: false, onSelect }),
+    ).toBe(true);
+    expect(emptyButtonEnter.defaultPrevented).toBe(true);
+    expect(onSelect).not.toHaveBeenCalled();
+  });
+
+  it("lets Shift+Tab move focus backward naturally without selecting while keeping plain Tab selection", () => {
+    const ctrl = new ComposerPopupController(["@", "/"]);
+    const onSelect = vi.fn();
+
+    ctrl.toggleButton();
+    const shiftTab = makeKey("Tab", { shiftKey: true });
+    expect(
+      ctrl.handleKeydown(shiftTab, [enabledFile], { isTouchPhone: false, onSelect }),
+    ).toBe(false);
+    expect(shiftTab.defaultPrevented).toBe(false);
+    expect(onSelect).not.toHaveBeenCalled();
+    expect(ctrl.source).toBe("closed");
+
+    // Plain Tab selects active enabled item
+    ctrl.toggleButton();
+    const plainTab = makeKey("Tab");
+    expect(
+      ctrl.handleKeydown(plainTab, [enabledFile], { isTouchPhone: false, onSelect }),
+    ).toBe(true);
+    expect(plainTab.defaultPrevented).toBe(true);
+    expect(onSelect).toHaveBeenCalledWith(enabledFile);
+
+    // Plain Tab on disabled-only popup closes without trapping keyboard traversal
+    onSelect.mockClear();
+    ctrl.source = "trigger";
+    ctrl.triggerMatch = { trigger: "/", start: 0, end: 4, query: "acc" };
+    const tabDisabled = makeKey("Tab");
+    expect(
+      ctrl.handleKeydown(tabDisabled, [disabledAccess], { isTouchPhone: false, onSelect }),
+    ).toBe(false);
+    expect(tabDisabled.defaultPrevented).toBe(false);
+    expect(onSelect).not.toHaveBeenCalled();
+    expect(ctrl.source).toBe("closed");
   });
 });
 
