@@ -88,6 +88,51 @@ function setScrollGeometry(
   Object.defineProperty(el, "scrollHeight", { configurable: true, value: scrollHeight });
 }
 
+function makeDomRect(top: number, height: number): DOMRect {
+  return {
+    top,
+    bottom: top + height,
+    left: 0,
+    right: 260,
+    width: 260,
+    height,
+    x: 0,
+    y: top,
+    toJSON: () => ({}),
+  };
+}
+
+function mockListViewportRects(
+  scroller: HTMLElement,
+  viewportTop: number,
+  viewportHeight: number,
+): { restore: () => void } {
+  const origGetRect = HTMLElement.prototype.getBoundingClientRect;
+  const spy = vi
+    .spyOn(HTMLElement.prototype, "getBoundingClientRect")
+    .mockImplementation(function (this: HTMLElement): DOMRect {
+      if (this === scroller) {
+        return makeDomRect(viewportTop, viewportHeight);
+      }
+      if (
+        this.matches('button[data-session-select-btn="true"]') &&
+        scroller.contains(this)
+      ) {
+        const buttons = Array.from(
+          scroller.querySelectorAll<HTMLElement>(
+            'button[data-session-select-btn="true"]',
+          ),
+        );
+        const idx = buttons.indexOf(this);
+        if (idx >= 0) {
+          return makeDomRect(viewportTop + idx * 64 - scroller.scrollTop, 56);
+        }
+      }
+      return origGetRect.call(this);
+    });
+  return { restore: () => spy.mockRestore() };
+}
+
 function scrollTo(el: HTMLElement, top: number): void {
   el.scrollTop = top;
   el.dispatchEvent(new Event("scroll"));
@@ -510,6 +555,125 @@ describe("Sidebar list survival, scroll restoration, and filter focus recovery",
       await flushAll();
       expect(stores.archive.archiveQuery).toBe("");
       expect(document.activeElement).toBe(archiveInput);
+    });
+  });
+
+  it("keeps focus visible and preserves scroll when a focused card or neighbor relocates off-screen in global search or archive", async () => {
+    const stores = createTestStores();
+    const active = Array.from({ length: 38 }, (_, i) =>
+      makeSummary("node-local", `qa-${i + 1}`, {
+        title: `QA active ${i + 1}`,
+        updatedAt: new Date(Date.UTC(2026, 11, 6, 12, 0, 50 - i)).toISOString(),
+      }),
+    );
+    const archived = [
+      ...Array.from({ length: 24 }, (_, i) =>
+        makeSummary("node-local", `arch-day-${i + 1}`, {
+          title: `Archive item ${i + 1}`,
+          archivedAt: new Date(Date.UTC(2026, 11, 6, 11, 0, 50 - i)).toISOString(),
+        }),
+      ),
+      makeSummary("node-local", "qa-arch-1", {
+        title: "QA archived 1",
+        archivedAt: "2026-12-04T02:00:00Z",
+        updatedAt: "2026-12-04T02:00:00Z",
+      }),
+      makeSummary("node-local", "qa-arch-2", {
+        title: "QA archived 2",
+        archivedAt: "2026-12-04T01:00:00Z",
+        updatedAt: "2026-12-04T01:00:00Z",
+      }),
+    ];
+    sendSnapshot(stores, "node-local", [...active, ...archived]);
+
+    await withMountedApp(stores, 1365, async ({ root }) => {
+      const mainList = q<HTMLDivElement>(root, "sidebar-main-list");
+      setScrollGeometry(mainList, 720, 2600);
+      scrollTo(mainList, 320);
+
+      await clickWithFocus(q(root, "sidebar-search-btn"));
+      const globalInput = root.querySelector<HTMLInputElement>(
+        '[data-testid="sidebar-filter-bar"] input',
+      )!;
+      await typeInto(globalInput, "QA");
+      scrollTo(mainList, 1944);
+
+      const mainRects = mockListViewportRects(mainList, 140, 720);
+      const qaArch2Btn = root.querySelector<HTMLButtonElement>(
+        '[data-testid="session-card-node-local-qa-arch-2"] [data-session-select-btn="true"]',
+      )!;
+      qaArch2Btn.focus();
+      expect(document.activeElement).toBe(qaArch2Btn);
+
+      // External restore moves qa-arch-2 to top of active matches (off-screen) -> visible neighbor qa-arch-1 gets focus.
+      sendDelta(stores, "node-local", 2, [
+        makeSummary("node-local", "qa-arch-2", {
+          title: "QA archived 2",
+          updatedAt: "2026-12-06T13:00:00Z",
+        }),
+      ]);
+      await flushAll();
+
+      const qaArch1Btn = root.querySelector<HTMLButtonElement>(
+        '[data-testid="session-card-node-local-qa-arch-1"] [data-session-select-btn="true"]',
+      )!;
+      expect(document.activeElement).toBe(qaArch1Btn);
+      expect(mainList.scrollTop).toBe(1944);
+
+      // External restore moves the last archived match qa-arch-1 to top (off-screen) with no visible neighbor -> global search input.
+      sendDelta(stores, "node-local", 3, [
+        makeSummary("node-local", "qa-arch-1", {
+          title: "QA archived 1",
+          updatedAt: "2026-12-06T13:01:00Z",
+        }),
+      ]);
+      await flushAll();
+
+      expect(document.activeElement).toBe(globalInput);
+      expect(mainList.scrollTop).toBe(1944);
+      mainRects.restore();
+
+      // Clearing global filter restores saved normal main-list scroll position.
+      await clickWithFocus(q(root, "sidebar-filter-clear"));
+      expect(mainList.scrollTop).toBe(320);
+
+      // Archive region: both focused card and its neighbor relocate off-screen -> recovers to visible archive toggle.
+      await clickWithFocus(q(root, "archive-group-toggle"));
+      const archiveScroll = q<HTMLDivElement>(root, "archive-scroll-list");
+      setScrollGeometry(archiveScroll, 300, 1800);
+      scrollTo(archiveScroll, 1340);
+
+      // Move arch-day-24 into an older day group so we have a distinct bottom card with neighbor arch-day-23.
+      sendDelta(stores, "node-local", 4, [
+        makeSummary("node-local", "arch-day-24", {
+          title: "Archive item 24",
+          archivedAt: "2026-12-03T01:00:00Z",
+        }),
+      ]);
+      await flushAll();
+
+      const archiveRects = mockListViewportRects(archiveScroll, 400, 300);
+      const bottomArchiveBtn = root.querySelector<HTMLButtonElement>(
+        '[data-testid="session-card-node-local-arch-day-24"] [data-session-select-btn="true"]',
+      )!;
+      bottomArchiveBtn.focus();
+      expect(document.activeElement).toBe(bottomArchiveBtn);
+
+      sendDelta(stores, "node-local", 5, [
+        makeSummary("node-local", "arch-day-24", {
+          title: "Archive item 24",
+          archivedAt: "2026-12-06T13:05:00Z",
+        }),
+        makeSummary("node-local", "arch-day-23", {
+          title: "Archive item 23",
+          archivedAt: "2026-12-06T13:04:00Z",
+        }),
+      ]);
+      await flushAll();
+
+      expect(document.activeElement).toBe(q(root, "archive-group-toggle"));
+      expect(archiveScroll.scrollTop).toBe(1340);
+      archiveRects.restore();
     });
   });
 });

@@ -32,6 +32,64 @@ function isFocusableControl(el: Element | null): el is HTMLElement {
   return isUsableFocusTarget(el) && !isDisabledControl(el);
 }
 
+function isVisibleInRect(elRect: DOMRect, containerRect: DOMRect): boolean {
+  if (containerRect.height <= 0 || elRect.height <= 0) {
+    return true;
+  }
+  const visibleTop = Math.max(elRect.top, containerRect.top);
+  const visibleBottom = Math.min(elRect.bottom, containerRect.bottom);
+  const visibleHeight = visibleBottom - visibleTop;
+  const minRequired = Math.min(elRect.height, containerRect.height) * 0.5;
+  return visibleHeight >= minRequired;
+}
+
+function isVisibleInScrollContainers(
+  el: HTMLElement,
+  containers: readonly (HTMLElement | null)[],
+): boolean {
+  const elRect = el.getBoundingClientRect();
+  if (elRect.height <= 0) {
+    return true;
+  }
+  for (const container of containers) {
+    if (!container || !container.contains(el)) continue;
+    if (!isVisibleInRect(elRect, container.getBoundingClientRect())) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function getSidebarBodyContainer(
+  sidebarEl: ParentNode | null,
+): HTMLElement | null {
+  return (
+    sidebarEl?.querySelector<HTMLElement>('[data-testid="sidebar-body"]') ??
+    null
+  );
+}
+
+function getListScrollContainers(
+  regionRoot: HTMLElement,
+  region: SidebarFocusRecovery["region"],
+  sidebarBody: HTMLElement | null,
+): HTMLElement[] {
+  const containers: HTMLElement[] = [];
+  const primaryScroller =
+    region === "archive"
+      ? regionRoot.querySelector<HTMLElement>(
+          '[data-testid="archive-scroll-list"]',
+        )
+      : regionRoot;
+  if (primaryScroller) {
+    containers.push(primaryScroller);
+  }
+  if (sidebarBody && sidebarBody !== primaryScroller) {
+    containers.push(sidebarBody);
+  }
+  return containers;
+}
+
 function captureAdjacentCardKeys(card: HTMLElement): string[] {
   const keys: string[] = [];
   const nextSiblingKey =
@@ -112,6 +170,9 @@ export function restoreSidebarFocus(
   recovery: SidebarFocusRecovery,
   targets: SidebarFocusFallbackTargets,
 ): void {
+  const sidebarBody = getSidebarBodyContainer(sidebarEl);
+  const bodyContainers = sidebarBody ? [sidebarBody] : [];
+
   if (sidebarEl) {
     const regionRoot = sidebarEl.querySelector<HTMLElement>(
       recovery.region === "archive"
@@ -119,16 +180,27 @@ export function restoreSidebarFocus(
         : '[data-testid="sidebar-main-list"]',
     );
     if (regionRoot) {
+      const listScrollContainers = getListScrollContainers(
+        regionRoot,
+        recovery.region,
+        sidebarBody,
+      );
       if (!recovery.preferNeighbor && recovery.cardKey) {
         const sameCard = findSessionCardSelectButton(regionRoot, recovery.cardKey);
-        if (sameCard) {
+        if (
+          isFocusableControl(sameCard) &&
+          isVisibleInScrollContainers(sameCard, listScrollContainers)
+        ) {
           restoreFocusWithoutTooltip(sameCard);
           return;
         }
       }
       for (const key of recovery.neighborKeys) {
         const neighbor = findSessionCardSelectButton(regionRoot, key);
-        if (neighbor) {
+        if (
+          isFocusableControl(neighbor) &&
+          isVisibleInScrollContainers(neighbor, listScrollContainers)
+        ) {
           restoreFocusWithoutTooltip(neighbor);
           return;
         }
@@ -145,7 +217,10 @@ export function restoreSidebarFocus(
             ];
         for (const selector of selectors) {
           const el = regionRoot.querySelector<HTMLElement>(selector);
-          if (isFocusableControl(el)) {
+          if (
+            isFocusableControl(el) &&
+            isVisibleInScrollContainers(el, bodyContainers)
+          ) {
             restoreFocusWithoutTooltip(el);
             return;
           }
@@ -155,7 +230,10 @@ export function restoreSidebarFocus(
   }
 
   if (targets.isGlobalFiltering) {
-    if (isFocusableControl(targets.searchInputEl)) {
+    if (
+      isFocusableControl(targets.searchInputEl) &&
+      isVisibleInScrollContainers(targets.searchInputEl, bodyContainers)
+    ) {
       restoreFocusWithoutTooltip(targets.searchInputEl);
       return;
     }
