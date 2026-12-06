@@ -180,8 +180,42 @@ func (q *Queries) GetSessionQueuePaused(ctx context.Context, id string) (int64, 
 	return queue_paused, err
 }
 
+const getSessionResultProjection = `-- name: GetSessionResultProjection :one
+SELECT
+    session_id,
+    active_turn_id,
+    active_turn_first_seq,
+    active_turn_closed,
+    draft_text,
+    draft_streaming,
+    draft_truncated,
+    result_turn_id,
+    result_status,
+    result_text
+FROM session_result_projections
+WHERE session_id = ?
+`
+
+func (q *Queries) GetSessionResultProjection(ctx context.Context, sessionID string) (SessionResultProjection, error) {
+	row := q.db.QueryRowContext(ctx, getSessionResultProjection, sessionID)
+	var i SessionResultProjection
+	err := row.Scan(
+		&i.SessionID,
+		&i.ActiveTurnID,
+		&i.ActiveTurnFirstSeq,
+		&i.ActiveTurnClosed,
+		&i.DraftText,
+		&i.DraftStreaming,
+		&i.DraftTruncated,
+		&i.ResultTurnID,
+		&i.ResultStatus,
+		&i.ResultText,
+	)
+	return i, err
+}
+
 const getShellSession = `-- name: GetShellSession :one
-SELECT id, title, harness, status, queue_paused, archived_at, created_at, updated_at, has_uncertain, pending_dialogs_count, queued_count FROM shell_session_summaries
+SELECT id, title, harness, status, queue_paused, archived_at, created_at, updated_at, has_uncertain, pending_dialogs_count, queued_count, archive_revision, has_live_dialog, has_dispatching, has_queued_message, has_non_runnable_queue, project_count, first_project_name, result_turn_id, result_status, result_text FROM shell_session_summaries
 WHERE id = ?
 `
 
@@ -200,8 +234,43 @@ func (q *Queries) GetShellSession(ctx context.Context, id string) (ShellSessionS
 		&i.HasUncertain,
 		&i.PendingDialogsCount,
 		&i.QueuedCount,
+		&i.ArchiveRevision,
+		&i.HasLiveDialog,
+		&i.HasDispatching,
+		&i.HasQueuedMessage,
+		&i.HasNonRunnableQueue,
+		&i.ProjectCount,
+		&i.FirstProjectName,
+		&i.ResultTurnID,
+		&i.ResultStatus,
+		&i.ResultText,
 	)
 	return i, err
+}
+
+const hasEarlierRootTurnEvent = `-- name: HasEarlierRootTurnEvent :one
+SELECT CAST(
+    CASE WHEN EXISTS (
+        SELECT 1
+        FROM stream_events
+        WHERE stream_id = ?
+          AND turn_id = ?
+          AND seq < ?
+    ) THEN 1 ELSE 0 END
+AS INTEGER) AS has_earlier
+`
+
+type HasEarlierRootTurnEventParams struct {
+	StreamID string
+	TurnID   string
+	Seq      int64
+}
+
+func (q *Queries) HasEarlierRootTurnEvent(ctx context.Context, arg HasEarlierRootTurnEventParams) (int64, error) {
+	row := q.db.QueryRowContext(ctx, hasEarlierRootTurnEvent, arg.StreamID, arg.TurnID, arg.Seq)
+	var has_earlier int64
+	err := row.Scan(&has_earlier)
+	return has_earlier, err
 }
 
 const hasRuntimeLease = `-- name: HasRuntimeLease :one
@@ -215,6 +284,16 @@ func (q *Queries) HasRuntimeLease(ctx context.Context, sessionID string) (int64,
 	var has_lease int64
 	err := row.Scan(&has_lease)
 	return has_lease, err
+}
+
+const initSessionResultProjection = `-- name: InitSessionResultProjection :exec
+INSERT OR IGNORE INTO session_result_projections (session_id)
+VALUES (?)
+`
+
+func (q *Queries) InitSessionResultProjection(ctx context.Context, sessionID string) error {
+	_, err := q.db.ExecContext(ctx, initSessionResultProjection, sessionID)
+	return err
 }
 
 const insertSession = `-- name: InsertSession :exec
@@ -272,6 +351,70 @@ func (q *Queries) InsertSession(ctx context.Context, arg InsertSessionParams) er
 	return err
 }
 
+const listRootResultEventsPage = `-- name: ListRootResultEventsPage :many
+SELECT
+    seq,
+    turn_id,
+    kind,
+    CAST(
+        CASE WHEN kind IN ('message', 'turn') THEN payload_json ELSE '' END
+    AS TEXT) AS payload_json
+FROM stream_events
+WHERE session_id = ?
+  AND stream_id = ?
+  AND seq > ?
+  AND kind IN ('message', 'thinking', 'tool_call', 'turn')
+ORDER BY seq ASC
+LIMIT ?
+`
+
+type ListRootResultEventsPageParams struct {
+	SessionID string
+	StreamID  string
+	Seq       int64
+	Limit     int64
+}
+
+type ListRootResultEventsPageRow struct {
+	Seq         int64
+	TurnID      string
+	Kind        string
+	PayloadJson string
+}
+
+func (q *Queries) ListRootResultEventsPage(ctx context.Context, arg ListRootResultEventsPageParams) ([]ListRootResultEventsPageRow, error) {
+	rows, err := q.db.QueryContext(ctx, listRootResultEventsPage,
+		arg.SessionID,
+		arg.StreamID,
+		arg.Seq,
+		arg.Limit,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListRootResultEventsPageRow{}
+	for rows.Next() {
+		var i ListRootResultEventsPageRow
+		if err := rows.Scan(
+			&i.Seq,
+			&i.TurnID,
+			&i.Kind,
+			&i.PayloadJson,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listRuntimeLeases = `-- name: ListRuntimeLeases :many
 SELECT session_id, launch_attempt_id, pid, pgid, process_identity, started_at
 FROM runtime_leases
@@ -308,8 +451,43 @@ func (q *Queries) ListRuntimeLeases(ctx context.Context) ([]RuntimeLease, error)
 	return items, nil
 }
 
+const listSessionsMissingResultProjection = `-- name: ListSessionsMissingResultProjection :many
+SELECT s.id
+FROM sessions s
+WHERE s.deleted_at IS NULL
+  AND NOT EXISTS (
+      SELECT 1
+      FROM session_result_projections rp
+      WHERE rp.session_id = s.id
+  )
+ORDER BY s.created_at ASC, s.id ASC
+`
+
+func (q *Queries) ListSessionsMissingResultProjection(ctx context.Context) ([]string, error) {
+	rows, err := q.db.QueryContext(ctx, listSessionsMissingResultProjection)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []string{}
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listShellSessions = `-- name: ListShellSessions :many
-SELECT id, title, harness, status, queue_paused, archived_at, created_at, updated_at, has_uncertain, pending_dialogs_count, queued_count FROM shell_session_summaries
+SELECT id, title, harness, status, queue_paused, archived_at, created_at, updated_at, has_uncertain, pending_dialogs_count, queued_count, archive_revision, has_live_dialog, has_dispatching, has_queued_message, has_non_runnable_queue, project_count, first_project_name, result_turn_id, result_status, result_text FROM shell_session_summaries
 ORDER BY updated_at DESC, id ASC
 `
 
@@ -334,6 +512,16 @@ func (q *Queries) ListShellSessions(ctx context.Context) ([]ShellSessionSummary,
 			&i.HasUncertain,
 			&i.PendingDialogsCount,
 			&i.QueuedCount,
+			&i.ArchiveRevision,
+			&i.HasLiveDialog,
+			&i.HasDispatching,
+			&i.HasQueuedMessage,
+			&i.HasNonRunnableQueue,
+			&i.ProjectCount,
+			&i.FirstProjectName,
+			&i.ResultTurnID,
+			&i.ResultStatus,
+			&i.ResultText,
 		); err != nil {
 			return nil, err
 		}
@@ -602,6 +790,63 @@ func (q *Queries) UpsertRuntimeLease(ctx context.Context, arg UpsertRuntimeLease
 		arg.Pgid,
 		arg.ProcessIdentity,
 		arg.StartedAt,
+	)
+	return err
+}
+
+const upsertSessionResultProjection = `-- name: UpsertSessionResultProjection :exec
+INSERT INTO session_result_projections (
+    session_id,
+    active_turn_id,
+    active_turn_first_seq,
+    active_turn_closed,
+    draft_text,
+    draft_streaming,
+    draft_truncated,
+    result_turn_id,
+    result_status,
+    result_text
+) VALUES (
+    ?, ?, ?, ?, ?,
+    ?, ?, ?, ?, ?
+)
+ON CONFLICT(session_id) DO UPDATE SET
+    active_turn_id = excluded.active_turn_id,
+    active_turn_first_seq = excluded.active_turn_first_seq,
+    active_turn_closed = excluded.active_turn_closed,
+    draft_text = excluded.draft_text,
+    draft_streaming = excluded.draft_streaming,
+    draft_truncated = excluded.draft_truncated,
+    result_turn_id = excluded.result_turn_id,
+    result_status = excluded.result_status,
+    result_text = excluded.result_text
+`
+
+type UpsertSessionResultProjectionParams struct {
+	SessionID          string
+	ActiveTurnID       string
+	ActiveTurnFirstSeq int64
+	ActiveTurnClosed   int64
+	DraftText          string
+	DraftStreaming     int64
+	DraftTruncated     int64
+	ResultTurnID       string
+	ResultStatus       string
+	ResultText         string
+}
+
+func (q *Queries) UpsertSessionResultProjection(ctx context.Context, arg UpsertSessionResultProjectionParams) error {
+	_, err := q.db.ExecContext(ctx, upsertSessionResultProjection,
+		arg.SessionID,
+		arg.ActiveTurnID,
+		arg.ActiveTurnFirstSeq,
+		arg.ActiveTurnClosed,
+		arg.DraftText,
+		arg.DraftStreaming,
+		arg.DraftTruncated,
+		arg.ResultTurnID,
+		arg.ResultStatus,
+		arg.ResultText,
 	)
 	return err
 }

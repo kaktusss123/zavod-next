@@ -205,6 +205,10 @@ type SessionSummary struct {
 	PendingDialogsCount int
 	QueuedCount         int
 	ArchivedAt          *time.Time
+	Archive             *ArchivePolicy        `json:",omitempty"`
+	ProjectCount        *int                  `json:",omitempty"`
+	FirstProjectName    *string               `json:",omitempty"`
+	Result              *SessionResultPreview `json:",omitempty"`
 	CreatedAt           time.Time
 	UpdatedAt           time.Time
 }

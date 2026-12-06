@@ -169,3 +169,87 @@ WHERE session_id = ? AND operation = 'create_session' AND target_id = '';
 
 -- name: GetDeletedCreateCommandHash :one
 SELECT body_hash FROM deleted_create_commands WHERE command_id = ?;
+
+-- name: InitSessionResultProjection :exec
+INSERT OR IGNORE INTO session_result_projections (session_id)
+VALUES (?);
+
+-- name: GetSessionResultProjection :one
+SELECT
+    session_id,
+    active_turn_id,
+    active_turn_first_seq,
+    active_turn_closed,
+    draft_text,
+    draft_streaming,
+    draft_truncated,
+    result_turn_id,
+    result_status,
+    result_text
+FROM session_result_projections
+WHERE session_id = ?;
+
+-- name: UpsertSessionResultProjection :exec
+INSERT INTO session_result_projections (
+    session_id,
+    active_turn_id,
+    active_turn_first_seq,
+    active_turn_closed,
+    draft_text,
+    draft_streaming,
+    draft_truncated,
+    result_turn_id,
+    result_status,
+    result_text
+) VALUES (
+    ?, ?, ?, ?, ?,
+    ?, ?, ?, ?, ?
+)
+ON CONFLICT(session_id) DO UPDATE SET
+    active_turn_id = excluded.active_turn_id,
+    active_turn_first_seq = excluded.active_turn_first_seq,
+    active_turn_closed = excluded.active_turn_closed,
+    draft_text = excluded.draft_text,
+    draft_streaming = excluded.draft_streaming,
+    draft_truncated = excluded.draft_truncated,
+    result_turn_id = excluded.result_turn_id,
+    result_status = excluded.result_status,
+    result_text = excluded.result_text;
+
+-- name: HasEarlierRootTurnEvent :one
+SELECT CAST(
+    CASE WHEN EXISTS (
+        SELECT 1
+        FROM stream_events
+        WHERE stream_id = ?
+          AND turn_id = ?
+          AND seq < ?
+    ) THEN 1 ELSE 0 END
+AS INTEGER) AS has_earlier;
+
+-- name: ListRootResultEventsPage :many
+SELECT
+    seq,
+    turn_id,
+    kind,
+    CAST(
+        CASE WHEN kind IN ('message', 'turn') THEN payload_json ELSE '' END
+    AS TEXT) AS payload_json
+FROM stream_events
+WHERE session_id = ?
+  AND stream_id = ?
+  AND seq > ?
+  AND kind IN ('message', 'thinking', 'tool_call', 'turn')
+ORDER BY seq ASC
+LIMIT ?;
+
+-- name: ListSessionsMissingResultProjection :many
+SELECT s.id
+FROM sessions s
+WHERE s.deleted_at IS NULL
+  AND NOT EXISTS (
+      SELECT 1
+      FROM session_result_projections rp
+      WHERE rp.session_id = s.id
+  )
+ORDER BY s.created_at ASC, s.id ASC;

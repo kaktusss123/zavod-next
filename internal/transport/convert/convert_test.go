@@ -173,3 +173,97 @@ func TestStreamEventToAPINormalizesDomainPayloads(t *testing.T) {
 		}
 	}
 }
+
+func TestSessionSummaryToAPIAndLegacyCompatibility(t *testing.T) {
+	now := time.Now().UTC().Truncate(time.Second)
+
+	// 1. Enriched summary with explicit zero projectCount, archive policy, and result preview.
+	zeroProjects := 0
+	enriched := domain.SessionSummary{
+		ID:                  "s-1",
+		NodeID:              "n-1",
+		Title:               "Enriched",
+		Harness:             "pi",
+		Status:              domain.SessionStatusIdle,
+		PendingDialogsCount: 0,
+		QueuedCount:         1,
+		QueuePaused:         true,
+		Archive: &domain.ArchivePolicy{
+			Revision:             42,
+			RequiresConfirmation: true,
+			BlockedBy:            domain.ArchiveBlockReasonDialog,
+		},
+		ProjectCount: &zeroProjects,
+		Result: &domain.SessionResultPreview{
+			TurnID: "turn-9",
+			Status: domain.SessionResultStatusCompleted,
+			Text:   "Done",
+		},
+		CreatedAt: now,
+		UpdatedAt: now,
+	}
+
+	apiSummary := convert.SessionSummaryToAPI(enriched)
+	raw, err := json.Marshal(apiSummary)
+	if err != nil {
+		t.Fatalf("marshal enriched api summary: %v", err)
+	}
+	var obj map[string]any
+	if err := json.Unmarshal(raw, &obj); err != nil {
+		t.Fatalf("unmarshal enriched api summary map: %v", err)
+	}
+	if pc, ok := obj["projectCount"].(float64); !ok || pc != 0 {
+		t.Fatalf("expected explicit projectCount=0 in JSON, got %#v (%s)", obj["projectCount"], raw)
+	}
+	if _, hasFirst := obj["firstProjectName"]; hasFirst {
+		t.Fatalf("expected firstProjectName omitted when nil, got %s", raw)
+	}
+	if apiSummary.Archive == nil || apiSummary.Archive.Revision != 42 || !apiSummary.Archive.RequiresConfirmation ||
+		apiSummary.Archive.BlockedBy == nil || *apiSummary.Archive.BlockedBy != api.ArchiveBlockReasonDialog {
+		t.Fatalf("unexpected api archive policy: %+v", apiSummary.Archive)
+	}
+	if apiSummary.Result == nil || apiSummary.Result.TurnId != "turn-9" ||
+		apiSummary.Result.Status != api.SessionResultStatusCompleted || apiSummary.Result.Text != "Done" {
+		t.Fatalf("unexpected api result preview: %+v", apiSummary.Result)
+	}
+
+	// 2. Legacy / fallback summary omits optional enriched fields completely.
+	legacyJSON := `{"ID":"s-old","NodeID":"n-old","Title":"Legacy","Harness":"codex","Status":"idle"}`
+	var legacyDomain domain.SessionSummary
+	if err := json.Unmarshal([]byte(legacyJSON), &legacyDomain); err != nil {
+		t.Fatalf("unmarshal legacy peer summary: %v", err)
+	}
+	if legacyDomain.Archive != nil || legacyDomain.ProjectCount != nil || legacyDomain.FirstProjectName != nil || legacyDomain.Result != nil {
+		t.Fatalf("legacy peer summary should keep optional fields nil: %+v", legacyDomain)
+	}
+	legacyAPI := convert.SessionSummaryToAPI(legacyDomain)
+	legacyRaw, err := json.Marshal(legacyAPI)
+	if err != nil {
+		t.Fatalf("marshal legacy api summary: %v", err)
+	}
+	var legacyObj map[string]any
+	if err := json.Unmarshal(legacyRaw, &legacyObj); err != nil {
+		t.Fatalf("unmarshal legacy api summary map: %v", err)
+	}
+	for _, key := range []string{"archive", "projectCount", "firstProjectName", "result"} {
+		if _, exists := legacyObj[key]; exists {
+			t.Fatalf("expected %q omitted for legacy/fallback summary, got %s", key, legacyRaw)
+		}
+	}
+
+	// 3. Peer round-trip preserves explicit ProjectCount == 0 and enriched fields.
+	peerRaw, err := json.Marshal(enriched)
+	if err != nil {
+		t.Fatalf("marshal peer summary: %v", err)
+	}
+	var peerRoundTrip domain.SessionSummary
+	if err := json.Unmarshal(peerRaw, &peerRoundTrip); err != nil {
+		t.Fatalf("unmarshal peer summary: %v", err)
+	}
+	if peerRoundTrip.ProjectCount == nil || *peerRoundTrip.ProjectCount != 0 ||
+		peerRoundTrip.Archive == nil || peerRoundTrip.Archive.Revision != 42 ||
+		peerRoundTrip.Archive.BlockedBy != domain.ArchiveBlockReasonDialog ||
+		peerRoundTrip.Result == nil || peerRoundTrip.Result.TurnID != "turn-9" {
+		t.Fatalf("peer round-trip lost enriched fields: %+v", peerRoundTrip)
+	}
+}

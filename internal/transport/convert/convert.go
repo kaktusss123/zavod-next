@@ -15,6 +15,14 @@ func strPtr(s string) *string {
 	return &v
 }
 
+func cloneNonEmptyStrPtr(p *string) *string {
+	if p == nil || *p == "" {
+		return nil
+	}
+	v := *p
+	return &v
+}
+
 func boolPtr(b bool) *bool {
 	if !b {
 		return nil
@@ -115,6 +123,33 @@ func SessionToAPI(s domain.Session) api.Session {
 	}
 }
 
+func ArchivePolicyToAPI(p *domain.ArchivePolicy) *api.ArchivePolicy {
+	if p == nil {
+		return nil
+	}
+	var blockedBy *api.ArchiveBlockReason
+	if p.BlockedBy != "" {
+		b := api.ArchiveBlockReason(p.BlockedBy)
+		blockedBy = &b
+	}
+	return &api.ArchivePolicy{
+		Revision:             p.Revision,
+		RequiresConfirmation: p.RequiresConfirmation,
+		BlockedBy:            blockedBy,
+	}
+}
+
+func SessionResultPreviewToAPI(r *domain.SessionResultPreview) *api.SessionResultPreview {
+	if r == nil {
+		return nil
+	}
+	return &api.SessionResultPreview{
+		TurnId: r.TurnID,
+		Status: api.SessionResultStatus(r.Status),
+		Text:   r.Text,
+	}
+}
+
 func SessionSummaryToAPI(s domain.SessionSummary) api.SessionSummary {
 	return api.SessionSummary{
 		Id:                  s.ID,
@@ -127,6 +162,10 @@ func SessionSummaryToAPI(s domain.SessionSummary) api.SessionSummary {
 		PendingDialogsCount: int32(s.PendingDialogsCount),
 		QueuedCount:         int32(s.QueuedCount),
 		ArchivedAt:          s.ArchivedAt,
+		Archive:             ArchivePolicyToAPI(s.Archive),
+		ProjectCount:        intToInt32Ptr(s.ProjectCount),
+		FirstProjectName:    cloneNonEmptyStrPtr(s.FirstProjectName),
+		Result:              SessionResultPreviewToAPI(s.Result),
 		CreatedAt:           s.CreatedAt,
 		UpdatedAt:           s.UpdatedAt,
 	}

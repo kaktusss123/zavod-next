@@ -138,6 +138,19 @@ type SessionProject struct {
 	AddedAt         string
 }
 
+type SessionResultProjection struct {
+	SessionID          string
+	ActiveTurnID       string
+	ActiveTurnFirstSeq int64
+	ActiveTurnClosed   int64
+	DraftText          string
+	DraftStreaming     int64
+	DraftTruncated     int64
+	ResultTurnID       string
+	ResultStatus       string
+	ResultText         string
+}
+
 type ShellSessionSummary struct {
 	ID                  string
 	Title               string
@@ -150,6 +163,16 @@ type ShellSessionSummary struct {
 	HasUncertain        int64
 	PendingDialogsCount int64
 	QueuedCount         int64
+	ArchiveRevision     int64
+	HasLiveDialog       int64
+	HasDispatching      int64
+	HasQueuedMessage    int64
+	HasNonRunnableQueue int64
+	ProjectCount        int64
+	FirstProjectName    string
+	ResultTurnID        string
+	ResultStatus        string
+	ResultText          string
 }
 
 type Stream struct {

@@ -139,6 +139,10 @@ func Open(ctx context.Context, path string, opts ...Option) (*Store, error) {
 		_ = writerDB.Close()
 		return nil, fmt.Errorf("init node meta: %w", err)
 	}
+	if err := s.backfillSessionResults(ctx); err != nil {
+		_ = writerDB.Close()
+		return nil, fmt.Errorf("backfill session results: %w", err)
+	}
 
 	readerDB, err := sql.Open("sqlite", readerDSN)
 	if err != nil {
@@ -290,7 +294,7 @@ func (s *Store) appendEventTx(
 		return domain.StreamEvent{}, mapSQLiteErr(err, "insert stream event")
 	}
 
-	return domain.StreamEvent{
+	ev := domain.StreamEvent{
 		Seq:         seq,
 		SessionID:   sessionID,
 		StreamID:    resolvedStream,
@@ -298,7 +302,11 @@ func (s *Store) appendEventTx(
 		Kind:        kind,
 		PayloadJSON: raw,
 		CreatedAt:   createdAt.UTC(),
-	}, nil
+	}
+	if err := s.applyResultProjectionTx(ctx, q, ev); err != nil {
+		return domain.StreamEvent{}, err
+	}
+	return ev, nil
 }
 
 func buildDSNs(path string) (writerDSN, readerDSN string, err error) {

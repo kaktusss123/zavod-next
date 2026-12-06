@@ -80,6 +80,9 @@ func (s *Store) CreateSession(ctx context.Context, cmd domain.CreateSessionCmd) 
 		}); err != nil {
 			return mapSQLiteErr(err, "insert root stream")
 		}
+		if err := q.InitSessionResultProjection(ctx, sessionID); err != nil {
+			return mapSQLiteErr(err, "init session result projection")
+		}
 
 		for _, p := range cmd.Projects {
 			addedAt := p.AddedAt
@@ -465,35 +468,5 @@ func sessionFromRow(r db.GetSessionByIDRow) (domain.Session, error) {
 		DeletedAt:              deletedAt,
 		CreatedAt:              createdAt,
 		UpdatedAt:              updatedAt,
-	}, nil
-}
-
-func shellSummaryFromRow(nodeID string, r db.ShellSessionSummary) (domain.SessionSummary, error) {
-	createdAt, err := parseTime(r.CreatedAt)
-	if err != nil {
-		return domain.SessionSummary{}, fmt.Errorf("parse summary created_at: %w", err)
-	}
-	updatedAt, err := parseTime(r.UpdatedAt)
-	if err != nil {
-		return domain.SessionSummary{}, fmt.Errorf("parse summary updated_at: %w", err)
-	}
-	archivedAt, err := nullTimeToPtr(r.ArchivedAt)
-	if err != nil {
-		return domain.SessionSummary{}, fmt.Errorf("parse summary archived_at: %w", err)
-	}
-
-	return domain.SessionSummary{
-		ID:                  r.ID,
-		NodeID:              nodeID,
-		Title:               r.Title,
-		Harness:             r.Harness,
-		Status:              domain.SessionStatus(r.Status),
-		QueuePaused:         r.QueuePaused != 0,
-		HasUncertain:        r.HasUncertain != 0,
-		PendingDialogsCount: int(r.PendingDialogsCount),
-		QueuedCount:         int(r.QueuedCount),
-		ArchivedAt:          archivedAt,
-		CreatedAt:           createdAt,
-		UpdatedAt:           updatedAt,
 	}, nil
 }
