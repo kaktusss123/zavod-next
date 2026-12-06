@@ -1,8 +1,17 @@
 import type { AttachmentRef, Schemas } from "../gen/client.js";
 import { ApiError, type ApiErrorCode, type ZavodApi } from "../lib/api.js";
+import {
+  createUploadingItem,
+  executeSessionFileUpload,
+  executeSessionUploadReconcile,
+  getAcceptedAttachments,
+  hasIncompleteSessionUploads,
+  type SessionUploadItem,
+} from "../lib/sessionUploads.js";
 import { uuidv7 } from "../lib/uuidv7.js";
 
 export type InputMode = Schemas["InputMode"];
+export type { SessionUploadItem, SessionUploadStatus } from "../lib/sessionUploads.js";
 
 export interface PendingSubmission {
   readonly commandId: string;
@@ -14,7 +23,7 @@ export interface PendingSubmission {
 export interface SessionDraft {
   text: string;
   mode: InputMode;
-  attachments: AttachmentRef[];
+  uploads: SessionUploadItem[];
   pendingSubmission: PendingSubmission | null;
   submitting: boolean;
   error: string | null;
@@ -46,11 +55,11 @@ function makeDialogKey(
   return `${nodeId}\u0000${sessionId}\u0000${requestId}`;
 }
 
-function defaultSessionDraft(): SessionDraft {
+export function defaultSessionDraft(): SessionDraft {
   return {
     text: "",
     mode: "send",
-    attachments: [],
+    uploads: [],
     pendingSubmission: null,
     submitting: false,
     error: null,
@@ -152,10 +161,19 @@ export class ComposerStore {
 
   private readonly api: ZavodApi;
   private readonly generateId: () => string;
+  private readonly sessionGenerations: Record<string, number> = Object.create(null);
 
   constructor(api: ZavodApi, generateId: () => string = uuidv7) {
     this.api = api;
     this.generateId = generateId;
+  }
+
+  private getSessionGeneration(key: string): number {
+    return this.sessionGenerations[key] ?? 0;
+  }
+
+  private bumpSessionGeneration(key: string): void {
+    this.sessionGenerations[key] = this.getSessionGeneration(key) + 1;
   }
 
   getDraft(nodeId: string, sessionId: string): SessionDraft {
@@ -183,30 +201,46 @@ export class ComposerStore {
     };
   }
 
-  addAttachment(
-    nodeId: string,
-    sessionId: string,
-    attachment: AttachmentRef,
-  ): void {
+  removeUpload(nodeId: string, sessionId: string, localId: string): void {
     const key = makeSessionKey(nodeId, sessionId);
-    const current = this.sessionDrafts[key] ?? defaultSessionDraft();
+    const current = this.sessionDrafts[key];
+    if (!current) return;
+    const uploads = current.uploads.filter(
+      (u) => u.localId !== localId && u.ref?.id !== localId,
+    );
     this.sessionDrafts[key] = {
       ...current,
-      attachments: [...current.attachments, attachment],
+      uploads,
     };
   }
 
-  removeAttachment(
-    nodeId: string,
-    sessionId: string,
-    attachmentId: string,
-  ): void {
-    const key = makeSessionKey(nodeId, sessionId);
-    const current = this.sessionDrafts[key] ?? defaultSessionDraft();
-    this.sessionDrafts[key] = {
-      ...current,
-      attachments: current.attachments.filter((a) => a.id !== attachmentId),
-    };
+  clearSessions(nodeId: string, removedIds: readonly string[]): void {
+    if (removedIds.length === 0) return;
+    let draftsChanged = false;
+    const nextDrafts = { ...this.sessionDrafts };
+    let dialogsChanged = false;
+    const nextDialogs = { ...this.dialogDrafts };
+    for (const sessionId of removedIds) {
+      const key = makeSessionKey(nodeId, sessionId);
+      this.bumpSessionGeneration(key);
+      if (key in nextDrafts) {
+        delete nextDrafts[key];
+        draftsChanged = true;
+      }
+      const dialogPrefix = `${key}\u0000`;
+      for (const dialogKey of Object.keys(nextDialogs)) {
+        if (dialogKey.startsWith(dialogPrefix)) {
+          delete nextDialogs[dialogKey];
+          dialogsChanged = true;
+        }
+      }
+    }
+    if (draftsChanged) {
+      this.sessionDrafts = nextDrafts;
+    }
+    if (dialogsChanged) {
+      this.dialogDrafts = nextDialogs;
+    }
   }
 
   discardPendingSubmission(nodeId: string, sessionId: string): void {
@@ -222,14 +256,162 @@ export class ComposerStore {
     };
   }
 
-  async uploadAttachment(
+  async uploadFiles(
     nodeId: string,
     sessionId: string,
-    file: File,
-  ): Promise<AttachmentRef> {
-    const ref = await this.api.uploadSessionFile(nodeId, sessionId, file);
-    this.addAttachment(nodeId, sessionId, ref);
-    return ref;
+    files: readonly File[],
+    options: { readonly supportsDedup: boolean },
+  ): Promise<void> {
+    if (files.length === 0) return;
+    const key = makeSessionKey(nodeId, sessionId);
+    const gen = this.getSessionGeneration(key);
+    const created = files.map((file) =>
+      createUploadingItem(this.generateId(), file, options.supportsDedup),
+    );
+    const current = this.sessionDrafts[key] ?? defaultSessionDraft();
+    this.sessionDrafts[key] = {
+      ...current,
+      uploads: [...current.uploads, ...created],
+    };
+
+    for (const item of created) {
+      if (this.getSessionGeneration(key) !== gen) return;
+      await this.runSingleUpload(
+        key,
+        gen,
+        nodeId,
+        sessionId,
+        item.localId,
+        item.supportsDedup,
+        "uploading",
+      );
+    }
+  }
+
+  async reconcileUpload(
+    nodeId: string,
+    sessionId: string,
+    localId: string,
+    nodeSupportsDedup: boolean,
+  ): Promise<void> {
+    const key = makeSessionKey(nodeId, sessionId);
+    const gen = this.getSessionGeneration(key);
+    const item = this.findUpload(key, localId);
+    if (!item || !item.supportsDedup || !nodeSupportsDedup || item.status !== "uncertain" || item.reconciling) {
+      return;
+    }
+    this.patchUpload(key, localId, (u) => ({
+      ...u,
+      reconciling: true,
+      error: null,
+    }));
+    const res = await executeSessionUploadReconcile(this.api, nodeId, sessionId, localId);
+    if (this.getSessionGeneration(key) !== gen) return;
+    this.patchUpload(key, localId, (u) => {
+      if (res.kind === "accepted") {
+        return {
+          ...u,
+          status: "accepted",
+          ref: res.ref,
+          error: null,
+          reconciling: false,
+        };
+      }
+      return {
+        ...u,
+        status: res.kind,
+        error: res.error,
+        reconciling: false,
+      };
+    });
+  }
+
+  async retryUpload(
+    nodeId: string,
+    sessionId: string,
+    localId: string,
+    nodeSupportsDedup: boolean,
+  ): Promise<void> {
+    const key = makeSessionKey(nodeId, sessionId);
+    const gen = this.getSessionGeneration(key);
+    const item = this.findUpload(key, localId);
+    if (!item || !item.file || item.status === "uploading" || item.status === "accepted" || item.reconciling) {
+      return;
+    }
+    if (item.status === "legacy_uncertain" || item.status === "integrity_conflict") {
+      return;
+    }
+    const usePut = item.supportsDedup && nodeSupportsDedup;
+    // Never retry an uncertain upload without idempotent PUT support on the target node.
+    if (item.status === "uncertain" && !usePut) {
+      return;
+    }
+    const prevStatus = item.status;
+    this.patchUpload(key, localId, (u) => ({
+      ...u,
+      status: "uploading",
+      error: null,
+    }));
+    await this.runSingleUpload(key, gen, nodeId, sessionId, localId, usePut, prevStatus);
+  }
+
+  async reuploadAsNew(
+    nodeId: string,
+    sessionId: string,
+    localId: string,
+    nodeSupportsDedup: boolean,
+  ): Promise<void> {
+    const key = makeSessionKey(nodeId, sessionId);
+    const item = this.findUpload(key, localId);
+    if (!item || !item.file || item.status === "uploading" || item.reconciling) return;
+    const file = item.file;
+    this.removeUpload(nodeId, sessionId, localId);
+    await this.uploadFiles(nodeId, sessionId, [file], { supportsDedup: nodeSupportsDedup });
+  }
+
+  private findUpload(key: string, localId: string): SessionUploadItem | undefined {
+    return this.sessionDrafts[key]?.uploads.find((u) => u.localId === localId);
+  }
+
+  private patchUpload(
+    key: string,
+    localId: string,
+    updater: (item: SessionUploadItem) => SessionUploadItem,
+  ): void {
+    const current = this.sessionDrafts[key];
+    if (!current || !current.uploads.some((u) => u.localId === localId)) return;
+    this.sessionDrafts[key] = {
+      ...current,
+      uploads: current.uploads.map((u) => (u.localId === localId ? updater(u) : u)),
+    };
+  }
+
+  private async runSingleUpload(
+    key: string,
+    gen: number,
+    nodeId: string,
+    sessionId: string,
+    localId: string,
+    usePut: boolean,
+    prevStatus: SessionUploadItem["status"],
+  ): Promise<void> {
+    const item = this.findUpload(key, localId);
+    if (!item?.file) return;
+    const outcome = await executeSessionFileUpload(
+      this.api,
+      nodeId,
+      sessionId,
+      localId,
+      item.file,
+      usePut,
+      prevStatus,
+    );
+    if (this.getSessionGeneration(key) !== gen) return;
+    this.patchUpload(key, localId, (u) =>
+      outcome.ok
+        ? { ...u, status: "accepted", ref: outcome.ref, error: null }
+        : { ...u, status: outcome.status, error: outcome.error },
+    );
   }
 
   async submitInput(
@@ -239,13 +421,13 @@ export class ComposerStore {
   ): Promise<Schemas["SubmitInputResponse"] | null> {
     const key = makeSessionKey(nodeId, sessionId);
     const current = this.sessionDrafts[key] ?? defaultSessionDraft();
-    if (current.submitting) {
+    if (current.submitting || hasIncompleteSessionUploads(current.uploads)) {
       return null;
     }
 
     const mode = overrideMode ?? current.mode;
     const text = current.text;
-    const attachments = current.attachments.map((att) => ({ ...att }));
+    const attachments = getAcceptedAttachments(current.uploads).map((att) => ({ ...att }));
 
     if (!text.trim() && attachments.length === 0) {
       return null;
@@ -282,6 +464,7 @@ export class ComposerStore {
     submission: PendingSubmission,
   ): Promise<Schemas["SubmitInputResponse"] | null> {
     const key = makeSessionKey(nodeId, sessionId);
+    const gen = this.getSessionGeneration(key);
     const current = this.getDraft(nodeId, sessionId);
     const wasUncertain = current.outcomeUncertain;
     this.sessionDrafts[key] = {
@@ -301,18 +484,24 @@ export class ComposerStore {
           : {}),
       });
 
-      const latest = this.getDraft(nodeId, sessionId);
-      const draftUnchanged = matchesPendingSubmission(
-        submission,
-        latest.mode,
-        latest.text,
-        latest.attachments,
-      );
+      if (this.getSessionGeneration(key) !== gen || !(key in this.sessionDrafts)) {
+        return res;
+      }
+      const latest = this.sessionDrafts[key];
+      const latestAttachments = getAcceptedAttachments(latest.uploads);
+      const draftUnchanged =
+        !hasIncompleteSessionUploads(latest.uploads) &&
+        matchesPendingSubmission(
+          submission,
+          latest.mode,
+          latest.text,
+          latestAttachments,
+        );
       this.sessionDrafts[key] = {
         ...latest,
         mode: draftUnchanged ? "send" : latest.mode,
         text: draftUnchanged ? "" : latest.text,
-        attachments: draftUnchanged ? [] : latest.attachments,
+        uploads: draftUnchanged ? [] : latest.uploads,
         pendingSubmission: null,
         submitting: false,
         error: null,
@@ -321,10 +510,13 @@ export class ComposerStore {
       };
       return res;
     } catch (err) {
+      if (this.getSessionGeneration(key) !== gen || !(key in this.sessionDrafts)) {
+        return null;
+      }
       const parsed = normalizeError(err);
       const outcomeUncertain = wasUncertain || parsed.isUncertain;
       this.sessionDrafts[key] = {
-        ...this.getDraft(nodeId, sessionId),
+        ...this.sessionDrafts[key],
         pendingSubmission: outcomeUncertain || parsed.code === "node_offline" ? submission : null,
         submitting: false,
         error: parsed.message,
@@ -366,6 +558,8 @@ export class ComposerStore {
     requestId: string,
     answerOverride?: Record<string, unknown>,
   ): Promise<Schemas["RespondDialogResponse"] | null> {
+    const sessionKey = makeSessionKey(nodeId, sessionId);
+    const gen = this.getSessionGeneration(sessionKey);
     const key = makeDialogKey(nodeId, sessionId, requestId);
     const current = this.dialogDrafts[key] ?? defaultDialogDraft();
     if (current.submitting) {
@@ -398,6 +592,7 @@ export class ComposerStore {
         commandId,
         answer,
       );
+      if (this.getSessionGeneration(sessionKey) !== gen) return res;
       this.dialogDrafts[key] = {
         ...this.dialogDrafts[key],
         pendingCommandId: null,
@@ -411,6 +606,7 @@ export class ComposerStore {
       };
       return res;
     } catch (err) {
+      if (this.getSessionGeneration(sessionKey) !== gen) return null;
       const parsed = normalizeError(err);
       const latest = this.dialogDrafts[key] ?? current;
       this.dialogDrafts[key] = {
@@ -432,6 +628,8 @@ export class ComposerStore {
     sessionId: string,
     requestId: string,
   ): Promise<Schemas["RespondDialogResponse"] | null> {
+    const sessionKey = makeSessionKey(nodeId, sessionId);
+    const gen = this.getSessionGeneration(sessionKey);
     const key = makeDialogKey(nodeId, sessionId, requestId);
     const current = this.dialogDrafts[key] ?? defaultDialogDraft();
     if (!current.pendingCommandId || !current.pendingAnswer || current.submitting) {
@@ -458,6 +656,7 @@ export class ComposerStore {
         commandId,
         pendingAnswer,
       );
+      if (this.getSessionGeneration(sessionKey) !== gen) return res;
       this.dialogDrafts[key] = {
         ...this.dialogDrafts[key],
         pendingCommandId: null,
@@ -471,6 +670,7 @@ export class ComposerStore {
       };
       return res;
     } catch (err) {
+      if (this.getSessionGeneration(sessionKey) !== gen) return null;
       const parsed = normalizeError(err);
       const latest = this.dialogDrafts[key] ?? current;
       this.dialogDrafts[key] = {

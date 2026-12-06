@@ -276,14 +276,29 @@ describe("Session rename, disabled touch tooltips, and write availability reason
       )!;
       expect(textarea.placeholder).toContain("Unavailable while resyncing session");
 
-      for (const selector of [
+      const queueBtn = host.querySelector<HTMLButtonElement>(
         'button[aria-label="Queue message"]',
-        'button[aria-label="Attach file"]',
-      ]) {
-        const btn = host.querySelector<HTMLButtonElement>(selector)!;
-        const desc = document.getElementById(btn.getAttribute("aria-describedby")!);
-        expect(desc?.textContent).toContain("Unavailable while resyncing session");
-      }
+      )!;
+      const queueDesc = document.getElementById(queueBtn.getAttribute("aria-describedby")!);
+      expect(queueDesc?.textContent).toContain("Unavailable while resyncing session");
+
+      const addBtn = host.querySelector<HTMLButtonElement>(
+        'button[aria-label="Добавить материалы"]',
+      )!;
+      const addDesc = document.getElementById(addBtn.getAttribute("aria-describedby")!);
+      expect(addDesc?.textContent).toContain("Unavailable while resyncing session");
+
+      addBtn.click();
+      await flushAll();
+      const fileItem = host.querySelector<HTMLButtonElement>(
+        '[data-testid="composer-popup-item"][data-item-kind="local-file"]',
+      )!;
+      expect(fileItem.disabled).toBe(true);
+      expect(fileItem.textContent).toContain("Unavailable while resyncing session");
+      const fileDesc = document.getElementById(fileItem.getAttribute("aria-describedby")!);
+      expect(fileDesc?.textContent).toContain("Unavailable while resyncing session");
+      addBtn.click();
+      await flushAll();
 
       const resumeBtn = Array.from(
         host.querySelectorAll<HTMLButtonElement>("button"),

@@ -1,23 +1,60 @@
 <script lang="ts">
   import { onDestroy, tick } from "svelte";
   import type { Capabilities, NodeInfo, Session } from "../../gen/client.js";
-  import { ApiError } from "../../lib/api.js";
+  import { ApiError, supportsFirstSendRecovery } from "../../lib/api.js";
+  import {
+    buildDraftFilePreviewTarget,
+    buildSessionUploadPreviewTarget,
+    type AttachmentPreviewTarget,
+  } from "../../lib/attachmentPreview.js";
+  import {
+    captureLaunchBarLabels,
+    prefersReducedMotion,
+    startColumnFlipGlide,
+  } from "../../lib/composerGlide.js";
+  import {
+    ComposerPopupController,
+    extractClipboardFiles,
+    FileDropTracker,
+  } from "../../lib/composerPopupController.svelte.js";
+  import {
+    buildMaterialPopupItems,
+    formatBacktickPath,
+    replaceTextRange,
+    type ComposerPopupItem,
+  } from "../../lib/composerTriggers.js";
   import { findContinuationBlocker } from "../../lib/firstSendRecovery.js";
   import {
     validateLaunchDraft,
     type FirstSendActionResult,
+    type FirstSendFile,
   } from "../../lib/firstSendState.js";
-  import type { ComposerStore, InputMode } from "../../stores/composer.svelte.js";
+  import { restoreFocusWithoutTooltip } from "../../lib/focus.js";
+  import {
+    getAcceptedAttachments,
+    getIncompleteUploadsBlocker,
+    hasIncompleteSessionUploads,
+    type SessionUploadItem,
+  } from "../../lib/sessionUploads.js";
+  import {
+    defaultSessionDraft,
+    type ComposerStore,
+    type InputMode,
+  } from "../../stores/composer.svelte.js";
   import type { FirstSendStore } from "../../stores/firstSend.svelte.js";
   import type { SessionStore } from "../../stores/session.svelte.js";
-  import Badge from "../ui/Badge.svelte";
-  import Button from "../ui/Button.svelte";
   import Icon from "../ui/Icon.svelte";
   import Tooltip from "../ui/Tooltip.svelte";
+  import AttachmentPreviewModal from "./AttachmentPreviewModal.svelte";
   import ComposerAccessMenu from "./ComposerAccessMenu.svelte";
   import ComposerModelMenu from "./ComposerModelMenu.svelte";
+  import ComposerPopup from "./ComposerPopup.svelte";
   import DraftLaunchBar from "./DraftLaunchBar.svelte";
   import DraftStatusPanel from "./DraftStatusPanel.svelte";
+  import SessionAttachmentsList from "./SessionAttachmentsList.svelte";
+  import SessionSubmissionAlerts, {
+    type ParamEditIssue,
+  } from "./SessionSubmissionAlerts.svelte";
 
   interface Props {
     mode: "draft" | "session";
@@ -73,25 +110,20 @@
   }: Props = $props();
 
   let fileInputEl = $state<HTMLInputElement | null>(null);
+  let addButtonEl = $state<HTMLButtonElement | null>(null);
   let columnEl = $state<HTMLDivElement | null>(null);
-  let uploading = $state(false);
-  let uploadError = $state<string | null>(null);
   let stopping = $state(false);
   let validationError = $state<string | null>(null);
-  type ParamEditField = "modelId" | "thinkingLevel" | "permissionMode";
-  interface ParamEditIssue {
-    readonly field: ParamEditField;
-    readonly attemptedValue: string;
-    readonly uncertain: boolean;
-    readonly message: string;
-  }
-
   let paramSaving = $state(false);
   let paramSavedNote = $state<string | null>(null);
   let failedParamEdit = $state<ParamEditIssue | null>(null);
   let accessMenuOpen = $state(false);
   let modelMenuOpen = $state(false);
   let projectsMenuOpen = $state(false);
+  const popup = new ComposerPopupController(["@"]);
+  const fileDrop = new FileDropTracker();
+  let previewTarget = $state<AttachmentPreviewTarget | null>(null);
+  let previewTriggerEl: HTMLElement | null = null;
 
   let paramRequestSeq = 0;
   let lastTargetKey = "";
@@ -101,7 +133,6 @@
   let prevColumnTop: number | null = null;
   let pendingFadeLabels: readonly string[] | null = null;
   let fadingLaunchLabels = $state<readonly string[] | null>(null);
-  let glideTimer: ReturnType<typeof setTimeout> | null = null;
   let fadeTimer: ReturnType<typeof setTimeout> | null = null;
   let activeGlideCleanup: (() => void) | null = null;
   const selectionCache: Record<
@@ -115,14 +146,6 @@
       : `${nodeId ?? ""}\u0000${session?.id ?? sessionStore.activeSessionId ?? ""}`,
   );
 
-  function prefersReducedMotion(): boolean {
-    return (
-      typeof window !== "undefined" &&
-      typeof window.matchMedia === "function" &&
-      window.matchMedia("(prefers-reduced-motion: reduce)").matches
-    );
-  }
-
   function clearLaunchBarFade(): void {
     if (fadeTimer) {
       clearTimeout(fadeTimer);
@@ -132,19 +155,15 @@
   }
 
   function clearActiveGlide(): void {
-    if (activeGlideCleanup) {
-      activeGlideCleanup();
-      return;
-    }
-    if (glideTimer) {
-      clearTimeout(glideTimer);
-      glideTimer = null;
-    }
-    if (columnEl) {
+    const cleanup = activeGlideCleanup;
+    activeGlideCleanup = null;
+    if (cleanup) {
+      cleanup();
+    } else if (columnEl) {
       columnEl.style.transition = "";
       columnEl.style.transform = "";
+      onGlideStateChange?.(false);
     }
-    onGlideStateChange?.(false);
   }
 
   onDestroy(() => {
@@ -169,8 +188,6 @@
     const key = targetKey;
     if (key === lastTargetKey) return;
     lastTargetKey = key;
-    uploading = false;
-    uploadError = null;
     stopping = false;
     validationError = null;
     paramSaving = false;
@@ -179,6 +196,9 @@
     accessMenuOpen = false;
     modelMenuOpen = false;
     projectsMenuOpen = false;
+    popup.reset();
+    fileDrop.reset();
+    previewTarget = null;
     paramRequestSeq += 1;
 
     const cached = selectionCache[key];
@@ -214,16 +234,10 @@
     } else if (prevCentered === null) {
       prevColumnTop = null;
     }
-    if (prevMode === "draft" && currentMode !== "draft" && columnEl) {
-      const bar = columnEl.querySelector<HTMLElement>('[data-testid="draft-launch-bar"]');
-      pendingFadeLabels = bar
-        ? Array.from(bar.querySelectorAll("button"))
-            .map((btn) => btn.textContent?.trim() ?? "")
-            .filter(Boolean)
+    pendingFadeLabels =
+      prevMode === "draft" && currentMode !== "draft"
+        ? captureLaunchBarLabels(columnEl)
         : null;
-    } else if (prevMode !== "draft") {
-      pendingFadeLabels = null;
-    }
   });
 
   $effect(() => {
@@ -267,38 +281,8 @@
       columnEl &&
       !prefersReducedMotion()
     ) {
-      const el = columnEl;
-      const toTop = el.getBoundingClientRect().top;
-      const deltaY = fromTop - toTop;
-      if (Math.abs(deltaY) > 1) {
-        clearActiveGlide();
-        onGlideStateChange?.(true);
-        el.style.transition = "none";
-        el.style.transform = `translateY(${deltaY}px)`;
-        void el.offsetHeight;
-        el.style.transition = "transform 440ms cubic-bezier(0.22, 1, 0.36, 1)";
-        el.style.transform = "translateY(0px)";
-        const onTransitionEnd = (event: TransitionEvent): void => {
-          if (event.target !== el || event.propertyName !== "transform") return;
-          clear();
-        };
-        const clear = (): void => {
-          el.style.transition = "";
-          el.style.transform = "";
-          el.removeEventListener("transitionend", onTransitionEnd);
-          if (glideTimer) {
-            clearTimeout(glideTimer);
-            glideTimer = null;
-          }
-          if (activeGlideCleanup === clear) {
-            activeGlideCleanup = null;
-          }
-          onGlideStateChange?.(false);
-        };
-        activeGlideCleanup = clear;
-        el.addEventListener("transitionend", onTransitionEnd);
-        glideTimer = setTimeout(clear, 500);
-      }
+      clearActiveGlide();
+      activeGlideCleanup = startColumnFlipGlide(columnEl, fromTop, onGlideStateChange);
     } else if (wasCentered !== null && wasCentered !== isCentered) {
       clearActiveGlide();
     }
@@ -345,6 +329,12 @@
 
   // --- Session mode state ---
   const sessionReady = $derived(mode === "session" && Boolean(nodeId && session));
+  const sessionNode = $derived(
+    nodeId ? nodes.find((n) => n.nodeId === nodeId) : undefined,
+  );
+  const sessionNodeSupportsDedup = $derived(
+    supportsFirstSendRecovery(sessionNode),
+  );
   const sessionWriteDisabledReason = $derived<string | null>(
     mode === "session"
       ? sessionReady
@@ -356,18 +346,16 @@
     sessionReady && sessionWriteDisabledReason === null,
   );
   const sessionDraft = $derived(
-    nodeId && session
-      ? composer.getDraft(nodeId, session.id)
-      : {
-          text: "",
-          mode: "send" as InputMode,
-          attachments: [],
-          pendingSubmission: null,
-          submitting: false,
-          error: null,
-          errorCode: null,
-          outcomeUncertain: false,
-        },
+    nodeId && session ? composer.getDraft(nodeId, session.id) : defaultSessionDraft(),
+  );
+  const acceptedAttachments = $derived(
+    mode === "session" ? getAcceptedAttachments(sessionDraft.uploads) : [],
+  );
+  const hasIncompleteUploads = $derived(
+    mode === "session" && hasIncompleteSessionUploads(sessionDraft.uploads),
+  );
+  const sessionUploadBlocker = $derived(
+    mode === "session" ? getIncompleteUploadsBlocker(sessionDraft.uploads) : null,
   );
   const supportsSteer = $derived(Boolean(capabilities?.supportsSteer));
   const isBusySession = $derived(
@@ -399,7 +387,8 @@
     canWriteSession &&
       !sessionDraft.submitting &&
       !sessionDraft.outcomeUncertain &&
-      (sessionDraft.text.trim().length > 0 || sessionDraft.attachments.length > 0),
+      !hasIncompleteUploads &&
+      (sessionDraft.text.trim().length > 0 || acceptedAttachments.length > 0),
   );
 
   const sessionSubmitDisabledReason = $derived.by<string | undefined>(() => {
@@ -408,9 +397,10 @@
     if (sessionDraft.outcomeUncertain) {
       return "Resolve or dismiss the uncertain submission first";
     }
+    if (sessionUploadBlocker) return sessionUploadBlocker;
     if (
       sessionDraft.text.trim().length === 0 &&
-      sessionDraft.attachments.length === 0
+      acceptedAttachments.length === 0
     ) {
       return "Enter a message or attach a file";
     }
@@ -421,13 +411,17 @@
 
   const draftDiffersFromPending = $derived.by(() => {
     if (!pending) return false;
-    if (effectiveMode !== pending.mode || sessionDraft.text !== pending.text) {
+    if (
+      hasIncompleteUploads ||
+      effectiveMode !== pending.mode ||
+      sessionDraft.text !== pending.text
+    ) {
       return true;
     }
-    if (sessionDraft.attachments.length !== pending.attachments.length) {
+    if (acceptedAttachments.length !== pending.attachments.length) {
       return true;
     }
-    return sessionDraft.attachments.some(
+    return acceptedAttachments.some(
       (att, idx) => att.id !== pending.attachments[idx]?.id,
     );
   });
@@ -477,7 +471,7 @@
   const attachDisabled = $derived(
     mode === "draft"
       ? firstSend.busy || firstSend.isInputFrozen
-      : !canWriteSession || uploading,
+      : !canWriteSession,
   );
   const attachDisabledReason = $derived<string | undefined>(
     mode === "draft"
@@ -486,9 +480,38 @@
         : firstSend.isInputFrozen
           ? "Ввод зафиксирован для текущей попытки"
           : undefined
-      : (sessionWriteDisabledReason ??
-          (uploading ? "Uploading attachment..." : undefined)),
+      : (sessionWriteDisabledReason ?? undefined),
   );
+
+  const materialProjects = $derived(
+    mode === "draft"
+      ? firstSend.draft.projectPaths.map((path) => ({ path }))
+      : sessionStore.projects.map((p) => ({ path: p.canonicalPath, name: p.name })),
+  );
+  const materialPopupItems = $derived(
+    buildMaterialPopupItems({
+      mode,
+      projects: materialProjects,
+      query: popup.query,
+      canPickFile: !attachDisabled,
+      fileDisabledReason: attachDisabledReason,
+      openedByTrigger: popup.source === "trigger",
+    }),
+  );
+  const materialPopupOpen = $derived(popup.isOpen(materialPopupItems));
+  const materialPopupFooterNote = $derived<string | undefined>(
+    popup.source === "button" && materialProjects.length === 0
+      ? mode === "draft"
+        ? "Проекты не выбраны. Выберите их ниже, чтобы вставлять пути."
+        : "К сессии не прикреплены проекты."
+      : undefined,
+  );
+  const addButtonDisabled = $derived(textareaReadonly && attachDisabled);
+  const popupListId = "composer-material-listbox";
+
+  $effect(() => {
+    popup.syncActiveIndex(materialPopupItems);
+  });
 
   const canSubmit = $derived(
     mode === "draft" ? canSubmitDraft : canSubmitSession,
@@ -539,10 +562,114 @@
       : (sessionWriteDisabledReason ?? undefined),
   );
 
-  function summarizePendingText(text: string): string {
-    const collapsed = text.replace(/\s+/g, " ").trim();
-    if (collapsed.length <= 72) return collapsed;
-    return `${collapsed.slice(0, 69)}...`;
+  function setActiveDraftText(next: string): void {
+    if (mode === "draft") {
+      validationError = null;
+      firstSend.setText(next);
+    } else if (nodeId && session) {
+      composer.setDraftText(nodeId, session.id, next);
+    }
+  }
+
+  function applyPopupItem(item: ComposerPopupItem): void {
+    if (item.disabled) return;
+    const wasTrigger = popup.source === "trigger";
+    const match = popup.triggerMatch;
+    popup.reset();
+
+    if (item.kind === "project-path" && item.value) {
+      if (textareaReadonly) return;
+      const inserted = formatBacktickPath(item.value);
+      const current = textareaValue;
+      const start = wasTrigger && match ? match.start : (textareaEl?.selectionStart ?? current.length);
+      const end = wasTrigger && match ? match.end : (textareaEl?.selectionEnd ?? current.length);
+      const replaced = replaceTextRange(current, start, end, inserted);
+      setActiveDraftText(replaced.text);
+      void tick().then(() => {
+        if (!textareaEl?.isConnected) return;
+        restoreFocusWithoutTooltip(textareaEl);
+        try {
+          textareaEl.setSelectionRange(replaced.cursor, replaced.cursor);
+        } catch {
+          // Ignore selection errors in unsupported environments.
+        }
+        captureTextareaSelection();
+      });
+      return;
+    }
+
+    if (item.kind === "local-file") {
+      if (attachDisabled) return;
+      if (wasTrigger && match && !textareaReadonly) {
+        const replaced = replaceTextRange(textareaValue, match.start, match.end, "");
+        setActiveDraftText(replaced.text);
+        void tick().then(() => {
+          if (!textareaEl?.isConnected) return;
+          try {
+            textareaEl.setSelectionRange(replaced.cursor, replaced.cursor);
+          } catch {
+            // Ignore selection errors.
+          }
+          captureTextareaSelection();
+        });
+      }
+      fileInputEl?.click();
+    }
+  }
+
+  function handlePopupNavigationKey(event: KeyboardEvent): boolean {
+    return popup.handleKeydown(event, materialPopupItems, {
+      isPhone,
+      onSelect: applyPopupItem,
+      buttonEl: addButtonEl,
+      textareaEl,
+    });
+  }
+
+  function toggleMaterialMenu(): void {
+    if (addButtonDisabled) return;
+    if (popup.toggleButton()) {
+      accessMenuOpen = false;
+      modelMenuOpen = false;
+      projectsMenuOpen = false;
+    }
+  }
+
+  function ingestFiles(files: readonly File[]): void {
+    if (files.length === 0 || attachDisabled) return;
+    if (mode === "draft") {
+      firstSend.addFiles(files);
+      validationError = null;
+      return;
+    }
+    if (!nodeId || !session) return;
+    void composer.uploadFiles(nodeId, session.id, files, {
+      supportsDedup: sessionNodeSupportsDedup,
+    });
+  }
+
+  function handlePaste(event: ClipboardEvent): void {
+    const { files, hasPlainText } = extractClipboardFiles(event);
+    if (files.length === 0) return;
+    if (!hasPlainText) event.preventDefault();
+    ingestFiles(files);
+  }
+
+  function openDraftFilePreview(
+    item: FirstSendFile,
+    index: number,
+    triggerEl: HTMLElement | null,
+  ): void {
+    previewTriggerEl = triggerEl;
+    previewTarget = buildDraftFilePreviewTarget(item, index);
+  }
+
+  function openSessionUploadPreview(
+    item: SessionUploadItem,
+    triggerEl: HTMLElement | null,
+  ): void {
+    previewTriggerEl = triggerEl;
+    previewTarget = buildSessionUploadPreviewTarget(item);
   }
 
   function handleFirstSendResult(result: FirstSendActionResult): void {
@@ -665,12 +792,14 @@
   export function openParameterMenu(
     menu: "access" | "model" | "projects",
   ): void {
+    popup.reset();
     accessMenuOpen = menu === "access";
     modelMenuOpen = menu === "model";
     projectsMenuOpen = menu === "projects" && mode === "draft";
   }
 
   function handleKeydown(event: KeyboardEvent): void {
+    if (handlePopupNavigationKey(event)) return;
     if ((event.metaKey || event.ctrlKey) && event.key === "Enter") {
       event.preventDefault();
       if (event.repeat || textareaBusy) return;
@@ -678,42 +807,12 @@
     }
   }
 
-  async function handleFileChange(event: Event): Promise<void> {
+  function handleFileChange(event: Event): void {
     const input = event.currentTarget as HTMLInputElement;
-    const pickedFiles = input.files;
-    if (!pickedFiles || pickedFiles.length === 0) return;
-
-    if (mode === "draft") {
-      firstSend.addFiles(Array.from(pickedFiles));
-      validationError = null;
-      input.value = "";
-      return;
-    }
-
-    if (!nodeId || !session) {
-      input.value = "";
-      return;
-    }
-    const targetNodeId = nodeId;
-    const targetSessionId = session.id;
-    const keyAtStart = targetKey;
-
-    uploading = true;
-    uploadError = null;
-    try {
-      for (const file of Array.from(pickedFiles)) {
-        await composer.uploadAttachment(targetNodeId, targetSessionId, file);
-      }
-    } catch (err) {
-      if (lastTargetKey === keyAtStart) {
-        uploadError = err instanceof Error ? err.message : "Upload failed";
-      }
-    } finally {
-      if (lastTargetKey === keyAtStart) {
-        uploading = false;
-      }
-      input.value = "";
-    }
+    const pickedFiles = input.files ? Array.from(input.files) : [];
+    input.value = "";
+    if (pickedFiles.length === 0) return;
+    ingestFiles(pickedFiles);
   }
 </script>
 
@@ -741,186 +840,107 @@
         onContinue={() => void handleContinue()}
         onReplayLostInput={() => void handleReplayLostInput()}
         onOpenSession={(nId, sId) => onOpenSession?.(nId, sId)}
+        onPreviewFile={openDraftFilePreview}
         {onRetryNodes}
       />
-    {:else}
-      {#if sessionDraft.error || (pending && sessionDraft.outcomeUncertain)}
-        <div
-          role="alert"
-          class="flex flex-wrap items-start justify-between gap-2 rounded-md border px-3 py-2 text-xs {sessionDraft.outcomeUncertain
-            ? 'border-status-uncertain/40 bg-status-uncertain-soft text-status-uncertain'
-            : 'border-status-danger/35 bg-status-danger-soft text-status-danger'}"
-        >
-          <div class="min-w-0 flex-1 space-y-1">
-            <div class="flex items-center gap-2">
-              <Icon name="triangle-alert" size={14} />
-              <span>
-                {sessionDraft.error ?? "Pending submission requires confirmation"}
-                {#if pending}
-                  <code class="ml-1 text-[10px] opacity-85">
-                    cmd={pending.commandId}
-                  </code>
-                {/if}
-              </span>
-            </div>
+    {:else if nodeId && session}
+      <SessionSubmissionAlerts
+        {sessionDraft}
+        {pending}
+        {draftDiffersFromPending}
+        {canWriteSession}
+        {sessionWriteDisabledReason}
+        {failedParamEdit}
+        {activePermissionValue}
+        {activeThinkingLevel}
+        {activeModelId}
+        {paramSaving}
+        onRetryInput={() => composer.retryInput(nodeId, session.id)}
+        onDiscardPending={() => composer.discardPendingSubmission(nodeId, session.id)}
+        onRetryParamEdit={retryFailedParamEdit}
+        onDismissParamEdit={() => {
+          failedParamEdit = null;
+        }}
+      />
 
-            {#if pending}
-              <div class="pl-5 text-[11px] opacity-90">
-                <span class="font-mono uppercase">{pending.mode}</span>
-                {#if pending.text.trim()}
-                  <span class="mx-1">·</span>
-                  <span>"{summarizePendingText(pending.text)}"</span>
-                {/if}
-                {#if pending.attachments.length > 0}
-                  <span class="mx-1">·</span>
-                  <span>
-                    {pending.attachments.length}
-                    {pending.attachments.length === 1 ? "attachment" : "attachments"}
-                  </span>
-                {/if}
-              </div>
-            {/if}
-
-            {#if sessionDraft.outcomeUncertain && pending}
-              <p class="pl-5 text-[11px] opacity-90">
-                {#if draftDiffersFromPending}
-                  Retry or dismiss the previous submission before sending your draft. Retrying sends the original message and keeps your edits.
-                {:else}
-                  Retry with the same command ID to avoid duplicates, or dismiss to abandon the retry.
-                {/if}
-              </p>
-            {/if}
-          </div>
-
-          <div class="flex shrink-0 items-center gap-1.5">
-            {#if pending && nodeId && session}
-              <Tooltip
-                disabled={canWriteSession && !sessionDraft.submitting}
-                text={sessionWriteDisabledReason ?? "Submission in progress"}
-                placement="top"
-              >
-                <Button
-                  variant="warning"
-                  size="xs"
-                  disabled={!canWriteSession || sessionDraft.submitting}
-                  onclick={() => composer.retryInput(nodeId, session.id)}
-                >
-                  <Icon name="rotate-ccw" size={12} />
-                  Retry (same ID)
-                </Button>
-              </Tooltip>
-            {/if}
-            {#if nodeId && session}
-              <Button
-                variant="ghost"
-                size="xs"
-                disabled={sessionDraft.submitting}
-                onclick={() => composer.discardPendingSubmission(nodeId, session.id)}
-              >
-                Dismiss
-              </Button>
-            {/if}
-          </div>
-        </div>
-      {/if}
-
-      {#if uploadError}
-        <div class="rounded border border-status-danger/30 bg-status-danger-soft px-2.5 py-1.5 text-[11px] text-status-danger">
-          {uploadError}
-        </div>
-      {/if}
-
-      {#if failedParamEdit}
-        {@const currentParamValue =
-          failedParamEdit.field === "permissionMode"
-            ? (activePermissionValue ?? "не задано")
-            : failedParamEdit.field === "thinkingLevel"
-              ? (activeThinkingLevel ?? "не задано")
-              : (activeModelId ?? "не задано")}
-        <div
-          role="alert"
-          data-testid="session-param-error"
-          data-uncertain={failedParamEdit.uncertain ? "true" : "false"}
-          class="flex flex-wrap items-center justify-between gap-2 rounded-xl border px-3 py-2 text-xs {failedParamEdit.uncertain
-            ? 'border-status-uncertain/40 bg-status-uncertain-soft text-status-uncertain'
-            : 'border-status-danger/35 bg-status-danger-soft text-status-danger'}"
-        >
-          <div class="min-w-0 flex-1 space-y-0.5">
-            <div>{failedParamEdit.message}</div>
-            <div class="text-[11px] text-text-secondary">
-              В настройках: {currentParamValue} · Выбрано: {failedParamEdit.attemptedValue} ({failedParamEdit.uncertain
-                ? "исход неизвестен"
-                : "отклонено"})
-            </div>
-          </div>
-          <div class="flex shrink-0 items-center gap-1.5">
-            <Button
-              variant="secondary"
-              size="xs"
-              disabled={!canWriteSession || paramSaving}
-              onclick={retryFailedParamEdit}
-            >
-              Повторить
-            </Button>
-            <Button
-              variant="ghost"
-              size="xs"
-              onclick={() => {
-                failedParamEdit = null;
-              }}
-            >
-              Скрыть
-            </Button>
-          </div>
-        </div>
-      {/if}
-
-      {#if sessionDraft.attachments.length > 0 && nodeId && session}
-        <div class="flex flex-wrap gap-1.5">
-          {#each sessionDraft.attachments as att (att.id)}
-            <Badge tone="neutral" mono>
-              <Icon name="paperclip" size={10} />
-              <span>{att.name}</span>
-              <button
-                type="button"
-                onclick={() => composer.removeAttachment(nodeId, session.id, att.id)}
-                class="ml-0.5 rounded hover:text-status-danger cursor-pointer"
-                aria-label="Remove attachment {att.name}"
-              >
-                <Icon name="x" size={10} />
-              </button>
-            </Badge>
-          {/each}
-        </div>
-      {/if}
+      <SessionAttachmentsList
+        uploads={sessionDraft.uploads}
+        canWrite={canWriteSession}
+        nodeSupportsDedup={sessionNodeSupportsDedup}
+        onPreview={openSessionUploadPreview}
+        onReconcile={(localId) =>
+          void composer.reconcileUpload(nodeId, session.id, localId, sessionNodeSupportsDedup)}
+        onRetry={(localId) =>
+          void composer.retryUpload(nodeId, session.id, localId, sessionNodeSupportsDedup)}
+        onReuploadAsNew={(localId) =>
+          void composer.reuploadAsNew(nodeId, session.id, localId, sessionNodeSupportsDedup)}
+        onRemove={(localId) => composer.removeUpload(nodeId, session.id, localId)}
+      />
     {/if}
 
     <div
-      class="rounded-[22px] border border-border-default bg-bg-field px-[11px] pt-[10px] pb-[9px] transition-colors focus-within:border-border-strong"
+      role="group"
+      aria-label="Поле ввода сообщения"
+      data-testid="composer-field-box"
+      data-dragging-files={fileDrop.dragging ? "true" : "false"}
+      ondragenter={(e) => fileDrop.onDragEnter(e, attachDisabled)}
+      ondragover={(e) => fileDrop.onDragOver(e, attachDisabled)}
+      ondragleave={(e) => fileDrop.onDragLeave(e)}
+      ondrop={(e) => fileDrop.onDrop(e, ingestFiles)}
+      class="relative rounded-[22px] border bg-bg-field px-[11px] pt-[10px] pb-[9px] transition-colors focus-within:border-border-strong {fileDrop.dragging
+        ? 'border-accent bg-bg-surface'
+        : 'border-border-default'}"
     >
+      <ComposerPopup
+        open={materialPopupOpen}
+        listId={popupListId}
+        title="Материалы"
+        items={materialPopupItems}
+        activeIndex={popup.activeIndex}
+        footerNote={materialPopupFooterNote}
+        {isPhone}
+        ignoreOutsideEl={addButtonEl}
+        onSelect={applyPopupItem}
+        onHoverIndex={(idx) => {
+          popup.activeIndex = idx;
+        }}
+        onClose={() => popup.close()}
+      />
+
       <textarea
         bind:this={textareaEl}
         rows={1}
         value={textareaValue}
         oninput={(e) => {
           if (textareaReadonly) return;
-          const next = e.currentTarget.value;
-          if (mode === "draft") {
-            validationError = null;
-            firstSend.setText(next);
-          } else if (nodeId && session) {
-            composer.setDraftText(nodeId, session.id, next);
-          }
+          setActiveDraftText(e.currentTarget.value);
           captureTextareaSelection();
+          popup.syncCursor(textareaEl, textareaReadonly);
         }}
-        onselect={captureTextareaSelection}
-        onkeyup={captureTextareaSelection}
-        onmouseup={captureTextareaSelection}
+        onselect={() => {
+          captureTextareaSelection();
+          popup.syncCursor(textareaEl, textareaReadonly);
+        }}
+        onkeyup={() => {
+          captureTextareaSelection();
+          popup.syncCursor(textareaEl, textareaReadonly);
+        }}
+        onmouseup={() => {
+          captureTextareaSelection();
+          popup.syncCursor(textareaEl, textareaReadonly);
+        }}
         onscroll={captureTextareaSelection}
         onkeydown={handleKeydown}
+        onpaste={handlePaste}
         readonly={textareaReadonly}
         aria-busy={textareaBusy ? "true" : undefined}
         aria-label="Message to agent"
+        aria-haspopup="listbox"
+        aria-autocomplete="list"
+        aria-controls={materialPopupOpen && materialPopupItems.length > 0 ? popupListId : undefined}
+        aria-activedescendant={materialPopupOpen && materialPopupItems[popup.activeIndex]
+          ? `${popupListId}-option-${popup.activeIndex}`
+          : undefined}
         placeholder={textareaPlaceholder}
         class="block w-full [field-sizing:content] {centered
           ? 'min-h-[52px]'
@@ -942,23 +962,25 @@
             onchange={handleFileChange}
           />
           <Tooltip
-            text={uploading
-              ? "Uploading attachment..."
-              : mode === "draft"
-                ? "Прикрепить файл"
-                : "Attach file"}
-            detail={attachDisabledReason}
+            text="Добавить материалы"
+            detail={attachDisabled ? attachDisabledReason : undefined}
+            disabled={materialPopupOpen}
             placement="top"
           >
             <button
+              bind:this={addButtonEl}
               type="button"
               data-testid="composer-add"
-              disabled={attachDisabled}
-              onclick={() => fileInputEl?.click()}
-              aria-label={uploading ? "Uploading attachment" : "Attach file"}
-              class="inline-flex shrink-0 items-center justify-center rounded-full text-text-secondary transition-colors hover:bg-bg-hover hover:text-text-primary disabled:cursor-not-allowed disabled:opacity-45 cursor-pointer {isPhone
-                ? 'h-11 w-11'
-                : 'h-8 w-8'}"
+              disabled={addButtonDisabled}
+              aria-haspopup="listbox"
+              aria-expanded={materialPopupOpen ? "true" : "false"}
+              aria-controls={materialPopupOpen && materialPopupItems.length > 0 ? popupListId : undefined}
+              onclick={toggleMaterialMenu}
+              onkeydown={handlePopupNavigationKey}
+              aria-label="Добавить материалы"
+              class="inline-flex shrink-0 items-center justify-center rounded-full text-text-secondary transition-colors hover:bg-bg-hover hover:text-text-primary disabled:cursor-not-allowed disabled:opacity-45 cursor-pointer {materialPopupOpen
+                ? 'bg-bg-hover text-text-primary'
+                : ''} {isPhone ? 'h-11 w-11' : 'h-8 w-8'}"
             >
               <Icon name="plus" size={16} />
             </button>
@@ -1211,6 +1233,18 @@
         : "Отправка сообщения…"}
     </span>
   {/if}
+  <AttachmentPreviewModal
+    open={previewTarget !== null}
+    target={previewTarget}
+    onClose={() => {
+      previewTarget = null;
+    }}
+    onAfterClose={() => {
+      const targetEl = previewTriggerEl;
+      previewTriggerEl = null;
+      restoreFocusWithoutTooltip(targetEl ?? textareaEl);
+    }}
+  />
 </footer>
 
 <style>

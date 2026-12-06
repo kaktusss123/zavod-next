@@ -11,6 +11,7 @@ import type {
 } from "../../gen/client.js";
 import { createApiClient } from "../../gen/client.js";
 import { ApiError, createZavodApi, type ZavodApi } from "../../lib/api.js";
+import { getAcceptedAttachments } from "../../lib/sessionUploads.js";
 import { createAppStores } from "../app.svelte.js";
 import { ComposerStore } from "../composer.svelte.js";
 import { SessionStore } from "../session.svelte.js";
@@ -930,31 +931,32 @@ describe("ComposerStore idempotency & dialog addressing", () => {
     );
 
     let generatedCount = 0;
+    const putSessionUpload = vi.fn<ZavodApi["putSessionUpload"]>(
+      async (_nodeId, _sessionId, attachmentId, file) => ({
+        id: attachmentId,
+        name: file.name,
+        relativePath: `uploads/${file.name}`,
+        mimeType: file.type || "text/plain",
+        sizeBytes: file.size,
+        createdAt: "2026-01-01T00:00:00Z",
+      }),
+    );
     const composer = new ComposerStore(
-      createMockApi({ submitInput: submitInputMock }),
+      createMockApi({ submitInput: submitInputMock, putSessionUpload }),
       () => `01960000-0000-7000-8000-00000000000${++generatedCount}`,
     );
 
-    const attOriginal = {
-      id: "att-1",
-      name: "plan.md",
-      relativePath: "uploads/plan.md",
-      mimeType: "text/markdown",
-      sizeBytes: 120,
-      createdAt: "2026-01-01T00:00:00Z",
-    };
-    const attEdited = {
-      id: "att-2",
-      name: "other.txt",
-      relativePath: "uploads/other.txt",
-      mimeType: "text/plain",
-      sizeBytes: 42,
-      createdAt: "2026-01-01T00:00:01Z",
-    };
+    const fileOriginal = new File(["plan"], "plan.md", { type: "text/markdown" });
+    const fileEdited = new File(["other"], "other.txt", { type: "text/plain" });
 
     composer.setDraftText("work-mac", "sess-1", "Original prompt");
     composer.setDraftMode("work-mac", "sess-1", "send");
-    composer.addAttachment("work-mac", "sess-1", attOriginal);
+    await composer.uploadFiles("work-mac", "sess-1", [fileOriginal], {
+      supportsDedup: true,
+    });
+    const attOriginal = getAcceptedAttachments(
+      composer.getDraft("work-mac", "sess-1").uploads,
+    )[0];
 
     const firstResult = await composer.submitInput("work-mac", "sess-1");
     expect(firstResult).toBeNull();
@@ -962,12 +964,14 @@ describe("ComposerStore idempotency & dialog addressing", () => {
     // User edits text, changes mode (send -> queue), and swaps attachments before clicking Retry (same ID)
     composer.setDraftText("work-mac", "sess-1", "Edited follow-up prompt");
     composer.setDraftMode("work-mac", "sess-1", "queue");
-    composer.removeAttachment("work-mac", "sess-1", "att-1");
-    composer.addAttachment("work-mac", "sess-1", attEdited);
+    composer.removeUpload("work-mac", "sess-1", attOriginal.id);
+    await composer.uploadFiles("work-mac", "sess-1", [fileEdited], {
+      supportsDedup: true,
+    });
 
     const pendingBeforeRetry = composer.getDraft("work-mac", "sess-1").pendingSubmission;
     expect(pendingBeforeRetry).toEqual({
-      commandId: "01960000-0000-7000-8000-000000000001",
+      commandId: "01960000-0000-7000-8000-000000000002",
       mode: "send",
       text: "Original prompt",
       attachments: [attOriginal],
@@ -975,19 +979,19 @@ describe("ComposerStore idempotency & dialog addressing", () => {
 
     const retryResult = await composer.retryInput("work-mac", "sess-1");
     expect(retryResult).not.toBeNull();
-    expect(generatedCount).toBe(1);
+    expect(generatedCount).toBe(3);
     expect(sentCalls).toEqual([
       {
-        commandId: "01960000-0000-7000-8000-000000000001",
+        commandId: "01960000-0000-7000-8000-000000000002",
         mode: "send",
         text: "Original prompt",
-        attachmentIds: ["att-1"],
+        attachmentIds: [attOriginal.id],
       },
       {
-        commandId: "01960000-0000-7000-8000-000000000001",
+        commandId: "01960000-0000-7000-8000-000000000002",
         mode: "send",
         text: "Original prompt",
-        attachmentIds: ["att-1"],
+        attachmentIds: [attOriginal.id],
       },
     ]);
 
@@ -997,7 +1001,9 @@ describe("ComposerStore idempotency & dialog addressing", () => {
     expect(afterRetry.outcomeUncertain).toBe(false);
     expect(afterRetry.text).toBe("Edited follow-up prompt");
     expect(afterRetry.mode).toBe("queue");
-    expect(afterRetry.attachments.map((a) => a.id)).toEqual(["att-2"]);
+    expect(getAcceptedAttachments(afterRetry.uploads).map((a) => a.id)).toEqual([
+      "01960000-0000-7000-8000-000000000003",
+    ]);
   });
 
   it("holds an edited draft until A is confirmed and keeps each uncertain command ID", async () => {
@@ -1151,13 +1157,112 @@ describe("ComposerStore idempotency & dialog addressing", () => {
     try {
       const composer = new ComposerStore(createZavodApi());
       const file = new File(["image"], "example.png", { type: "image/png" });
-      await expect(composer.uploadAttachment("work-mac", "sess-1", file)).rejects.toMatchObject({
-        status: 413, code: "payload_too_large", message,
+      await composer.uploadFiles("work-mac", "sess-1", [file], { supportsDedup: true });
+      const draft = composer.getDraft("work-mac", "sess-1");
+      expect(draft.uploads).toHaveLength(1);
+      expect(draft.uploads[0]).toMatchObject({
+        status: "failed",
+        ref: null,
       });
-      expect(composer.getDraft("work-mac", "sess-1").attachments).toEqual([]);
+      expect(draft.uploads[0].error).toContain("Файл превышает допустимый размер");
+      expect(draft.uploads[0].error).toContain(message);
+      expect(getAcceptedAttachments(draft.uploads)).toEqual([]);
     } finally {
       vi.unstubAllGlobals();
     }
+  });
+
+  it("drops late upload and submit responses after session deletion and preserves new uploads on late submit confirmation", async () => {
+    let resolveSubmit!: (res: Schemas["SubmitInputResponse"]) => void;
+    let rejectUpload!: (err: unknown) => void;
+    let resolveNewUpload!: (res: Schemas["AttachmentRef"]) => void;
+
+    const submitInput = vi.fn<ZavodApi["submitInput"]>(
+      () =>
+        new Promise((resolve) => {
+          resolveSubmit = resolve;
+        }),
+    );
+    const putSessionUpload = vi
+      .fn<ZavodApi["putSessionUpload"]>()
+      .mockImplementationOnce(
+        () =>
+          new Promise((_resolve, reject) => {
+            rejectUpload = reject;
+          }),
+      )
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveNewUpload = resolve;
+          }),
+      );
+
+    let seq = 0;
+    const composer = new ComposerStore(
+      createMockApi({ submitInput, putSessionUpload }),
+      () => `id-${++seq}`,
+    );
+
+    composer.setDraftText("work-mac", "sess-del", "About to be deleted");
+    composer.setDraftText("work-mac", "sess-keep", "Keep me");
+    const pendingSubmit = composer.submitInput("work-mac", "sess-del");
+    const pendingUpload = composer.uploadFiles(
+      "work-mac",
+      "sess-del",
+      [new File(["x"], "late.txt", { type: "text/plain" })],
+      { supportsDedup: true },
+    );
+
+    composer.clearSessions("work-mac", ["sess-del"]);
+    resolveSubmit({
+      commandId: "id-1",
+      mode: "send",
+      accepted: true,
+      replayed: false,
+      deliveryState: "delivered",
+      seq: 1,
+    });
+    rejectUpload(new ApiError(502, "peer_outcome_uncertain", "Tunnel dropped"));
+    await Promise.all([pendingSubmit, pendingUpload]);
+
+    expect("work-mac\u0000sess-del" in composer.sessionDrafts).toBe(false);
+    expect(composer.getDraft("work-mac", "sess-keep").text).toBe("Keep me");
+
+    // Late confirmation of an earlier submit must not wipe a newly started upload
+    const submitKeep = composer.submitInput("work-mac", "sess-keep");
+    const uploadKeep = composer.uploadFiles(
+      "work-mac",
+      "sess-keep",
+      [new File(["new"], "next.txt", { type: "text/plain" })],
+      { supportsDedup: true },
+    );
+    resolveSubmit({
+      commandId: "id-3",
+      mode: "send",
+      accepted: true,
+      replayed: false,
+      deliveryState: "delivered",
+      seq: 2,
+    });
+    await submitKeep;
+
+    expect(composer.getDraft("work-mac", "sess-keep").uploads).toHaveLength(1);
+    expect(composer.getDraft("work-mac", "sess-keep").uploads[0].status).toBe("uploading");
+
+    const uploadId = composer.getDraft("work-mac", "sess-keep").uploads[0].localId;
+    resolveNewUpload({
+      id: uploadId,
+      name: "next.txt",
+      relativePath: "uploads/next.txt",
+      mimeType: "text/plain",
+      sizeBytes: 3,
+      createdAt: "2026-01-01T00:00:00Z",
+    });
+    await uploadKeep;
+    expect(getAcceptedAttachments(composer.getDraft("work-mac", "sess-keep").uploads)).toHaveLength(
+      1,
+    );
   });
 
   it("answering dialog requestId-A does NOT touch simultaneously open requestId-B", async () => {

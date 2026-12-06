@@ -1,7 +1,10 @@
 <script lang="ts">
   import type { NodeInfo } from "../../gen/client.js";
   import { findContinuationBlocker } from "../../lib/firstSendRecovery.js";
-  import { hasUnverifiedActiveFiles } from "../../lib/firstSendState.js";
+  import {
+    hasUnverifiedActiveFiles,
+    type FirstSendFile,
+  } from "../../lib/firstSendState.js";
   import type { FirstSendStore } from "../../stores/firstSend.svelte.js";
   import Button from "../ui/Button.svelte";
   import Icon from "../ui/Icon.svelte";
@@ -19,6 +22,7 @@
     onContinue: () => void;
     onReplayLostInput: () => void;
     onOpenSession: (nodeId: string, sessionId: string) => void;
+    onPreviewFile?: (item: FirstSendFile, index: number, triggerEl: HTMLElement | null) => void;
     onRetryNodes?: () => void;
   }
 
@@ -34,6 +38,7 @@
     onContinue,
     onReplayLostInput,
     onOpenSession,
+    onPreviewFile,
     onRetryNodes,
   }: Props = $props();
 
@@ -383,5 +388,5 @@
 {/if}
 
 {#if visibleFiles.length > 0}
-  <DraftFilesList {firstSend} files={visibleFiles} />
+  <DraftFilesList {firstSend} files={visibleFiles} {onPreviewFile} />
 {/if}

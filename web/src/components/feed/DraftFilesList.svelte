@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { formatFileSize } from "../../lib/attachmentPreview.js";
   import {
     requiresExplicitRemoval,
     type FirstSendFile,
@@ -10,9 +11,10 @@
   interface Props {
     firstSend: FirstSendStore;
     files: readonly FirstSendFile[];
+    onPreviewFile?: (item: FirstSendFile, index: number, triggerEl: HTMLElement | null) => void;
   }
 
-  let { firstSend, files }: Props = $props();
+  let { firstSend, files, onPreviewFile }: Props = $props();
 
   let replaceInputEl = $state<HTMLInputElement | null>(null);
   let replaceTarget = $state<{
@@ -137,9 +139,26 @@
                     ? 'text-status-warning'
                     : 'text-text-secondary'}"
           />
-          <span class="truncate font-medium text-text-primary">
-            {fileDisplayName(item, index)}
-          </span>
+          {#if onPreviewFile && !firstSend.isInputFrozen}
+            <button
+              type="button"
+              data-testid="draft-file-preview-btn"
+              aria-label="Просмотр файла {fileDisplayName(item, index)}"
+              onclick={(e) => onPreviewFile(item, index, e.currentTarget)}
+              class="min-w-0 truncate text-left font-medium text-text-primary underline-offset-2 hover:underline cursor-pointer"
+            >
+              {fileDisplayName(item, index)}
+            </button>
+          {:else}
+            <span class="truncate font-medium text-text-primary">
+              {fileDisplayName(item, index)}
+            </span>
+          {/if}
+          {#if (item.file?.size ?? item.ref?.sizeBytes ?? 0) > 0}
+            <span class="shrink-0 text-[11px] text-text-faint">
+              {formatFileSize(item.file?.size ?? item.ref?.sizeBytes)}
+            </span>
+          {/if}
           <span class="shrink-0 text-[11px] text-text-muted">
             · {fileStatusLabel(item)}
           </span>
