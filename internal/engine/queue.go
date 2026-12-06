@@ -71,13 +71,20 @@ func (e *Engine) ResumeQueue(ctx context.Context, sessionID string) error {
 		e.commitPublishMu.Unlock()
 		return err
 	}
+	rt := e.getOrCreateRuntime(sessionID)
+	rt.mu.Lock()
+	needsRestart := driverNeedsRestart(rt.driverSession)
+	rt.mu.Unlock()
+	if needsRestart {
+		e.commitPublishMu.Unlock()
+		return errProcessRestartRequired()
+	}
 	ev, err := e.store.SetQueuePaused(ctx, sessionID, false)
 	if err != nil {
 		e.commitPublishMu.Unlock()
 		return err
 	}
 
-	rt := e.getOrCreateRuntime(sessionID)
 	rt.mu.Lock()
 	rt.syncFromStoreLocked(sess)
 	rt.queuePaused = false
@@ -100,7 +107,7 @@ func (e *Engine) triggerQueueDispatch(sessionID string) {
 	}
 	rt := e.getOrCreateRuntime(sessionID)
 	rt.mu.Lock()
-	if rt.deleted || rt.stopping || rt.restarting || rt.unconfirmedExit || rt.queuePaused || rt.turnActive {
+	if rt.deleted || rt.stopping || rt.restarting || rt.unconfirmedExit || rt.queuePaused || rt.turnActive || driverNeedsRestart(rt.driverSession) {
 		rt.mu.Unlock()
 		return
 	}
@@ -128,7 +135,7 @@ func (e *Engine) runQueueDispatch(rt *sessionRuntime) {
 		e.dispatchOneQueued(rt)
 
 		rt.mu.Lock()
-		if !rt.queuePending || rt.deleted || rt.stopping || rt.restarting || rt.unconfirmedExit || rt.queuePaused || rt.turnActive || e.isShuttingDown() {
+		if !rt.queuePending || rt.deleted || rt.stopping || rt.restarting || rt.unconfirmedExit || rt.queuePaused || rt.turnActive || driverNeedsRestart(rt.driverSession) || e.isShuttingDown() {
 			rt.queuePending = false
 			rt.dispatching = false
 			rt.mu.Unlock()
@@ -199,6 +206,9 @@ func (e *Engine) dispatchOneQueued(rt *sessionRuntime) {
 		if !rt.isCurrentTurnLocked(launchID, stopGen, turnID) {
 			return domain.ErrLaunchSuperseded
 		}
+		if driverNeedsRestart(rt.driverSession) {
+			return errProcessRestartRequired()
+		}
 		if rt.queuePaused {
 			return domain.ErrQueuePaused
 		}
@@ -240,6 +250,7 @@ func (e *Engine) claimQueuedForDispatch(
 	rt.mu.Lock()
 	rt.syncFromStoreLocked(sess)
 	if rt.deleted || rt.stopping || rt.restarting || rt.unconfirmedExit || rt.queuePaused || rt.turnActive ||
+		driverNeedsRestart(rt.driverSession) ||
 		rt.status == domain.SessionStatusRunning ||
 		rt.status == domain.SessionStatusStopping ||
 		rt.status == domain.SessionStatusWaitingInput ||

@@ -137,7 +137,7 @@ func (s *Session) handleEvent(kind string, raw json.RawMessage) error {
 
 	s.mu.Lock()
 	turn := s.turn
-	if turn == nil || (!turn.started && kind != "agent_start") {
+	if turn == nil || turn.settling || (!turn.started && kind != "agent_start") {
 		s.mu.Unlock()
 		return nil
 	}
@@ -195,7 +195,7 @@ func (s *Session) handleEvent(kind string, raw json.RawMessage) error {
 		turn.result = result
 		if ev.WillRetry == nil {
 			// Older RPC producers without a settlement marker end here.
-			s.finishTurn(turn, result)
+			s.beginTurnFinish(turn, result)
 		}
 	case "agent_settled":
 		result := turn.result
@@ -203,7 +203,7 @@ func (s *Session) handleEvent(kind string, raw json.RawMessage) error {
 			result = turn.attempt
 		}
 		result.aborted = result.aborted || ev.Aborted
-		s.finishTurn(turn, result.update(ev.StopReason, ev.ErrorMessage))
+		s.beginTurnFinish(turn, result.update(ev.StopReason, ev.ErrorMessage))
 	}
 	return nil
 }
@@ -310,18 +310,23 @@ func (s *Session) handlePromptReply(turn *activeTurn, reply rpcReply, detached b
 
 func (s *Session) finishTurn(turn *activeTurn, result turnResult) {
 	s.mu.Lock()
-	if s.turn != turn || (result.fromPromptReply && turn.started) {
+	if s.turn != turn || (result.fromPromptReply && (turn.started || turn.settling)) {
 		s.mu.Unlock()
 		return
 	}
 	if result.fromPromptReply && (turn.stopping || s.closed) {
 		result.aborted = true
 	}
+	turn.settling = true
 	s.turn = nil
 	cancelWriters(turn)
 	dialogs := s.takeDialogsLocked()
 	s.mu.Unlock()
 
+	s.emitTurnFinish(turn, result, dialogs)
+}
+
+func (s *Session) emitTurnFinish(turn *activeTurn, result turnResult, dialogs []*pendingDialog) {
 	ctx, cancel := context.WithTimeout(context.Background(), eventTimeout)
 	defer cancel()
 	s.cancelDialogs(ctx, dialogs)

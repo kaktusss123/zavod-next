@@ -2,9 +2,29 @@ package engine
 
 import (
 	"context"
+	"fmt"
 
 	"github.com/kaktusss123/zavod-next/internal/domain"
 )
+
+// restartRequiredSession is an optional DriverSession capability signaling via
+// a non-blocking atomic read that the live process must be restarted before
+// accepting any new input or queue dispatch.
+type restartRequiredSession interface {
+	NeedsRestart() bool
+}
+
+func driverNeedsRestart(ds domain.DriverSession) bool {
+	if ds == nil {
+		return false
+	}
+	check, ok := ds.(restartRequiredSession)
+	return ok && check.NeedsRestart()
+}
+
+func errProcessRestartRequired() error {
+	return fmt.Errorf("%w: session process requires restart before accepting new input", domain.ErrConflict)
+}
 
 // RestartSession retires the current CLI before opening the same native
 // session with the current project roots. It leaves the queue pause setting

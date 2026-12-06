@@ -19,10 +19,9 @@ type rpcClient struct {
 	seq     atomic.Uint64
 	onEvent func(string, json.RawMessage) error
 
-	mu            sync.Mutex
-	pending       map[string]chan rpcReply
-	promptReplyID string
-	onPromptReply func(rpcReply, bool)
+	mu        sync.Mutex
+	pending   map[string]chan rpcReply
+	observers map[string]func(rpcReply, bool)
 }
 
 type rpcReply struct {
@@ -43,8 +42,9 @@ func (e *commandError) Error() string {
 
 func startRPC(ctx context.Context, cfg transport.Config, onEvent func(string, json.RawMessage) error) (*rpcClient, error) {
 	c := &rpcClient{
-		pending: make(map[string]chan rpcReply),
-		onEvent: onEvent,
+		pending:   make(map[string]chan rpcReply),
+		observers: make(map[string]func(rpcReply, bool)),
+		onEvent:   onEvent,
 	}
 	tr, err := transport.StartStdio(ctx, cfg, c.receive)
 	if tr == nil {
@@ -92,56 +92,66 @@ func (c *rpcClient) receive(frame []byte) error {
 		pending <- reply
 		delete(c.pending, header.ID)
 	}
-	var onPromptReply func(rpcReply, bool)
-	if c.promptReplyID == header.ID {
-		onPromptReply = c.onPromptReply
-		c.promptReplyID, c.onPromptReply = "", nil
-	}
+	onReply := c.observers[header.ID]
+	delete(c.observers, header.ID)
 	c.mu.Unlock()
-	if onPromptReply != nil {
-		onPromptReply(reply, pending == nil)
+	if onReply != nil {
+		onReply(reply, pending == nil)
 	}
 	return nil
 }
 
+type rpcCallResult struct {
+	data         json.RawMessage
+	written      bool
+	partialWrite bool
+	err          error
+}
+
 // call separates the stdin write lifetime from the reply lifetime so abort can
 // revoke a parked writer without waiting for any pending prompt response.
-func (c *rpcClient) call(ctx, writeCtx context.Context, command string, params map[string]any, guard domain.DeliveryGuard, onPromptReply func(rpcReply, bool)) (json.RawMessage, bool, error) {
+func (c *rpcClient) call(ctx, writeCtx context.Context, command string, params map[string]any, guard domain.DeliveryGuard, onReply func(rpcReply, bool)) rpcCallResult {
 	id := strconv.FormatUint(c.seq.Add(1), 10)
 	frame, err := encodeFrame(id, command, params)
 	if err != nil {
-		return nil, false, err
+		return rpcCallResult{err: err}
 	}
 	reply := make(chan rpcReply, 1)
 	c.mu.Lock()
 	c.pending[id] = reply
-	if onPromptReply != nil {
-		// A local extension may finish after the caller stops waiting for its
-		// response. Observe the active prompt separately from the waiter.
-		c.promptReplyID, c.onPromptReply = id, onPromptReply
+	if onReply != nil {
+		// Observe replies independently of the caller's wait lifetime so late
+		// acknowledgements and handled extensions are still recorded.
+		c.observers[id] = onReply
 	}
 	c.mu.Unlock()
 	written, err := c.stdio.WriteFrameGuarded(writeCtx, frame, guard)
 	if err != nil {
 		c.mu.Lock()
 		delete(c.pending, id)
-		if c.promptReplyID == id {
-			c.promptReplyID, c.onPromptReply = "", nil
+		if !written {
+			delete(c.observers, id)
 		}
 		c.mu.Unlock()
-		return nil, written, err
+		return rpcCallResult{written: written, partialWrite: written, err: err}
 	}
 	response, err := c.waitReply(ctx, id, reply)
 	if err != nil {
-		return nil, true, err
+		return rpcCallResult{written: true, err: err}
 	}
 	if response.Command != command || response.Success == nil {
-		return nil, true, fmt.Errorf("invalid pi %s response: command or success did not match", command)
+		return rpcCallResult{
+			written: true,
+			err:     fmt.Errorf("invalid pi %s response: command or success did not match", command),
+		}
 	}
 	if !*response.Success {
-		return nil, true, &commandError{command: command, message: response.Error}
+		return rpcCallResult{
+			written: true,
+			err:     &commandError{command: command, message: response.Error},
+		}
 	}
-	return response.Data, true, nil
+	return rpcCallResult{data: response.Data, written: true}
 }
 
 func (c *rpcClient) waitReply(ctx context.Context, id string, replies <-chan rpcReply) (rpcReply, error) {
@@ -167,12 +177,12 @@ func (c *rpcClient) waitReply(ctx context.Context, id string, replies <-chan rpc
 }
 
 func (c *rpcClient) request(ctx context.Context, command string, params map[string]any, dst any) error {
-	raw, _, err := c.call(ctx, ctx, command, params, domain.DeliveryGuard{}, nil)
-	if err != nil {
-		return err
+	res := c.call(ctx, ctx, command, params, domain.DeliveryGuard{}, nil)
+	if res.err != nil {
+		return res.err
 	}
 	if dst != nil {
-		if err := json.Unmarshal(raw, dst); err != nil {
+		if err := json.Unmarshal(res.data, dst); err != nil {
 			return fmt.Errorf("decode pi %s data: %w", command, err)
 		}
 	}

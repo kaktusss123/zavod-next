@@ -77,6 +77,19 @@ func (s *driverSink) OnEvent(ctx context.Context, event domain.NewStreamEvent) e
 		event.CreatedAt = time.Now().UTC()
 	}
 
+	var (
+		rootTurn   domain.TurnEventPayload
+		isRootTurn bool
+	)
+	if event.Kind == domain.StreamEventKindTurn && event.StreamID == rootStreamID(s.sessionID) {
+		rootTurn, isRootTurn = decodeRootLifecycleTurn(event.PayloadJSON)
+	}
+	if isRootTurn && isTerminalTurnStatus(rootTurn.Status) {
+		if err := s.pauseQueueBeforeTerminalLocked(ctx, event.TurnID); err != nil {
+			return err
+		}
+	}
+
 	committed, err := s.engine.store.AppendEvents(ctx, s.sessionID, []domain.NewStreamEvent{event})
 	if err != nil {
 		return err
@@ -94,12 +107,10 @@ func (s *driverSink) OnEvent(ctx context.Context, event domain.NewStreamEvent) e
 	}
 
 	publishedShell := false
-	if event.Kind == domain.StreamEventKindTurn && event.StreamID == rootStreamID(s.sessionID) {
-		if payload, ok := decodeRootLifecycleTurn(event.PayloadJSON); ok {
-			publishedShell = s.handleRootTurnEvent(ctx, event.TurnID, payload)
-			if !publishedShell && len(committed) > 0 {
-				shellSyncSeq = committed[len(committed)-1].Seq
-			}
+	if isRootTurn {
+		publishedShell = s.handleRootTurnEvent(ctx, event.TurnID, rootTurn)
+		if !publishedShell && len(committed) > 0 {
+			shellSyncSeq = committed[len(committed)-1].Seq
 		}
 	}
 	if !publishedShell && shellSyncSeq > 0 {
@@ -115,12 +126,7 @@ func (s *driverSink) recordClosingTurn(ctx context.Context, event domain.NewStre
 		return nil
 	}
 	payload, ok := decodeRootLifecycleTurn(event.PayloadJSON)
-	if !ok {
-		return nil
-	}
-	switch payload.Status {
-	case domain.TurnStatusCompleted, domain.TurnStatusInterrupted, domain.TurnStatusFailed, domain.TurnStatusUncertain:
-	default:
+	if !ok || !isTerminalTurnStatus(payload.Status) {
 		return nil
 	}
 
@@ -159,12 +165,49 @@ func decodeRootLifecycleTurn(raw json.RawMessage) (domain.TurnEventPayload, bool
 	return payload, true
 }
 
+func isTerminalTurnStatus(status domain.TurnStatus) bool {
+	switch status {
+	case domain.TurnStatusCompleted, domain.TurnStatusInterrupted, domain.TurnStatusFailed, domain.TurnStatusUncertain:
+		return true
+	default:
+		return false
+	}
+}
+
+func (s *driverSink) isApplicableRootTurnLocked(turnID string) bool {
+	return !s.rt.deleted && !s.rt.stopping && s.rt.activeLaunchID == s.launchAttemptID &&
+		(turnID == "" || s.rt.turnID == turnID)
+}
+
+// pauseQueueBeforeTerminalLocked durably pauses the queue before appending or
+// publishing a terminal root turn event when the live process needs a restart.
+// Caller must hold commitPublishMu and must not hold rt.mu.
+func (s *driverSink) pauseQueueBeforeTerminalLocked(ctx context.Context, turnID string) error {
+	s.rt.mu.Lock()
+	shouldPause := s.isApplicableRootTurnLocked(turnID) &&
+		driverNeedsRestart(s.rt.driverSession) &&
+		!s.rt.queuePaused
+	s.rt.mu.Unlock()
+	if !shouldPause {
+		return nil
+	}
+
+	pauseEv, err := s.engine.store.SetQueuePaused(ctx, s.sessionID, true)
+	if err != nil {
+		return err
+	}
+	s.rt.mu.Lock()
+	s.rt.queuePaused = true
+	s.rt.mu.Unlock()
+	s.engine.publishSessionAndShell(ctx, pauseEv, nil)
+	return nil
+}
+
 func (s *driverSink) handleRootTurnEvent(ctx context.Context, turnID string, payload domain.TurnEventPayload) bool {
 	switch payload.Status {
 	case domain.TurnStatusStarted:
 		s.rt.mu.Lock()
-		updateToRunning := !s.rt.deleted && !s.rt.stopping && s.rt.activeLaunchID == s.launchAttemptID &&
-			(turnID == "" || s.rt.turnID == turnID)
+		updateToRunning := s.isApplicableRootTurnLocked(turnID)
 		if updateToRunning {
 			s.rt.turnActive = true
 			if s.rt.status == domain.SessionStatusRunning {
@@ -191,14 +234,13 @@ func (s *driverSink) handleRootTurnEvent(ctx context.Context, turnID string, pay
 		}
 
 		s.rt.lockWriteState()
-		applicable := !s.rt.deleted && !s.rt.stopping && s.rt.activeLaunchID == s.launchAttemptID &&
-			(turnID == "" || s.rt.turnID == turnID)
+		applicable := s.isApplicableRootTurnLocked(turnID)
 		var shouldDispatch bool
 		if applicable {
 			s.rt.turnActive = false
 			s.rt.turnID = ""
 			s.rt.status = nextStatus
-			shouldDispatch = !s.rt.queuePaused
+			shouldDispatch = !s.rt.queuePaused && !driverNeedsRestart(s.rt.driverSession)
 		}
 		s.rt.unlockWriteState()
 

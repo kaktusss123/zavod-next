@@ -367,6 +367,9 @@ func (e *Engine) submitDirectSend(ctx context.Context, cmd domain.SubmitInputCmd
 		if !rt.isCurrentTurnLocked(launchID, stopGen, turnID) {
 			return domain.ErrLaunchSuperseded
 		}
+		if driverNeedsRestart(rt.driverSession) {
+			return errProcessRestartRequired()
+		}
 		if !wasPausedAtStart && rt.queuePaused {
 			return domain.ErrQueuePaused
 		}
@@ -445,6 +448,9 @@ func (e *Engine) tryReserveDirectSendTurn(
 	if cur.unconfirmedExit {
 		return nil, false, fmt.Errorf("%w: previous process exit unconfirmed (launch=%d)", domain.ErrConflict, cur.unconfirmedLaunchID)
 	}
+	if driverNeedsRestart(cur.driverSession) {
+		return nil, false, errProcessRestartRequired()
+	}
 	busy := cur.stopping || cur.restarting || cur.turnActive ||
 		cur.status == domain.SessionStatusRunning ||
 		cur.status == domain.SessionStatusStopping ||
@@ -477,6 +483,9 @@ func (e *Engine) submitSteerInput(ctx context.Context, cmd domain.SubmitInputCmd
 	ds, launchID, stopGen, turnID := target.driver, target.launchID, target.stopGen, target.turnID
 	if ds == nil || launchID == 0 || turnID == "" {
 		return domain.SubmitInputResult{}, fmt.Errorf("%w: no active session process to steer", domain.ErrConflict)
+	}
+	if driverNeedsRestart(ds) {
+		return domain.SubmitInputResult{}, errProcessRestartRequired()
 	}
 
 	e.commitPublishMu.Lock()
@@ -518,6 +527,9 @@ func (e *Engine) submitSteerInput(ctx context.Context, cmd domain.SubmitInputCmd
 	guard := e.deliveryGuard(rt, launchID, lease.Attempt.AttemptID, func() error {
 		if !rt.isCurrentTurnLocked(launchID, stopGen, turnID) {
 			return domain.ErrLaunchSuperseded
+		}
+		if driverNeedsRestart(rt.driverSession) {
+			return errProcessRestartRequired()
 		}
 		return nil
 	})

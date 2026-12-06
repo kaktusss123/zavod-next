@@ -49,6 +49,10 @@ func (e *Engine) ensureDriverSession(ctx context.Context, rt *sessionRuntime, se
 			return nil, 0, domain.ErrLaunchSuperseded
 		}
 		if rt.driverSession != nil && !rt.launching && rt.activeLaunchID > 0 {
+			if driverNeedsRestart(rt.driverSession) {
+				rt.mu.Unlock()
+				return nil, 0, errProcessRestartRequired()
+			}
 			ds := rt.driverSession
 			launchID := rt.activeLaunchID
 			rt.mu.Unlock()

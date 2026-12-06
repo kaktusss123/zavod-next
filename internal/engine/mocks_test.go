@@ -36,6 +36,7 @@ type mockStore struct {
 	emitQueueFinishTurnAndQueue bool                   // optional: emit both turn and queue events on FinishDelivery for queued items
 	onClearRuntimeLease         func(sessionID string, launchID int64)
 	onClaimQueued               func(ctx context.Context, sessionID string)
+	onSetQueuePaused            func(ctx context.Context, sessionID string, paused bool) error
 }
 
 func newMockStore(nodeID, epoch string) *mockStore {
@@ -770,7 +771,16 @@ func (s *mockStore) DeleteQueuedMessage(_ context.Context, sessionID, msgID stri
 	return domain.StreamEvent{}, domain.ErrNotFound
 }
 
-func (s *mockStore) SetQueuePaused(_ context.Context, sessionID string, paused bool) (domain.StreamEvent, error) {
+func (s *mockStore) SetQueuePaused(ctx context.Context, sessionID string, paused bool) (domain.StreamEvent, error) {
+	s.mu.Lock()
+	hook := s.onSetQueuePaused
+	s.mu.Unlock()
+	if hook != nil {
+		if err := hook(ctx, sessionID, paused); err != nil {
+			return domain.StreamEvent{}, err
+		}
+	}
+
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	sess, ok := s.sessions[sessionID]
@@ -1140,13 +1150,14 @@ func (d *mockDriver) Start(ctx context.Context, spec domain.LaunchSpec, onSpawne
 }
 
 type mockDriverSession struct {
-	pid        int
-	pgid       int
-	nativeID   string
-	sink       domain.DriverEventSink
-	stdinWrite atomic.Int32
-	closeCalls atomic.Int32
-	stopCalls  atomic.Int32
+	pid          int
+	pgid         int
+	nativeID     string
+	sink         domain.DriverEventSink
+	stdinWrite   atomic.Int32
+	closeCalls   atomic.Int32
+	stopCalls    atomic.Int32
+	needsRestart atomic.Bool
 
 	mu            sync.Mutex
 	sentInputs    []string
@@ -1173,6 +1184,7 @@ func newMockDriverSession(pid int, nativeID string, sink domain.DriverEventSink)
 func (m *mockDriverSession) PID() int                { return m.pid }
 func (m *mockDriverSession) PGID() int               { return m.pgid }
 func (m *mockDriverSession) NativeSessionID() string { return m.nativeID }
+func (m *mockDriverSession) NeedsRestart() bool      { return m.needsRestart.Load() }
 
 func (m *mockDriverSession) SendInput(ctx context.Context, input domain.TurnInput, guard domain.DeliveryGuard) domain.DeliveryOutcome {
 	if m.sendHook != nil {

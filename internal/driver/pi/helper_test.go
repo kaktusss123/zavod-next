@@ -11,6 +11,7 @@ import (
 	"slices"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/kaktusss123/zavod-next/internal/driver/transport"
 )
@@ -109,6 +110,8 @@ func fakePi() int {
 	reader := bufio.NewScanner(os.Stdin)
 	reader.Buffer(make([]byte, 4096), 4<<20)
 	var handledPrompt fakeRequest
+	getStateCalls := 0
+	steerCalls := 0
 	for reader.Scan() {
 		var req fakeRequest
 		if err := json.Unmarshal(reader.Bytes(), &req); err != nil {
@@ -119,12 +122,44 @@ func fakePi() int {
 		}
 		switch req.Type {
 		case "get_state":
-			if behavior == "reject-state" {
+			getStateCalls++
+			if behavior == "reject-state" || (behavior == "reject-state-after-open" && getStateCalls > 1) {
 				respond(req, nil, "state rejected")
-			} else {
-				respond(req, map[string]any{"sessionFile": sessionFile,
-					"model": map[string]any{"provider": "example", "id": "mapped"}}, "")
+				break
 			}
+			if behavior == "hang-get-state" && getStateCalls > 1 {
+				select {}
+			}
+			if behavior == "exit-on-get-state" && getStateCalls > 1 {
+				return 1
+			}
+			if behavior == "settling-events-and-dialog" && getStateCalls > 1 {
+				send(map[string]any{"type": "message_update", "assistantMessageEvent": map[string]any{
+					"type": "text_delta", "contentIndex": 0, "delta": "ghost",
+				}})
+				send(map[string]any{"type": "agent_start"})
+				dialog("settling-dlg", "confirm", map[string]any{"title": "Ghost dialog"})
+				time.Sleep(30 * time.Millisecond)
+			}
+			state := map[string]any{
+				"sessionFile": sessionFile,
+				"model":       map[string]any{"provider": "example", "id": "mapped"},
+			}
+			switch {
+			case getStateCalls == 1:
+				state["pendingMessageCount"] = 0
+			case behavior == "pending-1" || behavior == "settled-before-steer-reply" || behavior == "two-identical-steers-pending":
+				state["pendingMessageCount"] = 1
+			case behavior == "pending-2":
+				state["pendingMessageCount"] = 2
+			case behavior == "missing-pending" || behavior == "legacy-missing-pending":
+				// Intentionally omit pendingMessageCount.
+			case behavior == "invalid-pending":
+				state["pendingMessageCount"] = -1
+			default:
+				state["pendingMessageCount"] = 0
+			}
+			respond(req, state, "")
 		case "get_available_models":
 			if behavior == "reject-catalog" {
 				respond(req, nil, "catalog rejected")
@@ -146,8 +181,66 @@ func fakePi() int {
 				failure = "model rejected"
 			}
 			respond(req, nil, failure)
-		case "set_thinking_level", "steer":
+		case "set_thinking_level":
 			respond(req, nil, "")
+		case "steer":
+			steerCalls++
+			if behavior == "two-identical-steers-pending" {
+				respond(req, nil, "")
+				if steerCalls == 2 {
+					send(map[string]any{"type": "agent_end", "willRetry": false})
+					send(map[string]any{"type": "agent_settled", "aborted": false})
+				}
+				break
+			}
+			switch req.Message {
+			case "settle-now":
+				respond(req, nil, "")
+				send(map[string]any{"type": "agent_end", "willRetry": false})
+				send(map[string]any{"type": "agent_settled", "aborted": false})
+			case "settle-before-reply":
+				send(map[string]any{"type": "agent_end", "willRetry": false})
+				send(map[string]any{"type": "agent_settled", "aborted": false})
+				time.Sleep(30 * time.Millisecond)
+				respond(req, nil, "")
+			case "delayed-settle":
+				respond(req, nil, "")
+				send(map[string]any{"type": "agent_end", "willRetry": false})
+				time.Sleep(60 * time.Millisecond)
+				send(map[string]any{"type": "agent_settled", "aborted": false})
+			case "legacy-settle":
+				respond(req, nil, "")
+				send(map[string]any{"type": "agent_end"})
+			case "late-reply-settle":
+				time.Sleep(80 * time.Millisecond)
+				respond(req, nil, "")
+				send(map[string]any{"type": "agent_end", "willRetry": false})
+				send(map[string]any{"type": "agent_settled", "aborted": false})
+			case "reject-steer":
+				respond(req, nil, "steer rejected")
+			case "reject-steer-and-finish":
+				respond(req, nil, "steer rejected")
+				send(map[string]any{"type": "agent_end", "willRetry": false})
+				send(map[string]any{"type": "agent_settled", "aborted": false})
+			case "hang-steer-settle":
+				send(map[string]any{"type": "agent_end", "willRetry": false})
+				send(map[string]any{"type": "agent_settled", "aborted": false})
+				time.Sleep(150 * time.Millisecond)
+				respond(req, nil, "")
+			case "settle-before-late-ack":
+				time.Sleep(40 * time.Millisecond)
+				send(map[string]any{"type": "agent_end", "willRetry": false})
+				send(map[string]any{"type": "agent_settled", "aborted": false})
+				time.Sleep(50 * time.Millisecond)
+				respond(req, nil, "")
+			case "late-reject-settle":
+				time.Sleep(60 * time.Millisecond)
+				respond(req, nil, "steer rejected late")
+				send(map[string]any{"type": "agent_end", "willRetry": false})
+				send(map[string]any{"type": "agent_settled", "aborted": false})
+			default:
+				respond(req, nil, "")
+			}
 		case "prompt":
 			if req.Message == "reject" {
 				respond(req, nil, "prompt rejected")
@@ -174,7 +267,9 @@ func fakePi() int {
 				dialog("cancel", "input", map[string]any{"title": "Cancel me"})
 			case "reject-dialog":
 				dialog("rejected", "input", map[string]any{"title": "Do not publish"})
-			case "park":
+			case "park", "hold":
+			case "legacy":
+				send(map[string]any{"type": "agent_end"})
 			default:
 				send(map[string]any{"type": "agent_end", "willRetry": false})
 				send(map[string]any{"type": "agent_settled", "aborted": false})
