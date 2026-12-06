@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -200,6 +201,10 @@ func (s *Store) ListShellSnapshot(ctx context.Context) (domain.ShellSnapshot, er
 }
 
 func (s *Store) PatchSession(ctx context.Context, cmd domain.PatchSessionCmd) (domain.Session, domain.StreamEvent, error) {
+	if err := cmd.Validate(); err != nil {
+		return domain.Session{}, domain.StreamEvent{}, err
+	}
+
 	var (
 		sess domain.Session
 		ev   domain.StreamEvent
@@ -224,15 +229,8 @@ func (s *Store) PatchSession(ctx context.Context, cmd domain.PatchSessionCmd) (d
 		if cmd.PermissionMode != nil {
 			current.PermissionMode = *cmd.PermissionMode
 		}
-		if cmd.Archived != nil {
-			if *cmd.Archived {
-				if current.ArchivedAt == nil {
-					t := now
-					current.ArchivedAt = &t
-				}
-			} else {
-				current.ArchivedAt = nil
-			}
+		if err := applyArchivePatchTx(ctx, q, cmd, &current, now); err != nil {
+			return err
 		}
 
 		affected, err := q.UpdateSessionMeta(ctx, db.UpdateSessionMetaParams{
@@ -261,9 +259,97 @@ func (s *Store) PatchSession(ctx context.Context, cmd domain.PatchSessionCmd) (d
 			Action:  domain.SessionMutationUpdated,
 			Session: &sess,
 		}, now)
-		return err
+		if err != nil {
+			return err
+		}
+		if cmd.MutatesArchive() {
+			rev := ev.Seq
+			sess.ArchiveRevision = &rev
+		}
+		return nil
 	})
 	return sess, ev, err
+}
+
+// applyArchivePatchTx validates and applies either guardedArchive or legacy
+// archived transitions through a single block/confirmation policy check.
+func applyArchivePatchTx(
+	ctx context.Context,
+	q *db.Queries,
+	cmd domain.PatchSessionCmd,
+	current *domain.Session,
+	now time.Time,
+) error {
+	if !cmd.MutatesArchive() {
+		return nil
+	}
+	var (
+		hide             bool
+		confirm          bool
+		checkRevision    bool
+		expectedRevision int64
+	)
+	if cmd.GuardedArchive != nil {
+		hide = cmd.GuardedArchive.Action == domain.GuardedArchiveActionHide
+		confirm = cmd.GuardedArchive.Confirm
+		checkRevision = true
+		expectedRevision = cmd.GuardedArchive.ExpectedRevision
+	} else {
+		hide = *cmd.Archived
+	}
+
+	if checkRevision || hide {
+		policy, err := getArchivePolicyTx(ctx, q, cmd.SessionID)
+		if err != nil {
+			return err
+		}
+		if checkRevision && policy.Revision != expectedRevision {
+			return fmt.Errorf(
+				"archive revision mismatch (expected %d, current %d): %w",
+				expectedRevision,
+				policy.Revision,
+				domain.ErrConflict,
+			)
+		}
+		if hide {
+			if err := checkArchiveHidePolicy(policy, confirm); err != nil {
+				return err
+			}
+		}
+	}
+
+	if hide {
+		if current.ArchivedAt == nil {
+			t := now
+			current.ArchivedAt = &t
+		}
+	} else {
+		current.ArchivedAt = nil
+	}
+	return nil
+}
+
+func checkArchiveHidePolicy(policy domain.ArchivePolicy, confirmed bool) error {
+	if policy.BlockedBy != "" {
+		return fmt.Errorf("session cannot be archived while %s: %w", policy.BlockedBy, domain.ErrConflict)
+	}
+	if policy.RequiresConfirmation && !confirmed {
+		return fmt.Errorf("archiving session requires explicit confirmation: %w", domain.ErrConflict)
+	}
+	return nil
+}
+
+// restoreSessionFromArchiveTx atomically clears archived_at inside an active
+// write transaction and reports whether the session actually transitioned from archived.
+func restoreSessionFromArchiveTx(ctx context.Context, q *db.Queries, sessionID, updatedAt string) (bool, error) {
+	affected, err := q.ClearSessionArchivedAt(ctx, db.ClearSessionArchivedAtParams{
+		UpdatedAt: updatedAt,
+		ID:        sessionID,
+	})
+	if err != nil {
+		return false, mapSQLiteErr(err, "restore session from archive")
+	}
+	return affected > 0, nil
 }
 
 func (s *Store) UpdateSessionRuntime(

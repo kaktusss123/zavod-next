@@ -48,7 +48,7 @@ func (s *driverSink) OnStreamUpsert(ctx context.Context, stream domain.Stream) e
 	}
 	if event != nil {
 		s.trackSubagentStream(stream)
-		s.engine.broker.PublishSessionEvent(*event)
+		s.engine.publishSessionAndShell(ctx, *event, nil)
 	}
 	return nil
 }
@@ -81,18 +81,27 @@ func (s *driverSink) OnEvent(ctx context.Context, event domain.NewStreamEvent) e
 	if err != nil {
 		return err
 	}
+	var shellSyncSeq int64
 	for _, ev := range committed {
 		if ev.Kind == domain.StreamEventKindStream {
 			var lifecycle domain.StreamLifecycleEventPayload
 			if json.Unmarshal(ev.PayloadJSON, &lifecycle) == nil {
 				s.trackSubagentStream(lifecycle.Stream)
 			}
+			shellSyncSeq = ev.Seq
 		}
 		s.engine.broker.PublishSessionEvent(ev)
 	}
 
+	publishedShell := false
 	if event.Kind == domain.StreamEventKindTurn && event.StreamID == rootStreamID(s.sessionID) {
-		s.handleRootTurnEvent(ctx, event.TurnID, event.PayloadJSON)
+		publishedShell = s.handleRootTurnEvent(ctx, event.TurnID, event.PayloadJSON)
+		if !publishedShell && len(committed) > 0 {
+			shellSyncSeq = committed[len(committed)-1].Seq
+		}
+	}
+	if !publishedShell && shellSyncSeq > 0 {
+		s.engine.publishShellUpsert(ctx, s.sessionID, shellSyncSeq, nil)
 	}
 	return nil
 }
@@ -133,13 +142,16 @@ func (s *driverSink) recordClosingTurn(ctx context.Context, event domain.NewStre
 	for _, ev := range events {
 		s.engine.broker.PublishSessionEvent(ev)
 	}
+	if len(events) > 0 {
+		s.engine.publishShellUpsert(ctx, s.sessionID, events[len(events)-1].Seq, nil)
+	}
 	return nil
 }
 
-func (s *driverSink) handleRootTurnEvent(ctx context.Context, turnID string, raw json.RawMessage) {
+func (s *driverSink) handleRootTurnEvent(ctx context.Context, turnID string, raw json.RawMessage) bool {
 	var payload domain.TurnEventPayload
 	if err := json.Unmarshal(raw, &payload); err != nil {
-		return
+		return false
 	}
 
 	switch payload.Status {
@@ -157,7 +169,8 @@ func (s *driverSink) handleRootTurnEvent(ctx context.Context, turnID string, raw
 		}
 		s.rt.mu.Unlock()
 		if updateToRunning {
-			_, _, _ = s.engine.updateSessionRuntimeLocked(ctx, s.sessionID, domain.SessionStatusRunning)
+			_, _, err := s.engine.updateSessionRuntimeLocked(ctx, s.sessionID, domain.SessionStatusRunning)
+			return err == nil
 		}
 
 	case domain.TurnStatusCompleted, domain.TurnStatusInterrupted, domain.TurnStatusFailed, domain.TurnStatusUncertain:
@@ -183,13 +196,17 @@ func (s *driverSink) handleRootTurnEvent(ctx context.Context, turnID string, raw
 		}
 		s.rt.unlockWriteState()
 
+		published := false
 		if applicable {
-			_, _, _ = s.engine.updateSessionRuntimeLocked(ctx, s.sessionID, nextStatus)
+			_, _, err := s.engine.updateSessionRuntimeLocked(ctx, s.sessionID, nextStatus)
+			published = err == nil
 		}
 		if shouldDispatch {
 			s.engine.triggerQueueDispatch(s.sessionID)
 		}
+		return published
 	}
+	return false
 }
 
 func (s *driverSink) OnDialogOpen(ctx context.Context, dialog domain.Dialog) error {
@@ -401,13 +418,22 @@ func (e *Engine) finalizeRuntimeLocked(ctx context.Context, req domain.RuntimeFi
 		e.cfg.Logger.Error("finalize driver runtime", "sessionId", req.SessionID, "err", err)
 		return err
 	}
+	publishedShell := false
+	var lastSeq int64
 	for _, event := range events {
+		if event.Seq > lastSeq {
+			lastSeq = event.Seq
+		}
 		switch event.Kind {
 		case domain.StreamEventKindTurn, domain.StreamEventKindStream:
 			e.broker.PublishSessionEvent(event)
 		default:
 			e.publishSessionAndShell(ctx, event, nil)
+			publishedShell = true
 		}
+	}
+	if !publishedShell && lastSeq > 0 {
+		e.publishShellUpsert(ctx, req.SessionID, lastSeq, nil)
 	}
 	return nil
 }

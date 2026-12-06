@@ -36,8 +36,7 @@ func TestGetShellSessionMatchesSnapshot(t *testing.T) {
 	if _, err := st.FinishDelivery(ctx, attempt.Attempt.AttemptID, domain.DeliveryStateUncertain, "write_unconfirmed"); err != nil {
 		t.Fatal(err)
 	}
-	archived := true
-	if _, _, err := st.PatchSession(ctx, domain.PatchSessionCmd{SessionID: "target", Archived: &archived}); err != nil {
+	if _, err := st.writer.ExecContext(ctx, "UPDATE sessions SET archived_at = updated_at WHERE id = 'target'"); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := st.SetQueuePaused(ctx, "target", true); err != nil {

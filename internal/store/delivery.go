@@ -195,13 +195,19 @@ func (s *Store) BeginDirectInput(
 			CreatedAt:     now,
 		}
 
+		restored, err := restoreSessionFromArchiveTx(ctx, q, req.SessionID, nowStr)
+		if err != nil {
+			return err
+		}
+
 		ev, err := s.appendEventTx(ctx, q, req.SessionID, req.StreamID, req.TurnID, domain.StreamEventKindMessage, domain.MessageEventPayload{
-			Kind:              domain.StreamEventKindMessage,
-			Role:              "user",
-			Text:              req.Text,
-			Attachments:       req.Attachments,
-			DeliveryAttemptID: attemptID,
-			DeliveryState:     domain.DeliveryStateDispatching,
+			Kind:                domain.StreamEventKindMessage,
+			Role:                "user",
+			Text:                req.Text,
+			Attachments:         req.Attachments,
+			DeliveryAttemptID:   attemptID,
+			DeliveryState:       domain.DeliveryStateDispatching,
+			RestoredFromArchive: restored,
 		}, now)
 		if err != nil {
 			return err
@@ -235,11 +241,13 @@ func (s *Store) BeginDirectInput(
 			}
 		}
 
-		if err := q.TouchSessionUpdatedAt(ctx, db.TouchSessionUpdatedAtParams{
-			UpdatedAt: nowStr,
-			ID:        req.SessionID,
-		}); err != nil {
-			return mapSQLiteErr(err, "touch session updated_at")
+		if !restored {
+			if err := q.TouchSessionUpdatedAt(ctx, db.TouchSessionUpdatedAtParams{
+				UpdatedAt: nowStr,
+				ID:        req.SessionID,
+			}); err != nil {
+				return mapSQLiteErr(err, "touch session updated_at")
+			}
 		}
 
 		lease = domain.DirectInputLease{

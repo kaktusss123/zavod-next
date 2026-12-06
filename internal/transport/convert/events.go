@@ -52,13 +52,14 @@ func convertStreamEventPayload(kind domain.StreamEventKind, raw json.RawMessage)
 		// The payload already has its discriminator. Avoid parsing large
 		// message text again just to merge the same "kind" field into it.
 		encoded, err := json.Marshal(api.MessageEventPayload{
-			Kind:              api.MessageEventPayloadKindMessage,
-			Role:              api.MessageEventPayloadRole(p.Role),
-			Text:              p.Text,
-			Delta:             boolPtr(p.Delta),
-			Attachments:       AttachmentRefsToAPI(p.Attachments),
-			DeliveryAttemptId: strPtr(p.DeliveryAttemptID),
-			DeliveryState:     delState,
+			Kind:                api.MessageEventPayloadKindMessage,
+			Role:                api.MessageEventPayloadRole(p.Role),
+			Text:                p.Text,
+			Delta:               boolPtr(p.Delta),
+			Attachments:         AttachmentRefsToAPI(p.Attachments),
+			DeliveryAttemptId:   strPtr(p.DeliveryAttemptID),
+			DeliveryState:       delState,
+			RestoredFromArchive: boolPtr(p.RestoredFromArchive),
 		})
 		if err != nil {
 			return out, err
@@ -161,8 +162,9 @@ func convertStreamEventPayload(kind domain.StreamEventKind, raw json.RawMessage)
 			return out, err
 		}
 		err := out.FromDialogEventPayload(api.DialogEventPayload{
-			Kind:   api.DialogEventPayloadKindDialog,
-			Dialog: DialogToAPI(p.Dialog),
+			Kind:                api.DialogEventPayloadKindDialog,
+			Dialog:              DialogToAPI(p.Dialog),
+			RestoredFromArchive: boolPtr(p.RestoredFromArchive),
 		})
 		return out, err
 
@@ -177,11 +179,12 @@ func convertStreamEventPayload(kind domain.StreamEventKind, raw json.RawMessage)
 			msg = &m
 		}
 		err := out.FromQueueEventPayload(api.QueueEventPayload{
-			Kind:        api.QueueEventPayloadKindQueue,
-			Action:      api.QueueAction(p.Action),
-			QueuePaused: p.QueuePaused,
-			Message:     msg,
-			MessageId:   strPtr(p.MessageID),
+			Kind:                api.QueueEventPayloadKindQueue,
+			Action:              api.QueueAction(p.Action),
+			QueuePaused:         p.QueuePaused,
+			Message:             msg,
+			MessageId:           strPtr(p.MessageID),
+			RestoredFromArchive: boolPtr(p.RestoredFromArchive),
 		})
 		return out, err
 

@@ -48,13 +48,14 @@ type TokenUsage struct {
 }
 
 type MessageEventPayload struct {
-	Kind              StreamEventKind `json:"kind"`
-	Role              string          `json:"role"`
-	Text              string          `json:"text"`
-	Delta             bool            `json:"delta,omitempty"`
-	Attachments       []AttachmentRef `json:"attachments,omitempty"`
-	DeliveryAttemptID string          `json:"deliveryAttemptId,omitempty"`
-	DeliveryState     DeliveryState   `json:"deliveryState,omitempty"`
+	Kind                StreamEventKind `json:"kind"`
+	Role                string          `json:"role"`
+	Text                string          `json:"text"`
+	Delta               bool            `json:"delta,omitempty"`
+	Attachments         []AttachmentRef `json:"attachments,omitempty"`
+	DeliveryAttemptID   string          `json:"deliveryAttemptId,omitempty"`
+	DeliveryState       DeliveryState   `json:"deliveryState,omitempty"`
+	RestoredFromArchive bool            `json:"restoredFromArchive,omitempty"`
 }
 
 type ThinkingEventPayload struct {
@@ -143,8 +144,9 @@ type StreamLifecycleEventPayload struct {
 }
 
 type DialogEventPayload struct {
-	Kind   StreamEventKind `json:"kind"`
-	Dialog Dialog          `json:"dialog"`
+	Kind                StreamEventKind `json:"kind"`
+	Dialog              Dialog          `json:"dialog"`
+	RestoredFromArchive bool            `json:"restoredFromArchive,omitempty"`
 }
 
 type QueueAction string
@@ -160,11 +162,12 @@ const (
 )
 
 type QueueEventPayload struct {
-	Kind        StreamEventKind `json:"kind"`
-	Action      QueueAction     `json:"action"`
-	QueuePaused bool            `json:"queuePaused"`
-	Message     *QueuedMessage  `json:"message,omitempty"`
-	MessageID   string          `json:"messageId,omitempty"`
+	Kind                StreamEventKind `json:"kind"`
+	Action              QueueAction     `json:"action"`
+	QueuePaused         bool            `json:"queuePaused"`
+	Message             *QueuedMessage  `json:"message,omitempty"`
+	MessageID           string          `json:"messageId,omitempty"`
+	RestoredFromArchive bool            `json:"restoredFromArchive,omitempty"`
 }
 
 type SessionMutationAction string

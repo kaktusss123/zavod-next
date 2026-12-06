@@ -44,8 +44,6 @@ type sessionRuntime struct {
 	turnActive     bool
 	turnID         string
 	recordedTurnID string // Most recently persisted turn, distinct from a reservation.
-	claiming       bool
-	claimDone      chan struct{}
 	dispatching    bool
 	queuePending   bool
 

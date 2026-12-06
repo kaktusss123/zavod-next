@@ -104,6 +104,11 @@ func NodeInfoToAPI(n domain.NodeInfo) api.NodeInfo {
 }
 
 func SessionToAPI(s domain.Session) api.Session {
+	var archiveRev *int64
+	if s.ArchiveRevision != nil && *s.ArchiveRevision > 0 {
+		v := *s.ArchiveRevision
+		archiveRev = &v
+	}
 	return api.Session{
 		Id:                     s.ID,
 		Title:                  s.Title,
@@ -118,6 +123,7 @@ func SessionToAPI(s domain.Session) api.Session {
 		HasUncertain:           s.HasUncertain,
 		SandboxRestartRequired: s.SandboxRestartRequired,
 		ArchivedAt:             s.ArchivedAt,
+		ArchiveRevision:        archiveRev,
 		CreatedAt:              s.CreatedAt,
 		UpdatedAt:              s.UpdatedAt,
 	}

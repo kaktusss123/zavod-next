@@ -177,6 +177,17 @@ func (s *localResponder) dispatchRPC(ctx context.Context, method string, raw jso
 		}
 		return eng.PatchSession(ctx, cmd)
 
+	case MethodGuardedArchive:
+		var req guardedArchiveReq
+		if err := json.Unmarshal(raw, &req); err != nil {
+			return nil, fmt.Errorf("%w: %w", domain.ErrBadRequest, err)
+		}
+		guarded := req.GuardedArchive
+		return eng.PatchSession(ctx, domain.PatchSessionCmd{
+			SessionID:      req.SessionID,
+			GuardedArchive: &guarded,
+		})
+
 	case MethodDeleteSession:
 		var req sessionIDReq
 		if err := json.Unmarshal(raw, &req); err != nil {

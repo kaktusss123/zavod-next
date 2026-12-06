@@ -97,12 +97,18 @@ func (s *Store) EnqueueMessage(
 			UpdatedAt:       now,
 		}
 
+		restored, err := restoreSessionFromArchiveTx(ctx, q, cmd.SessionID, nowStr)
+		if err != nil {
+			return err
+		}
+
 		createdEv, err := s.appendEventTx(ctx, q, cmd.SessionID, rootStreamID(cmd.SessionID), "", domain.StreamEventKindQueue, domain.QueueEventPayload{
-			Kind:        domain.StreamEventKindQueue,
-			Action:      domain.QueueActionEnqueued,
-			QueuePaused: queuePaused,
-			Message:     &msg,
-			MessageID:   msg.ID,
+			Kind:                domain.StreamEventKindQueue,
+			Action:              domain.QueueActionEnqueued,
+			QueuePaused:         queuePaused,
+			Message:             &msg,
+			MessageID:           msg.ID,
+			RestoredFromArchive: restored,
 		}, now)
 		if err != nil {
 			return err
@@ -126,11 +132,13 @@ func (s *Store) EnqueueMessage(
 			}
 		}
 
-		if err := q.TouchSessionUpdatedAt(ctx, db.TouchSessionUpdatedAtParams{
-			UpdatedAt: nowStr,
-			ID:        cmd.SessionID,
-		}); err != nil {
-			return mapSQLiteErr(err, "touch session updated_at")
+		if !restored {
+			if err := q.TouchSessionUpdatedAt(ctx, db.TouchSessionUpdatedAtParams{
+				UpdatedAt: nowStr,
+				ID:        cmd.SessionID,
+			}); err != nil {
+				return mapSQLiteErr(err, "touch session updated_at")
+			}
 		}
 
 		ev = &createdEv
@@ -174,7 +182,8 @@ func (s *Store) UpdateQueuedMessage(
 		if err != nil {
 			return mapSQLiteErr(err, "get queued message")
 		}
-		state := domain.QueuedMessageState(row.State)
+		prevState := domain.QueuedMessageState(row.State)
+		state := prevState
 		if state != domain.QueuedMessageStateQueued && state != domain.QueuedMessageStatePaused && state != domain.QueuedMessageStateOversized {
 			return fmt.Errorf("queued message %q in state %q cannot be updated: %w", msgID, state, domain.ErrConflict)
 		}
@@ -189,6 +198,7 @@ func (s *Store) UpdateQueuedMessage(
 				state = domain.QueuedMessageStatePaused
 			}
 		}
+		becameRunnable := prevState != domain.QueuedMessageStateQueued && state == domain.QueuedMessageStateQueued
 
 		now := s.now()
 		nowStr := formatTime(now)
@@ -218,21 +228,33 @@ func (s *Store) UpdateQueuedMessage(
 			return err
 		}
 
+		var restored bool
+		if becameRunnable {
+			restored, err = restoreSessionFromArchiveTx(ctx, q, sessionID, nowStr)
+			if err != nil {
+				return err
+			}
+		}
+
 		ev, err = s.appendEventTx(ctx, q, sessionID, rootStreamID(sessionID), "", domain.StreamEventKindQueue, domain.QueueEventPayload{
-			Kind:        domain.StreamEventKindQueue,
-			Action:      domain.QueueActionUpdated,
-			QueuePaused: queuePausedInt != 0,
-			Message:     &updated,
-			MessageID:   updated.ID,
+			Kind:                domain.StreamEventKindQueue,
+			Action:              domain.QueueActionUpdated,
+			QueuePaused:         queuePausedInt != 0,
+			Message:             &updated,
+			MessageID:           updated.ID,
+			RestoredFromArchive: restored,
 		}, now)
 		if err != nil {
 			return err
 		}
 
-		return mapSQLiteErr(q.TouchSessionUpdatedAt(ctx, db.TouchSessionUpdatedAtParams{
-			UpdatedAt: nowStr,
-			ID:        sessionID,
-		}), "touch session updated_at")
+		if !restored {
+			return mapSQLiteErr(q.TouchSessionUpdatedAt(ctx, db.TouchSessionUpdatedAtParams{
+				UpdatedAt: nowStr,
+				ID:        sessionID,
+			}), "touch session updated_at")
+		}
+		return nil
 	})
 	return updated, ev, err
 }
@@ -308,12 +330,21 @@ func (s *Store) SetQueuePaused(ctx context.Context, sessionID string, paused boo
 			return fmt.Errorf("set queue paused for %q: %w", sessionID, domain.ErrNotFound)
 		}
 
+		var restored bool
 		if !paused {
 			if _, err := q.ResumePausedQueuedMessages(ctx, db.ResumePausedQueuedMessagesParams{
 				UpdatedAt: nowStr,
 				SessionID: sessionID,
 			}); err != nil {
 				return mapSQLiteErr(err, "resume paused queued messages")
+			}
+			if _, err := q.GetFirstQueuedForDispatch(ctx, sessionID); err == nil {
+				restored, err = restoreSessionFromArchiveTx(ctx, q, sessionID, nowStr)
+				if err != nil {
+					return err
+				}
+			} else if !errors.Is(err, sql.ErrNoRows) {
+				return fmt.Errorf("check runnable queued messages on resume: %w", err)
 			}
 		}
 
@@ -323,9 +354,10 @@ func (s *Store) SetQueuePaused(ctx context.Context, sessionID string, paused boo
 		}
 
 		ev, err = s.appendEventTx(ctx, q, sessionID, rootStreamID(sessionID), "", domain.StreamEventKindQueue, domain.QueueEventPayload{
-			Kind:        domain.StreamEventKindQueue,
-			Action:      action,
-			QueuePaused: paused,
+			Kind:                domain.StreamEventKindQueue,
+			Action:              action,
+			QueuePaused:         paused,
+			RestoredFromArchive: restored,
 		}, now)
 		return err
 	})
@@ -390,12 +422,18 @@ func (s *Store) ClaimNextQueuedForDispatch(
 			return mapSQLiteErr(err, "insert queue delivery attempt")
 		}
 
+		restored, err := restoreSessionFromArchiveTx(ctx, q, sessionID, nowStr)
+		if err != nil {
+			return err
+		}
+
 		queueEv, err := s.appendEventTx(ctx, q, sessionID, rootStreamID(sessionID), "", domain.StreamEventKindQueue, domain.QueueEventPayload{
-			Kind:        domain.StreamEventKindQueue,
-			Action:      domain.QueueActionDispatched,
-			QueuePaused: false,
-			Message:     &msg,
-			MessageID:   msg.ID,
+			Kind:                domain.StreamEventKindQueue,
+			Action:              domain.QueueActionDispatched,
+			QueuePaused:         false,
+			Message:             &msg,
+			MessageID:           msg.ID,
+			RestoredFromArchive: restored,
 		}, now)
 		if err != nil {
 			return err
@@ -413,11 +451,13 @@ func (s *Store) ClaimNextQueuedForDispatch(
 			return err
 		}
 
-		if err := q.TouchSessionUpdatedAt(ctx, db.TouchSessionUpdatedAtParams{
-			UpdatedAt: nowStr,
-			ID:        sessionID,
-		}); err != nil {
-			return mapSQLiteErr(err, "touch session updated_at")
+		if !restored {
+			if err := q.TouchSessionUpdatedAt(ctx, db.TouchSessionUpdatedAtParams{
+				UpdatedAt: nowStr,
+				ID:        sessionID,
+			}); err != nil {
+				return mapSQLiteErr(err, "touch session updated_at")
+			}
 		}
 
 		lease = &domain.QueuedDispatchLease{

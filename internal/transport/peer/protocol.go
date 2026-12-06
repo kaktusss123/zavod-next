@@ -39,6 +39,7 @@ const (
 	MethodShellSnapshot       = "shell_snapshot"
 	MethodCreateSession       = "create_session"
 	MethodPatchSession        = "patch_session"
+	MethodGuardedArchive      = "guarded_archive"
 	MethodDeleteSession       = "delete_session"
 	MethodSubmitInput         = "submit_input"
 	MethodUpdateQueuedMessage = "update_queued_message"
@@ -88,6 +89,11 @@ type helloAckPayload struct {
 
 type sessionIDReq struct {
 	SessionID string `json:"sessionId"`
+}
+
+type guardedArchiveReq struct {
+	SessionID      string                   `json:"sessionId"`
+	GuardedArchive domain.GuardedArchiveCmd `json:"guardedArchive"`
 }
 
 type updateQueuedReq struct {

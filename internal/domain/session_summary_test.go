@@ -1,6 +1,7 @@
 package domain_test
 
 import (
+	"errors"
 	"testing"
 
 	"github.com/kaktusss123/zavod-next/internal/domain"
@@ -109,6 +110,119 @@ func TestEvaluateArchivePolicyPrecedenceAndConfirmation(t *testing.T) {
 			}
 			if got.RequiresConfirmation != tc.wantWarn {
 				t.Fatalf("requiresConfirmation = %v, want %v", got.RequiresConfirmation, tc.wantWarn)
+			}
+		})
+	}
+}
+
+func TestPatchSessionCmdValidate(t *testing.T) {
+	str := func(s string) *string { return &s }
+	boolPtr := func(b bool) *bool { return &b }
+
+	cases := []struct {
+		name    string
+		cmd     domain.PatchSessionCmd
+		wantErr error
+	}{
+		{
+			name:    "missing session id",
+			cmd:     domain.PatchSessionCmd{},
+			wantErr: domain.ErrBadRequest,
+		},
+		{
+			name: "guarded hide valid",
+			cmd: domain.PatchSessionCmd{
+				SessionID: "s-1",
+				GuardedArchive: &domain.GuardedArchiveCmd{
+					Action:           domain.GuardedArchiveActionHide,
+					ExpectedRevision: 3,
+					Confirm:          true,
+				},
+			},
+		},
+		{
+			name: "guarded restore valid",
+			cmd: domain.PatchSessionCmd{
+				SessionID: "s-1",
+				GuardedArchive: &domain.GuardedArchiveCmd{
+					Action:           domain.GuardedArchiveActionRestore,
+					ExpectedRevision: 4,
+				},
+			},
+		},
+		{
+			name: "legacy archived with metadata remains valid",
+			cmd: domain.PatchSessionCmd{
+				SessionID: "s-1",
+				Title:     str("Renamed"),
+				Archived:  boolPtr(true),
+			},
+		},
+		{
+			name: "guarded cannot mix with archived",
+			cmd: domain.PatchSessionCmd{
+				SessionID: "s-1",
+				Archived:  boolPtr(true),
+				GuardedArchive: &domain.GuardedArchiveCmd{
+					Action:           domain.GuardedArchiveActionHide,
+					ExpectedRevision: 1,
+				},
+			},
+			wantErr: domain.ErrBadRequest,
+		},
+		{
+			name: "guarded cannot mix with metadata",
+			cmd: domain.PatchSessionCmd{
+				SessionID: "s-1",
+				Title:     str("Renamed"),
+				GuardedArchive: &domain.GuardedArchiveCmd{
+					Action:           domain.GuardedArchiveActionHide,
+					ExpectedRevision: 1,
+				},
+			},
+			wantErr: domain.ErrBadRequest,
+		},
+		{
+			name: "guarded restore cannot set confirm",
+			cmd: domain.PatchSessionCmd{
+				SessionID: "s-1",
+				GuardedArchive: &domain.GuardedArchiveCmd{
+					Action:           domain.GuardedArchiveActionRestore,
+					ExpectedRevision: 2,
+					Confirm:          true,
+				},
+			},
+			wantErr: domain.ErrBadRequest,
+		},
+		{
+			name: "guarded expectedRevision must be positive",
+			cmd: domain.PatchSessionCmd{
+				SessionID: "s-1",
+				GuardedArchive: &domain.GuardedArchiveCmd{
+					Action:           domain.GuardedArchiveActionHide,
+					ExpectedRevision: 0,
+				},
+			},
+			wantErr: domain.ErrBadRequest,
+		},
+		{
+			name: "guarded action must be valid",
+			cmd: domain.PatchSessionCmd{
+				SessionID: "s-1",
+				GuardedArchive: &domain.GuardedArchiveCmd{
+					Action:           domain.GuardedArchiveAction("archive"),
+					ExpectedRevision: 1,
+				},
+			},
+			wantErr: domain.ErrBadRequest,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			err := tc.cmd.Validate()
+			if !errors.Is(err, tc.wantErr) {
+				t.Fatalf("Validate() err = %v, want %v", err, tc.wantErr)
 			}
 		})
 	}

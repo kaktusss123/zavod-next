@@ -123,7 +123,24 @@ func (h *Hub) CreateSession(ctx context.Context, nodeID string, cmd domain.Creat
 }
 
 func (h *Hub) PatchSession(ctx context.Context, nodeID string, cmd domain.PatchSessionCmd) (domain.Session, error) {
+	if err := cmd.Validate(); err != nil {
+		return domain.Session{}, err
+	}
 	var res domain.Session
+	if cmd.GuardedArchive != nil {
+		err := h.callRPC(ctx, nodeID, MethodGuardedArchive, guardedArchiveReq{
+			SessionID:      cmd.SessionID,
+			GuardedArchive: *cmd.GuardedArchive,
+		}, &res)
+		if err != nil {
+			return domain.Session{}, err
+		}
+		wantArchived := cmd.GuardedArchive.Action == domain.GuardedArchiveActionHide
+		if res.ArchiveRevision == nil || *res.ArchiveRevision < 1 || (res.ArchivedAt != nil) != wantArchived {
+			return domain.Session{}, fmt.Errorf("%w: peer did not confirm guarded archive transition", domain.ErrConflict)
+		}
+		return res, nil
+	}
 	err := h.callRPC(ctx, nodeID, MethodPatchSession, cmd, &res)
 	return res, err
 }

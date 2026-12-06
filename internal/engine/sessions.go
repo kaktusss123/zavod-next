@@ -117,11 +117,17 @@ func (e *Engine) CreateSession(ctx context.Context, cmd domain.CreateSessionCmd)
 }
 
 func (e *Engine) PatchSession(ctx context.Context, cmd domain.PatchSessionCmd) (domain.Session, error) {
-	if cmd.SessionID == "" {
-		return domain.Session{}, fmt.Errorf("%w: sessionId is required", domain.ErrBadRequest)
+	if err := cmd.Validate(); err != nil {
+		return domain.Session{}, err
 	}
 	e.commitPublishMu.Lock()
 	defer e.commitPublishMu.Unlock()
+
+	if cmd.IsArchiveHide() {
+		if reason, blocked := e.liveArchiveBlockReasonLocked(cmd.SessionID); blocked {
+			return domain.Session{}, fmt.Errorf("%w: session cannot be archived while %s", domain.ErrConflict, reason)
+		}
+	}
 
 	sess, ev, err := e.store.PatchSession(ctx, cmd)
 	if err != nil {
@@ -130,6 +136,37 @@ func (e *Engine) PatchSession(ctx context.Context, cmd domain.PatchSessionCmd) (
 	sess.SandboxRestartRequired = e.isSandboxRestartRequired(cmd.SessionID)
 	e.publishSessionAndShell(ctx, ev, &sess)
 	return sess, nil
+}
+
+// liveArchiveBlockReasonLocked inspects in-memory session runtime state for live work
+// that must block archiving even before the first store write commits.
+// Caller must hold commitPublishMu. An idle attached process is not a blocker.
+func (e *Engine) liveArchiveBlockReasonLocked(sessionID string) (domain.ArchiveBlockReason, bool) {
+	e.sessionsMu.Lock()
+	rt := e.sessions[sessionID]
+	e.sessionsMu.Unlock()
+	if rt == nil {
+		return "", false
+	}
+
+	rt.mu.Lock()
+	defer rt.mu.Unlock()
+	var reason domain.ArchiveBlockReason
+	switch {
+	case rt.deleted:
+		// Let Store.PatchSession return domain.ErrNotFound.
+	case len(rt.openDialogs) > 0:
+		reason = domain.ArchiveBlockReasonDialog
+	case rt.turnActive || rt.launching || rt.stopping || rt.stopDone != nil ||
+		rt.restarting || rt.unconfirmedExit ||
+		(rt.activeLaunchID > 0 && rt.driverSession == nil) ||
+		len(rt.runningSubagents) > 0 ||
+		rt.status == domain.SessionStatusRunning ||
+		rt.status == domain.SessionStatusStopping ||
+		rt.status == domain.SessionStatusWaitingInput:
+		reason = domain.ArchiveBlockReasonRunning
+	}
+	return reason, reason != ""
 }
 
 func (e *Engine) DeleteSession(ctx context.Context, sessionID string) error {

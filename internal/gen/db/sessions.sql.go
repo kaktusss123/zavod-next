@@ -10,6 +10,25 @@ import (
 	"database/sql"
 )
 
+const clearSessionArchivedAt = `-- name: ClearSessionArchivedAt :execrows
+UPDATE sessions
+SET archived_at = NULL, updated_at = ?
+WHERE id = ? AND deleted_at IS NULL AND archived_at IS NOT NULL
+`
+
+type ClearSessionArchivedAtParams struct {
+	UpdatedAt string
+	ID        string
+}
+
+func (q *Queries) ClearSessionArchivedAt(ctx context.Context, arg ClearSessionArchivedAtParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, clearSessionArchivedAt, arg.UpdatedAt, arg.ID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
 const deleteRuntimeLeaseByLaunch = `-- name: DeleteRuntimeLeaseByLaunch :execrows
 DELETE FROM runtime_leases
 WHERE session_id = ? AND launch_attempt_id = ?

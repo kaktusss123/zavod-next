@@ -156,6 +156,18 @@ func (s *Server) PatchSession(ctx context.Context, req api.PatchSessionRequestOb
 	if req.Body == nil {
 		return nil, fmt.Errorf("%w: request body is required", domain.ErrBadRequest)
 	}
+	var guarded *domain.GuardedArchiveCmd
+	if req.Body.GuardedArchive != nil {
+		confirm := false
+		if req.Body.GuardedArchive.Confirm != nil {
+			confirm = *req.Body.GuardedArchive.Confirm
+		}
+		guarded = &domain.GuardedArchiveCmd{
+			Action:           domain.GuardedArchiveAction(req.Body.GuardedArchive.Action),
+			ExpectedRevision: req.Body.GuardedArchive.ExpectedRevision,
+			Confirm:          confirm,
+		}
+	}
 	cmd := domain.PatchSessionCmd{
 		SessionID:      req.Id,
 		Title:          req.Body.Title,
@@ -163,6 +175,10 @@ func (s *Server) PatchSession(ctx context.Context, req api.PatchSessionRequestOb
 		ThinkingLevel:  req.Body.ThinkingLevel,
 		PermissionMode: req.Body.PermissionMode,
 		Archived:       req.Body.Archived,
+		GuardedArchive: guarded,
+	}
+	if err := cmd.Validate(); err != nil {
+		return nil, err
 	}
 
 	isLocal, err := s.isLocalNode(ctx, req.NodeId)

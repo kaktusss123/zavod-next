@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"strings"
 )
 
@@ -28,6 +29,19 @@ type CreateSessionResult struct {
 	Event     *StreamEvent
 }
 
+type GuardedArchiveAction string
+
+const (
+	GuardedArchiveActionHide    GuardedArchiveAction = "hide"
+	GuardedArchiveActionRestore GuardedArchiveAction = "restore"
+)
+
+type GuardedArchiveCmd struct {
+	Action           GuardedArchiveAction `json:"action"`
+	ExpectedRevision int64                `json:"expectedRevision"`
+	Confirm          bool                 `json:"confirm,omitempty"`
+}
+
 type PatchSessionCmd struct {
 	SessionID      string
 	Title          *string
@@ -35,6 +49,47 @@ type PatchSessionCmd struct {
 	ThinkingLevel  *string
 	PermissionMode *string
 	Archived       *bool
+	GuardedArchive *GuardedArchiveCmd `json:"GuardedArchive,omitempty"`
+}
+
+// Validate enforces structural invariants for PatchSessionCmd across HTTP, peer, engine, and store.
+func (cmd PatchSessionCmd) Validate() error {
+	if cmd.SessionID == "" {
+		return fmt.Errorf("%w: sessionId is required", ErrBadRequest)
+	}
+	if cmd.GuardedArchive == nil {
+		return nil
+	}
+	if cmd.Archived != nil ||
+		cmd.Title != nil ||
+		cmd.ModelID != nil ||
+		cmd.ThinkingLevel != nil ||
+		cmd.PermissionMode != nil {
+		return fmt.Errorf("%w: guardedArchive cannot be combined with archived or metadata fields", ErrBadRequest)
+	}
+	switch cmd.GuardedArchive.Action {
+	case GuardedArchiveActionHide, GuardedArchiveActionRestore:
+	default:
+		return fmt.Errorf("%w: unsupported guardedArchive.action %q", ErrBadRequest, cmd.GuardedArchive.Action)
+	}
+	if cmd.GuardedArchive.ExpectedRevision < 1 {
+		return fmt.Errorf("%w: guardedArchive.expectedRevision must be >= 1", ErrBadRequest)
+	}
+	if cmd.GuardedArchive.Action == GuardedArchiveActionRestore && cmd.GuardedArchive.Confirm {
+		return fmt.Errorf("%w: guardedArchive.confirm is only valid for action hide", ErrBadRequest)
+	}
+	return nil
+}
+
+// IsArchiveHide reports whether the patch attempts to hide (archive) the session.
+func (cmd PatchSessionCmd) IsArchiveHide() bool {
+	return (cmd.Archived != nil && *cmd.Archived) ||
+		(cmd.GuardedArchive != nil && cmd.GuardedArchive.Action == GuardedArchiveActionHide)
+}
+
+// MutatesArchive reports whether the patch carries any archive transition.
+func (cmd PatchSessionCmd) MutatesArchive() bool {
+	return cmd.Archived != nil || cmd.GuardedArchive != nil
 }
 
 type DeleteResult struct {

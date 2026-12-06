@@ -58,7 +58,7 @@ export interface paths {
          *     `guardedArchive` must be sent alone: it is mutually exclusive with `archived` and all metadata fields (combining them returns `400 Bad Request`).
          *     `guardedArchive.confirm: true` is valid only when `guardedArchive.action` is `hide` (passing `confirm: true` with `action: restore` returns `400 Bad Request`).
          *     Confirming an archive hide that carries a warning (`requiresConfirmation: true`) requires `guardedArchive` with `action: hide`, `expectedRevision`, and `confirm: true`.
-         *     Legacy `archived` remains for older clients as-is, without warning confirmation.
+         *     Legacy `archived` remains for older clients and is still validated on write: `archived: true` is rejected with `409 Conflict` whenever the session is blocked or requires warning confirmation (`requiresConfirmation: true`, because legacy `archived` cannot confirm warnings), while `archived: false` remains available for restoring.
          *     The owning node re-validates archive eligibility and live engine transitions on write; restoring (`guardedArchive.action: restore` or legacy `archived: false`) is not blocked by archive block reasons.
          *     Stale `guardedArchive.expectedRevision`, live/blocking session state, or missing required `guardedArchive.confirm` returns `409 Conflict`.
          *     A successful `PATCH` that mutates archive state returns `Session.archiveRevision` as the exact revision for conditional undo within the same node/session pair and `nodeEpoch` (an epoch change requires resyncing first).
@@ -372,7 +372,7 @@ export interface components {
              * @description Latest committed session sequence number (`seq`) reflected by this snapshot. Scoped to the specific node/session pair and its current `nodeEpoch`.
              */
             revision: number;
-            /** @description True when archiving would hide an unreviewed risk (such as a paused/non-runnable queue or uncertain state) and therefore requires `guardedArchive` with `action: hide`, `confirm: true`, and a matching `expectedRevision`. Legacy `archived` does not support confirming warnings. */
+            /** @description True when archiving would hide an unreviewed risk (such as a paused/non-runnable queue or uncertain state) and therefore requires `guardedArchive` with `action: hide`, `confirm: true`, and a matching `expectedRevision`. Legacy `archived: true` cannot confirm warnings and therefore returns `409 Conflict` when `requiresConfirmation` is true. */
             requiresConfirmation: boolean;
             blockedBy?: components["schemas"]["ArchiveBlockReason"];
         };
@@ -524,7 +524,7 @@ export interface components {
         /**
          * @description Metadata and archive patch payload.
          *     `guardedArchive` must be sent alone: it is mutually exclusive with `archived` and all metadata fields (`title`, `modelId`, `thinkingLevel`, `permissionMode`).
-         *     Legacy `archived` remains for older clients as-is, without warning confirmation.
+         *     Legacy `archived` remains for older clients and is still validated on write: `archived: true` is rejected with `409 Conflict` whenever the session is blocked or requires warning confirmation (`requiresConfirmation: true`, because legacy `archived` cannot confirm warnings), while `archived: false` remains available for restoring.
          *     Confirming an archive hide that carries a warning (`requiresConfirmation: true`) requires `guardedArchive` with `action: hide`, `expectedRevision`, and `confirm: true`.
          *     Stale `guardedArchive.expectedRevision`, live/blocking state, or missing required `guardedArchive.confirm` returns `409 Conflict`.
          *     Clients issuing `guardedArchive` must verify that the `200` response includes `Session.archiveRevision` and the expected archive state before treating the command as succeeded, and must not automatically retry unconditionally with `archived`.
@@ -534,7 +534,7 @@ export interface components {
             modelId?: string;
             thinkingLevel?: string;
             permissionMode?: string;
-            /** @description Legacy unconditional archive toggle kept for older clients as-is, without warning confirmation. Mutually exclusive with `guardedArchive`. */
+            /** @description Legacy archive toggle kept for older clients. `archived: true` enforces server-side block and warning checks and returns `409 Conflict` whenever `requiresConfirmation` is true (because it cannot confirm warnings); `archived: false` restores. Mutually exclusive with `guardedArchive`. */
             archived?: boolean;
             guardedArchive?: components["schemas"]["GuardedArchive"];
         };

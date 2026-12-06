@@ -128,7 +128,7 @@ func (e *Engine) runQueueDispatch(rt *sessionRuntime) {
 		e.dispatchOneQueued(rt)
 
 		rt.mu.Lock()
-		if !rt.queuePending || rt.deleted || rt.stopping || rt.restarting || rt.unconfirmedExit || rt.queuePaused || rt.turnActive || rt.claiming || e.isShuttingDown() {
+		if !rt.queuePending || rt.deleted || rt.stopping || rt.restarting || rt.unconfirmedExit || rt.queuePaused || rt.turnActive || e.isShuttingDown() {
 			rt.queuePending = false
 			rt.dispatching = false
 			rt.mu.Unlock()
@@ -150,91 +150,17 @@ func (e *Engine) dispatchOneQueued(rt *sessionRuntime) {
 		return
 	}
 
-	rt.mu.Lock()
-	rt.syncFromStoreLocked(sess)
-	if rt.deleted || rt.stopping || rt.restarting || rt.unconfirmedExit || rt.queuePaused || rt.turnActive || rt.claiming ||
-		rt.status == domain.SessionStatusRunning ||
-		rt.status == domain.SessionStatusStopping ||
-		rt.status == domain.SessionStatusWaitingInput {
-		rt.mu.Unlock()
+	lease, stopGen, turnID, lastPublishedSeq := e.claimQueuedForDispatch(ctx, rt, sess)
+	if lease == nil {
 		return
 	}
-	claimDone := make(chan struct{})
-	rt.claiming = true
-	rt.claimDone = claimDone
-	stopGen := rt.stopGen
-	rt.mu.Unlock()
 
-	stillClaiming := true
-	releaseTurn := false
-	var turnID string
+	releaseTurn := true
 	defer func() {
-		if stillClaiming {
-			rt.mu.Lock()
-			rt.claiming = false
-			if rt.claimDone == claimDone {
-				rt.claimDone = nil
-			}
-			close(claimDone)
-			rt.mu.Unlock()
-		}
 		if releaseTurn {
 			rt.releaseTurn(turnID)
 		}
 	}()
-
-	e.commitPublishMu.Lock()
-	rt.mu.Lock()
-	superseded := rt.stopGen != stopGen || rt.deleted || rt.stopping || rt.restarting || rt.queuePaused || e.isShuttingDown()
-	rt.mu.Unlock()
-	if superseded {
-		e.commitPublishMu.Unlock()
-		return
-	}
-	lease, err := e.store.ClaimNextQueuedForDispatch(ctx, rt.sessionID)
-	if err != nil || lease == nil {
-		e.commitPublishMu.Unlock()
-		return
-	}
-
-	turnID = lease.TurnID
-	if turnID == "" {
-		turnID = lease.AttemptID
-	}
-	if turnID == "" {
-		turnID = newID()
-	}
-
-	rt.mu.Lock()
-	rt.claiming = false
-	if rt.claimDone == claimDone {
-		rt.claimDone = nil
-	}
-	close(claimDone)
-	stillClaiming = false
-	rt.turnActive = true
-	rt.turnID = turnID
-	rt.recordedTurnID = turnID
-	releaseTurn = true
-	rt.mu.Unlock()
-	pubCtx, cancelPub := newFinalizationContext()
-	lastPublishedSeq := lease.Event.Seq
-	if lease.MessageEvent != nil {
-		if lease.MessageEvent.Seq > lastPublishedSeq {
-			lastPublishedSeq = lease.MessageEvent.Seq
-		}
-		if lease.MessageEvent.Seq < lease.Event.Seq {
-			e.publishSessionAndShell(pubCtx, *lease.MessageEvent, nil)
-			e.publishSessionAndShell(pubCtx, lease.Event, nil)
-		} else {
-			e.publishSessionAndShell(pubCtx, lease.Event, nil)
-			e.publishSessionAndShell(pubCtx, *lease.MessageEvent, nil)
-		}
-	} else {
-		e.publishSessionAndShell(pubCtx, lease.Event, nil)
-	}
-	cancelPub()
-	e.commitPublishMu.Unlock()
 
 	resolvedAttachments, err := e.prepareInput(ctx, sess, domain.InputModeSend, lease.Message.Text, lease.Message.Attachments)
 	if err != nil {
@@ -298,6 +224,69 @@ func (e *Engine) dispatchOneQueued(rt *sessionRuntime) {
 	}
 
 	e.finishAndPublishQueuedDelivery(finCtx, rt, lease.AttemptID, state, outcome.ErrorCode, lastPublishedSeq)
+}
+
+// claimQueuedForDispatch serializes queue claim checks, SQLite claim, turn
+// reservation, and event publication under commitPublishMu so neither
+// PatchSession nor direct sends can interleave mid-claim.
+func (e *Engine) claimQueuedForDispatch(
+	ctx context.Context,
+	rt *sessionRuntime,
+	sess domain.Session,
+) (*domain.QueuedDispatchLease, uint64, string, int64) {
+	e.commitPublishMu.Lock()
+	defer e.commitPublishMu.Unlock()
+
+	rt.mu.Lock()
+	rt.syncFromStoreLocked(sess)
+	if rt.deleted || rt.stopping || rt.restarting || rt.unconfirmedExit || rt.queuePaused || rt.turnActive ||
+		rt.status == domain.SessionStatusRunning ||
+		rt.status == domain.SessionStatusStopping ||
+		rt.status == domain.SessionStatusWaitingInput ||
+		e.isShuttingDown() {
+		rt.mu.Unlock()
+		return nil, 0, "", 0
+	}
+	stopGen := rt.stopGen
+	rt.mu.Unlock()
+
+	lease, err := e.store.ClaimNextQueuedForDispatch(ctx, rt.sessionID)
+	if err != nil || lease == nil {
+		return nil, 0, "", 0
+	}
+
+	turnID := lease.TurnID
+	if turnID == "" {
+		turnID = lease.AttemptID
+	}
+	if turnID == "" {
+		turnID = newID()
+	}
+
+	rt.mu.Lock()
+	rt.turnActive = true
+	rt.turnID = turnID
+	rt.recordedTurnID = turnID
+	rt.mu.Unlock()
+
+	pubCtx, cancelPub := newFinalizationContext()
+	defer cancelPub()
+	lastPublishedSeq := lease.Event.Seq
+	if lease.MessageEvent != nil {
+		if lease.MessageEvent.Seq > lastPublishedSeq {
+			lastPublishedSeq = lease.MessageEvent.Seq
+		}
+		if lease.MessageEvent.Seq < lease.Event.Seq {
+			e.publishSessionAndShell(pubCtx, *lease.MessageEvent, nil)
+			e.publishSessionAndShell(pubCtx, lease.Event, nil)
+		} else {
+			e.publishSessionAndShell(pubCtx, lease.Event, nil)
+			e.publishSessionAndShell(pubCtx, *lease.MessageEvent, nil)
+		}
+	} else {
+		e.publishSessionAndShell(pubCtx, lease.Event, nil)
+	}
+	return lease, stopGen, turnID, lastPublishedSeq
 }
 
 func (e *Engine) finishAndPublishQueuedDelivery(

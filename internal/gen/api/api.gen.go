@@ -902,7 +902,7 @@ type ArchivePolicy struct {
 	// BlockedBy Confirmed reason why archiving the session is currently blocked in the snapshot.
 	BlockedBy *ArchiveBlockReason `json:"blockedBy,omitempty"`
 
-	// RequiresConfirmation True when archiving would hide an unreviewed risk (such as a paused/non-runnable queue or uncertain state) and therefore requires `guardedArchive` with `action: hide`, `confirm: true`, and a matching `expectedRevision`. Legacy `archived` does not support confirming warnings.
+	// RequiresConfirmation True when archiving would hide an unreviewed risk (such as a paused/non-runnable queue or uncertain state) and therefore requires `guardedArchive` with `action: hide`, `confirm: true`, and a matching `expectedRevision`. Legacy `archived: true` cannot confirm warnings and therefore returns `409 Conflict` when `requiresConfirmation` is true.
 	RequiresConfirmation bool `json:"requiresConfirmation"`
 
 	// Revision Latest committed session sequence number (`seq`) reflected by this snapshot. Scoped to the specific node/session pair and its current `nodeEpoch`.
@@ -1127,12 +1127,12 @@ type NodeStatusFrameType string
 
 // PatchSessionRequest Metadata and archive patch payload.
 // `guardedArchive` must be sent alone: it is mutually exclusive with `archived` and all metadata fields (`title`, `modelId`, `thinkingLevel`, `permissionMode`).
-// Legacy `archived` remains for older clients as-is, without warning confirmation.
+// Legacy `archived` remains for older clients and is still validated on write: `archived: true` is rejected with `409 Conflict` whenever the session is blocked or requires warning confirmation (`requiresConfirmation: true`, because legacy `archived` cannot confirm warnings), while `archived: false` remains available for restoring.
 // Confirming an archive hide that carries a warning (`requiresConfirmation: true`) requires `guardedArchive` with `action: hide`, `expectedRevision`, and `confirm: true`.
 // Stale `guardedArchive.expectedRevision`, live/blocking state, or missing required `guardedArchive.confirm` returns `409 Conflict`.
 // Clients issuing `guardedArchive` must verify that the `200` response includes `Session.archiveRevision` and the expected archive state before treating the command as succeeded, and must not automatically retry unconditionally with `archived`.
 type PatchSessionRequest struct {
-	// Archived Legacy unconditional archive toggle kept for older clients as-is, without warning confirmation. Mutually exclusive with `guardedArchive`.
+	// Archived Legacy archive toggle kept for older clients. `archived: true` enforces server-side block and warning checks and returns `409 Conflict` whenever `requiresConfirmation` is true (because it cannot confirm warnings); `archived: false` restores. Mutually exclusive with `guardedArchive`.
 	Archived *bool `json:"archived,omitempty"`
 
 	// GuardedArchive Conditional archive command verified against the owning node's latest committed session revision (`seq`).

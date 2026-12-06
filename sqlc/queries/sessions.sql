@@ -73,6 +73,11 @@ UPDATE sessions
 SET updated_at = ?
 WHERE id = ?;
 
+-- name: ClearSessionArchivedAt :execrows
+UPDATE sessions
+SET archived_at = NULL, updated_at = ?
+WHERE id = ? AND deleted_at IS NULL AND archived_at IS NOT NULL;
+
 -- name: SetSessionSandboxRestartRequired :exec
 UPDATE sessions
 SET sandbox_restart_required = ?, updated_at = ?

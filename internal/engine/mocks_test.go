@@ -35,6 +35,7 @@ type mockStore struct {
 	clearQueueTurnID            bool                   // optional: leave TurnID empty to test AttemptID fallback
 	emitQueueFinishTurnAndQueue bool                   // optional: emit both turn and queue events on FinishDelivery for queued items
 	onClearRuntimeLease         func(sessionID string, launchID int64)
+	onClaimQueued               func(ctx context.Context, sessionID string)
 }
 
 func newMockStore(nodeID, epoch string) *mockStore {
@@ -213,6 +214,45 @@ func (s *mockStore) GetShellSession(_ context.Context, nodeID, sessionID string)
 	return s.shellSessionLocked(nodeID, sess), nil
 }
 
+func (s *mockStore) archivePolicyLocked(sess domain.Session) domain.ArchivePolicy {
+	var revision int64
+	if evs := s.events[sess.ID]; len(evs) > 0 {
+		revision = evs[len(evs)-1].Seq
+	}
+	var hasLiveDialog, hasDispatching, hasQueued, hasNonRunnable bool
+	for _, d := range s.dialogs {
+		if d.SessionID == sess.ID && (d.State == domain.DialogStatePending || d.State == domain.DialogStateAnswering) {
+			hasLiveDialog = true
+			break
+		}
+	}
+	for _, a := range s.attempts {
+		if a.SessionID == sess.ID && a.State == domain.DeliveryStateDispatching {
+			hasDispatching = true
+			break
+		}
+	}
+	for _, m := range s.queue[sess.ID] {
+		switch m.State {
+		case domain.QueuedMessageStateQueued:
+			hasQueued = true
+		case domain.QueuedMessageStatePaused, domain.QueuedMessageStateBlocked,
+			domain.QueuedMessageStateOversized, domain.QueuedMessageStateUncertain:
+			hasNonRunnable = true
+		}
+	}
+	return domain.EvaluateArchivePolicy(domain.ArchivePolicyInput{
+		Revision:            revision,
+		Status:              sess.Status,
+		QueuePaused:         sess.QueuePaused,
+		HasUncertain:        s.hasUncertainLocked(sess.ID),
+		HasLiveDialog:       hasLiveDialog,
+		HasDispatching:      hasDispatching,
+		HasQueuedMessage:    hasQueued,
+		HasNonRunnableQueue: hasNonRunnable,
+	})
+}
+
 func (s *mockStore) shellSessionLocked(nodeID string, sess domain.Session) domain.SessionSummary {
 	pendingDialogs := 0
 	for _, d := range s.dialogs {
@@ -220,6 +260,7 @@ func (s *mockStore) shellSessionLocked(nodeID string, sess domain.Session) domai
 			pendingDialogs++
 		}
 	}
+	policy := s.archivePolicyLocked(sess)
 	return domain.SessionSummary{
 		ID:                  sess.ID,
 		NodeID:              nodeID,
@@ -231,6 +272,7 @@ func (s *mockStore) shellSessionLocked(nodeID string, sess domain.Session) domai
 		PendingDialogsCount: pendingDialogs,
 		QueuedCount:         len(s.queue[sess.ID]),
 		ArchivedAt:          sess.ArchivedAt,
+		Archive:             &policy,
 		CreatedAt:           sess.CreatedAt,
 		UpdatedAt:           sess.UpdatedAt,
 	}
@@ -255,7 +297,23 @@ func (s *mockStore) PatchSession(_ context.Context, cmd domain.PatchSessionCmd) 
 	if cmd.PermissionMode != nil {
 		sess.PermissionMode = *cmd.PermissionMode
 	}
-	if cmd.Archived != nil {
+	if cmd.GuardedArchive != nil {
+		policy := s.archivePolicyLocked(sess)
+		if policy.Revision != cmd.GuardedArchive.ExpectedRevision {
+			return domain.Session{}, domain.StreamEvent{}, domain.ErrConflict
+		}
+		if cmd.GuardedArchive.Action == domain.GuardedArchiveActionHide {
+			if policy.BlockedBy != "" || (policy.RequiresConfirmation && !cmd.GuardedArchive.Confirm) {
+				return domain.Session{}, domain.StreamEvent{}, domain.ErrConflict
+			}
+			if sess.ArchivedAt == nil {
+				now := time.Now().UTC()
+				sess.ArchivedAt = &now
+			}
+		} else {
+			sess.ArchivedAt = nil
+		}
+	} else if cmd.Archived != nil {
 		if *cmd.Archived {
 			now := time.Now().UTC()
 			sess.ArchivedAt = &now
@@ -268,6 +326,10 @@ func (s *mockStore) PatchSession(_ context.Context, cmd domain.PatchSessionCmd) 
 	ev := s.appendEventLocked(sess.ID, "", "", domain.StreamEventKindSession, domain.SessionEventPayload{
 		Kind: domain.StreamEventKindSession, Action: domain.SessionMutationUpdated, Session: &sess,
 	})
+	if cmd.MutatesArchive() {
+		rev := ev.Seq
+		sess.ArchiveRevision = &rev
+	}
 	return sess, ev, nil
 }
 
@@ -725,7 +787,14 @@ func (s *mockStore) SetQueuePaused(_ context.Context, sessionID string, paused b
 	return ev, nil
 }
 
-func (s *mockStore) ClaimNextQueuedForDispatch(_ context.Context, sessionID string) (*domain.QueuedDispatchLease, error) {
+func (s *mockStore) ClaimNextQueuedForDispatch(ctx context.Context, sessionID string) (*domain.QueuedDispatchLease, error) {
+	s.mu.Lock()
+	hook := s.onClaimQueued
+	s.mu.Unlock()
+	if hook != nil {
+		hook(ctx, sessionID)
+	}
+
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	sess, ok := s.sessions[sessionID]

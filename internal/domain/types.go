@@ -189,6 +189,7 @@ type Session struct {
 	HasUncertain           bool
 	SandboxRestartRequired bool
 	ArchivedAt             *time.Time
+	ArchiveRevision        *int64 `json:"ArchiveRevision,omitempty"`
 	DeletedAt              *time.Time
 	CreatedAt              time.Time
 	UpdatedAt              time.Time

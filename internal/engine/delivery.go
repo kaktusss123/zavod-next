@@ -76,9 +76,6 @@ func (e *Engine) SubmitInput(ctx context.Context, cmd domain.SubmitInputCmd) (do
 	case domain.InputModeQueue:
 		return e.submitQueuedInput(ctx, cmd, bodyHash, finishIntake)
 	case domain.InputModeSend:
-		if rt == nil {
-			rt = e.getOrCreateRuntime(cmd.SessionID)
-		}
 		return e.submitDirectSend(ctx, cmd, bodyHash, rt, target.stopGen, finishIntake)
 	default:
 		return e.submitSteerInput(ctx, cmd, bodyHash, sess, rt, target, finishIntake)
@@ -281,54 +278,18 @@ func (e *Engine) submitDirectSend(ctx context.Context, cmd domain.SubmitInputCmd
 			return domain.SubmitInputResult{}, err
 		}
 
-		rt.mu.Lock()
-		rt.syncFromStoreLocked(sess)
-		if rt.deleted {
-			rt.mu.Unlock()
-			return domain.SubmitInputResult{}, domain.ErrNotFound
+		waitCh, reserved, err := e.tryReserveDirectSendTurn(sess, &rt, stopGen, turnID, &wasPausedAtStart)
+		if err != nil {
+			return domain.SubmitInputResult{}, err
 		}
-		if rt.stopGen != stopGen {
-			rt.mu.Unlock()
-			return domain.SubmitInputResult{}, domain.ErrLaunchSuperseded
+		if reserved {
+			break
 		}
-		if rt.stopDone != nil {
-			stopCh := rt.stopDone
-			rt.mu.Unlock()
-			select {
-			case <-stopCh:
-				continue
-			case <-ctx.Done():
-				return domain.SubmitInputResult{}, ctx.Err()
-			}
+		select {
+		case <-waitCh:
+		case <-ctx.Done():
+			return domain.SubmitInputResult{}, ctx.Err()
 		}
-		if rt.unconfirmedExit {
-			unconfirmedLaunchID := rt.unconfirmedLaunchID
-			rt.mu.Unlock()
-			return domain.SubmitInputResult{}, fmt.Errorf("%w: previous process exit unconfirmed (launch=%d)", domain.ErrConflict, unconfirmedLaunchID)
-		}
-		if rt.claiming && rt.claimDone != nil {
-			claimCh := rt.claimDone
-			rt.mu.Unlock()
-			select {
-			case <-claimCh:
-				continue
-			case <-ctx.Done():
-				return domain.SubmitInputResult{}, ctx.Err()
-			}
-		}
-		busy := rt.stopping || rt.restarting || rt.turnActive || rt.claiming ||
-			rt.status == domain.SessionStatusRunning ||
-			rt.status == domain.SessionStatusStopping ||
-			rt.status == domain.SessionStatusWaitingInput
-		if busy {
-			rt.mu.Unlock()
-			return domain.SubmitInputResult{}, fmt.Errorf("%w: session is busy", domain.ErrConflict)
-		}
-		rt.turnActive = true
-		rt.turnID = turnID
-		wasPausedAtStart = rt.queuePaused
-		rt.mu.Unlock()
-		break
 	}
 
 	releaseTurn := true
@@ -434,6 +395,52 @@ func (e *Engine) submitDirectSend(ctx context.Context, cmd domain.SubmitInputCmd
 		DeliveryState:     state,
 		Seq:               finEv.Seq,
 	}, nil
+}
+
+// tryReserveDirectSendTurn serializes turn reservation (including runtime creation
+// on an empty entry) with PatchSession archive checks under commitPublishMu -> rt.mu.
+// Channel waits always happen in the caller after all locks are released.
+func (e *Engine) tryReserveDirectSendTurn(
+	sess domain.Session,
+	rt **sessionRuntime,
+	stopGen uint64,
+	turnID string,
+	wasPausedAtStart *bool,
+) (<-chan struct{}, bool, error) {
+	e.commitPublishMu.Lock()
+	defer e.commitPublishMu.Unlock()
+
+	if *rt == nil {
+		*rt = e.getOrCreateRuntime(sess.ID)
+	}
+	cur := *rt
+	cur.mu.Lock()
+	defer cur.mu.Unlock()
+
+	cur.syncFromStoreLocked(sess)
+	if cur.deleted {
+		return nil, false, domain.ErrNotFound
+	}
+	if cur.stopGen != stopGen {
+		return nil, false, domain.ErrLaunchSuperseded
+	}
+	if cur.stopDone != nil {
+		return cur.stopDone, false, nil
+	}
+	if cur.unconfirmedExit {
+		return nil, false, fmt.Errorf("%w: previous process exit unconfirmed (launch=%d)", domain.ErrConflict, cur.unconfirmedLaunchID)
+	}
+	busy := cur.stopping || cur.restarting || cur.turnActive ||
+		cur.status == domain.SessionStatusRunning ||
+		cur.status == domain.SessionStatusStopping ||
+		cur.status == domain.SessionStatusWaitingInput
+	if busy {
+		return nil, false, fmt.Errorf("%w: session is busy", domain.ErrConflict)
+	}
+	cur.turnActive = true
+	cur.turnID = turnID
+	*wasPausedAtStart = cur.queuePaused
+	return nil, true, nil
 }
 
 func (e *Engine) submitSteerInput(ctx context.Context, cmd domain.SubmitInputCmd, bodyHash string, sess domain.Session, rt *sessionRuntime, target directInputTarget, finishIntake func()) (domain.SubmitInputResult, error) {

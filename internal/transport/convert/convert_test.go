@@ -267,3 +267,77 @@ func TestSessionSummaryToAPIAndLegacyCompatibility(t *testing.T) {
 		t.Fatalf("peer round-trip lost enriched fields: %+v", peerRoundTrip)
 	}
 }
+
+func TestSessionArchiveRevisionAndRestoredFromArchiveConversion(t *testing.T) {
+	now := time.Now().UTC().Truncate(time.Second)
+	rev := int64(9)
+	withRev := convert.SessionToAPI(domain.Session{
+		ID: "s-1", Title: "A", Harness: "codex", WorkspaceDir: "/tmp/s-1",
+		Status: domain.SessionStatusIdle, ArchiveRevision: &rev, CreatedAt: now, UpdatedAt: now,
+	})
+	if withRev.ArchiveRevision == nil || *withRev.ArchiveRevision != 9 {
+		t.Fatalf("ArchiveRevision = %v, want 9", withRev.ArchiveRevision)
+	}
+	withoutRev := convert.SessionToAPI(domain.Session{
+		ID: "s-1", Title: "A", Harness: "codex", WorkspaceDir: "/tmp/s-1",
+		Status: domain.SessionStatusIdle, CreatedAt: now, UpdatedAt: now,
+	})
+	if withoutRev.ArchiveRevision != nil {
+		t.Fatalf("expected nil ArchiveRevision, got %v", *withoutRev.ArchiveRevision)
+	}
+
+	mustMarshal := func(v any) json.RawMessage {
+		raw, err := json.Marshal(v)
+		if err != nil {
+			t.Fatalf("marshal: %v", err)
+		}
+		return raw
+	}
+
+	msgEv, err := convert.StreamEventToAPI(domain.StreamEvent{
+		Seq: 1, SessionID: "s-1", StreamID: "s-1:root", Kind: domain.StreamEventKindMessage, CreatedAt: now,
+		PayloadJSON: mustMarshal(domain.MessageEventPayload{
+			Kind: domain.StreamEventKindMessage, Role: "user", Text: "wake", RestoredFromArchive: true,
+		}),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mp, err := msgEv.Payload.AsMessageEventPayload()
+	if err != nil || mp.RestoredFromArchive == nil || !*mp.RestoredFromArchive {
+		t.Fatalf("message RestoredFromArchive = %v (err=%v), want true", mp.RestoredFromArchive, err)
+	}
+
+	queueEv, err := convert.StreamEventToAPI(domain.StreamEvent{
+		Seq: 2, SessionID: "s-1", StreamID: "s-1:root", Kind: domain.StreamEventKindQueue, CreatedAt: now,
+		PayloadJSON: mustMarshal(domain.QueueEventPayload{
+			Kind: domain.StreamEventKindQueue, Action: domain.QueueActionEnqueued, QueuePaused: true, RestoredFromArchive: true,
+		}),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	qp, err := queueEv.Payload.AsQueueEventPayload()
+	if err != nil || qp.RestoredFromArchive == nil || !*qp.RestoredFromArchive {
+		t.Fatalf("queue RestoredFromArchive = %v (err=%v), want true", qp.RestoredFromArchive, err)
+	}
+
+	dlgEv, err := convert.StreamEventToAPI(domain.StreamEvent{
+		Seq: 3, SessionID: "s-1", StreamID: "s-1:root", Kind: domain.StreamEventKindDialog, CreatedAt: now,
+		PayloadJSON: mustMarshal(domain.DialogEventPayload{
+			Kind: domain.StreamEventKindDialog, RestoredFromArchive: true,
+			Dialog: domain.Dialog{
+				RequestID: "d-1", SessionID: "s-1", StreamID: "s-1:root", Kind: "confirm",
+				SchemaJSON: json.RawMessage(`{}`), PayloadJSON: json.RawMessage(`{}`),
+				State: domain.DialogStatePending, CreatedAt: now,
+			},
+		}),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	dp, err := dlgEv.Payload.AsDialogEventPayload()
+	if err != nil || dp.RestoredFromArchive == nil || !*dp.RestoredFromArchive {
+		t.Fatalf("dialog RestoredFromArchive = %v (err=%v), want true", dp.RestoredFromArchive, err)
+	}
+}

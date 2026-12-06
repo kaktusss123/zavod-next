@@ -69,19 +69,29 @@ func (s *Store) OpenDialog(ctx context.Context, d domain.Dialog) (domain.StreamE
 			return mapSQLiteErr(err, "insert dialog")
 		}
 
+		nowStr := formatTime(now)
+		restored, err := restoreSessionFromArchiveTx(ctx, q, d.SessionID, nowStr)
+		if err != nil {
+			return err
+		}
+
 		var evErr error
 		ev, evErr = s.appendEventTx(ctx, q, d.SessionID, d.StreamID, "", domain.StreamEventKindDialog, domain.DialogEventPayload{
-			Kind:   domain.StreamEventKindDialog,
-			Dialog: d,
+			Kind:                domain.StreamEventKindDialog,
+			Dialog:              d,
+			RestoredFromArchive: restored,
 		}, now)
 		if evErr != nil {
 			return evErr
 		}
 
-		return mapSQLiteErr(q.TouchSessionUpdatedAt(ctx, db.TouchSessionUpdatedAtParams{
-			UpdatedAt: formatTime(now),
-			ID:        d.SessionID,
-		}), "touch session updated_at")
+		if !restored {
+			return mapSQLiteErr(q.TouchSessionUpdatedAt(ctx, db.TouchSessionUpdatedAtParams{
+				UpdatedAt: nowStr,
+				ID:        d.SessionID,
+			}), "touch session updated_at")
+		}
+		return nil
 	})
 	return ev, err
 }
@@ -191,9 +201,15 @@ func (s *Store) BeginDialogAnswer(
 			CreatedAt:     now,
 		}
 
+		restored, err := restoreSessionFromArchiveTx(ctx, q, req.SessionID, nowStr)
+		if err != nil {
+			return err
+		}
+
 		ev, err := s.appendEventTx(ctx, q, req.SessionID, dlg.StreamID, "", domain.StreamEventKindDialog, domain.DialogEventPayload{
-			Kind:   domain.StreamEventKindDialog,
-			Dialog: dlg,
+			Kind:                domain.StreamEventKindDialog,
+			Dialog:              dlg,
+			RestoredFromArchive: restored,
 		}, now)
 		if err != nil {
 			return err
@@ -230,11 +246,13 @@ func (s *Store) BeginDialogAnswer(
 			}
 		}
 
-		if err := q.TouchSessionUpdatedAt(ctx, db.TouchSessionUpdatedAtParams{
-			UpdatedAt: nowStr,
-			ID:        req.SessionID,
-		}); err != nil {
-			return mapSQLiteErr(err, "touch session updated_at")
+		if !restored {
+			if err := q.TouchSessionUpdatedAt(ctx, db.TouchSessionUpdatedAtParams{
+				UpdatedAt: nowStr,
+				ID:        req.SessionID,
+			}); err != nil {
+				return mapSQLiteErr(err, "touch session updated_at")
+			}
 		}
 
 		lease = domain.DialogAnswerLease{
