@@ -52,7 +52,18 @@ export interface paths {
         delete: operations["deleteSession"];
         options?: never;
         head?: never;
-        /** Update session metadata (title, model, thinking level, permission mode, archive) */
+        /**
+         * Update session metadata (title, model, thinking level, permission mode, archive)
+         * @description Updates session metadata (`title`, `modelId`, `thinkingLevel`, `permissionMode`), toggles archive state via legacy `archived`, or performs a conditional archive transition via `guardedArchive`.
+         *     `guardedArchive` must be sent alone: it is mutually exclusive with `archived` and all metadata fields (combining them returns `400 Bad Request`).
+         *     `guardedArchive.confirm: true` is valid only when `guardedArchive.action` is `hide` (passing `confirm: true` with `action: restore` returns `400 Bad Request`).
+         *     Confirming an archive hide that carries a warning (`requiresConfirmation: true`) requires `guardedArchive` with `action: hide`, `expectedRevision`, and `confirm: true`.
+         *     Legacy `archived` remains for older clients as-is, without warning confirmation.
+         *     The owning node re-validates archive eligibility and live engine transitions on write; restoring (`guardedArchive.action: restore` or legacy `archived: false`) is not blocked by archive block reasons.
+         *     Stale `guardedArchive.expectedRevision`, live/blocking session state, or missing required `guardedArchive.confirm` returns `409 Conflict`.
+         *     A successful `PATCH` that mutates archive state returns `Session.archiveRevision` as the exact revision for conditional undo within the same node/session pair and `nodeEpoch` (an epoch change requires resyncing first).
+         *     Clients issuing `guardedArchive` must treat the command as succeeded only when the `200` response contains an exact `Session.archiveRevision` and the expected archive state (`archivedAt` set for `hide`, omitted for `restore`), and must not automatically retry unconditionally with `archived`. Otherwise an older server that ignores unknown fields may return `200` without changing archive state (or only update metadata if combined).
+         */
         patch: operations["patchSession"];
         trace?: never;
     };
@@ -334,11 +345,51 @@ export interface components {
             sandboxRestartRequired: boolean;
             /** Format: date-time */
             archivedAt?: string;
+            /**
+             * Format: int64
+             * @description Exact session revision (`seq >= 1`) returned on a successful `PATCH` mutating archive state (`guardedArchive` or `archived`), to be passed as `guardedArchive.expectedRevision` for conditional undo. Scoped to a specific node/session pair and its current `nodeEpoch`; an epoch change requires resyncing before relying on it. Clients issuing `guardedArchive` must verify this field and the expected `archivedAt` state in the `200` response before treating the command as succeeded.
+             */
+            archiveRevision?: number;
             /** Format: date-time */
             createdAt: string;
             /** Format: date-time */
             updatedAt: string;
         };
+        /**
+         * @description Confirmed reason why archiving the session is currently blocked in the snapshot.
+         * @enum {string}
+         */
+        ArchiveBlockReason: "running" | "dialog" | "delivery" | "queue";
+        /**
+         * @description Snapshot-derived hint for archive eligibility and conditional archiving.
+         *     When omitted on `SessionSummary` (e.g. from older nodes), the node does not guarantee conditional archive-revision handling.
+         *     The owning node always re-validates archive eligibility on write, including live engine transitions.
+         *     Restoring (`guardedArchive.action: restore` or legacy `archived: false`) is not blocked by these reasons.
+         */
+        ArchivePolicy: {
+            /**
+             * Format: int64
+             * @description Latest committed session sequence number (`seq`) reflected by this snapshot. Scoped to the specific node/session pair and its current `nodeEpoch`.
+             */
+            revision: number;
+            /** @description True when archiving would hide an unreviewed risk (such as a paused/non-runnable queue or uncertain state) and therefore requires `guardedArchive` with `action: hide`, `confirm: true`, and a matching `expectedRevision`. Legacy `archived` does not support confirming warnings. */
+            requiresConfirmation: boolean;
+            blockedBy?: components["schemas"]["ArchiveBlockReason"];
+        };
+        /**
+         * @description Confirmed terminal status of the latest root turn preview; never inferred from `idle` session status.
+         * @enum {string}
+         */
+        SessionResultStatus: "completed" | "failed";
+        /** @description Short confirmed outcome preview of the latest root turn. Omitted when no confirmed root turn outcome exists; never inferred from `idle` session status. */
+        SessionResultPreview: {
+            /** @description Identifier of the latest confirmed root turn. */
+            turnId: string;
+            status: components["schemas"]["SessionResultStatus"];
+            /** @description Short confirmed outcome or error text for the root turn; may be an empty string when no preview text is available. */
+            text: string;
+        };
+        /** @description Compact session card summary. Optional `archive`, `projectCount`, `firstProjectName`, and `result` fields may be omitted by older nodes; omitting `archive` means no conditional archive-revision guarantee, and omitting `projectCount` is distinct from `0`. */
         SessionSummary: {
             id: string;
             nodeId: string;
@@ -353,6 +404,15 @@ export interface components {
             queuedCount: number;
             /** Format: date-time */
             archivedAt?: string;
+            archive?: components["schemas"]["ArchivePolicy"];
+            /**
+             * Format: int32
+             * @description Number of projects attached to the session. Omission indicates unknown count (e.g. from older nodes) and is distinct from `0`.
+             */
+            projectCount?: number;
+            /** @description Name of the first attached project, when present and known. */
+            firstProjectName?: string;
+            result?: components["schemas"]["SessionResultPreview"];
             /** Format: date-time */
             createdAt: string;
             /** Format: date-time */
@@ -440,12 +500,43 @@ export interface components {
             created: boolean;
             session: components["schemas"]["Session"];
         };
+        /**
+         * @description Conditional archive transition performed via `PatchSessionRequest.guardedArchive`.
+         * @enum {string}
+         */
+        GuardedArchiveAction: "hide" | "restore";
+        /**
+         * @description Conditional archive command verified against the owning node's latest committed session revision (`seq`).
+         *     Must be sent alone in `PatchSessionRequest` (mutually exclusive with `archived` and all metadata fields).
+         *     `confirm: true` is valid only when `action` is `hide`.
+         *     Clients must treat a `guardedArchive` request as succeeded only when the `200` response contains an exact `Session.archiveRevision` and the expected archive state (`archivedAt` set for `hide`, omitted for `restore`), and must not automatically retry unconditionally with `archived`. Otherwise an older server that ignores unknown fields may return `200` without changing archive state (or only update metadata if combined).
+         */
+        GuardedArchive: {
+            action: components["schemas"]["GuardedArchiveAction"];
+            /**
+             * Format: int64
+             * @description Expected latest committed session revision (`seq >= 1`, since every created session already has a committed event). Scoped to the specific node/session pair and its current `nodeEpoch`; an epoch change requires resyncing first.
+             */
+            expectedRevision: number;
+            /** @description Optional explicit confirmation to hide a session carrying a confirmation-requiring warning (such as a paused/non-runnable queue or uncertain state). `true` is valid only when `action` is `hide`. */
+            confirm?: boolean;
+        };
+        /**
+         * @description Metadata and archive patch payload.
+         *     `guardedArchive` must be sent alone: it is mutually exclusive with `archived` and all metadata fields (`title`, `modelId`, `thinkingLevel`, `permissionMode`).
+         *     Legacy `archived` remains for older clients as-is, without warning confirmation.
+         *     Confirming an archive hide that carries a warning (`requiresConfirmation: true`) requires `guardedArchive` with `action: hide`, `expectedRevision`, and `confirm: true`.
+         *     Stale `guardedArchive.expectedRevision`, live/blocking state, or missing required `guardedArchive.confirm` returns `409 Conflict`.
+         *     Clients issuing `guardedArchive` must verify that the `200` response includes `Session.archiveRevision` and the expected archive state before treating the command as succeeded, and must not automatically retry unconditionally with `archived`.
+         */
         PatchSessionRequest: {
             title?: string;
             modelId?: string;
             thinkingLevel?: string;
             permissionMode?: string;
+            /** @description Legacy unconditional archive toggle kept for older clients as-is, without warning confirmation. Mutually exclusive with `guardedArchive`. */
             archived?: boolean;
+            guardedArchive?: components["schemas"]["GuardedArchive"];
         };
         DeleteSessionResponse: {
             sessionId: string;
@@ -578,6 +669,8 @@ export interface components {
             attachments?: components["schemas"]["AttachmentRef"][];
             deliveryAttemptId?: string;
             deliveryState?: components["schemas"]["DeliveryState"];
+            /** @description True only when this accepted action atomically restored the session from archive; omitted or false otherwise. Enables rendering the restore marker in open history and during replay without a new event kind. */
+            restoredFromArchive?: boolean;
         };
         ThinkingEventPayload: {
             /**
@@ -645,6 +738,8 @@ export interface components {
              */
             kind: "dialog";
             dialog: components["schemas"]["Dialog"];
+            /** @description True only when this accepted action atomically restored the session from archive; omitted or false otherwise. Enables rendering the restore marker in open history and during replay without a new event kind. */
+            restoredFromArchive?: boolean;
         };
         /** @enum {string} */
         QueueAction: "enqueued" | "updated" | "deleted" | "dispatched" | "paused" | "resumed" | "uncertain";
@@ -658,6 +753,8 @@ export interface components {
             queuePaused: boolean;
             message?: components["schemas"]["QueuedMessage"];
             messageId?: string;
+            /** @description True only when this accepted action atomically restored the session from archive; omitted or false otherwise. Enables rendering the restore marker in open history and during replay without a new event kind. */
+            restoredFromArchive?: boolean;
         };
         /** @enum {string} */
         SessionMutationAction: "updated" | "project_attached" | "project_detached";
@@ -877,7 +974,7 @@ export interface components {
                 "application/json": components["schemas"]["ErrorResponse"];
             };
         };
-        /** @description Idempotency key body_hash mismatch or invalid state transition (e.g. dialog no longer pending) */
+        /** @description Idempotency key body_hash mismatch, invalid state transition (e.g. dialog no longer pending), or archive precondition conflict (stale guardedArchive.expectedRevision, live/blocking state, or missing required guardedArchive.confirm) */
         Conflict: {
             headers: {
                 [name: string]: unknown;

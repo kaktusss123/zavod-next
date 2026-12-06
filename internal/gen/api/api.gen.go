@@ -18,6 +18,30 @@ import (
 	openapi_types "github.com/oapi-codegen/runtime/types"
 )
 
+// Defines values for ArchiveBlockReason.
+const (
+	ArchiveBlockReasonDelivery ArchiveBlockReason = "delivery"
+	ArchiveBlockReasonDialog   ArchiveBlockReason = "dialog"
+	ArchiveBlockReasonQueue    ArchiveBlockReason = "queue"
+	ArchiveBlockReasonRunning  ArchiveBlockReason = "running"
+)
+
+// Valid indicates whether the value is a known member of the ArchiveBlockReason enum.
+func (e ArchiveBlockReason) Valid() bool {
+	switch e {
+	case ArchiveBlockReasonDelivery:
+		return true
+	case ArchiveBlockReasonDialog:
+		return true
+	case ArchiveBlockReasonQueue:
+		return true
+	case ArchiveBlockReasonRunning:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for DeliveryState.
 const (
 	DeliveryStateDelivered   DeliveryState = "delivered"
@@ -171,6 +195,24 @@ func (e ErrorCode) Valid() bool {
 	case ErrorCodePeerOutcomeUncertain:
 		return true
 	case ErrorCodeUnauthorized:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for GuardedArchiveAction.
+const (
+	GuardedArchiveActionHide    GuardedArchiveAction = "hide"
+	GuardedArchiveActionRestore GuardedArchiveAction = "restore"
+)
+
+// Valid indicates whether the value is a known member of the GuardedArchiveAction enum.
+func (e GuardedArchiveAction) Valid() bool {
+	switch e {
+	case GuardedArchiveActionHide:
+		return true
+	case GuardedArchiveActionRestore:
 		return true
 	default:
 		return false
@@ -483,6 +525,24 @@ func (e SessionMutationAction) Valid() bool {
 	case SessionMutationActionProjectDetached:
 		return true
 	case SessionMutationActionUpdated:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for SessionResultStatus.
+const (
+	SessionResultStatusCompleted SessionResultStatus = "completed"
+	SessionResultStatusFailed    SessionResultStatus = "failed"
+)
+
+// Valid indicates whether the value is a known member of the SessionResultStatus enum.
+func (e SessionResultStatus) Valid() bool {
+	switch e {
+	case SessionResultStatusCompleted:
+		return true
+	case SessionResultStatusFailed:
 		return true
 	default:
 		return false
@@ -831,6 +891,24 @@ type AckResponse struct {
 	Seq *int64 `json:"seq,omitempty"`
 }
 
+// ArchiveBlockReason Confirmed reason why archiving the session is currently blocked in the snapshot.
+type ArchiveBlockReason string
+
+// ArchivePolicy Snapshot-derived hint for archive eligibility and conditional archiving.
+// When omitted on `SessionSummary` (e.g. from older nodes), the node does not guarantee conditional archive-revision handling.
+// The owning node always re-validates archive eligibility on write, including live engine transitions.
+// Restoring (`guardedArchive.action: restore` or legacy `archived: false`) is not blocked by these reasons.
+type ArchivePolicy struct {
+	// BlockedBy Confirmed reason why archiving the session is currently blocked in the snapshot.
+	BlockedBy *ArchiveBlockReason `json:"blockedBy,omitempty"`
+
+	// RequiresConfirmation True when archiving would hide an unreviewed risk (such as a paused/non-runnable queue or uncertain state) and therefore requires `guardedArchive` with `action: hide`, `confirm: true`, and a matching `expectedRevision`. Legacy `archived` does not support confirming warnings.
+	RequiresConfirmation bool `json:"requiresConfirmation"`
+
+	// Revision Latest committed session sequence number (`seq`) reflected by this snapshot. Scoped to the specific node/session pair and its current `nodeEpoch`.
+	Revision int64 `json:"revision"`
+}
+
 // AttachProjectRequest defines model for AttachProjectRequest.
 type AttachProjectRequest struct {
 	Path string `json:"path"`
@@ -912,6 +990,9 @@ type DialogAckMode string
 type DialogEventPayload struct {
 	Dialog Dialog                 `json:"dialog"`
 	Kind   DialogEventPayloadKind `json:"kind"`
+
+	// RestoredFromArchive True only when this accepted action atomically restored the session from archive; omitted or false otherwise. Enables rendering the restore marker in open history and during replay without a new event kind.
+	RestoredFromArchive *bool `json:"restoredFromArchive,omitempty"`
 }
 
 // DialogEventPayloadKind defines model for DialogEventPayload.Kind.
@@ -956,6 +1037,24 @@ type FileContent struct {
 	Truncated bool    `json:"truncated"`
 }
 
+// GuardedArchive Conditional archive command verified against the owning node's latest committed session revision (`seq`).
+// Must be sent alone in `PatchSessionRequest` (mutually exclusive with `archived` and all metadata fields).
+// `confirm: true` is valid only when `action` is `hide`.
+// Clients must treat a `guardedArchive` request as succeeded only when the `200` response contains an exact `Session.archiveRevision` and the expected archive state (`archivedAt` set for `hide`, omitted for `restore`), and must not automatically retry unconditionally with `archived`. Otherwise an older server that ignores unknown fields may return `200` without changing archive state (or only update metadata if combined).
+type GuardedArchive struct {
+	// Action Conditional archive transition performed via `PatchSessionRequest.guardedArchive`.
+	Action GuardedArchiveAction `json:"action"`
+
+	// Confirm Optional explicit confirmation to hide a session carrying a confirmation-requiring warning (such as a paused/non-runnable queue or uncertain state). `true` is valid only when `action` is `hide`.
+	Confirm *bool `json:"confirm,omitempty"`
+
+	// ExpectedRevision Expected latest committed session revision (`seq >= 1`, since every created session already has a committed event). Scoped to the specific node/session pair and its current `nodeEpoch`; an epoch change requires resyncing first.
+	ExpectedRevision int64 `json:"expectedRevision"`
+}
+
+// GuardedArchiveAction Conditional archive transition performed via `PatchSessionRequest.guardedArchive`.
+type GuardedArchiveAction string
+
 // InputMode defines model for InputMode.
 type InputMode string
 
@@ -972,8 +1071,11 @@ type MessageEventPayload struct {
 	DeliveryState     *DeliveryState          `json:"deliveryState,omitempty"`
 	Delta             *bool                   `json:"delta,omitempty"`
 	Kind              MessageEventPayloadKind `json:"kind"`
-	Role              MessageEventPayloadRole `json:"role"`
-	Text              string                  `json:"text"`
+
+	// RestoredFromArchive True only when this accepted action atomically restored the session from archive; omitted or false otherwise. Enables rendering the restore marker in open history and during replay without a new event kind.
+	RestoredFromArchive *bool                   `json:"restoredFromArchive,omitempty"`
+	Role                MessageEventPayloadRole `json:"role"`
+	Text                string                  `json:"text"`
 }
 
 // MessageEventPayloadKind defines model for MessageEventPayload.Kind.
@@ -1023,13 +1125,25 @@ type NodeStatusFrame struct {
 // NodeStatusFrameType defines model for NodeStatusFrame.Type.
 type NodeStatusFrameType string
 
-// PatchSessionRequest defines model for PatchSessionRequest.
+// PatchSessionRequest Metadata and archive patch payload.
+// `guardedArchive` must be sent alone: it is mutually exclusive with `archived` and all metadata fields (`title`, `modelId`, `thinkingLevel`, `permissionMode`).
+// Legacy `archived` remains for older clients as-is, without warning confirmation.
+// Confirming an archive hide that carries a warning (`requiresConfirmation: true`) requires `guardedArchive` with `action: hide`, `expectedRevision`, and `confirm: true`.
+// Stale `guardedArchive.expectedRevision`, live/blocking state, or missing required `guardedArchive.confirm` returns `409 Conflict`.
+// Clients issuing `guardedArchive` must verify that the `200` response includes `Session.archiveRevision` and the expected archive state before treating the command as succeeded, and must not automatically retry unconditionally with `archived`.
 type PatchSessionRequest struct {
-	Archived       *bool   `json:"archived,omitempty"`
-	ModelId        *string `json:"modelId,omitempty"`
-	PermissionMode *string `json:"permissionMode,omitempty"`
-	ThinkingLevel  *string `json:"thinkingLevel,omitempty"`
-	Title          *string `json:"title,omitempty"`
+	// Archived Legacy unconditional archive toggle kept for older clients as-is, without warning confirmation. Mutually exclusive with `guardedArchive`.
+	Archived *bool `json:"archived,omitempty"`
+
+	// GuardedArchive Conditional archive command verified against the owning node's latest committed session revision (`seq`).
+	// Must be sent alone in `PatchSessionRequest` (mutually exclusive with `archived` and all metadata fields).
+	// `confirm: true` is valid only when `action` is `hide`.
+	// Clients must treat a `guardedArchive` request as succeeded only when the `200` response contains an exact `Session.archiveRevision` and the expected archive state (`archivedAt` set for `hide`, omitted for `restore`), and must not automatically retry unconditionally with `archived`. Otherwise an older server that ignores unknown fields may return `200` without changing archive state (or only update metadata if combined).
+	GuardedArchive *GuardedArchive `json:"guardedArchive,omitempty"`
+	ModelId        *string         `json:"modelId,omitempty"`
+	PermissionMode *string         `json:"permissionMode,omitempty"`
+	ThinkingLevel  *string         `json:"thinkingLevel,omitempty"`
+	Title          *string         `json:"title,omitempty"`
 }
 
 // ProjectKind defines model for ProjectKind.
@@ -1060,6 +1174,9 @@ type QueueEventPayload struct {
 	Message     *QueuedMessage        `json:"message,omitempty"`
 	MessageId   *string               `json:"messageId,omitempty"`
 	QueuePaused bool                  `json:"queuePaused"`
+
+	// RestoredFromArchive True only when this accepted action atomically restored the session from archive; omitted or false otherwise. Enables rendering the restore marker in open history and during replay without a new event kind.
+	RestoredFromArchive *bool `json:"restoredFromArchive,omitempty"`
 }
 
 // QueueEventPayloadKind defines model for QueueEventPayload.Kind.
@@ -1104,6 +1221,8 @@ type ResyncReason string
 
 // Session defines model for Session.
 type Session struct {
+	// ArchiveRevision Exact session revision (`seq >= 1`) returned on a successful `PATCH` mutating archive state (`guardedArchive` or `archived`), to be passed as `guardedArchive.expectedRevision` for conditional undo. Scoped to a specific node/session pair and its current `nodeEpoch`; an epoch change requires resyncing before relying on it. Clients issuing `guardedArchive` must verify this field and the expected `archivedAt` state in the `200` response before treating the command as succeeded.
+	ArchiveRevision        *int64        `json:"archiveRevision,omitempty"`
 	ArchivedAt             *time.Time    `json:"archivedAt,omitempty"`
 	CreatedAt              time.Time     `json:"createdAt"`
 	Harness                string        `json:"harness"`
@@ -1182,6 +1301,21 @@ type SessionHistoryFrameType string
 // SessionMutationAction defines model for SessionMutationAction.
 type SessionMutationAction string
 
+// SessionResultPreview Short confirmed outcome preview of the latest root turn. Omitted when no confirmed root turn outcome exists; never inferred from `idle` session status.
+type SessionResultPreview struct {
+	// Status Confirmed terminal status of the latest root turn preview; never inferred from `idle` session status.
+	Status SessionResultStatus `json:"status"`
+
+	// Text Short confirmed outcome or error text for the root turn; may be an empty string when no preview text is available.
+	Text string `json:"text"`
+
+	// TurnId Identifier of the latest confirmed root turn.
+	TurnId string `json:"turnId"`
+}
+
+// SessionResultStatus Confirmed terminal status of the latest root turn preview; never inferred from `idle` session status.
+type SessionResultStatus string
+
 // SessionResyncRequiredFrame defines model for SessionResyncRequiredFrame.
 type SessionResyncRequiredFrame struct {
 	NodeId    string                         `json:"nodeId"`
@@ -1234,20 +1368,34 @@ type SessionSubscriptionErrorFrame struct {
 // SessionSubscriptionErrorFrameType defines model for SessionSubscriptionErrorFrame.Type.
 type SessionSubscriptionErrorFrameType string
 
-// SessionSummary defines model for SessionSummary.
+// SessionSummary Compact session card summary. Optional `archive`, `projectCount`, `firstProjectName`, and `result` fields may be omitted by older nodes; omitting `archive` means no conditional archive-revision guarantee, and omitting `projectCount` is distinct from `0`.
 type SessionSummary struct {
-	ArchivedAt          *time.Time    `json:"archivedAt,omitempty"`
-	CreatedAt           time.Time     `json:"createdAt"`
-	Harness             string        `json:"harness"`
-	HasUncertain        bool          `json:"hasUncertain"`
-	Id                  string        `json:"id"`
-	NodeId              string        `json:"nodeId"`
-	PendingDialogsCount int32         `json:"pendingDialogsCount"`
-	QueuePaused         bool          `json:"queuePaused"`
-	QueuedCount         int32         `json:"queuedCount"`
-	Status              SessionStatus `json:"status"`
-	Title               string        `json:"title"`
-	UpdatedAt           time.Time     `json:"updatedAt"`
+	// Archive Snapshot-derived hint for archive eligibility and conditional archiving.
+	// When omitted on `SessionSummary` (e.g. from older nodes), the node does not guarantee conditional archive-revision handling.
+	// The owning node always re-validates archive eligibility on write, including live engine transitions.
+	// Restoring (`guardedArchive.action: restore` or legacy `archived: false`) is not blocked by these reasons.
+	Archive    *ArchivePolicy `json:"archive,omitempty"`
+	ArchivedAt *time.Time     `json:"archivedAt,omitempty"`
+	CreatedAt  time.Time      `json:"createdAt"`
+
+	// FirstProjectName Name of the first attached project, when present and known.
+	FirstProjectName    *string `json:"firstProjectName,omitempty"`
+	Harness             string  `json:"harness"`
+	HasUncertain        bool    `json:"hasUncertain"`
+	Id                  string  `json:"id"`
+	NodeId              string  `json:"nodeId"`
+	PendingDialogsCount int32   `json:"pendingDialogsCount"`
+
+	// ProjectCount Number of projects attached to the session. Omission indicates unknown count (e.g. from older nodes) and is distinct from `0`.
+	ProjectCount *int32 `json:"projectCount,omitempty"`
+	QueuePaused  bool   `json:"queuePaused"`
+	QueuedCount  int32  `json:"queuedCount"`
+
+	// Result Short confirmed outcome preview of the latest root turn. Omitted when no confirmed root turn outcome exists; never inferred from `idle` session status.
+	Result    *SessionResultPreview `json:"result,omitempty"`
+	Status    SessionStatus         `json:"status"`
+	Title     string                `json:"title"`
+	UpdatedAt time.Time             `json:"updatedAt"`
 }
 
 // ShellDeltaFrame defines model for ShellDeltaFrame.
