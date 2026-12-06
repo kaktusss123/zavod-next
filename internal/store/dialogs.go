@@ -103,13 +103,17 @@ func (s *Store) BeginDialogAnswer(
 	var lease domain.DialogAnswerLease
 
 	err := s.withWriterTx(ctx, func(q *db.Queries) error {
-		// Step 1: Always check command_receipts FIRST so retries never fail with false 409.
+		// Step 1: Always check command_receipts FIRST so retries in the owning session
+		// never fail with false 409, while never returning or probing receipts from another session.
 		if req.CommandID != "" {
-			receipt, err := lookupReceiptTx(ctx, q, req.CommandID, opRespondDialog, req.RequestID, req.BodyHash)
+			receipt, err := findReceiptTx(ctx, q, req.CommandID, opRespondDialog, req.RequestID)
 			if err != nil {
 				return err
 			}
-			if receipt != nil {
+			if receipt != nil && receipt.SessionID == req.SessionID {
+				if receipt.BodyHash != req.BodyHash {
+					return receiptConflict(req.CommandID)
+				}
 				dlg, att, err := s.dialogReceiptStateTx(ctx, q, receipt)
 				if err != nil {
 					return err
@@ -209,6 +213,8 @@ func (s *Store) BeginDialogAnswer(
 		ev, err := s.appendEventTx(ctx, q, req.SessionID, dlg.StreamID, "", domain.StreamEventKindDialog, domain.DialogEventPayload{
 			Kind:                domain.StreamEventKindDialog,
 			Dialog:              dlg,
+			CommandID:           req.CommandID,
+			DeliveryAttemptID:   attemptID,
 			RestoredFromArchive: restored,
 		}, now)
 		if err != nil {

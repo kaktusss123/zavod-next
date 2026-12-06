@@ -210,11 +210,12 @@ func (st *resultProjection) applyTurn(ev domain.StreamEvent, isEarlierTurn func(
 		return false, nil
 	}
 
-	// Delivery receipts carry deliveryAttemptId and never confirm turn completion or failure.
-	// Only a confirmed delivered receipt opens a new active turn. A late receipt for the
+	// Delivery receipts and delivery evidence carry deliveryAttemptId / deliveryEvidence
+	// and never confirm turn completion or failure. Only a confirmed delivered receipt
+	// (without deliveryEvidence) opens a new active turn. A late receipt for the
 	// already-active turn must not clear draft text that arrived before FinishDelivery.
-	if payload.DeliveryAttemptID != "" {
-		if payload.DeliveryState != domain.DeliveryStateDelivered {
+	if payload.DeliveryAttemptID != "" || payload.DeliveryEvidence != "" {
+		if payload.DeliveryEvidence != "" || payload.DeliveryState != domain.DeliveryStateDelivered {
 			return false, nil
 		}
 		ok, switched, err := st.ensureTurn(ev, isEarlierTurn)

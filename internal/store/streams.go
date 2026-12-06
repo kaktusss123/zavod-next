@@ -163,7 +163,7 @@ func (s *Store) applySubagentTurnTx(ctx context.Context, q *db.Queries, event do
 		return nil, nil
 	}
 	var payload domain.TurnEventPayload
-	if err := json.Unmarshal(event.PayloadJSON, &payload); err != nil || payload.DeliveryAttemptID != "" {
+	if err := json.Unmarshal(event.PayloadJSON, &payload); err != nil || payload.DeliveryAttemptID != "" || payload.DeliveryEvidence != "" {
 		return nil, nil
 	}
 	status := payload.Status.SubagentStreamStatus()
@@ -205,11 +205,15 @@ func (s *Store) AppendEvents(
 
 		now := s.now()
 		for _, ne := range events {
+			resolvedStream := resolveStreamID(sessionID, ne.StreamID)
+			if err := validateTurnEventForAppendTx(ctx, q, sessionID, resolvedStream, ne); err != nil {
+				return err
+			}
 			createdAt := ne.CreatedAt
 			if createdAt.IsZero() {
 				createdAt = now
 			}
-			ev, err := s.appendEventTx(ctx, q, sessionID, ne.StreamID, ne.TurnID, ne.Kind, ne.PayloadJSON, createdAt)
+			ev, err := s.appendEventTx(ctx, q, sessionID, resolvedStream, ne.TurnID, ne.Kind, ne.PayloadJSON, createdAt)
 			if err != nil {
 				return err
 			}

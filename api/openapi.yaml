@@ -887,6 +887,23 @@ components:
       type: string
       enum: [dispatching, delivered, not_sent, uncertain]
 
+    DeliveryEvidence:
+      type: string
+      description: >-
+        Independent driver observation for a specific deliveryAttemptId recorded on a
+        compatible turn event (status=started, without deliveryState). Registered proves
+        registration only, not execution; left_pending must not attribute an unproved
+        remainder (use uncertain with a safe errorCode for an ambiguous group).
+      enum:
+        - written
+        - acknowledged
+        - registered
+        - rejected
+        - completed
+        - failed
+        - uncertain
+        - left_pending
+
     QueuedMessageState:
       type: string
       description: Automatic dispatch skips blocked items with unverified attachments and oversized items exceeding the request size limit. An oversized item can rejoin the queue after its text is edited to fit.
@@ -1712,6 +1729,15 @@ components:
           type: string
         deliveryState:
           $ref: '#/components/schemas/DeliveryState'
+        inputMode:
+          $ref: '#/components/schemas/InputMode'
+          description: Optional intake mode recorded on the initial user message event for a delivery attempt.
+        commandId:
+          type: string
+          description: Optional intake command ID (or queued message intakeCommandId) recorded on the initial user message event for correlation.
+        queueMessageId:
+          type: string
+          description: Optional queued message ID recorded on the initial user message event when dispatched from the queue.
         restoredFromArchive:
           type: boolean
           description: True only when this accepted action atomically restored the session from archive; omitted or false otherwise. Enables rendering the restore marker in open history and during replay without a new event kind.
@@ -1791,6 +1817,8 @@ components:
           type: string
         deliveryState:
           $ref: '#/components/schemas/DeliveryState'
+        deliveryEvidence:
+          $ref: '#/components/schemas/DeliveryEvidence'
         errorCode:
           type: string
         errorMessage:
@@ -1817,6 +1845,12 @@ components:
           enum: [dialog]
         dialog:
           $ref: '#/components/schemas/Dialog'
+        commandId:
+          type: string
+          description: Optional intake command ID recorded on the dialog answer start event for correlation across reloads.
+        deliveryAttemptId:
+          type: string
+          description: Optional delivery attempt ID recorded on the dialog answer start event for correlation across reloads.
         restoredFromArchive:
           type: boolean
           description: True only when this accepted action atomically restored the session from archive; omitted or false otherwise. Enables rendering the restore marker in open history and during replay without a new event kind.

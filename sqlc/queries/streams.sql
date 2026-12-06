@@ -104,6 +104,7 @@ JOIN stream_events native ON native.seq = (
       AND event.turn_id <> ''
       AND CASE WHEN json_valid(event.payload_json) THEN
           json_extract(event.payload_json, '$.deliveryAttemptId') IS NULL
+          AND json_extract(event.payload_json, '$.deliveryEvidence') IS NULL
           AND json_extract(event.payload_json, '$.status') IN ('started', 'completed', 'interrupted', 'failed')
       ELSE 0 END
     ORDER BY event.seq DESC
@@ -134,6 +135,7 @@ WITH last_started AS (
       AND turn_id <> ''
       AND kind = 'turn'
       AND json_extract(payload_json, '$.deliveryAttemptId') IS NULL
+      AND json_extract(payload_json, '$.deliveryEvidence') IS NULL
       AND json_extract(payload_json, '$.status') = 'started'
     ORDER BY seq DESC
     LIMIT 1
@@ -171,6 +173,7 @@ WHERE se.session_id = sqlc.arg(session_id)
   AND se.turn_id = (SELECT last_turn.turn_id FROM last_turn)
   AND se.kind = 'turn'
   AND json_extract(se.payload_json, '$.status') = 'started'
+  AND json_extract(se.payload_json, '$.deliveryEvidence') IS NULL
   AND (
       json_extract(se.payload_json, '$.deliveryAttemptId') IS NULL
       OR json_extract(se.payload_json, '$.deliveryState') = 'delivered'

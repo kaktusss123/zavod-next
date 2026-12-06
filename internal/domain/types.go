@@ -61,6 +61,36 @@ func (s DeliveryState) Valid() bool {
 	}
 }
 
+type DeliveryEvidence string
+
+const (
+	DeliveryEvidenceWritten      DeliveryEvidence = "written"
+	DeliveryEvidenceAcknowledged DeliveryEvidence = "acknowledged"
+	DeliveryEvidenceRegistered   DeliveryEvidence = "registered"
+	DeliveryEvidenceRejected     DeliveryEvidence = "rejected"
+	DeliveryEvidenceCompleted    DeliveryEvidence = "completed"
+	DeliveryEvidenceFailed       DeliveryEvidence = "failed"
+	DeliveryEvidenceUncertain    DeliveryEvidence = "uncertain"
+	DeliveryEvidenceLeftPending  DeliveryEvidence = "left_pending"
+)
+
+// Valid reports whether e is a known delivery evidence value.
+func (e DeliveryEvidence) Valid() bool {
+	switch e {
+	case DeliveryEvidenceWritten,
+		DeliveryEvidenceAcknowledged,
+		DeliveryEvidenceRegistered,
+		DeliveryEvidenceRejected,
+		DeliveryEvidenceCompleted,
+		DeliveryEvidenceFailed,
+		DeliveryEvidenceUncertain,
+		DeliveryEvidenceLeftPending:
+		return true
+	default:
+		return false
+	}
+}
+
 const (
 	DeliveryErrorAttachmentVerificationFailed = "attachment_verification_failed"
 	DeliveryErrorPayloadTooLarge              = "payload_too_large"

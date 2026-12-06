@@ -95,9 +95,11 @@ func (s *driverSink) OnEvent(ctx context.Context, event domain.NewStreamEvent) e
 
 	publishedShell := false
 	if event.Kind == domain.StreamEventKindTurn && event.StreamID == rootStreamID(s.sessionID) {
-		publishedShell = s.handleRootTurnEvent(ctx, event.TurnID, event.PayloadJSON)
-		if !publishedShell && len(committed) > 0 {
-			shellSyncSeq = committed[len(committed)-1].Seq
+		if payload, ok := decodeRootLifecycleTurn(event.PayloadJSON); ok {
+			publishedShell = s.handleRootTurnEvent(ctx, event.TurnID, payload)
+			if !publishedShell && len(committed) > 0 {
+				shellSyncSeq = committed[len(committed)-1].Seq
+			}
 		}
 	}
 	if !publishedShell && shellSyncSeq > 0 {
@@ -112,8 +114,8 @@ func (s *driverSink) recordClosingTurn(ctx context.Context, event domain.NewStre
 	if event.Kind != domain.StreamEventKindTurn || event.StreamID != rootStreamID(s.sessionID) {
 		return nil
 	}
-	var payload domain.TurnEventPayload
-	if err := json.Unmarshal(event.PayloadJSON, &payload); err != nil || payload.DeliveryAttemptID != "" {
+	payload, ok := decodeRootLifecycleTurn(event.PayloadJSON)
+	if !ok {
 		return nil
 	}
 	switch payload.Status {
@@ -148,12 +150,16 @@ func (s *driverSink) recordClosingTurn(ctx context.Context, event domain.NewStre
 	return nil
 }
 
-func (s *driverSink) handleRootTurnEvent(ctx context.Context, turnID string, raw json.RawMessage) bool {
+func decodeRootLifecycleTurn(raw json.RawMessage) (domain.TurnEventPayload, bool) {
 	var payload domain.TurnEventPayload
-	if err := json.Unmarshal(raw, &payload); err != nil {
-		return false
+	if err := json.Unmarshal(raw, &payload); err != nil ||
+		payload.DeliveryAttemptID != "" || payload.DeliveryEvidence != "" || payload.DeliveryState != "" {
+		return domain.TurnEventPayload{}, false
 	}
+	return payload, true
+}
 
+func (s *driverSink) handleRootTurnEvent(ctx context.Context, turnID string, payload domain.TurnEventPayload) bool {
 	switch payload.Status {
 	case domain.TurnStatusStarted:
 		s.rt.mu.Lock()

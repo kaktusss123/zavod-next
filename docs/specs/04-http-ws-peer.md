@@ -16,6 +16,7 @@
    - Раздача встроенного фронтенда через переданный из `cmd/zavod` `fs.FS` (сама директива `go:embed` живёт в Wave 3).
 2. **WebSocket `/api/ws` (`internal/transport/ws/`):**
    - Подписывается на локальный `domain.EngineService` (`SubscribeShell` / `SubscribeSession`) и на удалённые ноды через `PeerRouter`.
+   - Необязательные поля истории доставки (`MessageEventPayload`: `inputMode`, `commandId`, `queueMessageId`; `TurnEventPayload`: `deliveryEvidence`; `DialogEventPayload`: `commandId`, `deliveryAttemptId`) переносятся через `convert.StreamEventToAPI`, WS-снимки/страницы/живые события и прозрачный `PayloadJSON` peer-туннеля с сохранением совместимости со старыми записями и узлами без этих полей.
    - Ошибка открытия локальной или удалённой сессии передаётся кадром `session.subscription_error(subId, nodeId, sessionId, code)`. Подписка на офлайн-ноду открывается повторно на том же браузерном WS при её возврате.
    - Жёсткий лимит исходящего буфера (backpressure): переполнение закрывает только медленного клиента с `resync_required`.
 3. **Peer Tunnel и восстановление открытой ленты (F2):**

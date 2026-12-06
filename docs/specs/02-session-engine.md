@@ -22,6 +22,7 @@
    - На `Engine.Start(ctx)`: `MarkInflightUncertain()` + завершение всех процессов из `ListStaleLeases()` (проверка PID/PGID) до допуска новых `Resume`.
 3. **Публикация событий строго после коммита (F2):**
    - Каждое возвращённое из `Store` событие `StreamEvent` публикуется в `EventBroker` **после** успешного коммита SQLite.
+   - Наблюдения доставки (`deliveryEvidence`, формируемые через `domain.NewDeliveryEvidenceEvent`) поступают через `sink.OnEvent` с корневым потоком по умолчанию, принимаются только для действующего поколения запуска (`activeLaunchID`), проверяются хранилищем по точному адресу попытки и никогда не вызывают `handleRootTurnEvent` (не открывают и не закрывают ход, не меняют статус сессии).
    - Подписки `SubscribeShell` и `SubscribeSession(sessionID, afterEpoch, afterSeq)` полностью независимы; буфер подписчика ограничен (при переполнении → `ResyncRequired`).
 
 ## Обязательные тесты (`go test -race ./internal/engine/...`)

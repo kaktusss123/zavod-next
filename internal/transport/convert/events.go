@@ -49,6 +49,11 @@ func convertStreamEventPayload(kind domain.StreamEventKind, raw json.RawMessage)
 			v := api.DeliveryState(p.DeliveryState)
 			delState = &v
 		}
+		var inputMode *api.InputMode
+		if p.InputMode != "" {
+			v := api.InputMode(p.InputMode)
+			inputMode = &v
+		}
 		// The payload already has its discriminator. Avoid parsing large
 		// message text again just to merge the same "kind" field into it.
 		encoded, err := json.Marshal(api.MessageEventPayload{
@@ -59,6 +64,9 @@ func convertStreamEventPayload(kind domain.StreamEventKind, raw json.RawMessage)
 			Attachments:         AttachmentRefsToAPI(p.Attachments),
 			DeliveryAttemptId:   strPtr(p.DeliveryAttemptID),
 			DeliveryState:       delState,
+			InputMode:           inputMode,
+			CommandId:           strPtr(p.CommandID),
+			QueueMessageId:      strPtr(p.QueueMessageID),
 			RestoredFromArchive: boolPtr(p.RestoredFromArchive),
 		})
 		if err != nil {
@@ -118,6 +126,11 @@ func convertStreamEventPayload(kind domain.StreamEventKind, raw json.RawMessage)
 			v := api.DeliveryState(p.DeliveryState)
 			delState = &v
 		}
+		var delEvidence *api.DeliveryEvidence
+		if p.DeliveryEvidence != "" {
+			v := api.DeliveryEvidence(p.DeliveryEvidence)
+			delEvidence = &v
+		}
 		var usage *api.TokenUsage
 		if p.Usage != nil {
 			u := api.TokenUsage{
@@ -139,6 +152,7 @@ func convertStreamEventPayload(kind domain.StreamEventKind, raw json.RawMessage)
 			Status:            api.TurnStatus(p.Status),
 			DeliveryAttemptId: strPtr(p.DeliveryAttemptID),
 			DeliveryState:     delState,
+			DeliveryEvidence:  delEvidence,
 			ErrorCode:         strPtr(p.ErrorCode),
 			ErrorMessage:      strPtr(p.ErrorMessage),
 			Usage:             usage,
@@ -164,6 +178,8 @@ func convertStreamEventPayload(kind domain.StreamEventKind, raw json.RawMessage)
 		err := out.FromDialogEventPayload(api.DialogEventPayload{
 			Kind:                api.DialogEventPayloadKindDialog,
 			Dialog:              DialogToAPI(p.Dialog),
+			CommandId:           strPtr(p.CommandID),
+			DeliveryAttemptId:   strPtr(p.DeliveryAttemptID),
 			RestoredFromArchive: boolPtr(p.RestoredFromArchive),
 		})
 		return out, err

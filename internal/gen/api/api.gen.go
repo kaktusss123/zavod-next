@@ -42,6 +42,42 @@ func (e ArchiveBlockReason) Valid() bool {
 	}
 }
 
+// Defines values for DeliveryEvidence.
+const (
+	DeliveryEvidenceAcknowledged DeliveryEvidence = "acknowledged"
+	DeliveryEvidenceCompleted    DeliveryEvidence = "completed"
+	DeliveryEvidenceFailed       DeliveryEvidence = "failed"
+	DeliveryEvidenceLeftPending  DeliveryEvidence = "left_pending"
+	DeliveryEvidenceRegistered   DeliveryEvidence = "registered"
+	DeliveryEvidenceRejected     DeliveryEvidence = "rejected"
+	DeliveryEvidenceUncertain    DeliveryEvidence = "uncertain"
+	DeliveryEvidenceWritten      DeliveryEvidence = "written"
+)
+
+// Valid indicates whether the value is a known member of the DeliveryEvidence enum.
+func (e DeliveryEvidence) Valid() bool {
+	switch e {
+	case DeliveryEvidenceAcknowledged:
+		return true
+	case DeliveryEvidenceCompleted:
+		return true
+	case DeliveryEvidenceFailed:
+		return true
+	case DeliveryEvidenceLeftPending:
+		return true
+	case DeliveryEvidenceRegistered:
+		return true
+	case DeliveryEvidenceRejected:
+		return true
+	case DeliveryEvidenceUncertain:
+		return true
+	case DeliveryEvidenceWritten:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for DeliveryState.
 const (
 	DeliveryStateDelivered   DeliveryState = "delivered"
@@ -965,6 +1001,9 @@ type DeleteSessionResponse struct {
 	SessionId string `json:"sessionId"`
 }
 
+// DeliveryEvidence Independent driver observation for a specific deliveryAttemptId recorded on a compatible turn event (status=started, without deliveryState). Registered proves registration only, not execution; left_pending must not attribute an unproved remainder (use uncertain with a safe errorCode for an ambiguous group).
+type DeliveryEvidence string
+
 // DeliveryState defines model for DeliveryState.
 type DeliveryState string
 
@@ -993,8 +1032,13 @@ type DialogAckMode string
 
 // DialogEventPayload defines model for DialogEventPayload.
 type DialogEventPayload struct {
-	Dialog Dialog                 `json:"dialog"`
-	Kind   DialogEventPayloadKind `json:"kind"`
+	// CommandId Optional intake command ID recorded on the dialog answer start event for correlation across reloads.
+	CommandId *string `json:"commandId,omitempty"`
+
+	// DeliveryAttemptId Optional delivery attempt ID recorded on the dialog answer start event for correlation across reloads.
+	DeliveryAttemptId *string                `json:"deliveryAttemptId,omitempty"`
+	Dialog            Dialog                 `json:"dialog"`
+	Kind              DialogEventPayloadKind `json:"kind"`
 
 	// RestoredFromArchive True only when this accepted action atomically restored the session from archive; omitted or false otherwise. Enables rendering the restore marker in open history and during replay without a new event kind.
 	RestoredFromArchive *bool `json:"restoredFromArchive,omitempty"`
@@ -1088,11 +1132,18 @@ type ListNodesResponse struct {
 
 // MessageEventPayload defines model for MessageEventPayload.
 type MessageEventPayload struct {
-	Attachments       []AttachmentRef         `json:"attachments,omitempty"`
+	Attachments []AttachmentRef `json:"attachments,omitempty"`
+
+	// CommandId Optional intake command ID (or queued message intakeCommandId) recorded on the initial user message event for correlation.
+	CommandId         *string                 `json:"commandId,omitempty"`
 	DeliveryAttemptId *string                 `json:"deliveryAttemptId,omitempty"`
 	DeliveryState     *DeliveryState          `json:"deliveryState,omitempty"`
 	Delta             *bool                   `json:"delta,omitempty"`
+	InputMode         *InputMode              `json:"inputMode,omitempty"`
 	Kind              MessageEventPayloadKind `json:"kind"`
+
+	// QueueMessageId Optional queued message ID recorded on the initial user message event when dispatched from the queue.
+	QueueMessageId *string `json:"queueMessageId,omitempty"`
 
 	// RestoredFromArchive True only when this accepted action atomically restored the session from archive; omitted or false otherwise. Enables rendering the restore marker in open history and during replay without a new event kind.
 	RestoredFromArchive *bool                   `json:"restoredFromArchive,omitempty"`
@@ -1583,13 +1634,16 @@ type ToolCallStatus string
 
 // TurnEventPayload defines model for TurnEventPayload.
 type TurnEventPayload struct {
-	DeliveryAttemptId *string              `json:"deliveryAttemptId,omitempty"`
-	DeliveryState     *DeliveryState       `json:"deliveryState,omitempty"`
-	ErrorCode         *string              `json:"errorCode,omitempty"`
-	ErrorMessage      *string              `json:"errorMessage,omitempty"`
-	Kind              TurnEventPayloadKind `json:"kind"`
-	Status            TurnStatus           `json:"status"`
-	Usage             *TokenUsage          `json:"usage,omitempty"`
+	DeliveryAttemptId *string `json:"deliveryAttemptId,omitempty"`
+
+	// DeliveryEvidence Independent driver observation for a specific deliveryAttemptId recorded on a compatible turn event (status=started, without deliveryState). Registered proves registration only, not execution; left_pending must not attribute an unproved remainder (use uncertain with a safe errorCode for an ambiguous group).
+	DeliveryEvidence *DeliveryEvidence    `json:"deliveryEvidence,omitempty"`
+	DeliveryState    *DeliveryState       `json:"deliveryState,omitempty"`
+	ErrorCode        *string              `json:"errorCode,omitempty"`
+	ErrorMessage     *string              `json:"errorMessage,omitempty"`
+	Kind             TurnEventPayloadKind `json:"kind"`
+	Status           TurnStatus           `json:"status"`
+	Usage            *TokenUsage          `json:"usage,omitempty"`
 }
 
 // TurnEventPayloadKind defines model for TurnEventPayload.Kind.

@@ -446,6 +446,9 @@ func (s *Store) ClaimNextQueuedForDispatch(
 			Attachments:       msg.Attachments,
 			DeliveryAttemptID: attemptID,
 			DeliveryState:     domain.DeliveryStateDispatching,
+			InputMode:         domain.InputModeQueue,
+			CommandID:         msg.IntakeCommandID,
+			QueueMessageID:    msg.ID,
 		}, now)
 		if err != nil {
 			return err

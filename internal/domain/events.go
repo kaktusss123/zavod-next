@@ -2,6 +2,8 @@ package domain
 
 import (
 	"encoding/json"
+	"fmt"
+	"strings"
 	"time"
 )
 
@@ -55,6 +57,9 @@ type MessageEventPayload struct {
 	Attachments         []AttachmentRef `json:"attachments,omitempty"`
 	DeliveryAttemptID   string          `json:"deliveryAttemptId,omitempty"`
 	DeliveryState       DeliveryState   `json:"deliveryState,omitempty"`
+	InputMode           InputMode       `json:"inputMode,omitempty"`
+	CommandID           string          `json:"commandId,omitempty"`
+	QueueMessageID      string          `json:"queueMessageId,omitempty"`
 	RestoredFromArchive bool            `json:"restoredFromArchive,omitempty"`
 }
 
@@ -129,13 +134,73 @@ func (s TurnStatus) SubagentStreamStatus() StreamStatus {
 }
 
 type TurnEventPayload struct {
-	Kind              StreamEventKind `json:"kind"`
-	Status            TurnStatus      `json:"status"`
-	DeliveryAttemptID string          `json:"deliveryAttemptId,omitempty"`
-	DeliveryState     DeliveryState   `json:"deliveryState,omitempty"`
-	ErrorCode         string          `json:"errorCode,omitempty"`
-	ErrorMessage      string          `json:"errorMessage,omitempty"`
-	Usage             *TokenUsage     `json:"usage,omitempty"`
+	Kind              StreamEventKind  `json:"kind"`
+	Status            TurnStatus       `json:"status"`
+	DeliveryAttemptID string           `json:"deliveryAttemptId,omitempty"`
+	DeliveryState     DeliveryState    `json:"deliveryState,omitempty"`
+	DeliveryEvidence  DeliveryEvidence `json:"deliveryEvidence,omitempty"`
+	ErrorCode         string           `json:"errorCode,omitempty"`
+	ErrorMessage      string           `json:"errorMessage,omitempty"`
+	Usage             *TokenUsage      `json:"usage,omitempty"`
+}
+
+const maxDeliveryErrorCodeLen = 64
+
+// IsSafeDeliveryErrorCode reports whether code is empty or a bounded ASCII
+// machine-readable code without whitespace or control characters.
+func IsSafeDeliveryErrorCode(code string) bool {
+	if code == "" {
+		return true
+	}
+	if len(code) > maxDeliveryErrorCodeLen {
+		return false
+	}
+	for i := 0; i < len(code); i++ {
+		c := code[i]
+		isLower := c >= 'a' && c <= 'z'
+		isUpper := c >= 'A' && c <= 'Z'
+		isDigit := c >= '0' && c <= '9'
+		isPunct := c == '_' || c == '-' || c == '.' || c == ':'
+		if !isLower && !isUpper && !isDigit && !isPunct {
+			return false
+		}
+	}
+	return true
+}
+
+// NewDeliveryEvidenceEvent builds a compatible turn stream event carrying an
+// independent driver delivery observation for attemptID on turnID.
+// StreamID is left empty so sink.OnEvent targets the root stream by default.
+func NewDeliveryEvidenceEvent(turnID, attemptID string, evidence DeliveryEvidence, errorCode string) (NewStreamEvent, error) {
+	turnID = strings.TrimSpace(turnID)
+	if turnID == "" {
+		return NewStreamEvent{}, fmt.Errorf("%w: turnId is required for delivery evidence", ErrBadRequest)
+	}
+	attemptID = strings.TrimSpace(attemptID)
+	if attemptID == "" {
+		return NewStreamEvent{}, fmt.Errorf("%w: deliveryAttemptId is required for delivery evidence", ErrBadRequest)
+	}
+	if !evidence.Valid() {
+		return NewStreamEvent{}, fmt.Errorf("%w: unsupported deliveryEvidence %q", ErrBadRequest, evidence)
+	}
+	if !IsSafeDeliveryErrorCode(errorCode) {
+		return NewStreamEvent{}, fmt.Errorf("%w: invalid delivery evidence errorCode", ErrBadRequest)
+	}
+	raw, err := json.Marshal(TurnEventPayload{
+		Kind:              StreamEventKindTurn,
+		Status:            TurnStatusStarted,
+		DeliveryAttemptID: attemptID,
+		DeliveryEvidence:  evidence,
+		ErrorCode:         errorCode,
+	})
+	if err != nil {
+		return NewStreamEvent{}, fmt.Errorf("marshal delivery evidence payload: %w", err)
+	}
+	return NewStreamEvent{
+		TurnID:      turnID,
+		Kind:        StreamEventKindTurn,
+		PayloadJSON: raw,
+	}, nil
 }
 
 type StreamLifecycleEventPayload struct {
@@ -146,6 +211,8 @@ type StreamLifecycleEventPayload struct {
 type DialogEventPayload struct {
 	Kind                StreamEventKind `json:"kind"`
 	Dialog              Dialog          `json:"dialog"`
+	CommandID           string          `json:"commandId,omitempty"`
+	DeliveryAttemptID   string          `json:"deliveryAttemptId,omitempty"`
 	RestoredFromArchive bool            `json:"restoredFromArchive,omitempty"`
 }
 

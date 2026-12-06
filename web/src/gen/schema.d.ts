@@ -386,6 +386,11 @@ export interface components {
         /** @enum {string} */
         DeliveryState: "dispatching" | "delivered" | "not_sent" | "uncertain";
         /**
+         * @description Independent driver observation for a specific deliveryAttemptId recorded on a compatible turn event (status=started, without deliveryState). Registered proves registration only, not execution; left_pending must not attribute an unproved remainder (use uncertain with a safe errorCode for an ambiguous group).
+         * @enum {string}
+         */
+        DeliveryEvidence: "written" | "acknowledged" | "registered" | "rejected" | "completed" | "failed" | "uncertain" | "left_pending";
+        /**
          * @description Automatic dispatch skips blocked items with unverified attachments and oversized items exceeding the request size limit. An oversized item can rejoin the queue after its text is edited to fit.
          * @enum {string}
          */
@@ -786,6 +791,12 @@ export interface components {
             attachments?: components["schemas"]["AttachmentRef"][];
             deliveryAttemptId?: string;
             deliveryState?: components["schemas"]["DeliveryState"];
+            /** @description Optional intake mode recorded on the initial user message event for a delivery attempt. */
+            inputMode?: components["schemas"]["InputMode"];
+            /** @description Optional intake command ID (or queued message intakeCommandId) recorded on the initial user message event for correlation. */
+            commandId?: string;
+            /** @description Optional queued message ID recorded on the initial user message event when dispatched from the queue. */
+            queueMessageId?: string;
             /** @description True only when this accepted action atomically restored the session from archive; omitted or false otherwise. Enables rendering the restore marker in open history and during replay without a new event kind. */
             restoredFromArchive?: boolean;
         };
@@ -836,6 +847,7 @@ export interface components {
             status: components["schemas"]["TurnStatus"];
             deliveryAttemptId?: string;
             deliveryState?: components["schemas"]["DeliveryState"];
+            deliveryEvidence?: components["schemas"]["DeliveryEvidence"];
             errorCode?: string;
             errorMessage?: string;
             usage?: components["schemas"]["TokenUsage"];
@@ -855,6 +867,10 @@ export interface components {
              */
             kind: "dialog";
             dialog: components["schemas"]["Dialog"];
+            /** @description Optional intake command ID recorded on the dialog answer start event for correlation across reloads. */
+            commandId?: string;
+            /** @description Optional delivery attempt ID recorded on the dialog answer start event for correlation across reloads. */
+            deliveryAttemptId?: string;
             /** @description True only when this accepted action atomically restored the session from archive; omitted or false otherwise. Enables rendering the restore marker in open history and during replay without a new event kind. */
             restoredFromArchive?: boolean;
         };

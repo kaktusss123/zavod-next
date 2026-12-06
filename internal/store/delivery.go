@@ -242,6 +242,8 @@ func (s *Store) BeginDirectInput(
 			Attachments:         req.Attachments,
 			DeliveryAttemptID:   attemptID,
 			DeliveryState:       domain.DeliveryStateDispatching,
+			InputMode:           req.Mode,
+			CommandID:           req.CommandID,
 			RestoredFromArchive: restored,
 		}, now)
 		if err != nil {
