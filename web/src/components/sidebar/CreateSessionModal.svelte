@@ -161,7 +161,7 @@
             onAfterClose();
           }
         : undefined}
-      class="fixed top-1/2 left-1/2 z-50 w-full max-w-md -translate-x-1/2 -translate-y-1/2 rounded-lg border border-border-default bg-bg-panel p-5 shadow-2xl"
+      class="fixed top-1/2 left-1/2 z-50 max-h-[calc(100dvh_-_24px)] w-[min(28rem,calc(100vw_-_24px))] -translate-x-1/2 -translate-y-1/2 overflow-y-auto rounded-lg border border-border-default bg-bg-panel p-5 shadow-2xl"
     >
       <div class="flex items-start justify-between gap-3 border-b border-border-subtle pb-3">
         <div>

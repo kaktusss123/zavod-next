@@ -67,6 +67,11 @@ export class ShellFocusManager {
     const next = isUsableFocusTarget(target) ? target : (fallback?.() ?? null);
     restoreFocusWithoutTooltip(next);
   }
+
+  clearModal(): void {
+    this.modalTarget = null;
+    this.modalFallback = null;
+  }
 }
 
 export function restoreFocusWithoutTooltip(

@@ -159,6 +159,11 @@ export class LayoutStore {
   isOverlay = $derived(this.mode !== "pinned");
   isPinned = $derived(this.mode === "pinned");
   detailsAsSheet = $derived(this.mode === "phone");
+  hasCustomLeftWidth = $derived(this.leftWidth !== LEFT_DEFAULT_WIDTH);
+  hasCustomRightWidth = $derived(this.rightWidth !== RIGHT_DEFAULT_WIDTH);
+  hasCustomWidths = $derived(
+    this.hasCustomLeftWidth || this.hasCustomRightWidth,
+  );
 
   leftOpen = $derived(
     this.isPinned ? this.desktopLeftOpen : this.overlayPanel === "left",
@@ -228,14 +233,22 @@ export class LayoutStore {
   setLeftWidth(width: number): void {
     const clamped = clamp(width, LEFT_MIN_WIDTH, LEFT_MAX_WIDTH);
     if (clamped === this.leftWidth) return;
+    const wasPinned = this.isPinned;
     this.leftWidth = clamped;
+    if (!wasPinned && this.isPinned) {
+      this.overlayPanel = null;
+    }
     this.persist();
   }
 
   setRightWidth(width: number): void {
     const clamped = clamp(width, RIGHT_MIN_WIDTH, RIGHT_MAX_WIDTH);
     if (clamped === this.rightWidth) return;
+    const wasPinned = this.isPinned;
     this.rightWidth = clamped;
+    if (!wasPinned && this.isPinned) {
+      this.overlayPanel = null;
+    }
     this.persist();
   }
 
@@ -245,6 +258,17 @@ export class LayoutStore {
 
   resetRightWidth(): void {
     this.setRightWidth(RIGHT_DEFAULT_WIDTH);
+  }
+
+  resetWidths(): void {
+    if (!this.hasCustomWidths) return;
+    const wasPinned = this.isPinned;
+    this.leftWidth = LEFT_DEFAULT_WIDTH;
+    this.rightWidth = RIGHT_DEFAULT_WIDTH;
+    if (!wasPinned && this.isPinned) {
+      this.overlayPanel = null;
+    }
+    this.persist();
   }
 
   openLeft(): void {

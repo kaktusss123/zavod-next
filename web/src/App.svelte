@@ -2,6 +2,7 @@
   import { onDestroy, onMount, tick } from "svelte";
   import Composer from "./components/feed/Composer.svelte";
   import DialogsPanel from "./components/feed/DialogsPanel.svelte";
+  import EmptyConversation from "./components/feed/EmptyConversation.svelte";
   import QueuePanel from "./components/feed/QueuePanel.svelte";
   import StatusBanners from "./components/feed/StatusBanners.svelte";
   import StreamFeed from "./components/feed/StreamFeed.svelte";
@@ -13,14 +14,13 @@
   import Sidebar from "./components/sidebar/Sidebar.svelte";
   import AppHeader from "./components/ui/AppHeader.svelte";
   import Button from "./components/ui/Button.svelte";
-  import Icon from "./components/ui/Icon.svelte";
   import SidePanel from "./components/ui/SidePanel.svelte";
   import {
     isUsableFocusTarget,
     restoreFocusWithoutTooltip,
     ShellFocusManager,
   } from "./lib/focus.js";
-  import { formatSessionHash, parseSessionHash } from "./lib/sessionRoute.js";
+  import { parseSessionHash, syncSessionHash } from "./lib/sessionRoute.js";
   import { projectStreamTurns } from "./lib/xray.js";
   import { createAppStores, type AppStores } from "./stores/app.svelte.js";
   import {
@@ -54,6 +54,9 @@
   let routeReady = $state(false);
 
   const focusManager = new ShellFocusManager();
+  let composerTextareaEl = $state<HTMLTextAreaElement | null>(null);
+  let pendingCreatedSession = $state<{ nodeId: string; sessionId: string } | null>(null);
+  let createModalClosing = $state(false);
   let leftOpenBtn = $state<HTMLButtonElement | null>(null);
   let leftCollapseBtn = $state<HTMLButtonElement | null>(null);
   let rightOpenBtn = $state<HTMLButtonElement | null>(null);
@@ -61,12 +64,8 @@
 
   const toggleRef = (side: "left" | "right", openNow: boolean) =>
     side === "left"
-      ? openNow
-        ? leftCollapseBtn
-        : leftOpenBtn
-      : openNow
-        ? rightCloseBtn
-        : rightOpenBtn;
+      ? (openNow ? leftCollapseBtn : leftOpenBtn)
+      : (openNow ? rightCloseBtn : rightOpenBtn);
 
   async function focusToggle(side: "left" | "right", openNow: boolean) {
     await tick();
@@ -84,6 +83,7 @@
 
   function handleModalAfterClose(): void {
     void tick().then(() => {
+      createModalClosing = false;
       focusManager.restoreModal();
     });
   }
@@ -93,6 +93,7 @@
     source: "sidebar" | "canvas",
     triggerEl?: HTMLElement | null,
   ): void {
+    pendingCreatedSession = null;
     if (source === "sidebar") {
       const target = layout.isOverlay
         ? (focusManager.getOverlayTarget() ?? leftOpenBtn)
@@ -101,8 +102,12 @@
     } else {
       focusManager.rememberModal(triggerEl ?? null);
     }
-    if (kind === "create") createModalOpen = true;
-    else peersModalOpen = true;
+    if (kind === "create") {
+      createModalClosing = false;
+      createModalOpen = true;
+    } else {
+      peersModalOpen = true;
+    }
     if (source === "sidebar") layout.closeOverlay();
   }
 
@@ -174,21 +179,11 @@
 
   $effect(() => {
     if (!routeReady) return;
-    const nodeId = app.session.activeNodeId;
-    const sessionId = app.session.activeSessionId;
-    const isNotFound = app.session.subscriptionError === "not_found";
-    if (nodeId && sessionId && !isNotFound) {
-      const nextHash = formatSessionHash(nodeId, sessionId);
-      if (window.location.hash !== nextHash) {
-        window.history.replaceState(null, "", nextHash);
-      }
-    } else if (parseSessionHash(window.location.hash)) {
-      window.history.replaceState(
-        null,
-        "",
-        `${window.location.pathname}${window.location.search}`,
-      );
-    }
+    syncSessionHash(
+      app.session.activeNodeId,
+      app.session.activeSessionId,
+      app.session.subscriptionError === "not_found",
+    );
   });
 
   let activeNode = $derived(
@@ -258,9 +253,35 @@
     }
   }
 
-  function handleInspectSubagent(streamId: string): void {
-    app.session.selectSubagent(streamId);
-    inspectorTab = "subagent";
+  function handleSessionCreated(nodeId: string, sessionId: string): void {
+    createModalClosing = true;
+    focusManager.clearModal();
+    pendingCreatedSession = { nodeId, sessionId };
+    handleSelectSession(nodeId, sessionId);
+  }
+
+  $effect(() => {
+    const pending = pendingCreatedSession;
+    if (!pending) return;
+    const target = composerTextareaEl;
+    const wrongRoute =
+      app.session.activeNodeId !== pending.nodeId ||
+      app.session.activeSessionId !== pending.sessionId;
+    if (wrongRoute || app.session.subscriptionError || peersModalOpen || layout.overlayPanel !== null) {
+      pendingCreatedSession = null;
+      return;
+    }
+    if (createModalOpen || createModalClosing || app.session.session?.id !== pending.sessionId || !target?.isConnected) {
+      return;
+    }
+    pendingCreatedSession = null;
+    if (!isUsableFocusTarget(document.activeElement)) {
+      restoreFocusWithoutTooltip(target);
+    }
+  });
+
+  function openInspectorTab(tab: InspectorTab): void {
+    inspectorTab = tab;
     if (layout.isOverlay) {
       focusManager.rememberOverlay(
         isUsableFocusTarget(document.activeElement)
@@ -271,16 +292,9 @@
     layout.openRight();
   }
 
-  function handleOpenWorkspace(): void {
-    inspectorTab = "workspace";
-    if (layout.isOverlay) {
-      focusManager.rememberOverlay(
-        isUsableFocusTarget(document.activeElement)
-          ? document.activeElement
-          : rightOpenBtn,
-      );
-    }
-    layout.openRight();
+  function handleInspectSubagent(streamId: string): void {
+    app.session.selectSubagent(streamId);
+    openInspectorTab("subagent");
   }
 </script>
 
@@ -291,7 +305,13 @@
   style="--zavod-col-width: {layout.columnWidth}px; --zavod-col-gutter: {layout.gutter}px; --zavod-scrollbar-reserve: {layout.scrollbarWidth}px;"
   class="relative flex h-dvh w-screen max-w-full overflow-hidden bg-bg-canvas text-text-primary"
 >
-  <SidePanel side="left" {layout} onAfterClose={() => handleOverlayAfterClose("left")}>
+  <SidePanel
+    side="left"
+    {layout}
+    onAfterClose={() => handleOverlayAfterClose("left")}
+    onUnpinnedByResize={() => void focusToggle("left", false)}
+    onRestoredPinned={() => void focusToggle("left", layout.leftOpen)}
+  >
     <Sidebar
       ws={app.ws}
       shell={app.shell}
@@ -352,7 +372,7 @@
             restartError={app.session.restartError}
             onRestart={sessionWritable ? () => void app.session.restart() : undefined}
             onResync={() => app.session.resubscribe(true)}
-            onOpenWorkspace={handleOpenWorkspace}
+            onOpenWorkspace={() => openInspectorTab("workspace")}
           />
 
           {#if hasHistory && app.session.rootStream}
@@ -372,9 +392,9 @@
 
           <div
             data-testid="composer-region"
-            class="flex min-h-0 flex-col overflow-y-auto {hasHistory
-              ? 'shrink-0 max-h-[65dvh]'
-              : 'flex-1'}"
+            class="flex min-h-0 flex-col overflow-y-auto {layout.scrollbarWidth > 0
+              ? 'zavod-scroll-region'
+              : ''} {hasHistory ? 'shrink-0 max-h-[65dvh]' : 'flex-1'}"
           >
             <div class="w-full {hasHistory ? '' : 'my-auto'}">
               <DialogsPanel
@@ -401,6 +421,7 @@
                 nodeOnline={sessionWritable}
                 centered={!hasHistory}
                 isPhone={layout.isPhone}
+                bind:textareaEl={composerTextareaEl}
               />
             </div>
           </div>
@@ -414,56 +435,30 @@
                 Retry session
               </Button>
             {/if}
-          {:else if app.ws.status === "connecting"}
+          {:else if app.ws.status === "connecting" || app.session.loading}
             <span role="status">Loading session snapshot...</span>
           {:else if app.ws.status !== "connected"}
             <span role="status">Waiting for the WebSocket to reconnect.</span>
-          {:else if app.session.loading}
-            <span role="status">Loading session snapshot...</span>
           {/if}
         </div>
       {/if}
     {:else}
-      <!-- New conversation empty state: centered inside the exact same reading/input column -->
-      <div class="zavod-column-track flex min-h-0 flex-1 flex-col overflow-y-auto py-6">
-        <div
-          data-testid="empty-conversation-column"
-          class="zavod-column-shell my-auto rounded-[22px] border border-border-default bg-bg-field p-5"
-        >
-          <div class="space-y-1.5">
-            <h2 class="text-[15px] font-medium text-text-primary">
-              Start a new task session
-            </h2>
-            <p class="text-sm leading-relaxed text-text-secondary">
-              Pick a target node, harness, model, and project directories, or select an existing session from the sidebar.
-            </p>
-          </div>
-          <div class="mt-4 flex flex-wrap items-center gap-2">
-            <Button
-              variant="primary"
-              size="md"
-              class={layout.isPhone ? "min-h-[44px] px-4" : ""}
-              onclick={(e) => openModal("create", "canvas", e.currentTarget)}
-            >
-              <Icon name="plus" size={15} />
-              New task session
-            </Button>
-            <Button
-              variant="secondary"
-              size="md"
-              class={layout.isPhone ? "min-h-[44px] px-4" : ""}
-              onclick={(e) => openModal("peers", "canvas", e.currentTarget)}
-            >
-              <Icon name="server" size={15} />
-              Nodes &amp; peers
-            </Button>
-          </div>
-        </div>
-      </div>
+      <EmptyConversation
+        isPhone={layout.isPhone}
+        reserveScrollbar={layout.scrollbarWidth > 0}
+        onOpenCreate={(triggerEl) => openModal("create", "canvas", triggerEl)}
+        onOpenPeers={(triggerEl) => openModal("peers", "canvas", triggerEl)}
+      />
     {/if}
   </main>
 
-  <SidePanel side="right" {layout} onAfterClose={() => handleOverlayAfterClose("right")}>
+  <SidePanel
+    side="right"
+    {layout}
+    onAfterClose={() => handleOverlayAfterClose("right")}
+    onUnpinnedByResize={() => void focusToggle("right", false)}
+    onRestoredPinned={() => void focusToggle("right", layout.rightOpen)}
+  >
     {#key app.session.openGeneration}
       <RightInspector
         session={app.session}
@@ -485,7 +480,7 @@
   composer={app.composer}
   onClose={() => (createModalOpen = false)}
   onAfterClose={handleModalAfterClose}
-  onCreated={(nodeId, sessionId) => handleSelectSession(nodeId, sessionId)}
+  onCreated={handleSessionCreated}
 />
 
 <PeersModal

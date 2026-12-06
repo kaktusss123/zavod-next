@@ -1,8 +1,9 @@
 <script lang="ts">
   import { Tooltip as BitsTooltip } from "bits-ui";
-  import type { Snippet } from "svelte";
+  import { tick, type Snippet } from "svelte";
   import {
     isTooltipFocusSuppressed,
+    isUsableFocusTarget,
     restoreFocusWithoutTooltip,
   } from "../../lib/focus.js";
 
@@ -39,6 +40,7 @@
   let open = $state(false);
   let wrapperEl = $state<HTMLSpanElement | null>(null);
   let needsWrapperTabindex = $state(false);
+  let pendingWrapperFocus = false;
   let effectiveDisabled = $derived(disabled || !text.trim());
   let accessibleDescription = $derived(
     [text.trim(), detail?.trim(), shortcut ? `Shortcut: ${shortcut}` : ""]
@@ -60,9 +62,48 @@
     else el.removeAttribute("aria-describedby");
   }
 
+  function focusWrapperIfStillDisabled(): void {
+    if (!pendingWrapperFocus) return;
+    const wrapper = wrapperEl;
+    if (
+      effectiveDisabled ||
+      !needsWrapperTabindex ||
+      !wrapper ||
+      !wrapper.isConnected
+    ) {
+      return;
+    }
+    const active = document.activeElement;
+    const activeIsDisabledChild =
+      active instanceof HTMLElement &&
+      wrapper.contains(active) &&
+      active.matches(DISABLED_CONTROL_SELECTOR);
+    if (isUsableFocusTarget(active) && !activeIsDisabledChild) {
+      pendingWrapperFocus = false;
+      return;
+    }
+    if (!wrapper.querySelector(ENABLED_CONTROL_SELECTOR)) {
+      pendingWrapperFocus = false;
+      restoreFocusWithoutTooltip(wrapper);
+    }
+  }
+
   $effect(() => {
     const wrapper = wrapperEl;
-    if (effectiveDisabled || !wrapper) {
+    if (!wrapper) {
+      pendingWrapperFocus = false;
+      needsWrapperTabindex = false;
+      return;
+    }
+    if (effectiveDisabled) {
+      open = false;
+      pendingWrapperFocus = false;
+      const enabled = wrapper.querySelector<HTMLElement>(
+        ENABLED_CONTROL_SELECTOR,
+      );
+      if (enabled && document.activeElement === wrapper) {
+        restoreFocusWithoutTooltip(enabled);
+      }
       needsWrapperTabindex = false;
       return;
     }
@@ -81,7 +122,10 @@
       }
       needsWrapperTabindex = !enabled;
       if (enabled && document.activeElement === wrapper) {
+        pendingWrapperFocus = false;
         restoreFocusWithoutTooltip(enabled);
+      } else if (!enabled && pendingWrapperFocus) {
+        void tick().then(focusWrapperIfStillDisabled);
       }
     };
 
@@ -104,7 +148,10 @@
   });
 
   function handleOpenChange(next: boolean): void {
-    if (next && isTooltipFocusSuppressed(document.activeElement)) {
+    if (
+      effectiveDisabled ||
+      (next && isTooltipFocusSuppressed(document.activeElement))
+    ) {
       open = false;
       return;
     }
@@ -113,6 +160,7 @@
 
   function forwardFocusIn(event: FocusEvent, handler: unknown): void {
     if (
+      effectiveDisabled ||
       isTooltipFocusSuppressed(event.target) ||
       isTooltipFocusSuppressed(document.activeElement)
     ) {
@@ -129,6 +177,16 @@
     if (currentTarget && relatedTarget && currentTarget.contains(relatedTarget)) {
       return;
     }
+    const target = event.target;
+    if (
+      relatedTarget === null &&
+      target instanceof HTMLElement &&
+      currentTarget?.contains(target) &&
+      target.matches(DISABLED_CONTROL_SELECTOR)
+    ) {
+      pendingWrapperFocus = true;
+      void tick().then(focusWrapperIfStillDisabled);
+    }
     if (typeof handler === "function") {
       (handler as (e: FocusEvent) => void)(event);
     }
@@ -143,35 +201,39 @@
   }
 </script>
 
-{#if effectiveDisabled}
-  <span class="inline-flex {className}">{@render children()}</span>
-{:else}
-  <BitsTooltip.Provider delayDuration={120} disableHoverableContent={false}>
-    <BitsTooltip.Root bind:open onOpenChange={handleOpenChange}>
-      <BitsTooltip.Trigger>
-        {#snippet child({ props })}
-          {@const {
-            type: _type,
-            tabindex: _tabindex,
-            "aria-describedby": _ariaDescribedBy,
-            onfocus: triggerOnFocus,
-            onblur: triggerOnBlur,
-            ...triggerProps
-          } = props}
-          <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
-          <span
-            bind:this={wrapperEl}
-            {...triggerProps}
-            tabindex={needsWrapperTabindex ? 0 : undefined}
-            aria-describedby={needsWrapperTabindex ? descriptionId : undefined}
-            onfocusin={(e) => forwardFocusIn(e, triggerOnFocus)}
-            onfocusout={(e) => forwardFocusOut(e, triggerOnBlur)}
-            class="inline-flex {className}"
-          >
-            {@render children()}
-          </span>
-        {/snippet}
-      </BitsTooltip.Trigger>
+<BitsTooltip.Provider delayDuration={120} disableHoverableContent={false}>
+  <BitsTooltip.Root
+    bind:open
+    disabled={effectiveDisabled}
+    onOpenChange={handleOpenChange}
+  >
+    <BitsTooltip.Trigger>
+      {#snippet child({ props })}
+        {@const {
+          type: _type,
+          tabindex: _tabindex,
+          "aria-describedby": _ariaDescribedBy,
+          onfocus: triggerOnFocus,
+          onblur: triggerOnBlur,
+          ...triggerProps
+        } = props}
+        <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
+        <span
+          bind:this={wrapperEl}
+          {...triggerProps}
+          tabindex={needsWrapperTabindex ? 0 : undefined}
+          aria-describedby={!effectiveDisabled && needsWrapperTabindex
+            ? descriptionId
+            : undefined}
+          onfocusin={(e) => forwardFocusIn(e, triggerOnFocus)}
+          onfocusout={(e) => forwardFocusOut(e, triggerOnBlur)}
+          class="inline-flex {className}"
+        >
+          {@render children()}
+        </span>
+      {/snippet}
+    </BitsTooltip.Trigger>
+    {#if !effectiveDisabled}
       <BitsTooltip.Portal>
         <BitsTooltip.Content
           side={placement}
@@ -204,7 +266,9 @@
           {/snippet}
         </BitsTooltip.Content>
       </BitsTooltip.Portal>
-    </BitsTooltip.Root>
-  </BitsTooltip.Provider>
+    {/if}
+  </BitsTooltip.Root>
+</BitsTooltip.Provider>
+{#if !effectiveDisabled}
   <span id={descriptionId} class="sr-only">{accessibleDescription}</span>
 {/if}

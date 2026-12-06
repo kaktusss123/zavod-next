@@ -353,4 +353,91 @@ describe("Shared icons, portaled tooltips, and narrow-screen session header menu
       unmount(component);
     }
   });
+
+  it("preserves focus and button DOM identity when Tooltip disabled prop toggles dynamically", async () => {
+    const stores = createTestStores();
+    activateSession(stores, [], { status: "idle" });
+    const layout = new LayoutStore({ viewportWidth: 1365, storage: null });
+
+    const component = mount(App, {
+      target: host,
+      props: { stores, layout, autoStart: false },
+    });
+
+    try {
+      await flushAll();
+
+      // In idle session, steer button is disabled and wrapped in an active Tooltip (disabled={false})
+      const steerBtnBefore = Array.from(
+        host.querySelectorAll<HTMLButtonElement>("button"),
+      ).find((b) => b.textContent?.trim() === "steer")!;
+      expect(steerBtnBefore).not.toBeNull();
+      expect(steerBtnBefore.disabled).toBe(true);
+
+      const steerWrapper = steerBtnBefore.parentElement!;
+      expect(steerWrapper.getAttribute("tabindex")).toBe("0");
+
+      // Focus the tooltip wrapper for the disabled steer button
+      steerWrapper.focus();
+      await flushAll();
+      expect(document.activeElement).toBe(steerWrapper);
+
+      // Start an active turn -> Tooltip disabled flips to true and steer button becomes enabled
+      stores.session.session = {
+        ...stores.session.session!,
+        status: "running",
+      };
+      await flushAll();
+
+      const steerBtnAfter = Array.from(
+        host.querySelectorAll<HTMLButtonElement>("button"),
+      ).find((b) => b.textContent?.trim() === "steer")!;
+      expect(steerBtnAfter).toBe(steerBtnBefore);
+      expect(steerBtnAfter.disabled).toBe(false);
+      expect(document.activeElement).toBe(steerBtnAfter);
+      expect(steerWrapper.getAttribute("tabindex")).toBeNull();
+      expect(steerBtnAfter.getAttribute("aria-describedby")).toBeNull();
+      expect(document.body.querySelector('[role="tooltip"]')).toBeNull();
+
+      // Normal blur on an enabled button (e.g. clicking canvas) must not bounce focus onto wrapper
+      steerBtnAfter.blur();
+      steerBtnAfter.dispatchEvent(
+        new FocusEvent("focusout", { bubbles: true, relatedTarget: null }),
+      );
+      await flushAll();
+      expect(document.activeElement).toBe(document.body);
+
+      // Re-focus enabled steer button and finish the turn -> Chromium blurs disabled button
+      // with relatedTarget === null; focus moves back to the focusable tooltip wrapper.
+      steerBtnAfter.focus();
+      expect(document.activeElement).toBe(steerBtnAfter);
+      stores.session.session = {
+        ...stores.session.session!,
+        status: "idle",
+      };
+      await flushAll();
+      expect(steerBtnAfter.disabled).toBe(true);
+      expect(steerWrapper.getAttribute("tabindex")).toBe("0");
+      steerBtnAfter.blur();
+      steerBtnAfter.dispatchEvent(
+        new FocusEvent("focusout", { bubbles: true, relatedTarget: null }),
+      );
+      await flushAll();
+      expect(document.activeElement).toBe(steerWrapper);
+      expect(document.body.querySelector('[role="tooltip"]')).toBeNull();
+
+      // Moving focus away to another control (normal Tab) must not be intercepted
+      const queueBtn = Array.from(
+        host.querySelectorAll<HTMLButtonElement>("button"),
+      ).find((b) => b.textContent?.trim() === "queue")!;
+      queueBtn.focus();
+      steerWrapper.dispatchEvent(
+        new FocusEvent("focusout", { bubbles: true, relatedTarget: queueBtn }),
+      );
+      await flushAll();
+      expect(document.activeElement).toBe(queueBtn);
+    } finally {
+      unmount(component);
+    }
+  });
 });

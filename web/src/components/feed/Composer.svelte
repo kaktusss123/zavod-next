@@ -16,6 +16,7 @@
     nodeOnline: boolean;
     centered?: boolean;
     isPhone?: boolean;
+    textareaEl?: HTMLTextAreaElement | null;
   }
 
   let {
@@ -27,6 +28,7 @@
     nodeOnline,
     centered = false,
     isPhone = false,
+    textareaEl = $bindable(null),
   }: Props = $props();
 
   let fileInputEl = $state<HTMLInputElement | null>(null);
@@ -270,6 +272,7 @@
       class="rounded-[22px] border border-border-default bg-bg-field px-[11px] pt-[10px] pb-[9px] transition-colors focus-within:border-border-strong"
     >
       <textarea
+        bind:this={textareaEl}
         rows={1}
         value={draft.text}
         oninput={(e) => {

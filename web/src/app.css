@@ -72,6 +72,12 @@ body { font-size: 14px; }
   padding-right: calc(var(--zavod-col-gutter, 24px) + var(--zavod-scrollbar-reserve, 0px));
 }
 
+/* Scrollable column regions own their classic scrollbar gutter so nested tracks do not reserve it twice */
+.zavod-scroll-region {
+  scrollbar-gutter: stable;
+  --zavod-scrollbar-reserve: 0px;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .zavod-panel-motion {
     transition-duration: 0ms !important;

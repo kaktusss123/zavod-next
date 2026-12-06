@@ -21,3 +21,22 @@ export function parseSessionHash(hash: string): SessionRoute | null {
     return null;
   }
 }
+
+export function syncSessionHash(
+  nodeId: string | null,
+  sessionId: string | null,
+  isNotFound: boolean,
+): void {
+  if (nodeId && sessionId && !isNotFound) {
+    const nextHash = formatSessionHash(nodeId, sessionId);
+    if (window.location.hash !== nextHash) {
+      window.history.replaceState(null, "", nextHash);
+    }
+  } else if (parseSessionHash(window.location.hash)) {
+    window.history.replaceState(
+      null,
+      "",
+      `${window.location.pathname}${window.location.search}`,
+    );
+  }
+}

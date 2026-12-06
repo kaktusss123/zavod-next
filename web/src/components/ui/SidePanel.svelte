@@ -9,15 +9,25 @@
     RIGHT_MIN_WIDTH,
     type LayoutStore,
   } from "../../stores/layout.svelte.js";
+  import Icon from "./Icon.svelte";
 
   interface Props {
     side: "left" | "right";
     layout: LayoutStore;
     onAfterClose?: () => void;
+    onUnpinnedByResize?: () => void;
+    onRestoredPinned?: () => void;
     children: Snippet;
   }
 
-  let { side, layout, onAfterClose, children }: Props = $props();
+  let {
+    side,
+    layout,
+    onAfterClose,
+    onUnpinnedByResize,
+    onRestoredPinned,
+    children,
+  }: Props = $props();
 
   const left = $derived(side === "left");
   const open = $derived(left ? layout.leftOpen : layout.rightOpen);
@@ -28,7 +38,14 @@
   const label = $derived(left ? "Sessions sidebar" : "Session details");
 
   let drag: { id: number; x: number; width: number } | null = null;
-  let swipe: { id: number; x: number; y: number; captured: boolean } | null = null;
+  let swipe: {
+    id: number;
+    x: number;
+    y: number;
+    baseOffset: number;
+    captured: boolean;
+  } | null = null;
+  let isSwiping = $state(false);
   let offset = $state(0);
   let sheetHandleEl = $state<HTMLDivElement | null>(null);
   let drawerContentEl = $state<HTMLElement | null>(null);
@@ -47,14 +64,30 @@
   }
 
   function resize(next: number) {
+    const wasPinned = layout.isPinned;
     if (left) layout.setLeftWidth(next);
     else layout.setRightWidth(next);
-    if (!layout.isPinned) stopResize();
+    if (!layout.isPinned) {
+      stopResize();
+      if (wasPinned) {
+        onUnpinnedByResize?.();
+      }
+    }
   }
 
   function reset() {
     if (left) layout.resetLeftWidth();
     else layout.resetRightWidth();
+  }
+
+  function handleResetAllWidths() {
+    const wasPinned = layout.isPinned;
+    layout.resetWidths();
+    if (!wasPinned && layout.isPinned) {
+      onRestoredPinned?.();
+    } else {
+      void focusOpenedPanel();
+    }
   }
 
   function startResize(event: PointerEvent) {
@@ -79,10 +112,19 @@
     drag = null;
   }
 
-  // Ensure isResizing never gets stuck if the handle unmounts across a breakpoint.
+  // Ensure isResizing never gets stuck if the handle unmounts across a breakpoint,
+  // and reset swipe offset cleanly whenever a panel opens or switches to pinned mode.
   $effect(() => {
     if (!layout.isPinned || !open) {
       stopResize();
+    }
+    if (layout.isPinned || open) {
+      swipe = null;
+      isSwiping = false;
+      offset = 0;
+    } else {
+      swipe = null;
+      isSwiping = false;
     }
   });
 
@@ -142,7 +184,22 @@
     return false;
   }
 
+  function readCurrentTranslateOffset(
+    el: HTMLElement | null,
+    vertical: boolean,
+  ): number {
+    if (!el || typeof window === "undefined") return 0;
+    const raw = window.getComputedStyle(el).translate;
+    if (!raw || raw === "none") return 0;
+    const parts = raw.trim().split(/\s+/);
+    const token = vertical ? parts[1] : parts[0];
+    if (!token || !token.endsWith("px")) return 0;
+    const value = Number.parseFloat(token);
+    return Number.isFinite(value) ? value : 0;
+  }
+
   function startSwipe(event: PointerEvent) {
+    const baseOffset = readCurrentTranslateOffset(drawerContentEl, sheet);
     if (sheet) {
       if (!sheetHandleEl?.contains(event.target as Node | null)) return;
       try {
@@ -150,7 +207,14 @@
       } catch {
         // Ignore pointer capture errors in synthetic test environments.
       }
-      swipe = { id: event.pointerId, x: event.clientX, y: event.clientY, captured: true };
+      swipe = {
+        id: event.pointerId,
+        x: event.clientX,
+        y: event.clientY,
+        baseOffset,
+        captured: true,
+      };
+      isSwiping = true;
     } else {
       if (event.pointerType === "mouse") return;
       if (
@@ -161,9 +225,16 @@
       ) {
         return;
       }
-      swipe = { id: event.pointerId, x: event.clientX, y: event.clientY, captured: false };
+      swipe = {
+        id: event.pointerId,
+        x: event.clientX,
+        y: event.clientY,
+        baseOffset,
+        captured: false,
+      };
+      isSwiping = baseOffset !== 0;
     }
-    offset = 0;
+    offset = baseOffset;
   }
 
   function moveSwipe(event: PointerEvent) {
@@ -171,15 +242,28 @@
     const dx = event.clientX - swipe.x;
     const dy = event.clientY - swipe.y;
     if (sheet) {
-      offset = Math.max(0, dy);
+      const maxExtent = drawerContentEl?.offsetHeight ?? 0;
+      const raw = Math.max(0, swipe.baseOffset + dy);
+      isSwiping = true;
+      offset = maxExtent > 0 ? Math.min(maxExtent, raw) : raw;
       return;
     }
     if (!swipe.captured && Math.abs(dx) <= Math.abs(dy)) {
-      offset = 0;
+      isSwiping = swipe.baseOffset !== 0;
+      offset = swipe.baseOffset;
       return;
     }
-    const nextOffset = left ? Math.min(0, dx) : Math.max(0, dx);
-    if (!swipe.captured && Math.abs(nextOffset) > 10) {
+    const maxExtent = drawerContentEl?.offsetWidth ?? 0;
+    const raw = left
+      ? Math.min(0, swipe.baseOffset + dx)
+      : Math.max(0, swipe.baseOffset + dx);
+    const nextOffset =
+      maxExtent > 0
+        ? left
+          ? Math.max(-maxExtent, raw)
+          : Math.min(maxExtent, raw)
+        : raw;
+    if (!swipe.captured && Math.abs(nextOffset - swipe.baseOffset) > 10) {
       swipe.captured = true;
       try {
         (event.currentTarget as HTMLElement).setPointerCapture?.(event.pointerId);
@@ -187,17 +271,27 @@
         // Ignore pointer capture errors.
       }
     }
+    isSwiping = true;
     offset = nextOffset;
   }
 
   function endSwipe(event: PointerEvent) {
     if (!swipe || swipe.id !== event.pointerId) return;
+    if (
+      event.type === "lostpointercapture" &&
+      event.target !== event.currentTarget
+    ) {
+      return;
+    }
     const shouldClose =
       event.type === "pointerup" && Math.abs(offset) >= (sheet ? 80 : 60);
     swipe = null;
-    offset = 0;
+    isSwiping = false;
     if (shouldClose) {
+      // Preserve current offset so the exit animation continues from the release point.
       layout.closeOverlay();
+    } else {
+      offset = 0;
     }
   }
 </script>
@@ -268,9 +362,15 @@
         onpointermove={moveSwipe}
         onpointerup={endSwipe}
         onpointercancel={endSwipe}
-        style="z-index: var(--zavod-z-overlay); {sheet
-          ? `translate: 0 ${offset}px`
-          : `width: min(${layout.isPhone && left ? `max(${width}px, 248px)` : `${width}px`}, 88vw); translate: ${offset}px 0`}"
+        onlostpointercapture={endSwipe}
+        data-swiping={isSwiping ? "true" : "false"}
+        style="z-index: var(--zavod-z-overlay); --zavod-swipe-x: {sheet
+          ? 0
+          : offset}px; --zavod-swipe-y: {sheet
+          ? offset
+          : 0}px; translate: var(--zavod-swipe-x) var(--zavod-swipe-y); {sheet
+          ? ''
+          : `width: min(${layout.isPhone && left ? `max(${width}px, 248px)` : `${width}px`}, 88vw);`}"
         class="drawer fixed flex flex-col overflow-hidden bg-bg-panel shadow-2xl {sheet
           ? 'sheet inset-x-0 bottom-0 h-[82dvh] rounded-t-2xl border-t border-border-default'
           : left
@@ -288,6 +388,27 @@
           </div>
         {/if}
         <div class="min-h-0 flex-1 overflow-hidden">{@render children()}</div>
+        {#if layout.hasCustomWidths}
+          <div
+            data-testid="overlay-width-reset-bar"
+            class="flex shrink-0 items-center justify-between gap-2 border-t border-border-subtle bg-bg-panel px-3 py-2"
+          >
+            <span class="truncate text-[11px] text-text-muted">
+              Custom panel widths ({layout.leftWidth} / {layout.rightWidth}px)
+            </span>
+            <button
+              type="button"
+              data-testid="reset-panel-widths-btn"
+              onclick={handleResetAllWidths}
+              class="inline-flex shrink-0 items-center gap-1.5 rounded-md border border-border-default bg-bg-surface px-2.5 text-xs font-medium text-text-primary transition-colors hover:bg-bg-hover cursor-pointer {layout.isPhone
+                ? 'min-h-[44px]'
+                : 'py-1'}"
+            >
+              <Icon name="rotate-ccw" size={12} />
+              Reset widths
+            </button>
+          </div>
+        {/if}
       </Dialog.Content>
     </Dialog.Portal>
   </Dialog.Root>
@@ -313,36 +434,48 @@
     touch-action: pan-x pan-y;
   }
   :global(.drawer.left) {
-    --slide: translateX(-100%);
+    --slide-x: -100%;
+    --slide-y: 0px;
   }
   :global(.drawer.right) {
-    --slide: translateX(100%);
+    --slide-x: 100%;
+    --slide-y: 0px;
   }
   :global(.drawer.sheet) {
-    --slide: translateY(100%);
+    --slide-x: 0px;
+    --slide-y: 100%;
   }
   @media (prefers-reduced-motion: no-preference) {
+    :global(.drawer[data-state="open"]:not([data-swiping="true"])) {
+      transition: translate var(--zavod-panel-duration, 230ms) var(--zavod-panel-ease, ease-out);
+    }
     :global(.drawer[data-state="open"]) {
       animation: zavod-slide-in var(--zavod-panel-duration, 230ms) var(--zavod-panel-ease, ease-out);
     }
     :global(.drawer[data-state="closed"]) {
-      animation: zavod-slide-out var(--zavod-panel-duration, 230ms) ease-in;
+      animation: zavod-slide-out var(--zavod-panel-duration, 230ms) ease-in forwards;
     }
     :global(.drawer-scrim[data-state="open"]) {
       animation: zavod-fade-in var(--zavod-panel-duration, 230ms) ease-out;
     }
     :global(.drawer-scrim[data-state="closed"]) {
-      animation: zavod-fade-out var(--zavod-panel-duration, 230ms) ease-in;
+      animation: zavod-fade-out var(--zavod-panel-duration, 230ms) ease-in forwards;
     }
   }
   @keyframes zavod-slide-in {
     from {
-      transform: var(--slide);
+      translate: var(--slide-x) var(--slide-y);
+    }
+    to {
+      translate: 0px 0px;
     }
   }
   @keyframes zavod-slide-out {
+    from {
+      translate: var(--zavod-swipe-x, 0px) var(--zavod-swipe-y, 0px);
+    }
     to {
-      transform: var(--slide);
+      translate: var(--slide-x) var(--slide-y);
     }
   }
   @keyframes zavod-fade-in {

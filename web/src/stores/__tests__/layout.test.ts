@@ -173,4 +173,40 @@ describe("LayoutStore geometry, breakpoints, and persistence", () => {
     expect(layout.centerWidth).toBe(1460);
     expect(layout.columnWidth).toBe(740);
   });
+
+  it("tracks custom widths and restores pinned mode cleanly when resetWidths is called in overlay mode", () => {
+    const storage = createMemoryStorage();
+    const layout = new LayoutStore({ viewportWidth: 1148, storage });
+
+    expect(layout.hasCustomLeftWidth).toBe(false);
+    expect(layout.hasCustomRightWidth).toBe(false);
+    expect(layout.hasCustomWidths).toBe(false);
+    expect(layout.mode).toBe("pinned");
+
+    // Widening left panel at 1148 pushes threshold to 1156 -> overlay mode
+    layout.setLeftWidth(256);
+    expect(layout.hasCustomLeftWidth).toBe(true);
+    expect(layout.hasCustomRightWidth).toBe(false);
+    expect(layout.hasCustomWidths).toBe(true);
+    expect(layout.pinThreshold).toBe(1156);
+    expect(layout.mode).toBe("overlay");
+
+    layout.openLeft();
+    expect(layout.overlayPanel).toBe("left");
+
+    // Resetting both widths restores defaults, clears transient overlay, and re-pins
+    layout.resetWidths();
+    expect(layout.leftWidth).toBe(LEFT_DEFAULT_WIDTH);
+    expect(layout.rightWidth).toBe(RIGHT_DEFAULT_WIDTH);
+    expect(layout.hasCustomWidths).toBe(false);
+    expect(layout.pinThreshold).toBe(1148);
+    expect(layout.mode).toBe("pinned");
+    expect(layout.overlayPanel).toBeNull();
+
+    // Persistence keeps the reset defaults on reload
+    const reloaded = new LayoutStore({ viewportWidth: 1148, storage });
+    expect(reloaded.leftWidth).toBe(LEFT_DEFAULT_WIDTH);
+    expect(reloaded.rightWidth).toBe(RIGHT_DEFAULT_WIDTH);
+    expect(reloaded.mode).toBe("pinned");
+  });
 });
