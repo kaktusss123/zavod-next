@@ -1,8 +1,5 @@
-import type { Capabilities, NodeInfo } from "../gen/client.js";
-import {
-  isElevatedPermissionMode,
-  type FirstSendDraft,
-} from "./firstSendState.js";
+import type { NodeInfo } from "../gen/client.js";
+import { isElevatedPermissionMode } from "./firstSendState.js";
 
 /**
  * Returns true only when the REST node catalog has been loaded with a confirmed
@@ -11,13 +8,8 @@ import {
 export function hasConfirmedNodeCatalog(
   nodes: readonly NodeInfo[],
   localNodeId: string | null,
-  catalogLoaded = true,
 ): boolean {
-  return (
-    catalogLoaded &&
-    Boolean(localNodeId) &&
-    nodes.some((n) => n.nodeId === localNodeId)
-  );
+  return Boolean(localNodeId && nodes.some((n) => n.nodeId === localNodeId));
 }
 
 /**
@@ -28,9 +20,8 @@ export function hasConfirmedNodeCatalog(
 export function pickInitialDraftNodeId(
   nodes: readonly NodeInfo[],
   localNodeId: string | null,
-  catalogLoaded = true,
 ): string | null {
-  if (!hasConfirmedNodeCatalog(nodes, localNodeId, catalogLoaded)) return null;
+  if (!hasConfirmedNodeCatalog(nodes, localNodeId)) return null;
   const localOnline = nodes.find(
     (n) => n.nodeId === localNodeId && n.state === "online",
   );
@@ -112,53 +103,6 @@ export function formatNodeDisplayName(
     peers.map((peer) => peer.nodeId),
   );
   return `${node.name} (${distinctId})`;
-}
-
-/**
- * Returns true only when draft launch parameters need initial population or
- * contain a selection that is no longer valid in the node's advertised
- * capabilities. Valid user selections are never overwritten.
- */
-export function needsCapabilityReconcile(
-  draft: FirstSendDraft,
-  capabilities: readonly Capabilities[],
-): boolean {
-  if (capabilities.length === 0) {
-    return (
-      draft.harness !== null ||
-      draft.modelId !== null ||
-      draft.thinkingLevel !== null ||
-      draft.permissionMode !== null
-    );
-  }
-  if (!draft.harness) return true;
-  const cap = capabilities.find((c) => c.harness === draft.harness);
-  if (!cap) return true;
-
-  if (cap.models.length > 0) {
-    if (!draft.modelId) return true;
-    const model = cap.models.find((m) => m.id === draft.modelId);
-    if (!model) return true;
-    const allowedLevels =
-      cap.supportsThinking && model.thinkingLevels ? model.thinkingLevels : [];
-    if (allowedLevels.length > 0) {
-      if (!draft.thinkingLevel || !allowedLevels.includes(draft.thinkingLevel)) {
-        return true;
-      }
-    } else if (draft.thinkingLevel !== null) {
-      return true;
-    }
-  } else if (draft.modelId !== null || draft.thinkingLevel !== null) {
-    return true;
-  }
-
-  if (draft.permissionMode !== null) {
-    if (!cap.permissionModes.includes(draft.permissionMode)) return true;
-  } else if (cap.permissionModes.some((m) => !isElevatedPermissionMode(m))) {
-    return true;
-  }
-
-  return false;
 }
 
 export type PermissionModeIconName =
@@ -280,21 +224,6 @@ export function getPermissionModeMeta(mode: string): PermissionModeMeta {
         elevated: false,
       };
   }
-}
-
-/**
- * Human-readable display label for a permission mode identifier.
- */
-export function formatPermissionModeLabel(mode: string): string {
-  return getPermissionModeMeta(mode).label;
-}
-
-/**
- * Brief Russian description for a permission mode based on its advertised value
- * (no executor-name branching).
- */
-export function describePermissionMode(mode: string): string {
-  return getPermissionModeMeta(mode).description;
 }
 
 /**

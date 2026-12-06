@@ -43,7 +43,6 @@ export class ShellStore {
   nodeLastSyncedAt = $state<Record<string, number>>({});
   nodeSummarySynced = $state<Record<string, boolean>>({});
   loadingNodes = $state(false);
-  catalogLoaded = $state(false);
   error = $state<string | null>(null);
 
   private readonly transport: ShellTransport;
@@ -118,7 +117,6 @@ export class ShellStore {
         }
       }
       this.nodes = nextNodes;
-      this.catalogLoaded = true;
     } catch (err) {
       if (request === this.catalogRequest) {
         this.error = err instanceof Error ? err.message : "Failed to load nodes";

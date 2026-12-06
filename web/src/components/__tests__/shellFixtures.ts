@@ -136,7 +136,6 @@ export function createTestStores(
   const stores = createAppStores({ api, firstSendStorage });
   stores.ws.status = "connected";
   stores.shell.localNodeId = "node-local";
-  stores.shell.catalogLoaded = true;
   stores.shell.nodes = {
     "node-local": {
       nodeId: "node-local",

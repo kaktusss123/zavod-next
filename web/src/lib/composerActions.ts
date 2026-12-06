@@ -7,7 +7,6 @@ export interface ComposerActionDescriptor {
   readonly label: string;
   readonly ariaLabel: string;
   readonly detail?: string;
-  readonly icon: "arrow-up" | "square" | "corner-down-right" | "list";
   readonly disabled: boolean;
   readonly disabledReason?: string;
   readonly busy: boolean;
@@ -24,6 +23,8 @@ export interface ResolveComposerActionsInput {
   readonly mode: "draft" | "session";
   readonly isBusySession: boolean;
   readonly hasInput: boolean;
+  readonly hasQueuedMessages?: boolean;
+  readonly hasPendingDialogs?: boolean;
   readonly preferredMode: InputMode;
   readonly supportsSteer: boolean;
   readonly canSubmitDraft: boolean;
@@ -38,11 +39,12 @@ export interface ResolveComposerActionsInput {
 }
 
 const STEER_UNSUPPORTED_REASON =
-  "Эта среда не поддерживает Steer во время активного хода. Выберите «Поставить в очередь».";
+  "Эта среда не поддерживает Steer во время активного хода.";
 
 /**
  * Distinguishes a touch-primary phone from a narrow desktop window with a mouse.
- * Both Enter handlers (popup selection and textarea submit) share this check.
+ * Both Enter handlers (popup selection and textarea submit) and shortcut labels
+ * share this check.
  */
 export function isTouchPhoneInput(isPhoneLayout: boolean): boolean {
   if (!isPhoneLayout || typeof window === "undefined") return false;
@@ -56,18 +58,31 @@ export function isTouchPhoneInput(isPhoneLayout: boolean): boolean {
   return typeof navigator !== "undefined" && navigator.maxTouchPoints > 0;
 }
 
+function buildStopDetail(
+  hasQueuedMessages: boolean,
+  hasPendingDialogs: boolean,
+): string | undefined {
+  if (hasQueuedMessages && hasPendingDialogs) {
+    return "Поставит очередь на паузу и может отменить открытые запросы.";
+  }
+  if (hasQueuedMessages) {
+    return "Поставит очередь на паузу.";
+  }
+  if (hasPendingDialogs) {
+    return "Может отменить открытые запросы.";
+  }
+  return undefined;
+}
+
 function createSendDescriptor(
   busy: boolean,
   disabled: boolean,
   disabledReason?: string,
-  detail?: string,
 ): ComposerActionDescriptor {
   return {
     kind: "send",
     label: busy ? "Отправка сообщения…" : "Отправить сообщение",
     ariaLabel: busy ? "Sending message" : "Send message",
-    detail,
-    icon: "arrow-up",
     disabled,
     disabledReason,
     busy,
@@ -76,10 +91,11 @@ function createSendDescriptor(
 
 /**
  * Single source of truth for the primary composer action, the one-shot
- * Cmd+Enter alternative, and the context/long-press/Shift+F10 actions menu.
+ * Cmd+Enter alternative, and the context/long-press/Shift+F10 one-shot menu.
  *
- * Preserves existing English accessible names (`Send message`, `Queue message`,
- * `Steer active turn`, `Stop active run`) and never silently redirects an
+ * The menu contains only one-shot alternatives (never duplicating the primary
+ * action), preserves English accessible names (`Send message`, `Queue message`,
+ * `Steer active turn`, `Stop active run`), and never silently redirects an
  * unavailable Steer choice into Queue.
  */
 export function resolveComposerActions(
@@ -100,12 +116,12 @@ export function resolveComposerActions(
 
   const stopAction: ComposerActionDescriptor = {
     kind: "stop",
-    label: input.stopping ? "Остановка работы…" : "Остановить работу",
+    label: input.stopping ? "Остановка хода…" : "Остановить ход",
     ariaLabel: input.stopping ? "Stopping active run" : "Stop active run",
-    detail: input.hasInput
-      ? "Запросит остановку работы; текст в поле сохранится."
-      : "Запросит остановку работы процесса.",
-    icon: "square",
+    detail: buildStopDetail(
+      Boolean(input.hasQueuedMessages),
+      Boolean(input.hasPendingDialogs),
+    ),
     disabled: !input.canStop || input.stopping,
     disabledReason: input.stopping
       ? "Stopping active run..."
@@ -117,8 +133,6 @@ export function resolveComposerActions(
     kind: "queue",
     label: input.sessionSubmitting ? "Постановка в очередь…" : "Поставить в очередь",
     ariaLabel: input.sessionSubmitting ? "Queueing message" : "Queue message",
-    detail: "Добавит сообщение в очередь сессии.",
-    icon: "list",
     disabled: !input.canSubmitSession,
     disabledReason: input.sessionSubmitDisabledReason,
     busy: input.sessionSubmitting,
@@ -126,10 +140,8 @@ export function resolveComposerActions(
 
   const steerAction: ComposerActionDescriptor = {
     kind: "steer",
-    label: input.sessionSubmitting ? "Уточнение хода…" : "Уточнить текущий ход (Steer)",
+    label: input.sessionSubmitting ? "Уточнение хода…" : "Уточнить ход",
     ariaLabel: input.sessionSubmitting ? "Steering active turn" : "Steer active turn",
-    detail: "Запросит уточнение текущего хода.",
-    icon: "corner-down-right",
     disabled: !input.supportsSteer || !input.canSubmitSession,
     disabledReason: !input.supportsSteer
       ? STEER_UNSUPPORTED_REASON
@@ -141,10 +153,8 @@ export function resolveComposerActions(
     input.sessionSubmitting,
     !input.canSubmitSession,
     input.sessionSubmitDisabledReason,
-    "Отправит сообщение в сессию.",
   );
 
-  // Busy session with empty field -> Stop is the primary round button.
   if (input.isBusySession && !input.hasInput) {
     return {
       primary: stopAction,
@@ -154,8 +164,6 @@ export function resolveComposerActions(
     };
   }
 
-  // Busy session with input -> primary follows current session mode without
-  // silently redirecting an explicit Steer choice when Steer is unsupported.
   if (input.isBusySession && input.hasInput) {
     const wantsSteer = input.preferredMode === "steer";
     return {
@@ -166,16 +174,18 @@ export function resolveComposerActions(
           ? steerAction
           : null,
       menuItems: wantsSteer
-        ? [steerAction, queueAction, stopAction]
-        : [queueAction, steerAction, stopAction],
+        ? [queueAction, stopAction]
+        : [steerAction, stopAction],
       canOpenMenu: true,
     };
   }
 
-  // Idle / interrupted / error session.
-  const menuItems = input.hasInput ? [sendAction, queueAction] : [];
+  const prefersQueue = input.preferredMode === "queue";
+  const menuItems = input.hasInput
+    ? [prefersQueue ? sendAction : queueAction]
+    : [];
   return {
-    primary: input.preferredMode === "queue" ? queueAction : sendAction,
+    primary: prefersQueue ? queueAction : sendAction,
     alternative: null,
     menuItems,
     canOpenMenu: menuItems.length > 0,

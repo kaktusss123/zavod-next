@@ -788,7 +788,6 @@ describe("Home first-send draft, single textarea continuity, and recovery UI", (
 
     const stores = createTestStores({ listNodes });
     stores.shell.localNodeId = null;
-    stores.shell.catalogLoaded = false;
     stores.shell.nodes = {};
     stores.shell.sessionsByNode = {};
     stores.shell.nodeSummarySynced = {};
@@ -870,7 +869,6 @@ describe("Home first-send draft, single textarea continuity, and recovery UI", (
       ),
     });
     lateStores.shell.localNodeId = null;
-    lateStores.shell.catalogLoaded = false;
     lateStores.shell.nodes = {};
     lateStores.shell.sessionsByNode = {};
     lateStores.shell.nodeSummarySynced = {};

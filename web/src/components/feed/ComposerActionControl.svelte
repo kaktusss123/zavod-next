@@ -22,17 +22,6 @@
     readonly targetKey: string;
   }
 
-  type PressGesture =
-    | {
-        phase: "pressing";
-        pointerId: number;
-        x: number;
-        y: number;
-        snapshot: ActionSnapshot;
-        timer: ReturnType<typeof setTimeout>;
-      }
-    | { phase: "long_pressed_holding" | "long_pressed_released"; pointerId: number };
-
   let { actions, targetKey, isPhone = false, onExecute }: Props = $props();
 
   const LONG_PRESS_MS = 450;
@@ -42,88 +31,44 @@
   let menuOpen = $state(false);
   let sendBtnEl = $state<HTMLButtonElement | null>(null);
   let menuEl = $state<HTMLDivElement | null>(null);
+  let pointerMediaVersion = $state(0);
+
   let openedTargetKey = "";
   let lastTargetKey = "";
-  let gesture: PressGesture | null = null;
-  let windowListenersAttached = false;
+  let suppressNextClick = false;
   let lastPointerPress: ActionSnapshot | null = null;
+  let activePress: {
+    pointerId: number;
+    x: number;
+    y: number;
+    snapshot: ActionSnapshot;
+    cleanup: () => void;
+  } | null = null;
   let activeKeyPress: {
     key: string;
     kind: ComposerActionKind;
     targetKey: string;
-    activated: boolean;
+    used: boolean;
   } | null = null;
-  let lastPrimaryExecution: {
-    kind: ComposerActionKind;
-    targetKey: string;
-    at: number;
-  } | null = null;
+  let lastExecution: (ActionSnapshot & { at: number }) | null = null;
 
-  function attachWindowGestureListeners(): void {
-    if (windowListenersAttached || typeof window === "undefined") return;
-    windowListenersAttached = true;
-    window.addEventListener("pointerup", handleWindowPointerEnd, true);
-    window.addEventListener("pointercancel", handleWindowPointerCancel, true);
-    window.addEventListener("scroll", handleWindowScroll, true);
+  function clearActivePress(): void {
+    const press = activePress;
+    activePress = null;
+    press?.cleanup();
   }
 
-  function detachWindowGestureListeners(): void {
-    if (!windowListenersAttached || typeof window === "undefined") return;
-    windowListenersAttached = false;
-    window.removeEventListener("pointerup", handleWindowPointerEnd, true);
-    window.removeEventListener("pointercancel", handleWindowPointerCancel, true);
-    window.removeEventListener("scroll", handleWindowScroll, true);
-  }
-
-  function clearGesture(): void {
-    if (gesture?.phase === "pressing") {
-      clearTimeout(gesture.timer);
-    }
-    gesture = null;
-    detachWindowGestureListeners();
-  }
-
-  function finishWindowGesture(event: PointerEvent, cancelled: boolean): void {
-    if (!gesture || gesture.pointerId !== event.pointerId) return;
-    if (gesture.phase === "pressing") {
-      const snapshot = gesture.snapshot;
-      clearGesture();
-      lastPointerPress = cancelled ? null : snapshot;
-      return;
-    }
-    if (gesture.phase === "long_pressed_holding") {
-      gesture = { phase: "long_pressed_released", pointerId: gesture.pointerId };
-      detachWindowGestureListeners();
-    }
-  }
-
-  function handleWindowPointerEnd(event: PointerEvent): void {
-    finishWindowGesture(event, false);
-  }
-
-  function handleWindowPointerCancel(event: PointerEvent): void {
-    finishWindowGesture(event, true);
-  }
-
-  function handleWindowScroll(): void {
-    if (gesture?.phase === "pressing") {
-      clearGesture();
-      lastPointerPress = null;
-    }
-  }
-
-  onDestroy(() => {
-    clearGesture();
-  });
+  onDestroy(clearActivePress);
 
   $effect(() => {
     if (targetKey !== lastTargetKey) {
       lastTargetKey = targetKey;
       menuOpen = false;
       openedTargetKey = "";
-      clearGesture();
+      suppressNextClick = false;
       lastPointerPress = null;
       activeKeyPress = null;
+      clearActivePress();
     }
   });
 
@@ -131,258 +76,9 @@
     if (!actions.canOpenMenu && menuOpen) {
       menuOpen = false;
       openedTargetKey = "";
-      if (gesture?.phase === "pressing") {
-        clearGesture();
-      }
+      clearActivePress();
     }
   });
-
-  function openMenu(): void {
-    if (!actions.canOpenMenu) return;
-    openedTargetKey = targetKey;
-    menuOpen = true;
-  }
-
-  function handlePointerDown(event: PointerEvent): void {
-    if (gesture?.phase === "long_pressed_released") {
-      clearGesture();
-    }
-    lastPointerPress = null;
-    if (event.pointerType !== "touch" && event.button !== 0) return;
-    if (menuOpen) return;
-
-    const snapshot: ActionSnapshot = {
-      kind: actions.primary.kind,
-      targetKey,
-    };
-    if (!actions.canOpenMenu) {
-      lastPointerPress = snapshot;
-      return;
-    }
-
-    clearGesture();
-    const pointerId = event.pointerId;
-    const timer = setTimeout(() => {
-      if (gesture?.phase !== "pressing" || gesture.pointerId !== pointerId) return;
-      gesture = { phase: "long_pressed_holding", pointerId };
-      openMenu();
-    }, LONG_PRESS_MS);
-    gesture = {
-      phase: "pressing",
-      pointerId,
-      x: event.clientX,
-      y: event.clientY,
-      snapshot,
-      timer,
-    };
-    attachWindowGestureListeners();
-  }
-
-  function handlePointerMove(event: PointerEvent): void {
-    if (gesture?.phase !== "pressing" || event.pointerId !== gesture.pointerId) return;
-    if (Math.hypot(event.clientX - gesture.x, event.clientY - gesture.y) > MOVE_CANCEL_PX) {
-      clearGesture();
-      lastPointerPress = null;
-    }
-  }
-
-  function handlePointerLeave(event: PointerEvent): void {
-    if (gesture?.phase === "pressing" && event.pointerId === gesture.pointerId) {
-      clearGesture();
-      lastPointerPress = null;
-    }
-  }
-
-  function handleContextMenu(event: MouseEvent): void {
-    if (!actions.canOpenMenu) return;
-    event.preventDefault();
-    if (gesture?.phase === "long_pressed_holding") {
-      if (!menuOpen) openMenu();
-      return;
-    }
-    if (gesture?.phase === "pressing") {
-      clearTimeout(gesture.timer);
-      gesture = { phase: "long_pressed_holding", pointerId: gesture.pointerId };
-      openMenu();
-      return;
-    }
-    clearGesture();
-    openMenu();
-  }
-
-  function handleButtonKeydown(event: KeyboardEvent): void {
-    if (gesture?.phase === "long_pressed_released") {
-      clearGesture();
-    }
-    if (event.key === "Enter" || event.key === " ") {
-      if (event.repeat) {
-        event.preventDefault();
-        event.stopPropagation();
-        return;
-      }
-      activeKeyPress = {
-        key: event.key,
-        kind: actions.primary.kind,
-        targetKey,
-        activated: false,
-      };
-      return;
-    }
-    if (!actions.canOpenMenu) return;
-    if ((event.shiftKey && event.key === "F10") || event.key === "ContextMenu") {
-      event.preventDefault();
-      if (!event.repeat) openMenu();
-    }
-  }
-
-  function handleButtonKeyup(event: KeyboardEvent): void {
-    if (activeKeyPress && event.key === activeKeyPress.key) {
-      activeKeyPress = null;
-    }
-  }
-
-  function handleButtonBlur(): void {
-    activeKeyPress = null;
-  }
-
-  function handlePrimaryClick(event: MouseEvent): void {
-    if (
-      gesture?.phase === "long_pressed_holding" ||
-      gesture?.phase === "long_pressed_released"
-    ) {
-      clearGesture();
-      lastPointerPress = null;
-      event.preventDefault();
-      event.stopPropagation();
-      return;
-    }
-    if (gesture?.phase === "pressing") {
-      const snapshot = gesture.snapshot;
-      clearGesture();
-      lastPointerPress = snapshot;
-    }
-    if (menuOpen) {
-      menuOpen = false;
-      openedTargetKey = "";
-      lastPointerPress = null;
-      return;
-    }
-    if (event.detail > 1) {
-      lastPointerPress = null;
-      event.preventDefault();
-      return;
-    }
-    if (event.detail === 0 && activeKeyPress) {
-      if (
-        activeKeyPress.activated ||
-        activeKeyPress.kind !== actions.primary.kind ||
-        activeKeyPress.targetKey !== targetKey
-      ) {
-        event.preventDefault();
-        return;
-      }
-      activeKeyPress.activated = true;
-    }
-    const press = lastPointerPress;
-    lastPointerPress = null;
-    if (
-      press &&
-      (press.kind !== actions.primary.kind || press.targetKey !== targetKey)
-    ) {
-      event.preventDefault();
-      return;
-    }
-    if (
-      lastPrimaryExecution &&
-      (lastPrimaryExecution.kind !== actions.primary.kind ||
-        lastPrimaryExecution.targetKey !== targetKey) &&
-      Date.now() - lastPrimaryExecution.at < ACTION_CHANGE_GUARD_MS
-    ) {
-      event.preventDefault();
-      return;
-    }
-    if (actions.primary.disabled || actions.primary.busy) return;
-    lastPrimaryExecution = {
-      kind: actions.primary.kind,
-      targetKey,
-      at: Date.now(),
-    };
-    onExecute(actions.primary.kind);
-  }
-
-  function handleMenuItemClick(kind: ComposerActionKind): void {
-    const capturedTarget = openedTargetKey;
-    menuOpen = false;
-    openedTargetKey = "";
-    clearGesture();
-    lastPointerPress = null;
-
-    // Re-verify target and live availability at execution time.
-    if (capturedTarget !== targetKey) return;
-    const live = actions.menuItems.find((item) => item.kind === kind);
-    if (!live || live.disabled || live.busy) return;
-    lastPrimaryExecution = {
-      kind: live.kind,
-      targetKey,
-      at: Date.now(),
-    };
-    onExecute(live.kind);
-  }
-
-  function handleInteractOutside(event: PointerEvent): void {
-    const target = event.target;
-    if (target instanceof Node && sendBtnEl?.contains(target)) {
-      event.preventDefault();
-    }
-  }
-
-  function focusFirstEnabledMenuItem(): void {
-    void tick().then(() => {
-      const container = menuEl;
-      if (!container) return;
-      const first = container.querySelector<HTMLButtonElement>(
-        'button[role="menuitem"]:not(:disabled)',
-      );
-      (first ?? container).focus({ preventScroll: true });
-    });
-  }
-
-  function handleMenuKeydown(event: KeyboardEvent): void {
-    if ((event.key === "Enter" || event.key === " ") && event.repeat) {
-      event.preventDefault();
-      event.stopPropagation();
-      return;
-    }
-    const container = menuEl;
-    if (!container) return;
-    const enabled = Array.from(
-      container.querySelectorAll<HTMLButtonElement>(
-        'button[role="menuitem"]:not(:disabled)',
-      ),
-    );
-    if (enabled.length === 0) return;
-    const currentIdx = enabled.indexOf(
-      document.activeElement as HTMLButtonElement,
-    );
-    if (event.key === "ArrowDown") {
-      event.preventDefault();
-      const next = enabled[(currentIdx + 1 + enabled.length) % enabled.length];
-      next.focus({ preventScroll: true });
-    } else if (event.key === "ArrowUp") {
-      event.preventDefault();
-      const prev =
-        enabled[(currentIdx - 1 + enabled.length) % enabled.length];
-      prev.focus({ preventScroll: true });
-    } else if (event.key === "Home") {
-      event.preventDefault();
-      enabled[0].focus({ preventScroll: true });
-    } else if (event.key === "End") {
-      event.preventDefault();
-      enabled[enabled.length - 1].focus({ preventScroll: true });
-    }
-  }
-
-  let pointerMediaVersion = $state(0);
 
   $effect(() => {
     if (
@@ -406,6 +102,224 @@
     };
   });
 
+  function openMenu(): void {
+    if (!actions.canOpenMenu) return;
+    openedTargetKey = targetKey;
+    menuOpen = true;
+  }
+
+  function handlePointerDown(event: PointerEvent): void {
+    suppressNextClick = false;
+    lastPointerPress = null;
+    if (event.pointerType !== "touch" && event.button !== 0) return;
+    if (menuOpen) return;
+
+    const snapshot: ActionSnapshot = { kind: actions.primary.kind, targetKey };
+    if (!actions.canOpenMenu) {
+      lastPointerPress = snapshot;
+      return;
+    }
+
+    clearActivePress();
+    const pointerId = event.pointerId;
+    const onEnd = (ev: PointerEvent): void => {
+      if (activePress?.pointerId !== ev.pointerId) return;
+      const captured = activePress.snapshot;
+      clearActivePress();
+      lastPointerPress = ev.type === "pointercancel" ? null : captured;
+    };
+    const onScroll = (): void => {
+      clearActivePress();
+      lastPointerPress = null;
+    };
+    const timer = setTimeout(() => {
+      if (activePress?.pointerId !== pointerId) return;
+      clearActivePress();
+      suppressNextClick = true;
+      openMenu();
+    }, LONG_PRESS_MS);
+
+    const cleanup = (): void => {
+      clearTimeout(timer);
+      if (typeof window !== "undefined") {
+        window.removeEventListener("pointerup", onEnd, true);
+        window.removeEventListener("pointercancel", onEnd, true);
+        window.removeEventListener("scroll", onScroll, true);
+      }
+    };
+    if (typeof window !== "undefined") {
+      window.addEventListener("pointerup", onEnd, true);
+      window.addEventListener("pointercancel", onEnd, true);
+      window.addEventListener("scroll", onScroll, true);
+    }
+    activePress = { pointerId, x: event.clientX, y: event.clientY, snapshot, cleanup };
+  }
+
+  function handlePointerMove(event: PointerEvent): void {
+    if (!activePress || event.pointerId !== activePress.pointerId) return;
+    if (
+      Math.hypot(event.clientX - activePress.x, event.clientY - activePress.y) >
+      MOVE_CANCEL_PX
+    ) {
+      clearActivePress();
+      lastPointerPress = null;
+    }
+  }
+
+  function handlePointerLeave(event: PointerEvent): void {
+    if (activePress && event.pointerId === activePress.pointerId) {
+      clearActivePress();
+      lastPointerPress = null;
+    }
+  }
+
+  function handleContextMenu(event: MouseEvent): void {
+    if (!actions.canOpenMenu) return;
+    event.preventDefault();
+    if (activePress) {
+      clearActivePress();
+      suppressNextClick = true;
+    }
+    openMenu();
+  }
+
+  function handleButtonKeydown(event: KeyboardEvent): void {
+    suppressNextClick = false;
+    if (event.key === "Enter" || event.key === " ") {
+      if (event.repeat) {
+        event.preventDefault();
+        event.stopPropagation();
+        return;
+      }
+      activeKeyPress = {
+        key: event.key,
+        kind: actions.primary.kind,
+        targetKey,
+        used: false,
+      };
+      return;
+    }
+    if (
+      actions.canOpenMenu &&
+      ((event.shiftKey && event.key === "F10") || event.key === "ContextMenu")
+    ) {
+      event.preventDefault();
+      if (!event.repeat) openMenu();
+    }
+  }
+
+  function handlePrimaryClick(event: MouseEvent): void {
+    if (suppressNextClick) {
+      suppressNextClick = false;
+      lastPointerPress = null;
+      event.preventDefault();
+      event.stopPropagation();
+      return;
+    }
+    if (activePress) {
+      lastPointerPress = activePress.snapshot;
+      clearActivePress();
+    }
+    if (menuOpen) {
+      menuOpen = false;
+      openedTargetKey = "";
+      lastPointerPress = null;
+      return;
+    }
+    if (event.detail > 1) {
+      lastPointerPress = null;
+      event.preventDefault();
+      return;
+    }
+    if (event.detail === 0 && activeKeyPress) {
+      if (
+        activeKeyPress.used ||
+        activeKeyPress.kind !== actions.primary.kind ||
+        activeKeyPress.targetKey !== targetKey
+      ) {
+        event.preventDefault();
+        return;
+      }
+      activeKeyPress.used = true;
+    }
+    const press = lastPointerPress;
+    lastPointerPress = null;
+    if (
+      press &&
+      (press.kind !== actions.primary.kind || press.targetKey !== targetKey)
+    ) {
+      event.preventDefault();
+      return;
+    }
+    if (
+      lastExecution &&
+      (lastExecution.kind !== actions.primary.kind ||
+        lastExecution.targetKey !== targetKey) &&
+      Date.now() - lastExecution.at < ACTION_CHANGE_GUARD_MS
+    ) {
+      event.preventDefault();
+      return;
+    }
+    if (actions.primary.disabled || actions.primary.busy) return;
+    lastExecution = { kind: actions.primary.kind, targetKey, at: Date.now() };
+    onExecute(actions.primary.kind);
+  }
+
+  function handleMenuItemClick(kind: ComposerActionKind): void {
+    const capturedTarget = openedTargetKey;
+    menuOpen = false;
+    openedTargetKey = "";
+    suppressNextClick = false;
+    lastPointerPress = null;
+    clearActivePress();
+
+    if (capturedTarget !== targetKey) return;
+    const live = actions.menuItems.find((item) => item.kind === kind);
+    if (!live || live.disabled || live.busy) return;
+    lastExecution = { kind: live.kind, targetKey, at: Date.now() };
+    onExecute(live.kind);
+  }
+
+  function focusFirstEnabledMenuItem(): void {
+    void tick().then(() => {
+      const container = menuEl;
+      if (!container) return;
+      const first = container.querySelector<HTMLButtonElement>(
+        'button[role="menuitem"]:not(:disabled)',
+      );
+      (first ?? container).focus({ preventScroll: true });
+    });
+  }
+
+  function handleMenuKeydown(event: KeyboardEvent): void {
+    if ((event.key === "Enter" || event.key === " ") && event.repeat) {
+      event.preventDefault();
+      event.stopPropagation();
+      return;
+    }
+    const enabled = Array.from(
+      menuEl?.querySelectorAll<HTMLButtonElement>(
+        'button[role="menuitem"]:not(:disabled)',
+      ) ?? [],
+    );
+    if (enabled.length === 0) return;
+    const idx = enabled.indexOf(document.activeElement as HTMLButtonElement);
+    const targetIdx =
+      event.key === "ArrowDown"
+        ? (idx + 1 + enabled.length) % enabled.length
+        : event.key === "ArrowUp"
+          ? (idx - 1 + enabled.length) % enabled.length
+          : event.key === "Home"
+            ? 0
+            : event.key === "End"
+              ? enabled.length - 1
+              : -1;
+    if (targetIdx >= 0) {
+      event.preventDefault();
+      enabled[targetIdx].focus({ preventScroll: true });
+    }
+  }
+
   const hasEnabledMenuItem = $derived(
     actions.canOpenMenu && actions.menuItems.some((item) => !item.disabled),
   );
@@ -418,19 +332,33 @@
   });
   const primaryShortcut = $derived(enterSubmits ? "Enter" : "Ctrl+Enter");
   const hasAvailableAlternative = $derived(
-    Boolean(actions.alternative && !actions.alternative.disabled),
+    Boolean(
+      actions.alternative &&
+        !actions.alternative.disabled &&
+        !actions.alternative.busy,
+    ),
   );
   const tooltipShortcut = $derived(
     hasAvailableAlternative ? `${primaryShortcut} · ⌘↵` : primaryShortcut,
   );
+  const tooltipDetail = $derived.by<string | undefined>(() => {
+    if (actions.primary.disabled && actions.primary.disabledReason) {
+      return actions.primary.disabledReason;
+    }
+    if (actions.primary.detail) return actions.primary.detail;
+    if (hasAvailableAlternative && actions.alternative) {
+      return `⌘↵ — ${actions.alternative.label} · ПКМ, удержание или Shift+F10 — другие действия`;
+    }
+    if (actions.canOpenMenu) {
+      return "ПКМ, удержание или Shift+F10 — другие действия";
+    }
+    return undefined;
+  });
 </script>
 
 <Tooltip
   text={actions.primary.label}
-  detail={actions.primary.disabledReason ??
-    (actions.canOpenMenu
-      ? "ПКМ, удержание или Shift+F10 — выбрать разовое действие"
-      : undefined)}
+  detail={tooltipDetail}
   shortcut={tooltipShortcut}
   disabled={menuOpen}
   placement="top"
@@ -451,8 +379,12 @@
     onpointermove={handlePointerMove}
     onpointerleave={handlePointerLeave}
     onkeydown={handleButtonKeydown}
-    onkeyup={handleButtonKeyup}
-    onblur={handleButtonBlur}
+    onkeyup={(e) => {
+      if (activeKeyPress && e.key === activeKeyPress.key) activeKeyPress = null;
+    }}
+    onblur={() => {
+      activeKeyPress = null;
+    }}
     class="inline-flex shrink-0 items-center justify-center rounded-full transition-colors cursor-pointer disabled:cursor-not-allowed {!actions.primary.disabled
       ? 'bg-primary-bg text-primary-fg hover:opacity-90'
       : 'bg-bg-active text-text-muted'} {isPhone ? 'h-11 w-11' : 'h-8 w-8'}"
@@ -473,7 +405,7 @@
     menuOpen = next;
     if (!next) {
       openedTargetKey = "";
-      if (gesture?.phase === "long_pressed_released") clearGesture();
+      suppressNextClick = false;
     }
   }}
 >
@@ -489,7 +421,11 @@
       updatePositionStrategy="always"
       trapFocus={true}
       preventScroll={false}
-      onInteractOutside={handleInteractOutside}
+      onInteractOutside={(e) => {
+        if (e.target instanceof Node && sendBtnEl?.contains(e.target)) {
+          e.preventDefault();
+        }
+      }}
       onOpenAutoFocus={(e) => {
         e.preventDefault();
         focusFirstEnabledMenuItem();
@@ -500,7 +436,7 @@
       }}
       data-testid="composer-actions"
       style="z-index: var(--zavod-z-menu);"
-      class="z-[var(--zavod-z-menu)] flex w-[min(288px,calc(100vw-16px))] max-h-[min(280px,var(--bits-popover-content-available-height,calc(100dvh-24px)))] flex-col overflow-y-auto overscroll-contain rounded-xl border border-border-default bg-bg-elevated p-1.5 shadow-xl focus:outline-none"
+      class="z-[var(--zavod-z-menu)] flex w-[min(260px,calc(100vw-16px))] max-h-[min(240px,var(--bits-popover-content-available-height,calc(100dvh-24px)))] flex-col overflow-y-auto overscroll-contain rounded-xl border border-border-default bg-bg-elevated p-1 shadow-xl focus:outline-none"
     >
       <div
         bind:this={menuEl}
@@ -508,13 +444,11 @@
         aria-label="Разовое действие"
         tabindex="-1"
         onkeydown={handleMenuKeydown}
-        class="space-y-0.5 focus:outline-none"
+        class="flex flex-col gap-0.5 focus:outline-none"
       >
-        <div class="px-2 py-1 text-[11px] font-medium text-text-muted">
-          Выполнить разово
-        </div>
         {#each actions.menuItems as item (item.kind)}
-          {@const isPrimary = item.kind === actions.primary.kind}
+          {@const showShortcut =
+            actions.alternative?.kind === item.kind && !item.disabled && !item.busy}
           <button
             type="button"
             role="menuitem"
@@ -523,43 +457,29 @@
             disabled={item.disabled}
             aria-label={item.ariaLabel}
             onclick={() => handleMenuItemClick(item.kind)}
-            class="flex w-full items-start gap-2 rounded-lg px-2 py-1.5 text-left transition-colors hover:bg-bg-hover focus:bg-bg-active focus:outline-none disabled:cursor-not-allowed disabled:opacity-45 cursor-pointer {isPhone
-              ? 'min-h-[44px] py-2'
-              : ''} {isPrimary ? 'bg-bg-surface/70' : ''}"
+            class="flex w-full flex-col justify-center rounded-lg px-3 py-2 text-left transition-colors hover:bg-bg-hover focus:bg-bg-active focus:outline-none disabled:cursor-not-allowed disabled:opacity-45 cursor-pointer {isPhone
+              ? 'min-h-[44px]'
+              : 'min-h-[40px]'}"
           >
-            <Icon
-              name={item.icon}
-              size={14}
-              filled={item.kind === "stop"}
-              class="mt-0.5 shrink-0 {item.kind === 'stop'
-                ? 'text-status-danger'
-                : 'text-text-secondary'}"
-            />
-            <span class="min-w-0 flex-1">
-              <span class="flex items-center justify-between gap-2">
-                <span class="text-[13px] leading-[18px] font-medium text-text-primary">
-                  {item.label}
-                </span>
-                {#if isPrimary}
-                  <span class="shrink-0 rounded bg-bg-surface px-1.5 py-0.5 text-[10px] text-text-muted">
-                    основное
-                  </span>
-                {:else if actions.alternative?.kind === item.kind && enterSubmits}
-                  <kbd class="shrink-0 rounded border border-border-subtle bg-bg-panel px-1 py-0.5 font-mono text-[10px] text-text-secondary">
-                    ⌘↵
-                  </kbd>
-                {/if}
+            <span class="flex w-full items-center justify-between gap-3">
+              <span class="text-[13px] leading-[18px] text-text-primary">
+                {item.label}
               </span>
-              {#if item.disabled && item.disabledReason}
-                <span class="block text-[11px] leading-[15px] text-status-warning">
-                  {item.disabledReason}
-                </span>
-              {:else if item.detail}
-                <span class="block text-[11px] leading-[15px] text-text-muted">
-                  {item.detail}
-                </span>
+              {#if showShortcut}
+                <kbd class="shrink-0 font-mono text-[12px] tracking-wider text-text-muted">
+                  ⌘ ↵
+                </kbd>
               {/if}
             </span>
+            {#if item.disabled && item.disabledReason}
+              <span class="mt-0.5 block text-[11px] leading-[15px] text-status-warning">
+                {item.disabledReason}
+              </span>
+            {:else if item.detail}
+              <span class="mt-0.5 block text-[11px] leading-[15px] text-text-muted">
+                {item.detail}
+              </span>
+            {/if}
           </button>
         {/each}
       </div>

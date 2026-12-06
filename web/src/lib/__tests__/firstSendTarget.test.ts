@@ -8,12 +8,10 @@ import {
   reconcileDraftWithCapabilities,
 } from "../firstSendState.js";
 import {
-  describePermissionMode,
   formatNodeDisplayName,
   formatProjectsSummary,
   getPermissionModeMeta,
   hasDuplicateProjectBasename,
-  needsCapabilityReconcile,
   pickInitialDraftNodeId,
   shouldShowNodePicker,
 } from "../firstSendTarget.js";
@@ -46,26 +44,17 @@ const CAP_CODEX: Capabilities = {
   permissionModes: ["workspace-write", "full-access"],
 };
 
-const CAP_EMPTY_MODELS: Capabilities = {
-  ...CAP_CODEX,
-  harness: "pi",
-  models: [],
-  supportsThinking: false,
-  permissionModes: ["default"],
-};
-
 describe("firstSendTarget helpers", () => {
   it("picks initial node only from a confirmed catalog with localNodeId, preferring online local then online remote then sole offline", () => {
     const localOffline = makeNode("n-local", "Mac", "offline");
     const localOnline = makeNode("n-local", "Mac", "online");
     const remoteOnline = makeNode("n-vm", "VM", "online");
     expect(pickInitialDraftNodeId([], null)).toBeNull();
-    expect(pickInitialDraftNodeId([remoteOnline], null, false)).toBeNull();
-    expect(pickInitialDraftNodeId([remoteOnline], "n-local", true)).toBeNull();
-    expect(pickInitialDraftNodeId([localOnline, remoteOnline], "n-local", false)).toBeNull();
-    expect(pickInitialDraftNodeId([localOffline, remoteOnline], "n-local", true)).toBe("n-vm");
-    expect(pickInitialDraftNodeId([localOffline], "n-local", true)).toBe("n-local");
-    expect(pickInitialDraftNodeId([localOnline, remoteOnline], "n-local", true)).toBe("n-local");
+    expect(pickInitialDraftNodeId([remoteOnline], null)).toBeNull();
+    expect(pickInitialDraftNodeId([remoteOnline], "n-local")).toBeNull();
+    expect(pickInitialDraftNodeId([localOffline, remoteOnline], "n-local")).toBe("n-vm");
+    expect(pickInitialDraftNodeId([localOffline], "n-local")).toBe("n-local");
+    expect(pickInitialDraftNodeId([localOnline, remoteOnline], "n-local")).toBe("n-local");
   });
 
   it("hides node picker only for a confirmed single online matching node", () => {
@@ -92,32 +81,6 @@ describe("firstSendTarget helpers", () => {
     expect(formatNodeDisplayName(c, [a, b, c])).toBe("Home VM");
     expect(formatNodeDisplayName(a, [a, b, c])).toBe("Office Mac (node-alpha-1)");
     expect(formatNodeDisplayName(b, [a, b, c])).toBe("Office Mac (node-beta-2)");
-  });
-
-  it("preserves valid user capability choices and reconciles only missing or invalid ones", () => {
-    const empty = createEmptyFirstSendDraft();
-    expect(needsCapabilityReconcile(empty, [CAP_CODEX])).toBe(true);
-
-    const validChoice = {
-      ...empty,
-      harness: "codex",
-      modelId: "gpt-5.2",
-      thinkingLevel: "medium",
-      permissionMode: "full-access",
-    };
-    expect(needsCapabilityReconcile(validChoice, [CAP_CODEX])).toBe(false);
-
-    const removedModel = { ...validChoice, modelId: "removed-model" };
-    expect(needsCapabilityReconcile(removedModel, [CAP_CODEX])).toBe(true);
-
-    const emptyCatalogValid = {
-      ...empty,
-      harness: "pi",
-      modelId: null,
-      thinkingLevel: null,
-      permissionMode: "default",
-    };
-    expect(needsCapabilityReconcile(emptyCatalogValid, [CAP_EMPTY_MODELS])).toBe(false);
   });
 
   it("formats compact project summaries, marks trailing spaces, and detects duplicate basenames", () => {
@@ -153,7 +116,7 @@ describe("firstSendTarget helpers", () => {
     for (const mode of ["on-request", "untrusted"]) {
       expect(isElevatedPermissionMode(mode)).toBe(false);
       expect(getPermissionModeMeta(mode).elevated).toBe(false);
-      expect(describePermissionMode(mode).toLowerCase()).not.toContain("только чтение");
+      expect(getPermissionModeMeta(mode).description.toLowerCase()).not.toContain("только чтение");
     }
 
     // agy modes remain non-elevated without invented guarantees

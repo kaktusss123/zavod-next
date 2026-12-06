@@ -250,7 +250,6 @@ describe("Composer materials (+, @, keyboard, paste/drop, preview, session uploa
 
     const stores = createTestStores();
     stores.shell.localNodeId = null;
-    stores.shell.catalogLoaded = false;
     stores.shell.nodes = {};
     const layout = new LayoutStore({ viewportWidth: 1365, storage: null });
 
@@ -325,7 +324,6 @@ describe("Composer materials (+, @, keyboard, paste/drop, preview, session uploa
       const readyStores = createTestStores();
       stores.shell.localNodeId = "node-local";
       stores.shell.nodes = readyStores.shell.nodes;
-      stores.shell.catalogLoaded = true;
       await flushAll();
       expect(
         Array.from(host.querySelectorAll<HTMLElement>('[data-testid="draft-file-row"]')).every(

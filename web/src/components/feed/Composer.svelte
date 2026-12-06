@@ -1,5 +1,6 @@
 <script lang="ts">
-  import { onDestroy, tick } from "svelte";
+  import { onDestroy, tick, untrack } from "svelte";
+  import { SvelteMap } from "svelte/reactivity";
   import type { Capabilities, NodeInfo, Session } from "../../gen/client.js";
   import { supportsFirstSendRecovery } from "../../lib/api.js";
   import {
@@ -140,18 +141,19 @@
   let previewTriggerEl: HTMLElement | null = null;
 
   let lastTargetKey = "";
-  let prevCentered: boolean | null = null;
-  let prevMode: "draft" | "session" | null = null;
-  let prevTargetKey = "";
-  let prevColumnTop: number | null = null;
-  let pendingFadeLabels: readonly string[] | null = null;
+  let prevLayout: { centered: boolean; mode: "draft" | "session"; key: string } | null =
+    null;
+  let pendingTransition: {
+    top: number | null;
+    fadeLabels: readonly string[] | null;
+  } = { top: null, fadeLabels: null };
   let fadingLaunchLabels = $state<readonly string[] | null>(null);
   let fadeTimer: ReturnType<typeof setTimeout> | null = null;
   let activeGlideCleanup: (() => void) | null = null;
-  const selectionCache: Record<
+  const selectionCache = new SvelteMap<
     string,
     { start: number; end: number; scrollTop: number }
-  > = Object.create(null);
+  >();
 
   const targetKey = $derived(
     mode === "draft"
@@ -182,6 +184,7 @@
   onDestroy(() => {
     clearActiveGlide();
     clearLaunchBarFade();
+    selectionCache.clear();
   });
 
   function captureTextareaSelection(): void {
@@ -189,7 +192,12 @@
     if (!el) return;
     const start = el.selectionStart ?? el.value.length;
     const end = el.selectionEnd ?? el.value.length;
-    selectionCache[targetKey] = { start, end, scrollTop: el.scrollTop };
+    selectionCache.delete(targetKey);
+    selectionCache.set(targetKey, { start, end, scrollTop: el.scrollTop });
+    if (selectionCache.size > 32) {
+      const oldest = selectionCache.keys().next().value;
+      if (oldest !== undefined) selectionCache.delete(oldest);
+    }
     if (mode === "draft") {
       firstSend.setSelection({ start, end });
     }
@@ -212,7 +220,7 @@
     sessionParams.reset();
     previewTarget = null;
 
-    const cached = selectionCache[key];
+    const cached = untrack(() => selectionCache.get(key));
     const savedSelection =
       mode === "draft"
         ? (firstSend.draft.selection ?? cached ?? null)
@@ -238,15 +246,16 @@
   $effect.pre(() => {
     const isCentered = centered;
     const currentMode = mode;
-    if (prevCentered !== null && prevCentered !== isCentered && columnEl) {
-      prevColumnTop = columnEl.getBoundingClientRect().top;
-    } else if (prevCentered === null) {
-      prevColumnTop = null;
-    }
-    pendingFadeLabels =
-      prevMode === "draft" && currentMode !== "draft"
-        ? captureLaunchBarLabels(columnEl)
-        : null;
+    pendingTransition = {
+      top:
+        prevLayout && prevLayout.centered !== isCentered && columnEl
+          ? columnEl.getBoundingClientRect().top
+          : null,
+      fadeLabels:
+        prevLayout?.mode === "draft" && currentMode !== "draft"
+          ? captureLaunchBarLabels(columnEl)
+          : null,
+    };
   });
 
   $effect(() => {
@@ -254,21 +263,14 @@
     const currentMode = mode;
     const currentKey = targetKey;
     const isFirstSendTransition = animateFirstSendGlide;
-    const wasCentered = prevCentered;
-    const wasMode = prevMode;
-    const wasKey = prevTargetKey;
-    const fromTop = prevColumnTop;
-    const fadeLabels = pendingFadeLabels;
-    prevCentered = isCentered;
-    prevMode = currentMode;
-    prevTargetKey = currentKey;
-    prevColumnTop = null;
-    pendingFadeLabels = null;
+    const prev = prevLayout;
+    const { top: fromTop, fadeLabels } = pendingTransition;
+    prevLayout = { centered: isCentered, mode: currentMode, key: currentKey };
+    pendingTransition = { top: null, fadeLabels: null };
 
-    if (currentMode === "draft") {
-      clearLaunchBarFade();
-    } else if (
-      wasMode === "draft" &&
+    if (
+      prev?.mode === "draft" &&
+      currentMode !== "draft" &&
       isFirstSendTransition &&
       fadeLabels &&
       fadeLabels.length > 0 &&
@@ -277,13 +279,13 @@
       clearLaunchBarFade();
       fadingLaunchLabels = fadeLabels;
       fadeTimer = setTimeout(clearLaunchBarFade, 180);
-    } else if (wasMode === "draft") {
+    } else if (currentMode === "draft" || prev?.mode === "draft") {
       clearLaunchBarFade();
     }
 
-    const allowGlide = isFirstSendTransition || wasKey === currentKey;
+    const allowGlide = isFirstSendTransition || prev?.key === currentKey;
     if (
-      wasCentered === true &&
+      prev?.centered === true &&
       !isCentered &&
       allowGlide &&
       fromTop !== null &&
@@ -292,7 +294,7 @@
     ) {
       clearActiveGlide();
       activeGlideCleanup = startColumnFlipGlide(columnEl, fromTop, onGlideStateChange);
-    } else if (wasCentered !== null && wasCentered !== isCentered) {
+    } else if (prev && prev.centered !== isCentered) {
       clearActiveGlide();
     }
   });
@@ -392,6 +394,8 @@
       mode,
       isBusySession,
       hasInput: hasSessionInput,
+      hasQueuedMessages: mode === "session" && sessionStore.queue.length > 0,
+      hasPendingDialogs: mode === "session" && sessionStore.openDialogs.length > 0,
       preferredMode: sessionDraft.mode,
       supportsSteer,
       canSubmitDraft,

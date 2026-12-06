@@ -270,7 +270,8 @@ describe("Composer slash commands, mid-token triggers, keyboard rules, single bu
       expect(submitInput).toHaveBeenCalledTimes(2);
       expect(submitInput.mock.calls[1][3].mode).toBe("queue");
 
-      // Right-click opens portaled one-shot menu outside composer-region; selecting Stop executes stop and keeps text
+      // Right-click opens compact portaled one-shot menu (alternatives only, no duplicate primary);
+      // selecting Stop executes stop and keeps text
       textarea.value = "Keep my draft";
       textarea.dispatchEvent(new Event("input", { bubbles: true }));
       await flushAll();
@@ -279,6 +280,11 @@ describe("Composer slash commands, mid-token triggers, keyboard rules, single bu
       const menu = document.body.querySelector<HTMLElement>('[data-testid="composer-actions"]')!;
       expect(menu).not.toBeNull();
       expect(composerRegion.contains(menu)).toBe(false);
+      expect(menu.className).toContain("w-[min(260px");
+      const menuItems = Array.from(menu.querySelectorAll<HTMLButtonElement>('[data-testid="composer-action-item"]'));
+      expect(menuItems.map((el) => el.dataset.action)).toEqual(["steer", "stop"]);
+      expect(menuItems[0].textContent).toContain("⌘ ↵");
+      expect(menuItems[1].textContent).not.toContain("⌘");
       menu.querySelector<HTMLButtonElement>('[data-action="stop"]')!.click();
       await flushAll();
       expect(stopSession).toHaveBeenCalledTimes(1);
@@ -300,8 +306,22 @@ describe("Composer slash commands, mid-token triggers, keyboard rules, single bu
       await flushAll();
       expect(submitInput).toHaveBeenCalledTimes(2);
 
-      // When supportsSteer is false, Cmd+Enter must NOT silently redirect to queue
+      // When supportsSteer is false, Cmd+Enter must NOT silently redirect to queue;
+      // one-shot menu shows disabled Steer explanation without shortcut, and Stop explains queue consequences
       stores.session.session = makeSession({ id: "sess-1", status: "running" });
+      stores.session.queue = [
+        {
+          id: "q-1",
+          sessionId: "sess-1",
+          position: 1,
+          intakeCommandId: "cmd-q-1",
+          state: "queued",
+          text: "Waiting item",
+          version: 1,
+          createdAt: "2026-12-06T00:00:01Z",
+          updatedAt: "2026-12-06T00:00:01Z",
+        },
+      ];
       stores.shell.nodes["node-local"] = {
         ...stores.shell.nodes["node-local"],
         capabilities: [
@@ -315,6 +335,18 @@ describe("Composer slash commands, mid-token triggers, keyboard rules, single bu
       textarea.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", metaKey: true, bubbles: true, cancelable: true }));
       await flushAll();
       expect(submitInput).toHaveBeenCalledTimes(2);
+      primaryBtn().dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
+      await flushAll();
+      const noSteerMenu = document.body.querySelector<HTMLElement>('[data-testid="composer-actions"]')!;
+      const disabledSteer = noSteerMenu.querySelector<HTMLButtonElement>('[data-action="steer"]')!;
+      const stopWithQueue = noSteerMenu.querySelector<HTMLButtonElement>('[data-action="stop"]')!;
+      expect(disabledSteer.disabled).toBe(true);
+      expect(disabledSteer.textContent).not.toContain("⌘");
+      expect(disabledSteer.textContent).toContain("не поддерживает Steer");
+      expect(stopWithQueue.textContent).toContain("Поставит очередь на паузу");
+      primaryBtn().click();
+      stores.session.queue = [];
+      await flushAll();
 
       // Narrow desktop window (780x900 with mouse): Enter selects /model suggestion and submits normal text
       setPointerMedia("desktop");
@@ -375,7 +407,7 @@ describe("Composer slash commands, mid-token triggers, keyboard rules, single bu
       expect(submitInput).toHaveBeenCalledTimes(3);
       expect(stopSession).toHaveBeenCalledTimes(1);
 
-      // Touch phone 320px: available alternative adds ⌘↵ and disabled state keeps blocking reason
+      // Touch phone 320px: available alternative explains ⌘↵ and disabled state keeps blocking reason
       primaryBtn().click();
       stores.shell.nodes["node-local"] = {
         ...stores.shell.nodes["node-local"],
@@ -385,6 +417,7 @@ describe("Composer slash commands, mid-token triggers, keyboard rules, single bu
       };
       await flushAll();
       expect(primaryTipDesc()).toContain("Shortcut: Ctrl+Enter · ⌘↵");
+      expect(primaryTipDesc()).toContain("⌘↵ — Уточнить ход");
 
       stores.session.session = makeSession({ id: "sess-1", status: "idle" });
       stores.composer.setDraftText("node-local", "sess-1", "");

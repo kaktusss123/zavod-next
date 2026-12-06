@@ -17,7 +17,10 @@
   import AppHeader from "./components/ui/AppHeader.svelte";
   import Button from "./components/ui/Button.svelte";
   import SidePanel from "./components/ui/SidePanel.svelte";
-  import { pickInitialDraftNodeId } from "./lib/firstSendTarget.js";
+  import {
+    hasConfirmedNodeCatalog,
+    pickInitialDraftNodeId,
+  } from "./lib/firstSendTarget.js";
   import {
     hasExternalTextSelection,
     isFocusableElement,
@@ -68,10 +71,6 @@
   let justSubmittedSession = $state<{ nodeId: string; sessionId: string } | null>(
     null,
   );
-  let pendingFirstSendFocus = $state<{
-    nodeId: string;
-    sessionId: string;
-  } | null>(null);
   let autoReconciledCommandId = "";
   let leftOpenBtn = $state<HTMLButtonElement | null>(null);
   let leftCollapseBtn = $state<HTMLButtonElement | null>(null);
@@ -173,6 +172,10 @@
     app.firstSend.setOnHomeView(!isSessionRoute);
   });
 
+  const nodesLoaded = $derived(
+    hasConfirmedNodeCatalog(app.shell.nodeList, app.shell.localNodeId),
+  );
+
   // Populate initial draft node only after the REST catalog confirms localNodeId,
   // and keep capabilities synced without ever overwriting user selections or
   // auto-switching an offline/missing node.
@@ -181,11 +184,7 @@
     if (app.firstSend.attempt !== null) return;
     const selectedNodeId = app.firstSend.draft.nodeId;
     if (selectedNodeId === null) {
-      const initial = pickInitialDraftNodeId(
-        nodes,
-        app.shell.localNodeId,
-        app.shell.catalogLoaded,
-      );
+      const initial = pickInitialDraftNodeId(nodes, app.shell.localNodeId);
       if (initial) {
         app.firstSend.setNodeId(initial);
       }
@@ -383,111 +382,40 @@
     });
   }
 
-  function canReturnFirstSendFocus(allowComposerControls: boolean): boolean {
-    if (hasOpenModal()) return false;
-    if (layout.isOverlay && layout.overlayPanel !== null) return false;
+  function shouldReturnFocusToComposer(): boolean {
+    if (hasOpenModal() || (layout.isOverlay && layout.overlayPanel !== null)) {
+      return false;
+    }
     const active = document.activeElement;
-    if (isUsableFocusTarget(active)) {
-      if (active === composerTextareaEl) return true;
-      if (!allowComposerControls || !composerRegionEl?.contains(active)) {
-        return false;
-      }
+    if (isUsableFocusTarget(active) && !composerRegionEl?.contains(active)) {
+      return false;
     }
-    if (hasExternalTextSelection(composerRegionEl)) return false;
-    return isFocusableElement(composerTextareaEl);
+    return (
+      !hasExternalTextSelection(composerRegionEl) &&
+      isFocusableElement(composerTextareaEl)
+    );
   }
-
-  function focusComposerForFirstSend(
-    target: { nodeId: string; sessionId: string },
-    allowComposerControls: boolean,
-    clearOnAttempt: boolean,
-  ): void {
-    void tick().then(() => {
-      const pending = pendingFirstSendFocus;
-      if (
-        !pending ||
-        pending.nodeId !== target.nodeId ||
-        pending.sessionId !== target.sessionId
-      ) {
-        return;
-      }
-      if (
-        app.session.activeNodeId !== target.nodeId ||
-        app.session.activeSessionId !== target.sessionId ||
-        app.session.subscriptionError === "not_found"
-      ) {
-        pendingFirstSendFocus = null;
-        return;
-      }
-      if (
-        canReturnFirstSendFocus(allowComposerControls) &&
-        composerTextareaEl &&
-        document.activeElement !== composerTextareaEl
-      ) {
-        restoreFocusWithoutTooltip(composerTextareaEl);
-      }
-      if (clearOnAttempt) {
-        pendingFirstSendFocus = null;
-      }
-    });
-  }
-
-  $effect(() => {
-    const pending = pendingFirstSendFocus;
-    if (!pending || typeof document === "undefined") return;
-    const onFocusIn = (event: FocusEvent): void => {
-      const target = event.target;
-      if (target instanceof Node && target !== composerTextareaEl) {
-        pendingFirstSendFocus = null;
-      }
-    };
-    const onSelectionChange = (): void => {
-      if (hasExternalTextSelection(composerRegionEl)) {
-        pendingFirstSendFocus = null;
-      }
-    };
-    document.addEventListener("focusin", onFocusIn, true);
-    document.addEventListener("selectionchange", onSelectionChange);
-    return () => {
-      document.removeEventListener("focusin", onFocusIn, true);
-      document.removeEventListener("selectionchange", onSelectionChange);
-    };
-  });
-
-  $effect(() => {
-    const pending = pendingFirstSendFocus;
-    if (!pending) return;
-    const stillOnTarget =
-      isSessionRoute &&
-      app.session.activeNodeId === pending.nodeId &&
-      app.session.activeSessionId === pending.sessionId &&
-      app.session.subscriptionError !== "not_found";
-    if (
-      !stillOnTarget ||
-      hasOpenModal() ||
-      (layout.isOverlay && layout.overlayPanel !== null)
-    ) {
-      pendingFirstSendFocus = null;
-      return;
-    }
-    if (app.session.session?.id === pending.sessionId) {
-      focusComposerForFirstSend(pending, false, true);
-    }
-  });
 
   function handleFirstSendCompleted(
     target: { nodeId: string; sessionId: string },
     shouldNavigate: boolean,
   ): void {
     if (!shouldNavigate || isSessionRoute) return;
+    const returnFocus = shouldReturnFocusToComposer();
     justSubmittedSession = target;
     handleSelectSession(target.nodeId, target.sessionId);
-    if (canReturnFirstSendFocus(true)) {
-      pendingFirstSendFocus = target;
-      focusComposerForFirstSend(target, true, false);
-    } else {
-      pendingFirstSendFocus = null;
-    }
+    if (!returnFocus) return;
+    void tick().then(() => {
+      if (
+        app.session.activeNodeId === target.nodeId &&
+        app.session.activeSessionId === target.sessionId &&
+        app.session.subscriptionError !== "not_found" &&
+        shouldReturnFocusToComposer() &&
+        document.activeElement !== composerTextareaEl
+      ) {
+        restoreFocusWithoutTooltip(composerTextareaEl);
+      }
+    });
   }
 
   function openInspectorTab(tab: InspectorTab): void {
@@ -712,7 +640,7 @@
           composer={app.composer}
           firstSend={app.firstSend}
           nodes={app.shell.nodeList}
-          nodesLoaded={app.shell.catalogLoaded}
+          {nodesLoaded}
           nodesLoading={app.shell.loadingNodes}
           nodesError={app.shell.error}
           capabilities={activeCapabilities}

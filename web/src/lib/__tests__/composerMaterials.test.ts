@@ -72,56 +72,92 @@ describe("composerTriggers", () => {
   });
 
   it("resolves primary, alternative, and one-shot composer actions without silent Steer fallback", () => {
-    const busyEmpty = resolveComposerActions({
-      mode: "session",
+    const baseSession = {
+      mode: "session" as const,
       isBusySession: true,
-      hasInput: false,
-      preferredMode: "send",
+      hasInput: true,
+      preferredMode: "send" as const,
       supportsSteer: true,
       canSubmitDraft: false,
       draftBusy: false,
-      canSubmitSession: false,
+      canSubmitSession: true,
       sessionSubmitting: false,
       canStop: true,
       stopping: false,
+    };
+
+    const draft = resolveComposerActions({
+      ...baseSession,
+      mode: "draft",
+      isBusySession: false,
+      canSubmitDraft: true,
+    });
+    expect(draft.primary).toMatchObject({ kind: "send", ariaLabel: "Send message", disabled: false });
+    expect(draft.alternative).toBeNull();
+    expect(draft.menuItems).toEqual([]);
+    expect(draft.canOpenMenu).toBe(false);
+
+    const busyEmpty = resolveComposerActions({
+      ...baseSession,
+      hasInput: false,
+      canSubmitSession: false,
     });
     expect(busyEmpty.primary).toMatchObject({ kind: "stop", ariaLabel: "Stop active run", disabled: false });
     expect(busyEmpty.alternative).toBeNull();
+    expect(busyEmpty.menuItems).toEqual([]);
+    expect(busyEmpty.canOpenMenu).toBe(false);
 
-    const busyWithSteer = resolveComposerActions({
-      mode: "session",
-      isBusySession: true,
-      hasInput: true,
-      preferredMode: "send",
-      supportsSteer: true,
-      canSubmitDraft: false,
-      draftBusy: false,
-      canSubmitSession: true,
-      sessionSubmitting: false,
-      canStop: true,
-      stopping: false,
-    });
+    const busyWithSteer = resolveComposerActions(baseSession);
     expect(busyWithSteer.primary.kind).toBe("queue");
     expect(busyWithSteer.alternative?.kind).toBe("steer");
-    expect(busyWithSteer.menuItems.map((i) => i.kind)).toEqual(["queue", "steer", "stop"]);
+    expect(busyWithSteer.menuItems.map((i) => i.kind)).toEqual(["steer", "stop"]);
+    expect(busyWithSteer.canOpenMenu).toBe(true);
+
+    const busyWithoutSteer = resolveComposerActions({
+      ...baseSession,
+      supportsSteer: false,
+    });
+    expect(busyWithoutSteer.primary).toMatchObject({ kind: "queue", disabled: false });
+    expect(busyWithoutSteer.alternative).toBeNull();
+    expect(busyWithoutSteer.menuItems.map((i) => i.kind)).toEqual(["steer", "stop"]);
+    expect(busyWithoutSteer.menuItems[0]).toMatchObject({
+      kind: "steer",
+      disabled: true,
+    });
+    expect(busyWithoutSteer.menuItems[0].disabledReason).toContain("Steer");
+    expect(busyWithoutSteer.canOpenMenu).toBe(true);
 
     const unsupportedSteer = resolveComposerActions({
-      mode: "session",
-      isBusySession: true,
-      hasInput: true,
+      ...baseSession,
       preferredMode: "steer",
       supportsSteer: false,
-      canSubmitDraft: false,
-      draftBusy: false,
-      canSubmitSession: true,
-      sessionSubmitting: false,
-      canStop: true,
-      stopping: false,
     });
     expect(unsupportedSteer.primary.kind).toBe("steer");
     expect(unsupportedSteer.primary.disabled).toBe(true);
     expect(unsupportedSteer.primary.disabledReason).toContain("Steer");
     expect(unsupportedSteer.alternative?.kind).toBe("queue");
+    expect(unsupportedSteer.menuItems.map((i) => i.kind)).toEqual(["queue", "stop"]);
+    expect(unsupportedSteer.canOpenMenu).toBe(true);
+
+    const idleSend = resolveComposerActions({
+      ...baseSession,
+      isBusySession: false,
+      preferredMode: "send",
+    });
+    expect(idleSend.primary.kind).toBe("send");
+    expect(idleSend.alternative).toBeNull();
+    expect(idleSend.menuItems.map((i) => i.kind)).toEqual(["queue"]);
+    expect(idleSend.canOpenMenu).toBe(true);
+
+    const idleQueue = resolveComposerActions({
+      ...baseSession,
+      isBusySession: false,
+      preferredMode: "queue",
+    });
+    expect(idleQueue.primary.kind).toBe("queue");
+    expect(idleQueue.alternative).toBeNull();
+    expect(idleQueue.menuItems.map((i) => i.kind)).toEqual(["send"]);
+    expect(idleQueue.canOpenMenu).toBe(true);
   });
 
   it("replaces only the active token and formats paths safely in backticks", () => {
