@@ -2,7 +2,10 @@
   import { Popover } from "bits-ui";
   import { tick } from "svelte";
   import type { Capabilities, NodeInfo, Session } from "../../gen/client.js";
-  import { restoreFocusWithoutTooltip } from "../../lib/focus.js";
+  import {
+    isUsableFocusTarget,
+    restoreFocusWithoutTooltip,
+  } from "../../lib/focus.js";
   import type { SessionStore } from "../../stores/session.svelte.js";
   import Badge from "../ui/Badge.svelte";
   import Button from "../ui/Button.svelte";
@@ -29,9 +32,20 @@
   let editingTitle = $state(false);
   let titleDraft = $state("");
   let busy = $state(false);
+  let renameError = $state<string | null>(null);
   let confirmingDelete = $state(false);
+  let titleFormEl = $state<HTMLFormElement | null>(null);
   let titleInputEl = $state<HTMLInputElement | null>(null);
   let titleTriggerEl = $state<HTMLButtonElement | null>(null);
+  let renameRequestId = 0;
+
+  const uid = $props.id();
+  const renameErrorId = `${uid}-rename-error`;
+
+  function isFocusOutsideForm(): boolean {
+    const active = document.activeElement;
+    return isUsableFocusTarget(active) && !titleFormEl?.contains(active);
+  }
 
   let activeModel = $derived(
     capabilities?.models.find((m) => m.id === session.modelId) ??
@@ -43,19 +57,29 @@
   let permissionModes = $derived<string[]>(capabilities?.permissionModes ?? []);
 
   async function startEditTitle(): Promise<void> {
+    renameRequestId += 1;
     menuOpen = false;
     confirmingDelete = false;
+    busy = false;
+    renameError = null;
     titleDraft = session.title;
     editingTitle = true;
     await tick();
+    if (!editingTitle) return;
     titleInputEl?.focus();
     titleInputEl?.select();
   }
 
   async function cancelEditTitle(): Promise<void> {
+    const movedOutside = isFocusOutsideForm();
+    renameRequestId += 1;
     editingTitle = false;
+    busy = false;
+    renameError = null;
     await tick();
-    restoreFocusWithoutTooltip(titleTriggerEl);
+    if (!movedOutside && !isUsableFocusTarget(document.activeElement)) {
+      restoreFocusWithoutTooltip(titleTriggerEl);
+    }
   }
 
   async function saveTitle(): Promise<void> {
@@ -65,14 +89,37 @@
       await cancelEditTitle();
       return;
     }
+    const reqId = ++renameRequestId;
     busy = true;
+    renameError = null;
     try {
-      await sessionStore.patchSession({ title: trimmed });
+      const updated = await sessionStore.patchSession({ title: trimmed });
+      if (updated === null || reqId !== renameRequestId || !editingTitle) {
+        return;
+      }
+      // Keep the form open if the user typed a newer title while saving.
+      if (titleDraft.trim() !== trimmed) {
+        return;
+      }
+      const movedOutside = isFocusOutsideForm();
       editingTitle = false;
       await tick();
-      restoreFocusWithoutTooltip(titleTriggerEl);
+      if (!movedOutside && !isUsableFocusTarget(document.activeElement)) {
+        restoreFocusWithoutTooltip(titleTriggerEl);
+      }
+    } catch (err) {
+      if (reqId !== renameRequestId || !editingTitle) {
+        return;
+      }
+      renameError =
+        err instanceof Error ? err.message : "Could not rename session";
+      if (!isFocusOutsideForm() && !isUsableFocusTarget(document.activeElement)) {
+        titleInputEl?.focus();
+      }
     } finally {
-      busy = false;
+      if (reqId === renameRequestId) {
+        busy = false;
+      }
     }
   }
 
@@ -129,25 +176,42 @@
 <div class="flex min-w-0 flex-1 items-center gap-2">
   {#if editingTitle}
     <form
+      bind:this={titleFormEl}
       onsubmit={(e) => {
         e.preventDefault();
         void saveTitle();
       }}
-      class="flex min-w-0 flex-1 items-center gap-1"
+      class="relative flex min-w-0 flex-1 items-center gap-1"
     >
       <input
         bind:this={titleInputEl}
         type="text"
         bind:value={titleDraft}
         aria-label="Session title"
+        aria-invalid={renameError ? "true" : undefined}
+        aria-describedby={renameError ? renameErrorId : undefined}
+        oninput={() => {
+          if (renameError) renameError = null;
+        }}
         onkeydown={(e) => {
           if (e.key === "Escape") {
             e.preventDefault();
             void cancelEditTitle();
           }
         }}
-        class="min-w-0 flex-1 rounded-[7px] border border-accent bg-bg-field px-2 py-1 text-[15px] font-medium leading-[21px] text-text-primary focus:outline-none"
+        class="min-w-0 flex-1 rounded-[7px] border {renameError
+          ? 'border-status-danger'
+          : 'border-accent'} bg-bg-field px-2 py-1 text-[15px] font-medium leading-[21px] text-text-primary focus:outline-none"
       />
+      {#if renameError}
+        <span
+          id={renameErrorId}
+          role="alert"
+          class="absolute top-full right-0 left-0 z-[var(--zavod-z-menu)] mt-1 rounded-md border border-status-danger/35 bg-bg-panel px-2.5 py-1.5 text-xs leading-snug break-words text-status-danger shadow-lg"
+        >
+          {renameError}
+        </span>
+      {/if}
       <Button
         type="submit"
         variant="primary"

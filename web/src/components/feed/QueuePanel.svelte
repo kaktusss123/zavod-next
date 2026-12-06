@@ -19,10 +19,17 @@
     session: Session;
     queue: readonly QueuedMessage[];
     sessionStore: SessionStore;
-    nodeOnline: boolean;
+    writeDisabledReason?: string | null;
   }
 
-  let { session, queue, sessionStore, nodeOnline }: Props = $props();
+  let {
+    session,
+    queue,
+    sessionStore,
+    writeDisabledReason = null,
+  }: Props = $props();
+
+  let canWrite = $derived(writeDisabledReason === null);
 
   let editingId = $state<string | null>(null);
   let editText = $state("");
@@ -39,7 +46,7 @@
 
   async function saveEdit(msg: QueuedMessage): Promise<void> {
     const allowsEmptyText = msg.state === "oversized" && (msg.attachments?.length ?? 0) > 0;
-    if ((!editText.trim() && !allowsEmptyText) || busy || !nodeOnline) return;
+    if ((!editText.trim() && !allowsEmptyText) || busy || !canWrite) return;
     busy = true;
     error = null;
     try {
@@ -53,7 +60,7 @@
   }
 
   async function removeItem(msgId: string): Promise<void> {
-    if (busy || !nodeOnline) return;
+    if (busy || !canWrite) return;
     busy = true;
     error = null;
     try {
@@ -66,7 +73,7 @@
   }
 
   async function handleResume(): Promise<void> {
-    if (busy || !nodeOnline) return;
+    if (busy || !canWrite) return;
     busy = true;
     error = null;
     try {
@@ -79,7 +86,7 @@
   }
 
   async function handleStop(): Promise<void> {
-    if (busy || !nodeOnline) return;
+    if (busy || !canWrite) return;
     busy = true;
     error = null;
     try {
@@ -110,16 +117,15 @@
         <div class="flex items-center gap-1.5">
           {#if session.queuePaused}
             <Tooltip
-              disabled={nodeOnline && !busy}
-              text={!nodeOnline
-                ? "Unavailable while node is offline"
-                : "Waiting for the current operation to finish"}
+              disabled={canWrite && !busy}
+              text={writeDisabledReason ??
+                "Waiting for the current operation to finish"}
               placement="top"
             >
               <Button
                 variant="warning"
                 size="xs"
-                disabled={!nodeOnline || busy}
+                disabled={!canWrite || busy}
                 onclick={handleResume}
               >
                 <Play class="h-3 w-3" />
@@ -130,16 +136,15 @@
 
           {#if session.status === "running" || session.status === "stopping"}
             <Tooltip
-              disabled={nodeOnline && !busy}
-              text={!nodeOnline
-                ? "Unavailable while node is offline"
-                : "Waiting for the current operation to finish"}
+              disabled={canWrite && !busy}
+              text={writeDisabledReason ??
+                "Waiting for the current operation to finish"}
               placement="top"
             >
               <Button
                 variant="danger"
                 size="xs"
-                disabled={!nodeOnline || busy}
+                disabled={!canWrite || busy}
                 onclick={handleStop}
               >
                 <Square class="h-3 w-3" />
@@ -216,7 +221,7 @@
                     {/if}
                   </div>
 
-                  {#if nodeOnline && msg.state !== "dispatching"}
+                  {#if canWrite && msg.state !== "dispatching"}
                     <div class="flex shrink-0 items-center gap-0.5">
                       {#if msg.state !== "blocked"}
                         <Tooltip text="Edit queued message" placement="top">

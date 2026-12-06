@@ -13,7 +13,7 @@
     sessionStore: SessionStore;
     composer: ComposerStore;
     capabilities?: Capabilities;
-    nodeOnline: boolean;
+    writeDisabledReason?: string | null;
     centered?: boolean;
     isPhone?: boolean;
     textareaEl?: HTMLTextAreaElement | null;
@@ -25,7 +25,7 @@
     sessionStore,
     composer,
     capabilities,
-    nodeOnline,
+    writeDisabledReason = null,
     centered = false,
     isPhone = false,
     textareaEl = $bindable(null),
@@ -36,6 +36,8 @@
   let uploadError = $state<string | null>(null);
   let stopping = $state(false);
 
+  let canWrite = $derived(writeDisabledReason === null);
+
   let draft = $derived(composer.getDraft(nodeId, session.id));
   let supportsSteer = $derived(Boolean(capabilities?.supportsSteer));
   let isBusySession = $derived(
@@ -44,7 +46,7 @@
       session.status === "waiting_input",
   );
   let canStop = $derived(
-    nodeOnline &&
+    canWrite &&
       (sessionStore.restarting ||
         session.status === "running" ||
         session.status === "stopping" ||
@@ -62,14 +64,14 @@
   });
 
   let canSubmit = $derived(
-    nodeOnline &&
+    canWrite &&
       !draft.submitting &&
       !draft.outcomeUncertain &&
       (draft.text.trim().length > 0 || draft.attachments.length > 0),
   );
 
   let submitDisabledReason = $derived.by<string | undefined>(() => {
-    if (!nodeOnline) return "Unavailable while node is offline";
+    if (writeDisabledReason) return writeDisabledReason;
     if (draft.submitting) return "Sending message...";
     if (draft.outcomeUncertain) {
       return "Resolve or dismiss the uncertain submission first";
@@ -81,11 +83,8 @@
   });
 
   let attachDisabledReason = $derived<string | undefined>(
-    !nodeOnline
-      ? "Unavailable while node is offline"
-      : uploading
-        ? "Uploading attachment..."
-        : undefined,
+    writeDisabledReason ??
+      (uploading ? "Uploading attachment..." : undefined),
   );
 
   let pending = $derived(draft.pendingSubmission);
@@ -214,16 +213,14 @@
         <div class="flex shrink-0 items-center gap-1.5">
           {#if pending}
             <Tooltip
-              disabled={nodeOnline && !draft.submitting}
-              text={!nodeOnline
-                ? "Unavailable while node is offline"
-                : "Submission in progress"}
+              disabled={canWrite && !draft.submitting}
+              text={writeDisabledReason ?? "Submission in progress"}
               placement="top"
             >
               <Button
                 variant="warning"
                 size="xs"
-                disabled={!nodeOnline || draft.submitting}
+                disabled={!canWrite || draft.submitting}
                 onclick={() => composer.retryInput(nodeId, session.id)}
               >
                 <Icon name="rotate-ccw" size={12} />
@@ -283,12 +280,12 @@
         readonly={draft.submitting}
         aria-busy={draft.submitting ? "true" : undefined}
         aria-label="Message to agent"
-        placeholder={nodeOnline
+        placeholder={canWrite
           ? isBusySession
             ? "Session is running — queue next instruction" +
               (supportsSteer ? " or steer active turn..." : "...")
             : "Send instruction to session (Ctrl/Cmd+Enter)..."
-          : "Node is offline. You can edit your draft."}
+          : `${writeDisabledReason}. You can edit your draft.`}
         class="block w-full [field-sizing:content] min-h-[30px] max-h-[28dvh] overflow-y-auto resize-none bg-transparent px-1.5 pb-1.5 text-[16px] leading-[23.68px] text-text-primary placeholder:text-text-faint focus:outline-none read-only:opacity-60"
       ></textarea>
 
@@ -309,7 +306,7 @@
           >
             <button
               type="button"
-              disabled={!nodeOnline || uploading}
+              disabled={!canWrite || uploading}
               onclick={() => fileInputEl?.click()}
               aria-label={uploading ? "Uploading attachment" : "Attach file"}
               class="inline-flex shrink-0 items-center justify-center rounded-full text-text-secondary transition-colors hover:bg-bg-hover hover:text-text-primary disabled:cursor-not-allowed disabled:opacity-45 cursor-pointer {isPhone

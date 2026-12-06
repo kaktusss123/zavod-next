@@ -21,6 +21,7 @@
     ShellFocusManager,
   } from "./lib/focus.js";
   import { parseSessionHash, syncSessionHash } from "./lib/sessionRoute.js";
+  import { getSessionWriteDisabledReason } from "./lib/writeAccess.js";
   import { projectStreamTurns } from "./lib/xray.js";
   import { createAppStores, type AppStores } from "./stores/app.svelte.js";
   import {
@@ -67,8 +68,13 @@
       ? (openNow ? leftCollapseBtn : leftOpenBtn)
       : (openNow ? rightCloseBtn : rightOpenBtn);
 
-  async function focusToggle(side: "left" | "right", openNow: boolean) {
+  async function focusToggle(
+    side: "left" | "right",
+    openNow: boolean,
+    onlyIfLost = false,
+  ) {
     await tick();
+    if (onlyIfLost && isUsableFocusTarget(document.activeElement)) return;
     restoreFocusWithoutTooltip(toggleRef(side, openNow));
   }
 
@@ -194,15 +200,18 @@
 
   let activeNodeName = $derived(activeNode?.name ?? app.session.activeNodeId);
   let subscriptionError = $derived(app.session.subscriptionError);
-  let activeNodeOnline = $derived(
-    activeNode?.state === "online" && subscriptionError !== "node_offline",
+  let activeNodeOffline = $derived(
+    activeNode?.state === "offline" || subscriptionError === "node_offline",
   );
-  let sessionWritable = $derived(
-    activeNodeOnline &&
-      !subscriptionError &&
-      !app.session.resyncing &&
-      app.ws.status === "connected",
+  let writeDisabledReason = $derived(
+    getSessionWriteDisabledReason({
+      nodeState: activeNode?.state,
+      wsStatus: app.ws.status,
+      resyncing: app.session.resyncing,
+      subscriptionError,
+    }),
   );
+  let sessionWritable = $derived(writeDisabledReason === null);
 
   function subscriptionErrorMessage(): string | null {
     switch (subscriptionError) {
@@ -309,8 +318,8 @@
     side="left"
     {layout}
     onAfterClose={() => handleOverlayAfterClose("left")}
-    onUnpinnedByResize={() => void focusToggle("left", false)}
-    onRestoredPinned={() => void focusToggle("left", layout.leftOpen)}
+    onUnpinnedByResize={() => void focusToggle("left", false, true)}
+    onRestoredPinned={() => void focusToggle("left", layout.leftOpen, true)}
   >
     <Sidebar
       ws={app.ws}
@@ -363,7 +372,7 @@
         {#key app.session.openGeneration}
           <StatusBanners
             nodeName={activeNodeName ?? app.session.activeNodeId}
-            nodeOnline={activeNodeOnline}
+            nodeOnline={!activeNodeOffline}
             hasUncertain={app.session.hasUncertain}
             resyncing={app.session.resyncing}
             lastResyncReason={app.session.lastResyncReason}
@@ -409,7 +418,7 @@
                 session={app.session.session}
                 queue={app.session.queue}
                 sessionStore={app.session}
-                nodeOnline={sessionWritable}
+                {writeDisabledReason}
               />
 
               <Composer
@@ -418,7 +427,7 @@
                 sessionStore={app.session}
                 composer={app.composer}
                 capabilities={activeCapabilities}
-                nodeOnline={sessionWritable}
+                {writeDisabledReason}
                 centered={!hasHistory}
                 isPhone={layout.isPhone}
                 bind:textareaEl={composerTextareaEl}
@@ -456,8 +465,8 @@
     side="right"
     {layout}
     onAfterClose={() => handleOverlayAfterClose("right")}
-    onUnpinnedByResize={() => void focusToggle("right", false)}
-    onRestoredPinned={() => void focusToggle("right", layout.rightOpen)}
+    onUnpinnedByResize={() => void focusToggle("right", false, true)}
+    onRestoredPinned={() => void focusToggle("right", layout.rightOpen, true)}
   >
     {#key app.session.openGeneration}
       <RightInspector

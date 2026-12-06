@@ -40,7 +40,15 @@
   let open = $state(false);
   let wrapperEl = $state<HTMLSpanElement | null>(null);
   let needsWrapperTabindex = $state(false);
+  let hasDisabledControl = $state(false);
   let pendingWrapperFocus = false;
+  let touchTap: {
+    id: number;
+    x: number;
+    y: number;
+    moved: boolean;
+    wasOpen: boolean;
+  } | null = null;
   let effectiveDisabled = $derived(disabled || !text.trim());
   let accessibleDescription = $derived(
     [text.trim(), detail?.trim(), shortcut ? `Shortcut: ${shortcut}` : ""]
@@ -93,11 +101,15 @@
     if (!wrapper) {
       pendingWrapperFocus = false;
       needsWrapperTabindex = false;
+      hasDisabledControl = false;
+      touchTap = null;
       return;
     }
     if (effectiveDisabled) {
       open = false;
+      touchTap = null;
       pendingWrapperFocus = false;
+      hasDisabledControl = false;
       const enabled = wrapper.querySelector<HTMLElement>(
         ENABLED_CONTROL_SELECTOR,
       );
@@ -113,13 +125,16 @@
       const enabled = wrapper.querySelector<HTMLElement>(
         ENABLED_CONTROL_SELECTOR,
       );
-      const nextTarget =
-        enabled ?? wrapper.querySelector<HTMLElement>(DISABLED_CONTROL_SELECTOR);
+      const disabledControl = enabled
+        ? null
+        : wrapper.querySelector<HTMLElement>(DISABLED_CONTROL_SELECTOR);
+      const nextTarget = enabled ?? disabledControl;
       if (describedEl !== nextTarget) {
         toggleDescribedBy(describedEl, descriptionId, false);
         toggleDescribedBy(nextTarget, descriptionId, true);
         describedEl = nextTarget;
       }
+      hasDisabledControl = Boolean(disabledControl);
       needsWrapperTabindex = !enabled;
       if (enabled && document.activeElement === wrapper) {
         pendingWrapperFocus = false;
@@ -156,6 +171,62 @@
       return;
     }
     open = next;
+  }
+
+  function handlePointerDown(event: PointerEvent, handler: unknown): void {
+    if (
+      event.pointerType === "touch" &&
+      !effectiveDisabled &&
+      needsWrapperTabindex
+    ) {
+      touchTap = {
+        id: event.pointerId,
+        x: event.clientX,
+        y: event.clientY,
+        moved: false,
+        wasOpen: open,
+      };
+    }
+    if (typeof handler === "function") {
+      (handler as (e: PointerEvent) => void)(event);
+    }
+  }
+
+  function handlePointerMove(event: PointerEvent, handler: unknown): void {
+    if (touchTap && event.pointerId === touchTap.id) {
+      if (Math.hypot(event.clientX - touchTap.x, event.clientY - touchTap.y) > 8) {
+        touchTap.moved = true;
+      }
+    }
+    if (typeof handler === "function") {
+      (handler as (e: PointerEvent) => void)(event);
+    }
+  }
+
+  function handlePointerUp(event: PointerEvent, handler: unknown): void {
+    if (typeof handler === "function") {
+      (handler as (e: PointerEvent) => void)(event);
+    }
+    if (!touchTap || event.pointerId !== touchTap.id) return;
+    const tap = touchTap;
+    touchTap = null;
+    if (tap.moved || effectiveDisabled || !needsWrapperTabindex) return;
+    if (tap.wasOpen) {
+      open = false;
+      return;
+    }
+    if (document.activeElement !== wrapperEl) {
+      wrapperEl?.focus({ preventScroll: true });
+    }
+    if (!open) {
+      open = true;
+    }
+  }
+
+  function handlePointerCancel(event: PointerEvent): void {
+    if (touchTap && event.pointerId === touchTap.id) {
+      touchTap = null;
+    }
   }
 
   function forwardFocusIn(event: FocusEvent, handler: unknown): void {
@@ -205,6 +276,7 @@
   <BitsTooltip.Root
     bind:open
     disabled={effectiveDisabled}
+    disableCloseOnTriggerClick={needsWrapperTabindex}
     onOpenChange={handleOpenChange}
   >
     <BitsTooltip.Trigger>
@@ -215,19 +287,27 @@
           "aria-describedby": _ariaDescribedBy,
           onfocus: triggerOnFocus,
           onblur: triggerOnBlur,
+          onpointerdown: triggerOnPointerDown,
+          onpointermove: triggerOnPointerMove,
+          onpointerup: triggerOnPointerUp,
           ...triggerProps
         } = props}
         <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
         <span
           bind:this={wrapperEl}
           {...triggerProps}
+          data-has-disabled-control={hasDisabledControl ? "true" : undefined}
           tabindex={needsWrapperTabindex ? 0 : undefined}
           aria-describedby={!effectiveDisabled && needsWrapperTabindex
             ? descriptionId
             : undefined}
+          onpointerdown={(e) => handlePointerDown(e, triggerOnPointerDown)}
+          onpointermove={(e) => handlePointerMove(e, triggerOnPointerMove)}
+          onpointerup={(e) => handlePointerUp(e, triggerOnPointerUp)}
+          onpointercancel={handlePointerCancel}
           onfocusin={(e) => forwardFocusIn(e, triggerOnFocus)}
           onfocusout={(e) => forwardFocusOut(e, triggerOnBlur)}
-          class="inline-flex {className}"
+          class="zavod-tooltip-trigger inline-flex {className}"
         >
           {@render children()}
         </span>
@@ -272,3 +352,12 @@
 {#if !effectiveDisabled}
   <span id={descriptionId} class="sr-only">{accessibleDescription}</span>
 {/if}
+
+<style>
+  .zavod-tooltip-trigger[data-has-disabled-control="true"] {
+    cursor: not-allowed;
+  }
+  .zavod-tooltip-trigger :global(:is(button, input, select, textarea):disabled) {
+    pointer-events: none;
+  }
+</style>
