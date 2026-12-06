@@ -1,7 +1,10 @@
 <script lang="ts">
   import { Popover } from "bits-ui";
   import type { Capabilities } from "../../gen/client.js";
-  import type { ParamEditIssue } from "../../lib/composerSessionParams.svelte.js";
+  import {
+    EMPTY_PARAM_FIELD_STATE,
+    type ParamFieldState,
+  } from "../../lib/composerSessionParams.svelte.js";
   import { getExecutorAccentClass } from "../../lib/executors.js";
   import { getAllowedThinkingLevels } from "../../lib/firstSendState.js";
   import { restoreFocusWithoutTooltip } from "../../lib/focus.js";
@@ -16,9 +19,8 @@
     params: ComposerParamsView;
     disabled?: boolean;
     disabledReason?: string;
-    saving?: boolean;
-    savedNote?: string | null;
-    issue?: ParamEditIssue | null;
+    modelState?: ParamFieldState;
+    thinkingState?: ParamFieldState;
     isPhone?: boolean;
     onSelectHarness?: (harness: string) => void;
     onChange: (
@@ -33,9 +35,8 @@
     params,
     disabled = false,
     disabledReason,
-    saving = false,
-    savedNote = null,
-    issue = null,
+    modelState = EMPTY_PARAM_FIELD_STATE,
+    thinkingState = EMPTY_PARAM_FIELD_STATE,
     isPhone = false,
     onSelectHarness,
     onChange,
@@ -50,16 +51,31 @@
   const modelId = $derived(params.modelId);
   const thinkingLevel = $derived(params.thinkingLevel);
 
-  const errorSummary = $derived(issue?.message ?? null);
-  const failedField = $derived(
-    issue && issue.field !== "permissionMode" ? issue.field : null,
+  const modelIssue = $derived(modelState.issue);
+  const thinkingIssue = $derived(thinkingState.issue);
+  const modelSaving = $derived(modelState.pending !== null);
+  const thinkingSaving = $derived(thinkingState.pending !== null);
+  const anySaving = $derived(modelSaving || thinkingSaving);
+  const errorSummary = $derived(
+    [modelIssue?.message, thinkingIssue?.message]
+      .filter((msg): msg is string => Boolean(msg))
+      .join(" ") || null,
   );
-  const failedAttemptValue = $derived(issue?.attemptedValue ?? null);
-  const failedAttemptUncertain = $derived(issue?.uncertain ?? false);
 
   const models = $derived(activeCapability?.models ?? []);
   const selectedModel = $derived(
     models.find((m) => m.id === modelId) ?? null,
+  );
+  const modelSavedText = $derived.by(() => {
+    const saved = modelState.saved;
+    if (!saved || saved.value !== modelId) return null;
+    const name = models.find((m) => m.id === saved.value)?.displayName ?? saved.value;
+    return `Модель «${name}» сохранена в настройках сессии.`;
+  });
+  const thinkingSavedText = $derived(
+    thinkingState.saved && thinkingState.saved.value === thinkingLevel
+      ? `Глубина «${thinkingState.saved.value}» сохранена в настройках сессии.`
+      : null,
   );
   const thinkingLevels = $derived<readonly string[]>(
     getAllowedThinkingLevels(activeCapability, selectedModel),
@@ -107,11 +123,11 @@
       harnessUnavailable,
   );
   const isDisabled = $derived(
-    disabled || saving || (!hasAnyOptions && !activeCapability && capabilitiesList.length === 0),
+    disabled || (!hasAnyOptions && !activeCapability && capabilitiesList.length === 0),
   );
   const effectiveDisabledReason = $derived(
     disabledReason ??
-      (saving
+      (anySaving
         ? "Сохранение параметров модели…"
         : !activeCapability && capabilitiesList.length === 0 && !harnessUnavailable
           ? "Нет доступных возможностей на выбранной машине"
@@ -157,7 +173,7 @@
   }
 
   function handleClear(field: "modelId" | "thinkingLevel"): void {
-    if (disabled || saving) return;
+    if (disabled || (field === "modelId" ? modelSaving : thinkingSaving)) return;
     void onChange(field, null);
     open = false;
   }
@@ -219,7 +235,7 @@
               {/if}
             {/if}
 
-            {#if saving}
+            {#if anySaving}
               <Icon name="loader-circle" size={12} class="shrink-0 animate-spin text-text-muted" />
             {/if}
           </button>
@@ -273,7 +289,7 @@
                 <button
                   type="button"
                   data-testid="composer-model-clear"
-                  disabled={disabled || saving}
+                  disabled={disabled || modelSaving}
                   onclick={() => handleClear("modelId")}
                   class="inline-flex items-center rounded-md border border-status-warning/45 bg-bg-elevated px-2 py-1 text-[11px] font-medium text-status-warning transition-colors hover:bg-bg-hover disabled:opacity-45 cursor-pointer {isPhone
                     ? 'min-h-[44px] px-3 text-xs'
@@ -285,7 +301,7 @@
                 <button
                   type="button"
                   data-testid="composer-thinking-clear"
-                  disabled={disabled || saving}
+                  disabled={disabled || thinkingSaving}
                   onclick={() => handleClear("thinkingLevel")}
                   class="inline-flex items-center rounded-md border border-status-warning/45 bg-bg-elevated px-2 py-1 text-[11px] font-medium text-status-warning transition-colors hover:bg-bg-hover disabled:opacity-45 cursor-pointer {isPhone
                     ? 'min-h-[44px] px-3 text-xs'
@@ -294,12 +310,6 @@
                   Сбросить глубину рассуждения
                 </button>
               {/if}
-            </div>
-          {/if}
-
-          {#if savedNote}
-            <div class="rounded-md border border-border-subtle bg-bg-surface px-2.5 py-1.5 text-[11px] leading-snug text-text-secondary">
-              {savedNote}
             </div>
           {/if}
 
@@ -351,6 +361,14 @@
               <div class="px-1.5 pb-1 text-[11px] font-medium text-text-muted">
                 Модель
               </div>
+              {#if modelSavedText}
+                <div
+                  data-testid="composer-model-saved-note"
+                  class="mb-1 rounded-md border border-border-subtle bg-bg-surface px-2.5 py-1.5 text-[11px] leading-snug text-text-secondary"
+                >
+                  {modelSavedText}
+                </div>
+              {/if}
               {#if models.length === 0}
                 <div class="rounded-lg bg-bg-surface px-2.5 py-2 text-xs text-text-secondary">
                   Используется модель среды по умолчанию.
@@ -360,18 +378,19 @@
                   {#each models as model (model.id)}
                     {@const active = model.id === modelId}
                     {@const attempted =
-                      failedField === "modelId" && failedAttemptValue === model.id && !active}
+                      modelIssue?.attemptedValue === model.id && !active}
+                    {@const attemptedUncertain = modelIssue?.uncertain ?? false}
                     <button
                       type="button"
                       aria-pressed={active}
-                      disabled={disabled || saving}
+                      disabled={disabled || modelSaving}
                       onclick={() => void handleModelClick(model)}
                       class="flex w-full items-center justify-between gap-2 rounded-lg px-2 py-1.5 text-left text-[13px] transition-colors hover:bg-bg-hover disabled:opacity-45 cursor-pointer {isPhone
                         ? 'min-h-[44px] py-2'
                         : ''} {active
                         ? 'bg-bg-active text-text-primary font-medium'
                         : attempted
-                          ? failedAttemptUncertain
+                          ? attemptedUncertain
                             ? 'border border-status-uncertain/40 bg-status-uncertain-soft/35 text-text-primary'
                             : 'border border-status-danger/35 bg-status-danger-soft/40 text-text-primary'
                           : 'text-text-secondary hover:text-text-primary'}"
@@ -381,11 +400,11 @@
                         <Icon name="check" size={14} class="shrink-0 text-accent" />
                       {:else if attempted}
                         <span
-                          class="shrink-0 text-[10px] {failedAttemptUncertain
+                          class="shrink-0 text-[10px] {attemptedUncertain
                             ? 'text-status-uncertain'
                             : 'text-status-danger'}"
                         >
-                          {failedAttemptUncertain ? "исход неизвестен" : "отклонено"}
+                          {attemptedUncertain ? "исход неизвестен" : "отклонено"}
                         </span>
                       {/if}
                     </button>
@@ -400,24 +419,31 @@
               <div class="px-1.5 pb-1 text-[11px] font-medium text-text-muted">
                 Глубина рассуждения
               </div>
+              {#if thinkingSavedText}
+                <div
+                  data-testid="composer-thinking-saved-note"
+                  class="mb-1 rounded-md border border-border-subtle bg-bg-surface px-2.5 py-1.5 text-[11px] leading-snug text-text-secondary"
+                >
+                  {thinkingSavedText}
+                </div>
+              {/if}
               <div class="flex flex-wrap gap-1">
                 {#each thinkingLevels as level (level)}
                   {@const active = level === thinkingLevel}
                   {@const attempted =
-                    failedField === "thinkingLevel" &&
-                    failedAttemptValue === level &&
-                    !active}
+                    thinkingIssue?.attemptedValue === level && !active}
+                  {@const attemptedUncertain = thinkingIssue?.uncertain ?? false}
                   <button
                     type="button"
                     aria-pressed={active}
-                    disabled={disabled || saving}
+                    disabled={disabled || thinkingSaving}
                     onclick={() => void handleThinkingClick(level)}
                     class="rounded-lg border px-2.5 py-1 text-xs transition-colors cursor-pointer disabled:opacity-45 {isPhone
                       ? 'min-h-[44px] px-3'
                       : ''} {active
                       ? 'border-border-strong bg-bg-active text-text-primary font-medium'
                       : attempted
-                        ? failedAttemptUncertain
+                        ? attemptedUncertain
                           ? 'border-status-uncertain/45 bg-status-uncertain-soft/35 text-text-primary'
                           : 'border-status-danger/45 bg-status-danger-soft/40 text-text-primary'
                         : 'border-border-subtle bg-bg-surface text-text-secondary hover:bg-bg-hover hover:text-text-primary'}"

@@ -1,15 +1,74 @@
-import type { Capabilities } from "../gen/client.js";
+import type { Capabilities, Session } from "../gen/client.js";
 import type { SessionStore } from "../stores/session.svelte.js";
 import { ApiError } from "./api.js";
 import { getAllowedThinkingLevels } from "./firstSendState.js";
+import { sessionAddressKey } from "./sessionList.js";
+import type { SessionRoute } from "./sessionRoute.js";
 
 export type ParamEditField = "modelId" | "thinkingLevel" | "permissionMode";
+
+export const PARAM_EDIT_FIELDS: readonly ParamEditField[] = [
+  "permissionMode",
+  "modelId",
+  "thinkingLevel",
+];
+
+export type SessionParamTarget = Readonly<SessionRoute>;
+export type SessionParamValues = Pick<
+  Session,
+  "modelId" | "thinkingLevel" | "permissionMode"
+>;
+
+export interface ParamPatchContext {
+  readonly canWrite: boolean;
+  readonly capabilities: Capabilities | undefined;
+  readonly currentModelId: string | null;
+}
 
 export interface ParamEditIssue {
   readonly field: ParamEditField;
   readonly attemptedValue: string;
   readonly uncertain: boolean;
   readonly message: string;
+}
+
+export interface PendingParamEdit {
+  readonly id: symbol;
+  readonly value: string;
+}
+
+export interface SavedParamConfirmation {
+  readonly value: string;
+  readonly nodeEpoch: string | null;
+  readonly observed: boolean;
+}
+
+export interface ParamFieldState {
+  readonly pending: PendingParamEdit | null;
+  readonly saved: SavedParamConfirmation | null;
+  readonly issue: ParamEditIssue | null;
+}
+
+export type SessionParamEntry = Readonly<Record<ParamEditField, ParamFieldState>>;
+
+export const EMPTY_PARAM_FIELD_STATE: ParamFieldState = Object.freeze({
+  pending: null,
+  saved: null,
+  issue: null,
+});
+
+export const EMPTY_SESSION_PARAM_ENTRY: SessionParamEntry = Object.freeze({
+  permissionMode: EMPTY_PARAM_FIELD_STATE,
+  modelId: EMPTY_PARAM_FIELD_STATE,
+  thinkingLevel: EMPTY_PARAM_FIELD_STATE,
+});
+
+function isFieldEmpty(state: ParamFieldState): boolean {
+  return state.pending === null && state.saved === null && state.issue === null;
+}
+
+function isEntryEmpty(entry: SessionParamEntry): boolean {
+  return PARAM_EDIT_FIELDS.every((field) => isFieldEmpty(entry[field]));
 }
 
 /**
@@ -72,67 +131,169 @@ export function getFailedEditRetryUnavailableReason(
 }
 
 /**
- * Stateful controller for patching session-level parameters (model, thinking
- * level, permission mode) from the composer while isolating stale responses
- * across session switches and preserving failed/uncertain edit alerts.
+ * Stateful controller for patching active-session parameters (model, thinking
+ * level, permission mode) addressed strictly by (nodeId, sessionId, field).
+ * Uses in-flight pending-edit identity instead of unbounded generation/seq maps
+ * and never mutates authoritative session state directly.
  */
 export class SessionParamController {
-  saving = $state(false);
-  savedNote = $state<string | null>(null);
-  failedEdit = $state<ParamEditIssue | null>(null);
+  entries = $state.raw<Record<string, SessionParamEntry>>({});
 
-  private requestSeq = 0;
-
-  get accessIssue(): ParamEditIssue | null {
-    return this.failedEdit?.field === "permissionMode" ? this.failedEdit : null;
+  getEntry(target: SessionParamTarget | null): SessionParamEntry {
+    if (!target) return EMPTY_SESSION_PARAM_ENTRY;
+    return (
+      this.entries[sessionAddressKey(target.nodeId, target.sessionId)] ??
+      EMPTY_SESSION_PARAM_ENTRY
+    );
   }
 
-  get modelIssue(): ParamEditIssue | null {
-    return this.failedEdit && this.failedEdit.field !== "permissionMode"
-      ? this.failedEdit
-      : null;
+  clearSessions(nodeId: string, removedIds: readonly string[]): void {
+    if (removedIds.length === 0) return;
+    let changed = false;
+    const next = { ...this.entries };
+    for (const sessionId of removedIds) {
+      const key = sessionAddressKey(nodeId, sessionId);
+      if (key in next) {
+        delete next[key];
+        changed = true;
+      }
+    }
+    if (changed) {
+      this.entries = next;
+    }
   }
 
-  reset(): void {
-    this.requestSeq += 1;
-    this.saving = false;
-    this.savedNote = null;
-    this.failedEdit = null;
+  clearSavedConfirmations(target: SessionParamTarget): void {
+    const key = sessionAddressKey(target.nodeId, target.sessionId);
+    const entry = this.entries[key];
+    if (!entry) return;
+    let changed = false;
+    const nextEntry: Record<ParamEditField, ParamFieldState> = { ...entry };
+    for (const field of PARAM_EDIT_FIELDS) {
+      const state = entry[field];
+      if (state.pending === null && state.saved !== null) {
+        nextEntry[field] = { ...state, saved: null };
+        changed = true;
+      }
+    }
+    if (changed) {
+      this.commitEntry(key, nextEntry);
+    }
   }
 
-  dismissFailedEdit(): void {
-    this.failedEdit = null;
+  dismissFailedEdit(target: SessionParamTarget, field: ParamEditField): void {
+    const key = sessionAddressKey(target.nodeId, target.sessionId);
+    if (this.entries[key]?.[field].issue === null || !this.entries[key]) return;
+    this.setField(key, field, { issue: null });
+  }
+
+  /**
+   * Reconciles per-field issues and PATCH confirmations against an authoritative
+   * ordered WS session update or snapshot without touching in-flight edits or
+   * comparing sequence numbers across epochs or unrelated events.
+   */
+  reconcileWithSession(
+    target: SessionParamTarget,
+    session: SessionParamValues,
+    nodeEpoch: string | null = null,
+    opts?: { readonly fromSnapshot?: boolean },
+  ): void {
+    const key = sessionAddressKey(target.nodeId, target.sessionId);
+    const entry = this.entries[key];
+    if (!entry) return;
+
+    const fromSnapshot = opts?.fromSnapshot ?? false;
+    let changed = false;
+    const nextEntry: Record<ParamEditField, ParamFieldState> = { ...entry };
+
+    for (const field of PARAM_EDIT_FIELDS) {
+      const state = entry[field];
+      if (state.pending !== null) continue;
+      const authoritativeValue = session[field] ?? null;
+      let nextState = state;
+
+      if (state.issue !== null && authoritativeValue === state.issue.attemptedValue) {
+        nextState = { ...nextState, issue: null };
+      }
+
+      const saved = nextState.saved;
+      if (saved !== null) {
+        if (authoritativeValue === saved.value) {
+          if (!saved.observed || saved.nodeEpoch !== nodeEpoch) {
+            nextState = {
+              ...nextState,
+              saved: { value: saved.value, nodeEpoch, observed: true },
+            };
+          }
+        } else if (
+          saved.observed ||
+          fromSnapshot ||
+          (saved.nodeEpoch !== null && nodeEpoch !== null && saved.nodeEpoch !== nodeEpoch)
+        ) {
+          nextState = { ...nextState, saved: null };
+        }
+      }
+
+      if (nextState !== state) {
+        nextEntry[field] = nextState;
+        changed = true;
+      }
+    }
+
+    if (changed) {
+      this.commitEntry(key, nextEntry);
+    }
   }
 
   async patch(
     sessionStore: SessionStore,
-    canWrite: boolean,
+    target: SessionParamTarget,
     field: ParamEditField,
     value: string,
-    capabilities: Capabilities | undefined,
-    currentModelId: string | null = sessionStore.session?.modelId ?? null,
+    ctx: ParamPatchContext,
   ): Promise<boolean> {
-    if (!canWrite || this.saving) return false;
+    if (!ctx.canWrite || this.getEntry(target)[field].pending !== null) {
+      return false;
+    }
+    const key = sessionAddressKey(target.nodeId, target.sessionId);
     if (
-      getSessionParamUnavailableReason(field, value, capabilities, currentModelId) !== null
+      getSessionParamUnavailableReason(field, value, ctx.capabilities, ctx.currentModelId) !==
+      null
     ) {
       return false;
     }
-    const seq = ++this.requestSeq;
-    const patchBody: Partial<Record<ParamEditField, string>> = { [field]: value };
-    this.saving = true;
-    this.savedNote = null;
+
+    const pending: PendingParamEdit = { id: Symbol(), value };
+    this.setField(key, field, { pending, saved: null });
+
+    const isCurrent = () => this.entries[key]?.[field].pending?.id === pending.id;
+
     try {
-      const updated = await sessionStore.patchSession(patchBody);
-      if (seq !== this.requestSeq) return false;
-      if (updated) {
-        this.failedEdit = null;
-        this.savedNote = "Сохранено в настройках сессии.";
-        return true;
+      const updated = await sessionStore.patchSessionFor(target.nodeId, target.sessionId, {
+        [field]: value,
+      });
+      if (!isCurrent()) return false;
+      if (!updated) {
+        this.setField(key, field, { pending: null });
+        return false;
       }
-      return false;
+      const activeSession =
+        sessionStore.activeNodeId === target.nodeId &&
+        sessionStore.activeSessionId === target.sessionId
+          ? sessionStore.session
+          : null;
+      const nodeEpoch =
+        sessionStore.getCursor(target.nodeId, target.sessionId)?.nodeEpoch ?? null;
+      const observed =
+        activeSession !== null && (activeSession[field] ?? null) === value;
+      this.setField(key, field, {
+        pending: null,
+        issue: null,
+        saved: { value, nodeEpoch, observed },
+      });
+      return true;
     } catch (err) {
-      if (seq !== this.requestSeq) return false;
+      if (!isCurrent()) return false;
       const uncertain =
         !(err instanceof ApiError) ||
         err.isUncertain ||
@@ -147,30 +308,61 @@ export class SessionParamController {
         : err instanceof ApiError && err.message.trim()
           ? err.message
           : "Узел отклонил изменение параметра.";
-      this.failedEdit = { field, attemptedValue: value, uncertain, message };
+      const activeSession =
+        sessionStore.activeNodeId === target.nodeId &&
+        sessionStore.activeSessionId === target.sessionId
+          ? sessionStore.session
+          : null;
+      const alreadyConfirmed =
+        activeSession !== null && (activeSession[field] ?? null) === value;
+      this.setField(key, field, {
+        pending: null,
+        issue: alreadyConfirmed
+          ? null
+          : { field, attemptedValue: value, uncertain, message },
+      });
       return false;
     } finally {
-      if (seq === this.requestSeq) {
-        this.saving = false;
+      if (isCurrent()) {
+        this.setField(key, field, { pending: null });
       }
     }
   }
 
   retryFailed(
     sessionStore: SessionStore,
-    canWrite: boolean,
-    capabilities: Capabilities | undefined,
-    currentModelId: string | null = sessionStore.session?.modelId ?? null,
+    target: SessionParamTarget,
+    field: ParamEditField,
+    ctx: ParamPatchContext,
   ): Promise<boolean> {
-    const failed = this.failedEdit;
-    if (!failed) return Promise.resolve(false);
-    return this.patch(
-      sessionStore,
-      canWrite,
-      failed.field,
-      failed.attemptedValue,
-      capabilities,
-      currentModelId,
-    );
+    const issue = this.getEntry(target)[field].issue;
+    if (!issue) return Promise.resolve(false);
+    return this.patch(sessionStore, target, field, issue.attemptedValue, ctx);
+  }
+
+  private setField(
+    key: string,
+    field: ParamEditField,
+    patch: Partial<ParamFieldState>,
+  ): void {
+    const current = this.entries[key] ?? EMPTY_SESSION_PARAM_ENTRY;
+    this.commitEntry(key, {
+      ...current,
+      [field]: {
+        ...current[field],
+        ...patch,
+      },
+    });
+  }
+
+  private commitEntry(key: string, entry: SessionParamEntry): void {
+    if (isEntryEmpty(entry)) {
+      if (!(key in this.entries)) return;
+      const next = { ...this.entries };
+      delete next[key];
+      this.entries = next;
+      return;
+    }
+    this.entries = { ...this.entries, [key]: entry };
   }
 }

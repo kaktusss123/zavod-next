@@ -102,6 +102,7 @@ export class SessionStore {
 
   selectedSubagentStreamId = $state<string | null>(null);
   workspaceRevision = $state(0);
+  snapshotRevision = $state(0);
 
   private readonly transport: SessionTransport;
   private readonly api?: ZavodApi;
@@ -292,6 +293,7 @@ export class SessionStore {
         this.loading = false;
         this.resyncing = false;
         this.subscriptionError = null;
+        this.snapshotRevision += 1;
         if (shouldBumpWorkspace) {
           this.workspaceRevision += 1;
         }
@@ -416,6 +418,7 @@ export class SessionStore {
       this.loading = false;
       this.resyncing = false;
       this.subscriptionError = null;
+      this.snapshotRevision += 1;
       if (shouldBumpWorkspace) {
         this.workspaceRevision += 1;
       }
@@ -505,6 +508,20 @@ export class SessionStore {
     return this.runActiveRequest((api, nodeId, sessionId) =>
       api.patchSession(nodeId, sessionId, patch),
     );
+  }
+
+  /**
+   * Sends a session PATCH addressed to an explicit (nodeId, sessionId) without
+   * dropping the outcome when the active view changes. Authoritative session
+   * state still comes exclusively from ordered WS frames.
+   */
+  patchSessionFor(
+    nodeId: string,
+    sessionId: string,
+    patch: Schemas["PatchSessionRequest"],
+  ): Promise<Session | null> {
+    if (!this.api) return Promise.resolve(null);
+    return this.api.patchSession(nodeId, sessionId, patch);
   }
 
   async deleteActiveSession(): Promise<boolean> {
@@ -620,6 +637,7 @@ export class SessionStore {
     this.subscriptionError = null;
     this.selectedSubagentStreamId = null;
     this.workspaceRevision = 0;
+    this.snapshotRevision = 0;
   }
 
   private applyEventPayload(ev: StreamEvent): void {

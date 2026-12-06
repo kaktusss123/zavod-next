@@ -5,6 +5,7 @@ import {
   type ValidatedSubmitInputResponse,
   type ZavodApi,
 } from "../lib/api.js";
+import { SessionParamController } from "../lib/composerSessionParams.svelte.js";
 import {
   createUploadingItem,
   executeSessionFileUpload,
@@ -160,6 +161,7 @@ function normalizeError(err: unknown): {
 export class ComposerStore {
   sessionDrafts = $state<Record<string, SessionDraft>>({});
   dialogDrafts = $state<Record<string, DialogDraft>>({});
+  readonly sessionParams = new SessionParamController();
 
   private readonly api: ZavodApi;
   private readonly generateId: () => string;
@@ -222,6 +224,7 @@ export class ComposerStore {
 
   clearSessions(nodeId: string, removedIds: readonly string[]): void {
     if (removedIds.length === 0) return;
+    this.sessionParams.clearSessions(nodeId, removedIds);
     let draftsChanged = false;
     const nextDrafts = { ...this.sessionDrafts };
     let dialogsChanged = false;

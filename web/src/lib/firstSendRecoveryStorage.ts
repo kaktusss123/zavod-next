@@ -1,5 +1,4 @@
 export const FIRST_SEND_RECOVERY_STORAGE_KEY = "zavod.firstSendRecovery.v1";
-const FIRST_SEND_STORAGE_PROBE_KEY = "zavod.firstSendRecovery.probe";
 
 const UNSAFE_ID_CHARS_RE = /[\s/\\?#%\p{Cc}]/u;
 const URL_SCHEME_RE = /^[a-zA-Z][a-zA-Z0-9+.-]*:/;
@@ -44,8 +43,14 @@ export interface FirstSendRecoveryRecord {
 
 export type ReadRecoveryResult =
   | { readonly kind: "empty" }
-  | { readonly kind: "corrupted" }
+  | { readonly kind: "corrupted"; readonly cleared: boolean }
+  | { readonly kind: "unreadable" }
   | { readonly kind: "ok"; readonly record: FirstSendRecoveryRecord };
+
+export type StorageAccessResult =
+  | { readonly kind: "ok"; readonly storage: KeyValueStorage }
+  | { readonly kind: "unavailable" }
+  | { readonly kind: "error" };
 
 const VALID_UPLOAD_STATES: ReadonlySet<string> =
   new Set<FirstSendPersistedUploadState>([
@@ -57,7 +62,7 @@ const VALID_UPLOAD_STATES: ReadonlySet<string> =
     "removed",
   ]);
 
-export function getDefaultSessionStorage(): KeyValueStorage | null {
+export function resolveDefaultSessionStorage(): StorageAccessResult {
   try {
     const candidate = globalThis.sessionStorage;
     if (
@@ -66,25 +71,20 @@ export function getDefaultSessionStorage(): KeyValueStorage | null {
       typeof candidate.setItem === "function" &&
       typeof candidate.removeItem === "function"
     ) {
-      return candidate;
+      return { kind: "ok", storage: candidate };
     }
-    return null;
+    return { kind: "unavailable" };
   } catch {
-    return null;
+    return { kind: "error" };
   }
 }
 
-export function probeStorageAvailability(
-  storage: KeyValueStorage | null,
-): boolean {
-  if (!storage) return false;
-  try {
-    storage.setItem(FIRST_SEND_STORAGE_PROBE_KEY, "1");
-    storage.removeItem(FIRST_SEND_STORAGE_PROBE_KEY);
-    return true;
-  } catch {
-    return false;
-  }
+export function resolveStorage(
+  customStorage: KeyValueStorage | null | undefined,
+): StorageAccessResult {
+  if (customStorage === undefined) return resolveDefaultSessionStorage();
+  if (customStorage === null) return { kind: "unavailable" };
+  return { kind: "ok", storage: customStorage };
 }
 
 /**
@@ -191,18 +191,17 @@ export function parseFirstSendRecoveryRecord(
 export function readFirstSendRecoveryRecord(
   storage: KeyValueStorage | null,
 ): ReadRecoveryResult {
-  if (!storage) return { kind: "empty" };
+  if (!storage) return { kind: "unreadable" };
   let raw: string | null;
   try {
     raw = storage.getItem(FIRST_SEND_RECOVERY_STORAGE_KEY);
   } catch {
-    return { kind: "empty" };
+    return { kind: "unreadable" };
   }
   if (raw === null || raw.trim() === "") return { kind: "empty" };
   const record = parseFirstSendRecoveryRecord(raw);
   if (!record) {
-    clearFirstSendRecoveryRecord(storage);
-    return { kind: "corrupted" };
+    return { kind: "corrupted", cleared: clearFirstSendRecoveryRecord(storage) };
   }
   return { kind: "ok", record };
 }
@@ -270,6 +269,12 @@ export function clearFirstSendRecoveryRecord(
     storage.removeItem(FIRST_SEND_RECOVERY_STORAGE_KEY);
     return true;
   } catch {
-    return false;
+    // Fallback: neutralize our own completed/discarded/corrupted key with an empty string.
+    try {
+      storage.setItem(FIRST_SEND_RECOVERY_STORAGE_KEY, "");
+      return true;
+    } catch {
+      return false;
+    }
   }
 }

@@ -1501,7 +1501,7 @@ describe("FirstSendStore: reload recovery, legacy nodes, and late-result fencing
     expect(store.attempt?.issue?.conflictReason).toBeUndefined();
   });
 
-  it("clears stale recovery record on QuotaExceededError during createConflict write without touching foreign keys, and warns on complete denial", async () => {
+  it("clears stale recovery record on QuotaExceededError during createConflict write (remove and empty-string fallback) and warns on complete denial", async () => {
     const base = createMemoryStorage();
     base.setItem("foreign.key", "keep-me");
     let failConflictWrite = false;
@@ -1525,10 +1525,13 @@ describe("FirstSendStore: reload recovery, legacy nodes, and late-result fencing
     const getCreationReceipt = vi
       .fn<ZavodApi["getCreationReceipt"]>()
       .mockResolvedValue({ sessionId: "sess-foreign" });
-    const createSession = vi.fn<ZavodApi["createSession"]>().mockRejectedValueOnce(
-      new ApiError(409, "conflict", "different body", { reason: "idempotency_key_conflict" }),
-    );
-    const { store } = createStore({ api: { createSession, getCreationReceipt }, storage });
+    const makeConflictCreate = () =>
+      vi.fn<ZavodApi["createSession"]>().mockRejectedValueOnce(
+        new ApiError(409, "conflict", "different body", { reason: "idempotency_key_conflict" }),
+      );
+
+    // 1. QuotaExceededError on createConflict write -> removeItem clears stale record cleanly.
+    const { store } = createStore({ api: { createSession: makeConflictCreate(), getCreationReceipt }, storage });
     store.setNodeId("work-mac");
     store.setText("Private draft");
     failConflictWrite = true;
@@ -1541,37 +1544,54 @@ describe("FirstSendStore: reload recovery, legacy nodes, and late-result fencing
     expect(reloaded.attempt).toBeNull();
     expect(getCreationReceipt).not.toHaveBeenCalled();
 
-    // Complete storage denial (both setItem and removeItem throw) keeps explicit stale-data warning.
-    failConflictWrite = false;
+    // 2. removeItem also throws, but empty-string fallback succeeds -> neutralizes stale record safely.
+    failRemove = true;
+    const { store: fallbackStore } = createStore({
+      api: { createSession: makeConflictCreate(), getCreationReceipt },
+      storage,
+    });
+    fallbackStore.setNodeId("work-mac");
+    fallbackStore.setText("Private draft");
+
+    expect((await fallbackStore.submit()).kind).toBe("needs_action");
+    expect(base.getItem(FIRST_SEND_RECOVERY_STORAGE_KEY)).toBe("");
+    expect(base.getItem("foreign.key")).toBe("keep-me");
+    expect(fallbackStore.storageState.kind).toBe("write_failed");
+    expect(createStore({ api: { getCreationReceipt }, storage }).store.attempt).toBeNull();
+    expect(getCreationReceipt).not.toHaveBeenCalled();
+
+    // 3. Complete denial (removeItem throws AND both createConflict and empty-string writes throw) -> original key stays and warns.
     const deniedBase = createMemoryStorage();
     const deniedStorage: KeyValueStorage = {
       getItem: (key) => deniedBase.getItem(key),
       setItem: (key, value) => {
-        if (key === FIRST_SEND_RECOVERY_STORAGE_KEY && value.includes('"createConflict"')) {
+        if (
+          key === FIRST_SEND_RECOVERY_STORAGE_KEY &&
+          (value.includes('"createConflict"') || value === "")
+        ) {
           throw new DOMException("Quota exceeded", "QuotaExceededError");
         }
         deniedBase.setItem(key, value);
       },
       removeItem: (key) => {
-        if (failRemove && key === FIRST_SEND_RECOVERY_STORAGE_KEY) {
+        if (key === FIRST_SEND_RECOVERY_STORAGE_KEY) {
           throw new DOMException("Denied", "SecurityError");
         }
         deniedBase.removeItem(key);
       },
     };
     const { store: deniedStore } = createStore({
-      api: {
-        createSession: vi.fn<ZavodApi["createSession"]>().mockRejectedValueOnce(
-          new ApiError(409, "conflict", "different body", { reason: "idempotency_key_conflict" }),
-        ),
-      },
+      api: { createSession: makeConflictCreate() },
       storage: deniedStorage,
     });
     deniedStore.setNodeId("work-mac");
     deniedStore.setText("Private draft");
-    failRemove = true;
 
     expect((await deniedStore.submit()).kind).toBe("needs_action");
+    expect(deniedBase.getItem(FIRST_SEND_RECOVERY_STORAGE_KEY)).toContain(
+      deniedStore.attempt!.createCommandId,
+    );
+    expect(deniedStore.storageState.kind).toBe("stale_cleanup");
     expect(deniedStore.storageRiskAcknowledged).toBe(false);
     expect(deniedStore.storageWarning).toContain("устаревшие данные");
   });
@@ -1649,5 +1669,447 @@ describe("FirstSendStore: reload recovery, legacy nodes, and late-result fencing
     lockedStore.setPermissionMode(null);
     expect(lockedStore.draft).toBe(draftBefore);
     expect(lockedStorage.getItem(FIRST_SEND_RECOVERY_STORAGE_KEY)).toBe(rawBefore);
+  });
+
+  it("hydrates readable recovery receipts without false warning on quota, keeps last useful key on write failure, and clears cleanly on full recovery", async () => {
+    // Successful reconcile + removeItem under quota must leave NO false storage warning.
+    const deliveredBacking = seedRecoveryStorage({
+      createCommandId: "cmd-delivered-quota",
+      sessionId: "sess-del",
+      inputCommandId: "in-del",
+    });
+    const deliveredQuotaStorage: KeyValueStorage = {
+      getItem: (key) => deliveredBacking.getItem(key),
+      setItem: () => {
+        throw new Error("QuotaExceededError");
+      },
+      removeItem: (key) => deliveredBacking.removeItem(key),
+    };
+    const { store: deliveredStore } = createStore({
+      api: {
+        getInputReceipt: vi.fn<ZavodApi["getInputReceipt"]>().mockResolvedValueOnce({
+          sessionId: "sess-del",
+          deliveryAttemptId: "del-1",
+          deliveryState: "delivered",
+        }),
+      },
+      storage: deliveredQuotaStorage,
+    });
+    expect(deliveredStore.storageWarning).toBeNull();
+    expect((await deliveredStore.reconcile()).kind).toBe("completed");
+    expect(deliveredStore.storageWarning).toBeNull();
+    expect(deliveredBacking.getItem(FIRST_SEND_RECOVERY_STORAGE_KEY)).toBeNull();
+
+    // Reconcile resolving sessionId when setItem fails keeps last useful key and surfaces persisted_write_failed.
+    const backing = seedRecoveryStorage({
+      createCommandId: "cmd-quota-1",
+      sessionId: null,
+      inputCommandId: null,
+    });
+    let failWrites = true;
+    const quotaStorage: KeyValueStorage = {
+      getItem: (key) => backing.getItem(key),
+      setItem: (key, value) => {
+        if (failWrites) throw new Error("QuotaExceededError");
+        backing.setItem(key, value);
+      },
+      removeItem: (key) => backing.removeItem(key),
+    };
+    const createSession = mockCreateSession("sess-dup");
+    const getCreationReceipt = vi.fn<ZavodApi["getCreationReceipt"]>(async (_n, cmdId) => {
+      expect(cmdId).toBe("cmd-quota-1");
+      return { sessionId: "sess-existing" };
+    });
+
+    const { store } = createStore({
+      api: { createSession, getCreationReceipt },
+      storage: quotaStorage,
+    });
+    expect(store.attempt?.createCommandId).toBe("cmd-quota-1");
+    expect(store.storageWarning).toBeNull();
+
+    expect((await store.reconcile()).kind).toBe("needs_action");
+    expect(store.attempt?.sessionId).toBe("sess-existing");
+    expect(store.storageState.kind).toBe("persisted_write_failed");
+    expect(store.storageCanAcknowledge).toBe(false);
+    expect(backing.getItem(FIRST_SEND_RECOVERY_STORAGE_KEY)).toContain("cmd-quota-1");
+
+    failWrites = false;
+    expect(store.retryStorageCheck()).toBe(true);
+    expect(store.storageAvailable).toBe(true);
+    expect(store.storageWarning).toBeNull();
+    expect(backing.getItem(FIRST_SEND_RECOVERY_STORAGE_KEY)).toContain("sess-existing");
+  });
+
+  it("blocks new input and upload keys when setItem fails after a record is already persisted, including after temporary access return", async () => {
+    const backing = createMemoryStorage();
+    const createSession = vi.fn<ZavodApi["createSession"]>(async (_n, key) => ({
+      commandId: key,
+      created: true,
+      session: makeSession("sess-1"),
+    }));
+    const putSessionUpload = mockPutUpload();
+    const submitInput = mockSubmitInput();
+
+    // Fail setItem immediately after sess-1 is persisted -> blocks upload and new input key even if acknowledge is called.
+    let quotaBlocked = false;
+    let tripQuotaOnSessionPersist = true;
+    const stepFailingStorage: KeyValueStorage = {
+      getItem: (key) => backing.getItem(key),
+      setItem: (key, value) => {
+        if (quotaBlocked) throw new Error("QuotaExceededError");
+        backing.setItem(key, value);
+        if (tripQuotaOnSessionPersist && value.includes('"sessionId":"sess-1"')) {
+          quotaBlocked = true;
+        }
+      },
+      removeItem: (key) => backing.removeItem(key),
+    };
+    const { store } = createStore({
+      api: { createSession, putSessionUpload, submitInput },
+      storage: stepFailingStorage,
+    });
+    store.setNodeId("work-mac");
+    store.setText("Send once");
+    store.addFiles([makeFile("abc", "doc.txt")]);
+
+    expect(await store.submit()).toMatchObject({ kind: "needs_action", storageBlocked: true });
+    expect(createSession).toHaveBeenCalledTimes(1);
+    expect(putSessionUpload).not.toHaveBeenCalled();
+    expect(submitInput).not.toHaveBeenCalled();
+    expect(store.storageState.kind).toBe("persisted_write_failed");
+    expect(store.storageCanAcknowledge).toBe(false);
+    expect(backing.getItem(FIRST_SEND_RECOVERY_STORAGE_KEY)).toContain("sess-1");
+
+    // Acknowledge must NOT bypass persistence for a persisted attempt, and reconcile remains available.
+    store.acknowledgeStorageUnavailable();
+    expect(store.storageRiskAcknowledged).toBe(false);
+    expect(store.canReconcile).toBe(true);
+    expect(await store.continueAttempt()).toMatchObject({ kind: "needs_action", storageBlocked: true });
+    expect(putSessionUpload).not.toHaveBeenCalled();
+    expect(submitInput).not.toHaveBeenCalled();
+
+    // Removing the file still blocks new inputCommandId while quota is failing.
+    expect(store.removeFile(store.files[0].attachmentId)).toBe(true);
+    expect(await store.continueAttempt()).toMatchObject({ kind: "needs_action", storageBlocked: true });
+    expect(submitInput).not.toHaveBeenCalled();
+
+    // Freeing quota and retrying allows continuation with persisted inputCommandId.
+    tripQuotaOnSessionPersist = false;
+    quotaBlocked = false;
+    expect(store.retryStorageCheck()).toBe(true);
+    expect(store.storageAvailable).toBe(true);
+    expect((await store.continueAttempt()).kind).toBe("completed");
+    expect(submitInput).toHaveBeenCalledTimes(1);
+
+    // Temporary access return after prior ack: once create saves a record, later input write failure MUST block.
+    backing.data.clear();
+    let failTempWrites = true;
+    const tempSubmit = mockSubmitInput();
+    const { store: tempStore } = createStore({
+      api: {
+        createSession: vi.fn<ZavodApi["createSession"]>(async (_n, key) => {
+          failTempWrites = false; // storage temporarily recovers when saving sessionId
+          return { commandId: key, created: true, session: makeSession("sess-temp") };
+        }),
+        submitInput: tempSubmit,
+      },
+      storage: {
+        getItem: (key) => backing.getItem(key),
+        setItem: (key, value) => {
+          if (failTempWrites) throw new Error("QuotaExceededError");
+          backing.setItem(key, value);
+          if (value.includes("sess-temp")) failTempWrites = true; // fails again before inputCommandId
+        },
+        removeItem: (key) => backing.removeItem(key),
+      },
+    });
+    tempStore.setNodeId("work-mac");
+    tempStore.setText("Temp return");
+    expect(await tempStore.submit()).toMatchObject({ kind: "needs_action", storageBlocked: true });
+    tempStore.acknowledgeStorageUnavailable();
+    expect(await tempStore.submit()).toMatchObject({ kind: "needs_action", storageBlocked: true });
+    expect(tempSubmit).not.toHaveBeenCalled();
+    expect(tempStore.storageState.kind).toBe("persisted_write_failed");
+    expect(tempStore.storageRiskAcknowledged).toBe(false);
+  });
+
+  it("stops on draft_conflict without losing local files or text when read recovers, across retry and submit", async () => {
+    const backing = seedRecoveryStorage({
+      nodeId: "node-other",
+      createCommandId: "cmd-old-1",
+      sessionId: "sess-old",
+      uploads: [],
+      inputCommandId: "in-old-1",
+    });
+    let failRead = true;
+    const storage: KeyValueStorage = {
+      getItem: (key) => {
+        if (failRead) throw new Error("ReadDenied");
+        return backing.getItem(key);
+      },
+      setItem: (key, value) => backing.setItem(key, value),
+      removeItem: (key) => backing.removeItem(key),
+    };
+    const createSession = mockCreateSession("sess-new");
+    const nodes = {
+      "work-mac": makeNode("work-mac"),
+      "node-other": makeNode("node-other"),
+    };
+
+    const { store } = createStore({ api: { createSession }, nodes, storage });
+    store.setNodeId("work-mac");
+    store.setText("Brand new prompt");
+    store.addFiles([makeFile("local-bytes", "local.txt")]);
+
+    // Read recovers while user has new text + file on another node -> retryStorageCheck stops at draft_conflict.
+    failRead = false;
+    expect(store.retryStorageCheck()).toBe(false);
+    expect(store.storageState.kind).toBe("draft_conflict");
+    expect(store.storageWarning).toContain("node-other");
+    expect(store.attempt).toBeNull();
+    expect(store.draft.text).toBe("Brand new prompt");
+    expect(store.files).toHaveLength(1);
+    expect(store.files[0].file?.name).toBe("local.txt");
+
+    // submit() also stops without creating a new session or losing local materials.
+    expect(await store.submit()).toMatchObject({ kind: "needs_action", storageBlocked: true });
+    expect(createSession).not.toHaveBeenCalled();
+    expect(store.files).toHaveLength(1);
+
+    // Explicit restore switches to old attempt and preserves typed text (not auto-sent).
+    expect(store.restorePendingRecoveredAttempt()).toBe(true);
+    expect(store.attempt?.createCommandId).toBe("cmd-old-1");
+    expect(store.attempt?.nodeId).toBe("node-other");
+    expect(store.draft.text).toBe("Brand new prompt");
+    expect(store.storageAvailable).toBe(true);
+
+    // Same recovery on submit() after user had already acknowledged read_failed: still stops at draft_conflict, and discard keeps new draft+file.
+    failRead = true;
+    const { store: submitStore } = createStore({ api: { createSession, submitInput: mockSubmitInput() }, nodes, storage });
+    submitStore.setNodeId("work-mac");
+    submitStore.setText("Keep this draft");
+    submitStore.addFiles([makeFile("abc", "keep.txt")]);
+    submitStore.acknowledgeStorageUnavailable();
+
+    failRead = false;
+    expect(await submitStore.submit()).toMatchObject({ kind: "needs_action", storageBlocked: true });
+    expect(submitStore.storageState.kind).toBe("draft_conflict");
+    expect(createSession).not.toHaveBeenCalled();
+    expect(submitStore.files).toHaveLength(1);
+
+    expect(submitStore.discardPendingRecoveredAttempt()).toBe(true);
+    expect(submitStore.storageAvailable).toBe(true);
+    expect(submitStore.draft.text).toBe("Keep this draft");
+    expect(submitStore.files).toHaveLength(1);
+    expect(backing.getItem(FIRST_SEND_RECOVERY_STORAGE_KEY)).toBeNull();
+  });
+
+  it("uses empty-string fallback when only removeItem fails, and retries stale cleanup without resurrecting abandoned attempt", async () => {
+    const backing = seedRecoveryStorage({
+      createCommandId: "cmd-clean-1",
+      sessionId: "sess-clean",
+      inputCommandId: null,
+    });
+    backing.setItem("foreign.key", "untouched");
+    let failDelete = true;
+    let failWrite = false;
+    const storage: KeyValueStorage = {
+      getItem: (key) => backing.getItem(key),
+      setItem: (key, value) => {
+        if (failWrite) throw new Error("QuotaExceededError");
+        backing.setItem(key, value);
+      },
+      removeItem: (key) => {
+        if (failDelete) throw new Error("DeleteDenied");
+        backing.removeItem(key);
+      },
+    };
+
+    // Only removeItem fails -> fallback overwrites our key with "" cleanly without warning.
+    const { store } = createStore({ storage });
+    expect(store.abandonAttempt()).toBe(true);
+    expect(store.storageAvailable).toBe(true);
+    expect(store.storageWarning).toBeNull();
+    expect(backing.getItem(FIRST_SEND_RECOVERY_STORAGE_KEY)).toBe("");
+    expect(backing.getItem("foreign.key")).toBe("untouched");
+
+    // Both removeItem and setItem fail -> enters stale_cleanup; retryStorageCheck retries cleanup without resurrecting attempt.
+    backing.setItem(
+      FIRST_SEND_RECOVERY_STORAGE_KEY,
+      JSON.stringify({
+        version: 1,
+        nodeId: "work-mac",
+        supportsRecovery: true,
+        createCommandId: "cmd-stale-2",
+        sessionId: "sess-stale",
+        uploads: [],
+        inputCommandId: null,
+        inputAccepted: false,
+      }),
+    );
+    failDelete = true;
+    failWrite = true;
+    const { store: staleStore } = createStore({ storage });
+    expect(staleStore.abandonAttempt()).toBe(true);
+    expect(staleStore.attempt).toBeNull();
+    expect(staleStore.storageState.kind).toBe("stale_cleanup");
+    expect(staleStore.storageRetryLabel).toBe("Повторить очистку");
+
+    // Retry while still failing must NOT resurrect the cancelled attempt.
+    expect(staleStore.retryStorageCheck()).toBe(false);
+    expect(staleStore.attempt).toBeNull();
+    expect(staleStore.storageState.kind).toBe("stale_cleanup");
+
+    // Once setItem or removeItem recovers, retry cleans the matching stale record without resurrecting it.
+    failWrite = false;
+    expect(staleStore.retryStorageCheck()).toBe(true);
+    expect(staleStore.attempt).toBeNull();
+    expect(staleStore.storageAvailable).toBe(true);
+    expect(backing.getItem(FIRST_SEND_RECOVERY_STORAGE_KEY)).toBe("");
+    expect(backing.getItem("foreign.key")).toBe("untouched");
+
+    // Stale cleanup retry MUST NOT overwrite a different record that replaced the old key.
+    backing.setItem(
+      FIRST_SEND_RECOVERY_STORAGE_KEY,
+      JSON.stringify({
+        version: 1,
+        nodeId: "work-mac",
+        supportsRecovery: true,
+        createCommandId: "cmd-stale-orig",
+        sessionId: "sess-stale-orig",
+        uploads: [],
+        inputCommandId: null,
+        inputAccepted: false,
+      }),
+    );
+    failDelete = true;
+    failWrite = true;
+    const { store: guardedStore } = createStore({ storage });
+    expect(guardedStore.abandonAttempt()).toBe(true);
+    expect(guardedStore.storageState.kind).toBe("stale_cleanup");
+
+    backing.setItem(
+      FIRST_SEND_RECOVERY_STORAGE_KEY,
+      JSON.stringify({
+        version: 1,
+        nodeId: "work-mac",
+        supportsRecovery: true,
+        createCommandId: "cmd-other-record",
+        sessionId: "sess-other",
+        uploads: [],
+        inputCommandId: null,
+        inputAccepted: false,
+      }),
+    );
+    failDelete = false;
+    failWrite = false;
+    expect(guardedStore.retryStorageCheck()).toBe(true);
+    expect(guardedStore.attempt?.createCommandId).toBe("cmd-other-record");
+    expect(backing.getItem(FIRST_SEND_RECOVERY_STORAGE_KEY)).toContain("cmd-other-record");
+  });
+
+  it("blocks silent overwrite on read failure or throwing sessionStorage getter, recovers after ack without erasing foreign attempts", async () => {
+    const backing = seedRecoveryStorage({
+      createCommandId: "cmd-unread-1",
+      sessionId: "sess-unread",
+      inputCommandId: null,
+    });
+    let failRead = true;
+    const setItemSpy = vi.fn((key: string, value: string) => backing.setItem(key, value));
+    const flakyStorage: KeyValueStorage = {
+      getItem: (key) => {
+        if (failRead) throw new Error("ReadDenied");
+        return backing.getItem(key);
+      },
+      setItem: setItemSpy,
+      removeItem: (key) => backing.removeItem(key),
+    };
+    const createSession = mockCreateSession("sess-new");
+    const submitInput = mockSubmitInput();
+
+    const { store } = createStore({
+      api: { createSession, submitInput },
+      storage: flakyStorage,
+    });
+    expect(store.storageReadFailed).toBe(true);
+    expect(store.storageAvailable).toBe(false);
+    expect(store.attempt).toBeNull();
+
+    // Blocked before acknowledgment; write-only storage is never silently overwritten.
+    store.setNodeId("work-mac");
+    store.setText("Should wait");
+    expect(await store.submit()).toMatchObject({ kind: "needs_action", storageBlocked: true });
+    expect(createSession).not.toHaveBeenCalled();
+    expect(setItemSpy).not.toHaveBeenCalled();
+
+    // Even after explicit acknowledgment while still unreadable, never overwrite or delete existing key.
+    store.acknowledgeStorageUnavailable();
+    expect((await store.submit()).kind).toBe("completed");
+    expect(setItemSpy).not.toHaveBeenCalled();
+    expect(backing.getItem(FIRST_SEND_RECOVERY_STORAGE_KEY)).toContain("cmd-unread-1");
+    expect(store.storageReadFailed).toBe(true);
+
+    // Once read access returns after acknowledged bypass, retryStorageCheck surfaces the unread record intact.
+    failRead = false;
+    expect(store.retryStorageCheck()).toBe(true);
+    expect(store.storageReadFailed).toBe(false);
+    expect(store.attempt?.createCommandId).toBe("cmd-unread-1");
+    expect(backing.getItem(FIRST_SEND_RECOVERY_STORAGE_KEY)).toContain("cmd-unread-1");
+
+    // Active in-memory attempt after acknowledged read_failed must NOT erase a foreign record when read returns.
+    failRead = true;
+    const { store: activeUnreadStore } = createStore({
+      api: {
+        createSession: mockCreateSession("sess-in-mem"),
+        submitInput: vi
+          .fn<ZavodApi["submitInput"]>()
+          .mockRejectedValueOnce(new ApiError(502, "peer_outcome_uncertain", "dropped")),
+      },
+      storage: flakyStorage,
+    });
+    activeUnreadStore.setNodeId("work-mac");
+    activeUnreadStore.setText("In-memory attempt");
+    activeUnreadStore.acknowledgeStorageUnavailable();
+    expect((await activeUnreadStore.submit()).kind).toBe("needs_action");
+    expect(activeUnreadStore.attempt?.sessionId).toBe("sess-in-mem");
+
+    failRead = false;
+    expect(activeUnreadStore.retryStorageCheck()).toBe(false);
+    expect(activeUnreadStore.storageState.kind).toBe("draft_conflict");
+    expect(backing.getItem(FIRST_SEND_RECOVERY_STORAGE_KEY)).toContain("cmd-unread-1");
+
+    // Abandoning the in-memory attempt preserves and surfaces the foreign record without deleting it.
+    expect(activeUnreadStore.abandonAttempt({ clearDraft: true })).toBe(true);
+    expect(activeUnreadStore.attempt?.createCommandId).toBe("cmd-unread-1");
+    expect(backing.getItem(FIRST_SEND_RECOVERY_STORAGE_KEY)).toContain("cmd-unread-1");
+
+    // Throwing globalThis.sessionStorage getter recovers dynamically once getter succeeds.
+    const origDesc = Object.getOwnPropertyDescriptor(globalThis, "sessionStorage");
+    let throwGetter = true;
+    try {
+      Object.defineProperty(globalThis, "sessionStorage", {
+        configurable: true,
+        get() {
+          if (throwGetter) throw new Error("SecurityError");
+          return backing;
+        },
+      });
+      const dynamicStore = new FirstSendStore({
+        api: makeMockApi({ createSession }),
+        getNode: () => makeNode("work-mac"),
+      });
+      expect(dynamicStore.storageReadFailed).toBe(true);
+      throwGetter = false;
+      expect(dynamicStore.retryStorageCheck()).toBe(true);
+      expect(dynamicStore.storageReadFailed).toBe(false);
+      expect(dynamicStore.attempt?.createCommandId).toBe("cmd-unread-1");
+    } finally {
+      if (origDesc) {
+        Object.defineProperty(globalThis, "sessionStorage", origDesc);
+      } else {
+        delete (globalThis as { sessionStorage?: Storage }).sessionStorage;
+      }
+    }
   });
 });

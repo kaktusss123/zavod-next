@@ -47,11 +47,46 @@
     onRetryNodes,
   }: Props = $props();
 
+  const WRAP_BTN_CLASS =
+    "h-auto min-h-6 max-w-full py-1 whitespace-normal text-left leading-snug";
+
   let confirmAbandon = $state(false);
+  let confirmDiscardPending = $state(false);
+
+  function handleStorageRetry(): void {
+    if (firstSend.retryStorageCheck()) onClearValidationError?.();
+  }
+  function handleStorageRestore(): void {
+    if (firstSend.restorePendingRecoveredAttempt()) onClearValidationError?.();
+  }
+  function handleStorageDiscardConfirm(): void {
+    confirmDiscardPending = false;
+    if (firstSend.discardPendingRecoveredAttempt()) onClearValidationError?.();
+  }
+  function handleStorageAcknowledge(): void {
+    firstSend.acknowledgeStorageUnavailable();
+    onClearValidationError?.();
+  }
 
   const visibleFiles = $derived(
     firstSend.files.filter((f) => f.status !== "removed"),
   );
+  const showStorageWarning = $derived(
+    firstSend.storageWarning !== null &&
+      (!firstSend.storageRiskAcknowledged || firstSend.storageState.kind === "read_failed"),
+  );
+  const pendingDiscardWarning = $derived.by<string>(() => {
+    if (firstSend.storageState.kind !== "draft_conflict") return "";
+    const rec = firstSend.storageState.record;
+    const nodeNote =
+      firstSend.draft.nodeId !== null && firstSend.draft.nodeId !== rec.nodeId
+        ? ` (${rec.nodeId})`
+        : "";
+    const stateNote = rec.sessionId
+      ? `Прежняя сессия уже создана на машине${nodeNote}.`
+      : `Прежняя попытка могла уже создать сессию на машине${nodeNote}.`;
+    return `${stateNote} Сброс удалит квитанцию без сверки, и новый запуск может создать дубль. Локальный черновик и файлы останутся в форме.`;
+  });
   const attempt = $derived(firstSend.attempt);
   const continuationBlocker = $derived(
     attempt
@@ -97,6 +132,16 @@
   $effect(() => {
     if (!attempt || firstSend.busy) {
       confirmAbandon = false;
+    }
+  });
+
+  $effect(() => {
+    if (
+      firstSend.storageState.kind !== "draft_conflict" ||
+      firstSend.attempt !== null ||
+      firstSend.busy
+    ) {
+      confirmDiscardPending = false;
     }
   });
 
@@ -226,23 +271,93 @@
   </div>
 {/if}
 
-{#if firstSend.storageWarning && !firstSend.storageRiskAcknowledged}
+{#if showStorageWarning}
   <div
     role="alert"
     data-testid="draft-storage-warning"
-    class="flex flex-wrap items-start justify-between gap-2 rounded-xl border border-status-warning/35 bg-status-warning-soft px-3 py-2 text-xs text-status-warning"
+    class="flex min-w-0 max-w-full flex-wrap items-start justify-between gap-2 rounded-xl border border-status-warning/35 bg-status-warning-soft px-3 py-2 text-xs text-status-warning"
   >
-    <div class="flex min-w-0 flex-1 items-start gap-2">
+    <div class="flex min-w-0 flex-1 basis-56 items-start gap-2">
       <Icon name="triangle-alert" size={14} class="mt-0.5 shrink-0" />
-      <span>{firstSend.storageWarning}</span>
+      <span class="min-w-0 break-words [overflow-wrap:anywhere]">{firstSend.storageWarning}</span>
     </div>
-    <Button
-      variant="warning"
-      size="xs"
-      onclick={() => firstSend.acknowledgeStorageUnavailable()}
-    >
-      Продолжить без сохранения состояния
-    </Button>
+    {#if confirmDiscardPending && firstSend.storageState.kind === "draft_conflict" && firstSend.attempt === null}
+      <div
+        data-testid="draft-storage-discard-confirm"
+        class="w-full min-w-0 space-y-2 rounded-lg border border-status-warning/40 bg-bg-panel/80 px-2.5 py-2 text-xs"
+      >
+        <p class="min-w-0 break-words [overflow-wrap:anywhere] text-status-warning">
+          {pendingDiscardWarning}
+        </p>
+        <div class="flex min-w-0 max-w-full flex-wrap items-center gap-1.5">
+          <Button
+            variant="warning"
+            size="xs"
+            class={WRAP_BTN_CLASS}
+            data-testid="draft-storage-discard-confirm-btn"
+            disabled={firstSend.busy}
+            onclick={handleStorageDiscardConfirm}
+          >
+            Сбросить квитанцию
+          </Button>
+          <Button
+            variant="ghost"
+            size="xs"
+            class={WRAP_BTN_CLASS}
+            data-testid="draft-storage-discard-cancel-btn"
+            onclick={() => (confirmDiscardPending = false)}
+          >
+            Отмена
+          </Button>
+        </div>
+      </div>
+    {:else}
+      <div class="flex min-w-0 max-w-full flex-wrap items-center gap-1.5">
+        {#if firstSend.storageState.kind === "draft_conflict" && firstSend.attempt === null}
+          <Button
+            variant="primary"
+            size="xs"
+            class={WRAP_BTN_CLASS}
+            data-testid="draft-storage-restore"
+            disabled={firstSend.busy}
+            onclick={handleStorageRestore}
+          >
+            Восстановить прежнюю попытку
+          </Button>
+          <Button
+            variant="warning"
+            size="xs"
+            class={WRAP_BTN_CLASS}
+            data-testid="draft-storage-discard"
+            disabled={firstSend.busy}
+            onclick={() => (confirmDiscardPending = true)}
+          >
+            Сбросить прежнюю попытку
+          </Button>
+        {/if}
+        <Button
+          variant="secondary"
+          size="xs"
+          class={WRAP_BTN_CLASS}
+          data-testid="draft-storage-retry"
+          disabled={firstSend.busy}
+          onclick={handleStorageRetry}
+        >
+          {firstSend.storageRetryLabel}
+        </Button>
+        {#if firstSend.storageCanAcknowledge}
+          <Button
+            variant="warning"
+            size="xs"
+            class={WRAP_BTN_CLASS}
+            data-testid="draft-storage-acknowledge"
+            onclick={handleStorageAcknowledge}
+          >
+            Продолжить без сохранения состояния
+          </Button>
+        {/if}
+      </div>
+    {/if}
   </div>
 {/if}
 
@@ -421,7 +536,9 @@
   >
     <div class="flex min-w-0 flex-1 items-start gap-2">
       <Icon name="circle-alert" size={14} class="mt-0.5 shrink-0" />
-      <span>{validationError ?? firstSend.recoveryNotice}</span>
+      <span class="min-w-0 break-words [overflow-wrap:anywhere]">
+        {validationError ?? firstSend.recoveryNotice}
+      </span>
     </div>
     {#if validationError && onClearValidationError}
       <button

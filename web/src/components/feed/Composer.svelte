@@ -17,11 +17,11 @@
     extractClipboardFiles,
     FileDropTracker,
   } from "../../lib/composerPopupController.svelte.js";
-  import {
-    getFailedEditRetryUnavailableReason,
-    SessionParamController,
-    type ParamEditField,
+  import type {
+    ParamEditField,
+    SessionParamTarget,
   } from "../../lib/composerSessionParams.svelte.js";
+  import { sessionAddressKey } from "../../lib/sessionList.js";
   import { ComposerTransitionController } from "../../lib/composerTransition.svelte.js";
   import {
     buildCommandPopupItems,
@@ -143,17 +143,18 @@
 
   const popup = new ComposerPopupController(["@", "/"]);
   const fileDrop = new FileDropTracker();
-  const sessionParams = new SessionParamController();
   const transition = new ComposerTransitionController();
   const selectionCache = new TextareaSelectionCache();
 
   let lastTargetKey = "";
+  let lastSessionTarget: SessionParamTarget | null = null;
+  let lastReconciledSnapshot = { key: "", rev: -1 };
   let actionSeq = 0;
 
   const targetKey = $derived(
     mode === "draft"
       ? "draft"
-      : `${nodeId ?? ""}\u0000${session?.id ?? sessionStore.activeSessionId ?? ""}`,
+      : sessionAddressKey(nodeId ?? "", session?.id ?? sessionStore.activeSessionId ?? ""),
   );
 
   onDestroy(() => {
@@ -176,7 +177,16 @@
   $effect(() => {
     const key = targetKey;
     if (key === lastTargetKey) return;
+    const prevSessionTarget = lastSessionTarget;
     lastTargetKey = key;
+    const nextSessionId = session?.id ?? sessionStore.activeSessionId;
+    lastSessionTarget =
+      mode === "session" && nodeId && nextSessionId
+        ? { nodeId, sessionId: nextSessionId }
+        : null;
+    if (prevSessionTarget) {
+      untrack(() => composer.sessionParams.clearSavedConfirmations(prevSessionTarget));
+    }
     actionSeq += 1;
     executingAction = false;
     isComposing = false;
@@ -185,7 +195,6 @@
     activeMenu = null;
     popup.reset();
     fileDrop.reset();
-    sessionParams.reset();
     previewTarget = null;
 
     selectionCache.restoreViewport(
@@ -340,15 +349,35 @@
     mode === "draft" ? firstSend.busy : sessionDraft.submitting,
   );
 
-  const failedParamRetryDisabledReason = $derived(
-    mode === "session"
-      ? getFailedEditRetryUnavailableReason(
-          sessionParams.failedEdit,
-          modeView.params.activeCapability,
-          modeView.params.modelId,
-        )
+  const activeParamTarget = $derived<SessionParamTarget | null>(
+    mode === "session" && nodeId && session
+      ? { nodeId, sessionId: session.id }
       : null,
   );
+  const activeParamEntry = $derived(
+    composer.sessionParams.getEntry(activeParamTarget),
+  );
+
+  $effect(() => {
+    if (mode !== "session" || !nodeId || !session) return;
+    const target: SessionParamTarget = { nodeId, sessionId: session.id };
+    const values = {
+      modelId: session.modelId,
+      thinkingLevel: session.thinkingLevel,
+      permissionMode: session.permissionMode,
+    };
+    const nodeEpoch = sessionStore.getCursor(nodeId, session.id)?.nodeEpoch ?? null;
+    const snapRev = sessionStore.snapshotRevision;
+    const key = sessionAddressKey(nodeId, session.id);
+    const fromSnapshot =
+      lastReconciledSnapshot.key !== key || lastReconciledSnapshot.rev !== snapRev;
+    lastReconciledSnapshot = { key, rev: snapRev };
+    untrack(() => {
+      composer.sessionParams.reconcileWithSession(target, values, nodeEpoch, {
+        fromSnapshot,
+      });
+    });
+  });
 
   const materialProjects = $derived(
     mode === "draft"
@@ -448,15 +477,12 @@
       }
       return;
     }
-    if (value === null) return Promise.resolve(false);
-    return sessionParams.patch(
-      sessionStore,
-      canWriteSession,
-      field,
-      value,
-      modeView.params.activeCapability,
-      modeView.params.modelId,
-    );
+    if (value === null || !activeParamTarget) return Promise.resolve(false);
+    return composer.sessionParams.patch(sessionStore, activeParamTarget, field, value, {
+      canWrite: canWriteSession,
+      capabilities: modeView.params.activeCapability,
+      currentModelId: modeView.params.modelId,
+    });
   }
 
   function executeAppCommand(commandId: ComposerCommandId): void {
@@ -729,22 +755,28 @@
         {draftDiffersFromPending}
         {canWriteSession}
         {sessionWriteDisabledReason}
-        failedParamEdit={sessionParams.failedEdit}
-        {failedParamRetryDisabledReason}
+        paramEntry={activeParamEntry}
         activeParams={modeView.params}
-        paramSaving={sessionParams.saving}
         stopError={sessionStore.stopError}
         onDismissStopError={() => sessionStore.dismissStopError()}
         onRetryInput={() => composer.retryInput(nodeId, session.id)}
         onDiscardPending={() => composer.discardPendingSubmission(nodeId, session.id)}
-        onRetryParamEdit={() =>
-          void sessionParams.retryFailed(
+        onRetryParamEdit={(field) =>
+          void composer.sessionParams.retryFailed(
             sessionStore,
-            canWriteSession,
-            modeView.params.activeCapability,
-            modeView.params.modelId,
+            { nodeId, sessionId: session.id },
+            field,
+            {
+              canWrite: canWriteSession,
+              capabilities: modeView.params.activeCapability,
+              currentModelId: modeView.params.modelId,
+            },
           )}
-        onDismissParamEdit={() => sessionParams.dismissFailedEdit()}
+        onDismissParamEdit={(field) =>
+          composer.sessionParams.dismissFailedEdit(
+            { nodeId, sessionId: session.id },
+            field,
+          )}
       />
 
       <SessionAttachmentsList
@@ -890,8 +922,7 @@
             hasCapability={Boolean(modeView.params.activeCapability)}
             disabled={paramsDisabled}
             disabledReason={modeView.paramsDisabledReason}
-            saving={sessionParams.saving}
-            issue={sessionParams.accessIssue}
+            fieldState={activeParamEntry.permissionMode}
             canClear={mode === "draft"}
             {isPhone}
             onChange={(nextMode) => handleParamChange("permissionMode", nextMode)}
@@ -909,9 +940,8 @@
             params={modeView.params}
             disabled={paramsDisabled}
             disabledReason={modeView.paramsDisabledReason}
-            saving={sessionParams.saving}
-            savedNote={sessionParams.savedNote}
-            issue={sessionParams.modelIssue}
+            modelState={activeParamEntry.modelId}
+            thinkingState={activeParamEntry.thinkingLevel}
             {isPhone}
             onSelectHarness={(nextHarness) => {
               validationError = null;

@@ -1,13 +1,27 @@
 import type { AttachmentRef, Capabilities, NodeInfo } from "../gen/client.js";
 import { supportsFirstSendRecovery, type ZavodApi } from "../lib/api.js";
-import {
-  clearFirstSendRecoveryRecord,
-  getDefaultSessionStorage,
-  probeStorageAvailability,
-  readFirstSendRecoveryRecord,
-  writeFirstSendRecoveryRecord,
-  type KeyValueStorage,
+import type {
+  FirstSendRecoveryRecord,
+  KeyValueStorage,
 } from "../lib/firstSendRecoveryStorage.js";
+import {
+  acknowledgeRecoveryStorage,
+  buildDraftConflictMessage,
+  canAcknowledgeRecoveryStorage,
+  clearRecoveryRecord,
+  createInitialStorageState,
+  getRecoveryStorageMessage,
+  getRecoveryStorageRetryLabel,
+  hasIncompatibleLocalMaterials,
+  inspectRecoveryStorage,
+  isRecoveryStorageAcknowledged,
+  persistRecoveryRecord,
+  retryActiveRecoveryAttempt,
+  STORAGE_UNAVAILABLE_WARNING,
+  type LedgerInspectOutcome,
+  type PersistOptions,
+  type RecoveryStorageState,
+} from "../lib/firstSendRecoveryLedger.js";
 import {
   acceptedDeliveryIssue,
   buildRecoveryRecord,
@@ -68,12 +82,6 @@ export interface FirstSendStoreOptions {
   readonly generateId?: () => string;
 }
 
-const STORAGE_UNAVAILABLE_WARNING =
-  "Не удалось сохранить состояние запуска в памяти вкладки. После перезагрузки восстановление будет недоступно.";
-const STALE_CONFLICT_STORAGE_WARNING =
-  "Не удалось обновить или очистить запись восстановления после конфликта. После перезагрузки могут остаться устаревшие данные — не привязывайте попытку к чужой сессии и нажмите «Начать заново».";
-const CORRUPTED_STORAGE_NOTICE =
-  "Повреждённая запись восстановления очищена. Проверьте существующие сессии перед новым запуском.";
 const DISCONNECTED_REASON =
   "Нет связи с сервером. Текст остался в этой вкладке, повторите после восстановления связи.";
 
@@ -98,9 +106,7 @@ export class FirstSendStore {
   activity = $state<"idle" | "submitting" | "reconciling">("idle");
   onHomeView = $state(true);
   lastCompletedSession = $state<CompletedSessionNotice | null>(null);
-  storageAvailable = $state(true);
-  storageRiskAcknowledged = $state(false);
-  storageWarning = $state<string | null>(null);
+  storageState = $state<RecoveryStorageState>(createInitialStorageState());
   recoveryNotice = $state<string | null>(null);
   readonly knownProjects: KnownProjectsCatalog;
 
@@ -108,7 +114,7 @@ export class FirstSendStore {
   private readonly api: ZavodApi;
   private readonly getNode: (nodeId: string) => NodeInfo | undefined;
   private readonly isConnected: () => boolean;
-  private readonly storage: KeyValueStorage | null;
+  private readonly storage: KeyValueStorage | null | undefined;
   private readonly generateId: () => string;
   private attemptEpoch = 0;
 
@@ -116,18 +122,20 @@ export class FirstSendStore {
     this.api = options.api;
     this.getNode = options.getNode;
     this.isConnected = options.isConnected ?? (() => true);
-    this.storage =
-      options.storage === undefined ? getDefaultSessionStorage() : options.storage;
+    this.storage = options.storage;
     this.generateId = options.generateId ?? uuidv7;
     this.knownProjects = new KnownProjectsCatalog(this.api, this.getNode);
 
-    this.storageAvailable = probeStorageAvailability(this.storage);
-    if (!this.storageAvailable) {
-      this.storageWarning = STORAGE_UNAVAILABLE_WARNING;
-    } else {
-      this.hydrateFromStorage();
-    }
+    this.inspectStorage();
   }
+
+  storageAvailable = $derived(this.storageState.kind === "ok");
+  storageReadFailed = $derived(this.storageState.kind === "read_failed");
+  storageDeleteFailed = $derived(this.storageState.kind === "stale_cleanup");
+  storageRiskAcknowledged = $derived(isRecoveryStorageAcknowledged(this.storageState));
+  storageCanAcknowledge = $derived(canAcknowledgeRecoveryStorage(this.storageState));
+  storageWarning = $derived(getRecoveryStorageMessage(this.storageState));
+  storageRetryLabel = $derived(getRecoveryStorageRetryLabel(this.storageState));
 
   busy = $derived(this.activity !== "idle");
   reconciling = $derived(this.activity === "reconciling");
@@ -202,7 +210,47 @@ export class FirstSendStore {
   }
 
   acknowledgeStorageUnavailable(): void {
-    this.storageRiskAcknowledged = true;
+    this.storageState = acknowledgeRecoveryStorage(this.storageState);
+  }
+
+  retryStorageCheck(): boolean {
+    if (this.busy) return false;
+    if (this.attempt === null) {
+      return this.inspectStorage().kind !== "blocked";
+    }
+    const result = retryActiveRecoveryAttempt(
+      this.storage,
+      this.storageState,
+      buildRecoveryRecord(this.attempt, this.files),
+    );
+    this.storageState = result.state;
+    if (result.ok) this.clearStorageIssues();
+    return result.ok;
+  }
+
+  restorePendingRecoveredAttempt(): boolean {
+    if (this.busy || this.attempt !== null || this.storageState.kind !== "draft_conflict") {
+      return false;
+    }
+    const record = this.storageState.record;
+    this.storageState = { kind: "ok", persistedRecord: record };
+    this.applyHydratedRecord(record);
+    return true;
+  }
+
+  discardPendingRecoveredAttempt(): boolean {
+    if (this.busy || this.attempt !== null || this.storageState.kind !== "draft_conflict") {
+      return false;
+    }
+    const result = clearRecoveryRecord(
+      this.storage,
+      this.storageState,
+      this.storageState.record.createCommandId,
+      (record) => buildDraftConflictMessage(this.draft, this.files, record),
+    );
+    this.storageState = result.state;
+    if (result.cleared) this.recoveryNotice = null;
+    return result.cleared;
   }
 
   setText(text: string): void {
@@ -382,6 +430,27 @@ export class FirstSendStore {
     const checked = validateLaunchDraft(this.draft, node, this.files);
     if (!checked.ok) return { kind: "invalid", reason: checked.reason };
 
+    if (
+      this.storageState.kind === "read_failed" ||
+      this.storageState.kind === "stale_cleanup" ||
+      this.storageState.kind === "draft_conflict" ||
+      this.storageState.kind === "unavailable"
+    ) {
+      const outcome = this.inspectStorage();
+      if (outcome.kind === "hydrate") {
+        return this.needsAction(
+          this.recoveryNotice ?? "Найдена незавершённая попытка.",
+          outcome.record.sessionId,
+        );
+      }
+      if (outcome.kind === "corrupted") {
+        return this.needsAction(outcome.notice, null);
+      }
+      if (outcome.kind === "blocked" && !outcome.allowContinueWithoutStorage) {
+        return this.needsAction(outcome.reason, null, true);
+      }
+    }
+
     const candidate: FirstSendAttempt = {
       nodeId: node!.nodeId,
       supportsRecovery: supportsFirstSendRecovery(node),
@@ -395,8 +464,12 @@ export class FirstSendStore {
       issue: null,
     };
 
-    if (!this.persistAttempt(candidate)) {
-      return this.needsAction(STORAGE_UNAVAILABLE_WARNING, null, true);
+    if (!this.persistAttempt(candidate, { step: { kind: "create" } })) {
+      return this.needsAction(
+        this.storageWarning ?? STORAGE_UNAVAILABLE_WARNING,
+        null,
+        true,
+      );
     }
 
     this.attempt = candidate;
@@ -588,18 +661,52 @@ export class FirstSendStore {
     this.knownProjects.destroy();
   }
 
-  private hydrateFromStorage(): void {
-    const read = readFirstSendRecoveryRecord(this.storage);
-    if (read.kind === "empty") return;
-    if (read.kind === "corrupted") {
-      this.recoveryNotice = CORRUPTED_STORAGE_NOTICE;
-      return;
-    }
-    const hydrated = hydrateFromRecoveryRecord(read.record);
+  private applyHydratedRecord(record: FirstSendRecoveryRecord): void {
+    const hydrated = hydrateFromRecoveryRecord(record);
     this.files = hydrated.files;
     this.attempt = hydrated.attempt;
     this.attemptNeedsRecovery = true;
     this.recoveryNotice = hydrated.notice;
+  }
+
+  private inspectStorage(): LedgerInspectOutcome {
+    const hasMaterials = hasIncompatibleLocalMaterials(this.draft, this.files);
+    const result = inspectRecoveryStorage(
+      this.storage,
+      this.storageState,
+      hasMaterials,
+      (record) => buildDraftConflictMessage(this.draft, this.files, record),
+    );
+    this.storageState = result.state;
+    if (result.outcome.kind === "hydrate") {
+      this.applyHydratedRecord(result.outcome.record);
+    } else if (result.outcome.kind === "corrupted") {
+      this.recoveryNotice = result.outcome.notice;
+    } else if (result.outcome.kind === "ok") {
+      this.recoveryNotice = null;
+    }
+    return result.outcome;
+  }
+
+  private clearStorageIssues(): void {
+    if (this.attempt?.issue?.code === "storage") {
+      this.attempt = { ...this.attempt, issue: null };
+    }
+    if (this.files.some((f) => f.issue?.code === "storage")) {
+      this.files = this.files.map((item) =>
+        item.issue?.code === "storage" ? { ...item, issue: null } : item,
+      );
+    }
+  }
+
+  private clearPersistedRecord(expectedCreateCommandId: string | null): void {
+    const result = clearRecoveryRecord(
+      this.storage,
+      this.storageState,
+      expectedCreateCommandId,
+      (record) => buildDraftConflictMessage(this.draft, this.files, record),
+    );
+    this.storageState = result.state;
   }
 
   private canUseRecoveryNow(attempt: FirstSendAttempt): boolean {
@@ -641,10 +748,10 @@ export class FirstSendStore {
     clearDraft: boolean,
     preservedNodeId?: string | null,
   ): void {
+    const prevCreateId = this.attempt?.createCommandId ?? null;
     this.attempt = null;
     this.attemptNeedsRecovery = false;
     this.recoveryNotice = null;
-    clearFirstSendRecoveryRecord(this.storage);
     if (clearDraft) {
       const nextNodeId =
         preservedNodeId !== undefined ? preservedNodeId : this.draft.nodeId;
@@ -652,13 +759,17 @@ export class FirstSendStore {
       const node = nextNodeId ? this.getNode(nextNodeId) : undefined;
       this.draft = node ? reconcileDraftWithCapabilities(base, node.capabilities) : base;
       this.files = [];
-      return;
+    } else {
+      this.files = this.files.flatMap((item) =>
+        item.status !== "removed" && item.file !== null
+          ? [createPendingFile(this.generateId(), item.file)]
+          : [],
+      );
     }
-    this.files = this.files.flatMap((item) =>
-      item.status !== "removed" && item.file !== null
-        ? [createPendingFile(this.generateId(), item.file)]
-        : [],
-    );
+    this.clearPersistedRecord(prevCreateId);
+    if (this.storageState.kind === "draft_conflict") {
+      this.inspectStorage();
+    }
   }
 
   private async runActivity(
@@ -679,38 +790,30 @@ export class FirstSendStore {
 
   private persistAttempt(
     attempt: FirstSendAttempt | null = this.attempt,
-    clearUnsafeConflictOnFailure = false,
+    options?: PersistOptions,
   ): boolean {
     if (!attempt) return false;
-    if (writeFirstSendRecoveryRecord(this.storage, buildRecoveryRecord(attempt, this.files))) {
-      this.storageAvailable = true;
-      return true;
-    }
-    this.storageAvailable = false;
-    if (
-      clearUnsafeConflictOnFailure &&
-      attempt.sessionId === null &&
-      attempt.createConflict !== null &&
-      !clearFirstSendRecoveryRecord(this.storage)
-    ) {
-      this.storageRiskAcknowledged = false;
-      this.storageWarning = STALE_CONFLICT_STORAGE_WARNING;
-      return false;
-    }
-    this.storageWarning = STORAGE_UNAVAILABLE_WARNING;
-    return this.storageRiskAcknowledged;
+    const result = persistRecoveryRecord(
+      this.storage,
+      this.storageState,
+      buildRecoveryRecord(attempt, this.files),
+      options,
+    );
+    this.storageState = result.state;
+    return result.ok;
   }
 
   private async executeCreateStep(epoch: number): Promise<FirstSendActionResult | null> {
     const cur = this.attempt;
     if (!cur?.createRequest) return null;
     this.attempt = { ...cur, issue: null };
-    if (!this.persistAttempt()) {
+    if (!this.persistAttempt(this.attempt, { step: { kind: "create" } })) {
+      const warning = this.storageWarning ?? STORAGE_UNAVAILABLE_WARNING;
       this.attempt = {
         ...this.attempt,
-        issue: { code: "storage", message: STORAGE_UNAVAILABLE_WARNING },
+        issue: { code: "storage", message: warning },
       };
-      return this.needsAction(STORAGE_UNAVAILABLE_WARNING, null, true);
+      return this.needsAction(warning, null, true);
     }
     try {
       const res = await this.api.createSession(cur.nodeId, cur.createCommandId, cur.createRequest);
@@ -730,11 +833,14 @@ export class FirstSendStore {
       const outcome = applyCreateFailure(this.attempt!, err);
       if (outcome.nextAttempt) {
         this.attempt = outcome.nextAttempt;
-        this.persistAttempt(this.attempt, outcome.nextAttempt.createConflict !== null);
+        this.persistAttempt(this.attempt, {
+          clearUnsafeConflictOnFailure: outcome.nextAttempt.createConflict !== null,
+        });
       } else {
+        const prevCreateId = this.attempt!.createCommandId;
         this.attempt = null;
         this.attemptNeedsRecovery = false;
-        clearFirstSendRecoveryRecord(this.storage);
+        this.clearPersistedRecord(prevCreateId);
         this.recoveryNotice = outcome.reason;
       }
       return this.needsAction(outcome.reason, null);
@@ -765,12 +871,17 @@ export class FirstSendStore {
       if (!item.file) return this.needsAction("Отсутствует локальный файл для загрузки.", sessionId);
       const prevStatus = item.status;
       this.updateFile(item.attachmentId, { status: "uploading", issue: null });
-      if (!this.persistAttempt()) {
+      if (
+        !this.persistAttempt(this.attempt, {
+          step: { kind: "upload", attachmentId: item.attachmentId },
+        })
+      ) {
+        const warning = this.storageWarning ?? STORAGE_UNAVAILABLE_WARNING;
         this.updateFile(item.attachmentId, {
           status: prevStatus,
-          issue: { code: "storage", message: STORAGE_UNAVAILABLE_WARNING },
+          issue: { code: "storage", message: warning },
         });
-        return this.needsAction(STORAGE_UNAVAILABLE_WARNING, sessionId, true);
+        return this.needsAction(warning, sessionId, true);
       }
       try {
         const rawRef = usePut
@@ -836,13 +947,14 @@ export class FirstSendStore {
       },
       issue: null,
     };
-    if (!this.persistAttempt()) {
+    if (!this.persistAttempt(this.attempt, { step: { kind: "input" } })) {
+      const warning = this.storageWarning ?? STORAGE_UNAVAILABLE_WARNING;
       this.attempt = {
         ...this.attempt,
         input: prevInput,
-        issue: { code: "storage", message: STORAGE_UNAVAILABLE_WARNING },
+        issue: { code: "storage", message: warning },
       };
-      return this.needsAction(STORAGE_UNAVAILABLE_WARNING, sessionId, true);
+      return this.needsAction(warning, sessionId, true);
     }
 
     try {

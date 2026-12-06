@@ -6,6 +6,7 @@ import { ApiError, type ZavodApi } from "../../lib/api.js";
 import {
   FIRST_SEND_RECOVERY_STORAGE_KEY,
   type FirstSendRecoveryRecord,
+  type KeyValueStorage,
 } from "../../lib/firstSendRecoveryStorage.js";
 import type { AppStores } from "../../stores/app.svelte.js";
 import { LayoutStore } from "../../stores/layout.svelte.js";
@@ -102,7 +103,12 @@ async function pickDraftFile(
   await flushAll();
 }
 
-async function deliverSessionSnapshot(stores: AppStores, session: Session): Promise<void> {
+async function deliverSessionSnapshot(
+  stores: AppStores,
+  session: Session,
+  nodeEpoch = "epoch-1",
+  seq = 1,
+): Promise<void> {
   stores.session.open("node-local", session.id);
   await flushAll();
   stores.session.handleFrame({
@@ -110,8 +116,8 @@ async function deliverSessionSnapshot(stores: AppStores, session: Session): Prom
     subId: stores.session.activeSubId!,
     nodeId: "node-local",
     sessionId: session.id,
-    nodeEpoch: "epoch-1",
-    seq: 1,
+    nodeEpoch,
+    seq,
     state: {
       session,
       streams: [makeRootStream({ sessionId: session.id })],
@@ -1353,5 +1359,470 @@ describe("Home first-send draft, single textarea continuity, and recovery UI", (
     expect(patchSession).toHaveBeenCalledTimes(2);
     expect(patchSession.mock.calls[1][2]).toEqual({ permissionMode: "never" });
     expect(host.querySelector('[data-testid="session-param-error"]')).toBeNull();
+  });
+
+  it("recovers readable receipt under quota without acknowledge bypass, keeps reconcile visible, and protects local files on read-recovery conflict", async () => {
+    const backing = seedRecoveryStorage({
+      createCommandId: "cmd-quota-ui",
+      sessionId: null,
+      inputCommandId: null,
+    });
+    let failRead = false;
+    const quotaStorage: KeyValueStorage = {
+      getItem: (key) => {
+        if (failRead) throw new Error("ReadError");
+        return backing.getItem(key);
+      },
+      setItem: () => {
+        throw new Error("QuotaExceededError");
+      },
+      removeItem: (key) => backing.removeItem(key),
+    };
+    const getCreationReceipt = vi.fn<ZavodApi["getCreationReceipt"]>(async (_n, cmdId) => {
+      expect(cmdId).toBe("cmd-quota-ui");
+      return { sessionId: "sess-recovered-quota" };
+    });
+    const createSession = vi.fn<ZavodApi["createSession"]>();
+
+    const stores = createTestStores({ getCreationReceipt, createSession }, quotaStorage);
+    vi.spyOn(stores.ws, "send").mockReturnValue(true);
+    await mountApp(stores);
+
+    // Auto-reconcile hydrated and resolved sessionId; write failure blocks bypass while keeping reconcile available.
+    expect(getCreationReceipt).toHaveBeenCalledTimes(1);
+    expect(createSession).not.toHaveBeenCalled();
+    expect(stores.firstSend.attempt?.sessionId).toBe("sess-recovered-quota");
+    expect(host.querySelector('[data-testid="draft-storage-warning"]')).not.toBeNull();
+    expect(host.querySelector('[data-testid="draft-storage-acknowledge"]')).toBeNull();
+    expect(host.querySelector('[data-testid="draft-storage-retry"]')).not.toBeNull();
+    expect(host.querySelector('[data-testid="draft-reconcile"]')).not.toBeNull();
+    expect(backing.getItem(FIRST_SEND_RECOVERY_STORAGE_KEY)).toContain("cmd-quota-ui");
+
+    // Read failure -> acknowledging still keeps retry visible; user types text and attaches a file at 390px -> read recovers -> draft_conflict wraps cleanly and requires discard confirmation.
+    unmount(mounted.pop()!);
+    failRead = true;
+    const longNodeId = "node-very-long-machine-identifier-without-spaces-0123456789abcdef";
+    backing.setItem(
+      FIRST_SEND_RECOVERY_STORAGE_KEY,
+      JSON.stringify({
+        version: 1,
+        nodeId: longNodeId,
+        supportsRecovery: true,
+        createCommandId: "cmd-quota-ui",
+        sessionId: null,
+        uploads: [],
+        inputCommandId: null,
+        inputAccepted: false,
+      }),
+    );
+    const unreadStores = createTestStores({ getCreationReceipt, createSession }, quotaStorage);
+    unreadStores.shell.nodes = {
+      ...unreadStores.shell.nodes,
+      [longNodeId]: makeRemoteNode(unreadStores.shell.nodes["node-local"], longNodeId, "Long VM"),
+    };
+    vi.spyOn(unreadStores.ws, "send").mockReturnValue(true);
+    await mountApp(unreadStores, { viewportWidth: 390 });
+
+    expect(unreadStores.firstSend.attempt).toBeNull();
+    expect(host.querySelector('[data-testid="draft-storage-warning"]')?.textContent).toContain(
+      "Не удалось прочитать",
+    );
+    // Acknowledging read_failed hides the bypass button but keeps retry available for late access return.
+    host.querySelector<HTMLButtonElement>('[data-testid="draft-storage-acknowledge"]')!.click();
+    await flushAll();
+    expect(host.querySelector('[data-testid="draft-storage-acknowledge"]')).toBeNull();
+    expect(host.querySelector('[data-testid="draft-storage-retry"]')).not.toBeNull();
+
+    setInputValue(textareaEl(host), "New local draft");
+    unreadStores.firstSend.addFiles([new File(["abc"], "local.txt", { type: "text/plain" })]);
+    await flushAll();
+    expect(host.querySelectorAll('[data-testid="draft-file-row"]')).toHaveLength(1);
+
+    failRead = false;
+    host.querySelector<HTMLButtonElement>('[data-testid="draft-storage-retry"]')!.click();
+    await flushAll();
+    const warningEl = host.querySelector<HTMLElement>('[data-testid="draft-storage-warning"]')!;
+    const restoreBtn = host.querySelector<HTMLButtonElement>('[data-testid="draft-storage-restore"]')!;
+    const discardBtn = host.querySelector<HTMLButtonElement>('[data-testid="draft-storage-discard"]')!;
+    expect(unreadStores.firstSend.attempt).toBeNull();
+    expect(host.querySelectorAll('[data-testid="draft-file-row"]')).toHaveLength(1);
+    expect(textareaEl(host).value).toBe("New local draft");
+    expect(warningEl.textContent).toContain(longNodeId);
+    expect(warningEl.querySelector("span")?.className).toContain("break-words");
+    expect(restoreBtn.parentElement?.className).toContain("flex-wrap");
+    expect(restoreBtn.parentElement?.className).toContain("max-w-full");
+    expect(restoreBtn.parentElement?.className).not.toContain("shrink-0");
+
+    // Clicking discard requires inline confirmation warning about duplication; cancel keeps receipt.
+    discardBtn.click();
+    await flushAll();
+    const confirmBox = host.querySelector<HTMLElement>('[data-testid="draft-storage-discard-confirm"]')!;
+    expect(confirmBox).not.toBeNull();
+    expect(confirmBox.textContent).toContain("дубль");
+    expect(backing.getItem(FIRST_SEND_RECOVERY_STORAGE_KEY)).toContain("cmd-quota-ui");
+
+    host.querySelector<HTMLButtonElement>('[data-testid="draft-storage-discard-cancel-btn"]')!.click();
+    await flushAll();
+    expect(host.querySelector('[data-testid="draft-storage-discard-confirm"]')).toBeNull();
+    expect(backing.getItem(FIRST_SEND_RECOVERY_STORAGE_KEY)).toContain("cmd-quota-ui");
+
+    // Explicit restore hydrates the old attempt and triggers read-only reconcile without losing typed text.
+    host.querySelector<HTMLButtonElement>('[data-testid="draft-storage-restore"]')!.click();
+    await flushAll();
+    expect(unreadStores.firstSend.attempt?.createCommandId).toBe("cmd-quota-ui");
+    expect(textareaEl(host).value).toBe("New local draft");
+    expect(getCreationReceipt).toHaveBeenCalledTimes(2);
+    expect(createSession).not.toHaveBeenCalled();
+
+    // Confirmed discard removes the receipt while keeping local draft/files.
+    unmount(mounted.pop()!);
+    failRead = true;
+    const discardStores = createTestStores({ createSession }, quotaStorage);
+    vi.spyOn(discardStores.ws, "send").mockReturnValue(true);
+    await mountApp(discardStores, { viewportWidth: 390 });
+
+    const ta = textareaEl(host);
+    setInputValue(ta, "Keep after discard");
+    discardStores.firstSend.addFiles([new File(["xyz"], "keep.txt", { type: "text/plain" })]);
+    await flushAll();
+    failRead = false;
+    host.querySelector<HTMLButtonElement>('[data-testid="draft-storage-retry"]')!.click();
+    await flushAll();
+    host.querySelector<HTMLButtonElement>('[data-testid="draft-storage-discard"]')!.click();
+    await flushAll();
+    host.querySelector<HTMLButtonElement>('[data-testid="draft-storage-discard-confirm-btn"]')!.click();
+    await flushAll();
+
+    expect(backing.getItem(FIRST_SEND_RECOVERY_STORAGE_KEY)).toBeNull();
+    expect(host.querySelector('[data-testid="draft-storage-warning"]')).toBeNull();
+    expect(textareaEl(host).value).toBe("Keep after discard");
+    expect(host.querySelectorAll('[data-testid="draft-file-row"]')).toHaveLength(1);
+
+    // Successful storage retry clears a stale Composer validationError without requiring another edit.
+    unmount(mounted.pop()!);
+    failRead = true;
+    const retryClearStores = createTestStores({ createSession }, quotaStorage);
+    retryClearStores.shell.nodes = {
+      ...retryClearStores.shell.nodes,
+      "node-local": {
+        ...retryClearStores.shell.nodes["node-local"],
+        capabilities: [{ ...retryClearStores.shell.nodes["node-local"].capabilities[0], permissionModes: [] }],
+      },
+    };
+    vi.spyOn(retryClearStores.ws, "send").mockReturnValue(true);
+    await mountApp(retryClearStores, { viewportWidth: 390 });
+
+    const retryTa = textareaEl(host);
+    setInputValue(retryTa, "/access");
+    await flushAll();
+    retryTa.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+    await flushAll();
+    expect(host.querySelector('[data-testid="draft-validation-alert"]')).not.toBeNull();
+
+    failRead = false;
+    host.querySelector<HTMLButtonElement>('[data-testid="draft-storage-retry"]')!.click();
+    await flushAll();
+    expect(host.querySelector('[data-testid="draft-storage-warning"]')).toBeNull();
+    expect(host.querySelector('[data-testid="draft-validation-alert"]')).toBeNull();
+  });
+
+  it("keeps per-field session param errors and explicit saved confirmations isolated across permissionMode, modelId, and thinkingLevel", async () => {
+    const patchSession = vi
+      .fn<ZavodApi["patchSession"]>()
+      .mockResolvedValueOnce(makeSession({ id: "sess-f2", permissionMode: "never" }))
+      .mockRejectedValueOnce(new ApiError(503, "internal_error", "Unavailable"))
+      .mockRejectedValueOnce(new ApiError(403, "forbidden", "Model denied"))
+      .mockResolvedValueOnce(makeSession({ id: "sess-f2", thinkingLevel: "high" }))
+      .mockResolvedValueOnce(makeSession({ id: "sess-f2", permissionMode: "never" }));
+
+    const stores = createTestStores({ patchSession });
+    const baseCap = stores.shell.nodes["node-local"].capabilities[0];
+    vi.spyOn(stores.ws, "send").mockReturnValue(true);
+    await mountApp(stores);
+    await setLocalCapabilities(stores, [
+      {
+        ...baseCap,
+        models: [
+          { id: "gpt-5.4", displayName: "GPT-5.4", thinkingLevels: ["low", "high"] },
+          { id: "o3", displayName: "o3", thinkingLevels: ["medium"] },
+        ],
+        permissionModes: ["on-request", "never"],
+      },
+    ]);
+    await deliverSessionSnapshot(
+      stores,
+      makeSession({
+        id: "sess-f2",
+        permissionMode: "on-request",
+        modelId: "gpt-5.4",
+        thinkingLevel: "low",
+      }),
+    );
+
+    const pushUpdated = async (seq: number, overrides: Partial<Session>) => {
+      stores.session.handleFrame({
+        type: "session.events",
+        subId: stores.session.activeSubId!,
+        nodeId: "node-local",
+        sessionId: "sess-f2",
+        nodeEpoch: "epoch-1",
+        events: [
+          {
+            seq,
+            sessionId: "sess-f2",
+            streamId: "stream-root",
+            createdAt: "2026-12-06T00:01:00Z",
+            payload: {
+              kind: "session",
+              action: "updated",
+              session: makeSession({ id: "sess-f2", ...overrides }),
+            },
+          },
+        ],
+      });
+      await flushAll();
+    };
+
+    // Succeeding permissionMode shows explicit field+value confirmation in access menu only after WS matches
+    const initialAccessMenu = await openMenu("composer-access", "composer-access-menu");
+    initialAccessMenu.querySelector<HTMLButtonElement>('[data-permission-mode="never"]')!.click();
+    await flushAll();
+    await pushUpdated(2, { permissionMode: "never", modelId: "gpt-5.4", thinkingLevel: "low" });
+    const reopenedAccessMenu = await openMenu("composer-access", "composer-access-menu");
+    expect(
+      reopenedAccessMenu.querySelector('[data-testid="composer-access-saved-note"]')?.textContent,
+    ).toContain("Режим доступа «Полный доступ» сохранён в настройках сессии.");
+    await closeMenu(reopenedAccessMenu);
+
+    const checkModelMenu = await openMenu("composer-model", "composer-model-menu");
+    expect(checkModelMenu.querySelector('[data-testid="composer-model-saved-note"]')).toBeNull();
+    expect(checkModelMenu.querySelector('[data-testid="composer-thinking-saved-note"]')).toBeNull();
+    await closeMenu(checkModelMenu);
+
+    // 503 on permissionMode -> alert shown
+    await pushUpdated(3, { permissionMode: "on-request", modelId: "gpt-5.4", thinkingLevel: "low" });
+    const accessMenu = await openMenu("composer-access", "composer-access-menu");
+    accessMenu.querySelector<HTMLButtonElement>('[data-permission-mode="never"]')!.click();
+    await flushAll();
+    expect(
+      host.querySelector('[data-testid="session-param-error"][data-param-field="permissionMode"]'),
+    ).not.toBeNull();
+
+    // Same menu: 403 on modelId + success on thinkingLevel keeps model error and shows confirmation ONLY under thinking
+    const modelMenu = await openMenu("composer-model", "composer-model-menu");
+    findButtonByText(modelMenu, "o3").click();
+    await flushAll();
+    findButtonByText(modelMenu, "high").click();
+    await flushAll();
+    await pushUpdated(4, { permissionMode: "on-request", modelId: "gpt-5.4", thinkingLevel: "high" });
+
+    const reopenedModelMenu = await openMenu("composer-model", "composer-model-menu");
+    expect(reopenedModelMenu.querySelector('[data-testid="composer-model-saved-note"]')).toBeNull();
+    const thinkingNote = reopenedModelMenu.querySelector(
+      '[data-testid="composer-thinking-saved-note"]',
+    );
+    expect(thinkingNote?.textContent).toContain("Глубина «high» сохранена в настройках сессии.");
+    expect(thinkingNote?.textContent).not.toContain("применил");
+    expect(findButtonByText(reopenedModelMenu, "o3", false).textContent).toContain("отклонено");
+    await closeMenu(reopenedModelMenu);
+
+    expect(
+      host.querySelector('[data-testid="session-param-error"][data-param-field="permissionMode"]'),
+    ).not.toBeNull();
+    expect(
+      host.querySelector('[data-testid="session-param-error"][data-param-field="modelId"]'),
+    ).not.toBeNull();
+
+    // Retrying permissionMode clears only permissionMode alert; modelId alert stays
+    const permAlert = host.querySelector<HTMLElement>(
+      '[data-testid="session-param-error"][data-param-field="permissionMode"]',
+    )!;
+    findButtonByText(permAlert, "Повторить").click();
+    await flushAll();
+    expect(
+      host.querySelector('[data-testid="session-param-error"][data-param-field="permissionMode"]'),
+    ).toBeNull();
+    expect(
+      host.querySelector('[data-testid="session-param-error"][data-param-field="modelId"]'),
+    ).not.toBeNull();
+
+    // Dismissing modelId clears only its alert
+    const modelAlert = host.querySelector<HTMLElement>(
+      '[data-testid="session-param-error"][data-param-field="modelId"]',
+    )!;
+    findButtonByText(modelAlert, "Скрыть").click();
+    await flushAll();
+    expect(host.querySelector('[data-testid="session-param-error"]')).toBeNull();
+  });
+
+  it("preserves late and existing session param failures across A->B->A navigation and unmount, and resolves on authoritative WS update", async () => {
+    let rejectPatchA!: (err: Error) => void;
+    const patchSession = vi
+      .fn<ZavodApi["patchSession"]>()
+      .mockImplementationOnce(
+        () =>
+          new Promise<Session>((_res, rej) => {
+            rejectPatchA = rej;
+          }),
+      );
+
+    const stores = createTestStores({ patchSession });
+    const baseCap = stores.shell.nodes["node-local"].capabilities[0];
+    vi.spyOn(stores.ws, "send").mockReturnValue(true);
+    await mountApp(stores);
+    await setLocalCapabilities(stores, [{ ...baseCap, permissionModes: ["on-request", "never"] }]);
+
+    const sessA = makeSession({ id: "sess-A", permissionMode: "on-request" });
+    const sessB = makeSession({ id: "sess-B", permissionMode: "on-request" });
+    await deliverSessionSnapshot(stores, sessA);
+
+    // Trigger edit in A, navigate to B before failure arrives
+    const accessMenu = await openMenu("composer-access", "composer-access-menu");
+    accessMenu.querySelector<HTMLButtonElement>('[data-permission-mode="never"]')!.click();
+    await flushAll();
+    await deliverSessionSnapshot(stores, sessB);
+
+    // Late 503 for A arrives while viewing B -> must not show in B
+    rejectPatchA(new ApiError(503, "internal_error", "Delayed failure"));
+    await flushAll();
+    expect(host.querySelector('[data-testid="session-param-error"]')).toBeNull();
+
+    // Return to A -> late failure is visible for A
+    await deliverSessionSnapshot(stores, sessA);
+    const alertA = host.querySelector<HTMLElement>(
+      '[data-testid="session-param-error"][data-param-field="permissionMode"]',
+    )!;
+    expect(alertA).not.toBeNull();
+    expect(alertA.dataset.uncertain).toBe("true");
+
+    // Unmount and remount App with the same stores -> failure survives
+    unmount(mounted.pop()!);
+    await mountApp(stores);
+    expect(
+      host.querySelector('[data-testid="session-param-error"][data-param-field="permissionMode"]'),
+    ).not.toBeNull();
+
+    // Authoritative WS event confirming permissionMode="never" resolves the uncertain alert
+    stores.session.handleFrame({
+      type: "session.events",
+      subId: stores.session.activeSubId!,
+      nodeId: "node-local",
+      sessionId: "sess-A",
+      nodeEpoch: "epoch-1",
+      events: [
+        {
+          seq: 2,
+          sessionId: "sess-A",
+          streamId: "stream-root",
+          createdAt: "2026-12-06T00:02:00Z",
+          payload: {
+            kind: "session",
+            action: "updated",
+            session: makeSession({ id: "sess-A", permissionMode: "never" }),
+          },
+        },
+      ],
+    });
+    await flushAll();
+    expect(host.querySelector('[data-testid="session-param-error"]')).toBeNull();
+  });
+
+  it("reconciles delayed session param confirmations on return and across epoch changes without showing stale notes", async () => {
+    let resolvePatch1!: (value: Session) => void;
+    let resolvePatch2!: (value: Session) => void;
+    const patchSession = vi
+      .fn<ZavodApi["patchSession"]>()
+      .mockImplementationOnce(() => new Promise<Session>((res) => { resolvePatch1 = res; }))
+      .mockImplementationOnce(() => new Promise<Session>((res) => { resolvePatch2 = res; }));
+
+    const stores = createTestStores({ patchSession });
+    const baseCap = stores.shell.nodes["node-local"].capabilities[0];
+    vi.spyOn(stores.ws, "send").mockReturnValue(true);
+    await mountApp(stores);
+    await setLocalCapabilities(stores, [
+      {
+        ...baseCap,
+        models: [{ id: "gpt-5.4", displayName: "GPT-5.4", thinkingLevels: ["low", "high"] }],
+      },
+    ]);
+
+    const sessA = makeSession({ id: "sess-ret-A", modelId: "gpt-5.4", thinkingLevel: "low" });
+    const sessB = makeSession({ id: "sess-ret-B", modelId: "gpt-5.4", thinkingLevel: "low" });
+    await deliverSessionSnapshot(stores, sessA, "epoch-1", 10);
+
+    // Delayed PATCH starts on A, user switches to B, PATCH resolves while on B
+    const menu1 = await openMenu("composer-model", "composer-model-menu");
+    findButtonByText(menu1, "high").click();
+    await flushAll();
+    await deliverSessionSnapshot(stores, sessB, "epoch-1", 1);
+    resolvePatch1(makeSession({ id: "sess-ret-A", modelId: "gpt-5.4", thinkingLevel: "high" }));
+    await flushAll();
+
+    // Return to A after epoch change (lower seq) with matching value -> confirmation shown
+    await deliverSessionSnapshot(
+      stores,
+      makeSession({ id: "sess-ret-A", modelId: "gpt-5.4", thinkingLevel: "high" }),
+      "epoch-2",
+      1,
+    );
+    const menuOnReturn = await openMenu("composer-model", "composer-model-menu");
+    expect(
+      menuOnReturn.querySelector('[data-testid="composer-thinking-saved-note"]')?.textContent,
+    ).toContain("Глубина «high» сохранена в настройках сессии.");
+    expect(findButtonByText(menuOnReturn, "high").getAttribute("aria-pressed")).toBe("true");
+    await closeMenu(menuOnReturn);
+
+    // Leaving A after settled confirmation and returning clears the old confirmation
+    await deliverSessionSnapshot(stores, sessB, "epoch-2", 1);
+    await deliverSessionSnapshot(
+      stores,
+      makeSession({ id: "sess-ret-A", modelId: "gpt-5.4", thinkingLevel: "high" }),
+      "epoch-2",
+      2,
+    );
+    const menuAfterLeave = await openMenu("composer-model", "composer-model-menu");
+    expect(menuAfterLeave.querySelector('[data-testid="composer-thinking-saved-note"]')).toBeNull();
+
+    // Second delayed PATCH for "low" resolves while on B, then epoch-3 snapshot still has "high" -> stale confirmation cleared
+    findButtonByText(menuAfterLeave, "low").click();
+    await flushAll();
+    await deliverSessionSnapshot(stores, sessB, "epoch-2", 2);
+    resolvePatch2(makeSession({ id: "sess-ret-A", modelId: "gpt-5.4", thinkingLevel: "low" }));
+    await flushAll();
+
+    await deliverSessionSnapshot(
+      stores,
+      makeSession({ id: "sess-ret-A", modelId: "gpt-5.4", thinkingLevel: "high" }),
+      "epoch-3",
+      1,
+    );
+    const menuSuperseded = await openMenu("composer-model", "composer-model-menu");
+    expect(menuSuperseded.querySelector('[data-testid="composer-thinking-saved-note"]')).toBeNull();
+    await closeMenu(menuSuperseded);
+
+    // Later WS update to "low" without a new PATCH must not resurrect the cleared confirmation
+    stores.session.handleFrame({
+      type: "session.events",
+      subId: stores.session.activeSubId!,
+      nodeId: "node-local",
+      sessionId: "sess-ret-A",
+      nodeEpoch: "epoch-3",
+      events: [
+        {
+          seq: 2,
+          sessionId: "sess-ret-A",
+          streamId: "stream-root",
+          createdAt: "2026-12-06T00:03:00Z",
+          payload: {
+            kind: "session",
+            action: "updated",
+            session: makeSession({ id: "sess-ret-A", modelId: "gpt-5.4", thinkingLevel: "low" }),
+          },
+        },
+      ],
+    });
+    await flushAll();
+    const menuAfterLaterWs = await openMenu("composer-model", "composer-model-menu");
+    expect(menuAfterLaterWs.querySelector('[data-testid="composer-thinking-saved-note"]')).toBeNull();
   });
 });

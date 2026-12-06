@@ -1,6 +1,9 @@
 <script lang="ts">
   import { Popover } from "bits-ui";
-  import type { ParamEditIssue } from "../../lib/composerSessionParams.svelte.js";
+  import {
+    EMPTY_PARAM_FIELD_STATE,
+    type ParamFieldState,
+  } from "../../lib/composerSessionParams.svelte.js";
   import { isElevatedPermissionMode } from "../../lib/firstSendState.js";
   import { getPermissionModeMeta } from "../../lib/firstSendTarget.js";
   import { restoreFocusWithoutTooltip } from "../../lib/focus.js";
@@ -14,8 +17,7 @@
     hasCapability?: boolean;
     disabled?: boolean;
     disabledReason?: string;
-    saving?: boolean;
-    issue?: ParamEditIssue | null;
+    fieldState?: ParamFieldState;
     canClear?: boolean;
     isPhone?: boolean;
     onChange: (mode: string | null) => void | Promise<boolean>;
@@ -28,8 +30,7 @@
     hasCapability = true,
     disabled = false,
     disabledReason,
-    saving = false,
-    issue = null,
+    fieldState = EMPTY_PARAM_FIELD_STATE,
     canClear = false,
     isPhone = false,
     onChange,
@@ -37,6 +38,13 @@
 
   let triggerEl = $state<HTMLButtonElement | null>(null);
 
+  const saving = $derived(fieldState.pending !== null);
+  const issue = $derived(fieldState.issue);
+  const savedText = $derived(
+    fieldState.saved && fieldState.saved.value === value
+      ? `Режим доступа «${getPermissionModeMeta(fieldState.saved.value).label}» сохранён в настройках сессии.`
+      : null,
+  );
   const errorSummary = $derived(issue?.message ?? null);
   const failedAttemptValue = $derived(issue?.attemptedValue ?? null);
   const failedAttemptUncertain = $derived(issue?.uncertain ?? false);
@@ -144,6 +152,15 @@
           <div class="px-2 py-1 text-[11px] font-medium text-text-muted">
             Режим доступа
           </div>
+
+          {#if savedText}
+            <div
+              data-testid="composer-access-saved-note"
+              class="mx-1.5 mb-1.5 rounded-md border border-border-subtle bg-bg-surface px-2 py-1.5 text-[11px] leading-snug text-text-secondary"
+            >
+              {savedText}
+            </div>
+          {/if}
 
           {#if valueUnavailable && value}
             <div

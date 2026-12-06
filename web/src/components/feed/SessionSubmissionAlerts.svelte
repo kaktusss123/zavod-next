@@ -1,5 +1,11 @@
 <script lang="ts">
-  import type { ParamEditIssue } from "../../lib/composerSessionParams.svelte.js";
+  import {
+    getFailedEditRetryUnavailableReason,
+    PARAM_EDIT_FIELDS,
+    type ParamEditField,
+    type ParamEditIssue,
+    type SessionParamEntry,
+  } from "../../lib/composerSessionParams.svelte.js";
   import type { PendingSubmission, SessionDraft } from "../../stores/composer.svelte.js";
   import Button from "../ui/Button.svelte";
   import Icon from "../ui/Icon.svelte";
@@ -12,16 +18,17 @@
     draftDiffersFromPending: boolean;
     canWriteSession: boolean;
     sessionWriteDisabledReason: string | null;
-    failedParamEdit: ParamEditIssue | null;
-    failedParamRetryDisabledReason?: string | null;
-    activeParams: Pick<ComposerParamsView, "modelId" | "thinkingLevel" | "permissionMode">;
-    paramSaving: boolean;
+    paramEntry: SessionParamEntry;
+    activeParams: Pick<
+      ComposerParamsView,
+      "activeCapability" | "modelId" | "thinkingLevel" | "permissionMode"
+    >;
     stopError?: string | null;
     onDismissStopError?: () => void;
     onRetryInput: () => void;
     onDiscardPending: () => void;
-    onRetryParamEdit: () => void;
-    onDismissParamEdit: () => void;
+    onRetryParamEdit: (field: ParamEditField) => void;
+    onDismissParamEdit: (field: ParamEditField) => void;
   }
 
   let {
@@ -30,10 +37,8 @@
     draftDiffersFromPending,
     canWriteSession,
     sessionWriteDisabledReason,
-    failedParamEdit,
-    failedParamRetryDisabledReason = null,
+    paramEntry,
     activeParams,
-    paramSaving,
     stopError = null,
     onDismissStopError,
     onRetryInput,
@@ -41,6 +46,18 @@
     onRetryParamEdit,
     onDismissParamEdit,
   }: Props = $props();
+
+  const PARAM_FIELD_LABELS: Readonly<Record<ParamEditField, string>> = {
+    permissionMode: "Режим доступа",
+    modelId: "Модель",
+    thinkingLevel: "Глубина рассуждения",
+  };
+
+  const failedParamEdits = $derived<readonly ParamEditIssue[]>(
+    PARAM_EDIT_FIELDS
+      .map((field) => paramEntry[field].issue)
+      .filter((issue): issue is ParamEditIssue => issue !== null),
+  );
 
   function summarizePendingText(text: string): string {
     const collapsed = text.replace(/\s+/g, " ").trim();
@@ -150,45 +167,52 @@
   </div>
 {/if}
 
-{#if failedParamEdit}
-  {@const currentParamValue = activeParams[failedParamEdit.field] ?? "не задано"}
+{#each failedParamEdits as issue (issue.field)}
+  {@const currentParamValue = activeParams[issue.field] ?? "не задано"}
+  {@const retryDisabledReason = getFailedEditRetryUnavailableReason(
+    issue,
+    activeParams.activeCapability,
+    activeParams.modelId,
+  )}
+  {@const fieldSaving = paramEntry[issue.field].pending !== null}
   {@const retryDisabled =
-    !canWriteSession || paramSaving || failedParamRetryDisabledReason !== null}
+    !canWriteSession || fieldSaving || retryDisabledReason !== null}
   <div
     role="alert"
     data-testid="session-param-error"
-    data-uncertain={failedParamEdit.uncertain ? "true" : "false"}
-    class="flex flex-wrap items-center justify-between gap-2 rounded-xl border px-3 py-2 text-xs {failedParamEdit.uncertain
+    data-param-field={issue.field}
+    data-uncertain={issue.uncertain ? "true" : "false"}
+    class="flex flex-wrap items-center justify-between gap-2 rounded-xl border px-3 py-2 text-xs {issue.uncertain
       ? 'border-status-uncertain/40 bg-status-uncertain-soft text-status-uncertain'
       : 'border-status-danger/35 bg-status-danger-soft text-status-danger'}"
   >
     <div class="min-w-0 flex-1 space-y-0.5">
-      <div>{failedParamEdit.message}</div>
+      <div>{PARAM_FIELD_LABELS[issue.field]}: {issue.message}</div>
       <div class="text-[11px] text-text-secondary">
-        В настройках: {currentParamValue} · Выбрано: {failedParamEdit.attemptedValue} ({failedParamEdit.uncertain
+        В настройках: {currentParamValue} · Выбрано: {issue.attemptedValue} ({issue.uncertain
           ? "исход неизвестен"
           : "отклонено"})
       </div>
-      {#if failedParamRetryDisabledReason}
+      {#if retryDisabledReason}
         <div
           data-testid="session-param-retry-reason"
           class="text-[11px] text-text-secondary"
         >
-          Повтор недоступен: {failedParamRetryDisabledReason}
+          Повтор недоступен: {retryDisabledReason}
         </div>
       {/if}
     </div>
     <div class="flex shrink-0 items-center gap-1.5">
       <Tooltip
-        disabled={!failedParamRetryDisabledReason}
-        text={failedParamRetryDisabledReason ?? ""}
+        disabled={!retryDisabledReason}
+        text={retryDisabledReason ?? ""}
         placement="top"
       >
         <Button
           variant="secondary"
           size="xs"
           disabled={retryDisabled}
-          onclick={onRetryParamEdit}
+          onclick={() => onRetryParamEdit(issue.field)}
         >
           Повторить
         </Button>
@@ -196,10 +220,10 @@
       <Button
         variant="ghost"
         size="xs"
-        onclick={onDismissParamEdit}
+        onclick={() => onDismissParamEdit(issue.field)}
       >
         Скрыть
       </Button>
     </div>
   </div>
-{/if}
+{/each}

@@ -1,9 +1,11 @@
 import { describe, expect, it } from "vitest";
 import {
+  clearFirstSendRecoveryRecord,
   FIRST_SEND_RECOVERY_STORAGE_KEY,
   isSafeEntityId,
-  probeStorageAvailability,
   readFirstSendRecoveryRecord,
+  resolveDefaultSessionStorage,
+  resolveStorage,
   writeFirstSendRecoveryRecord,
   type FirstSendRecoveryRecord,
   type KeyValueStorage,
@@ -141,22 +143,42 @@ describe("firstSendRecoveryStorage", () => {
 
     for (const bad of corruptedPayloads) {
       storage.setItem(FIRST_SEND_RECOVERY_STORAGE_KEY, bad);
-      expect(readFirstSendRecoveryRecord(storage)).toEqual({ kind: "corrupted" });
+      expect(readFirstSendRecoveryRecord(storage)).toEqual({ kind: "corrupted", cleared: true });
       expect(storage.getItem(FIRST_SEND_RECOVERY_STORAGE_KEY)).toBeNull();
     }
   });
 
-  it("detects unavailable or throwing storage before any write", () => {
-    expect(probeStorageAvailability(null)).toBe(false);
-    const throwingStorage: KeyValueStorage = {
-      getItem: () => null,
-      setItem: () => {
-        throw new Error("SecurityError");
+  it("clears via empty string fallback when removeItem throws and reports failure when both fail", () => {
+    const backing = createMemoryStorage();
+    backing.setItem("foreign.key", "keep");
+    backing.setItem(FIRST_SEND_RECOVERY_STORAGE_KEY, "{bad");
+    const noRemoveStorage: KeyValueStorage = {
+      getItem: (key) => backing.getItem(key),
+      setItem: (key, value) => backing.setItem(key, value),
+      removeItem: () => {
+        throw new Error("DeleteDenied");
       },
-      removeItem: () => {},
     };
-    expect(probeStorageAvailability(throwingStorage)).toBe(false);
-    expect(probeStorageAvailability(createMemoryStorage())).toBe(true);
+    expect(clearFirstSendRecoveryRecord(noRemoveStorage)).toBe(true);
+    expect(backing.getItem(FIRST_SEND_RECOVERY_STORAGE_KEY)).toBe("");
+    expect(backing.getItem("foreign.key")).toBe("keep");
+    expect(readFirstSendRecoveryRecord(noRemoveStorage)).toEqual({ kind: "empty" });
+
+    backing.setItem(FIRST_SEND_RECOVERY_STORAGE_KEY, "{bad");
+    const lockedStorage: KeyValueStorage = {
+      getItem: (key) => backing.getItem(key),
+      setItem: () => {
+        throw new Error("QuotaExceededError");
+      },
+      removeItem: () => {
+        throw new Error("DeleteDenied");
+      },
+    };
+    expect(clearFirstSendRecoveryRecord(lockedStorage)).toBe(false);
+    expect(readFirstSendRecoveryRecord(lockedStorage)).toEqual({
+      kind: "corrupted",
+      cleared: false,
+    });
   });
 
   it.each(["integrity_conflict", "reattached_uncertain"] as const)(
@@ -180,7 +202,7 @@ describe("firstSendRecoveryStorage", () => {
         FIRST_SEND_RECOVERY_STORAGE_KEY,
         JSON.stringify({ ...record, sessionId: null }),
       );
-      expect(readFirstSendRecoveryRecord(storage)).toEqual({ kind: "corrupted" });
+      expect(readFirstSendRecoveryRecord(storage)).toEqual({ kind: "corrupted", cleared: true });
     },
   );
 
@@ -206,13 +228,53 @@ describe("firstSendRecoveryStorage", () => {
         FIRST_SEND_RECOVERY_STORAGE_KEY,
         JSON.stringify({ ...record, sessionId: "sess-1" }),
       );
-      expect(readFirstSendRecoveryRecord(storage)).toEqual({ kind: "corrupted" });
+      expect(readFirstSendRecoveryRecord(storage)).toEqual({ kind: "corrupted", cleared: true });
 
       storage.setItem(
         FIRST_SEND_RECOVERY_STORAGE_KEY,
         JSON.stringify({ ...record, createConflict: "other" }),
       );
-      expect(readFirstSendRecoveryRecord(storage)).toEqual({ kind: "corrupted" });
+      expect(readFirstSendRecoveryRecord(storage)).toEqual({ kind: "corrupted", cleared: true });
     },
   );
+
+  it("distinguishes empty from unreadable storage and resolves custom vs default storage", () => {
+    expect(readFirstSendRecoveryRecord(null)).toEqual({ kind: "unreadable" });
+    const throwingRead: KeyValueStorage = {
+      getItem: () => {
+        throw new Error("SecurityError");
+      },
+      setItem: () => {},
+      removeItem: () => {},
+    };
+    expect(readFirstSendRecoveryRecord(throwingRead)).toEqual({ kind: "unreadable" });
+    expect(resolveStorage(null)).toEqual({ kind: "unavailable" });
+    const mem = createMemoryStorage();
+    expect(resolveStorage(mem)).toEqual({ kind: "ok", storage: mem });
+  });
+
+  it("distinguishes missing sessionStorage from a throwing globalThis.sessionStorage getter", () => {
+    const origDesc = Object.getOwnPropertyDescriptor(globalThis, "sessionStorage");
+    try {
+      Object.defineProperty(globalThis, "sessionStorage", {
+        configurable: true,
+        get() {
+          throw new Error("SecurityError");
+        },
+      });
+      expect(resolveDefaultSessionStorage()).toEqual({ kind: "error" });
+
+      Object.defineProperty(globalThis, "sessionStorage", {
+        configurable: true,
+        value: undefined,
+      });
+      expect(resolveDefaultSessionStorage()).toEqual({ kind: "unavailable" });
+    } finally {
+      if (origDesc) {
+        Object.defineProperty(globalThis, "sessionStorage", origDesc);
+      } else {
+        delete (globalThis as { sessionStorage?: Storage }).sessionStorage;
+      }
+    }
+  });
 });
