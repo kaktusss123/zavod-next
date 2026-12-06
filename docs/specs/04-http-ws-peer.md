@@ -21,6 +21,7 @@
 3. **Peer Tunnel и восстановление открытой ленты (F2):**
    - Нода держит исходящий WSS-туннель к Hub (`/api/peer/connect`) с backoff; Hub мультиплексирует REST-прокси и подписки `shell`/`session` без сохранения чужих данных в свою SQLite.
    - Условное архивирование `guardedArchive` пересылается отдельным RPC-методом `guarded_archive` без поля `archived` для явного отказа старого узла с `400`, см. [ARCHITECTURE.md](../ARCHITECTURE.md). Hub проверяет в ответе `ArchiveRevision >= 1` и ожидаемое значение `ArchivedAt`; старый сервер новые запреты архива не обеспечивает.
+   - Маршруты восстановления первой отправки (`known-projects`, `creation-receipts`, `input-receipts`, `GET` и `PUT` для `uploads/{attachmentId}`) проксируются на владеющий узел при наличии `NodeInfo.supportsFirstSendRecovery` и возвращают `400` на старом узле без этой поддержки, см. [ARCHITECTURE.md](../ARCHITECTURE.md) и [api/openapi.yaml](../../api/openapi.yaml).
    - **Восстановление при переподключении ноды (когда браузерный WS не рвался):** при возврате туннеля ноды `N` Hub:
      1. запрашивает и рассылает свежий `shell.snapshot(N, nodeEpoch, seq, items)` + `node.status(N, online)`;
      2. для каждой уже открытой браузерной подписки `session(subId, nodeId=N, sessionId)` перевыпускает подписку на `N` и отправляет свежий `session.snapshot` (либо `session.resync_required(reason="node_reconnected")`), чтобы офисные ходы и правки очереди появились в том же окне браузера **без перезагрузки страницы**.
