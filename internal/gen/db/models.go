@@ -140,6 +140,7 @@ type SessionProject struct {
 
 type SessionResultProjection struct {
 	SessionID          string
+	LastProcessedSeq   int64
 	ActiveTurnID       string
 	ActiveTurnFirstSeq int64
 	ActiveTurnClosed   int64

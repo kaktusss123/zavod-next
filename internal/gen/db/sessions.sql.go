@@ -202,6 +202,7 @@ func (q *Queries) GetSessionQueuePaused(ctx context.Context, id string) (int64, 
 const getSessionResultProjection = `-- name: GetSessionResultProjection :one
 SELECT
     session_id,
+    last_processed_seq,
     active_turn_id,
     active_turn_first_seq,
     active_turn_closed,
@@ -220,6 +221,7 @@ func (q *Queries) GetSessionResultProjection(ctx context.Context, sessionID stri
 	var i SessionResultProjection
 	err := row.Scan(
 		&i.SessionID,
+		&i.LastProcessedSeq,
 		&i.ActiveTurnID,
 		&i.ActiveTurnFirstSeq,
 		&i.ActiveTurnClosed,
@@ -470,20 +472,26 @@ func (q *Queries) ListRuntimeLeases(ctx context.Context) ([]RuntimeLease, error)
 	return items, nil
 }
 
-const listSessionsMissingResultProjection = `-- name: ListSessionsMissingResultProjection :many
+const listSessionsNeedingResultProjectionSync = `-- name: ListSessionsNeedingResultProjectionSync :many
 SELECT s.id
 FROM sessions s
+LEFT JOIN session_result_projections rp ON rp.session_id = s.id
 WHERE s.deleted_at IS NULL
-  AND NOT EXISTS (
-      SELECT 1
-      FROM session_result_projections rp
-      WHERE rp.session_id = s.id
+  AND (
+      rp.session_id IS NULL
+      OR EXISTS (
+          SELECT 1
+          FROM stream_events se
+          WHERE se.stream_id = s.id || ':root'
+            AND se.seq > rp.last_processed_seq
+            AND se.kind IN ('message', 'thinking', 'tool_call', 'turn')
+      )
   )
 ORDER BY s.created_at ASC, s.id ASC
 `
 
-func (q *Queries) ListSessionsMissingResultProjection(ctx context.Context) ([]string, error) {
-	rows, err := q.db.QueryContext(ctx, listSessionsMissingResultProjection)
+func (q *Queries) ListSessionsNeedingResultProjectionSync(ctx context.Context) ([]string, error) {
+	rows, err := q.db.QueryContext(ctx, listSessionsNeedingResultProjectionSync)
 	if err != nil {
 		return nil, err
 	}
@@ -816,6 +824,7 @@ func (q *Queries) UpsertRuntimeLease(ctx context.Context, arg UpsertRuntimeLease
 const upsertSessionResultProjection = `-- name: UpsertSessionResultProjection :exec
 INSERT INTO session_result_projections (
     session_id,
+    last_processed_seq,
     active_turn_id,
     active_turn_first_seq,
     active_turn_closed,
@@ -827,9 +836,11 @@ INSERT INTO session_result_projections (
     result_text
 ) VALUES (
     ?, ?, ?, ?, ?,
-    ?, ?, ?, ?, ?
+    ?, ?, ?, ?, ?,
+    ?
 )
 ON CONFLICT(session_id) DO UPDATE SET
+    last_processed_seq = excluded.last_processed_seq,
     active_turn_id = excluded.active_turn_id,
     active_turn_first_seq = excluded.active_turn_first_seq,
     active_turn_closed = excluded.active_turn_closed,
@@ -843,6 +854,7 @@ ON CONFLICT(session_id) DO UPDATE SET
 
 type UpsertSessionResultProjectionParams struct {
 	SessionID          string
+	LastProcessedSeq   int64
 	ActiveTurnID       string
 	ActiveTurnFirstSeq int64
 	ActiveTurnClosed   int64
@@ -857,6 +869,7 @@ type UpsertSessionResultProjectionParams struct {
 func (q *Queries) UpsertSessionResultProjection(ctx context.Context, arg UpsertSessionResultProjectionParams) error {
 	_, err := q.db.ExecContext(ctx, upsertSessionResultProjection,
 		arg.SessionID,
+		arg.LastProcessedSeq,
 		arg.ActiveTurnID,
 		arg.ActiveTurnFirstSeq,
 		arg.ActiveTurnClosed,

@@ -51,19 +51,25 @@ func (s *Store) applyResultProjectionTx(ctx context.Context, q *db.Queries, ev d
 	if err != nil || !changed {
 		return err
 	}
+	state.LastProcessedSeq = ev.Seq
 	return upsertSessionResultProjectionTx(ctx, q, ev.SessionID, state)
 }
 
 func (s *Store) backfillSessionResults(ctx context.Context) error {
 	return s.withWriterTx(ctx, func(q *db.Queries) error {
-		sessionIDs, err := q.ListSessionsMissingResultProjection(ctx)
+		sessionIDs, err := q.ListSessionsNeedingResultProjectionSync(ctx)
 		if err != nil {
-			return fmt.Errorf("list sessions missing result projection: %w", err)
+			return fmt.Errorf("list sessions needing result projection sync: %w", err)
 		}
 		for _, sessionID := range sessionIDs {
-			state, err := rebuildSessionResultProjectionTx(ctx, q, sessionID, defaultResultRebuildPageSize)
+			row, err := q.GetSessionResultProjection(ctx, sessionID)
+			if err != nil && !errors.Is(err, sql.ErrNoRows) {
+				return fmt.Errorf("get session result projection for session %q: %w", sessionID, err)
+			}
+			state := resultProjection(row)
+			state, err = advanceSessionResultProjectionTx(ctx, q, sessionID, state, defaultResultRebuildPageSize)
 			if err != nil {
-				return fmt.Errorf("rebuild result projection for session %q: %w", sessionID, err)
+				return fmt.Errorf("sync result projection for session %q: %w", sessionID, err)
 			}
 			if err := upsertSessionResultProjectionTx(ctx, q, sessionID, state); err != nil {
 				return err
@@ -79,14 +85,21 @@ func rebuildSessionResultProjectionTx(
 	sessionID string,
 	pageSize int,
 ) (resultProjection, error) {
+	return advanceSessionResultProjectionTx(ctx, q, sessionID, resultProjection{}, pageSize)
+}
+
+func advanceSessionResultProjectionTx(
+	ctx context.Context,
+	q *db.Queries,
+	sessionID string,
+	state resultProjection,
+	pageSize int,
+) (resultProjection, error) {
 	if pageSize <= 0 {
 		pageSize = defaultResultRebuildPageSize
 	}
 	rootID := rootStreamID(sessionID)
-	var (
-		state    resultProjection
-		afterSeq int64
-	)
+	afterSeq := state.LastProcessedSeq
 
 	for {
 		rows, err := q.ListRootResultEventsPage(ctx, db.ListRootResultEventsPageParams{
@@ -111,6 +124,7 @@ func rebuildSessionResultProjectionTx(
 			if _, err := applyResultEventTx(ctx, q, &state, ev); err != nil {
 				return resultProjection{}, err
 			}
+			state.LastProcessedSeq = row.Seq
 		}
 		if len(rows) < pageSize {
 			break

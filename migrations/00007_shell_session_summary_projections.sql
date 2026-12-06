@@ -3,6 +3,7 @@
 
 CREATE TABLE session_result_projections (
     session_id            TEXT    PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE,
+    last_processed_seq    INTEGER NOT NULL DEFAULT 0,
     active_turn_id        TEXT    NOT NULL DEFAULT '',
     active_turn_first_seq INTEGER NOT NULL DEFAULT 0,
     active_turn_closed    INTEGER NOT NULL DEFAULT 0,

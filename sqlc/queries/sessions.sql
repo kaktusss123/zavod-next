@@ -182,6 +182,7 @@ VALUES (?);
 -- name: GetSessionResultProjection :one
 SELECT
     session_id,
+    last_processed_seq,
     active_turn_id,
     active_turn_first_seq,
     active_turn_closed,
@@ -197,6 +198,7 @@ WHERE session_id = ?;
 -- name: UpsertSessionResultProjection :exec
 INSERT INTO session_result_projections (
     session_id,
+    last_processed_seq,
     active_turn_id,
     active_turn_first_seq,
     active_turn_closed,
@@ -208,9 +210,11 @@ INSERT INTO session_result_projections (
     result_text
 ) VALUES (
     ?, ?, ?, ?, ?,
-    ?, ?, ?, ?, ?
+    ?, ?, ?, ?, ?,
+    ?
 )
 ON CONFLICT(session_id) DO UPDATE SET
+    last_processed_seq = excluded.last_processed_seq,
     active_turn_id = excluded.active_turn_id,
     active_turn_first_seq = excluded.active_turn_first_seq,
     active_turn_closed = excluded.active_turn_closed,
@@ -248,13 +252,19 @@ WHERE session_id = ?
 ORDER BY seq ASC
 LIMIT ?;
 
--- name: ListSessionsMissingResultProjection :many
+-- name: ListSessionsNeedingResultProjectionSync :many
 SELECT s.id
 FROM sessions s
+LEFT JOIN session_result_projections rp ON rp.session_id = s.id
 WHERE s.deleted_at IS NULL
-  AND NOT EXISTS (
-      SELECT 1
-      FROM session_result_projections rp
-      WHERE rp.session_id = s.id
+  AND (
+      rp.session_id IS NULL
+      OR EXISTS (
+          SELECT 1
+          FROM stream_events se
+          WHERE se.stream_id = s.id || ':root'
+            AND se.seq > rp.last_processed_seq
+            AND se.kind IN ('message', 'thinking', 'tool_call', 'turn')
+      )
   )
 ORDER BY s.created_at ASC, s.id ASC;
