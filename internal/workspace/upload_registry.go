@@ -34,29 +34,32 @@ func (i *Inspector) loadPrivateUpload(
 	return i.loadPrivateUploadFromRegistry(ctx, registryRoot, attachmentID, allowMissing, prepare)
 }
 
-func (i *Inspector) loadPrivateUploadFromRegistry(
+func incompletePrivateUploadError(attachmentID string) error {
+	return fmt.Errorf("%w: upload %q has an incomplete private record; partial files may remain and retrying does not resolve the uncertainty", domain.ErrForbidden, attachmentID)
+}
+
+func (i *Inspector) openPrivateUploadRecord(
 	ctx context.Context,
 	registryRoot *os.Root,
 	attachmentID string,
 	allowMissing bool,
-	prepare func(domain.AttachmentRef) (bool, error),
-) (domain.AttachmentRef, []byte, error) {
+) (domain.AttachmentRef, *os.File, error) {
 	metaName := attachmentID + ".meta.json"
 	blobName := attachmentID + ".blob"
 
-	if allowMissing {
-		if _, err := registryRoot.Lstat(metaName); err != nil {
-			if errors.Is(err, os.ErrNotExist) {
-				if _, blobErr := registryRoot.Lstat(blobName); errors.Is(blobErr, os.ErrNotExist) {
+	if _, err := registryRoot.Lstat(metaName); err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			if _, blobErr := registryRoot.Lstat(blobName); blobErr == nil {
+				return domain.AttachmentRef{}, nil, incompletePrivateUploadError(attachmentID)
+			} else if errors.Is(blobErr, os.ErrNotExist) {
+				if allowMissing {
 					return domain.AttachmentRef{}, nil, fmt.Errorf("upload %q: %w", attachmentID, domain.ErrNotFound)
-				} else if blobErr == nil {
-					return domain.AttachmentRef{}, nil, fmt.Errorf("%w: incomplete upload record %q", domain.ErrForbidden, attachmentID)
-				} else {
-					return domain.AttachmentRef{}, nil, fmt.Errorf("stat private upload entry %s: %w", blobName, mapUploadPathError(blobErr))
 				}
+			} else {
+				return domain.AttachmentRef{}, nil, fmt.Errorf("stat private upload entry %s: %w", blobName, mapUploadPathError(blobErr))
 			}
-			return domain.AttachmentRef{}, nil, fmt.Errorf("stat private upload entry %s: %w", metaName, mapUploadPathError(err))
 		}
+		return domain.AttachmentRef{}, nil, fmt.Errorf("stat private upload entry %s: %w", metaName, mapUploadPathError(err))
 	}
 
 	metaBytes, err := readPrivateRegistryFile(ctx, registryRoot, metaName, maxMetaReadBytes)
@@ -80,12 +83,31 @@ func (i *Inspector) loadPrivateUploadFromRegistry(
 
 	blobFile, size, err := openPrivateRegistryFile(ctx, registryRoot, blobName)
 	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return domain.AttachmentRef{}, nil, incompletePrivateUploadError(attachmentID)
+		}
+		return domain.AttachmentRef{}, nil, err
+	}
+	if size != ref.SizeBytes {
+		_ = blobFile.Close()
+		return domain.AttachmentRef{}, nil, fmt.Errorf("%w: upload blob size mismatch", domain.ErrForbidden)
+	}
+	return ref, blobFile, nil
+}
+
+func (i *Inspector) loadPrivateUploadFromRegistry(
+	ctx context.Context,
+	registryRoot *os.Root,
+	attachmentID string,
+	allowMissing bool,
+	prepare func(domain.AttachmentRef) (bool, error),
+) (domain.AttachmentRef, []byte, error) {
+	ref, blobFile, err := i.openPrivateUploadRecord(ctx, registryRoot, attachmentID, allowMissing)
+	if err != nil {
 		return domain.AttachmentRef{}, nil, err
 	}
 	defer func() { _ = blobFile.Close() }()
-	if size != ref.SizeBytes {
-		return domain.AttachmentRef{}, nil, fmt.Errorf("%w: upload blob size mismatch", domain.ErrForbidden)
-	}
+
 	if prepare != nil {
 		read, err := prepare(ref)
 		if err != nil {
@@ -202,46 +224,34 @@ func ensureUploadRegistryRoot(canonicalDataDir, sessionID string) (*os.Root, err
 func openUploadRegistryRootReadOnly(canonicalDataDir, sessionID string, allowMissing bool) (*os.Root, error) {
 	dataRoot, _, err := openVerifiedRootWithRawError(canonicalDataDir)
 	if err != nil {
-		return nil, fmt.Errorf("open data dir: %w", mapUploadPathError(err))
+		return nil, mapRegistryDirError("upload registry", err, false)
 	}
 	defer func() { _ = dataRoot.Close() }()
 
-	regBaseInfo, err := dataRoot.Lstat(uploadRegistrySubdir)
+	regBasePath := filepath.Join(canonicalDataDir, uploadRegistrySubdir)
+	registryBaseRoot, _, err := openVerifiedSubdir(dataRoot, uploadRegistrySubdir, regBasePath)
 	if err != nil {
-		if allowMissing && errors.Is(err, os.ErrNotExist) {
-			return nil, fmt.Errorf("upload registry: %w", domain.ErrNotFound)
-		}
-		return nil, fmt.Errorf("stat upload registry: %w", mapUploadPathError(err))
-	}
-	if !regBaseInfo.IsDir() {
-		return nil, fmt.Errorf("%w: upload registry must be a real directory", domain.ErrForbidden)
-	}
-	registryBaseRoot, err := dataRoot.OpenRoot(uploadRegistrySubdir)
-	if err != nil {
-		return nil, fmt.Errorf("open upload registry: %w", mapUploadPathError(err))
+		return nil, mapRegistryDirError("upload registry", err, allowMissing)
 	}
 	defer func() { _ = registryBaseRoot.Close() }()
 
-	regSessInfo, err := registryBaseRoot.Lstat(sessionID)
+	regSessPath := filepath.Join(regBasePath, sessionID)
+	registryRoot, _, err := openVerifiedSubdir(registryBaseRoot, sessionID, regSessPath)
 	if err != nil {
-		if allowMissing && errors.Is(err, os.ErrNotExist) {
-			return nil, fmt.Errorf("session upload registry: %w", domain.ErrNotFound)
-		}
-		return nil, fmt.Errorf("stat session upload registry: %w", mapUploadPathError(err))
-	}
-	if !regSessInfo.IsDir() {
-		return nil, fmt.Errorf("%w: session upload registry must be a real directory", domain.ErrForbidden)
-	}
-	registryRoot, err := registryBaseRoot.OpenRoot(sessionID)
-	if err != nil {
-		return nil, fmt.Errorf("open session upload registry: %w", mapUploadPathError(err))
-	}
-	expectedPath := filepath.Join(canonicalDataDir, uploadRegistrySubdir, sessionID)
-	if err := checkOpenRootPath(registryRoot, expectedPath); err != nil {
-		_ = registryRoot.Close()
-		return nil, mapUploadPathError(err)
+		return nil, mapRegistryDirError("session upload registry", err, allowMissing)
 	}
 	return registryRoot, nil
+}
+
+func mapRegistryDirError(label string, err error, allowMissing bool) error {
+	if allowMissing && errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("%s: %w", label, domain.ErrNotFound)
+	}
+	mapped := mapUploadPathError(err)
+	if errors.Is(mapped, domain.ErrForbidden) {
+		return fmt.Errorf("%w: %s unavailable", domain.ErrForbidden, label)
+	}
+	return fmt.Errorf("open %s: %w", label, mapped)
 }
 
 // Only absence or a known path violation makes a private upload unusable.

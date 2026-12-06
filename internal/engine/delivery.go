@@ -185,6 +185,14 @@ func (e *Engine) prepareInput(ctx context.Context, sess domain.Session, mode dom
 			}
 			return nil, fmt.Errorf("verify attachment %q: %w", att.ID, err)
 		}
+		if !ref.IsImage() {
+			if err := e.workspace.VerifyPublicUpload(ctx, sess.WorkspaceDir, ref.ID); err != nil {
+				if ctx.Err() != nil {
+					return nil, ctx.Err()
+				}
+				return nil, fmt.Errorf("verify attachment %q: %w", att.ID, err)
+			}
+		}
 		ref.Data = data
 		verified = append(verified, ref)
 	}

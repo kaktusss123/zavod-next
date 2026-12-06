@@ -197,4 +197,10 @@ type WorkspaceInspector interface {
 	// Missing or invalid private records return ErrForbidden. I/O failures
 	// retain their underlying cause.
 	ResolveUpload(ctx context.Context, sessionDir, attachmentID string, prepare func(AttachmentRef) (bool, error)) (AttachmentRef, []byte, error)
+	// VerifyPublicUpload checks that a registered non-image upload still has a
+	// safe regular public copy inside <sessionDir>/uploads/ matching the private
+	// blob bytes. Images are delivered from private bytes and pass without
+	// inspecting the public copy. A passing check does not guarantee immutability
+	// after it returns, because the path can still change before an executor reads it.
+	VerifyPublicUpload(ctx context.Context, sessionDir, attachmentID string) error
 }

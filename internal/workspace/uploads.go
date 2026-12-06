@@ -35,7 +35,9 @@ func (i *Inspector) SaveUpload(
 
 // PutUpload idempotently stores an upload under a client-supplied canonical UUID.
 // A repeat with the same key, normalized filename, computed MIME type, and bytes
-// returns the original private registry record without modifying any files.
+// returns the original private registry record without modifying any files; for
+// non-image uploads the public copy inside <sessionDir>/uploads/ must also still
+// be a safe regular file matching the private bytes.
 func (i *Inspector) PutUpload(
 	ctx context.Context,
 	sessionDir, attachmentID, filename, mimeType string,
@@ -45,21 +47,14 @@ func (i *Inspector) PutUpload(
 }
 
 // GetUpload reads authoritative private upload metadata for attachmentID without
-// creating any directories or reading the public uploads copy.
+// creating any directories. For non-image uploads it also verifies that the
+// current public copy inside <sessionDir>/uploads/ is a safe regular file
+// matching the private bytes.
 func (i *Inspector) GetUpload(
 	ctx context.Context,
 	sessionDir, attachmentID string,
 ) (domain.AttachmentRef, error) {
-	if err := ctx.Err(); err != nil {
-		return domain.AttachmentRef{}, err
-	}
-	if err := validateCanonicalAttachmentID(attachmentID); err != nil {
-		return domain.AttachmentRef{}, err
-	}
-	ref, _, err := i.loadPrivateUpload(ctx, sessionDir, attachmentID, true, func(domain.AttachmentRef) (bool, error) {
-		return false, nil
-	})
-	return ref, err
+	return i.getVerifiedUpload(ctx, sessionDir, attachmentID, true, true)
 }
 
 // ResolveUpload verifies attachmentID against server-private metadata and immutable bytes
@@ -116,7 +111,7 @@ func (i *Inspector) storeUpload(
 	// creates a transient zero-byte .blob that concurrent GET/Resolve could accept.
 	if _, statErr := registryRoot.Lstat(metaName); statErr == nil {
 		if allowIdempotent {
-			return i.verifyExistingPutUpload(ctx, registryRoot, attachmentID, safeName, mimeType, content)
+			return i.verifyExistingPutUpload(ctx, registryRoot, canonicalSessionDir, attachmentID, safeName, mimeType, content)
 		}
 		return domain.AttachmentRef{}, fmt.Errorf("%w: upload metadata already exists", domain.ErrForbidden)
 	} else if !errors.Is(statErr, os.ErrNotExist) {
@@ -128,7 +123,7 @@ func (i *Inspector) storeUpload(
 	dstBlob, err := registryRoot.OpenFile(blobName, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o400)
 	if err != nil {
 		if allowIdempotent && errors.Is(err, os.ErrExist) {
-			return i.verifyExistingPutUpload(ctx, registryRoot, attachmentID, safeName, mimeType, content)
+			return i.verifyExistingPutUpload(ctx, registryRoot, canonicalSessionDir, attachmentID, safeName, mimeType, content)
 		}
 		return domain.AttachmentRef{}, fmt.Errorf("create private upload blob: %w", mapRootError(err))
 	}
@@ -239,39 +234,51 @@ func (i *Inspector) storeUpload(
 func (i *Inspector) verifyExistingPutUpload(
 	ctx context.Context,
 	registryRoot *os.Root,
-	attachmentID, safeName, mimeType string,
+	canonicalSessionDir, attachmentID, safeName, mimeType string,
 	content io.Reader,
 ) (domain.AttachmentRef, error) {
 	metaName := attachmentID + ".meta.json"
 	if _, err := registryRoot.Lstat(metaName); err != nil {
 		if errors.Is(err, os.ErrNotExist) {
-			return domain.AttachmentRef{}, fmt.Errorf("%w: upload %q is incomplete or in progress", domain.ErrConflict, attachmentID)
+			return domain.AttachmentRef{}, fmt.Errorf("%w: upload %q is incomplete or in progress; partial files may remain and retrying does not resolve the uncertainty", domain.ErrConflict, attachmentID)
 		}
 		return domain.AttachmentRef{}, fmt.Errorf("stat private upload entry %s: %w", metaName, mapUploadPathError(err))
 	}
 
-	existingRef, existingBlob, err := i.loadPrivateUploadFromRegistry(ctx, registryRoot, attachmentID, false, nil)
+	existingRef, blobFile, err := i.openPrivateUploadRecord(ctx, registryRoot, attachmentID, false)
 	if err != nil {
 		return domain.AttachmentRef{}, err
 	}
+	defer func() { _ = blobFile.Close() }()
+
 	if existingRef.Name != safeName {
 		return domain.AttachmentRef{}, fmt.Errorf("%w: upload %q filename mismatch", domain.ErrConflict, attachmentID)
 	}
 
-	matched, incomingMime, err := compareUploadContent(ctx, content, existingBlob, mimeType, i.maxUploadBytes)
+	expectedSum, err := hashExactWithContext(ctx, blobFile, existingRef.SizeBytes)
+	if err != nil {
+		return domain.AttachmentRef{}, err
+	}
+	matched, incomingMime, err := compareUploadContentHash(ctx, content, existingRef.SizeBytes, expectedSum, mimeType, i.maxUploadBytes)
 	if err != nil {
 		return domain.AttachmentRef{}, err
 	}
 	if !matched || incomingMime != existingRef.MimeType {
 		return domain.AttachmentRef{}, fmt.Errorf("%w: upload %q payload mismatch", domain.ErrConflict, attachmentID)
 	}
+	if !existingRef.IsImage() {
+		if err := verifyPublicUploadCopy(ctx, canonicalSessionDir, existingRef, nil, &expectedSum); err != nil {
+			return domain.AttachmentRef{}, err
+		}
+	}
 	return existingRef, nil
 }
 
-func compareUploadContent(
+func compareUploadContentHash(
 	ctx context.Context,
 	src io.Reader,
-	expected []byte,
+	expectedSize int64,
+	expectedSum [sha256.Size]byte,
 	clientMime string,
 	limit int64,
 ) (bool, string, error) {
@@ -280,10 +287,9 @@ func compareUploadContent(
 	if err != nil {
 		return false, "", err
 	}
-	if sizeBytes != int64(len(expected)) {
+	if sizeBytes != expectedSize {
 		return false, "", nil
 	}
-	expectedSum := sha256.Sum256(expected)
 	if !bytes.Equal(h.Sum(nil), expectedSum[:]) {
 		return false, "", nil
 	}
@@ -446,4 +452,31 @@ func copyBoundedWithContext(ctx context.Context, dst io.Writer, src io.Reader, l
 			return total, sniff, fmt.Errorf("read upload: %w", readErr)
 		}
 	}
+}
+
+func hashExactWithContext(ctx context.Context, src io.Reader, expectedSize int64) ([sha256.Size]byte, error) {
+	var zero [sha256.Size]byte
+	if err := ctx.Err(); err != nil {
+		return zero, err
+	}
+	h := sha256.New()
+	n, _, err := copyBoundedWithContext(ctx, h, src, expectedSize)
+	if err != nil {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return zero, ctxErr
+		}
+		if errors.Is(err, domain.ErrPayloadTooLarge) {
+			return zero, fmt.Errorf("%w: upload size mismatch", domain.ErrForbidden)
+		}
+		return zero, err
+	}
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return zero, ctxErr
+	}
+	if n != expectedSize {
+		return zero, fmt.Errorf("%w: upload size mismatch", domain.ErrForbidden)
+	}
+	var sum [sha256.Size]byte
+	copy(sum[:], h.Sum(nil))
+	return sum, nil
 }

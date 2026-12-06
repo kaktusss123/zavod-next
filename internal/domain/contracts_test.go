@@ -271,6 +271,9 @@ func (*stubWorkspace) GetUpload(context.Context, string, string) (domain.Attachm
 func (*stubWorkspace) ResolveUpload(context.Context, string, string, func(domain.AttachmentRef) (bool, error)) (domain.AttachmentRef, []byte, error) {
 	return domain.AttachmentRef{}, nil, nil
 }
+func (*stubWorkspace) VerifyPublicUpload(context.Context, string, string) error {
+	return nil
+}
 
 func TestSentinelErrorsDistinct(t *testing.T) {
 	errs := []error{
