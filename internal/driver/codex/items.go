@@ -13,6 +13,25 @@ func (s *Session) onItemNotification(ctx context.Context, params json.RawMessage
 	if err := json.Unmarshal(params, &n); err != nil {
 		return
 	}
+	var head struct {
+		Type string `json:"type"`
+	}
+	if err := json.Unmarshal(n.Item, &head); err != nil {
+		return
+	}
+	if head.Type == "userMessage" {
+		// Decode userMessage narrowly: Codex sends structured content objects that
+		// conflict with threadItemWire.Content ([]string used by reasoning items).
+		var userItem struct {
+			ClientID string `json:"clientId,omitempty"`
+		}
+		if err := json.Unmarshal(n.Item, &userItem); err != nil {
+			return
+		}
+		s.onUserMessageItem(ctx, n.ThreadID, n.TurnID, userItem.ClientID)
+		return
+	}
+
 	var item threadItemWire
 	if err := json.Unmarshal(n.Item, &item); err != nil {
 		return
@@ -20,8 +39,6 @@ func (s *Session) onItemNotification(ctx context.Context, params json.RawMessage
 	streamID := s.streamIDForThread(n.ThreadID)
 
 	switch item.Type {
-	case "userMessage":
-		s.onUserMessageItem(ctx, n.ThreadID, n.TurnID, item.ClientID)
 	case "agentMessage":
 		if completed && item.Text != "" {
 			s.emitEvent(ctx, streamID, n.TurnID, domain.StreamEventKindMessage, domain.MessageEventPayload{

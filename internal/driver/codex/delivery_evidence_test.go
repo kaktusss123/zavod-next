@@ -44,14 +44,7 @@ func runFakeCodexDeliveryServer(scenario string) {
 		raw, _ := json.Marshal(v)
 		_, _ = os.Stdout.Write(append(raw, '\n'))
 	}
-	writeUserItem := func(method, threadID, turnID, itemID, clientID, text string) {
-		item := map[string]any{"type": "userMessage", "id": itemID}
-		if clientID != "" {
-			item["clientId"] = clientID
-		}
-		if text != "" {
-			item["text"] = text
-		}
+	writeRawUserItem := func(method, threadID, turnID string, item map[string]any) {
 		writeFrame(map[string]any{
 			"method": method,
 			"params": map[string]any{
@@ -60,6 +53,27 @@ func runFakeCodexDeliveryServer(scenario string) {
 				"item":     item,
 			},
 		})
+	}
+	writeUserItem := func(method, threadID, turnID, itemID, clientID, text string) {
+		payloadText := text
+		if payloadText == "" {
+			payloadText = "payload"
+		}
+		item := map[string]any{
+			"type": "userMessage",
+			"id":   itemID,
+			"content": []map[string]any{
+				{
+					"type":          "text",
+					"text":          payloadText,
+					"text_elements": []any{},
+				},
+			},
+		}
+		if clientID != "" {
+			item["clientId"] = clientID
+		}
+		writeRawUserItem(method, threadID, turnID, item)
 	}
 	waitForRelease := func() {
 		if releasePath == "" {
@@ -174,7 +188,25 @@ func runFakeCodexDeliveryServer(scenario string) {
 					writeUserItem("item/started", threadID, "native-turn-other", "um-wrong-turn", p.ClientUserMessageID, "")
 					writeUserItem("item/started", threadID, p.ExpectedTurnID, "um-padded-id", " "+p.ClientUserMessageID+" ", "")
 					writeUserItem("item/started", threadID, p.ExpectedTurnID, "um-unknown-id", "foreign-client-id", "")
+					writeRawUserItem("item/started", threadID, p.ExpectedTurnID, map[string]any{
+						"type":     "userMessage",
+						"id":       "um-bad-client-id",
+						"clientId": map[string]any{"id": p.ClientUserMessageID},
+						"content":  []map[string]any{{"type": "text", "text": p.ClientUserMessageID, "text_elements": []any{}}},
+					})
 					writeUserItem("item/completed", threadID, p.ExpectedTurnID, "um-real", p.ClientUserMessageID, "")
+					writeFrame(map[string]any{
+						"method": "item/completed",
+						"params": map[string]any{
+							"threadId": threadID,
+							"turnId":   p.ExpectedTurnID,
+							"item": map[string]any{
+								"type":    "reasoning",
+								"id":      "r-1",
+								"content": []string{"first thought", "second thought"},
+							},
+						},
+					})
 					writeFrame(map[string]any{
 						"method": "item/agentMessage/delta",
 						"params": map[string]any{"threadId": threadID, "turnId": p.ExpectedTurnID, "itemId": "m-alive", "delta": "still-running"},
@@ -190,8 +222,30 @@ func runFakeCodexDeliveryServer(scenario string) {
 
 				case "legacy_no_client_id":
 					writeFrame(map[string]any{"id": req.ID, "result": map[string]any{"turnId": p.ExpectedTurnID}})
-					writeUserItem("item/started", threadID, p.ExpectedTurnID, "um-legacy", "", "steer without clientId")
-					writeUserItem("item/completed", threadID, p.ExpectedTurnID, "um-legacy", "", "steer without clientId")
+					writeUserItem("item/started", threadID, p.ExpectedTurnID, "um-legacy", "", p.ClientUserMessageID)
+					writeRawUserItem("item/completed", threadID, p.ExpectedTurnID, map[string]any{
+						"type": "userMessage",
+						"id":   "um-legacy-no-content",
+						"text": p.ClientUserMessageID,
+					})
+					writeRawUserItem("item/started", threadID, p.ExpectedTurnID, map[string]any{
+						"type":     "userMessage",
+						"id":       "um-numeric-client-id",
+						"clientId": 123,
+						"content":  []map[string]any{{"type": "text", "text": p.ClientUserMessageID, "text_elements": []any{}}},
+					})
+					writeRawUserItem("item/completed", threadID, p.ExpectedTurnID, map[string]any{
+						"type":     "userMessage",
+						"id":       "um-object-client-id",
+						"clientId": map[string]any{"id": p.ClientUserMessageID},
+						"content":  []map[string]any{{"type": "text", "text": p.ClientUserMessageID, "text_elements": []any{}}},
+					})
+					writeRawUserItem("item/completed", threadID, p.ExpectedTurnID, map[string]any{
+						"type":     "userMessage",
+						"id":       "um-null-client-id",
+						"clientId": nil,
+						"content":  []map[string]any{{"type": "text", "text": p.ClientUserMessageID, "text_elements": []any{}}},
+					})
 					writeFrame(map[string]any{
 						"method": "item/agentMessage/delta",
 						"params": map[string]any{"threadId": threadID, "turnId": p.ExpectedTurnID, "itemId": "m1", "delta": "still-alive"},
@@ -541,6 +595,21 @@ func TestDeliveryEvidenceIgnoresForeignSubagentWrongTurnAndUnknownClientID(t *te
 	}
 	if len(regs) != 1 || regs[0].attemptID != steerRes.DeliveryAttemptID {
 		t.Fatalf("expected exactly one valid registration for %q, got %+v", steerRes.DeliveryAttemptID, regs)
+	}
+
+	// Verify non-userMessage items (including reasoning with []string content) still decode normally.
+	snap, err := st.ReadSessionSnapshot(ctx, sessionID)
+	if err != nil {
+		t.Fatalf("ReadSessionSnapshot: %v", err)
+	}
+	var sawReasoning bool
+	for _, ev := range snap.Events {
+		if ev.Kind == domain.StreamEventKindThinking && strings.Contains(string(ev.PayloadJSON), `first thought\nsecond thought`) {
+			sawReasoning = true
+		}
+	}
+	if !sawReasoning {
+		t.Fatalf("expected reasoning item with []string content to decode normally")
 	}
 }
 
