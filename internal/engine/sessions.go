@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 
@@ -120,6 +121,9 @@ func (e *Engine) resolveCreateProjects(existing []domain.ProjectRef, rawPaths []
 	for _, rawPath := range rawPaths {
 		ref, err := e.workspace.CanonicalizeProject(rawPath)
 		if err != nil {
+			if errors.Is(err, domain.ErrNotFound) {
+				return nil, fmt.Errorf("%w: project directory does not exist", domain.ErrBadRequest)
+			}
 			return nil, err
 		}
 		if _, dup := seenPaths[ref.CanonicalPath]; dup {

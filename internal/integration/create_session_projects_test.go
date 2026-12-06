@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -372,5 +373,63 @@ func TestAttachProjectReattachDuplicateAndConcurrency(t *testing.T) {
 	}
 	if fc, err := eng.ReadFile(ctx, sessID, nameByPath[dirB]+"/note.txt"); err != nil || fc.Content != "from-b" {
 		t.Fatalf("ReadFile(remaining dirB) = (%q, %v), want from-b", fc.Content, err)
+	}
+}
+
+func TestCreateSessionMissingProjectPathAndReplayPriority(t *testing.T) {
+	ctx := context.Background()
+	baseDir, st, eng := openProjectIntegrationEnv(t)
+
+	validDir := filepath.Join(baseDir, "valid-repo")
+	missingDir := filepath.Join(baseDir, "missing-parent", "missing-repo")
+	writeProjectFiles(t, struct{ dir, name, body string }{validDir, "note.txt", "ok"})
+
+	cmdID := "cmd-create-missing-path"
+	_, err := eng.CreateSession(ctx, domain.CreateSessionCmd{
+		CommandID:    cmdID,
+		Title:        "Missing project",
+		Harness:      "codex",
+		ProjectPaths: []string{missingDir},
+	})
+	if !errors.Is(err, domain.ErrBadRequest) || errors.Is(err, domain.ErrNotFound) {
+		t.Fatalf("CreateSession(missing dir) err = %v, want ErrBadRequest (not ErrNotFound)", err)
+	}
+	if strings.Contains(err.Error(), missingDir) || strings.Contains(strings.ToLower(err.Error()), "no such file") {
+		t.Fatalf("CreateSession(missing dir) err = %q, must not leak filesystem details", err.Error())
+	}
+	if _, rErr := eng.LookupCreateReceipt(ctx, cmdID); !errors.Is(rErr, domain.ErrNotFound) {
+		t.Fatalf("LookupCreateReceipt after rejected create = %v, want ErrNotFound", rErr)
+	}
+
+	// Fixing the path allows creating the session cleanly.
+	fixedCmd := domain.CreateSessionCmd{
+		CommandID:    cmdID,
+		Title:        "Fixed project",
+		Harness:      "codex",
+		ProjectPaths: []string{validDir},
+	}
+	created, err := eng.CreateSession(ctx, fixedCmd)
+	if err != nil || !created.Created {
+		t.Fatalf("CreateSession(fixed dir) = (%+v, %v), want Created=true", created, err)
+	}
+	assertSessionProjects(t, ctx, st, created.Session.ID, map[string]string{"valid-repo": validDir})
+
+	// Replay lookup runs before directory validation even if the directory was later removed.
+	if err := os.RemoveAll(validDir); err != nil {
+		t.Fatalf("RemoveAll(%q): %v", validDir, err)
+	}
+	replay, err := eng.CreateSession(ctx, fixedCmd)
+	if err != nil || replay.Created || replay.Session.ID != created.Session.ID {
+		t.Fatalf("replay after dir removal = (%+v, %v), want Created=false and ID %q", replay, err, created.Session.ID)
+	}
+	conflictCmd := fixedCmd
+	conflictCmd.ProjectPaths = []string{missingDir}
+	if _, err := eng.CreateSession(ctx, conflictCmd); !errors.Is(err, domain.ErrConflict) {
+		t.Fatalf("conflicting replay after dir removal err = %v, want ErrConflict", err)
+	}
+
+	// AttachProject keeps its existing ErrNotFound classification for missing paths.
+	if _, err := eng.AttachProject(ctx, created.Session.ID, missingDir); !errors.Is(err, domain.ErrNotFound) {
+		t.Fatalf("AttachProject(missing dir) err = %v, want ErrNotFound", err)
 	}
 }
