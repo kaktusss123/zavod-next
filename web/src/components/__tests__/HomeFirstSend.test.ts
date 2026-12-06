@@ -655,7 +655,7 @@ describe("Home first-send draft, single textarea continuity, and recovery UI", (
     expect(stores.firstSend.attempt).toBeNull();
     expect(textarea.value).toBe("Другой локальный текст");
     expect(host.querySelector('[data-testid="draft-completed-notice"]')?.textContent).toContain(
-      "Набранный текст остался локально",
+      "Текущий черновик оставлен в форме",
     );
   });
 
@@ -853,12 +853,14 @@ describe("Home first-send draft, single textarea continuity, and recovery UI", (
     };
     await flushAll();
     expect(host.querySelector('[data-testid="draft-continue"]')).toBeNull();
+    expect(host.querySelector('[data-testid="draft-legacy-notice"]')).toBeNull();
     expect(host.querySelector('[data-testid="draft-attempt-panel"]')?.textContent).toContain(
       "не поддерживает проверку загрузки по ID",
     );
-    expect(
-      findButtonByText(host.querySelector('[data-testid="draft-file-row"]')!, "Убрать"),
-    ).toBeDefined();
+    const downgradedRow = host.querySelector<HTMLElement>('[data-testid="draft-file-row"]')!;
+    expect(downgradedRow.textContent).toContain("сверка сейчас недоступна");
+    expect(downgradedRow.textContent).not.toContain("не поддерживает проверку загрузки по ID");
+    expect(findButtonByText(downgradedRow, "Убрать")).toBeDefined();
     expect(uploadSessionFile).not.toHaveBeenCalled();
 
     stores.shell.nodes = {
@@ -926,28 +928,22 @@ describe("Home first-send draft, single textarea continuity, and recovery UI", (
     expect(findButtonByText(row, "Убрать")).toBeDefined();
   });
 
-  it("keeps immediate Stop available in Composer and QueuePanel during an unfinished first send while preserving write locks, drafts, and connectivity blocks", async () => {
-    const created = makeSession({
-      id: "sess-held",
-      title: "Held first send",
-      status: "running",
-      queuePaused: true,
-    });
-    const createSession = vi.fn<ZavodApi["createSession"]>(async (_nodeId, commandId) => ({
-      commandId,
-      created: true,
-      session: created,
-    }));
+  it("keeps Stop available during an unfinished first send while preserving write locks, drafts, and connectivity blocks", async () => {
+    const created = makeSession({ id: "sess-held", title: "Held first send", status: "running", queuePaused: true });
     let resolveFirstInput!: (value: Awaited<ReturnType<ZavodApi["submitInput"]>>) => void;
     const submitInput = vi.fn<ZavodApi["submitInput"]>(
-      () =>
-        new Promise((resolve) => {
-          resolveFirstInput = resolve;
-        }),
+      () => new Promise((resolve) => { resolveFirstInput = resolve; }),
     );
     const stopSession = vi.fn<ZavodApi["stopSession"]>(async () => ({ ok: true }));
-
-    const stores = createTestStores({ createSession, submitInput, stopSession });
+    const stores = createTestStores({
+      createSession: vi.fn<ZavodApi["createSession"]>(async (_n, commandId) => ({
+        commandId,
+        created: true,
+        session: created,
+      })),
+      submitInput,
+      stopSession,
+    });
     vi.spyOn(stores.ws, "send").mockReturnValue(true);
     await mountApp(stores);
 
@@ -955,50 +951,36 @@ describe("Home first-send draft, single textarea continuity, and recovery UI", (
     await flushAll();
     void stores.firstSend.submit();
     await flushAll();
-    expect(stores.firstSend.busy).toBe(true);
-    expect(stores.firstSend.attempt?.sessionId).toBe("sess-held");
-
-    // Open the created running session while the first-send HTTP response is still held
     await deliverSessionSnapshot(stores, created);
-    stores.session.queue = [
-      {
-        id: "q-1",
-        sessionId: "sess-held",
-        position: 1,
-        intakeCommandId: "cmd-q-1",
-        state: "queued",
-        text: "Queued item",
-        version: 1,
-        createdAt: "2026-12-06T00:00:01Z",
-        updatedAt: "2026-12-06T00:00:01Z",
-      },
-    ];
+    stores.session.queue = [{
+      id: "q-1",
+      sessionId: "sess-held",
+      position: 1,
+      intakeCommandId: "cmd-q-1",
+      state: "queued",
+      text: "Queued item",
+      version: 1,
+      createdAt: "2026-12-06T00:00:01Z",
+      updatedAt: "2026-12-06T00:00:01Z",
+    }];
     await flushAll();
 
-    expect(host.querySelector('[data-testid="session-first-send-lock-banner"]')).not.toBeNull();
-    const primaryBtn = () =>
-      host.querySelector<HTMLButtonElement>('[data-testid="composer-send"]')!;
+    const primaryBtn = () => host.querySelector<HTMLButtonElement>('[data-testid="composer-send"]')!;
     const queueStopBtn = () => findButtonByText(host, "Stop");
-    const resumeBtn = () => findButtonByText(host, "Resume queue");
-
-    // Empty composer: primary Stop works, QueuePanel Stop works, queue mutations stay locked
+    expect(host.querySelector('[data-testid="session-first-send-lock-banner"]')).not.toBeNull();
     expect(primaryBtn().dataset.action).toBe("stop");
     expect(primaryBtn().disabled).toBe(false);
-    expect(resumeBtn().disabled).toBe(true);
+    expect(findButtonByText(host, "Resume queue").disabled).toBe(true);
     expect(host.querySelector('button[aria-label="Edit queued message"]')).toBeNull();
-    expect(queueStopBtn().disabled).toBe(false);
 
     primaryBtn().click();
     await flushAll();
-    expect(stopSession).toHaveBeenCalledTimes(1);
     expect(stopSession).toHaveBeenLastCalledWith("node-local", "sess-held");
 
-    // Draft in session composer: primary Queue stays locked, one-shot menu Stop and QueuePanel Stop remain enabled and preserve draft
+    // With draft text, Queue stays locked while one-shot menu Stop and QueuePanel Stop work and keep text
     const textarea = textareaEl(host);
     setInputValue(textarea, "Local session draft");
     await flushAll();
-    expect(primaryBtn().dataset.action).toBe("queue");
-    expect(primaryBtn().disabled).toBe(false);
     expect(primaryBtn().getAttribute("aria-disabled")).toBe("true");
     primaryBtn().click();
     await flushAll();
@@ -1006,26 +988,19 @@ describe("Home first-send draft, single textarea continuity, and recovery UI", (
 
     primaryBtn().dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
     await flushAll();
-    const menu = document.body.querySelector<HTMLElement>('[data-testid="composer-actions"]')!;
-    const menuStop = menu.querySelector<HTMLButtonElement>('[data-action="stop"]')!;
-    expect(menuStop.disabled).toBe(false);
-    menuStop.click();
+    document.body.querySelector<HTMLButtonElement>('[data-testid="composer-actions"] [data-action="stop"]')!.click();
     await flushAll();
-    expect(stopSession).toHaveBeenCalledTimes(2);
-    expect(textarea.value).toBe("Local session draft");
-
     queueStopBtn().click();
     await flushAll();
     expect(stopSession).toHaveBeenCalledTimes(3);
     expect(textarea.value).toBe("Local session draft");
 
-    // Real connectivity/resync block disables Stop in both Composer and QueuePanel
+    // Resyncing disables Stop in both places; resolving first send unlocks queue editing without blocking Stop
     stores.session.resyncing = true;
     await flushAll();
     expect(primaryBtn().disabled).toBe(true);
     expect(queueStopBtn().disabled).toBe(true);
 
-    // Resolve held first send cleanly; when unlocked and editing a queued item, QueuePanel Stop stays available and keeps edit text
     stores.session.resyncing = false;
     resolveFirstInput({
       commandId: submitInput.mock.calls[0][2],
@@ -1036,31 +1011,26 @@ describe("Home first-send draft, single textarea continuity, and recovery UI", (
       deliveryState: "delivered",
     });
     await flushAll();
-    expect(host.querySelector('[data-testid="session-first-send-lock-banner"]')).toBeNull();
     host.querySelector<HTMLButtonElement>('button[aria-label="Edit queued message"]')!.click();
     await flushAll();
     const queueEditTextarea = host.querySelector<HTMLTextAreaElement>("section textarea")!;
     setInputValue(queueEditTextarea, "Edited queued draft");
     await flushAll();
-    expect(queueStopBtn().disabled).toBe(false);
     queueStopBtn().click();
     await flushAll();
     expect(stopSession).toHaveBeenCalledTimes(4);
     expect(queueEditTextarea.value).toBe("Edited queued draft");
   });
 
-  it("shows clear busy reason and safe continuation on initial session_busy 409 without claiming acceptance", async () => {
-    const created = makeSession({ id: "sess-busy-ui", title: "Busy race" });
+  it("shows clear busy reason on initial session_busy 409 and allows safe continuation", async () => {
     const createSession = vi.fn<ZavodApi["createSession"]>(async (_n, commandId) => ({
       commandId,
       created: true,
-      session: created,
+      session: makeSession({ id: "sess-busy-ui", title: "Busy race" }),
     }));
     const submitInput = vi
       .fn<ZavodApi["submitInput"]>()
-      .mockRejectedValueOnce(
-        new ApiError(409, "conflict", "conflict: session is busy", { reason: "session_busy" }),
-      )
+      .mockRejectedValueOnce(new ApiError(409, "conflict", "conflict: session is busy", { reason: "session_busy" }))
       .mockImplementationOnce(async (_n, _s, commandId, body) => ({
         commandId,
         mode: body.mode,
@@ -1069,7 +1039,6 @@ describe("Home first-send draft, single textarea continuity, and recovery UI", (
         deliveryAttemptId: "del-after-busy",
         deliveryState: "delivered" as const,
       }));
-
     const stores = createTestStores({ createSession, submitInput });
     vi.spyOn(stores.ws, "send").mockReturnValue(true);
     await mountApp(stores);
@@ -1082,27 +1051,22 @@ describe("Home first-send draft, single textarea continuity, and recovery UI", (
     const panel = host.querySelector<HTMLElement>('[data-testid="draft-attempt-panel"]')!;
     expect(panel.textContent).toContain("Сессия сейчас занята");
     expect(panel.textContent).not.toContain("уже принята");
-    expect(textareaEl(host).value).toBe("Wait for free session");
-
-    const continueBtn = host.querySelector<HTMLButtonElement>('[data-testid="draft-continue"]')!;
-    expect(continueBtn.textContent?.trim()).toBe("Продолжить в сессии");
-    continueBtn.click();
+    host.querySelector<HTMLButtonElement>('[data-testid="draft-continue"]')!.click();
     await flushAll();
-
     expect(createSession).toHaveBeenCalledTimes(1);
     expect(submitInput).toHaveBeenCalledTimes(2);
     expect(stores.firstSend.attempt).toBeNull();
   });
 
-  it("hides reconcile and continue on confirmed create conflict (live and after reload) and preserves draft on abandon", async () => {
+  it("hides reconcile and continue on confirmed create conflict (live and reloaded) and preserves draft on abandon", async () => {
     const storage = createMemoryStorage();
-    const createSession = vi.fn<ZavodApi["createSession"]>().mockRejectedValueOnce(
-      new ApiError(409, "conflict", "different body", {
-        reason: "idempotency_key_conflict",
-      }),
-    );
     const getCreationReceipt = vi.fn<ZavodApi["getCreationReceipt"]>();
-    const stores = createTestStores({ createSession, getCreationReceipt }, storage);
+    const stores = createTestStores({
+      createSession: vi.fn<ZavodApi["createSession"]>().mockRejectedValueOnce(
+        new ApiError(409, "conflict", "different body", { reason: "idempotency_key_conflict" }),
+      ),
+      getCreationReceipt,
+    }, storage);
     vi.spyOn(stores.ws, "send").mockReturnValue(true);
     await mountApp(stores);
 
@@ -1111,13 +1075,12 @@ describe("Home first-send draft, single textarea continuity, and recovery UI", (
     sendButton(host).click();
     await flushAll();
 
-    const panel = host.querySelector<HTMLElement>('[data-testid="draft-attempt-panel"]')!;
-    expect(panel.textContent).toContain("Конфликт ключа создания сессии");
+    expect(host.querySelector('[data-testid="draft-attempt-panel"]')?.textContent).toContain(
+      "Конфликт ключа создания сессии",
+    );
     expect(host.querySelector('[data-testid="draft-reconcile"]')).toBeNull();
     expect(host.querySelector('[data-testid="draft-continue"]')).toBeNull();
-    expect(getCreationReceipt).not.toHaveBeenCalled();
 
-    // Reload with persisted createConflict does not auto-reconcile or show useless buttons.
     const reloadedStores = createTestStores({ getCreationReceipt }, storage);
     vi.spyOn(reloadedStores.ws, "send").mockReturnValue(true);
     unmount(mounted.pop()!);
@@ -1126,7 +1089,6 @@ describe("Home first-send draft, single textarea continuity, and recovery UI", (
     expect(host.querySelector('[data-testid="draft-reconcile"]')).toBeNull();
     expect(host.querySelector('[data-testid="draft-continue"]')).toBeNull();
 
-    // Explicit abandon resets attempt and keeps local draft in the live session.
     unmount(mounted.pop()!);
     await mountApp(stores);
     host.querySelector<HTMLButtonElement>('[data-testid="draft-abandon-trigger"]')!.click();

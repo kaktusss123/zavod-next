@@ -264,11 +264,12 @@ export function writeFirstSendRecoveryRecord(
 
 export function clearFirstSendRecoveryRecord(
   storage: KeyValueStorage | null,
-): void {
-  if (!storage) return;
+): boolean {
+  if (!storage) return false;
   try {
     storage.removeItem(FIRST_SEND_RECOVERY_STORAGE_KEY);
+    return true;
   } catch {
-    // Ignore cleanup failures when storage is restricted.
+    return false;
   }
 }

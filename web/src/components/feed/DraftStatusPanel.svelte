@@ -1,6 +1,9 @@
 <script lang="ts">
   import type { NodeInfo } from "../../gen/client.js";
-  import { findContinuationBlocker } from "../../lib/firstSendRecovery.js";
+  import {
+    findContinuationBlocker,
+    RECOVERY_DOWNGRADED_UPLOAD_REASON,
+  } from "../../lib/firstSendRecovery.js";
   import {
     hasUnverifiedActiveFiles,
     type FirstSendFile,
@@ -58,6 +61,16 @@
           firstSend.targetNodeSupportsRecovery,
         )
       : null,
+  );
+  const downgradeNoticeCoveredByAttemptPanel = $derived(
+    Boolean(
+      firstSend.showRecoveryPanel &&
+        attempt &&
+        attempt.supportsRecovery &&
+        !firstSend.targetNodeSupportsRecovery &&
+        !attempt.issue?.message &&
+        continuationBlocker === RECOVERY_DOWNGRADED_UPLOAD_REASON,
+    ),
   );
   const canReplayLost = $derived(
     Boolean(
@@ -183,7 +196,7 @@
   >
     <div class="min-w-0 flex-1">
       {#if firstSend.lastCompletedSession.preservedLocalDraft}
-        Исходное сообщение доставлено в созданную сессию. Набранный текст остался локально и не отправлялся.
+        Машина подтвердила доставку сообщения. Проверьте его в сессии. Текущий черновик оставлен в форме.
       {:else}
         Сессия создана, первое сообщение доставлено.
       {/if}
@@ -233,9 +246,10 @@
   </div>
 {/if}
 
-{#if firstSend.legacyNodeLimitationNotice}
+{#if firstSend.legacyNodeLimitationNotice && !downgradeNoticeCoveredByAttemptPanel}
   <div
     role="status"
+    data-testid="draft-legacy-notice"
     class="flex items-start gap-2 rounded-xl border border-border-default bg-bg-surface px-3 py-2 text-xs text-text-secondary"
   >
     <Icon name="circle-alert" size={14} class="mt-0.5 shrink-0 text-text-muted" />

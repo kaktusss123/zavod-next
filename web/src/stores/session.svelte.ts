@@ -14,7 +14,7 @@ import type {
   WSClientFrame,
   WSServerFrame,
 } from "../gen/client.js";
-import type { ZavodApi } from "../lib/api.js";
+import { ApiError, type ZavodApi } from "../lib/api.js";
 import { uuidv7 } from "../lib/uuidv7.js";
 
 type SessionHistoryFrame = Schemas["SessionHistoryFrame"];
@@ -42,6 +42,33 @@ function sortQueue(items: QueuedMessage[]): QueuedMessage[] {
   return [...items].sort((a, b) => a.position - b.position);
 }
 
+function formatStopError(error: unknown): string {
+  if (error instanceof ApiError) {
+    if (error.isForbidden) {
+      return "Не удалось остановить ход. Операция отклонена проверкой на машине.";
+    }
+    if (error.isNodeOffline) {
+      return "Не удалось остановить ход. Машина не в сети.";
+    }
+    if (error.code === "unauthorized") {
+      return "Не удалось остановить ход. Нужна авторизация.";
+    }
+    if (error.isNotFound) {
+      return "Не удалось остановить ход. Сессия не найдена.";
+    }
+    if (
+      error.isUncertain ||
+      error.status === 0 ||
+      error.status === 408 ||
+      error.status >= 500 ||
+      error.code === "internal_error"
+    ) {
+      return "Не удалось подтвердить остановку хода. Проверьте состояние сессии или повторите попытку.";
+    }
+  }
+  return "Не удалось остановить ход. Повторите попытку.";
+}
+
 /**
  * Active session store with independent per-(nodeId, sessionId) cursor and strict
  * `activeSubId` filtering. Immediately drops late frames from older subscriptions
@@ -65,6 +92,8 @@ export class SessionStore {
   sandboxRestartRequired = $state(false);
   restarting = $state(false);
   restartError = $state<string | null>(null);
+  stopping = $state(false);
+  stopError = $state<string | null>(null);
 
   loading = $state(false);
   resyncing = $state(false);
@@ -405,8 +434,32 @@ export class SessionStore {
     this.selectedSubagentStreamId = streamId;
   }
 
+  dismissStopError(): void {
+    this.stopError = null;
+  }
+
   async stop(): Promise<void> {
-    await this.runActiveRequest((api, nodeId, sessionId) => api.stopSession(nodeId, sessionId));
+    if (this.stopping || !this.activeNodeId || !this.activeSessionId) return;
+    const generation = this.generation;
+    const nodeId = this.activeNodeId;
+    const sessionId = this.activeSessionId;
+    const isSameView = () =>
+      this.generation === generation &&
+      this.activeNodeId === nodeId &&
+      this.activeSessionId === sessionId;
+    this.stopping = true;
+    this.stopError = null;
+    try {
+      await this.runActiveRequest((api, nId, sId) => api.stopSession(nId, sId));
+    } catch (error) {
+      if (isSameView()) {
+        this.stopError = formatStopError(error);
+      }
+    } finally {
+      if (isSameView()) {
+        this.stopping = false;
+      }
+    }
   }
 
   async restart(): Promise<void> {
@@ -559,6 +612,8 @@ export class SessionStore {
     this.sandboxRestartRequired = false;
     this.restarting = false;
     this.restartError = null;
+    this.stopping = false;
+    this.stopError = null;
     this.loading = false;
     this.resyncing = false;
     this.lastResyncReason = null;

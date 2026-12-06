@@ -37,11 +37,11 @@ export function createConflictBlockedMessage(
   canRetryIdentical: boolean,
 ): string {
   if (conflict === "confirmed") {
-    return "Этот ключ создания сессии уже занят другим запросом. Привязка по квитанции отключена, чтобы не отправить данные в чужую сессию. Нажмите «Начать заново» — локальный черновик сохранится.";
+    return "Ключ уже занят другим запросом, поэтому привязка по квитанции отключена. Нажмите «Начать заново». Текст в поле останется.";
   }
   return canRetryIdentical
-    ? "При создании сессии произошёл конфликт (409), привязка по квитанции отключена. Повторите отправку с тем же ключом или нажмите «Начать заново» — локальный черновик сохранится."
-    : "При создании сессии произошёл конфликт, а параметры запуска не сохранились после перезагрузки. Привязка по квитанции отключена, чтобы не отправить данные в чужую сессию. Нажмите «Начать заново» — локальный черновик сохранится.";
+    ? "Привязка по квитанции отключена (409). Повторите отправку с тем же ключом или нажмите «Начать заново». Текст в поле останется."
+    : "Параметры запуска не сохранились после перезагрузки, привязка по квитанции отключена. Нажмите «Начать заново». Текст в поле останется.";
 }
 
 export function readConflictReason(err: ApiError): ConflictReason | null {
@@ -51,6 +51,21 @@ export function readConflictReason(err: ApiError): ConflictReason | null {
     return reason;
   }
   return null;
+}
+
+/**
+ * Monotonically promotes a key-conflict marker (`null -> opaque -> confirmed`)
+ * across both create and input 409 responses while ignoring `session_busy`.
+ */
+export function nextKeyConflict(
+  prev: FirstSendKeyConflict | null | undefined,
+  classified: ClassifiedFirstSendError,
+): FirstSendKeyConflict | null {
+  if (classified.conflictReason === "idempotency_key_conflict") return "confirmed";
+  if (classified.isConflict && classified.conflictReason !== "session_busy") {
+    return prev === "confirmed" ? "confirmed" : "opaque";
+  }
+  return prev ?? null;
 }
 
 /**

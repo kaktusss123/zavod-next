@@ -40,8 +40,8 @@
   let editingId = $state<string | null>(null);
   let editText = $state("");
   let busy = $state(false);
-  let stopping = $state(false);
   let error = $state<string | null>(null);
+  let stopping = $derived(sessionStore.stopping);
 
   let showPanel = $derived(queue.length > 0 || session.queuePaused);
 
@@ -94,15 +94,8 @@
 
   async function handleStop(): Promise<void> {
     if (stopping || !canStop) return;
-    stopping = true;
     error = null;
-    try {
-      await sessionStore.stop();
-    } catch (err) {
-      error = err instanceof Error ? err.message : "Failed to stop session";
-    } finally {
-      stopping = false;
-    }
+    await sessionStore.stop();
   }
 </script>
 

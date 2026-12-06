@@ -24,6 +24,8 @@
     activeThinkingLevel: string | null;
     activeModelId: string | null;
     paramSaving: boolean;
+    stopError?: string | null;
+    onDismissStopError?: () => void;
     onRetryInput: () => void;
     onDiscardPending: () => void;
     onRetryParamEdit: () => void;
@@ -41,6 +43,8 @@
     activeThinkingLevel,
     activeModelId,
     paramSaving,
+    stopError = null,
+    onDismissStopError,
     onRetryInput,
     onDiscardPending,
     onRetryParamEdit,
@@ -53,6 +57,29 @@
     return `${collapsed.slice(0, 69)}...`;
   }
 </script>
+
+{#if stopError}
+  <div
+    role="alert"
+    data-testid="session-stop-error"
+    class="flex items-start justify-between gap-2 rounded-xl border border-status-danger/35 bg-status-danger-soft px-3 py-2 text-xs text-status-danger"
+  >
+    <div class="flex min-w-0 flex-1 items-start gap-2">
+      <Icon name="triangle-alert" size={14} class="mt-0.5 shrink-0" />
+      <span>{stopError}</span>
+    </div>
+    {#if onDismissStopError}
+      <button
+        type="button"
+        aria-label="Скрыть ошибку остановки"
+        onclick={onDismissStopError}
+        class="shrink-0 rounded p-0.5 hover:bg-bg-hover cursor-pointer"
+      >
+        <Icon name="x" size={12} />
+      </button>
+    {/if}
+  </div>
+{/if}
 
 {#if sessionDraft.error || (pending && sessionDraft.outcomeUncertain)}
   <div

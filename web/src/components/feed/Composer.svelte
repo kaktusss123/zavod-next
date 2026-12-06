@@ -1,6 +1,5 @@
 <script lang="ts">
   import { onDestroy, tick, untrack } from "svelte";
-  import { SvelteMap } from "svelte/reactivity";
   import type { Capabilities, NodeInfo, Session } from "../../gen/client.js";
   import { supportsFirstSendRecovery } from "../../lib/api.js";
   import {
@@ -14,16 +13,12 @@
     type ComposerActionKind,
   } from "../../lib/composerActions.js";
   import {
-    captureLaunchBarLabels,
-    prefersReducedMotion,
-    startColumnFlipGlide,
-  } from "../../lib/composerGlide.js";
-  import {
     ComposerPopupController,
     extractClipboardFiles,
     FileDropTracker,
   } from "../../lib/composerPopupController.svelte.js";
   import { SessionParamController } from "../../lib/composerSessionParams.svelte.js";
+  import { ComposerTransitionController } from "../../lib/composerTransition.svelte.js";
   import {
     buildCommandPopupItems,
     buildMaterialPopupItems,
@@ -31,23 +26,22 @@
     matchExactAppCommand,
     removeLeadingCommandToken,
     replaceTextRange,
-    UNAVAILABLE_SKILLS_NOTE,
     type ComposerCommandId,
     type ComposerPopupItem,
   } from "../../lib/composerTriggers.js";
-  import { findContinuationBlocker } from "../../lib/firstSendRecovery.js";
   import {
-    validateLaunchDraft,
-    type FirstSendActionResult,
-    type FirstSendFile,
-  } from "../../lib/firstSendState.js";
+    buildDraftComposerView,
+    buildSessionComposerView,
+    resolvePopupFooterNote,
+  } from "./composerViewModel.js";
+  import type { FirstSendActionResult, FirstSendFile } from "../../lib/firstSendState.js";
   import { restoreFocusWithoutTooltip } from "../../lib/focus.js";
   import {
     getAcceptedAttachments,
-    getIncompleteUploadsBlocker,
     hasIncompleteSessionUploads,
     type SessionUploadItem,
   } from "../../lib/sessionUploads.js";
+  import { TextareaSelectionCache } from "../../lib/textareaSelectionCache.js";
   import {
     defaultSessionDraft,
     matchesSubmissionContent,
@@ -129,7 +123,6 @@
   let addButtonEl = $state<HTMLButtonElement | null>(null);
   let fieldBoxEl = $state<HTMLDivElement | null>(null);
   let columnEl = $state<HTMLDivElement | null>(null);
-  let stopping = $state(false);
   let executingAction = $state(false);
   let isComposing = $state(false);
   let validationError = $state<string | null>(null);
@@ -137,26 +130,17 @@
   let accessMenuOpen = $state(false);
   let modelMenuOpen = $state(false);
   let projectsMenuOpen = $state(false);
-  const popup = new ComposerPopupController(["@", "/"]);
-  const fileDrop = new FileDropTracker();
-  const sessionParams = new SessionParamController();
   let previewTarget = $state<AttachmentPreviewTarget | null>(null);
   let previewTriggerEl: HTMLElement | null = null;
 
+  const popup = new ComposerPopupController(["@", "/"]);
+  const fileDrop = new FileDropTracker();
+  const sessionParams = new SessionParamController();
+  const transition = new ComposerTransitionController();
+  const selectionCache = new TextareaSelectionCache();
+
   let lastTargetKey = "";
-  let prevLayout: { centered: boolean; mode: "draft" | "session"; key: string } | null =
-    null;
-  let pendingTransition: {
-    top: number | null;
-    fadeLabels: readonly string[] | null;
-  } = { top: null, fadeLabels: null };
-  let fadingLaunchLabels = $state<readonly string[] | null>(null);
-  let fadeTimer: ReturnType<typeof setTimeout> | null = null;
-  let activeGlideCleanup: (() => void) | null = null;
-  const selectionCache = new SvelteMap<
-    string,
-    { start: number; end: number; scrollTop: number }
-  >();
+  let actionSeq = 0;
 
   const targetKey = $derived(
     mode === "draft"
@@ -164,53 +148,24 @@
       : `${nodeId ?? ""}\u0000${session?.id ?? sessionStore.activeSessionId ?? ""}`,
   );
 
-  function clearLaunchBarFade(): void {
-    if (fadeTimer) {
-      clearTimeout(fadeTimer);
-      fadeTimer = null;
-    }
-    fadingLaunchLabels = null;
-  }
-
-  function clearActiveGlide(): void {
-    const cleanup = activeGlideCleanup;
-    activeGlideCleanup = null;
-    if (cleanup) {
-      cleanup();
-    } else if (columnEl) {
-      columnEl.style.transition = "";
-      columnEl.style.transform = "";
-      onGlideStateChange?.(false);
-    }
-  }
-
   onDestroy(() => {
-    clearActiveGlide();
-    clearLaunchBarFade();
+    transition.destroy(columnEl, onGlideStateChange);
     selectionCache.clear();
   });
 
   function captureTextareaSelection(): void {
-    const el = textareaEl;
-    if (!el) return;
-    const start = el.selectionStart ?? el.value.length;
-    const end = el.selectionEnd ?? el.value.length;
-    selectionCache.delete(targetKey);
-    selectionCache.set(targetKey, { start, end, scrollTop: el.scrollTop });
-    if (selectionCache.size > 32) {
-      const oldest = selectionCache.keys().next().value;
-      if (oldest !== undefined) selectionCache.delete(oldest);
-    }
-    if (mode === "draft") {
-      firstSend.setSelection({ start, end });
+    const selection = selectionCache.capture(targetKey, textareaEl);
+    if (selection && mode === "draft") {
+      firstSend.setSelection(selection);
     }
   }
 
+  // --- Target switching & layout transitions ---
   $effect(() => {
     const key = targetKey;
     if (key === lastTargetKey) return;
     lastTargetKey = key;
-    stopping = false;
+    actionSeq += 1;
     executingAction = false;
     isComposing = false;
     validationError = null;
@@ -223,11 +178,11 @@
     sessionParams.reset();
     previewTarget = null;
 
-    const cached = untrack(() => selectionCache.get(key));
+    const cached = selectionCache.get(key);
     const savedSelection =
-      mode === "draft"
-        ? (firstSend.draft.selection ?? cached ?? null)
-        : (cached ?? null);
+      (mode === "draft" ? untrack(() => firstSend.draft.selection) : null) ??
+      cached ??
+      null;
     const savedScrollTop = cached?.scrollTop ?? 0;
 
     void tick().then(() => {
@@ -239,7 +194,7 @@
         try {
           textareaEl.setSelectionRange(start, end);
         } catch {
-          // Ignore selection errors on unsupported environments.
+          // Ignore selection errors in unsupported environments.
         }
       }
       textareaEl.scrollTop = savedScrollTop;
@@ -247,63 +202,24 @@
   });
 
   $effect.pre(() => {
-    const isCentered = centered;
-    const currentMode = mode;
-    pendingTransition = {
-      top:
-        prevLayout && prevLayout.centered !== isCentered && columnEl
-          ? columnEl.getBoundingClientRect().top
-          : null,
-      fadeLabels:
-        prevLayout?.mode === "draft" && currentMode !== "draft"
-          ? captureLaunchBarLabels(columnEl)
-          : null,
-    };
+    transition.captureBeforeUpdate(columnEl, centered, mode);
   });
 
   $effect(() => {
-    const isCentered = centered;
-    const currentMode = mode;
-    const currentKey = targetKey;
-    const isFirstSendTransition = animateFirstSendGlide;
-    const prev = prevLayout;
-    const { top: fromTop, fadeLabels } = pendingTransition;
-    prevLayout = { centered: isCentered, mode: currentMode, key: currentKey };
-    pendingTransition = { top: null, fadeLabels: null };
-
-    if (
-      prev?.mode === "draft" &&
-      currentMode !== "draft" &&
-      isFirstSendTransition &&
-      fadeLabels &&
-      fadeLabels.length > 0 &&
-      !prefersReducedMotion()
-    ) {
-      clearLaunchBarFade();
-      fadingLaunchLabels = fadeLabels;
-      fadeTimer = setTimeout(clearLaunchBarFade, 180);
-    } else if (currentMode === "draft" || prev?.mode === "draft") {
-      clearLaunchBarFade();
-    }
-
-    const allowGlide = isFirstSendTransition || prev?.key === currentKey;
-    if (
-      prev?.centered === true &&
-      !isCentered &&
-      allowGlide &&
-      fromTop !== null &&
-      columnEl &&
-      !prefersReducedMotion()
-    ) {
-      clearActiveGlide();
-      activeGlideCleanup = startColumnFlipGlide(columnEl, fromTop, onGlideStateChange);
-    } else if (prev && prev.centered !== isCentered) {
-      clearActiveGlide();
-    }
+    transition.runAfterUpdate(
+      columnEl,
+      centered,
+      mode,
+      targetKey,
+      animateFirstSendGlide,
+      onGlideStateChange,
+    );
   });
 
-  // --- Draft mode state ---
-  const draftNodeId = $derived(firstSend.attempt?.nodeId ?? firstSend.draft.nodeId);
+  // --- Derived view state (draft, session, controls, popup) ---
+  const draftNodeId = $derived(
+    mode === "draft" ? (firstSend.attempt?.nodeId ?? firstSend.draft.nodeId) : null,
+  );
   const draftNode = $derived(
     draftNodeId ? nodes.find((n) => n.nodeId === draftNodeId) : undefined,
   );
@@ -311,38 +227,14 @@
     draftNode?.capabilities ?? [],
   );
   const draftActiveCapability = $derived<Capabilities | undefined>(
-    draftCapabilitiesList.find((c) => c.harness === firstSend.draft.harness),
+    mode === "draft"
+      ? draftCapabilitiesList.find((c) => c.harness === firstSend.draft.harness)
+      : undefined,
   );
-  const draftSubmitDisabledReason = $derived.by<string | undefined>(() => {
-    if (firstSend.busy) return "Отправка сообщения…";
-    if (!wsConnected) return "Нет соединения с сервером. Текст остался в этой вкладке.";
-    if (firstSend.attempt) {
-      if (!draftNode || draftNode.state !== "online") {
-        return "Исходная машина не в сети. Текст остался в этой вкладке.";
-      }
-      return (
-        findContinuationBlocker(
-          firstSend.attempt,
-          firstSend.files,
-          firstSend.targetNodeSupportsRecovery,
-        ) ?? undefined
-      );
-    }
-    if (!firstSend.draft.nodeId) {
-      if (!nodesLoaded && nodesLoading) return "Загрузка списка машин…";
-      if (!nodesLoaded && nodesError) {
-        return "Не удалось загрузить список машин. Повторите загрузку или выберите машину.";
-      }
-    }
-    const checked = validateLaunchDraft(firstSend.draft, draftNode, firstSend.files);
-    return checked.ok ? undefined : checked.reason;
-  });
-  const canSubmitDraft = $derived(draftSubmitDisabledReason === undefined);
 
-  // --- Session mode state ---
   const sessionReady = $derived(mode === "session" && Boolean(nodeId && session));
   const sessionNode = $derived(
-    nodeId ? nodes.find((n) => n.nodeId === nodeId) : undefined,
+    mode === "session" && nodeId ? nodes.find((n) => n.nodeId === nodeId) : undefined,
   );
   const sessionNodeSupportsDedup = $derived(supportsFirstSendRecovery(sessionNode));
   const sessionWriteDisabledReason = $derived<string | null>(
@@ -366,7 +258,9 @@
     sessionReady && sessionWriteDisabledReason === null,
   );
   const sessionDraft = $derived(
-    nodeId && session ? composer.getDraft(nodeId, session.id) : defaultSessionDraft(),
+    mode === "session" && nodeId && session
+      ? composer.getDraft(nodeId, session.id)
+      : defaultSessionDraft(),
   );
   const acceptedAttachments = $derived(
     mode === "session" ? getAcceptedAttachments(sessionDraft.uploads) : [],
@@ -374,14 +268,10 @@
   const hasIncompleteUploads = $derived(
     mode === "session" && hasIncompleteSessionUploads(sessionDraft.uploads),
   );
-  const sessionUploadBlocker = $derived(
-    mode === "session"
-      ? getIncompleteUploadsBlocker(sessionDraft.uploads, sessionNodeSupportsDedup)
-      : null,
-  );
   const supportsSteer = $derived(Boolean(capabilities?.supportsSteer));
   const isBusySession = $derived(
-    session !== null &&
+    mode === "session" &&
+      session !== null &&
       (sessionStore.restarting ||
         session.status === "running" ||
         session.status === "stopping" ||
@@ -397,23 +287,31 @@
     mode === "session" &&
       (sessionDraft.text.trim().length > 0 || acceptedAttachments.length > 0),
   );
-  const canSubmitSession = $derived(
-    canWriteSession &&
-      !sessionDraft.submitting &&
-      !sessionDraft.outcomeUncertain &&
-      !hasIncompleteUploads &&
-      hasSessionInput,
+
+  const modeView = $derived(
+    mode === "draft"
+      ? buildDraftComposerView(firstSend, draftNode, wsConnected, {
+          loaded: nodesLoaded,
+          loading: nodesLoading,
+          error: nodesError,
+        })
+      : buildSessionComposerView(sessionReady ? session : null, sessionDraft, capabilities, {
+          rawWriteDisabledReason: writeDisabledReason,
+          isBusySession,
+          hasInput: hasSessionInput,
+          nodeSupportsDedup: sessionNodeSupportsDedup,
+          hasWorkspaceHandler: Boolean(onOpenWorkspace),
+        }),
   );
-  const sessionSubmitDisabledReason = $derived.by<string | undefined>(() => {
-    if (sessionWriteDisabledReason) return sessionWriteDisabledReason;
-    if (sessionDraft.submitting) return "Sending message...";
-    if (sessionDraft.outcomeUncertain) {
-      return "Resolve or dismiss the uncertain submission first";
-    }
-    if (sessionUploadBlocker) return sessionUploadBlocker;
-    if (!hasSessionInput) return "Enter a message or attach a file";
-    return undefined;
-  });
+
+  const attachDisabled = $derived(modeView.attachDisabledReason !== undefined);
+  const paramsDisabled = $derived(modeView.paramsDisabledReason !== undefined);
+  const canSubmitDraft = $derived(
+    mode === "draft" && modeView.submitDisabledReason === undefined,
+  );
+  const canSubmitSession = $derived(
+    mode === "session" && modeView.submitDisabledReason === undefined,
+  );
 
   const actionsState = $derived(
     resolveComposerActions({
@@ -425,13 +323,14 @@
       preferredMode: sessionDraft.mode,
       supportsSteer,
       canSubmitDraft,
-      draftBusy: firstSend.busy,
-      draftDisabledReason: draftSubmitDisabledReason,
+      draftBusy: mode === "draft" && firstSend.busy,
+      draftDisabledReason: mode === "draft" ? modeView.submitDisabledReason : undefined,
       canSubmitSession,
-      sessionSubmitting: sessionDraft.submitting,
-      sessionSubmitDisabledReason,
+      sessionSubmitting: mode === "session" && sessionDraft.submitting,
+      sessionSubmitDisabledReason:
+        mode === "session" ? modeView.submitDisabledReason : undefined,
       canStop,
-      stopping,
+      stopping: sessionStore.stopping,
       stopDisabledReason: sessionStopDisabledReason ?? undefined,
     }),
   );
@@ -443,7 +342,6 @@
         !matchesSubmissionContent(pending, sessionDraft.text, acceptedAttachments)),
   );
 
-  // --- Shared bindings ---
   const textareaValue = $derived(
     mode === "draft" ? firstSend.draft.text : sessionDraft.text,
   );
@@ -455,46 +353,7 @@
   const textareaBusy = $derived(
     mode === "draft" ? firstSend.busy : sessionDraft.submitting,
   );
-  const textareaPlaceholder = $derived.by(() => {
-    if (mode === "draft") {
-      if (firstSend.isTextLocked) {
-        return firstSend.busy
-          ? "Отправка сообщения…"
-          : "Ввод временно заблокирован для текущей попытки.";
-      }
-      if (!wsConnected) return "Нет соединения с сервером. Можно редактировать черновик…";
-      if (draftNode && draftNode.state !== "online") {
-        return "Выбранная машина не в сети. Можно редактировать черновик…";
-      }
-      return "С чего начнём?";
-    }
-    if (!sessionReady) {
-      return writeDisabledReason
-        ? `${writeDisabledReason}. Ввод станет доступен после загрузки сессии.`
-        : "Загрузка сессии… Ввод станет доступен после получения снимка.";
-    }
-    if (sessionDraft.submitting) return "Отправка сообщения…";
-    if (canWriteSession) {
-      return isBusySession
-        ? "Session is running — queue next instruction" +
-            (supportsSteer ? " or steer active turn..." : "...")
-        : "Send instruction to session...";
-    }
-    return `${sessionWriteDisabledReason}. Можно редактировать черновик.`;
-  });
 
-  const attachDisabled = $derived(
-    mode === "draft" ? firstSend.busy || firstSend.isInputFrozen : !canWriteSession,
-  );
-  const attachDisabledReason = $derived<string | undefined>(
-    mode === "draft"
-      ? firstSend.busy
-        ? "Выполняется отправка…"
-        : firstSend.isInputFrozen
-          ? "Ввод зафиксирован для текущей попытки"
-          : undefined
-      : (sessionWriteDisabledReason ?? undefined),
-  );
   const activePermissionModes = $derived<readonly string[]>(
     mode === "draft"
       ? (draftActiveCapability?.permissionModes ?? [])
@@ -512,78 +371,25 @@
   const activeThinkingLevel = $derived<string | null>(
     mode === "draft" ? firstSend.draft.thinkingLevel : (session?.thinkingLevel ?? null),
   );
-  const paramsDisabled = $derived(
-    mode === "draft"
-      ? firstSend.isLaunchLocked || !draftNode || draftNode.state !== "online"
-      : !canWriteSession,
-  );
-  const paramsDisabledReason = $derived<string | undefined>(
-    mode === "draft"
-      ? firstSend.isLaunchLocked
-        ? "Параметры запуска зафиксированы для текущей попытки"
-        : !draftNode
-          ? !firstSend.draft.nodeId && !nodesLoaded && nodesLoading
-            ? "Загрузка списка машин…"
-            : !firstSend.draft.nodeId && !nodesLoaded && nodesError
-              ? "Ошибка загрузки списка машин"
-              : "Выберите машину"
-          : draftNode.state !== "online"
-            ? "Выбранная машина не в сети"
-            : undefined
-      : (sessionWriteDisabledReason ?? undefined),
-  );
 
-  // --- Suggestions popup (+, @, /) ---
   const materialProjects = $derived(
     mode === "draft"
       ? firstSend.draft.projectPaths.map((path) => ({ path }))
       : sessionStore.projects.map((p) => ({ path: p.canonicalPath, name: p.name })),
   );
   const isCommandPopup = $derived(popup.activeTrigger === "/");
-  const commandBuildBase = $derived({
-    mode,
-    canOpenModel:
-      !paramsDisabled &&
-      (mode === "draft" ? draftCapabilitiesList.length > 0 : Boolean(capabilities)),
-    modelDisabledReason:
-      paramsDisabledReason ??
-      (mode === "draft"
-        ? draftCapabilitiesList.length === 0
-          ? "Модели недоступны для выбранной машины"
-          : undefined
-        : !capabilities
-          ? "Модели недоступны для этой сессии"
-          : undefined),
-    canOpenAccess: !paramsDisabled && activePermissionModes.length > 0,
-    accessDisabledReason:
-      paramsDisabledReason ??
-      (activePermissionModes.length === 0 ? "Режимы доступа недоступны" : undefined),
-    showProjects: mode === "draft" || Boolean(onOpenWorkspace),
-    canOpenProjects:
-      mode === "draft" ? !paramsDisabled : Boolean(onOpenWorkspace && sessionReady),
-    projectsDisabledReason:
-      mode === "draft"
-        ? paramsDisabledReason
-        : !onOpenWorkspace
-          ? "Проекты недоступны на этом экране"
-          : !sessionReady
-            ? "Загрузка снимка сессии…"
-            : undefined,
-    canPickFile: !attachDisabled,
-    fileDisabledReason: attachDisabledReason,
-  });
   const allCommandItems = $derived(
-    buildCommandPopupItems({ ...commandBuildBase, query: "" }),
+    buildCommandPopupItems({ ...modeView.commandBuildBase, query: "" }),
   );
   const activePopupItems = $derived(
     isCommandPopup
-      ? buildCommandPopupItems({ ...commandBuildBase, query: popup.query })
+      ? buildCommandPopupItems({ ...modeView.commandBuildBase, query: popup.query })
       : buildMaterialPopupItems({
           mode,
           projects: materialProjects,
           query: popup.query,
           canPickFile: !attachDisabled,
-          fileDisabledReason: attachDisabledReason,
+          fileDisabledReason: modeView.attachDisabledReason,
           openedByTrigger: popup.source === "trigger",
         }),
   );
@@ -591,14 +397,8 @@
   const activePopupTitle = $derived(
     isCommandPopup ? "Команды приложения" : "Материалы",
   );
-  const activePopupFooterNote = $derived<string | undefined>(
-    isCommandPopup
-      ? UNAVAILABLE_SKILLS_NOTE
-      : popup.source === "button" && materialProjects.length === 0
-        ? mode === "draft"
-          ? "Проекты не выбраны. Выберите их ниже, чтобы вставлять пути."
-          : "К сессии не прикреплены проекты."
-        : undefined,
+  const activePopupFooterNote = $derived(
+    resolvePopupFooterNote(isCommandPopup, popup.source, mode, materialProjects.length),
   );
   const addButtonDisabled = $derived(textareaReadonly && attachDisabled);
   const popupListId = "composer-material-listbox";
@@ -607,6 +407,7 @@
     popup.syncActiveIndex(activePopupItems);
   });
 
+  // --- App commands & suggestion popup ---
   function setActiveDraftText(next: string): void {
     commandNotice = null;
     if (mode === "draft") {
@@ -618,28 +419,38 @@
   }
 
   function restoreTextareaCursor(cursor: number, refocus: boolean): void {
+    const key = targetKey;
+    const capturedMode = mode;
     void tick().then(() => {
-      if (!textareaEl?.isConnected) return;
+      if (lastTargetKey !== key || !textareaEl?.isConnected) return;
       if (refocus) restoreFocusWithoutTooltip(textareaEl);
       try {
         textareaEl.setSelectionRange(cursor, cursor);
       } catch {
         // Ignore selection errors in unsupported environments.
       }
-      captureTextareaSelection();
+      const selection = selectionCache.capture(key, textareaEl);
+      if (selection && capturedMode === "draft") {
+        firstSend.setSelection(selection);
+      }
     });
   }
 
+  export function openParameterMenu(menu: "access" | "model" | "projects"): void {
+    popup.reset();
+    accessMenuOpen = menu === "access";
+    modelMenuOpen = menu === "model";
+    projectsMenuOpen = menu === "projects" && mode === "draft";
+  }
+
   function executeAppCommand(commandId: ComposerCommandId): void {
-    if (commandId === "model") {
-      openParameterMenu("model");
-    } else if (commandId === "access") {
-      openParameterMenu("access");
-    } else if (commandId === "projects") {
+    if (commandId === "model") openParameterMenu("model");
+    else if (commandId === "access") openParameterMenu("access");
+    else if (commandId === "projects") {
       if (mode === "draft") openParameterMenu("projects");
       else onOpenWorkspace?.();
-    } else if (commandId === "files") {
-      if (!attachDisabled) fileInputEl?.click();
+    } else if (commandId === "files" && !attachDisabled) {
+      fileInputEl?.click();
     }
   }
 
@@ -688,8 +499,7 @@
       return;
     }
 
-    if (item.kind === "local-file") {
-      if (attachDisabled) return;
+    if (item.kind === "local-file" && !attachDisabled) {
       if (wasTrigger && match && !textareaReadonly) {
         const replaced = replaceTextRange(textareaValue, match.start, match.end, "");
         setActiveDraftText(replaced.text);
@@ -717,6 +527,7 @@
     }
   }
 
+  // --- File ingestion, submission & Stop ---
   function ingestFiles(files: readonly File[]): void {
     if (files.length === 0 || attachDisabled) return;
     if (mode === "draft") {
@@ -737,6 +548,13 @@
     ingestFiles(files);
   }
 
+  function handleFileChange(event: Event): void {
+    const input = event.currentTarget as HTMLInputElement;
+    const pickedFiles = input.files ? Array.from(input.files) : [];
+    input.value = "";
+    if (pickedFiles.length > 0) ingestFiles(pickedFiles);
+  }
+
   function handleFirstSendResult(result: FirstSendActionResult): void {
     if (result.kind === "completed") {
       validationError = null;
@@ -749,14 +567,13 @@
   async function handleSubmit(overrideMode?: InputMode): Promise<void> {
     if (mode === "draft") {
       if (!canSubmitDraft) {
-        validationError = draftSubmitDisabledReason ?? null;
+        validationError = modeView.submitDisabledReason ?? null;
         return;
       }
       validationError = null;
       handleFirstSendResult(await firstSend.submit());
       return;
     }
-
     if (!canSubmitSession || !nodeId || !session) return;
     const fallbackMode: InputMode =
       actionsState.primary.kind === "stop" ? "queue" : actionsState.primary.kind;
@@ -766,30 +583,21 @@
     await composer.submitInput(nodeId, session.id, targetMode);
   }
 
-  async function handleStop(): Promise<void> {
-    if (!canStop || stopping) return;
-    stopping = true;
-    try {
-      await sessionStore.stop();
-    } finally {
-      stopping = false;
-    }
-  }
-
   async function runEditableTextAction(action: () => Promise<void>): Promise<void> {
     if (executingAction) return;
     if (tryHandleExactAppCommand()) return;
+    const seq = ++actionSeq;
     executingAction = true;
     try {
       await action();
     } finally {
-      executingAction = false;
+      if (seq === actionSeq) executingAction = false;
     }
   }
 
   async function executeAction(kind: ComposerActionKind): Promise<void> {
     if (kind === "stop") {
-      await handleStop();
+      if (canStop && !sessionStore.stopping) await sessionStore.stop();
       return;
     }
     await runEditableTextAction(() => handleSubmit(kind));
@@ -809,18 +617,26 @@
     });
   }
 
-  export function openParameterMenu(menu: "access" | "model" | "projects"): void {
-    popup.reset();
-    accessMenuOpen = menu === "access";
-    modelMenuOpen = menu === "model";
-    projectsMenuOpen = menu === "projects" && mode === "draft";
+  // --- Keyboard submission rules ---
+  function triggerDescriptorFromKeyboard(
+    descriptor: { readonly kind: ComposerActionKind; readonly disabled: boolean; readonly busy: boolean } | null,
+  ): void {
+    if (!descriptor || descriptor.busy) return;
+    if (descriptor.kind === "stop") {
+      if (!descriptor.disabled) void executeAction("stop");
+      return;
+    }
+    if (descriptor.disabled) {
+      if (!executingAction) tryHandleExactAppCommand();
+      return;
+    }
+    void executeAction(descriptor.kind);
   }
 
   function handleKeydown(event: KeyboardEvent): void {
     if (event.isComposing || isComposing || event.keyCode === 229) return;
     if (handlePopupNavigationKey(event)) return;
-    if (event.key !== "Enter") return;
-    if (event.shiftKey || event.altKey) return;
+    if (event.key !== "Enter" || event.shiftKey || event.altKey) return;
 
     const touchPhone = isTouchPhoneInput(isPhone);
     if (event.repeat) {
@@ -830,49 +646,13 @@
 
     if (event.metaKey && !event.ctrlKey) {
       event.preventDefault();
-      const alt = actionsState.alternative;
-      if (alt && !alt.disabled && !alt.busy) {
-        void executeAction(alt.kind);
-      } else if (alt && !alt.busy) {
-        tryHandleExactAppCommand();
-      }
+      triggerDescriptorFromKeyboard(actionsState.alternative);
       return;
     }
 
-    if (event.ctrlKey && !event.metaKey) {
-      event.preventDefault();
-      if (actionsState.primary.kind === "stop") {
-        if (!actionsState.primary.disabled && !actionsState.primary.busy) {
-          void executeAction("stop");
-        }
-        return;
-      }
-      if (tryHandleExactAppCommand()) return;
-      if (!actionsState.primary.disabled && !actionsState.primary.busy) {
-        void executeAction(actionsState.primary.kind);
-      }
-      return;
-    }
-
-    if (touchPhone) return;
+    if (!event.ctrlKey && touchPhone) return;
     event.preventDefault();
-    if (actionsState.primary.kind === "stop") {
-      if (!actionsState.primary.disabled && !actionsState.primary.busy) {
-        void executeAction("stop");
-      }
-      return;
-    }
-    if (tryHandleExactAppCommand()) return;
-    if (!actionsState.primary.disabled && !actionsState.primary.busy) {
-      void executeAction(actionsState.primary.kind);
-    }
-  }
-
-  function handleFileChange(event: Event): void {
-    const input = event.currentTarget as HTMLInputElement;
-    const pickedFiles = input.files ? Array.from(input.files) : [];
-    input.value = "";
-    if (pickedFiles.length > 0) ingestFiles(pickedFiles);
+    triggerDescriptorFromKeyboard(actionsState.primary);
   }
 </script>
 
@@ -940,6 +720,8 @@
         {activeThinkingLevel}
         {activeModelId}
         paramSaving={sessionParams.saving}
+        stopError={sessionStore.stopError}
+        onDismissStopError={() => sessionStore.dismissStopError()}
         onRetryInput={() => composer.retryInput(nodeId, session.id)}
         onDiscardPending={() => composer.discardPendingSubmission(nodeId, session.id)}
         onRetryParamEdit={() => sessionParams.retryFailed(sessionStore, canWriteSession)}
@@ -1037,7 +819,7 @@
         aria-activedescendant={activePopupOpen && activePopupItems[popup.activeIndex]
           ? `${popupListId}-option-${popup.activeIndex}`
           : undefined}
-        placeholder={textareaPlaceholder}
+        placeholder={modeView.placeholder}
         class="block w-full [field-sizing:content] {centered
           ? 'min-h-[52px]'
           : 'min-h-[30px]'} max-h-[28dvh] overflow-y-auto resize-none bg-transparent px-1.5 pt-[6px] pb-0 text-[16px] leading-[23.68px] text-text-primary placeholder:text-text-secondary focus:outline-none read-only:opacity-60"
@@ -1059,7 +841,7 @@
           />
           <Tooltip
             text="Добавить материалы"
-            detail={attachDisabled ? attachDisabledReason : undefined}
+            detail={attachDisabled ? modeView.attachDisabledReason : undefined}
             disabled={activePopupOpen}
             placement="top"
           >
@@ -1087,17 +869,11 @@
             modes={activePermissionModes}
             value={activePermissionValue}
             disabled={paramsDisabled}
-            disabledReason={paramsDisabledReason}
+            disabledReason={modeView.paramsDisabledReason}
             saving={sessionParams.saving}
-            errorSummary={sessionParams.failedEdit?.field === "permissionMode"
-              ? sessionParams.failedEdit.message
-              : null}
-            failedAttemptValue={sessionParams.failedEdit?.field === "permissionMode"
-              ? sessionParams.failedEdit.attemptedValue
-              : null}
-            failedAttemptUncertain={sessionParams.failedEdit?.field === "permissionMode"
-              ? sessionParams.failedEdit.uncertain
-              : false}
+            errorSummary={sessionParams.accessIssue?.message ?? null}
+            failedAttemptValue={sessionParams.accessIssue?.attemptedValue ?? null}
+            failedAttemptUncertain={sessionParams.accessIssue?.uncertain ?? false}
             {isPhone}
             closeKey={targetKey}
             onSelect={(nextMode) => {
@@ -1130,21 +906,13 @@
             modelId={activeModelId}
             thinkingLevel={activeThinkingLevel}
             disabled={paramsDisabled}
-            disabledReason={paramsDisabledReason}
+            disabledReason={modeView.paramsDisabledReason}
             saving={sessionParams.saving}
             savedNote={sessionParams.savedNote}
-            errorSummary={sessionParams.failedEdit && sessionParams.failedEdit.field !== "permissionMode"
-              ? sessionParams.failedEdit.message
-              : null}
-            failedField={sessionParams.failedEdit && sessionParams.failedEdit.field !== "permissionMode"
-              ? sessionParams.failedEdit.field
-              : null}
-            failedAttemptValue={sessionParams.failedEdit && sessionParams.failedEdit.field !== "permissionMode"
-              ? sessionParams.failedEdit.attemptedValue
-              : null}
-            failedAttemptUncertain={sessionParams.failedEdit && sessionParams.failedEdit.field !== "permissionMode"
-              ? sessionParams.failedEdit.uncertain
-              : false}
+            errorSummary={sessionParams.modelIssue?.message ?? null}
+            failedField={sessionParams.modelIssue?.field ?? null}
+            failedAttemptValue={sessionParams.modelIssue?.attemptedValue ?? null}
+            failedAttemptUncertain={sessionParams.modelIssue?.uncertain ?? false}
             {isPhone}
             closeKey={targetKey}
             onSelectHarness={(nextHarness) => firstSend.setHarness(nextHarness)}
@@ -1189,16 +957,16 @@
         bind:projectsMenuOpen
         {onOpenPeers}
       />
-    {:else if fadingLaunchLabels}
+    {:else if transition.fadingLaunchLabels}
       <div
         aria-hidden="true"
         data-testid="draft-launch-bar-exit"
         onanimationend={(e) => {
-          if (e.target === e.currentTarget) clearLaunchBarFade();
+          if (e.target === e.currentTarget) transition.clearFade();
         }}
         class="zavod-draft-bar-exit pointer-events-none absolute top-full right-0 left-0 mt-2 flex flex-wrap items-center gap-2 pl-1 select-none"
       >
-        {#each fadingLaunchLabels as label, index (index)}
+        {#each transition.fadingLaunchLabels as label, index (index)}
           <span
             class="inline-flex max-w-[200px] items-center rounded-lg px-2 text-[14px] leading-[20.3px] text-text-secondary truncate {isPhone
               ? 'min-h-[44px] py-2'

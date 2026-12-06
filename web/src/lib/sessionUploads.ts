@@ -76,6 +76,9 @@ export function getIncompleteUploadsBlocker(
   if (uploads.some((u) => u.status === "failed")) {
     return "Повторите или уберите вложения с ошибкой";
   }
+  if (hasIncompleteSessionUploads(uploads)) {
+    return "Дождитесь завершения загрузки вложений";
+  }
   return null;
 }
 

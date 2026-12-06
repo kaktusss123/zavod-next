@@ -20,6 +20,18 @@ export class SessionParamController {
 
   private requestSeq = 0;
 
+  get accessIssue(): ParamEditIssue | null {
+    return this.failedEdit?.field === "permissionMode" ? this.failedEdit : null;
+  }
+
+  get modelIssue():
+    | (ParamEditIssue & { readonly field: "modelId" | "thinkingLevel" })
+    | null {
+    const failed = this.failedEdit;
+    if (!failed || failed.field === "permissionMode") return null;
+    return { ...failed, field: failed.field };
+  }
+
   reset(): void {
     this.requestSeq += 1;
     this.saving = false;

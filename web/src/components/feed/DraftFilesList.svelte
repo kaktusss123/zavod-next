@@ -1,6 +1,5 @@
 <script lang="ts">
   import { formatFileSize } from "../../lib/attachmentPreview.js";
-  import { RECOVERY_DOWNGRADED_UPLOAD_REASON } from "../../lib/firstSendRecovery.js";
   import {
     requiresExplicitRemoval,
     type FirstSendFile,
@@ -127,7 +126,7 @@
       Boolean(firstSend.attempt?.supportsRecovery) && !firstSend.targetNodeSupportsRecovery}
     {@const rowIssueMessage =
       item.status === "uncertain" && recoveryDowngraded
-        ? RECOVERY_DOWNGRADED_UPLOAD_REASON
+        ? null
         : (item.issue?.message ?? null)}
     {@const statusText = fileStatusLabel(item)}
     {@const displayName = fileDisplayName(item, index)}
