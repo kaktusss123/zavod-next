@@ -46,6 +46,11 @@ function createMockApi(overrides: Partial<ZavodApi> = {}): ZavodApi {
   };
   return {
     listNodes: unimplemented,
+    listKnownProjects: unimplemented,
+    getCreationReceipt: unimplemented,
+    getInputReceipt: unimplemented,
+    getSessionUpload: unimplemented,
+    putSessionUpload: unimplemented,
     createSession: unimplemented,
     patchSession: unimplemented,
     deleteSession: unimplemented,

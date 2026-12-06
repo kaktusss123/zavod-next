@@ -1,6 +1,8 @@
 import { createZavodApi, type ZavodApi } from "../lib/api.js";
+import type { KeyValueStorage } from "../lib/firstSendRecoveryStorage.js";
 import { ArchiveStore } from "./archive.svelte.js";
 import { ComposerStore } from "./composer.svelte.js";
+import { FirstSendStore } from "./firstSend.svelte.js";
 import { InspectorStore } from "./inspector.svelte.js";
 import { ReadingStateStore } from "./readingState.svelte.js";
 import { SessionStore } from "./session.svelte.js";
@@ -13,6 +15,7 @@ export interface AppStores {
   shell: ShellStore;
   session: SessionStore;
   composer: ComposerStore;
+  firstSend: FirstSendStore;
   inspector: InspectorStore;
   archive: ArchiveStore;
   readingState: ReadingStateStore;
@@ -23,6 +26,7 @@ export interface AppStores {
 export function createAppStores(options?: {
   api?: ZavodApi;
   wsOptions?: WSStoreOptions;
+  firstSendStorage?: KeyValueStorage | null;
 }): AppStores {
   const api = options?.api ?? createZavodApi();
   const ws = new WSStore(options?.wsOptions);
@@ -32,6 +36,15 @@ export function createAppStores(options?: {
   });
   const composer = new ComposerStore(api);
   const inspector = new InspectorStore(session, api);
+  const shell = new ShellStore(ws, api, (nodeId, removedIds) => {
+    clearRemovedSessions(nodeId, removedIds);
+  });
+  const firstSend = new FirstSendStore({
+    api,
+    getNode: (nodeId) => shell.getNode(nodeId),
+    isConnected: () => ws.status === "connected",
+    storage: options?.firstSendStorage,
+  });
   function clearRemovedSessions(
     nodeId: string,
     removedIds: readonly string[],
@@ -39,8 +52,8 @@ export function createAppStores(options?: {
     if (removedIds.length === 0) return;
     readingState.clearSessions(nodeId, removedIds);
     inspector.clearSessions(nodeId, removedIds);
+    firstSend.clearSessions(nodeId, removedIds);
   }
-  const shell = new ShellStore(ws, api, clearRemovedSessions);
   const archive = new ArchiveStore(api, shell, ws);
 
   const offFrame = ws.onFrame((frame) => {
@@ -63,6 +76,7 @@ export function createAppStores(options?: {
     shell,
     session,
     composer,
+    firstSend,
     inspector,
     archive,
     readingState,
@@ -75,6 +89,7 @@ export function createAppStores(options?: {
       offConnect();
       inspector.destroy();
       archive.destroy();
+      firstSend.destroy();
       ws.disconnect();
     },
   };

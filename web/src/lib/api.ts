@@ -11,8 +11,20 @@ import {
   type WorkspaceDiff,
   type WorkspaceView,
 } from "../gen/client.js";
+import {
+  supportsFirstSendRecovery,
+  validateAttachmentRef,
+  validateCreateSessionResponse,
+  validateCreationReceipt,
+  validateInputReceipt,
+  validateKnownProjectsResponse,
+  validateSubmitInputResponse,
+  type ValidationResult,
+} from "./firstSendApi.js";
 
-export type ApiErrorCode = ErrorCode | "network_error";
+export { supportsFirstSendRecovery };
+
+export type ApiErrorCode = ErrorCode | "network_error" | "invalid_response";
 
 export interface PeerLocalNode {
   nodeId: string;
@@ -77,8 +89,10 @@ export class ApiError extends Error {
   get isUncertain(): boolean {
     return (
       this.status === 502 ||
+      this.status === 504 ||
       this.code === "peer_outcome_uncertain" ||
-      this.code === "network_error"
+      this.code === "network_error" ||
+      this.code === "invalid_response"
     );
   }
 
@@ -89,10 +103,39 @@ export class ApiError extends Error {
   get isConflict(): boolean {
     return this.status === 409 || this.code === "conflict";
   }
+
+  get isNotFound(): boolean {
+    return this.status === 404 || this.code === "not_found";
+  }
+
+  get isForbidden(): boolean {
+    return this.status === 403 || this.code === "forbidden";
+  }
 }
 
 export interface ZavodApi {
   listNodes(): Promise<Schemas["ListNodesResponse"]>;
+  listKnownProjects(nodeId: string): Promise<Schemas["KnownProjectsResponse"]>;
+  getCreationReceipt(
+    nodeId: string,
+    commandId: string,
+  ): Promise<Schemas["CreationReceipt"]>;
+  getInputReceipt(
+    nodeId: string,
+    sessionId: string,
+    commandId: string,
+  ): Promise<Schemas["InputReceipt"]>;
+  getSessionUpload(
+    nodeId: string,
+    sessionId: string,
+    attachmentId: string,
+  ): Promise<AttachmentRef>;
+  putSessionUpload(
+    nodeId: string,
+    sessionId: string,
+    attachmentId: string,
+    file: File,
+  ): Promise<AttachmentRef>;
   createSession(
     nodeId: string,
     idempotencyKey: string,
@@ -180,11 +223,13 @@ function toApiError(
   if (error && typeof error === "object" && "code" in error) {
     return new ApiError(status, error.code, error.message, error.details);
   }
-  if (status === 502) {
+  if (status === 502 || status === 504) {
     return new ApiError(
-      502,
+      status,
       "peer_outcome_uncertain",
-      "Peer outcome uncertain: connection dropped before confirmation.",
+      status === 504
+        ? "Gateway timeout: outcome uncertain."
+        : "Peer outcome uncertain: connection dropped before confirmation.",
     );
   }
   if (status === 503) {
@@ -214,17 +259,42 @@ function unwrap<T>(res: {
   error?: ErrorResponse;
   response: Response;
 }): T {
-  if (res.error !== undefined || !res.response.ok || res.data === undefined) {
+  if (res.error !== undefined || !res.response.ok) {
     throw toApiError(res.error, res.response);
   }
+  if (res.data === undefined) {
+    throw new ApiError(
+      res.response.status,
+      "invalid_response",
+      "Invalid or empty success response from server.",
+    );
+  }
   return res.data;
+}
+
+function unwrapValidated<T>(
+  res: {
+    data?: unknown;
+    error?: ErrorResponse;
+    response: Response;
+  },
+  validate: (data: unknown) => ValidationResult<T>,
+): T {
+  const raw = unwrap(res);
+  const checked = validate(raw);
+  if (!checked.ok) {
+    throw new ApiError(res.response.status, "invalid_response", checked.reason);
+  }
+  return checked.value;
 }
 
 export function createZavodApi(
   client: ApiClient = createApiClient(),
   baseUrl = "",
+  fetchImpl?: typeof fetch,
 ): ZavodApi {
   const normalizedBaseUrl = baseUrl.replace(/\/+$/, "");
+  const getFetch = (): typeof fetch => fetchImpl ?? globalThis.fetch;
 
   async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
     const url = `${normalizedBaseUrl}${path}`;
@@ -254,9 +324,35 @@ export function createZavodApi(
       }
     },
 
+    async listKnownProjects(nodeId) {
+      try {
+        return unwrapValidated(
+          await client.GET("/api/nodes/{nodeId}/known-projects", {
+            params: { path: { nodeId } },
+          }),
+          validateKnownProjectsResponse,
+        );
+      } catch (err) {
+        throw wrapNetworkError(err);
+      }
+    },
+
+    async getCreationReceipt(nodeId, commandId) {
+      try {
+        return unwrapValidated(
+          await client.GET("/api/nodes/{nodeId}/creation-receipts/{commandId}", {
+            params: { path: { nodeId, commandId } },
+          }),
+          validateCreationReceipt,
+        );
+      } catch (err) {
+        throw wrapNetworkError(err);
+      }
+    },
+
     async createSession(nodeId, idempotencyKey, body) {
       try {
-        return unwrap(
+        return unwrapValidated(
           await client.POST("/api/nodes/{nodeId}/sessions", {
             params: {
               path: { nodeId },
@@ -264,6 +360,7 @@ export function createZavodApi(
             },
             body,
           }),
+          (data) => validateCreateSessionResponse(data, idempotencyKey),
         );
       } catch (err) {
         throw wrapNetworkError(err);
@@ -297,7 +394,7 @@ export function createZavodApi(
 
     async submitInput(nodeId, sessionId, idempotencyKey, body) {
       try {
-        return unwrap(
+        return unwrapValidated(
           await client.POST("/api/nodes/{nodeId}/sessions/{id}/input", {
             params: {
               path: { nodeId, id: sessionId },
@@ -305,6 +402,23 @@ export function createZavodApi(
             },
             body,
           }),
+          (data) => validateSubmitInputResponse(data, idempotencyKey, body.mode),
+        );
+      } catch (err) {
+        throw wrapNetworkError(err);
+      }
+    },
+
+    async getInputReceipt(nodeId, sessionId, commandId) {
+      try {
+        return unwrapValidated(
+          await client.GET(
+            "/api/nodes/{nodeId}/sessions/{id}/input-receipts/{commandId}",
+            {
+              params: { path: { nodeId, id: sessionId, commandId } },
+            },
+          ),
+          (data) => validateInputReceipt(data, sessionId),
         );
       } catch (err) {
         throw wrapNetworkError(err);
@@ -460,7 +574,7 @@ export function createZavodApi(
       formData.append("file", file);
       const url = `${normalizedBaseUrl}/api/nodes/${encodeURIComponent(nodeId)}/sessions/${encodeURIComponent(sessionId)}/uploads`;
       try {
-        const response = await fetch(url, {
+        const response = await getFetch()(url, {
           method: "POST",
           body: formData,
         });
@@ -474,6 +588,60 @@ export function createZavodApi(
           throw toApiError(errBody, response);
         }
         return (await response.json()) as AttachmentRef;
+      } catch (err) {
+        throw wrapNetworkError(err);
+      }
+    },
+
+    async getSessionUpload(nodeId, sessionId, attachmentId) {
+      try {
+        return unwrapValidated(
+          await client.GET(
+            "/api/nodes/{nodeId}/sessions/{id}/uploads/{attachmentId}",
+            {
+              params: { path: { nodeId, id: sessionId, attachmentId } },
+            },
+          ),
+          (data) => validateAttachmentRef(data, attachmentId),
+        );
+      } catch (err) {
+        throw wrapNetworkError(err);
+      }
+    },
+
+    async putSessionUpload(nodeId, sessionId, attachmentId, file) {
+      const formData = new FormData();
+      formData.append("file", file);
+      const url = `${normalizedBaseUrl}/api/nodes/${encodeURIComponent(nodeId)}/sessions/${encodeURIComponent(sessionId)}/uploads/${encodeURIComponent(attachmentId)}`;
+      try {
+        const response = await getFetch()(url, {
+          method: "PUT",
+          body: formData,
+        });
+        if (!response.ok) {
+          let errBody: ErrorResponse | undefined;
+          try {
+            errBody = (await response.json()) as ErrorResponse;
+          } catch {
+            errBody = undefined;
+          }
+          throw toApiError(errBody, response);
+        }
+        let parsed: unknown;
+        try {
+          parsed = await response.json();
+        } catch {
+          throw new ApiError(
+            response.status,
+            "invalid_response",
+            "Invalid JSON in upload response.",
+          );
+        }
+        const checked = validateAttachmentRef(parsed, attachmentId);
+        if (!checked.ok) {
+          throw new ApiError(response.status, "invalid_response", checked.reason);
+        }
+        return checked.value;
       } catch (err) {
         throw wrapNetworkError(err);
       }

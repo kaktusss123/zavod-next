@@ -39,6 +39,11 @@ export function createMockApi(overrides: Partial<ZavodApi> = {}): ZavodApi {
         },
       ],
     }),
+    listKnownProjects: unimplemented,
+    getCreationReceipt: unimplemented,
+    getInputReceipt: unimplemented,
+    getSessionUpload: unimplemented,
+    putSessionUpload: unimplemented,
     createSession: unimplemented,
     patchSession: vi.fn<ZavodApi["patchSession"]>().mockImplementation(
       async (_nodeId, _sessionId, patch) => ({
