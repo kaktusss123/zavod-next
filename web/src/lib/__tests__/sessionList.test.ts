@@ -261,7 +261,7 @@ describe("sessionList domain rules", () => {
     expect(warnPaused.message).toContain("паузе");
     expect(warnPaused.message).toContain("неопределён");
 
-    // Legacy archived active/waiting session stays pinned in main list
+    // Legacy archived active/waiting or non-paused-queue idle session stays pinned in main list
     expect(
       isLegacyPinnedInMain(
         makeSummary({
@@ -271,6 +271,27 @@ describe("sessionList domain rules", () => {
         }),
       ),
     ).toBe(true);
+    const legacyQueuedIdle = makeSummary({
+      archive: undefined,
+      archivedAt: "2026-12-06T00:00:00Z",
+      status: "idle",
+      queuedCount: 3,
+      queuePaused: false,
+    });
+    expect(isLegacyPinnedInMain(legacyQueuedIdle)).toBe(true);
+    expect(describeSessionState(legacyQueuedIdle, "fresh")).toContain("В очереди (3)");
+    expect(describeSessionState(legacyQueuedIdle, "fresh")).not.toContain("исполним");
+    expect(
+      isLegacyPinnedInMain(
+        makeSummary({
+          archive: undefined,
+          archivedAt: "2026-12-06T00:00:00Z",
+          status: "idle",
+          queuedCount: 3,
+          queuePaused: true,
+        }),
+      ),
+    ).toBe(false);
     expect(
       isLegacyPinnedInMain(
         makeSummary({

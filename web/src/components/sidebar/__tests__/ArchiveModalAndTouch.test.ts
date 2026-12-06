@@ -271,6 +271,10 @@ describe("Archive confirm modal, mobile drawer, and keyboard focus regressions",
         expect(shortModal.scrollTop).toBe(0);
         expect(submitBtn.disabled).toBe(true);
         expect(document.activeElement).toBe(closeBtn);
+        expect(closeBtn.className).toContain("h-11");
+        expect(closeBtn.className).toContain("w-11");
+        expect(closeBtn.className).not.toContain("-mt-");
+        expect(closeBtn.className).not.toContain("-mr-");
         closeBtn.click();
         await flushAll();
       }

@@ -13,6 +13,8 @@ import {
   getArchiveConnectionBlock,
   getArchiveItemBlockReason,
   getArchiveWarningInfo,
+  isArchivedGroupItem,
+  isLegacyPinnedInMain,
 } from "../archivePolicy.js";
 
 function makeSummary(overrides: Partial<SessionSummary> = {}): SessionSummary {
@@ -268,5 +270,41 @@ describe("archivePolicy and archiveDecision invariants", () => {
         { wsConnected: true, nodeOnline: true, summarySynced: true },
       ),
     ).toMatchObject({ code: "running" });
+  });
+
+  it("conservatively pins legacy archived idle sessions with non-paused queue in main list while keeping restore allowed and preserving modern/paused rules", () => {
+    const legacyNonPausedQueue = makeSummary({
+      archive: undefined,
+      archivedAt: "2026-12-06T01:00:00Z",
+      status: "idle",
+      queuedCount: 2,
+      queuePaused: false,
+    });
+    expect(isLegacyPinnedInMain(legacyNonPausedQueue)).toBe(true);
+    expect(isArchivedGroupItem(legacyNonPausedQueue)).toBe(false);
+    expect(getArchiveItemBlockReason(legacyNonPausedQueue)).toBeNull();
+    expect(
+      prepareArchiveRequest("restore", legacyNonPausedQueue, makeEnv(legacyNonPausedQueue)),
+    ).toMatchObject({ kind: "ready", live: legacyNonPausedQueue });
+
+    const legacyPausedQueue = makeSummary({
+      archive: undefined,
+      archivedAt: "2026-12-06T01:00:00Z",
+      status: "idle",
+      queuedCount: 2,
+      queuePaused: true,
+    });
+    expect(isLegacyPinnedInMain(legacyPausedQueue)).toBe(false);
+    expect(isArchivedGroupItem(legacyPausedQueue)).toBe(true);
+
+    const modernNonPausedQueue = makeSummary({
+      archive: { revision: 10, requiresConfirmation: true },
+      archivedAt: "2026-12-06T01:00:00Z",
+      status: "idle",
+      queuedCount: 2,
+      queuePaused: false,
+    });
+    expect(isLegacyPinnedInMain(modernNonPausedQueue)).toBe(false);
+    expect(isArchivedGroupItem(modernNonPausedQueue)).toBe(true);
   });
 });

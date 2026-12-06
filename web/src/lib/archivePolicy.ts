@@ -39,8 +39,10 @@ export function isLegacyNodeSession(item: SessionSummary): boolean {
 
 /**
  * Older nodes without ArchivePolicy may still report an archived session as
- * active, waiting for input, errored, or uncertain. Keep those visible in the
- * main list so operator attention is never silently buried.
+ * active, waiting for input, errored, uncertain, or holding non-paused queued
+ * items whose executability cannot be verified without backend policy.
+ * Conservatively keep those visible in the main list so operator attention is
+ * never silently buried.
  */
 export function isLegacyPinnedInMain(item: SessionSummary): boolean {
   if (!item.archivedAt || item.archive !== undefined) {
@@ -52,7 +54,8 @@ export function isLegacyPinnedInMain(item: SessionSummary): boolean {
     item.status === "waiting_input" ||
     item.status === "error" ||
     item.pendingDialogsCount > 0 ||
-    item.hasUncertain
+    item.hasUncertain ||
+    (!item.queuePaused && item.queuedCount > 0)
   );
 }
 

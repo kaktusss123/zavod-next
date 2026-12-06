@@ -161,7 +161,7 @@
             data-testid="archive-confirm-close-btn"
             onclick={onCancel}
             class="inline-flex shrink-0 items-center justify-center rounded-md text-text-secondary transition-colors hover:bg-bg-hover hover:text-text-primary cursor-pointer {isPhone
-              ? 'h-11 w-11 -mt-1.5 -mr-1.5'
+              ? 'h-11 w-11'
               : 'h-7 w-7'}"
           >
             <Icon name="x" size={14} />

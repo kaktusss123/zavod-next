@@ -85,6 +85,9 @@
   );
   const legacyNode = $derived(isLegacyNodeSession(item));
   const legacyPinned = $derived(isLegacyPinnedInMain(item));
+  const legacyPinnedByQueue = $derived(
+    legacyPinned && !item.queuePaused && item.queuedCount > 0,
+  );
   const isArchived = $derived(Boolean(item.archivedAt));
   const addressKey = $derived(sessionAddressKey(item.nodeId, item.id));
 
@@ -189,7 +192,7 @@
   data-stale={stale ? "true" : "false"}
   data-freshness={freshness}
   data-phone={isPhone ? "true" : undefined}
-  class="zavod-session-card group/card relative rounded-[10px] border transition-colors {cardSurfaceClass}"
+  class="zavod-session-card relative rounded-[10px] border transition-colors {cardSurfaceClass}"
 >
   <BitsTooltip.Provider delayDuration={450} disableHoverableContent={false}>
     <BitsTooltip.Root disabled={isPhone}>
@@ -389,13 +392,17 @@
                     {item.result.text}
                   </p>
                 {/if}
-                {#if legacyPinned}
+                {#if legacyPinnedByQueue}
                   <div class="mt-1.5 border-t border-border-subtle pt-1 text-[11px] text-status-warning">
-                    Задача ранее архивирована на старом узле, но остаётся в списке из-за текущей активности или ожидания
+                    Задача в архиве на узле старой версии. В очереди есть сообщения. Неизвестно, готовы ли они к отправке.
+                  </div>
+                {:else if legacyPinned}
+                  <div class="mt-1.5 border-t border-border-subtle pt-1 text-[11px] text-status-warning">
+                    Задача в архиве на узле старой версии и остаётся в списке, пока требуется внимание.
                   </div>
                 {:else if legacyNode}
                   <div class="mt-1.5 border-t border-border-subtle pt-1 text-[11px] text-status-warning">
-                    Старый узел без политики версионирования архива
+                    Узел старой версии без проверки политики архива.
                   </div>
                 {/if}
               </div>
