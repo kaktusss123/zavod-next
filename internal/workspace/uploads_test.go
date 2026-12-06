@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -22,161 +23,136 @@ const (
 	testUUIDv7C = "0195a3b0-7c1f-7002-8123-456789abcdef"
 )
 
+func mustEnsureSessionDir(t *testing.T, ins *workspace.Inspector, sessionID string) string {
+	t.Helper()
+	dir, err := ins.EnsureSessionDir(sessionID)
+	if err != nil {
+		t.Fatalf("EnsureSessionDir(%s): %v", sessionID, err)
+	}
+	return dir
+}
+
+func mustLstat(t *testing.T, path string) os.FileInfo {
+	t.Helper()
+	info, err := os.Lstat(path)
+	if err != nil {
+		t.Fatalf("Lstat(%q): %v", path, err)
+	}
+	return info
+}
+
+func mustWriteFile(t *testing.T, path string, data []byte, perm os.FileMode) {
+	t.Helper()
+	if err := os.WriteFile(path, data, perm); err != nil {
+		t.Fatalf("WriteFile(%q): %v", path, err)
+	}
+}
+
+func mustNotExist(t *testing.T, path string) {
+	t.Helper()
+	if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("expected %q not to exist, got err=%v", path, err)
+	}
+}
+
 func TestPutUploadIdempotentReplayAndConflict(t *testing.T) {
 	ctx := context.Background()
 	now := time.Date(2026, 7, 1, 9, 0, 0, 0, time.UTC)
 	dataDir := t.TempDir()
 	const maxUpload = 1024
-	ins := workspace.New(
-		dataDir,
-		workspace.WithMaxUploadBytes(maxUpload),
-		workspace.WithClock(func() time.Time { return now }),
-	)
-
-	sessionDir, err := ins.EnsureSessionDir("sess-put-1")
-	if err != nil {
-		t.Fatalf("EnsureSessionDir: %v", err)
-	}
+	ins := workspace.New(dataDir, workspace.WithMaxUploadBytes(maxUpload), workspace.WithClock(func() time.Time { return now }))
+	sessionDir := mustEnsureSessionDir(t, ins, "sess-put-1")
 
 	payload := []byte("deterministic upload payload")
 	first, err := ins.PutUpload(ctx, sessionDir, testUUIDv7A, "report.txt", "text/plain", bytes.NewReader(payload))
-	if err != nil {
-		t.Fatalf("first PutUpload: %v", err)
-	}
-	if first.ID != testUUIDv7A || first.Name != "report.txt" || first.MimeType != "text/plain" || first.SizeBytes != int64(len(payload)) {
-		t.Fatalf("unexpected first AttachmentRef: %+v", first)
+	if err != nil || first.ID != testUUIDv7A || first.Name != "report.txt" || first.MimeType != "text/plain" || first.SizeBytes != int64(len(payload)) {
+		t.Fatalf("first PutUpload = (%+v, %v)", first, err)
 	}
 
 	regDir := filepath.Join(dataDir, "upload-registry", "sess-put-1")
-	blobStatBefore, err := os.Lstat(filepath.Join(regDir, testUUIDv7A+".blob"))
-	if err != nil {
-		t.Fatalf("lstat blob: %v", err)
-	}
-	metaStatBefore, err := os.Lstat(filepath.Join(regDir, testUUIDv7A+".meta.json"))
-	if err != nil {
-		t.Fatalf("lstat meta: %v", err)
-	}
+	blobBefore := mustLstat(t, filepath.Join(regDir, testUUIDv7A+".blob"))
+	metaBefore := mustLstat(t, filepath.Join(regDir, testUUIDv7A+".meta.json"))
 
-	// Advance clock and replay with raw traversal filename that normalizes to the same name.
+	// Advance clock and replay with traversal filename that normalizes to the same name.
 	now = now.Add(5 * time.Minute)
-	replay, err := ins.PutUpload(ctx, sessionDir, testUUIDv7A, "../nested/report.txt", "text/plain", bytes.NewReader(payload))
-	if err != nil {
-		t.Fatalf("idempotent replay PutUpload: %v", err)
+	if replay, err := ins.PutUpload(ctx, sessionDir, testUUIDv7A, "../nested/report.txt", "text/plain", bytes.NewReader(payload)); err != nil || !equalAttachmentRef(replay, first) {
+		t.Fatalf("replay = (%+v, %v), want %+v", replay, err, first)
 	}
-	if !equalAttachmentRef(replay, first) {
-		t.Fatalf("replay ref = %+v, want original %+v", replay, first)
-	}
-
-	blobStatAfter, err := os.Lstat(filepath.Join(regDir, testUUIDv7A+".blob"))
-	if err != nil {
-		t.Fatalf("lstat blob after replay: %v", err)
-	}
-	metaStatAfter, err := os.Lstat(filepath.Join(regDir, testUUIDv7A+".meta.json"))
-	if err != nil {
-		t.Fatalf("lstat meta after replay: %v", err)
-	}
-	if !os.SameFile(blobStatBefore, blobStatAfter) || !os.SameFile(metaStatBefore, metaStatAfter) {
+	if !os.SameFile(blobBefore, mustLstat(t, filepath.Join(regDir, testUUIDv7A+".blob"))) ||
+		!os.SameFile(metaBefore, mustLstat(t, filepath.Join(regDir, testUUIDv7A+".meta.json"))) {
 		t.Fatalf("idempotent replay replaced private registry files")
 	}
 
-	// Tampering or removing the public copy must not affect idempotent replay or GetUpload.
+	// Removing public copy must not affect replay or recreate the public file.
 	publicPath := filepath.Join(sessionDir, filepath.FromSlash(first.RelativePath))
 	if err := os.Remove(publicPath); err != nil {
 		t.Fatalf("remove public copy: %v", err)
 	}
-	replayAfterRemove, err := ins.PutUpload(ctx, sessionDir, testUUIDv7A, "report.txt", "text/plain", bytes.NewReader(payload))
-	if err != nil || !equalAttachmentRef(replayAfterRemove, first) {
-		t.Fatalf("replay after public remove = %+v, %v; want %+v", replayAfterRemove, err, first)
+	if replay2, err := ins.PutUpload(ctx, sessionDir, testUUIDv7A, "report.txt", "text/plain", bytes.NewReader(payload)); err != nil || !equalAttachmentRef(replay2, first) {
+		t.Fatalf("replay after remove = (%+v, %v), want %+v", replay2, err, first)
 	}
-	if _, err := os.Lstat(publicPath); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("idempotent replay unexpectedly recreated public file: %v", err)
-	}
+	mustNotExist(t, publicPath)
 
-	// Conflicts: different name, different MIME, different bytes (same len, shorter, longer).
-	conflictCases := []struct {
-		name     string
-		filename string
-		mime     string
-		body     []byte
+	for _, tc := range []struct {
+		name, filename, mime string
+		body                 []byte
 	}{
 		{"different name", "other.txt", "text/plain", payload},
 		{"different mime", "report.txt", "application/json", payload},
 		{"different bytes same len", "report.txt", "text/plain", []byte("deterministic upload payloaX")},
 		{"shorter body", "report.txt", "text/plain", payload[:5]},
 		{"longer body", "report.txt", "text/plain", append(append([]byte(nil), payload...), '!')},
-	}
-	for _, tc := range conflictCases {
+	} {
 		if _, err := ins.PutUpload(ctx, sessionDir, testUUIDv7A, tc.filename, tc.mime, bytes.NewReader(tc.body)); !errors.Is(err, domain.ErrConflict) {
 			t.Errorf("conflict case %q: err = %v, want ErrConflict", tc.name, err)
 		}
 	}
 
-	// Computed MIME equivalence: real PNG with empty vs octet-stream client MIME.
+	// Computed MIME equivalence: PNG with empty vs octet-stream client MIME.
 	pngPayload := append([]byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n'}, make([]byte, 16)...)
 	pngFirst, err := ins.PutUpload(ctx, sessionDir, testUUIDv7B, "shot.png", "", bytes.NewReader(pngPayload))
 	if err != nil {
 		t.Fatalf("PutUpload png: %v", err)
 	}
-	pngReplay, err := ins.PutUpload(ctx, sessionDir, testUUIDv7B, "shot.png", "application/octet-stream", bytes.NewReader(pngPayload))
-	if err != nil || !equalAttachmentRef(pngReplay, pngFirst) {
-		t.Fatalf("png replay = %+v, %v; want %+v", pngReplay, err, pngFirst)
+	if pngReplay, err := ins.PutUpload(ctx, sessionDir, testUUIDv7B, "shot.png", "application/octet-stream", bytes.NewReader(pngPayload)); err != nil || !equalAttachmentRef(pngReplay, pngFirst) {
+		t.Fatalf("png replay = (%+v, %v), want %+v", pngReplay, err, pngFirst)
 	}
 
-	// Size limit enforcement on fresh PutUpload leaves no partial files.
-	oversized := bytes.Repeat([]byte("Z"), maxUpload+1)
-	if _, err := ins.PutUpload(ctx, sessionDir, testUUIDv7C, "huge.bin", "application/octet-stream", bytes.NewReader(oversized)); !errors.Is(err, domain.ErrPayloadTooLarge) {
+	// Size limit and pre-existing foreign file in uploads/ fail cleanly without leaving private blobs.
+	if _, err := ins.PutUpload(ctx, sessionDir, testUUIDv7C, "huge.bin", "application/octet-stream", bytes.NewReader(bytes.Repeat([]byte("Z"), maxUpload+1))); !errors.Is(err, domain.ErrPayloadTooLarge) {
 		t.Fatalf("oversized PutUpload err = %v, want ErrPayloadTooLarge", err)
 	}
-	if _, err := os.Lstat(filepath.Join(regDir, testUUIDv7C+".blob")); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("oversized PutUpload left private blob behind: %v", err)
-	}
+	mustNotExist(t, filepath.Join(regDir, testUUIDv7C+".blob"))
 
-	// Pre-existing foreign file in uploads/ must not be overwritten or deleted on collision.
 	foreignPath := filepath.Join(sessionDir, "uploads", testUUIDv7C+"-keep.txt")
-	if err := os.WriteFile(foreignPath, []byte("foreign-data"), 0o600); err != nil {
-		t.Fatalf("write foreign upload: %v", err)
-	}
-	if _, err := ins.PutUpload(ctx, sessionDir, testUUIDv7C, "keep.txt", "text/plain", bytes.NewReader([]byte("new-data"))); !errors.Is(err, domain.ErrConflict) {
+	mustWriteFile(t, foreignPath, []byte("foreign-data"), 0o600)
+	if _, err := ins.PutUpload(ctx, sessionDir, testUUIDv7C, "keep.txt", "text/plain", strings.NewReader("new-data")); !errors.Is(err, domain.ErrConflict) {
 		t.Fatalf("PutUpload over foreign public file err = %v, want ErrConflict", err)
 	}
-	gotForeign, err := os.ReadFile(foreignPath)
-	if err != nil || string(gotForeign) != "foreign-data" {
-		t.Fatalf("foreign public file was modified or deleted: %q, %v", gotForeign, err)
+	if got, err := os.ReadFile(foreignPath); err != nil || string(got) != "foreign-data" {
+		t.Fatalf("foreign public file modified: %q, %v", got, err)
 	}
-	if _, err := os.Lstat(filepath.Join(regDir, testUUIDv7C+".blob")); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("failed PutUpload left private blob behind: %v", err)
-	}
+	mustNotExist(t, filepath.Join(regDir, testUUIDv7C+".blob"))
 }
 
 func TestPutUploadConcurrencySameKey(t *testing.T) {
 	ctx := context.Background()
-	dataDir := t.TempDir()
-	ins := workspace.New(dataDir)
+	ins := workspace.New(t.TempDir())
+	sessionDir := mustEnsureSessionDir(t, ins, "sess-concurrent")
 
-	sessionDir, err := ins.EnsureSessionDir("sess-concurrent")
-	if err != nil {
-		t.Fatalf("EnsureSessionDir: %v", err)
-	}
-
-	// Different names and payloads racing on the exact same key: exactly one wins,
-	// all others fail with ErrConflict, and no duplicate files are created.
 	const workers = 8
 	start := make(chan struct{})
-	var (
-		wg        sync.WaitGroup
-		mu        sync.Mutex
-		successes []domain.AttachmentRef
-		conflicts int
-		otherErrs []error
-	)
+	var wg sync.WaitGroup
+	var mu sync.Mutex
+	var successes []domain.AttachmentRef
+	var conflicts int
+	var otherErrs []error
 	for n := range workers {
 		wg.Add(1)
 		go func(idx int) {
 			defer wg.Done()
 			<-start
-			name := fmt.Sprintf("file-%d.txt", idx)
-			body := fmt.Sprintf("payload-from-worker-%d", idx)
-			ref, err := ins.PutUpload(ctx, sessionDir, testUUIDv7A, name, "text/plain", bytes.NewReader([]byte(body)))
+			ref, err := ins.PutUpload(ctx, sessionDir, testUUIDv7A, fmt.Sprintf("file-%d.txt", idx), "text/plain", strings.NewReader(fmt.Sprintf("payload-%d", idx)))
 			mu.Lock()
 			defer mu.Unlock()
 			switch {
@@ -192,28 +168,16 @@ func TestPutUploadConcurrencySameKey(t *testing.T) {
 	close(start)
 	wg.Wait()
 
-	if len(otherErrs) != 0 {
-		t.Fatalf("unexpected concurrent errors: %v", otherErrs)
+	if len(otherErrs) != 0 || len(successes) != 1 || conflicts != workers-1 {
+		t.Fatalf("successes=%d conflicts=%d otherErrs=%v", len(successes), conflicts, otherErrs)
 	}
-	if len(successes) != 1 || conflicts != workers-1 {
-		t.Fatalf("successes=%d conflicts=%d, want 1 and %d", len(successes), conflicts, workers-1)
-	}
-
 	winner := successes[0]
-	uploadEntries, err := os.ReadDir(filepath.Join(sessionDir, "uploads"))
-	if err != nil {
-		t.Fatalf("readdir uploads: %v", err)
+	entries, err := os.ReadDir(filepath.Join(sessionDir, "uploads"))
+	if err != nil || len(entries) != 1 || entries[0].Name() != winner.ID+"-"+winner.Name {
+		t.Fatalf("uploads entries = %d, err = %v; want single winner", len(entries), err)
 	}
-	if len(uploadEntries) != 1 || uploadEntries[0].Name() != winner.ID+"-"+winner.Name {
-		t.Fatalf("expected single winner file in uploads, got %d entries", len(uploadEntries))
-	}
-
-	gotRef, err := ins.GetUpload(ctx, sessionDir, testUUIDv7A)
-	if err != nil {
-		t.Fatalf("GetUpload after race: %v", err)
-	}
-	if !equalAttachmentRef(gotRef, winner) {
-		t.Fatalf("GetUpload = %+v, want winner %+v", gotRef, winner)
+	if got, err := ins.GetUpload(ctx, sessionDir, testUUIDv7A); err != nil || !equalAttachmentRef(got, winner) {
+		t.Fatalf("GetUpload after race = (%+v, %v), want %+v", got, err, winner)
 	}
 }
 
@@ -221,68 +185,43 @@ func TestPutUploadAndGetUploadPartialAndCorruptRecords(t *testing.T) {
 	ctx := context.Background()
 	dataDir := t.TempDir()
 	ins := workspace.New(dataDir)
-
-	sessionDir, err := ins.EnsureSessionDir("sess-partial")
-	if err != nil {
-		t.Fatalf("EnsureSessionDir: %v", err)
-	}
+	sessionDir := mustEnsureSessionDir(t, ins, "sess-partial")
 	regDir := filepath.Join(dataDir, "upload-registry", "sess-partial")
 	if err := os.MkdirAll(regDir, 0o700); err != nil {
 		t.Fatalf("mkdir registry: %v", err)
 	}
 
-	// 1. Partial crash leftover: .blob exists without .meta.json.
-	partialBlobPath := filepath.Join(regDir, testUUIDv7A+".blob")
-	if err := os.WriteFile(partialBlobPath, []byte("partial-bytes"), 0o400); err != nil {
-		t.Fatalf("write partial blob: %v", err)
-	}
-	if _, err := ins.PutUpload(ctx, sessionDir, testUUIDv7A, "a.txt", "text/plain", bytes.NewReader([]byte("partial-bytes"))); !errors.Is(err, domain.ErrConflict) {
-		t.Fatalf("PutUpload over partial blob err = %v, want ErrConflict", err)
-	}
-	if _, err := ins.GetUpload(ctx, sessionDir, testUUIDv7A); !errors.Is(err, domain.ErrForbidden) {
-		t.Fatalf("GetUpload over partial blob err = %v, want ErrForbidden", err)
+	// 1. Partial crash leftover (.blob without .meta.json), 2. orphan .meta.json without .blob, 3. corrupt JSON meta.
+	partialBlob := filepath.Join(regDir, testUUIDv7A+".blob")
+	mustWriteFile(t, partialBlob, []byte("partial-bytes"), 0o400)
+	if _, err := ins.PutUpload(ctx, sessionDir, testUUIDv7A, "a.txt", "text/plain", strings.NewReader("partial-bytes")); !errors.Is(err, domain.ErrConflict) {
+		t.Fatalf("PutUpload(partial blob) err = %v, want ErrConflict", err)
 	}
 	if _, _, err := ins.ResolveUpload(ctx, sessionDir, testUUIDv7A, nil); !errors.Is(err, domain.ErrForbidden) {
-		t.Fatalf("ResolveUpload over partial blob err = %v, want ErrForbidden", err)
+		t.Fatalf("ResolveUpload(partial blob) err = %v, want ErrForbidden", err)
 	}
-	if data, err := os.ReadFile(partialBlobPath); err != nil || string(data) != "partial-bytes" {
-		t.Fatalf("partial blob was modified or removed: %q, %v", data, err)
+	if data, err := os.ReadFile(partialBlob); err != nil || string(data) != "partial-bytes" {
+		t.Fatalf("partial blob altered: %q, %v", data, err)
 	}
 
-	// 2. Corrupt orphan .meta.json without .blob (including SizeBytes: 0 must not create a transient zero-byte .blob).
 	orphanMetaPath := filepath.Join(regDir, testUUIDv7B+".meta.json")
 	orphanMeta, _ := json.Marshal(domain.AttachmentRef{
-		ID:           testUUIDv7B,
-		Name:         "orphan.txt",
-		RelativePath: "uploads/" + testUUIDv7B + "-orphan.txt",
-		MimeType:     "text/plain",
-		SizeBytes:    0,
+		ID: testUUIDv7B, Name: "orphan.txt", RelativePath: "uploads/" + testUUIDv7B + "-orphan.txt", MimeType: "text/plain",
 	})
-	if err := os.WriteFile(orphanMetaPath, orphanMeta, 0o600); err != nil {
-		t.Fatalf("write orphan meta: %v", err)
-	}
+	mustWriteFile(t, orphanMetaPath, orphanMeta, 0o600)
 	if _, err := ins.PutUpload(ctx, sessionDir, testUUIDv7B, "orphan.txt", "text/plain", bytes.NewReader(nil)); !errors.Is(err, domain.ErrForbidden) {
-		t.Fatalf("PutUpload over orphan meta err = %v, want ErrForbidden", err)
+		t.Fatalf("PutUpload(orphan meta) err = %v, want ErrForbidden", err)
 	}
-	if _, err := os.Lstat(filepath.Join(regDir, testUUIDv7B+".blob")); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("PutUpload over orphan meta created blob: %v", err)
-	}
-	if _, err := ins.GetUpload(ctx, sessionDir, testUUIDv7B); !errors.Is(err, domain.ErrForbidden) {
-		t.Fatalf("GetUpload over orphan meta err = %v, want ErrForbidden", err)
-	}
-	if _, err := os.Lstat(orphanMetaPath); err != nil {
-		t.Fatalf("orphan meta was removed: %v", err)
-	}
+	mustNotExist(t, filepath.Join(regDir, testUUIDv7B+".blob"))
+	mustLstat(t, orphanMetaPath)
 
-	// 3. Corrupt JSON metadata with existing .blob.
-	if err := os.WriteFile(filepath.Join(regDir, testUUIDv7C+".blob"), []byte("ok"), 0o400); err != nil {
-		t.Fatalf("write blob C: %v", err)
-	}
-	if err := os.WriteFile(filepath.Join(regDir, testUUIDv7C+".meta.json"), []byte("{corrupt"), 0o600); err != nil {
-		t.Fatalf("write corrupt meta C: %v", err)
-	}
-	if _, err := ins.GetUpload(ctx, sessionDir, testUUIDv7C); !errors.Is(err, domain.ErrForbidden) {
-		t.Fatalf("GetUpload over corrupt meta err = %v, want ErrForbidden", err)
+	mustWriteFile(t, filepath.Join(regDir, testUUIDv7C+".blob"), []byte("ok"), 0o400)
+	mustWriteFile(t, filepath.Join(regDir, testUUIDv7C+".meta.json"), []byte("{corrupt"), 0o600)
+
+	for _, id := range []string{testUUIDv7A, testUUIDv7B, testUUIDv7C} {
+		if _, err := ins.GetUpload(ctx, sessionDir, id); !errors.Is(err, domain.ErrForbidden) {
+			t.Fatalf("GetUpload(corrupt/partial %s) err = %v, want ErrForbidden", id, err)
+		}
 	}
 }
 
@@ -290,69 +229,39 @@ func TestGetUploadReadOnlyAbsenceScopeAndDangerousIDs(t *testing.T) {
 	ctx := context.Background()
 	dataDir := t.TempDir()
 	ins := workspace.New(dataDir)
+	sessionDirA := mustEnsureSessionDir(t, ins, "sess-get-a")
+	sessionDirB := mustEnsureSessionDir(t, ins, "sess-get-b")
 
-	sessionDirA, err := ins.EnsureSessionDir("sess-get-a")
-	if err != nil {
-		t.Fatalf("EnsureSessionDir A: %v", err)
-	}
-	sessionDirB, err := ins.EnsureSessionDir("sess-get-b")
-	if err != nil {
-		t.Fatalf("EnsureSessionDir B: %v", err)
-	}
-
-	// Missing upload before any registry dir exists returns ErrNotFound and creates NO dirs.
+	// Missing upload before registry exists returns ErrNotFound without creating dirs.
 	regBase := filepath.Join(dataDir, "upload-registry")
 	if _, err := ins.GetUpload(ctx, sessionDirA, testUUIDv7A); !errors.Is(err, domain.ErrNotFound) {
-		t.Fatalf("GetUpload(no registry yet) err = %v, want ErrNotFound", err)
+		t.Fatalf("GetUpload(no registry) err = %v, want ErrNotFound", err)
 	}
-	if _, err := os.Lstat(regBase); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("GetUpload created upload-registry dir: %v", err)
-	}
+	mustNotExist(t, regBase)
 
-	// Put upload in session A, then verify GetUpload in A succeeds and B returns ErrNotFound without mkdir.
-	saved, err := ins.PutUpload(ctx, sessionDirA, testUUIDv7A, "note.txt", "text/plain", bytes.NewReader([]byte("secret")))
+	saved, err := ins.PutUpload(ctx, sessionDirA, testUUIDv7A, "note.txt", "text/plain", strings.NewReader("secret"))
 	if err != nil {
 		t.Fatalf("PutUpload: %v", err)
 	}
-	got, err := ins.GetUpload(ctx, sessionDirA, testUUIDv7A)
-	if err != nil {
-		t.Fatalf("GetUpload A: %v", err)
+	if got, err := ins.GetUpload(ctx, sessionDirA, testUUIDv7A); err != nil || !equalAttachmentRef(got, saved) || got.Data != nil {
+		t.Fatalf("GetUpload A = (%+v, %v), want %+v with nil Data", got, err, saved)
 	}
-	if !equalAttachmentRef(got, saved) || got.Data != nil {
-		t.Fatalf("GetUpload A = %+v (data len=%d), want %+v with nil Data", got, len(got.Data), saved)
+	for _, tc := range []struct{ dir, id string }{{sessionDirA, testUUIDv7B}, {sessionDirB, testUUIDv7A}} {
+		if _, err := ins.GetUpload(ctx, tc.dir, tc.id); !errors.Is(err, domain.ErrNotFound) {
+			t.Fatalf("GetUpload(%q, %q) err = %v, want ErrNotFound", tc.dir, tc.id, err)
+		}
 	}
-	if _, err := ins.GetUpload(ctx, sessionDirA, testUUIDv7B); !errors.Is(err, domain.ErrNotFound) {
-		t.Fatalf("GetUpload A missing id err = %v, want ErrNotFound", err)
-	}
-	if _, err := ins.GetUpload(ctx, sessionDirB, testUUIDv7A); !errors.Is(err, domain.ErrNotFound) {
-		t.Fatalf("GetUpload B cross-session err = %v, want ErrNotFound", err)
-	}
-	if _, err := os.Lstat(filepath.Join(regBase, "sess-get-b")); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("GetUpload B created session registry dir: %v", err)
-	}
-
-	// ResolveUpload keeps returning ErrForbidden for missing IDs.
+	mustNotExist(t, filepath.Join(regBase, "sess-get-b"))
 	if _, _, err := ins.ResolveUpload(ctx, sessionDirA, testUUIDv7B, nil); !errors.Is(err, domain.ErrForbidden) {
 		t.Fatalf("ResolveUpload missing id err = %v, want ErrForbidden", err)
 	}
 
-	// Dangerous and non-canonical IDs are rejected with ErrBadRequest.
-	badIDs := []string{
-		"",
-		" ",
-		"0195A3B0-7C1D-7E2F-8A3B-4C5D6E7F8A9B", // uppercase
-		"0195a3b07c1d7e2f8a3b4c5d6e7f8a9b",     // missing hyphens
-		"urn:uuid:" + testUUIDv7A,
-		"{" + testUUIDv7A + "}",
-		"..",
-		"../sess-get-a/" + testUUIDv7A,
-		"a/b",
-		`a\b`,
-		"bad\x00id",
-		"not-a-uuid",
-	}
-	for _, bad := range badIDs {
-		if _, err := ins.PutUpload(ctx, sessionDirA, bad, "x.txt", "text/plain", bytes.NewReader([]byte("x"))); !errors.Is(err, domain.ErrBadRequest) {
+	for _, bad := range []string{
+		"", " ", "0195A3B0-7C1D-7E2F-8A3B-4C5D6E7F8A9B", "0195a3b07c1d7e2f8a3b4c5d6e7f8a9b",
+		"urn:uuid:" + testUUIDv7A, "{" + testUUIDv7A + "}", "..", "../sess-get-a/" + testUUIDv7A,
+		"a/b", `a\b`, "bad\x00id", "not-a-uuid",
+	} {
+		if _, err := ins.PutUpload(ctx, sessionDirA, bad, "x.txt", "text/plain", strings.NewReader("x")); !errors.Is(err, domain.ErrBadRequest) {
 			t.Errorf("PutUpload(id=%q) err = %v, want ErrBadRequest", bad, err)
 		}
 		if _, err := ins.GetUpload(ctx, sessionDirA, bad); !errors.Is(err, domain.ErrBadRequest) {
@@ -360,31 +269,23 @@ func TestGetUploadReadOnlyAbsenceScopeAndDangerousIDs(t *testing.T) {
 		}
 	}
 
-	// Symlinked session upload registry is a closed denial, never ErrNotFound.
-	outside := t.TempDir()
-	if err := os.Symlink(outside, filepath.Join(regBase, "sess-get-b")); err != nil {
+	// Symlinked registry and outside sessionDir are closed denials, never ErrNotFound.
+	if err := os.Symlink(t.TempDir(), filepath.Join(regBase, "sess-get-b")); err != nil {
 		t.Fatalf("symlink registry B: %v", err)
 	}
-	if _, err := ins.GetUpload(ctx, sessionDirB, testUUIDv7A); !errors.Is(err, domain.ErrForbidden) {
-		t.Fatalf("GetUpload with symlinked registry err = %v, want ErrForbidden", err)
-	}
-
-	// Outside sessionDir is rejected with ErrForbidden.
 	outsideSess := t.TempDir()
-	if _, err := ins.GetUpload(ctx, outsideSess, testUUIDv7A); !errors.Is(err, domain.ErrForbidden) {
-		t.Fatalf("GetUpload outside sessionDir err = %v, want ErrForbidden", err)
+	for _, dir := range []string{sessionDirB, outsideSess} {
+		if _, err := ins.GetUpload(ctx, dir, testUUIDv7A); !errors.Is(err, domain.ErrForbidden) {
+			t.Fatalf("GetUpload(%q) err = %v, want ErrForbidden", dir, err)
+		}
 	}
-	if _, err := ins.PutUpload(ctx, outsideSess, testUUIDv7A, "x.txt", "text/plain", bytes.NewReader([]byte("x"))); !errors.Is(err, domain.ErrForbidden) {
-		t.Fatalf("PutUpload outside sessionDir err = %v, want ErrForbidden", err)
+	if _, err := ins.PutUpload(ctx, outsideSess, testUUIDv7A, "x.txt", "text/plain", strings.NewReader("x")); !errors.Is(err, domain.ErrForbidden) {
+		t.Fatalf("PutUpload(outside sessionDir) err = %v, want ErrForbidden", err)
 	}
 }
 
 func equalAttachmentRef(a, b domain.AttachmentRef) bool {
-	return a.ID == b.ID &&
-		a.Name == b.Name &&
-		a.RelativePath == b.RelativePath &&
-		a.MimeType == b.MimeType &&
-		a.SizeBytes == b.SizeBytes &&
-		a.CreatedAt.Equal(b.CreatedAt) &&
-		bytes.Equal(a.Data, b.Data)
+	return a.ID == b.ID && a.Name == b.Name && a.RelativePath == b.RelativePath &&
+		a.MimeType == b.MimeType && a.SizeBytes == b.SizeBytes &&
+		a.CreatedAt.Equal(b.CreatedAt) && bytes.Equal(a.Data, b.Data)
 }
