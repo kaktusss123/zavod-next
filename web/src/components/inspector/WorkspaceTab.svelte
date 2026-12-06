@@ -9,6 +9,7 @@
   } from "lucide-svelte";
   import { untrack } from "svelte";
   import type { WorkspaceView } from "../../gen/client.js";
+  import type { InspectorStore } from "../../stores/inspector.svelte.js";
   import type { SessionStore } from "../../stores/session.svelte.js";
   import Badge from "../ui/Badge.svelte";
   import Button from "../ui/Button.svelte";
@@ -16,19 +17,29 @@
 
   interface Props {
     session: SessionStore;
+    inspector: InspectorStore;
     writeDisabledReason: string | null;
     active?: boolean;
   }
 
-  let { session, writeDisabledReason, active = true }: Props = $props();
+  let {
+    session,
+    inspector,
+    writeDisabledReason,
+    active = true,
+  }: Props = $props();
 
   let canWrite = $derived(writeDisabledReason === null);
 
   let workspace = $state<WorkspaceView | null>(null);
   let loading = $state(false);
-  let error = $state<string | null>(null);
-  let attachPath = $state("");
-  let mutating = $state(false);
+  let loadError = $state<string | null>(null);
+  let workspaceState = $derived(
+    inspector.getWorkspaceState(session.activeNodeId, session.activeSessionId),
+  );
+  let attachPath = $derived(workspaceState.attachPath);
+  let mutating = $derived(workspaceState.mutating);
+  let error = $derived(workspaceState.mutationError ?? loadError);
   let mutationDisabledReason = $derived<string | undefined>(
     writeDisabledReason ?? (mutating ? "Updating projects..." : undefined),
   );
@@ -36,8 +47,20 @@
 
   async function refresh(): Promise<void> {
     const request = ++refreshRequest;
-    error = null;
-    if (!session.activeNodeId || !session.activeSessionId) {
+    const nodeId = session.activeNodeId;
+    const sessionId = session.activeSessionId;
+    const generation = session.openGeneration;
+    const scopeKey = workspaceScopeKey;
+    const revision = session.workspaceRevision;
+    const isCurrent = () =>
+      request === refreshRequest &&
+      nodeId === session.activeNodeId &&
+      sessionId === session.activeSessionId &&
+      generation === session.openGeneration &&
+      scopeKey === workspaceScopeKey &&
+      revision === session.workspaceRevision;
+    loadError = null;
+    if (!nodeId || !sessionId) {
       workspace = null;
       loading = false;
       return;
@@ -45,10 +68,10 @@
     loading = true;
     try {
       const result = await session.inspectWorkspace();
-      if (request === refreshRequest) workspace = result;
+      if (isCurrent()) workspace = result;
     } catch (err) {
-      if (request === refreshRequest) {
-        error = err instanceof Error ? err.message : "Failed to inspect workspace";
+      if (isCurrent()) {
+        loadError = err instanceof Error ? err.message : "Failed to inspect workspace";
       }
     } finally {
       if (request === refreshRequest) loading = false;
@@ -84,6 +107,9 @@
     lastRevision = revision;
 
     if (scopeChanged || becameActive) {
+      if (scopeChanged) {
+        workspace = null;
+      }
       untrack(() => {
         void refresh();
       });
@@ -100,37 +126,42 @@
 
   async function handleAttach(event: SubmitEvent): Promise<void> {
     event.preventDefault();
-    const raw = attachPath.trim();
-    if (!raw || mutating || !canWrite) return;
-    const generation = session.openGeneration;
-    mutating = true;
-    error = null;
-    try {
-      const attached = await session.attachProject(raw);
-      if (!attached || generation !== session.openGeneration) return;
-      attachPath = "";
+    const nodeId = session.activeNodeId;
+    const sessionId = session.activeSessionId;
+    if (!nodeId || !sessionId || !attachPath.trim() || mutating || !canWrite) return;
+    const attached = await inspector.attachProject(nodeId, sessionId);
+    if (
+      attached &&
+      session.activeNodeId === nodeId &&
+      session.activeSessionId === sessionId
+    ) {
       await refresh();
-    } catch (err) {
-      error = err instanceof Error ? err.message : "Failed to attach project";
-    } finally {
-      mutating = false;
     }
   }
 
   async function handleDetach(name: string): Promise<void> {
-    if (mutating || !canWrite) return;
-    const generation = session.openGeneration;
-    mutating = true;
-    error = null;
-    try {
-      const detached = await session.detachProject(name);
-      if (!detached || generation !== session.openGeneration) return;
+    const nodeId = session.activeNodeId;
+    const sessionId = session.activeSessionId;
+    if (!nodeId || !sessionId || mutating || !canWrite) return;
+    const detached = await inspector.detachProject(nodeId, sessionId, name);
+    if (
+      detached &&
+      session.activeNodeId === nodeId &&
+      session.activeSessionId === sessionId
+    ) {
       await refresh();
-    } catch (err) {
-      error = err instanceof Error ? err.message : "Failed to detach project";
-    } finally {
-      mutating = false;
     }
+  }
+
+  function handleAttachPathInput(event: Event): void {
+    const nodeId = session.activeNodeId;
+    const sessionId = session.activeSessionId;
+    if (!nodeId || !sessionId) return;
+    inspector.setAttachPath(
+      nodeId,
+      sessionId,
+      (event.currentTarget as HTMLInputElement).value,
+    );
   }
 
 </script>
@@ -318,7 +349,8 @@
       <input
         id="attach-project-path"
         type="text"
-        bind:value={attachPath}
+        value={attachPath}
+        oninput={handleAttachPathInput}
         disabled={!canWrite || mutating}
         placeholder="/path/to/repo-or-worktree"
         class="min-w-0 flex-1 rounded-md border border-border-default bg-bg-surface px-2.5 py-1.5 font-mono text-xs text-text-primary placeholder:text-text-faint focus:border-accent focus:outline-none disabled:opacity-50"

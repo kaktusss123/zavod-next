@@ -1,5 +1,6 @@
 import { createZavodApi, type ZavodApi } from "../lib/api.js";
 import { ComposerStore } from "./composer.svelte.js";
+import { InspectorStore } from "./inspector.svelte.js";
 import { SessionStore } from "./session.svelte.js";
 import { ShellStore } from "./shell.svelte.js";
 import { WSStore, type WSStoreOptions } from "./ws.svelte.js";
@@ -10,6 +11,7 @@ export interface AppStores {
   shell: ShellStore;
   session: SessionStore;
   composer: ComposerStore;
+  inspector: InspectorStore;
   start(): void;
   destroy(): void;
 }
@@ -23,6 +25,7 @@ export function createAppStores(options?: {
   const shell = new ShellStore(ws, api);
   const session = new SessionStore(ws, api);
   const composer = new ComposerStore(api);
+  const inspector = new InspectorStore(session, api);
 
   const offFrame = ws.onFrame((frame) => {
     shell.handleFrame(frame);
@@ -43,6 +46,7 @@ export function createAppStores(options?: {
     shell,
     session,
     composer,
+    inspector,
     start() {
       void shell.loadNodes();
       ws.connect();

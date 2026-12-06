@@ -6,6 +6,7 @@
   import QueuePanel from "./components/feed/QueuePanel.svelte";
   import StatusBanners from "./components/feed/StatusBanners.svelte";
   import StreamFeed from "./components/feed/StreamFeed.svelte";
+  import FileViewerModal from "./components/inspector/FileViewerModal.svelte";
   import RightInspector, {
     type InspectorTab,
   } from "./components/inspector/RightInspector.svelte";
@@ -98,7 +99,7 @@
     void tick().then(() => {
       focusManager.restoreOverlay(
         () => toggleRef(side, false),
-        createModalOpen || peersModalOpen,
+        createModalOpen || peersModalOpen || app.inspector.viewer.open,
       );
     });
   }
@@ -107,6 +108,31 @@
     void tick().then(() => {
       createModalClosing = false;
       focusManager.restoreModal();
+    });
+  }
+
+  function findFileViewerTrigger(fileKey: string | null): HTMLElement | null {
+    if (!fileKey || typeof document === "undefined") return null;
+    const details = document.getElementById("zavod-details");
+    if (!details) return null;
+    for (const el of details.querySelectorAll<HTMLElement>("[data-file-viewer-key]")) {
+      if (el.dataset.fileViewerKey === fileKey && isUsableFocusTarget(el)) {
+        return el;
+      }
+    }
+    return null;
+  }
+
+  function handleFileViewerAfterClose(): void {
+    const { triggerEl, fileKey } = app.inspector.consumeViewerFocusTarget();
+    if (!triggerEl && !fileKey) return;
+    void tick().then(() => {
+      if (isUsableFocusTarget(document.activeElement)) return;
+      const target =
+        (isUsableFocusTarget(triggerEl) ? triggerEl : null) ??
+        (layout.rightOpen ? findFileViewerTrigger(fileKey) : null) ??
+        (layout.rightOpen ? rightCloseBtn : rightOpenBtn);
+      restoreFocusWithoutTooltip(target);
     });
   }
 
@@ -204,6 +230,15 @@
     if (ownsStores) {
       app.destroy();
     }
+  });
+
+  $effect(() => {
+    app.inspector.syncActiveSession(
+      app.session.activeNodeId,
+      app.session.activeSessionId,
+      app.session.openGeneration,
+      app.session.session !== null,
+    );
   });
 
   $effect(() => {
@@ -340,6 +375,7 @@
   <SidePanel
     side="left"
     {layout}
+    suppressDismiss={createModalOpen || peersModalOpen || app.inspector.viewer.open}
     onAfterClose={() => handleOverlayAfterClose("left")}
     onUnpinnedByResize={() => void focusToggle("left", false, true)}
     onRestoredPinned={() => void focusToggle("left", layout.leftOpen, true)}
@@ -489,6 +525,7 @@
   <SidePanel
     side="right"
     {layout}
+    suppressDismiss={createModalOpen || peersModalOpen || app.inspector.viewer.open}
     onAfterClose={() => handleOverlayAfterClose("right")}
     onUnpinnedByResize={() => void focusToggle("right", false, true)}
     onRestoredPinned={() => void focusToggle("right", layout.rightOpen, true)}
@@ -496,6 +533,7 @@
     {#key app.session.openGeneration}
       <RightInspector
         session={app.session}
+        inspector={app.inspector}
         {writeDisabledReason}
         activeTab={inspectorTab}
         asSheet={layout.detailsAsSheet}
@@ -523,4 +561,14 @@
   onClose={() => (peersModalOpen = false)}
   onAfterClose={handleModalAfterClose}
   onPeersChanged={() => void app.shell.loadNodes()}
+/>
+
+<FileViewerModal
+  open={app.inspector.viewer.open}
+  loading={app.inspector.viewer.loading}
+  error={app.inspector.viewer.error}
+  file={app.inspector.viewer.file}
+  requestedPath={app.inspector.viewer.requestedPath}
+  onClose={() => app.inspector.closeFile()}
+  onAfterClose={handleFileViewerAfterClose}
 />

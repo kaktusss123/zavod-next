@@ -1,23 +1,28 @@
 <script lang="ts">
   import { ChevronDown, ChevronRight, FileText, RefreshCw } from "lucide-svelte";
-  import { untrack } from "svelte";
-  import type { FileContent, Schemas, WorkspaceDiff } from "../../gen/client.js";
+  import { onDestroy, untrack } from "svelte";
+  import type { Schemas } from "../../gen/client.js";
+  import type { InspectorStore } from "../../stores/inspector.svelte.js";
   import type { SessionStore } from "../../stores/session.svelte.js";
   import Badge from "../ui/Badge.svelte";
   import Button from "../ui/Button.svelte";
   import Tooltip from "../ui/Tooltip.svelte";
-  import FileViewerModal from "./FileViewerModal.svelte";
 
   type DiffFile = Schemas["DiffFile"];
 
   interface Props {
     session: SessionStore;
+    inspector: InspectorStore;
     active?: boolean;
   }
 
-  let { session, active = true }: Props = $props();
+  let { session, inspector, active = true }: Props = $props();
 
-  let projectFilter = $state<string>("");
+  let changesState = $derived(
+    inspector.getChangesState(session.activeNodeId, session.activeSessionId),
+  );
+  let projectFilter = $derived(changesState.projectFilter);
+  let expandedPaths = $derived(changesState.expandedPaths);
   // Cursor offsets depend on the attached projects included in the diff.
   let diffProjects = $derived(
     JSON.stringify(
@@ -32,31 +37,53 @@
     project: projectFilter,
     projects: diffProjects,
   });
-  let loadedDiff = $state.raw<{ scope: typeof diffScope; data: WorkspaceDiff } | null>(null);
-  let currentDiff = $derived(loadedDiff?.scope === diffScope ? loadedDiff.data : null);
+  let diffScopeKey = $derived(
+    JSON.stringify([
+      diffScope.nodeId ?? "",
+      diffScope.sessionId ?? "",
+      diffScope.project,
+      diffScope.projects,
+    ]),
+  );
+  let currentDiff = $derived(
+    inspector.getActiveDiff(
+      session.activeNodeId,
+      session.activeSessionId,
+      session.openGeneration,
+      diffScopeKey,
+      session.workspaceRevision,
+    ),
+  );
   let files = $derived(currentDiff?.files ?? []);
   let loading = $state(false);
   let error = $state<string | null>(null);
-  let expandedPaths = $state<Record<string, boolean>>({});
+  let destroyed = false;
   let diffRequest = 0;
 
-  // File viewer state
-  let viewerOpen = $state(false);
-  let viewerLoading = $state(false);
-  let viewerError = $state<string | null>(null);
-  let viewerFile = $state<FileContent | null>(null);
-  let viewerRequestedPath = $state("");
-  let viewerRequest = 0;
+  onDestroy(() => {
+    destroyed = true;
+    diffRequest += 1;
+  });
 
   async function loadDiff(append = false): Promise<void> {
+    if (destroyed) return;
     const scope = diffScope;
+    const scopeKey = diffScopeKey;
+    const generation = session.openGeneration;
+    const revision = session.workspaceRevision;
     const previous = append ? currentDiff : null;
     if (append && (loading || !previous?.nextCursor)) return;
     const request = ++diffRequest;
-    const isCurrent = () => request === diffRequest && scope === diffScope;
+    const isCurrent = () =>
+      !destroyed &&
+      request === diffRequest &&
+      scopeKey === diffScopeKey &&
+      generation === session.openGeneration &&
+      revision === session.workspaceRevision &&
+      scope.nodeId === session.activeNodeId &&
+      scope.sessionId === session.activeSessionId;
     error = null;
     if (!scope.nodeId || !scope.sessionId) {
-      loadedDiff = null;
       loading = false;
       return;
     }
@@ -68,25 +95,29 @@
         limit: 50,
       });
       if (!res || !isCurrent()) return;
-      loadedDiff = {
-        scope,
-        data: previous ? { ...res, files: [...previous.files, ...res.files] } : res,
-      };
+      inspector.setActiveDiff(
+        scope.nodeId,
+        scope.sessionId,
+        generation,
+        scopeKey,
+        revision,
+        previous ? { ...res, files: [...previous.files, ...res.files] } : res,
+      );
     } catch (err) {
       if (isCurrent()) {
         error = err instanceof Error ? err.message : "Failed to load git diff";
       }
     } finally {
-      if (isCurrent()) loading = false;
+      if (!destroyed && request === diffRequest) loading = false;
     }
   }
 
-  let lastScope: typeof diffScope | null = null;
+  let lastScopeKey: string | null = null;
   let wasActive = false;
   let lastRevision = -1;
 
   $effect(() => {
-    const scope = diffScope;
+    const scopeKey = diffScopeKey;
     const isActive = active;
     const revision = session.workspaceRevision;
 
@@ -95,11 +126,11 @@
       return;
     }
 
-    const scopeChanged = scope !== lastScope;
+    const scopeChanged = scopeKey !== lastScopeKey;
     const becameActive = !wasActive;
     const revisionChanged = revision !== lastRevision;
 
-    lastScope = scope;
+    lastScopeKey = scopeKey;
     wasActive = true;
     lastRevision = revision;
 
@@ -123,41 +154,33 @@
   }
 
   function toggleExpanded(file: DiffFile): void {
-    const k = fileKey(file);
-    expandedPaths = {
-      ...expandedPaths,
-      [k]: !expandedPaths[k],
-    };
+    const nodeId = session.activeNodeId;
+    const sessionId = session.activeSessionId;
+    if (!nodeId || !sessionId) return;
+    inspector.toggleExpandedPath(nodeId, sessionId, fileKey(file));
   }
 
-  async function openFile(file: DiffFile): Promise<void> {
-    const request = ++viewerRequest;
+  function handleProjectFilterChange(event: Event): void {
+    const nodeId = session.activeNodeId;
+    const sessionId = session.activeSessionId;
+    if (!nodeId || !sessionId) return;
+    inspector.setProjectFilter(
+      nodeId,
+      sessionId,
+      (event.currentTarget as HTMLSelectElement).value,
+    );
+  }
+
+  function openFile(file: DiffFile, triggerEl: HTMLElement | null): void {
+    const nodeId = session.activeNodeId;
+    const sessionId = session.activeSessionId;
+    if (!nodeId || !sessionId) return;
     const project = session.projects.find((p) => p.name === file.projectName);
     const reqPath = project
       ? `${project.canonicalPath.replace(/\/$/, "")}/${file.path}`
       : file.path;
 
-    viewerRequestedPath = reqPath;
-    viewerFile = null;
-    viewerError = null;
-    viewerOpen = true;
-    viewerLoading = true;
-    try {
-      const result = await session.readFile(reqPath);
-      if (request === viewerRequest) viewerFile = result;
-    } catch (err) {
-      if (request === viewerRequest) {
-        viewerError = err instanceof Error ? err.message : "Failed to read file";
-      }
-    } finally {
-      if (request === viewerRequest) viewerLoading = false;
-    }
-  }
-
-  function closeFile(): void {
-    viewerRequest += 1;
-    viewerOpen = false;
-    viewerLoading = false;
+    void inspector.openFile(nodeId, sessionId, fileKey(file), reqPath, triggerEl);
   }
 
   function statusTone(status: DiffFile["status"]): "online" | "warning" | "danger" | "accent" | "neutral" {
@@ -193,7 +216,8 @@
   <div class="flex items-center gap-2 border-b border-border-subtle px-3 py-2">
     <select
       aria-label="Filter diff by project"
-      bind:value={projectFilter}
+      value={projectFilter}
+      onchange={handleProjectFilterChange}
       class="min-w-0 flex-1 rounded-md border border-border-default bg-bg-surface px-2 py-1 text-xs text-text-primary focus:border-accent focus:outline-none"
     >
       <option value="">All attached projects</option>
@@ -202,7 +226,13 @@
       {/each}
     </select>
 
-    <Button variant="ghost" size="xs" onclick={() => loadDiff(false)} disabled={loading}>
+    <Button
+      variant="ghost"
+      size="xs"
+      onclick={() => loadDiff(false)}
+      disabled={loading}
+      aria-label="Refresh changes"
+    >
       <RefreshCw class="h-3 w-3 {loading ? 'animate-spin' : ''}" />
     </Button>
   </div>
@@ -214,7 +244,7 @@
       </div>
     {/if}
 
-    {#if files.length === 0 && !loading}
+    {#if currentDiff && files.length === 0 && !loading}
       <div class="rounded-md border border-dashed border-border-default px-3 py-8 text-center text-xs text-text-muted">
         No local git changes detected.
       </div>
@@ -240,7 +270,8 @@
             <Tooltip text="Open file {file.path}" placement="bottom" class="min-w-0 flex-1">
               <button
                 type="button"
-                onclick={() => openFile(file)}
+                data-file-viewer-key={key}
+                onclick={(event) => openFile(file, event.currentTarget)}
                 aria-label="Open file {file.path}"
                 class="inline-flex min-w-0 flex-1 items-center gap-1.5 truncate rounded px-1 py-0.5 text-left font-mono text-[11px] text-text-primary hover:bg-bg-hover hover:text-accent cursor-pointer"
               >
@@ -294,12 +325,3 @@
     {/if}
   </div>
 </div>
-
-<FileViewerModal
-  bind:open={viewerOpen}
-  loading={viewerLoading}
-  error={viewerError}
-  file={viewerFile}
-  requestedPath={viewerRequestedPath}
-  onClose={closeFile}
-/>

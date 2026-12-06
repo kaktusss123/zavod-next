@@ -25,6 +25,7 @@
   interface Props {
     side: "left" | "right";
     layout: LayoutStore;
+    suppressDismiss?: boolean;
     onAfterClose?: () => void;
     onUnpinnedByResize?: () => void;
     onRestoredPinned?: () => void;
@@ -34,6 +35,7 @@
   let {
     side,
     layout,
+    suppressDismiss = false,
     onAfterClose,
     onUnpinnedByResize,
     onRestoredPinned,
@@ -306,6 +308,12 @@
         onCloseAutoFocus={(event) => {
           event.preventDefault();
           if (!layout.isPinned) onAfterClose?.();
+        }}
+        onEscapeKeydown={(event) => {
+          if (suppressDismiss) event.preventDefault();
+        }}
+        onInteractOutside={(event) => {
+          if (suppressDismiss) event.preventDefault();
         }}
         onpointerdown={(e) => {
           if (open) {

@@ -1,7 +1,6 @@
 import type {
   Dialog,
   ErrorCode,
-  FileContent,
   NodeCursor,
   ProjectRef,
   QueuedMessage,
@@ -459,24 +458,6 @@ export class SessionStore {
     return deleted !== null;
   }
 
-  attachProject(path: string): Promise<Schemas["ProjectMutationResponse"] | null> {
-    return this.runActiveRequest(
-      (api, nodeId, sessionId) => api.attachProject(nodeId, sessionId, path),
-      (res) => {
-        this.upsertProject(res.project);
-      },
-    );
-  }
-
-  detachProject(name: string): Promise<Schemas["DetachProjectResponse"] | null> {
-    return this.runActiveRequest(
-      (api, nodeId, sessionId) => api.detachProject(nodeId, sessionId, name),
-      (res) => {
-        this.projects = this.projects.filter((p) => p.name !== res.projectName);
-      },
-    );
-  }
-
   inspectWorkspace(): Promise<WorkspaceView | null> {
     return this.runActiveRequest((api, nodeId, sessionId) => api.inspectWorkspace(nodeId, sessionId));
   }
@@ -487,10 +468,6 @@ export class SessionStore {
     limit?: number;
   }): Promise<WorkspaceDiff | null> {
     return this.runActiveRequest((api, nodeId, sessionId) => api.getLocalDiff(nodeId, sessionId, opts));
-  }
-
-  readFile(path: string): Promise<FileContent | null> {
-    return this.runActiveRequest((api, nodeId, sessionId) => api.readSessionFile(nodeId, sessionId, path));
   }
 
   private async runActiveRequest<T>(

@@ -1,7 +1,9 @@
 <script lang="ts">
   import { Dialog } from "bits-ui";
   import { FileCode, X } from "lucide-svelte";
+  import { tick } from "svelte";
   import type { FileContent } from "../../gen/client.js";
+  import { restoreFocusWithoutTooltip } from "../../lib/focus.js";
   import Badge from "../ui/Badge.svelte";
 
   interface Props {
@@ -11,23 +13,60 @@
     file: FileContent | null;
     requestedPath: string;
     onClose: () => void;
+    onAfterClose?: () => void;
   }
 
-  let { open = $bindable(), loading, error, file, requestedPath, onClose }: Props = $props();
+  let {
+    open,
+    loading,
+    error,
+    file,
+    requestedPath,
+    onClose,
+    onAfterClose,
+  }: Props = $props();
+
+  let dialogEl = $state<HTMLElement | null>(null);
+  let closeButtonEl = $state<HTMLElement | null>(null);
 
   let lines = $derived(file?.content ? file.content.split("\n") : []);
+
+  async function focusInitialControl(): Promise<void> {
+    await tick();
+    if (!open || !dialogEl?.isConnected) return;
+    if (dialogEl.contains(document.activeElement)) return;
+    restoreFocusWithoutTooltip(closeButtonEl ?? dialogEl);
+  }
 </script>
 
 <Dialog.Root
-  bind:open
+  {open}
   onOpenChange={(next) => {
     if (!next) onClose();
   }}
 >
   <Dialog.Portal>
-    <Dialog.Overlay class="fixed inset-0 z-40 bg-black/70 backdrop-blur-[1px]" />
+    <Dialog.Overlay
+      data-testid="file-viewer-backdrop"
+      style="z-index: calc(var(--zavod-z-modal) - 1);"
+      class="fixed inset-0 bg-black/70 backdrop-blur-[1px]"
+    />
     <Dialog.Content
-      class="fixed top-1/2 left-1/2 z-50 flex max-h-[82vh] w-full max-w-4xl -translate-x-1/2 -translate-y-1/2 flex-col rounded-lg border border-border-default bg-bg-panel shadow-2xl"
+      bind:ref={dialogEl}
+      aria-describedby={undefined}
+      data-testid="file-viewer-modal"
+      onOpenAutoFocus={(event) => {
+        event.preventDefault();
+        void focusInitialControl();
+      }}
+      onCloseAutoFocus={onAfterClose
+        ? (event) => {
+            event.preventDefault();
+            onAfterClose();
+          }
+        : undefined}
+      style="z-index: var(--zavod-z-modal);"
+      class="fixed top-1/2 left-1/2 flex max-h-[min(82dvh,calc(100dvh_-_24px))] w-[min(56rem,calc(100vw_-_24px))] -translate-x-1/2 -translate-y-1/2 flex-col rounded-lg border border-border-default bg-bg-panel shadow-2xl"
     >
       <div class="flex items-center justify-between gap-3 border-b border-border-subtle px-4 py-3">
         <div class="flex min-w-0 items-center gap-2">
@@ -46,6 +85,7 @@
           {/if}
         </div>
         <Dialog.Close
+          bind:ref={closeButtonEl}
           class="rounded p-1 text-text-muted hover:bg-bg-hover hover:text-text-primary"
           aria-label="Close file viewer"
         >

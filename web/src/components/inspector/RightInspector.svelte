@@ -1,5 +1,6 @@
 <script lang="ts">
   import { Tabs } from "bits-ui";
+  import type { InspectorStore } from "../../stores/inspector.svelte.js";
   import type { SessionStore } from "../../stores/session.svelte.js";
   import Badge from "../ui/Badge.svelte";
   import Icon from "../ui/Icon.svelte";
@@ -12,6 +13,7 @@
 
   interface Props {
     session: SessionStore;
+    inspector: InspectorStore;
     writeDisabledReason: string | null;
     activeTab: InspectorTab;
     asSheet?: boolean;
@@ -23,6 +25,7 @@
 
   let {
     session,
+    inspector,
     writeDisabledReason,
     activeTab,
     asSheet = false,
@@ -110,11 +113,11 @@
       </div>
 
       <Tabs.Content value="workspace" class="min-h-0 flex-1 overflow-hidden">
-        <WorkspaceTab {session} {writeDisabledReason} active={activeTab === "workspace"} />
+        <WorkspaceTab {session} {inspector} {writeDisabledReason} active={activeTab === "workspace"} />
       </Tabs.Content>
 
       <Tabs.Content value="changes" class="min-h-0 flex-1 overflow-hidden">
-        <ChangesTab {session} active={activeTab === "changes"} />
+        <ChangesTab {session} {inspector} active={activeTab === "changes"} />
       </Tabs.Content>
 
       <Tabs.Content value="subagent" class="min-h-0 flex-1 overflow-hidden">
