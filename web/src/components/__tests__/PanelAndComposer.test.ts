@@ -503,7 +503,7 @@ describe("Shell panel reset, creation focus, scrollbar alignment, and swipe gest
     try {
       await flushAll();
 
-      // Draft title button uses 550 weight and avoids negative-margin shrink inside Tooltip wrapper
+      // Draft title button uses semibold weight and avoids negative-margin shrink inside Tooltip wrapper
       const draftTitleBtn = host.querySelector<HTMLButtonElement>(
         '[data-testid="draft-title"]',
       )!;
@@ -511,7 +511,7 @@ describe("Shell panel reset, creation focus, scrollbar alignment, and swipe gest
         '[data-testid="new-session-title"]',
       )!;
       expect(draftTitleBtn.className).not.toContain("-ml-[9px]");
-      expect(draftTitleHeading.className).toContain("font-[550]");
+      expect(draftTitleHeading.className).toContain("font-semibold");
 
       // All four popovers open cleanly and restore focus to their trigger on Escape
       for (const [triggerId, menuId] of [

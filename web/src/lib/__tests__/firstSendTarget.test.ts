@@ -1,9 +1,17 @@
 import { describe, expect, it } from "vitest";
 import type { Capabilities, NodeInfo } from "../../gen/client.js";
-import { createEmptyFirstSendDraft } from "../firstSendState.js";
 import {
+  createEmptyFirstSendDraft,
+  findDraftCapabilityConflicts,
+  isElevatedPermissionMode,
+  populateMissingDraftCapabilities,
+  reconcileDraftWithCapabilities,
+} from "../firstSendState.js";
+import {
+  describePermissionMode,
   formatNodeDisplayName,
   formatProjectsSummary,
+  getPermissionModeMeta,
   hasDuplicateProjectBasename,
   needsCapabilityReconcile,
   pickInitialDraftNodeId,
@@ -108,13 +116,82 @@ describe("firstSendTarget helpers", () => {
     expect(needsCapabilityReconcile(emptyCatalogValid, [CAP_EMPTY_MODELS])).toBe(false);
   });
 
-  it("formats compact project summaries and detects duplicate basenames", () => {
+  it("formats compact project summaries, marks trailing spaces, and detects duplicate basenames", () => {
     expect(formatProjectsSummary([])).toBe("Выбрать проект");
     expect(formatProjectsSummary(["/srv/zavod"])).toBe("zavod");
     expect(formatProjectsSummary(["/srv/zavod", "/srv/docs"])).toBe("zavod +1");
+    expect(formatProjectsSummary(["/a "])).toBe("a␣");
 
-    const paths = ["/work/a/app", "/work/b/app", "/work/c/docs"];
+    const paths = ["/work/a/app", "/work/b/app", "/work/c/docs", "/a", "/a "];
     expect(hasDuplicateProjectBasename("/work/a/app", paths)).toBe(true);
     expect(hasDuplicateProjectBasename("/work/c/docs", paths)).toBe(false);
+    expect(hasDuplicateProjectBasename("/a ", paths)).toBe(true);
+  });
+
+  it("produces distinct display labels for duplicate node names sharing a UUIDv7 prefix", () => {
+    const sharedPrefix = "01945f2a-1234-7000-8000-";
+    const nodes = Array.from({ length: 9 }, (_, i) =>
+      makeNode(`${sharedPrefix}00000000000${i + 1}`, "Work Mac"),
+    );
+    const labels = nodes.map((n) => formatNodeDisplayName(n, nodes));
+    expect(new Set(labels).size).toBe(9);
+    for (const label of labels) {
+      expect(label).toMatch(/^Work Mac \(…[0-9a-f]{8}\)$/);
+    }
+  });
+
+  it("classifies real permission modes honestly by value and treats never as elevated full access", () => {
+    expect(isElevatedPermissionMode("never")).toBe(true);
+    expect(getPermissionModeMeta("never").elevated).toBe(true);
+    expect(getPermissionModeMeta("never").label).toBe("Полный доступ");
+
+    // on-request and untrusted must not be misrepresented as read-only
+    for (const mode of ["on-request", "untrusted"]) {
+      expect(isElevatedPermissionMode(mode)).toBe(false);
+      expect(getPermissionModeMeta(mode).elevated).toBe(false);
+      expect(describePermissionMode(mode).toLowerCase()).not.toContain("только чтение");
+    }
+
+    // agy modes remain non-elevated without invented guarantees
+    for (const mode of ["default", "accept-edits", "auto", "plan"]) {
+      expect(isElevatedPermissionMode(mode)).toBe(false);
+      expect(getPermissionModeMeta(mode).elevated).toBe(false);
+    }
+
+    // Reconcile and initial population never implicitly select "never"
+    const neverOnly: Capabilities = {
+      ...CAP_CODEX,
+      permissionModes: ["never"],
+    };
+    const reconciled = reconcileDraftWithCapabilities(createEmptyFirstSendDraft(), [neverOnly]);
+    expect(reconciled.permissionMode).toBeNull();
+    const populated = populateMissingDraftCapabilities(createEmptyFirstSendDraft(), [neverOnly]);
+    expect(populated.permissionMode).toBeNull();
+  });
+
+  it("keeps disappeared model/permission selections intact and reports explicit conflicts instead of silent substitution", () => {
+    const draft = {
+      ...createEmptyFirstSendDraft(),
+      harness: "codex",
+      modelId: "gpt-5.4",
+      thinkingLevel: "high",
+      permissionMode: "on-request",
+    };
+    const reducedCaps: Capabilities[] = [
+      {
+        ...CAP_CODEX,
+        models: [{ id: "gpt-5.2", displayName: "GPT-5.2", thinkingLevels: ["medium"] }],
+        permissionModes: ["untrusted", "never"],
+      },
+    ];
+
+    const synced = populateMissingDraftCapabilities(draft, reducedCaps);
+    expect(synced.modelId).toBe("gpt-5.4");
+    expect(synced.permissionMode).toBe("on-request");
+
+    const conflicts = findDraftCapabilityConflicts(synced, reducedCaps);
+    expect(conflicts.length).toBe(2);
+    expect(conflicts.join(" ")).toContain("gpt-5.4");
+    expect(conflicts.join(" ")).toContain("on-request");
   });
 });

@@ -421,15 +421,21 @@ describe("FirstSendStore: happy path, guards, node switch, and storage gate", ()
     app.destroy();
   });
 
-  it("isolates late known-projects responses across nodes without mutating another node's form", async () => {
-    let finishA!: (paths: string[]) => void;
-    const listKnownProjects = vi.fn<ZavodApi["listKnownProjects"]>((nodeId) =>
-      nodeId === "node-a"
-        ? new Promise((r) => {
-            finishA = (paths) => r({ paths });
-          })
-        : Promise.resolve({ paths: ["/b/repo"] }),
-    );
+  it("cancels late known-projects responses on node switch, preserves isolation, and reloads cleanly on return", async () => {
+    let finishFirstA!: (paths: string[]) => void;
+    let aCalls = 0;
+    const listKnownProjects = vi.fn<ZavodApi["listKnownProjects"]>((nodeId) => {
+      if (nodeId === "node-a") {
+        aCalls += 1;
+        if (aCalls === 1) {
+          return new Promise((r) => {
+            finishFirstA = (paths) => r({ paths });
+          });
+        }
+        return Promise.resolve({ paths: ["/a/fresh", "/a "] });
+      }
+      return Promise.resolve({ paths: ["/b/repo"] });
+    });
     const { store } = createStore({
       api: { listKnownProjects },
       nodes: { "node-a": makeNode("node-a"), "node-b": makeNode("node-b") },
@@ -438,17 +444,66 @@ describe("FirstSendStore: happy path, guards, node switch, and storage gate", ()
     store.setNodeId("node-a");
     store.setProjectPaths(["/a/repo"]);
     const reqA = store.loadKnownProjects("node-a");
+    expect(store.knownProjectsLoading["node-a"]).toBe(true);
 
     store.setNodeId("node-b");
+    expect(store.knownProjectsLoading["node-a"]).toBe(false);
     expect(store.draft.projectPaths).toEqual([]);
     await store.loadKnownProjects("node-b");
 
-    finishA(["/a/late"]);
-    await reqA;
-    expect(store.knownProjectsByNode["node-a"]).toEqual(["/a/late"]);
+    finishFirstA(["/a/late"]);
+    await expect(reqA).resolves.toBeNull();
+    expect(store.knownProjectsByNode["node-a"]).toBeUndefined();
+    expect(store.knownProjectsLoading["node-a"]).toBe(false);
     expect(store.knownProjectsByNode["node-b"]).toEqual(["/b/repo"]);
     expect(store.draft.nodeId).toBe("node-b");
     expect(store.draft.projectPaths).toEqual([]);
+
+    // Returning to node-a must not be stuck loading and loads fresh verbatim paths
+    store.setNodeId("node-a");
+    expect(store.knownProjectsLoading["node-a"]).toBe(false);
+    await expect(store.loadKnownProjects("node-a")).resolves.toEqual([
+      "/a/fresh",
+      "/a ",
+    ]);
+    expect(store.knownProjectsByNode["node-a"]).toEqual(["/a/fresh", "/a "]);
+    expect(store.knownProjectsLoading["node-a"]).toBe(false);
+  });
+
+  it("preserves trailing-space known project paths verbatim all the way to createSession API", async () => {
+    const listKnownProjects = vi
+      .fn<ZavodApi["listKnownProjects"]>()
+      .mockResolvedValue({ paths: ["/a", "/a "] });
+    const createSession = vi.fn<ZavodApi["createSession"]>(async (_n, key, body) => ({
+      commandId: key,
+      created: true,
+      session: makeSession(body.projectPaths?.[0] === "/a " ? "sess-space" : "sess-wrong"),
+    }));
+    const submitInput = vi.fn<ZavodApi["submitInput"]>(async (_n, _s, key) => ({
+      commandId: key,
+      mode: "send",
+      accepted: true,
+      replayed: false,
+      deliveryAttemptId: "del-1",
+      deliveryState: "delivered",
+    }));
+
+    const { store } = createStore({
+      api: { listKnownProjects, createSession, submitInput },
+    });
+    store.setNodeId("work-mac");
+    const known = await store.loadKnownProjects("work-mac");
+    expect(known).toEqual(["/a", "/a "]);
+
+    store.setProjectPaths(["/a "]);
+    store.setText("Inspect trailing space project");
+    const res = await store.submit();
+    expect(res.kind).toBe("completed");
+    expect(createSession).toHaveBeenCalledWith(
+      "work-mac",
+      expect.any(String),
+      expect.objectContaining({ projectPaths: ["/a "] }),
+    );
   });
 });
 

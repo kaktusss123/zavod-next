@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onDestroy, tick } from "svelte";
   import type { Capabilities, NodeInfo, Session } from "../../gen/client.js";
+  import { ApiError } from "../../lib/api.js";
   import {
     findContinuationBlocker,
     validateLaunchDraft,
@@ -69,9 +70,20 @@
   let uploadError = $state<string | null>(null);
   let stopping = $state(false);
   let validationError = $state<string | null>(null);
+  type ParamEditField = "modelId" | "thinkingLevel" | "permissionMode";
+  interface ParamEditIssue {
+    readonly field: ParamEditField;
+    readonly attemptedValue: string;
+    readonly uncertain: boolean;
+    readonly message: string;
+  }
+
   let paramSaving = $state(false);
-  let paramError = $state<string | null>(null);
   let paramSavedNote = $state<string | null>(null);
+  let failedParamEdit = $state<ParamEditIssue | null>(null);
+  let accessMenuOpen = $state(false);
+  let modelMenuOpen = $state(false);
+  let projectsMenuOpen = $state(false);
 
   let paramRequestSeq = 0;
   let lastTargetKey = "";
@@ -154,8 +166,11 @@
     stopping = false;
     validationError = null;
     paramSaving = false;
-    paramError = null;
     paramSavedNote = null;
+    failedParamEdit = null;
+    accessMenuOpen = false;
+    modelMenuOpen = false;
+    projectsMenuOpen = false;
     paramRequestSeq += 1;
 
     const cached = selectionCache[key];
@@ -298,11 +313,11 @@
   const draftSubmitDisabledReason = $derived.by<string | undefined>(() => {
     if (firstSend.busy) return "Отправка сообщения…";
     if (!wsConnected) {
-      return "Нет соединения с сервером. Черновик сохранён.";
+      return "Нет соединения с сервером. Текст остался в этой вкладке.";
     }
     if (firstSend.attempt) {
       if (!draftNode || draftNode.state !== "online") {
-        return "Исходная машина не в сети. Черновик сохранён.";
+        return "Исходная машина не в сети. Текст остался в этой вкладке.";
       }
       const blocker = findContinuationBlocker(firstSend.attempt, firstSend.files);
       if (blocker) return blocker;
@@ -570,29 +585,71 @@
 
   async function patchSessionParam(
     patch: { modelId?: string; thinkingLevel?: string; permissionMode?: string },
-  ): Promise<void> {
-    if (mode !== "session" || !canWriteSession || paramSaving) return;
+  ): Promise<boolean> {
+    if (mode !== "session" || !canWriteSession || paramSaving) return false;
     const seq = ++paramRequestSeq;
+    const field: "modelId" | "thinkingLevel" | "permissionMode" =
+      patch.permissionMode !== undefined
+        ? "permissionMode"
+        : patch.thinkingLevel !== undefined
+          ? "thinkingLevel"
+          : "modelId";
+    const attemptedValue =
+      patch.permissionMode ?? patch.thinkingLevel ?? patch.modelId ?? "";
     paramSaving = true;
-    paramError = null;
     paramSavedNote = null;
     try {
       const updated = await sessionStore.patchSession(patch);
-      if (seq !== paramRequestSeq) return;
+      if (seq !== paramRequestSeq) return false;
       if (updated) {
-        paramSavedNote = "Сохранено для сессии (применится в следующем ходе).";
+        failedParamEdit = null;
+        paramSavedNote = "Сохранено в настройках сессии.";
+        return true;
       }
+      return false;
     } catch (err) {
-      if (seq !== paramRequestSeq) return;
-      paramError =
-        err instanceof Error
+      if (seq !== paramRequestSeq) return false;
+      const uncertain =
+        !(err instanceof ApiError) ||
+        err.isUncertain ||
+        err.isNodeOffline ||
+        err.status === 0 ||
+        err.status === 404 ||
+        err.status === 408 ||
+        err.status >= 500 ||
+        err.code === "internal_error";
+      const message = uncertain
+        ? "Результат сохранения неизвестен — проверьте настройки сессии."
+        : err instanceof ApiError && err.message.trim()
           ? err.message
-          : "Не удалось сохранить параметр. Действует прежнее значение.";
+          : "Узел отклонил изменение параметра.";
+      failedParamEdit = { field, attemptedValue, uncertain, message };
+      return false;
     } finally {
       if (seq === paramRequestSeq) {
         paramSaving = false;
       }
     }
+  }
+
+  function retryFailedParamEdit(): void {
+    const failed = failedParamEdit;
+    if (!failed) return;
+    if (failed.field === "permissionMode") {
+      void patchSessionParam({ permissionMode: failed.attemptedValue });
+    } else if (failed.field === "thinkingLevel") {
+      void patchSessionParam({ thinkingLevel: failed.attemptedValue });
+    } else {
+      void patchSessionParam({ modelId: failed.attemptedValue });
+    }
+  }
+
+  export function openParameterMenu(
+    menu: "access" | "model" | "projects",
+  ): void {
+    accessMenuOpen = menu === "access";
+    modelMenuOpen = menu === "model";
+    projectsMenuOpen = menu === "projects" && mode === "draft";
   }
 
   function handleKeydown(event: KeyboardEvent): void {
@@ -751,6 +808,51 @@
         </div>
       {/if}
 
+      {#if failedParamEdit}
+        {@const currentParamValue =
+          failedParamEdit.field === "permissionMode"
+            ? (activePermissionValue ?? "не задано")
+            : failedParamEdit.field === "thinkingLevel"
+              ? (activeThinkingLevel ?? "не задано")
+              : (activeModelId ?? "не задано")}
+        <div
+          role="alert"
+          data-testid="session-param-error"
+          data-uncertain={failedParamEdit.uncertain ? "true" : "false"}
+          class="flex flex-wrap items-center justify-between gap-2 rounded-xl border px-3 py-2 text-xs {failedParamEdit.uncertain
+            ? 'border-status-uncertain/40 bg-status-uncertain-soft text-status-uncertain'
+            : 'border-status-danger/35 bg-status-danger-soft text-status-danger'}"
+        >
+          <div class="min-w-0 flex-1 space-y-0.5">
+            <div>{failedParamEdit.message}</div>
+            <div class="text-[11px] text-text-secondary">
+              В настройках: {currentParamValue} · Выбрано: {failedParamEdit.attemptedValue} ({failedParamEdit.uncertain
+                ? "исход неизвестен"
+                : "отклонено"})
+            </div>
+          </div>
+          <div class="flex shrink-0 items-center gap-1.5">
+            <Button
+              variant="secondary"
+              size="xs"
+              disabled={!canWriteSession || paramSaving}
+              onclick={retryFailedParamEdit}
+            >
+              Повторить
+            </Button>
+            <Button
+              variant="ghost"
+              size="xs"
+              onclick={() => {
+                failedParamEdit = null;
+              }}
+            >
+              Скрыть
+            </Button>
+          </div>
+        </div>
+      {/if}
+
       {#if sessionDraft.attachments.length > 0 && nodeId && session}
         <div class="flex flex-wrap gap-1.5">
           {#each sessionDraft.attachments as att (att.id)}
@@ -800,11 +902,16 @@
         placeholder={textareaPlaceholder}
         class="block w-full [field-sizing:content] {centered
           ? 'min-h-[52px]'
-          : 'min-h-[30px]'} max-h-[28dvh] overflow-y-auto resize-none bg-transparent px-1.5 pb-1.5 text-[16px] leading-[23.68px] text-text-primary placeholder:text-text-muted focus:outline-none read-only:opacity-60"
+          : 'min-h-[30px]'} max-h-[28dvh] overflow-y-auto resize-none bg-transparent px-1.5 pt-[6px] pb-0 text-[16px] leading-[23.68px] text-text-primary placeholder:text-text-secondary focus:outline-none read-only:opacity-60"
       ></textarea>
 
-      <div class="flex flex-wrap items-center justify-between gap-2 pt-3">
-        <div class="flex min-w-0 items-center gap-1">
+      <div
+        data-testid="composer-controls-row"
+        class="flex items-center justify-between pt-3 {isPhone
+          ? 'flex-nowrap gap-1'
+          : 'flex-wrap gap-2'}"
+      >
+        <div class="flex min-w-0 items-center gap-1 {isPhone ? 'shrink-0' : ''}">
           <input
             bind:this={fileInputEl}
             type="file"
@@ -836,20 +943,29 @@
           </Tooltip>
 
           <ComposerAccessMenu
+            bind:open={accessMenuOpen}
             modes={activePermissionModes}
             value={activePermissionValue}
             disabled={paramsDisabled}
             disabledReason={paramsDisabledReason}
             saving={paramSaving}
-            error={paramError}
+            errorSummary={failedParamEdit?.field === "permissionMode"
+              ? failedParamEdit.message
+              : null}
+            failedAttemptValue={failedParamEdit?.field === "permissionMode"
+              ? failedParamEdit.attemptedValue
+              : null}
+            failedAttemptUncertain={failedParamEdit?.field === "permissionMode"
+              ? failedParamEdit.uncertain
+              : false}
             {isPhone}
             closeKey={targetKey}
             onSelect={(nextMode) => {
               if (mode === "draft") {
                 firstSend.setPermissionMode(nextMode);
-              } else {
-                void patchSessionParam({ permissionMode: nextMode });
+                return;
               }
+              return patchSessionParam({ permissionMode: nextMode });
             }}
           />
 
@@ -905,8 +1021,13 @@
           {/if}
         </div>
 
-        <div class="flex min-w-0 shrink-0 items-center gap-1.5">
+        <div
+          class="flex min-w-0 items-center {isPhone
+            ? 'flex-1 justify-end gap-1'
+            : 'shrink-0 gap-1.5'}"
+        >
           <ComposerModelMenu
+            bind:open={modelMenuOpen}
             {mode}
             capabilitiesList={mode === "draft"
               ? draftCapabilitiesList
@@ -921,23 +1042,36 @@
             disabledReason={paramsDisabledReason}
             saving={paramSaving}
             savedNote={paramSavedNote}
-            error={paramError}
+            errorSummary={failedParamEdit && failedParamEdit.field !== "permissionMode"
+              ? failedParamEdit.message
+              : null}
+            failedField={failedParamEdit && failedParamEdit.field !== "permissionMode"
+              ? failedParamEdit.field
+              : null}
+            failedAttemptValue={failedParamEdit &&
+            failedParamEdit.field !== "permissionMode"
+              ? failedParamEdit.attemptedValue
+              : null}
+            failedAttemptUncertain={failedParamEdit &&
+            failedParamEdit.field !== "permissionMode"
+              ? failedParamEdit.uncertain
+              : false}
             {isPhone}
             closeKey={targetKey}
             onSelectHarness={(nextHarness) => firstSend.setHarness(nextHarness)}
             onSelectModel={(nextModel) => {
               if (mode === "draft") {
                 firstSend.setModelId(nextModel);
-              } else {
-                void patchSessionParam({ modelId: nextModel });
+                return;
               }
+              return patchSessionParam({ modelId: nextModel });
             }}
             onSelectThinking={(nextLevel) => {
               if (mode === "draft") {
                 firstSend.setThinkingLevel(nextLevel);
-              } else {
-                void patchSessionParam({ thinkingLevel: nextLevel });
+                return;
               }
+              return patchSessionParam({ thinkingLevel: nextLevel });
             }}
           />
 
@@ -952,7 +1086,7 @@
                 disabled={stopping}
                 onclick={handleStop}
                 aria-label="Stop active run"
-                class="inline-flex items-center justify-center rounded-full bg-primary-bg text-primary-fg transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-45 cursor-pointer {isPhone
+                class="inline-flex shrink-0 items-center justify-center rounded-full bg-primary-bg text-primary-fg transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-45 cursor-pointer {isPhone
                   ? 'h-11 w-11'
                   : 'h-8 w-8'}"
               >
@@ -992,7 +1126,9 @@
                     : sessionDraft.submitting
                       ? "Sending message"
                       : "Send message"}
-              class="inline-flex items-center justify-center rounded-full bg-primary-bg text-primary-fg transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-35 cursor-pointer {isPhone
+              class="inline-flex shrink-0 items-center justify-center rounded-full transition-colors cursor-pointer disabled:cursor-not-allowed {canSubmit
+                ? 'bg-primary-bg text-primary-fg hover:opacity-90'
+                : 'bg-bg-active text-text-muted'} {isPhone
                 ? 'h-11 w-11'
                 : 'h-8 w-8'}"
             >
@@ -1008,7 +1144,13 @@
     </div>
 
     {#if mode === "draft"}
-      <DraftLaunchBar {firstSend} {nodes} {isPhone} {onOpenPeers} />
+      <DraftLaunchBar
+        {firstSend}
+        {nodes}
+        {isPhone}
+        bind:projectsMenuOpen
+        {onOpenPeers}
+      />
     {:else if fadingLaunchLabels}
       <div
         aria-hidden="true"

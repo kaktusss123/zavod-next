@@ -555,7 +555,6 @@
       openGeneration={app.session.openGeneration}
       node={activeNode}
       writeEnabled={sessionWritable}
-      capabilities={activeCapabilities}
       {hasActiveSession}
       onToggleLeft={() => togglePanel("left")}
       onToggleRight={() => togglePanel("right")}

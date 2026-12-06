@@ -220,7 +220,7 @@ describe("Shared icons, portaled tooltips, and narrow-screen session header menu
     }
   });
 
-  it("reserves edge toggle space at 320px and exposes model, thinking, permission, rename, and delete via title popover", async () => {
+  it("reserves edge toggle space at 320px, keeps rename and delete in title popover without duplicate param selects, and exposes model/access in composer", async () => {
     const stores = createTestStores();
     activateSession(stores);
     const layout = new LayoutStore({ viewportWidth: 320, storage: null });
@@ -241,7 +241,11 @@ describe("Shared icons, portaled tooltips, and narrow-screen session header menu
       expect(headerTrack.style.paddingRight).toContain("56px");
       expect(host.querySelectorAll("[title]").length).toBe(0);
 
-      // Open title popover menu -> all controls are accessible even at 320px
+      // Composer exposes model and permission controls at 320px
+      expect(host.querySelector('[data-testid="composer-model"]')).not.toBeNull();
+      expect(host.querySelector('[data-testid="composer-access"]')).not.toBeNull();
+
+      // Open title popover menu -> rename, archive, and delete remain without duplicate selects
       const trigger = host.querySelector<HTMLButtonElement>(
         '[data-testid="session-title-menu-trigger"]',
       )!;
@@ -252,9 +256,7 @@ describe("Shared icons, portaled tooltips, and narrow-screen session header menu
         '[data-testid="session-title-menu"]',
       )!;
       expect(menu).not.toBeNull();
-      expect(menu.querySelector('select[aria-label="Session model"]')).not.toBeNull();
-      expect(menu.querySelector('select[aria-label="Thinking level"]')).not.toBeNull();
-      expect(menu.querySelector('select[aria-label="Permission mode"]')).not.toBeNull();
+      expect(menu.querySelector("select")).toBeNull();
 
       // Rename action opens inline input inside the reserved header column
       const renameBtn = Array.from(menu.querySelectorAll("button")).find((b) =>

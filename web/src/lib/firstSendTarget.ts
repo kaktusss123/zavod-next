@@ -46,23 +46,57 @@ export function shouldShowNodePicker(
 }
 
 /**
- * Formats a node label and appends a short node ID disambiguator whenever two
- * or more known nodes share the same human-readable name.
+ * Returns true when two or more known nodes share the same human-readable name.
+ */
+export function hasDuplicateNodeName(
+  node: NodeInfo,
+  allNodes: readonly NodeInfo[],
+): boolean {
+  const normalized = node.name.trim().toLowerCase();
+  return allNodes.some(
+    (other) =>
+      other.nodeId !== node.nodeId &&
+      other.name.trim().toLowerCase() === normalized,
+  );
+}
+
+function pickDistinctNodeIdLabel(
+  nodeId: string,
+  peerIds: readonly string[],
+): string {
+  if (nodeId.length <= 16) return nodeId;
+  for (const tailLen of [8, 12, 16]) {
+    if (tailLen >= nodeId.length) break;
+    const suffix = nodeId.slice(-tailLen);
+    if (peerIds.every((other) => other.slice(-tailLen) !== suffix)) {
+      return `…${suffix}`;
+    }
+  }
+  return nodeId;
+}
+
+/**
+ * Formats a node label and appends a guaranteed-distinct node ID disambiguator
+ * whenever two or more known nodes share the same human-readable name.
+ * Uses trailing characters for long IDs (e.g. UUIDv7) so nodes created in the
+ * same timestamp window never collide on their shared prefix.
  */
 export function formatNodeDisplayName(
   node: NodeInfo,
   allNodes: readonly NodeInfo[],
 ): string {
   const normalized = node.name.trim().toLowerCase();
-  const hasDuplicate = allNodes.some(
+  const peers = allNodes.filter(
     (other) =>
       other.nodeId !== node.nodeId &&
       other.name.trim().toLowerCase() === normalized,
   );
-  if (!hasDuplicate) return node.name;
-  const shortId =
-    node.nodeId.length > 12 ? `${node.nodeId.slice(0, 12)}…` : node.nodeId;
-  return `${node.name} (${shortId})`;
+  if (peers.length === 0) return node.name;
+  const distinctId = pickDistinctNodeIdLabel(
+    node.nodeId,
+    peers.map((peer) => peer.nodeId),
+  );
+  return `${node.name} (${distinctId})`;
 }
 
 /**
@@ -112,10 +146,23 @@ export function needsCapabilityReconcile(
   return false;
 }
 
-/**
- * Human-readable display label for a permission mode identifier.
- */
-export function formatPermissionModeLabel(mode: string): string {
+export type PermissionModeIconName =
+  | "shield-off"
+  | "shield-check"
+  | "shield"
+  | "pencil-line"
+  | "lock-keyhole"
+  | "list-checks"
+  | "zap";
+
+export interface PermissionModeMeta {
+  readonly label: string;
+  readonly description: string;
+  readonly icon: PermissionModeIconName;
+  readonly elevated: boolean;
+}
+
+function titleCaseMode(mode: string): string {
   return mode
     .split(/[-_]+/)
     .filter(Boolean)
@@ -124,21 +171,115 @@ export function formatPermissionModeLabel(mode: string): string {
 }
 
 /**
- * Brief Russian description for a permission mode based on mode characteristics
+ * Resolves honest Russian display metadata for a permission mode purely from
+ * its advertised value (never by branching on executor names).
+ */
+export function getPermissionModeMeta(mode: string): PermissionModeMeta {
+  const trimmed = mode.trim();
+  const lower = trimmed.toLowerCase();
+
+  if (isElevatedPermissionMode(lower)) {
+    return {
+      label:
+        lower === "never" ||
+        lower === "full-access" ||
+        lower === "danger-full-access"
+          ? "Полный доступ"
+          : titleCaseMode(trimmed),
+      description:
+        lower === "never"
+          ? "Полный доступ без подтверждений и ограничений песочницы (never)."
+          : `Полный доступ без ограничений песочницы (${trimmed}).`,
+      icon: "shield-off",
+      elevated: true,
+    };
+  }
+
+  switch (lower) {
+    case "on-request":
+      return {
+        label: "По запросу",
+        description:
+          "Запрашивает подтверждение перед действиями по политике среды (on-request).",
+        icon: "shield-check",
+        elevated: false,
+      };
+    case "untrusted":
+      return {
+        label: "С проверкой",
+        description:
+          "Запрашивает подтверждение для ненадёжных действий по правилам среды (untrusted).",
+        icon: "shield",
+        elevated: false,
+      };
+    case "workspace-write":
+      return {
+        label: "Запись в проект",
+        description:
+          "Изменение файлов в пределах выбранных каталогов (workspace-write).",
+        icon: "pencil-line",
+        elevated: false,
+      };
+    case "read-only":
+    case "readonly":
+      return {
+        label: "Только чтение",
+        description: "Чтение без изменения файлов проекта.",
+        icon: "lock-keyhole",
+        elevated: false,
+      };
+    case "default":
+      return {
+        label: "По умолчанию",
+        description: "Стандартный режим доступа среды (default).",
+        icon: "shield",
+        elevated: false,
+      };
+    case "accept-edits":
+      return {
+        label: "Правки файлов",
+        description:
+          "Автоматическое принятие правок файлов по правилам среды (accept-edits).",
+        icon: "pencil-line",
+        elevated: false,
+      };
+    case "auto":
+      return {
+        label: "Авто",
+        description: "Автоматический режим среды (auto).",
+        icon: "zap",
+        elevated: false,
+      };
+    case "plan":
+      return {
+        label: "План",
+        description: "Режим планирования среды (plan).",
+        icon: "list-checks",
+        elevated: false,
+      };
+    default:
+      return {
+        label: titleCaseMode(trimmed),
+        description: `Режим доступа среды (${trimmed}).`,
+        icon: "shield",
+        elevated: false,
+      };
+  }
+}
+
+/**
+ * Human-readable display label for a permission mode identifier.
+ */
+export function formatPermissionModeLabel(mode: string): string {
+  return getPermissionModeMeta(mode).label;
+}
+
+/**
+ * Brief Russian description for a permission mode based on its advertised value
  * (no executor-name branching).
  */
 export function describePermissionMode(mode: string): string {
-  const lower = mode.toLowerCase();
-  if (isElevatedPermissionMode(lower)) {
-    return "Расширенный доступ без ограничений песочницы.";
-  }
-  if (/read[-_]?only|plan|ask|inspect/.test(lower)) {
-    return "Только чтение без изменения файлов проекта.";
-  }
-  if (/workspace|edit|write|default|standard|auto/.test(lower)) {
-    return "Изменение файлов в пределах выбранных каталогов.";
-  }
-  return "Режим доступа, предоставляемый выбранной средой.";
+  return getPermissionModeMeta(mode).description;
 }
 
 /**
@@ -160,13 +301,22 @@ export function getExecutorAccentClass(harness: string | null | undefined): stri
 }
 
 /**
- * Extracts the trailing directory segment of a project path for compact pills.
+ * Extracts the trailing directory segment of a Unix project path for compact pills
+ * without trimming spaces or altering case.
  */
 export function projectBasename(path: string): string {
-  const trimmed = path.replace(/[\\/]+$/, "");
-  if (!trimmed) return path;
-  const idx = Math.max(trimmed.lastIndexOf("/"), trimmed.lastIndexOf("\\"));
-  return idx >= 0 ? trimmed.slice(idx + 1) || trimmed : trimmed;
+  if (path === "/") return "/";
+  const idx = path.lastIndexOf("/");
+  return idx >= 0 ? path.slice(idx + 1) || path : path;
+}
+
+/**
+ * Formats a basename for compact display, making trailing spaces visible so
+ * `/a ` cannot be confused with `/a`.
+ */
+export function formatProjectBasenameDisplay(path: string): string {
+  const base = projectBasename(path);
+  return base.replace(/\s+$/, (spaces) => "␣".repeat(spaces.length));
 }
 
 /**
@@ -174,23 +324,23 @@ export function projectBasename(path: string): string {
  */
 export function formatProjectsSummary(paths: readonly string[]): string {
   if (paths.length === 0) return "Выбрать проект";
-  const first = projectBasename(paths[0]);
+  const first = formatProjectBasenameDisplay(paths[0]);
   if (paths.length === 1) return first;
   return `${first} +${paths.length - 1}`;
 }
 
 /**
- * Returns true when two or more paths share the same basename and should show
- * their full path for disambiguation.
+ * Returns true when two or more paths share the same visually trimmed basename
+ * and should highlight their full path for disambiguation.
  */
 export function hasDuplicateProjectBasename(
   path: string,
   allPaths: readonly string[],
 ): boolean {
-  const base = projectBasename(path).toLowerCase();
+  const base = projectBasename(path).trim().toLowerCase();
   let count = 0;
   for (const candidate of allPaths) {
-    if (projectBasename(candidate).toLowerCase() === base) {
+    if (projectBasename(candidate).trim().toLowerCase() === base) {
       count += 1;
       if (count > 1) return true;
     }

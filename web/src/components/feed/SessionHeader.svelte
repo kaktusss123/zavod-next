@@ -2,7 +2,6 @@
   import { Popover } from "bits-ui";
   import { tick } from "svelte";
   import type {
-    Capabilities,
     NodeInfo,
     Session,
     SessionSummary,
@@ -33,7 +32,6 @@
     summarySynced: boolean;
     node?: NodeInfo;
     writeEnabled: boolean;
-    capabilities?: Capabilities;
     isPhone?: boolean;
   }
 
@@ -46,7 +44,6 @@
     summarySynced,
     node,
     writeEnabled,
-    capabilities,
     isPhone = false,
   }: Props = $props();
 
@@ -68,15 +65,6 @@
     const active = document.activeElement;
     return isUsableFocusTarget(active) && !titleFormEl?.contains(active);
   }
-
-  let activeModel = $derived(
-    capabilities?.models.find((m) => m.id === session.modelId) ??
-      capabilities?.models[0],
-  );
-  let thinkingLevels = $derived<string[]>(
-    capabilities?.supportsThinking ? (activeModel?.thinkingLevels ?? []) : [],
-  );
-  let permissionModes = $derived<string[]>(capabilities?.permissionModes ?? []);
 
   const activeNodeId = $derived(sessionStore.activeNodeId);
   const isArchived = $derived(Boolean(summary?.archivedAt ?? session.archivedAt));
@@ -195,36 +183,6 @@
       if (reqId === renameRequestId) {
         busy = false;
       }
-    }
-  }
-
-  async function handleModelChange(modelId: string): Promise<void> {
-    if (!writeEnabled || busy) return;
-    busy = true;
-    try {
-      await sessionStore.patchSession({ modelId });
-    } finally {
-      busy = false;
-    }
-  }
-
-  async function handleThinkingChange(thinkingLevel: string): Promise<void> {
-    if (!writeEnabled || busy) return;
-    busy = true;
-    try {
-      await sessionStore.patchSession({ thinkingLevel });
-    } finally {
-      busy = false;
-    }
-  }
-
-  async function handlePermissionChange(permissionMode: string): Promise<void> {
-    if (!writeEnabled || busy) return;
-    busy = true;
-    try {
-      await sessionStore.patchSession({ permissionMode });
-    } finally {
-      busy = false;
     }
   }
 
@@ -347,62 +305,6 @@
               {/if}
               <Badge tone="neutral" mono>{session.harness}</Badge>
             </div>
-
-            <!-- Session controls (always accessible at every viewport width) -->
-            {#if (capabilities && capabilities.models.length > 0) || thinkingLevels.length > 0 || permissionModes.length > 0}
-              <div class="space-y-2 border-b border-border-subtle pb-2.5">
-                {#if capabilities && capabilities.models.length > 0}
-                  <label class="block space-y-1">
-                    <span class="block text-[11px] text-text-secondary">Model</span>
-                    <select
-                      aria-label="Session model"
-                      value={session.modelId ?? ""}
-                      disabled={!writeEnabled || busy}
-                      onchange={(e) => handleModelChange(e.currentTarget.value)}
-                      class="h-8 w-full rounded-md border border-border-default bg-bg-field px-2 text-xs text-text-primary focus:border-accent focus:outline-none disabled:opacity-50"
-                    >
-                      {#each capabilities.models as m (m.id)}
-                        <option value={m.id}>{m.displayName}</option>
-                      {/each}
-                    </select>
-                  </label>
-                {/if}
-
-                {#if thinkingLevels.length > 0}
-                  <label class="block space-y-1">
-                    <span class="block text-[11px] text-text-secondary">Thinking level</span>
-                    <select
-                      aria-label="Thinking level"
-                      value={session.thinkingLevel ?? thinkingLevels[0]}
-                      disabled={!writeEnabled || busy}
-                      onchange={(e) => handleThinkingChange(e.currentTarget.value)}
-                      class="h-8 w-full rounded-md border border-border-default bg-bg-field px-2 text-xs text-text-primary focus:border-accent focus:outline-none disabled:opacity-50"
-                    >
-                      {#each thinkingLevels as level (level)}
-                        <option value={level}>{level}</option>
-                      {/each}
-                    </select>
-                  </label>
-                {/if}
-
-                {#if permissionModes.length > 0}
-                  <label class="block space-y-1">
-                    <span class="block text-[11px] text-text-secondary">Permission mode</span>
-                    <select
-                      aria-label="Permission mode"
-                      value={session.permissionMode ?? permissionModes[0]}
-                      disabled={!writeEnabled || busy}
-                      onchange={(e) => handlePermissionChange(e.currentTarget.value)}
-                      class="h-8 w-full rounded-md border border-border-default bg-bg-field px-2 text-xs text-text-primary focus:border-accent focus:outline-none disabled:opacity-50"
-                    >
-                      {#each permissionModes as mode (mode)}
-                        <option value={mode}>{mode}</option>
-                      {/each}
-                    </select>
-                  </label>
-                {/if}
-              </div>
-            {/if}
 
             <!-- Session actions -->
             <div class="space-y-1">

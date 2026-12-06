@@ -221,6 +221,21 @@
   </div>
 {/if}
 
+{#if firstSend.capabilityConflicts.length > 0 && !firstSend.showRecoveryPanel}
+  <div
+    role="alert"
+    data-testid="draft-capability-conflict"
+    class="space-y-1 rounded-xl border border-status-warning/35 bg-status-warning-soft px-3 py-2 text-xs text-status-warning"
+  >
+    {#each firstSend.capabilityConflicts as conflict (conflict)}
+      <div class="flex items-start gap-2">
+        <Icon name="triangle-alert" size={14} class="mt-0.5 shrink-0" />
+        <span>{conflict}</span>
+      </div>
+    {/each}
+  </div>
+{/if}
+
 {#if firstSend.showRecoveryPanel && attempt}
   <div
     role="alert"

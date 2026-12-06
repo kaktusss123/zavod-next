@@ -131,10 +131,10 @@ export interface ClassifiedFirstSendError {
 }
 
 const ELEVATED_PERMISSION_RE =
-  /full|danger|bypass|unrestricted|yolo|allow[-_]?all|auto[-_]?approve/i;
+  /^(?:never)$|full|danger|bypass|unrestricted|yolo|allow[-_]?all|auto[-_]?approve/i;
 
 export function isElevatedPermissionMode(mode: string): boolean {
-  return ELEVATED_PERMISSION_RE.test(mode);
+  return ELEVATED_PERMISSION_RE.test(mode.trim());
 }
 
 export function requiresExplicitRemoval(item: FirstSendFile): boolean {
@@ -176,10 +176,9 @@ export function deduplicatePaths(paths: readonly string[]): string[] {
   const seen = new Set<string>();
   const result: string[] = [];
   for (const raw of paths) {
-    const trimmed = raw.trim();
-    if (!trimmed || seen.has(trimmed)) continue;
-    seen.add(trimmed);
-    result.push(trimmed);
+    if (!raw || seen.has(raw)) continue;
+    seen.add(raw);
+    result.push(raw);
   }
   return result;
 }
@@ -252,6 +251,118 @@ export function reconcileDraftWithCapabilities(
 }
 
 /**
+ * Populates only unset (null) launch parameters from node capabilities.
+ * Never silently replaces a user's existing selection if it disappears from
+ * capabilities, and never auto-selects an elevated permission mode.
+ */
+export function populateMissingDraftCapabilities(
+  draft: FirstSendDraft,
+  capabilities: readonly Capabilities[],
+): FirstSendDraft {
+  if (capabilities.length === 0) return draft;
+
+  const harness = draft.harness ?? capabilities[0].harness;
+  const cap = capabilities.find((entry) => entry.harness === harness);
+  if (!cap) return draft;
+
+  let modelId = draft.modelId;
+  if (modelId === null && cap.models.length > 0) {
+    modelId = cap.models[0].id;
+  }
+
+  const selectedModel =
+    modelId !== null
+      ? (cap.models.find((entry) => entry.id === modelId) ?? null)
+      : null;
+
+  let thinkingLevel = draft.thinkingLevel;
+  if (
+    thinkingLevel === null &&
+    cap.supportsThinking &&
+    selectedModel?.thinkingLevels &&
+    selectedModel.thinkingLevels.length > 0
+  ) {
+    thinkingLevel = selectedModel.thinkingLevels[0];
+  }
+
+  let permissionMode = draft.permissionMode;
+  if (permissionMode === null) {
+    permissionMode =
+      cap.permissionModes.find((mode) => !isElevatedPermissionMode(mode)) ??
+      null;
+  }
+
+  if (
+    harness === draft.harness &&
+    modelId === draft.modelId &&
+    thinkingLevel === draft.thinkingLevel &&
+    permissionMode === draft.permissionMode
+  ) {
+    return draft;
+  }
+
+  return {
+    ...draft,
+    harness,
+    modelId,
+    thinkingLevel,
+    permissionMode,
+  };
+}
+
+/**
+ * Lists human-readable Russian conflict explanations when previously chosen
+ * draft parameters are no longer present in the target node's capabilities.
+ */
+export function findDraftCapabilityConflicts(
+  draft: FirstSendDraft,
+  capabilities: readonly Capabilities[],
+): string[] {
+  const conflicts: string[] = [];
+  if (!draft.harness) return conflicts;
+
+  const cap = capabilities.find((entry) => entry.harness === draft.harness);
+  if (!cap) {
+    conflicts.push(
+      `Выбранная среда запуска «${draft.harness}» больше недоступна на этой машине. Выберите доступную среду.`,
+    );
+    return conflicts;
+  }
+
+  if (draft.modelId !== null) {
+    const model = cap.models.find((entry) => entry.id === draft.modelId);
+    if (!model) {
+      conflicts.push(
+        `Выбранная модель «${draft.modelId}» больше недоступна на этой машине. Выберите доступную модель.`,
+      );
+    } else if (draft.thinkingLevel !== null) {
+      const allowedLevels =
+        cap.supportsThinking && model.thinkingLevels ? model.thinkingLevels : [];
+      if (!allowedLevels.includes(draft.thinkingLevel)) {
+        conflicts.push(
+          `Выбранная глубина рассуждения «${draft.thinkingLevel}» больше не поддерживается моделью «${model.displayName}».`,
+        );
+      }
+    }
+  } else if (draft.thinkingLevel !== null) {
+    conflicts.push(
+      `Выбранная глубина рассуждения «${draft.thinkingLevel}» больше недоступна без выбранной модели.`,
+    );
+  }
+
+  if (
+    draft.permissionMode !== null &&
+    !cap.permissionModes.includes(draft.permissionMode)
+  ) {
+    conflicts.push(
+      `Выбранный режим доступа «${draft.permissionMode}» больше недоступен на этой машине. Выберите доступный режим.`,
+    );
+  }
+
+  return conflicts;
+}
+
+/**
  * Validates draft launch parameters against the live target node right before
  * starting a new first-send attempt. Never invents unsupported parameters.
  */
@@ -269,7 +380,10 @@ export function validateLaunchDraft(
     return { ok: false, reason: "Выбранная машина недоступна." };
   }
   if (node.state !== "online") {
-    return { ok: false, reason: "Выбранная машина не в сети. Черновик сохранён." };
+    return {
+      ok: false,
+      reason: "Выбранная машина не в сети. Текст остался в этой вкладке.",
+    };
   }
   if (!draft.harness) {
     return { ok: false, reason: "Выберите среду запуска перед отправкой." };
@@ -384,7 +498,7 @@ export function classifyFirstSendError(
       "Проверка целостности вложения не пройдена или обнаружен конфликт. Копия файла уже могла сохраниться на узле; не считайте его отсутствующим или готовым. Осознанно удалите это вложение, чтобы продолжить, и при необходимости выберите файл заново.";
   } else if (apiErr.isNodeOffline) {
     message = isWrite
-      ? "Узел стал недоступен во время записи; отказ не доказан. Сохраните черновик и выполните сверку после возвращения узла."
+      ? "Узел стал недоступен во время записи; отказ не доказан. Текст остался в этой вкладке; выполните сверку после возвращения узла."
       : "Целевой узел не в сети. Повторите проверку после возвращения узла.";
   } else if (apiErr.code === "invalid_response") {
     message =
@@ -420,7 +534,9 @@ export function classifyFirstSendError(
       context === "upload_reconcile" ||
       context === "known_projects"
         ? "Узел отклонил запрос восстановления или не поддерживает эту операцию."
-        : "Узел отклонил запрос из-за некорректных параметров.";
+        : context === "create"
+          ? "Узел отклонил запуск из-за некорректных параметров или пути проекта. Проверьте выбранные пути и настройки."
+          : "Узел отклонил запрос из-за некорректных параметров.";
   } else {
     message = "Операция отклонена целевым узлом.";
   }

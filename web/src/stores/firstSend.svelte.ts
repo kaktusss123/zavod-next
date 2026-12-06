@@ -16,8 +16,10 @@ import {
   createPendingFile,
   deduplicatePaths,
   findContinuationBlocker,
+  findDraftCapabilityConflicts,
   freezePendingInput,
   hydrateFromRecoveryRecord,
+  populateMissingDraftCapabilities,
   reconcileDraftWithCapabilities,
   requiresExplicitRemoval,
   validateLaunchDraft,
@@ -28,7 +30,6 @@ import {
   type FirstSendFile,
   type TextSelection,
 } from "../lib/firstSendState.js";
-import { needsCapabilityReconcile } from "../lib/firstSendTarget.js";
 import { uuidv7 } from "../lib/uuidv7.js";
 
 export interface FirstSendStoreOptions {
@@ -50,7 +51,7 @@ const CORRUPTED_STORAGE_NOTICE =
 const LEGACY_NODE_NOTICE =
   "Этот узел не поддерживает сверку квитанций первого запуска; загрузка файлов идёт без проверки квитанций.";
 const DISCONNECTED_REASON =
-  "Нет соединения с сервером. Черновик сохранён; повторите после восстановления связи.";
+  "Нет соединения с сервером. Текст остался в этой вкладке; повторите после восстановления связи.";
 
 /**
  * Single in-memory owner of the home first-send draft, sequential
@@ -159,6 +160,13 @@ export class FirstSendStore {
     ),
   );
 
+  capabilityConflicts = $derived.by<string[]>(() => {
+    if (this.attempt !== null || !this.draft.nodeId) return [];
+    const node = this.getNode(this.draft.nodeId);
+    if (!node || node.state !== "online") return [];
+    return findDraftCapabilityConflicts(this.draft, node.capabilities);
+  });
+
   setOnHomeView(active: boolean): void {
     this.onHomeView = active;
   }
@@ -185,7 +193,18 @@ export class FirstSendStore {
 
   setNodeId(nodeId: string | null): void {
     if (this.isLaunchLocked || this.draft.nodeId === nodeId) return;
-    const hadPreviousNode = this.draft.nodeId !== null;
+    const prevNodeId = this.draft.nodeId;
+    const hadPreviousNode = prevNodeId !== null;
+    if (prevNodeId) {
+      this.knownProjectsSeq[prevNodeId] =
+        (this.knownProjectsSeq[prevNodeId] ?? 0) + 1;
+      if (this.knownProjectsLoading[prevNodeId]) {
+        this.knownProjectsLoading = {
+          ...this.knownProjectsLoading,
+          [prevNodeId]: false,
+        };
+      }
+    }
     const node = nodeId ? this.getNode(nodeId) : undefined;
     const base: FirstSendDraft = { ...this.draft, nodeId, projectPaths: [] };
     this.draft = node
@@ -246,8 +265,10 @@ export class FirstSendStore {
 
   syncCapabilities(nodeId: string, capabilities: readonly Capabilities[]): void {
     if (this.isLaunchLocked || this.draft.nodeId !== nodeId) return;
-    if (!needsCapabilityReconcile(this.draft, capabilities)) return;
-    this.draft = reconcileDraftWithCapabilities(this.draft, capabilities);
+    const next = populateMissingDraftCapabilities(this.draft, capabilities);
+    if (next !== this.draft) {
+      this.draft = next;
+    }
   }
 
   addFiles(newFiles: readonly File[]): void {
@@ -549,7 +570,7 @@ export class FirstSendStore {
       this.attemptEpoch++;
       this.activity = "idle";
       this.resetAttemptState(false);
-      this.recoveryNotice = "Созданная сессия была удалена; текст черновика сохранён.";
+      this.recoveryNotice = "Созданная сессия была удалена; текст остался в этой вкладке.";
     }
   }
 
@@ -605,7 +626,9 @@ export class FirstSendStore {
     if (!this.isConnected()) return DISCONNECTED_REASON;
     const node = this.getNode(nodeId);
     if (!node) return "Исходная машина недоступна.";
-    return node.state === "online" ? null : "Исходная машина не в сети. Черновик сохранён.";
+    return node.state === "online"
+      ? null
+      : "Исходная машина не в сети. Текст остался в этой вкладке.";
   }
 
   private resetAttemptState(clearDraft: boolean): void {

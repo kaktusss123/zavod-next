@@ -1,7 +1,6 @@
 <script lang="ts">
   import { tick } from "svelte";
   import type {
-    Capabilities,
     NodeInfo,
     Session,
     SessionSummary,
@@ -30,7 +29,6 @@
     openGeneration: number;
     node?: NodeInfo;
     writeEnabled: boolean;
-    capabilities?: Capabilities;
     hasActiveSession: boolean;
     onToggleLeft: () => void;
     onToggleRight: () => void;
@@ -51,7 +49,6 @@
     openGeneration,
     node,
     writeEnabled,
-    capabilities,
     hasActiveSession,
     onToggleLeft,
     onToggleRight,
@@ -229,7 +226,6 @@
             {summarySynced}
             {node}
             {writeEnabled}
-            {capabilities}
             isPhone={layout.isPhone}
           />
         {/key}
@@ -253,7 +249,7 @@
                 cancelDraftTitleEdit();
               }
             }}
-            class="min-w-0 flex-1 rounded-[7px] border border-accent bg-bg-field px-2 py-1 text-[15px] font-[550] leading-[21px] text-text-primary placeholder:text-text-muted focus:outline-none"
+            class="min-w-0 flex-1 rounded-[7px] border border-accent bg-bg-field px-2 py-1 text-[15px] font-semibold leading-[21px] text-text-primary placeholder:text-text-muted focus:outline-none"
           />
           <Button
             type="submit"
@@ -295,7 +291,7 @@
           >
             <h1
               data-testid="new-session-title"
-              class="truncate text-[15px] font-[550] leading-[21px] text-text-primary"
+              class="truncate text-[15px] font-semibold leading-[21px] text-text-primary"
             >
               {firstSend?.draft.title.trim() || "Новая сессия"}
             </h1>
