@@ -126,7 +126,11 @@ export function findDetachedArchiveErrors(
       renderedCardKeys.add(sessionAddressKey(item.nodeId, item.id));
     }
   } else {
-    if (!input.archiveExpanded) {
+    const isArchiveFullscreen =
+      input.archiveOpen &&
+      input.archiveExpanded &&
+      input.archivedSessions.length > 0;
+    if (!isArchiveFullscreen) {
       for (const item of input.activeSessions) {
         renderedCardKeys.add(sessionAddressKey(item.nodeId, item.id));
       }

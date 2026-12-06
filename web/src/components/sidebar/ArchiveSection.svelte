@@ -68,8 +68,10 @@
 
   let scrollEl = $state<HTMLDivElement | null>(null);
   let headerToggleEl = $state<HTMLButtonElement | null>(null);
+  let archiveFilterInputEl = $state<HTMLInputElement | null>(null);
   let loadMoreBtnEl = $state<HTMLButtonElement | null>(null);
   let restoringScroll = false;
+  let scrollRestoreSeq = 0;
   let autoPaginating = false;
   let localDayStart = $state(localDayStartMs());
 
@@ -137,11 +139,12 @@
     const filtering = isFiltering;
     void expanded;
     if (!open || !el || filtering) return;
-    const targetTop = untrack(() => archive.archiveScrollTop);
-    if (targetTop <= 0) return;
+    const targetTop = Math.max(0, untrack(() => archive.archiveScrollTop));
+    const seq = ++scrollRestoreSeq;
     restoringScroll = true;
     el.scrollTop = targetTop;
     void tick().then(() => {
+      if (seq !== scrollRestoreSeq) return;
       if (scrollEl === el && !isFiltering) {
         el.scrollTop = targetTop;
       }
@@ -161,15 +164,11 @@
     }
   }
 
-  async function handleToggleExpanded(): Promise<void> {
+  function handleToggleExpanded(): void {
     if (!isFiltering && scrollEl) {
       archive.archiveScrollTop = scrollEl.scrollTop;
     }
     archive.archiveExpanded = !archive.archiveExpanded;
-    await tick();
-    if (!isFiltering && scrollEl) {
-      scrollEl.scrollTop = archive.archiveScrollTop;
-    }
   }
 
   async function revealNextPage(): Promise<void> {
@@ -237,22 +236,30 @@
   }
 
   function handleArchiveQueryChange(next: string): void {
-    const wasFiltering = archive.archiveQuery.trim().length > 0;
-    const nextFiltering = next.trim().length > 0;
+    const prevTrimmed = archive.archiveQuery.trim();
+    const nextTrimmed = next.trim();
+    const wasFiltering = prevTrimmed.length > 0;
+    const nextFiltering = nextTrimmed.length > 0;
     if (!wasFiltering && nextFiltering && scrollEl) {
       archive.archiveScrollTop = scrollEl.scrollTop;
+      scrollEl.scrollTop = 0;
     }
     archive.archiveQuery = next;
-    if (nextFiltering) {
+    if (nextFiltering && nextTrimmed !== prevTrimmed) {
       archive.archiveFilterVisibleLimit = ARCHIVE_PAGE_SIZE;
-      if (scrollEl) {
-        scrollEl.scrollTop = 0;
-      }
     }
   }
 
-  function clearArchiveQuery(): void {
+  function clearArchiveQuery(returnFocus = false): void {
     handleArchiveQueryChange("");
+    if (returnFocus) {
+      restoreFocusWithoutTooltip(archiveFilterInputEl);
+      void tick().then(() => {
+        if (!isUsableFocusTarget(document.activeElement)) {
+          restoreFocusWithoutTooltip(archiveFilterInputEl ?? headerToggleEl);
+        }
+      });
+    }
   }
 </script>
 
@@ -307,7 +314,7 @@
               ? "Свернуть архив"
               : "Развернуть архив на всю высоту"}
             aria-pressed={archive.archiveExpanded}
-            onclick={() => void handleToggleExpanded()}
+            onclick={handleToggleExpanded}
             class="inline-flex shrink-0 items-center justify-center rounded-md text-text-muted transition-colors hover:bg-bg-hover hover:text-text-primary cursor-pointer {isPhone
               ? 'h-11 w-11'
               : 'h-6 w-6'}"
@@ -335,6 +342,7 @@
               class="pointer-events-none absolute top-1/2 left-2.5 -translate-y-1/2 text-text-muted"
             />
             <input
+              bind:this={archiveFilterInputEl}
               type="text"
               data-testid="archive-filter-input"
               aria-label="Фильтр архива"
@@ -345,7 +353,7 @@
                 if (e.key === "Escape" && archive.archiveQuery) {
                   e.preventDefault();
                   e.stopPropagation();
-                  clearArchiveQuery();
+                  clearArchiveQuery(true);
                 }
               }}
               class="w-full rounded-md border border-border-default bg-bg-field pl-7 text-xs text-text-primary placeholder:text-text-faint focus:border-accent focus:outline-none {isPhone
@@ -357,7 +365,14 @@
                 type="button"
                 data-testid="archive-filter-clear"
                 aria-label="Очистить фильтр архива"
-                onclick={clearArchiveQuery}
+                onclick={() => clearArchiveQuery(true)}
+                onkeydown={(e) => {
+                  if (e.key === "Escape") {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    clearArchiveQuery(true);
+                  }
+                }}
                 class="absolute top-1/2 inline-flex -translate-y-1/2 items-center justify-center rounded text-text-muted hover:bg-bg-hover hover:text-text-primary cursor-pointer {isPhone
                   ? 'right-0 h-11 w-11'
                   : 'right-1.5 h-4 w-4'}"

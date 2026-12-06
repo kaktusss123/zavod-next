@@ -2,18 +2,16 @@
   import { tick, untrack } from "svelte";
   import type { SessionSummary } from "../../gen/client.js";
   import {
+    isDisabledControl,
     isUsableFocusTarget,
     restoreFocusWithoutTooltip,
   } from "../../lib/focus.js";
+  import { computeSidebarSignals } from "../../lib/sessionList.js";
   import {
-    computeSidebarSignals,
-    sessionAddressKey,
-  } from "../../lib/sessionList.js";
-  import {
-    captureCardRemovalRecovery,
+    captureSidebarFocusRecovery,
     hasUsableSidebarFocus,
-    restoreFocusAfterCardRemoval,
-    type CardFocusRecovery,
+    restoreSidebarFocus,
+    type SidebarFocusRecovery,
   } from "../../lib/sidebarFocus.js";
   import {
     buildSidebarSessionLists,
@@ -70,9 +68,12 @@
 
   let sidebarEl = $state<HTMLElement | null>(null);
   let mainScrollEl = $state<HTMLDivElement | null>(null);
+  let searchButtonEl = $state<HTMLButtonElement | null>(null);
   let searchInputEl = $state<HTMLInputElement | null>(null);
   let restoringMainScroll = false;
-  let pendingFocusRecovery = $state<CardFocusRecovery | null>(null);
+  let mainScrollRestoreSeq = 0;
+  let capturedFocusRecovery: SidebarFocusRecovery | null = null;
+  let focusRecoveryNonce = $state(0);
 
   const wsConnected = $derived(ws.status === "connected");
   const signals = $derived(
@@ -106,6 +107,12 @@
 
   const isGlobalFiltering = $derived(
     archive.searchQuery.trim().length > 0 || archive.statusFilter !== "all",
+  );
+  const isArchiveFullscreen = $derived(
+    !isGlobalFiltering &&
+      archive.archiveOpen &&
+      archive.archiveExpanded &&
+      archivedSessions.length > 0,
   );
   const filteredLists = $derived(
     isGlobalFiltering
@@ -173,65 +180,117 @@
     return () => clearInterval(timer);
   });
 
+  let prevNodeFilter: string | null = null;
+  let prevHasArchived = false;
+
+  function trackSidebarFocusDeps(): void {
+    void activeSessions;
+    void archivedSessions;
+    void filteredActiveSessions;
+    void filteredArchivedSessions;
+    void isGlobalFiltering;
+    void isArchiveFullscreen;
+    void archive.archiveOpen;
+    void archive.archiveExpanded;
+    void archive.archiveQuery;
+    void archive.inFlightByKey;
+    void archive.reconcilingByKey;
+    void focusRecoveryNonce;
+  }
+
+  function getHeaderFallback(): HTMLElement | null {
+    for (const el of [collapseButtonEl, searchButtonEl, createButtonEl]) {
+      if (isUsableFocusTarget(el) && !isDisabledControl(el)) return el;
+    }
+    return null;
+  }
+
+  // Clear stale fullscreen archive state when the archive empties (without losing
+  // fullscreen across node-filter round-trips) and snapshot list focus before DOM updates.
+  $effect.pre(() => {
+    trackSidebarFocusDeps();
+    const nodeFilter = archive.selectedNodeFilter;
+    const hasArchived = archivedSessions.length > 0;
+    const sameNodeFilter = prevNodeFilter !== null && nodeFilter === prevNodeFilter;
+    const archiveDisappeared = prevHasArchived && !hasArchived;
+
+    prevNodeFilter = nodeFilter;
+    prevHasArchived = hasArchived;
+
+    if (
+      archive.archiveExpanded &&
+      !hasArchived &&
+      (signals.archived === 0 || (sameNodeFilter && archiveDisappeared))
+    ) {
+      archive.archiveExpanded = false;
+    }
+
+    if (!capturedFocusRecovery) {
+      capturedFocusRecovery = captureSidebarFocusRecovery(sidebarEl);
+    }
+  });
+
+  // Unified post-DOM focus recovery if a focused sidebar list card or archive control
+  // unmounted or became disabled. Never steals usable focus (e.g. Composer or modals).
+  $effect(() => {
+    trackSidebarFocusDeps();
+    const recovery = capturedFocusRecovery;
+    capturedFocusRecovery = null;
+    if (!recovery || hasUsableSidebarFocus()) return;
+    restoreSidebarFocus(sidebarEl, recovery, {
+      isGlobalFiltering,
+      isArchiveFiltering: archive.archiveQuery.trim().length > 0,
+      searchInputEl,
+      searchButtonEl,
+      headerFallbackEl: getHeaderFallback(),
+    });
+  });
+
   // Restore normal main-list scroll position on remount, archive collapse, or global filter exit.
   $effect(() => {
     const el = mainScrollEl;
     const filtering = isGlobalFiltering;
-    const archiveExpanded = archive.archiveExpanded;
-    if (!el || filtering || archiveExpanded) return;
-    const targetTop = untrack(() => archive.mainScrollTop);
-    if (targetTop <= 0) return;
+    const fullscreenArchive = isArchiveFullscreen;
+    if (!el || filtering || fullscreenArchive) return;
+    const targetTop = Math.max(0, untrack(() => archive.mainScrollTop));
+    const seq = ++mainScrollRestoreSeq;
     restoringMainScroll = true;
     el.scrollTop = targetTop;
     void tick().then(() => {
-      if (mainScrollEl === el && !isGlobalFiltering) {
+      if (seq !== mainScrollRestoreSeq) return;
+      if (mainScrollEl === el && !isGlobalFiltering && !isArchiveFullscreen) {
         el.scrollTop = targetTop;
       }
       restoringMainScroll = false;
     });
   });
 
-  // Recover focus cleanly if an archived/restored card unmounts or disables while focused.
-  $effect(() => {
-    const recovery = pendingFocusRecovery;
-    if (!recovery) return;
-    const sourceItems =
-      recovery.source === "active" ? filteredActiveSessions : archivedSessions;
-    const stillInSource = sourceItems.some(
-      (item) => sessionAddressKey(item.nodeId, item.id) === recovery.removedKey,
-    );
-    if (stillInSource && hasUsableSidebarFocus()) {
-      return;
-    }
-    // Restoring the last archived card will unmount the archive group toggle itself.
-    const archiveToggleWillSurvive =
-      recovery.source === "active" ||
-      archivedSessions.length > (stillInSource ? 1 : 0);
-    void tick().then(() => {
-      if (hasUsableSidebarFocus()) {
-        if (!stillInSource) pendingFocusRecovery = null;
-        return;
-      }
-      pendingFocusRecovery = null;
-      restoreFocusAfterCardRemoval(
+  function captureActionFocus(
+    triggerEl: HTMLElement | null,
+    skipArchiveSectionFallback = false,
+  ): void {
+    if (
+      triggerEl &&
+      (document.activeElement === triggerEl ||
+        triggerEl.contains(document.activeElement))
+    ) {
+      capturedFocusRecovery = captureSidebarFocusRecovery(
         sidebarEl,
-        recovery,
-        archiveToggleWillSurvive,
-        collapseButtonEl ?? createButtonEl,
+        true,
+        skipArchiveSectionFallback,
       );
-    });
-  });
+      focusRecoveryNonce += 1;
+    }
+  }
 
   function handleArchiveItem(
     item: SessionSummary,
     triggerEl: HTMLElement | null,
   ): void {
-    pendingFocusRecovery = captureCardRemovalRecovery(
-      "active",
-      item,
-      triggerEl,
-      filteredActiveSessions,
-    );
+    if (!isGlobalFiltering && archivedSessions.length === 0 && archive.archiveExpanded) {
+      archive.archiveExpanded = false;
+    }
+    captureActionFocus(triggerEl);
     void archive.requestArchive(item);
   }
 
@@ -239,12 +298,7 @@
     item: SessionSummary,
     triggerEl: HTMLElement | null,
   ): void {
-    pendingFocusRecovery = captureCardRemovalRecovery(
-      "archive",
-      item,
-      triggerEl,
-      archivedSessions,
-    );
+    captureActionFocus(triggerEl, archivedSessions.length <= 1);
     void archive.requestRestore(item);
   }
 
@@ -260,23 +314,47 @@
     });
   }
 
-  function updateGlobalQuery(next: string): void {
-    if (!isGlobalFiltering && next.trim().length > 0 && mainScrollEl) {
+  function applyGlobalFilterChange(
+    nextQuery: string,
+    nextStatus: ArchiveStore["statusFilter"],
+  ): void {
+    const wasFiltering = isGlobalFiltering;
+    const nextFiltering = nextQuery.trim().length > 0 || nextStatus !== "all";
+    if (!wasFiltering && nextFiltering && mainScrollEl) {
       archive.mainScrollTop = mainScrollEl.scrollTop;
+      mainScrollEl.scrollTop = 0;
     }
-    archive.searchQuery = next;
+    archive.searchQuery = nextQuery;
+    archive.statusFilter = nextStatus;
+  }
+
+  function updateGlobalQuery(next: string): void {
+    applyGlobalFilterChange(next, archive.statusFilter);
   }
 
   function updateStatusFilter(next: ArchiveStore["statusFilter"]): void {
-    if (!isGlobalFiltering && next !== "all" && mainScrollEl) {
-      archive.mainScrollTop = mainScrollEl.scrollTop;
-    }
-    archive.statusFilter = next;
+    applyGlobalFilterChange(archive.searchQuery, next);
   }
 
   function clearGlobalFilter(): void {
+    archive.searchOpen = true;
     archive.searchQuery = "";
     archive.statusFilter = "all";
+    restoreFocusWithoutTooltip(searchInputEl);
+    void tick().then(() => {
+      if (!isUsableFocusTarget(document.activeElement)) {
+        restoreFocusWithoutTooltip(searchInputEl ?? searchButtonEl);
+      }
+    });
+  }
+
+  function closeGlobalSearch(): void {
+    archive.searchOpen = false;
+    void tick().then(() => {
+      if (!isUsableFocusTarget(document.activeElement)) {
+        restoreFocusWithoutTooltip(searchButtonEl ?? collapseButtonEl);
+      }
+    });
   }
 
   function handleArchiveCollapseFocusRecover(
@@ -353,6 +431,7 @@
     <div class="flex shrink-0 items-center {isPhone ? 'gap-0' : 'gap-0.5'}">
       <Tooltip text="Filter sessions" placement="bottom">
         <button
+          bind:this={searchButtonEl}
           type="button"
           onclick={handleToggleSearch}
           aria-label="Filter sessions"
@@ -415,12 +494,12 @@
       onQueryChange={updateGlobalQuery}
       onStatusChange={updateStatusFilter}
       onClear={clearGlobalFilter}
-      onClose={() => (archive.searchOpen = false)}
+      onClose={closeGlobalSearch}
     />
   {/if}
 
   <!-- Main sessions list (unified scroll during global search; hidden when archive is fullscreen) -->
-  {#if !archive.archiveExpanded || isGlobalFiltering}
+  {#if !isArchiveFullscreen}
     <div
       bind:this={mainScrollEl}
       data-testid="sidebar-main-list"

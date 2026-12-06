@@ -70,6 +70,13 @@
         data-testid="sidebar-filter-clear"
         aria-label="Очистить фильтр"
         onclick={onClear}
+        onkeydown={(e) => {
+          if (e.key === "Escape") {
+            e.preventDefault();
+            e.stopPropagation();
+            onClear();
+          }
+        }}
         class="absolute top-1/2 right-1.5 inline-flex h-4 w-4 -translate-y-1/2 items-center justify-center rounded text-text-muted hover:bg-bg-hover hover:text-text-primary cursor-pointer"
       >
         <Icon name="x" size={11} />

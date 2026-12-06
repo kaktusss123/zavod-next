@@ -1,16 +1,24 @@
-import type { SessionSummary } from "../gen/client.js";
 import {
   findSessionCardSelectButton,
   isDisabledControl,
   isUsableFocusTarget,
   restoreFocusWithoutTooltip,
 } from "./focus.js";
-import { sessionAddressKey } from "./sessionList.js";
 
-export interface CardFocusRecovery {
-  readonly source: "active" | "archive";
-  readonly removedKey: string;
-  readonly fallbackKeys: readonly string[];
+export interface SidebarFocusRecovery {
+  readonly region: "main" | "archive";
+  readonly cardKey: string | null;
+  readonly neighborKeys: readonly string[];
+  readonly preferNeighbor: boolean;
+  readonly skipArchiveSectionFallback?: boolean;
+}
+
+export interface SidebarFocusFallbackTargets {
+  readonly isGlobalFiltering: boolean;
+  readonly isArchiveFiltering: boolean;
+  readonly searchInputEl: HTMLElement | null;
+  readonly searchButtonEl: HTMLElement | null;
+  readonly headerFallbackEl: HTMLElement | null;
 }
 
 export function hasUsableSidebarFocus(): boolean {
@@ -20,67 +28,142 @@ export function hasUsableSidebarFocus(): boolean {
   );
 }
 
-export function captureNeighborCardKeys(
-  item: SessionSummary,
-  list: readonly SessionSummary[],
-): string[] {
-  const key = sessionAddressKey(item.nodeId, item.id);
-  const idx = list.findIndex(
-    (entry) => sessionAddressKey(entry.nodeId, entry.id) === key,
-  );
-  const fallbacks: string[] = [];
-  if (idx >= 0) {
-    if (idx + 1 < list.length) {
-      fallbacks.push(sessionAddressKey(list[idx + 1].nodeId, list[idx + 1].id));
-    }
-    if (idx - 1 >= 0) {
-      fallbacks.push(sessionAddressKey(list[idx - 1].nodeId, list[idx - 1].id));
-    }
-  }
-  return fallbacks;
+function isFocusableControl(el: Element | null): el is HTMLElement {
+  return isUsableFocusTarget(el) && !isDisabledControl(el);
 }
 
-export function captureCardRemovalRecovery(
-  source: "active" | "archive",
-  item: SessionSummary,
-  triggerEl: HTMLElement | null,
-  list: readonly SessionSummary[],
-): CardFocusRecovery | null {
-  const wasFocused =
-    triggerEl !== null &&
-    (document.activeElement === triggerEl ||
-      triggerEl.contains(document.activeElement));
-  if (!wasFocused) return null;
+function captureAdjacentCardKeys(card: HTMLElement): string[] {
+  const keys: string[] = [];
+  const nextSiblingKey =
+    card.nextElementSibling?.getAttribute("data-session-card-key") ?? null;
+  const prevSiblingKey =
+    card.previousElementSibling?.getAttribute("data-session-card-key") ?? null;
+
+  let nextKey = nextSiblingKey;
+  let prevKey = prevSiblingKey;
+  if (!nextKey || !prevKey) {
+    const dayGroup = card.closest<HTMLElement>(
+      '[data-testid^="archive-day-group-"]',
+    );
+    if (dayGroup) {
+      if (!nextKey) {
+        nextKey =
+          dayGroup.nextElementSibling?.querySelector<HTMLElement>(
+            "[data-session-card-key]",
+          )?.dataset.sessionCardKey ?? null;
+      }
+      if (!prevKey && dayGroup.previousElementSibling) {
+        const prevCards =
+          dayGroup.previousElementSibling.querySelectorAll<HTMLElement>(
+            "[data-session-card-key]",
+          );
+        prevKey = prevCards[prevCards.length - 1]?.dataset.sessionCardKey ?? null;
+      }
+    }
+  }
+
+  if (nextKey) keys.push(nextKey);
+  if (prevKey) keys.push(prevKey);
+  return keys;
+}
+
+export function captureSidebarFocusRecovery(
+  sidebarEl: ParentNode | null,
+  preferNeighbor = false,
+  skipArchiveSectionFallback = false,
+): SidebarFocusRecovery | null {
+  const activeEl = document.activeElement;
+  if (
+    !sidebarEl ||
+    !isUsableFocusTarget(activeEl) ||
+    !sidebarEl.contains(activeEl) ||
+    activeEl.matches('[data-testid="archive-load-more-btn"]')
+  ) {
+    return null;
+  }
+
+  const archiveSection = sidebarEl.querySelector<HTMLElement>(
+    '[data-testid="archive-section"]',
+  );
+  const mainList = sidebarEl.querySelector<HTMLElement>(
+    '[data-testid="sidebar-main-list"]',
+  );
+
+  let region: "main" | "archive" | null = null;
+  if (archiveSection?.contains(activeEl)) {
+    region = "archive";
+  } else if (mainList?.contains(activeEl)) {
+    region = "main";
+  }
+  if (!region) return null;
+
+  const card = activeEl.closest<HTMLElement>("[data-session-card-key]");
   return {
-    source,
-    removedKey: sessionAddressKey(item.nodeId, item.id),
-    fallbackKeys: captureNeighborCardKeys(item, list),
+    region,
+    cardKey: card?.dataset.sessionCardKey ?? null,
+    neighborKeys: card ? captureAdjacentCardKeys(card) : [],
+    preferNeighbor,
+    skipArchiveSectionFallback,
   };
 }
 
-export function restoreFocusAfterCardRemoval(
-  root: ParentNode | null,
-  recovery: CardFocusRecovery,
-  archiveToggleWillSurvive: boolean,
-  fallbackEl: HTMLElement | null,
+export function restoreSidebarFocus(
+  sidebarEl: ParentNode | null,
+  recovery: SidebarFocusRecovery,
+  targets: SidebarFocusFallbackTargets,
 ): void {
-  if (root) {
-    for (const key of recovery.fallbackKeys) {
-      const btn = findSessionCardSelectButton(root, key);
-      if (btn) {
-        restoreFocusWithoutTooltip(btn);
-        return;
+  if (sidebarEl) {
+    const regionRoot = sidebarEl.querySelector<HTMLElement>(
+      recovery.region === "archive"
+        ? '[data-testid="archive-section"]'
+        : '[data-testid="sidebar-main-list"]',
+    );
+    if (regionRoot) {
+      if (!recovery.preferNeighbor && recovery.cardKey) {
+        const sameCard = findSessionCardSelectButton(regionRoot, recovery.cardKey);
+        if (sameCard) {
+          restoreFocusWithoutTooltip(sameCard);
+          return;
+        }
       }
-    }
-    if (archiveToggleWillSurvive) {
-      const archiveToggle = root.querySelector<HTMLButtonElement>(
-        '[data-testid="archive-group-toggle"]',
-      );
-      if (archiveToggle && isUsableFocusTarget(archiveToggle)) {
-        restoreFocusWithoutTooltip(archiveToggle);
-        return;
+      for (const key of recovery.neighborKeys) {
+        const neighbor = findSessionCardSelectButton(regionRoot, key);
+        if (neighbor) {
+          restoreFocusWithoutTooltip(neighbor);
+          return;
+        }
+      }
+      if (recovery.region === "archive" && !recovery.skipArchiveSectionFallback) {
+        const selectors = targets.isArchiveFiltering
+          ? [
+              '[data-testid="archive-filter-input"]',
+              '[data-testid="archive-group-toggle"]',
+            ]
+          : [
+              '[data-testid="archive-group-toggle"]',
+              '[data-testid="archive-filter-input"]',
+            ];
+        for (const selector of selectors) {
+          const el = regionRoot.querySelector<HTMLElement>(selector);
+          if (isFocusableControl(el)) {
+            restoreFocusWithoutTooltip(el);
+            return;
+          }
+        }
       }
     }
   }
-  restoreFocusWithoutTooltip(fallbackEl);
+
+  if (targets.isGlobalFiltering) {
+    if (isFocusableControl(targets.searchInputEl)) {
+      restoreFocusWithoutTooltip(targets.searchInputEl);
+      return;
+    }
+    if (isFocusableControl(targets.searchButtonEl)) {
+      restoreFocusWithoutTooltip(targets.searchButtonEl);
+      return;
+    }
+  }
+
+  restoreFocusWithoutTooltip(targets.headerFallbackEl);
 }
