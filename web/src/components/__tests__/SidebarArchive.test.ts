@@ -1032,4 +1032,178 @@ describe("Sidebar list, closed signals, archive grouping, and focus recovery", (
       unmount(component);
     }
   });
+
+  it("preserves meaningful focus when auto-pagination removes or shifts a focused load-more button across 41-item, large, and filtered archives without stealing focus", async () => {
+    const stores = createTestStores();
+    stores.shell.sessionsByNode = {
+      "node-local": [
+        makeSummary({ id: "active-1", title: "Active work" }),
+        ...makeArchivedBatch(41),
+      ],
+    };
+
+    const layout = new LayoutStore({ viewportWidth: 1365, storage: null });
+    const component = mount(App, {
+      target: host,
+      props: { stores, layout, autoStart: false },
+    });
+
+    try {
+      await flushAll();
+      host.querySelector<HTMLButtonElement>('[data-testid="archive-group-toggle"]')!.click();
+      await flushAll();
+
+      // 41-item archive: focusing load-more (e.g. Shift+Tab from Nodes button) triggers near-bottom scroll
+      // that auto-loads item #41 and unmounts load-more -> focus must land on card #41 instead of body.
+      const peersBtn = host.querySelector<HTMLButtonElement>('[data-testid="sidebar-peers-btn"]')!;
+      peersBtn.focus();
+      const loadMoreBtn = host.querySelector<HTMLButtonElement>('[data-testid="archive-load-more-btn"]')!;
+      const scrollList = host.querySelector<HTMLDivElement>('[data-testid="archive-scroll-list"]')!;
+      setScrollGeometry(scrollList, 300, 1400);
+      loadMoreBtn.focus();
+      scrollList.scrollTop = 1080;
+      scrollList.dispatchEvent(new Event("scroll"));
+      await flushAll();
+
+      expect(host.querySelector('[data-testid="archive-load-more-btn"]')).toBeNull();
+      const card41Btn = host.querySelector<HTMLButtonElement>(
+        '[data-testid="session-card-node-local-arch-41"] button[data-session-select-btn="true"]',
+      )!;
+      expect(document.activeElement).toBe(card41Btn);
+
+      // Large archive (95 items) + local filter (41 matching items): auto-load keeps focus on first new row,
+      // and never steals focus if user already moved away before tick.
+      stores.archive.archiveVisibleLimit = 40;
+      stores.shell.sessionsByNode = {
+        "node-local": [
+          makeSummary({ id: "active-1", title: "Active work" }),
+          ...makeArchivedBatch(95),
+        ],
+      };
+      await flushAll();
+
+      const largeLoadMore = host.querySelector<HTMLButtonElement>('[data-testid="archive-load-more-btn"]')!;
+      largeLoadMore.focus();
+      setScrollGeometry(scrollList, 300, 1400);
+      scrollList.scrollTop = 1080;
+      scrollList.dispatchEvent(new Event("scroll"));
+      await flushAll();
+      expect(document.activeElement).toBe(
+        host.querySelector<HTMLButtonElement>(
+          '[data-testid="session-card-node-local-arch-41"] button[data-session-select-btn="true"]',
+        ),
+      );
+
+      // If focus moves away (e.g. back to Nodes) before DOM tick, auto-pagination must not steal it.
+      const secondLoadMore = host.querySelector<HTMLButtonElement>('[data-testid="archive-load-more-btn"]')!;
+      secondLoadMore.focus();
+      setScrollGeometry(scrollList, 300, 2400);
+      scrollList.scrollTop = 2050;
+      scrollList.dispatchEvent(new Event("scroll"));
+      peersBtn.focus();
+      await flushAll();
+      expect(document.activeElement).toBe(peersBtn);
+
+      // Filtered archive also recovers focus on auto-pagination when load-more is focused.
+      const filterInput = host.querySelector<HTMLInputElement>('[data-testid="archive-filter-input"]')!;
+      filterInput.value = "Archived task";
+      filterInput.dispatchEvent(new Event("input", { bubbles: true }));
+      await flushAll();
+      const filteredLoadMore = host.querySelector<HTMLButtonElement>('[data-testid="archive-load-more-btn"]')!;
+      filteredLoadMore.focus();
+      setScrollGeometry(scrollList, 300, 1400);
+      scrollList.scrollTop = 1080;
+      scrollList.dispatchEvent(new Event("scroll"));
+      await flushAll();
+      expect(document.activeElement).toBe(
+        host.querySelector<HTMLButtonElement>(
+          '[data-testid="session-card-node-local-arch-41"] button[data-session-select-btn="true"]',
+        ),
+      );
+    } finally {
+      unmount(component);
+    }
+  });
+
+  it("updates local archive day labels across local midnight, tab wake, backward clock correction on focus, and pageshow without losing keyboard focus", async () => {
+    vi.useFakeTimers();
+    const beforeMidnight = new Date(2026, 11, 6, 23, 59, 55, 0);
+    vi.setSystemTime(beforeMidnight);
+
+    const todayLocalIso = new Date(2026, 11, 6, 14, 0, 0, 0).toISOString();
+    const yesterdayLocalIso = new Date(2026, 11, 5, 14, 0, 0, 0).toISOString();
+
+    const stores = createTestStores();
+    stores.shell.sessionsByNode = {
+      "node-local": [
+        makeSummary({ id: "arch-today", title: "Today task", archivedAt: todayLocalIso }),
+        makeSummary({ id: "arch-yday", title: "Yesterday task", archivedAt: yesterdayLocalIso }),
+      ],
+    };
+
+    const layout = new LayoutStore({ viewportWidth: 1365, storage: null });
+    const component = mount(App, {
+      target: host,
+      props: { stores, layout, autoStart: false },
+    });
+
+    const flushMicro = async () => {
+      flushSync();
+      await Promise.resolve();
+      flushSync();
+    };
+
+    try {
+      await flushMicro();
+      host.querySelector<HTMLButtonElement>('[data-testid="archive-group-toggle"]')!.click();
+      await flushMicro();
+
+      const todayGroup = host.querySelector<HTMLElement>('[data-testid="archive-day-group-2026-12-06"]')!;
+      const ydayGroup = host.querySelector<HTMLElement>('[data-testid="archive-day-group-2026-12-05"]')!;
+      expect(todayGroup.textContent).toContain("Сегодня");
+      expect(ydayGroup.textContent).toContain("Вчера");
+
+      const focusedCardBtn = host.querySelector<HTMLButtonElement>(
+        '[data-testid="session-card-node-local-arch-today"] button[data-session-select-btn="true"]',
+      )!;
+      focusedCardBtn.focus();
+      expect(document.activeElement).toBe(focusedCardBtn);
+
+      // Advance past local midnight -> "Сегодня" becomes "Вчера", "Вчера" becomes formatted date, focus stays on the same button.
+      await vi.advanceTimersByTimeAsync(6_000);
+      await flushMicro();
+
+      expect(todayGroup.textContent).toContain("Вчера");
+      expect(todayGroup.textContent).not.toContain("Сегодня");
+      expect(ydayGroup.textContent).not.toContain("Вчера");
+      expect(document.activeElement).toBe(focusedCardBtn);
+
+      // Simulate sleep across another day + tab wake via visibilitychange, and advance Sidebar's connection clock into the future.
+      vi.setSystemTime(new Date(2026, 11, 8, 9, 0, 0, 0));
+      stores.ws.status = "disconnected";
+      await flushMicro();
+      stores.ws.status = "connected";
+      document.dispatchEvent(new Event("visibilitychange"));
+      await flushMicro();
+
+      expect(todayGroup.textContent).not.toContain("Вчера");
+      expect(document.activeElement).toBe(focusedCardBtn);
+
+      // Step system clock back while Sidebar's staleNowMs remains in the future; focus must restore "Сегодня"/"Вчера".
+      vi.setSystemTime(new Date(2026, 11, 7, 10, 0, 0, 0));
+      window.dispatchEvent(new Event("pageshow"));
+      await flushMicro();
+      expect(todayGroup.textContent).toContain("Вчера");
+
+      vi.setSystemTime(new Date(2026, 11, 6, 15, 0, 0, 0));
+      window.dispatchEvent(new Event("focus"));
+      await flushMicro();
+      expect(todayGroup.textContent).toContain("Сегодня");
+      expect(ydayGroup.textContent).toContain("Вчера");
+      expect(document.activeElement).toBe(focusedCardBtn);
+    } finally {
+      unmount(component);
+      stores.destroy();
+    }
+  });
 });

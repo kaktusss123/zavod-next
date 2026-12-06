@@ -158,7 +158,7 @@ export function getArchiveWarningInfo(item: SessionSummary): ArchiveWarningInfo 
       );
     } else if (hasNonRunnableQueue) {
       parts.push(
-        "Очередь не на паузе. После исправления сообщения отправка может начаться автоматически, и задача вернётся в список.",
+        "Очередь не на паузе. Если сообщение станет доступно для отправки, оно может отправиться автоматически, а задача вернётся в список.",
       );
     }
     if (hasUncertain) {

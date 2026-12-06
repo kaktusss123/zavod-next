@@ -64,9 +64,11 @@ describe("archivePolicy and archiveDecision invariants", () => {
     );
     expect(nonPausedOnly.requiresConfirmation).toBe(true);
     expect(nonPausedOnly.message).toContain("Очередь не на паузе.");
+    expect(nonPausedOnly.message).toContain("станет доступно для отправки");
     expect(nonPausedOnly.message).toContain("автоматически");
     expect(nonPausedOnly.message).toContain("вернётся в список");
     expect(nonPausedOnly.message).not.toContain("Очередь на паузе");
+    expect(nonPausedOnly.message).not.toContain("исправлен");
     expect(nonPausedOnly.message).not.toContain("слишком большие");
     expect(nonPausedOnly.message).not.toContain("неопределён");
 

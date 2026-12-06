@@ -31,6 +31,19 @@ function localDayKey(date: Date): string {
   return `${y}-${m}-${d}`;
 }
 
+export function localDayStartMs(nowMs: number = Date.now()): number {
+  return new Date(nowMs).setHours(0, 0, 0, 0);
+}
+
+/**
+ * Computes milliseconds until just after the next local calendar midnight.
+ * Uses local setHours(24, 0, 0, 0) so 23-hour and 25-hour DST days stay exact.
+ */
+export function msUntilNextLocalMidnight(nowMs: number): number {
+  const nextMidnightMs = new Date(nowMs).setHours(24, 0, 0, 0);
+  return Math.max(50, nextMidnightMs - nowMs + 50);
+}
+
 function formatArchiveDayLabel(date: Date, now: Date): string {
   const todayKey = localDayKey(now);
   const key = localDayKey(date);

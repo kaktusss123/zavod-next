@@ -8,11 +8,14 @@
   } from "../../gen/client.js";
   import {
     findSessionCardSelectButton,
+    isUsableFocusTarget,
     restoreFocusWithoutTooltip,
   } from "../../lib/focus.js";
   import {
     filterArchiveItems,
     groupArchiveByDay,
+    localDayStartMs,
+    msUntilNextLocalMidnight,
   } from "../../lib/archiveList.js";
   import { sessionAddressKey } from "../../lib/sessionList.js";
   import {
@@ -67,6 +70,8 @@
   let headerToggleEl = $state<HTMLButtonElement | null>(null);
   let loadMoreBtnEl = $state<HTMLButtonElement | null>(null);
   let restoringScroll = false;
+  let autoPaginating = false;
+  let localDayStart = $state(localDayStartMs());
 
   const isFiltering = $derived(archive.archiveQuery.trim().length > 0);
 
@@ -81,7 +86,48 @@
   const remainingCount = $derived(
     Math.max(0, filteredItems.length - visibleItems.length),
   );
-  const dayGroups = $derived(groupArchiveByDay(visibleItems));
+  const dayGroups = $derived(
+    groupArchiveByDay(visibleItems, new Date(localDayStart)),
+  );
+
+  const hasItems = $derived(items.length > 0);
+
+  // Refresh local calendar day labels at local midnight and on tab wake/focus/pageshow
+  // without re-grouping on sub-day ticks or relying on connection sync timestamps.
+  $effect(() => {
+    if (!archive.archiveOpen || !hasItems) return;
+
+    let timer: ReturnType<typeof setTimeout> | null = null;
+
+    const syncLocalDay = () => {
+      const now = Date.now();
+      localDayStart = localDayStartMs(now);
+      if (timer !== null) {
+        clearTimeout(timer);
+      }
+      timer = setTimeout(syncLocalDay, msUntilNextLocalMidnight(now));
+    };
+
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === "visible") {
+        syncLocalDay();
+      }
+    };
+
+    syncLocalDay();
+    document.addEventListener("visibilitychange", handleVisibilityChange);
+    window.addEventListener("focus", syncLocalDay);
+    window.addEventListener("pageshow", syncLocalDay);
+
+    return () => {
+      if (timer !== null) {
+        clearTimeout(timer);
+      }
+      document.removeEventListener("visibilitychange", handleVisibilityChange);
+      window.removeEventListener("focus", syncLocalDay);
+      window.removeEventListener("pageshow", syncLocalDay);
+    };
+  });
 
   // Restore saved normal-list scroll position on mount, open, expand/collapse, or filter exit.
   $effect(() => {
@@ -126,38 +172,35 @@
     }
   }
 
-  function handleScroll(): void {
-    const el = scrollEl;
-    if (!el || restoringScroll) return;
-    if (!isFiltering) {
-      archive.archiveScrollTop = el.scrollTop;
-    }
-    // Require real scrollable overflow geometry so zero-size / unlaid-out boxes never auto-paginate.
-    if (
-      remainingCount > 0 &&
-      el.clientHeight > 0 &&
-      el.scrollHeight > el.clientHeight &&
-      el.scrollHeight - el.scrollTop - el.clientHeight < 140
-    ) {
-      if (isFiltering) {
-        archive.archiveFilterVisibleLimit += ARCHIVE_PAGE_SIZE;
-      } else {
-        archive.archiveVisibleLimit += ARCHIVE_PAGE_SIZE;
-      }
-    }
-  }
-
-  async function loadMore(): Promise<void> {
+  async function revealNextPage(): Promise<void> {
     const prevCount = visibleItems.length;
-    const wasFocused =
-      loadMoreBtnEl !== null && document.activeElement === loadMoreBtnEl;
-    if (isFiltering) {
+    const filteringAtStart = isFiltering;
+    const queryAtStart = archive.archiveQuery;
+    const btnAtStart = loadMoreBtnEl;
+    const wasLoadMoreFocused =
+      btnAtStart !== null && document.activeElement === btnAtStart;
+
+    if (filteringAtStart) {
       archive.archiveFilterVisibleLimit += ARCHIVE_PAGE_SIZE;
     } else {
       archive.archiveVisibleLimit += ARCHIVE_PAGE_SIZE;
     }
-    if (!wasFocused) return;
+
     await tick();
+    if (!wasLoadMoreFocused) return;
+
+    // Preserve focus only if it stayed on the load-more button or was dropped
+    // when that button unmounted; never steal focus from a user who moved away.
+    const activeEl = document.activeElement;
+    if (
+      !archive.archiveOpen ||
+      isFiltering !== filteringAtStart ||
+      archive.archiveQuery !== queryAtStart ||
+      (isUsableFocusTarget(activeEl) && activeEl !== btnAtStart)
+    ) {
+      return;
+    }
+
     const firstNewItem = filteredItems[prevCount];
     if (firstNewItem && scrollEl) {
       const targetKey = sessionAddressKey(firstNewItem.nodeId, firstNewItem.id);
@@ -170,6 +213,27 @@
     restoreFocusWithoutTooltip(
       loadMoreBtnEl?.isConnected ? loadMoreBtnEl : headerToggleEl,
     );
+  }
+
+  function handleScroll(): void {
+    const el = scrollEl;
+    if (!el || restoringScroll) return;
+    if (!isFiltering) {
+      archive.archiveScrollTop = el.scrollTop;
+    }
+    // Require real scrollable overflow geometry so zero-size / unlaid-out boxes never auto-paginate.
+    if (
+      !autoPaginating &&
+      remainingCount > 0 &&
+      el.clientHeight > 0 &&
+      el.scrollHeight > el.clientHeight &&
+      el.scrollHeight - el.scrollTop - el.clientHeight < 140
+    ) {
+      autoPaginating = true;
+      void revealNextPage().finally(() => {
+        autoPaginating = false;
+      });
+    }
   }
 
   function handleArchiveQueryChange(next: string): void {
@@ -355,7 +419,7 @@
                   bind:this={loadMoreBtnEl}
                   type="button"
                   data-testid="archive-load-more-btn"
-                  onclick={() => void loadMore()}
+                  onclick={() => void revealNextPage()}
                   class="w-full rounded-md border border-border-subtle bg-bg-surface/70 px-2 py-1.5 text-center text-[11px] text-text-secondary transition-colors hover:bg-bg-hover hover:text-text-primary cursor-pointer {isPhone
                     ? 'min-h-[44px]'
                     : ''}"
