@@ -1,7 +1,15 @@
-import { describe, expect, it } from "vitest";
-import { formatSessionHash, parseSessionHash } from "../sessionRoute.js";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  formatSessionHash,
+  parseSessionHash,
+  syncSessionHash,
+} from "../sessionRoute.js";
 
 describe("sessionRoute", () => {
+  beforeEach(() => {
+    window.history.replaceState(null, "", "/");
+  });
+
   it("formats and parses standard node/session hashes", () => {
     const hash = formatSessionHash("homelab", "sess-123");
     expect(hash).toBe("#/nodes/homelab/sessions/sess-123");
@@ -27,5 +35,30 @@ describe("sessionRoute", () => {
     expect(parseSessionHash("#/nodes/homelab/sessions/")).toBeNull();
     expect(parseSessionHash("#/nodes//sessions/sess-1")).toBeNull();
     expect(parseSessionHash("#/nodes/%ZZ/sessions/sess-1")).toBeNull();
+  });
+
+  it("uses replaceState by default and pushState when mode is push without duplicating identical hashes", () => {
+    const pushSpy = vi.spyOn(window.history, "pushState");
+    const replaceSpy = vi.spyOn(window.history, "replaceState");
+
+    syncSessionHash("node-1", "sess-1", false, "replace");
+    expect(replaceSpy).toHaveBeenCalledTimes(1);
+    expect(pushSpy).toHaveBeenCalledTimes(0);
+    expect(window.location.hash).toBe("#/nodes/node-1/sessions/sess-1");
+
+    // Calling again with the same route is a no-op
+    syncSessionHash("node-1", "sess-1", false, "push");
+    expect(pushSpy).toHaveBeenCalledTimes(0);
+
+    // Deliberate switch pushes one entry
+    syncSessionHash("node-2", "sess-1", false, "push");
+    expect(pushSpy).toHaveBeenCalledTimes(1);
+    expect(window.location.hash).toBe("#/nodes/node-2/sessions/sess-1");
+
+    // Technical not_found cleanup replaces without pushing
+    syncSessionHash("node-2", "sess-1", true, "replace");
+    expect(replaceSpy).toHaveBeenCalledTimes(2);
+    expect(pushSpy).toHaveBeenCalledTimes(1);
+    expect(window.location.hash).toBe("");
   });
 });

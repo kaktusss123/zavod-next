@@ -25,7 +25,7 @@
     ShellFocusManager,
   } from "./lib/focus.js";
   import { computeSidebarSignals } from "./lib/sessionList.js";
-  import { parseSessionHash, syncSessionHash } from "./lib/sessionRoute.js";
+  import { SessionNavigationController } from "./lib/sessionNavigation.js";
   import { getSessionWriteDisabledReason } from "./lib/writeAccess.js";
   import { projectStreamTurns } from "./lib/xray.js";
   import { createAppStores, type AppStores } from "./stores/app.svelte.js";
@@ -57,8 +57,11 @@
   let createModalOpen = $state(false);
   let peersModalOpen = $state(false);
   let inspectorTab = $state<InspectorTab>("workspace");
-  let routeReady = $state(false);
 
+  const navigation = new SessionNavigationController(
+    app.session,
+    app.readingState,
+  );
   const focusManager = new ShellFocusManager();
   let composerTextareaEl = $state<HTMLTextAreaElement | null>(null);
   let pendingCreatedSession = $state<{ nodeId: string; sessionId: string } | null>(null);
@@ -187,20 +190,6 @@
     }
   }
 
-  function syncFromHash(): void {
-    const route = parseSessionHash(window.location.hash);
-    if (route) {
-      if (
-        route.nodeId !== app.session.activeNodeId ||
-        route.sessionId !== app.session.activeSessionId
-      ) {
-        app.session.open(route.nodeId, route.sessionId);
-      }
-    } else if (app.session.activeNodeId || app.session.activeSessionId) {
-      app.session.close();
-    }
-  }
-
   function handleWindowResize(): void {
     if (typeof window !== "undefined" && window.innerWidth > 0) {
       layout.setViewportWidth(window.innerWidth);
@@ -220,15 +209,10 @@
       }
       layout.setScrollbarWidth(measureSystemScrollbarWidth());
     }
-    const initialRoute = parseSessionHash(window.location.hash);
-    if (initialRoute) {
-      app.session.open(initialRoute.nodeId, initialRoute.sessionId);
-    }
-    routeReady = true;
-    window.addEventListener("hashchange", syncFromHash);
+    const unmountNavigation = navigation.mount();
     window.addEventListener("resize", handleWindowResize);
     return () => {
-      window.removeEventListener("hashchange", syncFromHash);
+      unmountNavigation();
       window.removeEventListener("resize", handleWindowResize);
     };
   });
@@ -249,8 +233,7 @@
   });
 
   $effect(() => {
-    if (!routeReady) return;
-    syncSessionHash(
+    navigation.syncEffect(
       app.session.activeNodeId,
       app.session.activeSessionId,
       app.session.subscriptionError === "not_found",
@@ -264,6 +247,14 @@
   );
 
   let activeNodeName = $derived(activeNode?.name ?? app.session.activeNodeId);
+  let activeNodeEpoch = $derived(
+    app.session.activeNodeId && app.session.activeSessionId
+      ? (app.session.getCursor(app.session.activeNodeId, app.session.activeSessionId)
+          ?.nodeEpoch ??
+          activeNode?.nodeEpoch ??
+          null)
+      : null,
+  );
   let subscriptionError = $derived(app.session.subscriptionError);
   let activeNodeOffline = $derived(
     activeNode?.state === "offline" || subscriptionError === "node_offline",
@@ -339,7 +330,7 @@
   const hasHistory = $derived(rootTurns.length > 0);
 
   function handleSelectSession(nodeId: string, sessionId: string): void {
-    app.session.open(nodeId, sessionId);
+    navigation.selectSession(nodeId, sessionId);
     if (layout.isOverlay && layout.overlayPanel === "left") {
       layout.closeLeft();
     }
@@ -495,6 +486,12 @@
           {#if hasHistory && app.session.rootStream}
             <div class="min-h-0 flex-1 overflow-hidden">
               <StreamFeed
+                nodeId={app.session.activeNodeId}
+                sessionId={app.session.activeSessionId}
+                nodeEpoch={activeNodeEpoch}
+                loading={app.session.loading}
+                resyncing={app.session.resyncing}
+                readingState={app.readingState}
                 streamId={app.session.rootStream.id}
                 projectedTurns={rootTurns}
                 events={app.session.events}
@@ -598,6 +595,7 @@
       <RightInspector
         session={app.session}
         inspector={app.inspector}
+        readingState={app.readingState}
         {writeDisabledReason}
         activeTab={inspectorTab}
         asSheet={layout.detailsAsSheet}

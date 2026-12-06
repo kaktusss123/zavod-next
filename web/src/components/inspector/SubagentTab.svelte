@@ -1,15 +1,17 @@
 <script lang="ts">
   import { Network } from "lucide-svelte";
   import type { Stream } from "../../gen/client.js";
+  import type { ReadingStateStore } from "../../stores/readingState.svelte.js";
   import type { SessionStore } from "../../stores/session.svelte.js";
   import StreamFeed from "../feed/StreamFeed.svelte";
   import Badge from "../ui/Badge.svelte";
 
   interface Props {
     session: SessionStore;
+    readingState?: ReadingStateStore;
   }
 
-  let { session }: Props = $props();
+  let { session, readingState }: Props = $props();
 
   let activeSubagent = $derived<Stream | null>(
     session.subagentStreams.find((s) => s.id === session.selectedSubagentStreamId) ??
@@ -69,6 +71,14 @@
 
       <div class="min-h-0 flex-1 overflow-hidden">
         <StreamFeed
+          nodeId={session.activeNodeId}
+          sessionId={session.activeSessionId}
+          nodeEpoch={session.activeNodeId && session.activeSessionId
+            ? session.getCursor(session.activeNodeId, session.activeSessionId)?.nodeEpoch ?? null
+            : null}
+          loading={session.loading}
+          resyncing={session.resyncing}
+          {readingState}
           streamId={activeSubagent.id}
           events={session.events}
           streams={session.streams}

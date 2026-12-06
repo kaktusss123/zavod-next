@@ -18,21 +18,61 @@
     type ToolCallCategory,
     type XRayToolCall,
   } from "../../lib/xray.js";
+  import type {
+    ReadingStateStore,
+    ReadingStreamAddress,
+    ToolDisclosureSection,
+  } from "../../stores/readingState.svelte.js";
   import Badge from "../ui/Badge.svelte";
   import Tooltip from "../ui/Tooltip.svelte";
 
   interface Props {
     tool: XRayToolCall;
     childStream?: Stream;
+    readingState?: ReadingStateStore;
+    streamAddress?: ReadingStreamAddress | null;
     onInspectSubagent?: (streamId: string) => void;
     renderSubagent?: Snippet<[string]>;
   }
 
-  let { tool, childStream, onInspectSubagent, renderSubagent }: Props = $props();
+  let {
+    tool,
+    childStream,
+    readingState,
+    streamAddress = null,
+    onInspectSubagent,
+    renderSubagent,
+  }: Props = $props();
 
-  let showMore = $state(false);
-  let showTechnical = $state(false);
-  let showInlineSubagent = $state(false);
+  let localShowMore = $state(false);
+  let localShowTechnical = $state(false);
+  let localShowInlineSubagent = $state(false);
+
+  const showMore = $derived(
+    readingState && streamAddress
+      ? readingState.isToolExpanded(streamAddress, tool.id, "more")
+      : localShowMore,
+  );
+  const showTechnical = $derived(
+    readingState && streamAddress
+      ? readingState.isToolExpanded(streamAddress, tool.id, "technical")
+      : localShowTechnical,
+  );
+  const showInlineSubagent = $derived(
+    readingState && streamAddress
+      ? readingState.isToolExpanded(streamAddress, tool.id, "subagent")
+      : localShowInlineSubagent,
+  );
+
+  function toggleSection(section: ToolDisclosureSection): void {
+    if (readingState && streamAddress) {
+      readingState.toggleTool(streamAddress, tool.id, section);
+      return;
+    }
+    if (section === "more") localShowMore = !localShowMore;
+    else if (section === "technical") localShowTechnical = !localShowTechnical;
+    else localShowInlineSubagent = !localShowInlineSubagent;
+  }
 
   const categoryLabels: Record<ToolCallCategory, string> = {
     read: "READ",
@@ -64,7 +104,7 @@
   );
 </script>
 
-<div class="group py-1">
+<div class="group py-1" data-tool-call-id={tool.id}>
   <div class="flex items-center gap-2 text-xs">
     <!-- Status icon -->
     <span class="flex w-4 shrink-0 items-center justify-center">
@@ -118,7 +158,9 @@
       {#if tool.childStreamId}
         <button
           type="button"
-          onclick={() => (showInlineSubagent = !showInlineSubagent)}
+          data-focus-id="tool-subagent:{tool.id}"
+          aria-expanded={showInlineSubagent}
+          onclick={() => toggleSection("subagent")}
           class="inline-flex items-center gap-1 rounded border border-status-waiting/30 bg-status-waiting-soft px-1.5 py-0.5 text-[10px] font-medium text-status-waiting hover:bg-status-waiting/20 cursor-pointer"
         >
           <Network class="h-2.5 w-2.5" />
@@ -129,6 +171,7 @@
           <Tooltip text="Inspect subagent in right panel" placement="top">
             <button
               type="button"
+              data-focus-id="tool-inspect:{tool.id}"
               onclick={() => onInspectSubagent(tool.childStreamId!)}
               aria-label="Inspect subagent in right panel"
               class="rounded p-0.5 text-text-muted hover:bg-bg-hover hover:text-text-primary cursor-pointer"
@@ -142,7 +185,9 @@
       {#if hasDetails}
         <button
           type="button"
-          onclick={() => (showMore = !showMore)}
+          data-focus-id="tool-more:{tool.id}"
+          aria-expanded={showMore}
+          onclick={() => toggleSection("more")}
           class="rounded border border-border-subtle bg-bg-surface px-1.5 py-0.5 font-mono text-[10px] text-text-muted hover:border-border-default hover:text-text-primary cursor-pointer"
         >
           {showMore ? "less" : "more"}
@@ -175,7 +220,9 @@
       <div class="border-t border-border-subtle pt-1.5">
         <button
           type="button"
-          onclick={() => (showTechnical = !showTechnical)}
+          data-focus-id="tool-tech:{tool.id}"
+          aria-expanded={showTechnical}
+          onclick={() => toggleSection("technical")}
           class="inline-flex items-center gap-1 text-[11px] text-text-muted hover:text-text-primary cursor-pointer"
         >
           {#if showTechnical}

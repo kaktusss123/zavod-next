@@ -312,7 +312,7 @@ describe("VirtualList height persistence across appends and dynamic resizes", ()
 
       // Initial render of 10 items (2000px total) should pin to bottom
       expect(el.scrollTop).toBeGreaterThanOrEqual(1000);
-      expect(host.querySelector('button[aria-label="Jump to bottom"]')).toBeNull();
+      expect(host.querySelector('button[aria-label="К свежему тексту"]')).toBeNull();
 
       // Appending a turn while pinned advances scrollTop further down
       const prevTop = el.scrollTop;
@@ -327,7 +327,7 @@ describe("VirtualList height persistence across appends and dynamic resizes", ()
       flushSync();
 
       const jumpBtn = host.querySelector<HTMLButtonElement>(
-        'button[aria-label="Jump to bottom"]',
+        'button[aria-label="К свежему тексту"]',
       );
       expect(jumpBtn).not.toBeNull();
 
@@ -341,7 +341,7 @@ describe("VirtualList height persistence across appends and dynamic resizes", ()
       jumpBtn!.click();
       flushSync();
       expect(el.scrollTop).toBeGreaterThanOrEqual(2000);
-      expect(host.querySelector('button[aria-label="Jump to bottom"]')).toBeNull();
+      expect(host.querySelector('button[aria-label="К свежему тексту"]')).toBeNull();
     } finally {
       unmount(component);
     }
@@ -409,7 +409,7 @@ describe("VirtualList height persistence across appends and dynamic resizes", ()
       flushSync();
 
       // Must NOT unpin or show "Jump to bottom"
-      expect(host.querySelector('button[aria-label="Jump to bottom"]')).toBeNull();
+      expect(host.querySelector('button[aria-label="К свежему тексту"]')).toBeNull();
 
       // Subsequent growth continues following to the bottom
       simulatedScrollHeight = 2640;
@@ -417,13 +417,13 @@ describe("VirtualList height persistence across appends and dynamic resizes", ()
       state.items = [...state.items, { id: "turn-12", label: "Turn 12" }];
       flushSync();
       expect(el.scrollTop).toBe(1640);
-      expect(host.querySelector('button[aria-label="Jump to bottom"]')).toBeNull();
+      expect(host.querySelector('button[aria-label="К свежему тексту"]')).toBeNull();
 
       // Actual upward user scroll (scrollTop decreases with distanceFromBottom > 64) MUST unpin
       el.scrollTop = 1100;
       el.dispatchEvent(new Event("scroll"));
       flushSync();
-      expect(host.querySelector('button[aria-label="Jump to bottom"]')).not.toBeNull();
+      expect(host.querySelector('button[aria-label="К свежему тексту"]')).not.toBeNull();
     } finally {
       unmount(component);
     }
@@ -465,18 +465,59 @@ describe("VirtualList height persistence across appends and dynamic resizes", ()
       el.scrollTop = 100;
       el.dispatchEvent(new Event("scroll"));
       flushSync();
-      expect(host.querySelector('button[aria-label="Jump to bottom"]')).not.toBeNull();
+      expect(host.querySelector('button[aria-label="К свежему тексту"]')).not.toBeNull();
 
       // Shrink list to 2 items (400px <= 1000px viewport) -> Jump to bottom must disappear
       state.items = initialItems.slice(0, 2);
       flushSync();
-      expect(host.querySelector('button[aria-label="Jump to bottom"]')).toBeNull();
+      expect(host.querySelector('button[aria-label="К свежему тексту"]')).toBeNull();
 
       // Growing back beyond the viewport should follow bottom again since it re-pinned
       state.items = initialItems;
       flushSync();
       expect(el.scrollTop).toBeGreaterThanOrEqual(1000);
-      expect(host.querySelector('button[aria-label="Jump to bottom"]')).toBeNull();
+      expect(host.querySelector('button[aria-label="К свежему тексту"]')).toBeNull();
+    } finally {
+      unmount(component);
+    }
+  });
+
+  it("keeps the scroll container in sequential keyboard tab order when non-empty and omits tabindex when empty", async () => {
+    const { createVirtualListTestState } = await import("./virtualListState.svelte.js");
+    const state = createVirtualListTestState([
+      { id: "turn-1", label: "First turn" },
+    ]);
+    heightsByTurnId.set("turn-1", 200);
+
+    const rowSnippet = createRawSnippet<[TestTurn, number]>((getItem) => ({
+      render: () => `<div data-turn-id="${getItem().id}">${getItem().label}</div>`,
+    }));
+
+    const component = mount(VirtualList<TestTurn>, {
+      target: host,
+      props: {
+        get items() {
+          return state.items;
+        },
+        estimateSize: () => 200,
+        getItemKey: (item) => item.id,
+        row: rowSnippet,
+      },
+    });
+
+    try {
+      flushSync();
+      const el = host.querySelector<HTMLElement>(".overflow-y-auto")!;
+      expect(el.tabIndex).toBe(0);
+      expect(el.getAttribute("tabindex")).toBe("0");
+      expect(el.classList.contains("focus:outline-none")).toBe(false);
+
+      el.focus();
+      expect(document.activeElement).toBe(el);
+
+      state.items = [];
+      flushSync();
+      expect(el.hasAttribute("tabindex")).toBe(false);
     } finally {
       unmount(component);
     }

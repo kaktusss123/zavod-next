@@ -10,6 +10,10 @@
   } from "lucide-svelte";
   import type { Stream, StreamEvent } from "../../gen/client.js";
   import type { XRayTurn } from "../../lib/xray.js";
+  import type {
+    ReadingStateStore,
+    ReadingStreamAddress,
+  } from "../../stores/readingState.svelte.js";
   import Badge from "../ui/Badge.svelte";
   import MarkdownBody from "../ui/MarkdownBody.svelte";
   import StreamFeed from "./StreamFeed.svelte";
@@ -20,6 +24,8 @@
     streams: readonly Stream[];
     allEvents: readonly StreamEvent[];
     isActiveTurn?: boolean;
+    readingState?: ReadingStateStore;
+    streamAddress?: ReadingStreamAddress | null;
     onInspectSubagent?: (streamId: string) => void;
   }
 
@@ -28,11 +34,13 @@
     streams,
     allEvents,
     isActiveTurn = false,
+    readingState,
+    streamAddress = null,
     onInspectSubagent,
   }: Props = $props();
 
   // Collapsed by default per Inline X-Ray specification.
-  let expandedGroups = $state<Record<string, boolean>>({});
+  let localExpandedGroups = $state<Record<string, boolean>>({});
 
   let hasAgentActivity = $derived(
     turn.segments.some(
@@ -40,10 +48,21 @@
     ),
   );
 
+  function isGroupExpanded(groupId: string): boolean {
+    if (readingState && streamAddress) {
+      return readingState.isGroupExpanded(streamAddress, groupId);
+    }
+    return Boolean(localExpandedGroups[groupId]);
+  }
+
   function toggleGroup(groupId: string): void {
-    expandedGroups = {
-      ...expandedGroups,
-      [groupId]: !expandedGroups[groupId],
+    if (readingState && streamAddress) {
+      readingState.toggleGroup(streamAddress, groupId);
+      return;
+    }
+    localExpandedGroups = {
+      ...localExpandedGroups,
+      [groupId]: !localExpandedGroups[groupId],
     };
   }
 
@@ -53,11 +72,16 @@
   }
 </script>
 
-<article class="space-y-3 py-3">
+<article class="space-y-3 py-3" data-turn-id={turn.id}>
   {#each turn.segments as segment (segment.id)}
     {#if segment.kind === "user_message"}
       {@const msg = segment.message}
-      <div class="ml-auto w-fit max-w-[85%] rounded-[22px] border border-border-subtle bg-user-bg px-3.5 py-2.5">
+      <div
+        data-segment-id={segment.id}
+        data-segment-kind="user_message"
+        data-message-id={msg.id}
+        class="ml-auto w-fit max-w-[85%] rounded-[22px] border border-border-subtle bg-user-bg px-3.5 py-2.5"
+      >
         <div class="mb-1 flex items-center justify-between gap-2 text-[11px] text-text-muted">
           <span class="inline-flex items-center gap-1.5 font-medium text-text-secondary">
             <User class="h-3 w-3" />
@@ -79,7 +103,10 @@
           </div>
         </div>
 
-        <div class="whitespace-pre-wrap break-words text-[15px] leading-[1.55] text-user-text">
+        <div
+          data-message-body="true"
+          class="whitespace-pre-wrap break-words text-[15px] leading-[1.55] text-user-text"
+        >
           {msg.text}
         </div>
 
@@ -95,11 +122,18 @@
         {/if}
       </div>
     {:else if segment.kind === "action_group"}
-      {@const expanded = Boolean(expandedGroups[segment.id])}
+      {@const expanded = isGroupExpanded(segment.id)}
       <!-- Inline X-Ray Action Strip (collapsed by default) -->
-      <div>
+      <div
+        data-segment-id={segment.id}
+        data-segment-kind="action_group"
+        data-action-group-id={segment.id}
+      >
         <button
           type="button"
+          data-action-group-toggle="true"
+          data-focus-id="group:{segment.id}"
+          aria-expanded={expanded}
           onclick={() => toggleGroup(segment.id)}
           class="inline-flex items-center gap-2 rounded-md border border-border-subtle bg-bg-panel px-2.5 py-1 text-xs text-text-secondary transition-colors hover:border-border-default hover:bg-bg-hover hover:text-text-primary cursor-pointer"
         >
@@ -122,7 +156,7 @@
           <div class="mt-2 ml-2.5 space-y-1.5 border-l border-border-default pl-3.5">
             {#each segment.actions as action (action.id)}
               {#if action.kind === "thinking"}
-                <div class="py-1">
+                <div class="py-1" data-action-id={action.id}>
                   <div class="flex items-start gap-2">
                     <Sparkles class="mt-0.5 h-3 w-3 shrink-0 text-text-faint" />
                     <p class="whitespace-pre-wrap break-words text-xs italic leading-relaxed text-text-muted">
@@ -137,11 +171,16 @@
                 <ToolCallRow
                   tool={action}
                   childStream={findStream(action.childStreamId)}
+                  {readingState}
+                  {streamAddress}
                   {onInspectSubagent}
                 >
                   {#snippet renderSubagent(childId)}
                     <StreamFeed
+                      nodeId={streamAddress?.nodeId}
+                      sessionId={streamAddress?.sessionId}
                       streamId={childId}
+                      {readingState}
                       events={allEvents}
                       {streams}
                       nested={true}
@@ -156,7 +195,11 @@
       </div>
     {:else}
       {@const msg = segment.message}
-      <div>
+      <div
+        data-segment-id={segment.id}
+        data-segment-kind="assistant_message"
+        data-message-id={msg.id}
+      >
         {#if msg.text}
           <MarkdownBody content={msg.text} />
         {/if}
