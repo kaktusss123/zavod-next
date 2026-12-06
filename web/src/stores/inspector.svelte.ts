@@ -86,6 +86,7 @@ export class InspectorStore {
   private viewerTriggerFileKey: string | null = null;
   private viewerTriggerFilePath: string | null = null;
   private workspaceMutationToken: Record<string, symbol> = {};
+  private workspaceScrollTopBySession: Record<string, number> = {};
 
   private readonly session: SessionStore;
   private readonly api: ZavodApi;
@@ -102,6 +103,21 @@ export class InspectorStore {
   ): WorkspaceSessionState {
     if (!nodeId || !sessionId) return DEFAULT_WORKSPACE_STATE;
     return this.workspaceBySession[makeSessionKey(nodeId, sessionId)] ?? DEFAULT_WORKSPACE_STATE;
+  }
+
+  getWorkspaceScrollTop(nodeId: string | null, sessionId: string | null): number {
+    if (!nodeId || !sessionId) return 0;
+    return this.workspaceScrollTopBySession[makeSessionKey(nodeId, sessionId)] ?? 0;
+  }
+
+  setWorkspaceScrollTop(nodeId: string, sessionId: string, scrollTop: number): void {
+    const key = makeSessionKey(nodeId, sessionId);
+    const clamped = Number.isFinite(scrollTop) ? Math.max(0, scrollTop) : 0;
+    if (clamped === 0) {
+      delete this.workspaceScrollTopBySession[key];
+      return;
+    }
+    this.workspaceScrollTopBySession[key] = clamped;
   }
 
   setAttachPath(nodeId: string, sessionId: string, value: string): void {
@@ -280,7 +296,9 @@ export class InspectorStore {
   clearSessions(nodeId: string, sessionIds: readonly string[]): void {
     if (sessionIds.length === 0) return;
     for (const sessionId of sessionIds) {
-      delete this.workspaceMutationToken[makeSessionKey(nodeId, sessionId)];
+      const key = makeSessionKey(nodeId, sessionId);
+      delete this.workspaceMutationToken[key];
+      delete this.workspaceScrollTopBySession[key];
     }
     const nextWorkspace = omitSessionEntries(this.workspaceBySession, nodeId, sessionIds);
     if (nextWorkspace) {
@@ -299,6 +317,7 @@ export class InspectorStore {
 
   destroy(): void {
     this.workspaceMutationToken = {};
+    this.workspaceScrollTopBySession = {};
     this.changes.destroy();
   }
 }

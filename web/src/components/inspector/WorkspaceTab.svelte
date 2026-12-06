@@ -31,9 +31,12 @@
 
   let canWrite = $derived(writeDisabledReason === null);
 
+  let scrollEl = $state<HTMLDivElement | null>(null);
   let workspace = $state<WorkspaceView | null>(null);
   let loading = $state(false);
   let loadError = $state<string | null>(null);
+  let workspaceReady = $derived(workspace !== null);
+  let ignoredScrollTop: number | null = null;
   let workspaceState = $derived(
     inspector.getWorkspaceState(session.activeNodeId, session.activeSessionId),
   );
@@ -124,6 +127,46 @@
     }
   });
 
+  // Restore saved scroll position after DOM updates without letting clamp/reset erase it.
+  $effect(() => {
+    const el = scrollEl;
+    const nodeId = session.activeNodeId;
+    const sessionId = session.activeSessionId;
+    const isActive = active;
+    const ready = workspaceReady;
+    if (!el || !isActive || !nodeId || !sessionId) return;
+    void ready;
+
+    const saved = untrack(() => inspector.getWorkspaceScrollTop(nodeId, sessionId));
+    if (el.scrollTop !== saved) {
+      el.scrollTop = saved;
+      ignoredScrollTop = el.scrollTop;
+    } else {
+      ignoredScrollTop = null;
+    }
+  });
+
+  function handleScroll(): void {
+    if (
+      !scrollEl ||
+      !scrollEl.isConnected ||
+      !active ||
+      !session.activeNodeId ||
+      !session.activeSessionId
+    ) {
+      return;
+    }
+    if (ignoredScrollTop !== null && scrollEl.scrollTop === ignoredScrollTop) {
+      return;
+    }
+    ignoredScrollTop = null;
+    inspector.setWorkspaceScrollTop(
+      session.activeNodeId,
+      session.activeSessionId,
+      scrollEl.scrollTop,
+    );
+  }
+
   async function handleAttach(event: SubmitEvent): Promise<void> {
     event.preventDefault();
     const nodeId = session.activeNodeId;
@@ -166,7 +209,12 @@
 
 </script>
 
-<div class="flex h-full flex-col overflow-y-auto overflow-x-hidden p-3 space-y-3">
+<div
+  bind:this={scrollEl}
+  data-testid="workspace-scroll-list"
+  onscroll={handleScroll}
+  class="flex h-full flex-col overflow-y-auto overflow-x-hidden p-3 space-y-3"
+>
   <div class="flex items-center justify-between">
     <span class="text-[11px] font-medium uppercase tracking-wider text-text-muted">
       Attached projects

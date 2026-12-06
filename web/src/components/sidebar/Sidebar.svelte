@@ -324,6 +324,7 @@
       archive.mainScrollTop = mainScrollEl.scrollTop;
       mainScrollEl.scrollTop = 0;
     }
+    archive.searchOpen = true;
     archive.searchQuery = nextQuery;
     archive.statusFilter = nextStatus;
   }
@@ -338,23 +339,14 @@
 
   function clearGlobalFilter(): void {
     archive.searchOpen = true;
+    restoreFocusWithoutTooltip(searchInputEl ?? searchButtonEl);
     archive.searchQuery = "";
     archive.statusFilter = "all";
-    restoreFocusWithoutTooltip(searchInputEl);
-    void tick().then(() => {
-      if (!isUsableFocusTarget(document.activeElement)) {
-        restoreFocusWithoutTooltip(searchInputEl ?? searchButtonEl);
-      }
-    });
   }
 
   function closeGlobalSearch(): void {
+    restoreFocusWithoutTooltip(searchButtonEl ?? collapseButtonEl);
     archive.searchOpen = false;
-    void tick().then(() => {
-      if (!isUsableFocusTarget(document.activeElement)) {
-        restoreFocusWithoutTooltip(searchButtonEl ?? collapseButtonEl);
-      }
-    });
   }
 
   function handleArchiveCollapseFocusRecover(
@@ -412,7 +404,7 @@
             aria-expanded="true"
             aria-controls="zavod-sidebar"
             data-testid="sidebar-collapse-btn"
-            class="inline-flex shrink-0 items-center justify-center rounded-md text-text-secondary transition-colors hover:bg-bg-hover hover:text-text-primary cursor-pointer {isPhone
+            class="zavod-sidebar-collapse-btn inline-flex shrink-0 items-center justify-center rounded-md text-text-secondary transition-colors hover:bg-bg-hover hover:text-text-primary cursor-pointer {isPhone
               ? 'h-11 w-11'
               : 'h-7 w-7'}"
           >
@@ -618,6 +610,11 @@
 </aside>
 
 <style>
+  button.zavod-sidebar-collapse-btn:focus-visible {
+    outline: 2px solid var(--zavod-focus-ring);
+    outline-offset: -2px;
+  }
+
   @media (max-height: 500px) {
     .zavod-sidebar-header {
       height: 44px;

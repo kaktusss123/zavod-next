@@ -7,6 +7,7 @@ import type {
   ProjectRef,
   Schemas,
   WorkspaceDiff,
+  WorkspaceView,
 } from "../../../gen/client.js";
 import type { ZavodApi } from "../../../lib/api.js";
 import type { AppStores } from "../../../stores/app.svelte.js";
@@ -832,5 +833,82 @@ describe("Adaptive inspector regressions (1148<->1147, phone, close/reopen, nest
     const preReexpanded = getPatchPre()!;
     expect(preReexpanded.scrollTop).toBe(0);
     expect(preReexpanded.scrollLeft).toBe(0);
+  });
+
+  it("preserves WorkspaceTab scrollTop across remounts, loading scrolls, and session returns without leaking across nodes", async () => {
+    const projects = Array.from({ length: 16 }, (_, idx) =>
+      makeProject(`repo-${idx + 1}`, `/repo/project-${idx + 1}`),
+    );
+    const makeWorkspaceView = (sessionId: string): WorkspaceView => ({
+      sessionDir: `/tmp/${sessionId}`,
+      projects: projects.map((project) => ({
+        project,
+        dirty: false,
+        stagedCount: 0,
+        unstagedCount: 0,
+        untrackedCount: 0,
+      })),
+      sandboxRestartRequired: false,
+    });
+
+    const pendingResolvers: Array<() => void> = [];
+    const inspectWorkspace = vi
+      .fn<ZavodApi["inspectWorkspace"]>()
+      .mockImplementation(
+        (_nodeId, sessionId) =>
+          new Promise<WorkspaceView>((resolve) => {
+            pendingResolvers.push(() => resolve(makeWorkspaceView(sessionId)));
+          }),
+      );
+    const resolveAllPending = async () => {
+      while (pendingResolvers.length > 0) {
+        pendingResolvers.shift()!();
+      }
+      await flushAll();
+    };
+
+    const { stores: app, layout } = await mountShell({ inspectWorkspace }, 1148);
+    openSession(app, "node-A", "shared-id", projects);
+    await flushAll();
+    await resolveAllPending();
+
+    const getList = () =>
+      document.querySelector<HTMLDivElement>('[data-testid="workspace-scroll-list"]')!;
+
+    const pinnedList = getList();
+    pinnedList.scrollTop = 540;
+    pinnedList.dispatchEvent(new Event("scroll"));
+    await flushAll();
+
+    // Unmount at 1147 and fire late detached zero-scroll -> must not erase saved scrollTop.
+    layout.setViewportWidth(1147);
+    await flushAll();
+    pinnedList.scrollTop = 0;
+    pinnedList.dispatchEvent(new Event("scroll"));
+
+    // Reopen at 1147: restores 540, and user scroll during async load (220) survives resolution.
+    layout.openRight();
+    await flushAll();
+    expect(getList().scrollTop).toBe(540);
+    getList().scrollTop = 220;
+    getList().dispatchEvent(new Event("scroll"));
+    await resolveAllPending();
+    expect(getList().scrollTop).toBe(220);
+
+    // Return to 1148 pinned -> keeps 220; same sessionId on node-B starts at 0; return to node-A restores 220.
+    layout.setViewportWidth(1148);
+    await flushAll();
+    await resolveAllPending();
+    expect(getList().scrollTop).toBe(220);
+
+    openSession(app, "node-B", "shared-id", projects);
+    await flushAll();
+    await resolveAllPending();
+    expect(getList().scrollTop).toBe(0);
+
+    openSession(app, "node-A", "shared-id", projects);
+    await flushAll();
+    await resolveAllPending();
+    expect(getList().scrollTop).toBe(220);
   });
 });

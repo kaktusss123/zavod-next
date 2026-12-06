@@ -676,4 +676,86 @@ describe("Sidebar list survival, scroll restoration, and filter focus recovery",
       archiveRects.restore();
     });
   });
+
+  it.each([
+    ["desktop", 1365],
+    ["phone", 390],
+  ] as const)(
+    "steps Escape sequentially through query, status filter, and close without dismissing the sidebar (%s)",
+    async (_label, width) => {
+      const stores = createTestStores();
+      sendSnapshot(stores, "node-local", [
+        makeSummary("node-local", "act-1", { title: "Alpha running", status: "running" }),
+        makeSummary("node-local", "act-2", { title: "Beta idle", status: "idle" }),
+      ]);
+
+      await withMountedApp(stores, width, async ({ layout, root }) => {
+        const searchBtn = q<HTMLButtonElement>(root, "sidebar-search-btn");
+        const getRunningBtn = () =>
+          Array.from(
+            root.querySelectorAll<HTMLButtonElement>('[data-testid="sidebar-status-filters"] button'),
+          ).find((btn) => btn.textContent?.trim() === "Работа")!;
+        const pressEscape = async (target: HTMLElement) => {
+          target.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+          await flushAll();
+        };
+
+        await clickWithFocus(searchBtn);
+        const globalInput = root.querySelector<HTMLInputElement>(
+          '[data-testid="sidebar-filter-bar"] input',
+        )!;
+        await typeInto(globalInput, "Alpha");
+        await clickWithFocus(getRunningBtn());
+        globalInput.focus();
+
+        // 1. Query -> 2. Status filter -> 3. Close bar without closing overlay sidebar.
+        await pressEscape(globalInput);
+        expect(stores.archive.searchQuery).toBe("");
+        expect(stores.archive.statusFilter).toBe("running");
+        expect(document.activeElement).toBe(globalInput);
+
+        await pressEscape(globalInput);
+        expect(stores.archive.statusFilter).toBe("all");
+        expect(document.activeElement).toBe(globalInput);
+
+        await pressEscape(globalInput);
+        expect(root.querySelector('[data-testid="sidebar-filter-bar"]')).toBeNull();
+        expect(document.activeElement).toBe(searchBtn);
+        if (layout.isOverlay) expect(layout.leftOpen).toBe(true);
+
+        // Escape from status filter button clears filter first, then closes bar.
+        await clickWithFocus(searchBtn);
+        const runningBtn = getRunningBtn();
+        await clickWithFocus(runningBtn);
+        await pressEscape(runningBtn);
+        expect(stores.archive.statusFilter).toBe("all");
+        expect(root.querySelector('[data-testid="sidebar-filter-bar"]')).not.toBeNull();
+        expect(document.activeElement).toBe(runningBtn);
+        await pressEscape(runningBtn);
+        expect(root.querySelector('[data-testid="sidebar-filter-bar"]')).toBeNull();
+        expect(document.activeElement).toBe(searchBtn);
+        if (layout.isOverlay) expect(layout.leftOpen).toBe(true);
+
+        // Escape from clear button with only status filter recovers focus to input.
+        await clickWithFocus(searchBtn);
+        await clickWithFocus(getRunningBtn());
+        const clearBtn = q<HTMLButtonElement>(root, "sidebar-filter-clear");
+        clearBtn.focus();
+        await pressEscape(clearBtn);
+        expect(stores.archive.statusFilter).toBe("all");
+        const activeInput = root.querySelector<HTMLInputElement>(
+          '[data-testid="sidebar-filter-bar"] input',
+        )!;
+        expect(document.activeElement).toBe(activeInput);
+
+        // Escape from clear button with only query recovers focus to input.
+        await typeInto(activeInput, "Alpha");
+        const queryClearBtn = q<HTMLButtonElement>(root, "sidebar-filter-clear");
+        queryClearBtn.focus();
+        await pressEscape(queryClearBtn);
+        expect(stores.archive.searchQuery).toBe("");
+        expect(document.activeElement).toBe(activeInput);
+      });
+    },
+  );
 });

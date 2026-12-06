@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { restoreFocusWithoutTooltip } from "../../lib/focus.js";
   import type { SessionStatusFilter } from "../../lib/sessionList.js";
   import Icon from "../ui/Icon.svelte";
 
@@ -32,10 +33,41 @@
     { value: "error", label: "Ошибка" },
     { value: "uncertain", label: "Сверка" },
   ];
+
+  let clearButtonEl = $state<HTMLButtonElement | null>(null);
+
+  function isClearButtonFocused(): boolean {
+    const active = document.activeElement;
+    return (
+      clearButtonEl !== null &&
+      (active === clearButtonEl || clearButtonEl.contains(active))
+    );
+  }
+
+  function handleKeydown(e: KeyboardEvent): void {
+    if (e.key !== "Escape") return;
+    e.preventDefault();
+    e.stopPropagation();
+    if (query) {
+      if (statusFilter === "all" && isClearButtonFocused()) {
+        restoreFocusWithoutTooltip(inputEl);
+      }
+      onQueryChange("");
+    } else if (statusFilter !== "all") {
+      if (isClearButtonFocused()) {
+        restoreFocusWithoutTooltip(inputEl);
+      }
+      onStatusChange("all");
+    } else {
+      onClose();
+    }
+  }
 </script>
 
+<!-- svelte-ignore a11y_no_static_element_interactions -->
 <div
   data-testid="sidebar-filter-bar"
+  onkeydown={handleKeydown}
   class="shrink-0 space-y-1.5 border-b border-border-subtle px-2 py-2"
 >
   <div class="relative">
@@ -51,32 +83,15 @@
       oninput={(e) => onQueryChange(e.currentTarget.value)}
       placeholder="Поиск задач..."
       aria-label="Filter sessions"
-      onkeydown={(e) => {
-        if (e.key === "Escape") {
-          e.preventDefault();
-          e.stopPropagation();
-          if (query) {
-            onQueryChange("");
-          } else {
-            onClose();
-          }
-        }
-      }}
       class="w-full rounded-md border border-border-default bg-bg-field py-1 pr-7 pl-7 text-xs text-text-primary placeholder:text-text-faint focus:border-accent focus:outline-none"
     />
     {#if isFiltering}
       <button
+        bind:this={clearButtonEl}
         type="button"
         data-testid="sidebar-filter-clear"
         aria-label="Очистить фильтр"
         onclick={onClear}
-        onkeydown={(e) => {
-          if (e.key === "Escape") {
-            e.preventDefault();
-            e.stopPropagation();
-            onClear();
-          }
-        }}
         class="absolute top-1/2 right-1.5 inline-flex h-4 w-4 -translate-y-1/2 items-center justify-center rounded text-text-muted hover:bg-bg-hover hover:text-text-primary cursor-pointer"
       >
         <Icon name="x" size={11} />

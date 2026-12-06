@@ -1076,4 +1076,28 @@ describe("InspectorStore addressing, WS authority, bounded cache, and viewer lif
 
     inspector.destroy();
   });
+
+  it("isolates workspace scrollTop by (nodeId, sessionId), clamps invalid values, and cleans up on clearSessions and destroy", () => {
+    const api = createMockApi();
+    const session = new SessionStore(createFakeTransport(), api);
+    const inspector = new InspectorStore(session, api);
+
+    inspector.setWorkspaceScrollTop("node-A", "shared-id", 480);
+    expect(inspector.getWorkspaceScrollTop("node-A", "shared-id")).toBe(480);
+    expect(inspector.getWorkspaceScrollTop("node-B", "shared-id")).toBe(0);
+    expect(inspector.getWorkspaceScrollTop("node-A", "other")).toBe(0);
+    expect(inspector.getWorkspaceScrollTop(null, "shared-id")).toBe(0);
+
+    inspector.setWorkspaceScrollTop("node-B", "shared-id", -25);
+    expect(inspector.getWorkspaceScrollTop("node-B", "shared-id")).toBe(0);
+    inspector.setWorkspaceScrollTop("node-B", "shared-id", Number.NaN);
+    expect(inspector.getWorkspaceScrollTop("node-B", "shared-id")).toBe(0);
+
+    inspector.clearSessions("node-A", ["shared-id"]);
+    expect(inspector.getWorkspaceScrollTop("node-A", "shared-id")).toBe(0);
+
+    inspector.setWorkspaceScrollTop("node-A", "sess-B", 310);
+    inspector.destroy();
+    expect(inspector.getWorkspaceScrollTop("node-A", "sess-B")).toBe(0);
+  });
 });
