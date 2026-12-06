@@ -559,6 +559,115 @@ describe("ShellStore & SessionStore cursor isolation and WS lifecycle", () => {
     });
   });
 
+  it("tracks per-node summary reconciliation independently across reconnect, voluntary subscribe, REST catalog, deltas, tunnel drop, and epoch change", async () => {
+    const transport = createFakeTransport();
+    const listNodes = vi.fn<ZavodApi["listNodes"]>().mockResolvedValue({
+      localNodeId: "mac",
+      nodes: [
+        { nodeId: "mac", name: "Mac", role: "local", state: "online", nodeEpoch: "mac-e1", capabilities: [] },
+        { nodeId: "vm", name: "VM", role: "node", state: "online", nodeEpoch: "vm-e1", capabilities: [] },
+      ],
+    });
+    const shell = new ShellStore(transport, createMockApi({ listNodes }));
+
+    // Initial REST catalog does not mark nodes as reconciled
+    await shell.loadNodes();
+    expect(shell.isNodeSummarySynced("mac")).toBe(false);
+    expect(shell.isNodeSummarySynced("vm")).toBe(false);
+
+    // Snapshots reconcile each node independently
+    shell.handleFrame({
+      type: "shell.snapshot",
+      nodeId: "mac",
+      nodeEpoch: "mac-e1",
+      seq: 10,
+      items: [makeSessionSummary("mac", "mac-1", "Mac Task")],
+    });
+    expect(shell.isNodeSummarySynced("mac")).toBe(true);
+    expect(shell.isNodeSummarySynced("vm")).toBe(false);
+
+    shell.handleFrame({
+      type: "shell.snapshot",
+      nodeId: "vm",
+      nodeEpoch: "vm-e1",
+      seq: 20,
+      items: [makeSessionSummary("vm", "vm-1", "VM Task")],
+    });
+    expect(shell.isNodeSummarySynced("vm")).toBe(true);
+
+    // Voluntary subscribe() on a live socket does NOT reset synced nodes
+    expect(shell.subscribe()).toBe(true);
+    expect(shell.isNodeSummarySynced("mac")).toBe(true);
+    expect(shell.isNodeSummarySynced("vm")).toBe(true);
+
+    // New WS connection resets sync flags while keeping cached items & cursors
+    shell.handleConnectionOpen();
+    expect(shell.isNodeSummarySynced("mac")).toBe(false);
+    expect(shell.isNodeSummarySynced("vm")).toBe(false);
+    expect(shell.sessionsByNode["vm"]).toHaveLength(1);
+    expect(shell.shellCursor["vm"]).toEqual({ nodeEpoch: "vm-e1", seq: 20 });
+
+    // Local snapshot reconciles only mac; REST catalog, node.status online, and stray delta do not reconcile vm
+    shell.handleFrame({
+      type: "shell.snapshot",
+      nodeId: "mac",
+      nodeEpoch: "mac-e1",
+      seq: 11,
+      items: [makeSessionSummary("mac", "mac-1", "Mac Task")],
+    });
+    await shell.loadNodes();
+    shell.handleFrame({
+      type: "node.status",
+      nodeId: "vm",
+      state: "online",
+      nodeEpoch: "vm-e1",
+    });
+    shell.handleFrame({
+      type: "shell.delta",
+      nodeId: "vm",
+      nodeEpoch: "vm-e1",
+      seq: 21,
+      upserts: [makeSessionSummary("vm", "vm-2", "Stray Delta Task")],
+      removedIds: [],
+    });
+    expect(shell.isNodeSummarySynced("mac")).toBe(true);
+    expect(shell.isNodeSummarySynced("vm")).toBe(false);
+    expect(shell.sessionsByNode["vm"].map((s) => s.id)).toEqual(["vm-1"]);
+    expect(shell.shellCursor["vm"].seq).toBe(20);
+
+    // VM snapshot restores vm
+    shell.handleFrame({
+      type: "shell.snapshot",
+      nodeId: "vm",
+      nodeEpoch: "vm-e1",
+      seq: 22,
+      items: [makeSessionSummary("vm", "vm-1", "VM Task Fresh")],
+    });
+    expect(shell.isNodeSummarySynced("vm")).toBe(true);
+
+    // Tunnel drop + node.status online before snapshot invalidates ONLY vm
+    shell.handleFrame({ type: "node.status", nodeId: "vm", state: "offline", nodeEpoch: "vm-e1" });
+    expect(shell.isNodeSummarySynced("vm")).toBe(false);
+    expect(shell.isNodeSummarySynced("mac")).toBe(true);
+    shell.handleFrame({ type: "node.status", nodeId: "vm", state: "online", nodeEpoch: "vm-e1" });
+    expect(shell.isNodeSummarySynced("vm")).toBe(false);
+    expect(shell.isNodeSummarySynced("mac")).toBe(true);
+
+    shell.handleFrame({
+      type: "shell.snapshot",
+      nodeId: "vm",
+      nodeEpoch: "vm-e1",
+      seq: 23,
+      items: [makeSessionSummary("vm", "vm-1", "VM Task Recovered")],
+    });
+    expect(shell.isNodeSummarySynced("vm")).toBe(true);
+
+    // Epoch change on online node invalidates ONLY that node until new epoch snapshot
+    shell.handleFrame({ type: "node.status", nodeId: "vm", state: "online", nodeEpoch: "vm-e2" });
+    expect(shell.isNodeSummarySynced("vm")).toBe(false);
+    expect(shell.isNodeSummarySynced("mac")).toBe(true);
+  });
+
   it("session.resync_required(reason='node_reconnected') resubscribes active session automatically without reload", () => {
     const transport = createFakeTransport();
     let seqId = 0;

@@ -12,6 +12,19 @@ export type SessionStatusFilter = "all" | Schemas["SessionStatus"] | "uncertain"
 
 export type SessionTone = "attention" | "error" | "running" | "result" | "calm";
 
+export type NodeSummaryFreshness = "fresh" | "awaiting_sync" | "offline";
+
+export function getNodeSummaryFreshness(opts: {
+  readonly wsConnected: boolean;
+  readonly nodeOnline: boolean;
+  readonly summarySynced: boolean;
+}): NodeSummaryFreshness {
+  if (!opts.wsConnected || !opts.nodeOnline) {
+    return "offline";
+  }
+  return opts.summarySynced ? "fresh" : "awaiting_sync";
+}
+
 export interface ProjectSummaryView {
   readonly text: string | null;
   readonly known: boolean;
@@ -48,6 +61,7 @@ export interface NodeSignalCounts {
 export interface SidebarSignalSummary extends NodeSignalCounts {
   readonly byNode: Readonly<Record<string, NodeSignalCounts>>;
   readonly offlineNodeCount: number;
+  readonly awaitingSyncNodeCount: number;
   readonly wsDisconnected: boolean;
 }
 
@@ -84,12 +98,15 @@ export function classifySessionTone(item: SessionSummary): SessionTone {
 
 export function describeSessionState(
   item: SessionSummary,
-  stale: boolean,
+  freshness: NodeSummaryFreshness,
 ): string {
   const parts: string[] = [];
-  if (stale) {
+  if (freshness === "offline") {
     parts.push("Нет связи");
+  } else if (freshness === "awaiting_sync") {
+    parts.push("Ожидание сверки");
   }
+  const stale = freshness !== "fresh";
   const tone = classifySessionTone(item);
   switch (tone) {
     case "attention":
@@ -242,16 +259,16 @@ export function computeActivityBars(
   openSessionStreams: readonly Stream[] | null,
   stale: boolean,
 ): ActivityBarsView {
+  if (stale) {
+    return { kind: "none" };
+  }
+
   if (item.status === "error") {
     return {
       kind: "error",
       count: 1,
       label: "Ошибка исполнения",
     };
-  }
-
-  if (stale) {
-    return { kind: "none" };
   }
 
   const runningRoot = item.status === "running" || item.status === "stopping";
@@ -333,11 +350,18 @@ export function filterArchiveItems(
   );
 }
 
+/**
+ * Aggregates sidebar signal counters per node and across all nodes.
+ * Live colored signals are counted only when WS is connected, the node is
+ * online, and a fresh `shell.snapshot` has reconciled that node.
+ */
 export function computeSidebarSignals(
   nodes: readonly NodeInfo[],
   sessionsByNode: Readonly<Record<string, readonly SessionSummary[]>>,
   wsStatus: WSConnectionStatus,
+  nodeSummarySynced: Readonly<Record<string, boolean>>,
 ): SidebarSignalSummary {
+  const wsConnected = wsStatus === "connected";
   const byNode: Record<string, NodeSignalCounts> = {};
   let waiting = 0;
   let running = 0;
@@ -347,11 +371,22 @@ export function computeSidebarSignals(
   let active = 0;
   let archived = 0;
   let offlineNodeCount = 0;
+  let awaitingSyncNodeCount = 0;
 
   for (const node of nodes) {
-    if (node.state === "offline") {
+    const nodeOnline = node.state === "online";
+    if (!nodeOnline) {
       offlineNodeCount += 1;
     }
+    const freshness = getNodeSummaryFreshness({
+      wsConnected,
+      nodeOnline,
+      summarySynced: Boolean(nodeSummarySynced[node.nodeId]),
+    });
+    if (freshness === "awaiting_sync") {
+      awaitingSyncNodeCount += 1;
+    }
+    const liveSignals = freshness === "fresh";
     const items = sessionsByNode[node.nodeId] ?? [];
     let nWaiting = 0;
     let nRunning = 0;
@@ -367,6 +402,9 @@ export function computeSidebarSignals(
         continue;
       }
       nActive += 1;
+      if (!liveSignals) {
+        continue;
+      }
       if (item.hasUncertain) nUncertain += 1;
       const tone = classifySessionTone(item);
       if (tone === "attention") nWaiting += 1;
@@ -403,7 +441,8 @@ export function computeSidebarSignals(
     active,
     archived,
     offlineNodeCount,
-    wsDisconnected: wsStatus !== "connected",
+    awaitingSyncNodeCount,
+    wsDisconnected: !wsConnected,
   };
 }
 

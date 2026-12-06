@@ -317,7 +317,13 @@
       app.shell.nodeList,
       app.shell.sessionsByNode,
       app.ws.status,
+      app.shell.nodeSummarySynced,
     ),
+  );
+  const activeNodeSummarySynced = $derived(
+    app.session.activeNodeId
+      ? app.shell.isNodeSummarySynced(app.session.activeNodeId)
+      : false,
   );
   const archiveConfirmInvalidation = $derived(
     app.archive.getPendingConfirmInvalidation(),
@@ -428,6 +434,7 @@
       summary={activeSessionSummary}
       signals={sidebarSignals}
       wsConnected={app.ws.status === "connected"}
+      summarySynced={activeNodeSummarySynced}
       openGeneration={app.session.openGeneration}
       node={activeNode}
       writeEnabled={sessionWritable}

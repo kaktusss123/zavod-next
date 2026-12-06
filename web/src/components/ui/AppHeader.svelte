@@ -21,6 +21,7 @@
     summary?: SessionSummary;
     signals: SidebarSignalSummary;
     wsConnected: boolean;
+    summarySynced: boolean;
     openGeneration: number;
     node?: NodeInfo;
     writeEnabled: boolean;
@@ -40,6 +41,7 @@
     summary,
     signals,
     wsConnected,
+    summarySynced,
     openGeneration,
     node,
     writeEnabled,
@@ -65,6 +67,9 @@
       parts.push("Нет связи с сервером");
     } else if (signals.offlineNodeCount > 0) {
       parts.push(`Узлов без связи: ${signals.offlineNodeCount}`);
+    }
+    if (!signals.wsDisconnected && signals.awaitingSyncNodeCount > 0) {
+      parts.push(`Ожидают сверки: ${signals.awaitingSyncNodeCount}`);
     }
     return parts.length > 0 ? parts.join(" · ") : undefined;
   });
@@ -182,6 +187,7 @@
             {archive}
             {summary}
             {wsConnected}
+            {summarySynced}
             {node}
             {writeEnabled}
             {capabilities}

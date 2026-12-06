@@ -69,7 +69,12 @@
 
   const wsConnected = $derived(ws.status === "connected");
   const signals = $derived(
-    computeSidebarSignals(shell.nodeList, shell.sessionsByNode, ws.status),
+    computeSidebarSignals(
+      shell.nodeList,
+      shell.sessionsByNode,
+      ws.status,
+      shell.nodeSummarySynced,
+    ),
   );
 
   // Reset node filter to "all" if the previously selected node disappeared.
@@ -195,7 +200,13 @@
 
   let staleNowMs = $state(Date.now());
   $effect(() => {
-    if (wsConnected && signals.offlineNodeCount === 0) return;
+    if (
+      wsConnected &&
+      signals.offlineNodeCount === 0 &&
+      signals.awaitingSyncNodeCount === 0
+    ) {
+      return;
+    }
     staleNowMs = Date.now();
     const timer = setInterval(() => {
       staleNowMs = Date.now();
@@ -448,6 +459,7 @@
       {isPhone}
       shellCursor={shell.shellCursor}
       nodeLastSyncedAt={shell.nodeLastSyncedAt}
+      nodeSummarySynced={shell.nodeSummarySynced}
       nowMs={staleNowMs}
       onSelectNode={(nodeId) => (archive.selectedNodeFilter = nodeId)}
       onToggleOpen={(next) =>
@@ -508,6 +520,7 @@
             {openSessionStreams}
             {openSessionProjects}
             nodeLastSyncedAt={shell.nodeLastSyncedAt}
+            nodeSummarySynced={shell.nodeSummarySynced}
             nowMs={staleNowMs}
             {wsConnected}
             {isPhone}
@@ -531,6 +544,7 @@
                 {openSessionStreams}
                 {openSessionProjects}
                 nodeLastSyncedAt={shell.nodeLastSyncedAt}
+                nodeSummarySynced={shell.nodeSummarySynced}
                 nowMs={staleNowMs}
                 {wsConnected}
                 {isPhone}
@@ -556,6 +570,7 @@
           {openSessionStreams}
           {openSessionProjects}
           nodeLastSyncedAt={shell.nodeLastSyncedAt}
+          nodeSummarySynced={shell.nodeSummarySynced}
           nowMs={staleNowMs}
           {wsConnected}
           {isPhone}
@@ -603,6 +618,7 @@
       {openSessionStreams}
       {openSessionProjects}
       nodeLastSyncedAt={shell.nodeLastSyncedAt}
+      nodeSummarySynced={shell.nodeSummarySynced}
       nowMs={staleNowMs}
       {wsConnected}
       {isPhone}

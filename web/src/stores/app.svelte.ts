@@ -39,6 +39,7 @@ export function createAppStores(options?: {
   });
 
   const offConnect = ws.onConnect(() => {
+    shell.handleConnectionOpen();
     void shell.loadNodes();
     shell.subscribe();
     if (session.activeNodeId && session.activeSessionId) {

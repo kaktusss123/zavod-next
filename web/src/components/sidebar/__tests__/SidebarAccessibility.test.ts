@@ -1,9 +1,55 @@
 import { mount, unmount } from "svelte";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import App from "../../../App.svelte";
-import type { NodeInfo, SessionSummary } from "../../../gen/client.js";
+import type {
+  NodeInfo,
+  SessionSummary,
+  WSServerFrame,
+} from "../../../gen/client.js";
+import { createAppStores } from "../../../stores/app.svelte.js";
 import { LayoutStore } from "../../../stores/layout.svelte.js";
-import { createTestStores, flushAll } from "../../__tests__/shellFixtures.js";
+import {
+  activateSession,
+  createMockApi,
+  createTestStores,
+  flushAll,
+} from "../../__tests__/shellFixtures.js";
+
+class FakeWebSocket {
+  static instances: FakeWebSocket[] = [];
+  readyState = 0;
+  sent: string[] = [];
+  onopen: ((ev: Event) => void) | null = null;
+  onmessage: ((ev: MessageEvent) => void) | null = null;
+  onerror: ((ev: Event) => void) | null = null;
+  onclose: ((ev: CloseEvent) => void) | null = null;
+
+  constructor(_url: string) {
+    FakeWebSocket.instances.push(this);
+  }
+
+  send(data: string): void {
+    this.sent.push(data);
+  }
+
+  close(): void {
+    this.readyState = 3;
+  }
+
+  emitOpen(): void {
+    this.readyState = 1;
+    this.onopen?.(new Event("open"));
+  }
+
+  emitMessage(frame: WSServerFrame): void {
+    this.onmessage?.(new MessageEvent("message", { data: JSON.stringify(frame) }));
+  }
+
+  emitClose(): void {
+    this.readyState = 3;
+    this.onclose?.(new CloseEvent("close"));
+  }
+}
 
 function makeRemoteNode(
   index: number,
@@ -51,6 +97,8 @@ describe("Sidebar compact-height accessibility, node switcher keyboard/focus, an
 
   afterEach(() => {
     host.remove();
+    FakeWebSocket.instances = [];
+    vi.useRealTimers();
     vi.restoreAllMocks();
   });
 
@@ -385,6 +433,362 @@ describe("Sidebar compact-height accessibility, node switcher keyboard/focus, an
       ).not.toBeNull();
     } finally {
       unmount(component);
+    }
+  });
+
+  it("drops stale colored signals for offline nodes and WS disconnects across node switcher and phone toggle, keeping cards, filter, errors, and recovery intact", async () => {
+    const stores = createTestStores();
+    stores.shell.nodes["node-vm"] = {
+      nodeId: "node-vm",
+      name: "Домашняя VM",
+      role: "node",
+      state: "online",
+      nodeEpoch: "epoch-vm",
+      capabilities: [],
+    };
+    const localItems = [
+      makeSummary("node-local", "mac-run-1", { status: "running" }),
+      makeSummary("node-local", "mac-run-2", { status: "running" }),
+      makeSummary("node-local", "mac-err", { status: "error" }),
+      makeSummary("node-local", "mac-arch", { archivedAt: "2026-12-05T10:00:00Z" }),
+    ];
+    const vmItems = [
+      makeSummary("node-vm", "vm-wait", { status: "waiting_input", pendingDialogsCount: 1 }),
+      makeSummary("node-vm", "vm-run", { status: "running" }),
+      makeSummary("node-vm", "vm-res-1", { result: { turnId: "t-1", status: "completed", text: "Done 1" } }),
+      makeSummary("node-vm", "vm-res-2", { result: { turnId: "t-2", status: "completed", text: "Done 2" } }),
+      makeSummary("node-vm", "vm-arch", { archivedAt: "2026-12-05T11:00:00Z" }),
+    ];
+    stores.shell.handleFrame({
+      type: "shell.snapshot",
+      nodeId: "node-local",
+      nodeEpoch: "epoch-1",
+      seq: 1,
+      items: localItems,
+    });
+    stores.shell.handleFrame({
+      type: "shell.snapshot",
+      nodeId: "node-vm",
+      nodeEpoch: "epoch-vm",
+      seq: 1,
+      items: vmItems,
+    });
+
+    const layout = new LayoutStore({ viewportWidth: 1365, storage: null });
+    const component = mount(App, { target: host, props: { stores, layout, autoStart: false } });
+
+    try {
+      await flushAll();
+      const counters = () => host.querySelector<HTMLElement>('[data-testid="node-switcher-counters"]')!;
+      const cardCount = () =>
+        host.querySelectorAll('[data-testid="sidebar-main-list"] [data-session-select-btn="true"]').length;
+
+      // Both online & reconciled: collapsed "Все узлы" exposes counts and unambiguous sr-only labels
+      expect(counters().querySelector('[data-signal="waiting"]')?.textContent?.trim()).toBe("1");
+      expect(counters().querySelector('[data-signal="error"]')?.textContent?.trim()).toBe("1");
+      expect(counters().querySelector('[data-signal="result"]')?.textContent?.trim()).toBe("2");
+      expect(counters().querySelector('[data-signal="running"]')?.textContent?.trim()).toBe("3");
+      const collapsedSrTexts = Array.from(counters().querySelectorAll(".sr-only")).map((el) =>
+        el.textContent?.trim(),
+      );
+      expect(collapsedSrTexts).toEqual([
+        "Ждут ответа: 1",
+        "Ошибки: 1",
+        "Есть результат: 2",
+        "В работе: 3",
+      ]);
+
+      host.querySelector<HTMLButtonElement>('[data-testid="node-switcher-toggle"]')!.click();
+      await flushAll();
+      const localOpt = host.querySelector<HTMLButtonElement>('[data-testid="node-option-node-local"]')!;
+      const vmOpt = host.querySelector<HTMLButtonElement>('[data-testid="node-option-node-vm"]')!;
+      expect(localOpt.querySelector('[data-signal="error"]')?.textContent).toContain("Ошибки: 1");
+      expect(localOpt.querySelector('[data-signal="running"]')?.textContent).toContain("В работе: 2");
+      expect(vmOpt.querySelector('[data-signal="waiting"]')?.textContent).toContain("Ждут ответа: 1");
+      expect(vmOpt.querySelector('[data-signal="result"]')?.textContent).toContain("Есть результат: 2");
+      expect(vmOpt.querySelector('[data-signal="running"]')?.textContent).toContain("В работе: 1");
+      expect(host.querySelector('[data-testid="node-option-all"]')?.textContent).toContain("7");
+
+      // VM goes offline: cards and archive stay, collapsed switcher leaves only online Mac signals
+      stores.shell.handleFrame({
+        type: "node.status",
+        nodeId: "node-vm",
+        state: "offline",
+        nodeEpoch: "epoch-vm",
+      });
+      await flushAll();
+
+      expect(cardCount()).toBe(7);
+      expect(host.querySelector('[data-testid="archive-group-toggle"]')?.textContent).toContain("2");
+      expect(counters().querySelector('[data-signal="waiting"]')).toBeNull();
+      expect(counters().querySelector('[data-signal="result"]')).toBeNull();
+      expect(counters().querySelector('[data-signal="error"]')?.textContent?.trim()).toBe("1");
+      expect(counters().querySelector('[data-signal="running"]')?.textContent?.trim()).toBe("2");
+      expect(host.querySelector('[data-testid="node-option-node-vm"]')?.textContent).toContain("нет связи");
+
+      // Selecting offline VM keeps filter & greyed cards without showing stale counters
+      host.querySelector<HTMLButtonElement>('[data-testid="node-option-node-vm"]')!.click();
+      await flushAll();
+      expect(stores.archive.selectedNodeFilter).toBe("node-vm");
+      expect(counters().querySelectorAll("[data-signal]").length).toBe(0);
+      expect(cardCount()).toBe(4);
+
+      // Phone closed sidebar: offline VM's stale waiting is suppressed, online Mac error + offline icon remain
+      layout.setViewportWidth(390);
+      await flushAll();
+      expect(host.querySelector('[data-testid="sidebar-signal-waiting"]')).toBeNull();
+      expect(host.querySelector('[data-testid="sidebar-signal-error"]')?.textContent?.trim()).toBe("1");
+      expect(host.querySelector('[data-testid="sidebar-signal-offline"]')).not.toBeNull();
+
+      // WS disconnect suppresses all live signals everywhere while keeping offline sign and filter
+      stores.ws.status = "disconnected";
+      await flushAll();
+      expect(host.querySelector('[data-testid="sidebar-signal-error"]')).toBeNull();
+      expect(host.querySelector('[data-testid="sidebar-signal-offline"]')).not.toBeNull();
+      expect(stores.archive.selectedNodeFilter).toBe("node-vm");
+
+      // Recovery: WS reconnects and VM receives fresh snapshot -> waiting signal returns on phone & switcher
+      stores.ws.status = "connected";
+      stores.shell.handleFrame({
+        type: "shell.snapshot",
+        nodeId: "node-local",
+        nodeEpoch: "epoch-1",
+        seq: 2,
+        items: localItems,
+      });
+      stores.shell.handleFrame({
+        type: "shell.snapshot",
+        nodeId: "node-vm",
+        nodeEpoch: "epoch-vm",
+        seq: 2,
+        items: vmItems,
+      });
+      await flushAll();
+      expect(host.querySelector('[data-testid="sidebar-signal-waiting"]')?.textContent?.trim()).toBe("1");
+      expect(host.querySelector('[data-testid="sidebar-signal-offline"]')).toBeNull();
+    } finally {
+      unmount(component);
+    }
+  });
+
+  it("suppresses stale remote signals, activity bars, and archive actions after WS reconnect or single-node tunnel recovery until shell.snapshot arrives", async () => {
+    const localNode: NodeInfo = {
+      nodeId: "node-local",
+      name: "work-mac",
+      role: "local",
+      state: "online",
+      nodeEpoch: "epoch-local-1",
+      capabilities: [],
+    };
+    const vmNode: NodeInfo = {
+      nodeId: "node-vm",
+      name: "Домашняя VM",
+      role: "node",
+      state: "online",
+      nodeEpoch: "epoch-vm-1",
+      capabilities: [],
+    };
+    const api = createMockApi({
+      listNodes: vi.fn().mockResolvedValue({
+        localNodeId: "node-local",
+        nodes: [localNode, vmNode],
+      }),
+    });
+    const stores = createAppStores({
+      api,
+      wsOptions: {
+        url: "ws://localhost/api/ws",
+        WebSocketImpl: FakeWebSocket as unknown as typeof WebSocket,
+        baseDelayMs: 50,
+        maxDelayMs: 50,
+        jitterRatio: 0,
+      },
+    });
+    activateSession(stores, [], { id: "local-open", title: "Local conversation" });
+
+    const localItems = [
+      makeSummary("node-local", "local-open", {
+        title: "Local conversation",
+        status: "idle",
+        archive: { revision: 2, requiresConfirmation: false },
+      }),
+      makeSummary("node-local", "local-err", {
+        title: "Local failure",
+        status: "error",
+        archive: { revision: 3, requiresConfirmation: false },
+      }),
+    ];
+    const vmItems = [
+      makeSummary("node-vm", "vm-wait", {
+        title: "Remote permission request",
+        status: "waiting_input",
+        pendingDialogsCount: 1,
+        archive: { revision: 5, requiresConfirmation: false, blockedBy: "dialog" },
+      }),
+      makeSummary("node-vm", "vm-run", {
+        title: "Remote running turn",
+        status: "running",
+        archive: { revision: 6, requiresConfirmation: false, blockedBy: "running" },
+      }),
+      makeSummary("node-vm", "vm-idle", {
+        title: "Remote archiveable",
+        status: "idle",
+        archive: { revision: 7, requiresConfirmation: false },
+      }),
+    ];
+
+    const layout = new LayoutStore({ viewportWidth: 390, storage: null });
+    const component = mount(App, { target: host, props: { stores, layout, autoStart: false } });
+
+    try {
+      stores.ws.connect();
+      const sock1 = FakeWebSocket.instances[0];
+      sock1.emitOpen();
+      await flushAll();
+
+      sock1.emitMessage({
+        type: "shell.snapshot",
+        nodeId: "node-local",
+        nodeEpoch: "epoch-local-1",
+        seq: 10,
+        items: localItems,
+      });
+      sock1.emitMessage({
+        type: "shell.snapshot",
+        nodeId: "node-vm",
+        nodeEpoch: "epoch-vm-1",
+        seq: 20,
+        items: vmItems,
+      });
+      await flushAll();
+
+      // Baseline on phone: remote waiting amber counter is visible
+      expect(host.querySelector('[data-testid="sidebar-signal-waiting"]')?.textContent?.trim()).toBe("1");
+      expect(host.querySelector('[data-testid="sidebar-signal-offline"]')).toBeNull();
+
+      // Close browser WS -> reconnecting suppresses live signals and shows offline sign
+      sock1.emitClose();
+      await flushAll();
+      expect(host.querySelector('[data-testid="sidebar-signal-waiting"]')).toBeNull();
+      expect(host.querySelector('[data-testid="sidebar-signal-offline"]')).not.toBeNull();
+
+      // Reconnect opens sock2; delay ONLY node-vm's shell.snapshot while REST, local snapshot, node.status online, and a stray delta arrive
+      await new Promise((resolve) => setTimeout(resolve, 60));
+      const sock2 = FakeWebSocket.instances[1];
+      expect(sock2).toBeDefined();
+      sock2.emitOpen();
+      await flushAll();
+
+      sock2.emitMessage({
+        type: "shell.snapshot",
+        nodeId: "node-local",
+        nodeEpoch: "epoch-local-1",
+        seq: 11,
+        items: localItems,
+      });
+      sock2.emitMessage({
+        type: "node.status",
+        nodeId: "node-vm",
+        state: "online",
+        nodeEpoch: "epoch-vm-1",
+      });
+      sock2.emitMessage({
+        type: "shell.delta",
+        nodeId: "node-vm",
+        nodeEpoch: "epoch-vm-1",
+        seq: 21,
+        upserts: [vmItems[0]],
+        removedIds: [],
+      });
+      await flushAll();
+
+      // Phone toggle: no stale amber counter from node-vm, no false offline badge, local error signal works independently
+      expect(host.querySelector('[data-testid="sidebar-signal-waiting"]')).toBeNull();
+      expect(host.querySelector('[data-testid="sidebar-signal-error"]')?.textContent?.trim()).toBe("1");
+      expect(host.querySelector('[data-testid="sidebar-signal-offline"]')).toBeNull();
+
+      // Voluntary subscribe() on live socket does not reset already-reconciled node-local
+      expect(stores.shell.subscribe()).toBe(true);
+      await flushAll();
+      expect(host.querySelector('[data-testid="sidebar-signal-error"]')?.textContent?.trim()).toBe("1");
+
+      // Open drawer: VM cards stay accessible with awaiting-sync marker (not offline), no activity bars, archive disabled on VM only
+      host.querySelector<HTMLButtonElement>('[data-testid="sidebar-open-btn"]')!.click();
+      await flushAll();
+      const drawer = document.body.querySelector<HTMLElement>('[data-testid="left-drawer"]')!;
+
+      const vmWaitCard = drawer.querySelector<HTMLElement>('[data-testid="session-card-node-vm-vm-wait"]')!;
+      const vmRunCard = drawer.querySelector<HTMLElement>('[data-testid="session-card-node-vm-vm-run"]')!;
+      const vmArchiveBtn = drawer.querySelector<HTMLButtonElement>('[data-testid="session-archive-btn-node-vm-vm-idle"]')!;
+      const localArchiveBtn = drawer.querySelector<HTMLButtonElement>('[data-testid="session-archive-btn-node-local-local-open"]')!;
+
+      expect(vmWaitCard.dataset.stale).toBe("true");
+      expect(vmWaitCard.dataset.freshness).toBe("awaiting_sync");
+      expect(vmWaitCard.querySelector('[data-testid="card-awaiting-sync"]')?.textContent).toContain("Сверка");
+      expect(vmWaitCard.textContent).not.toContain("Нет связи");
+      expect(vmRunCard.querySelector('[data-testid="card-activity-bars"]')).toBeNull();
+      expect(vmArchiveBtn.disabled).toBe(true);
+      expect(localArchiveBtn.disabled).toBe(false);
+
+      drawer.querySelector<HTMLButtonElement>('[data-testid="node-switcher-toggle"]')!.click();
+      await flushAll();
+      const vmOption = drawer.querySelector<HTMLElement>('[data-testid="node-option-node-vm"]')!;
+      expect(vmOption.querySelector('[data-testid="node-option-awaiting-sync-node-vm"]')?.textContent).toContain("сверка");
+      expect(vmOption.textContent).not.toContain("нет связи");
+
+      // Delayed shell.snapshot for node-vm arrives -> signals, bars, and archive action return
+      sock2.emitMessage({
+        type: "shell.snapshot",
+        nodeId: "node-vm",
+        nodeEpoch: "epoch-vm-1",
+        seq: 22,
+        items: vmItems,
+      });
+      await flushAll();
+
+      expect(vmWaitCard.dataset.stale).toBe("false");
+      expect(vmWaitCard.dataset.freshness).toBe("fresh");
+      expect(vmRunCard.querySelector('[data-testid="card-activity-bars"]')).not.toBeNull();
+      expect(vmArchiveBtn.disabled).toBe(false);
+      expect(host.querySelector('[data-testid="sidebar-signal-waiting"]')?.textContent?.trim()).toBe("1");
+
+      // Single-node tunnel drop -> node.status online before snapshot keeps ONLY node-vm awaiting sync
+      sock2.emitMessage({
+        type: "node.status",
+        nodeId: "node-vm",
+        state: "offline",
+        nodeEpoch: "epoch-vm-1",
+      });
+      sock2.emitMessage({
+        type: "node.status",
+        nodeId: "node-vm",
+        state: "online",
+        nodeEpoch: "epoch-vm-2",
+      });
+      await flushAll();
+
+      expect(vmWaitCard.dataset.freshness).toBe("awaiting_sync");
+      expect(vmArchiveBtn.disabled).toBe(true);
+      expect(localArchiveBtn.disabled).toBe(false);
+      expect(host.querySelector('[data-testid="sidebar-signal-waiting"]')).toBeNull();
+      expect(host.querySelector('[data-testid="sidebar-signal-error"]')?.textContent?.trim()).toBe("1");
+      expect(host.querySelector('[data-testid="sidebar-signal-offline"]')).toBeNull();
+
+      // Snapshot for node-vm on new epoch reconciles it cleanly
+      sock2.emitMessage({
+        type: "shell.snapshot",
+        nodeId: "node-vm",
+        nodeEpoch: "epoch-vm-2",
+        seq: 1,
+        items: vmItems,
+      });
+      await flushAll();
+      expect(vmWaitCard.dataset.freshness).toBe("fresh");
+      expect(vmArchiveBtn.disabled).toBe(false);
+      expect(host.querySelector('[data-testid="sidebar-signal-waiting"]')?.textContent?.trim()).toBe("1");
+    } finally {
+      unmount(component);
+      stores.destroy();
     }
   });
 });

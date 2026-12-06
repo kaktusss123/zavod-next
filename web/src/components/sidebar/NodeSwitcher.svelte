@@ -22,6 +22,7 @@
     isPhone?: boolean;
     shellCursor?: Readonly<Record<string, NodeCursor>>;
     nodeLastSyncedAt?: Readonly<Record<string, number>>;
+    nodeSummarySynced?: Readonly<Record<string, boolean>>;
     nowMs?: number;
     onSelectNode: (nodeId: string) => void;
     onToggleOpen: (next?: boolean) => void;
@@ -37,6 +38,7 @@
     isPhone = false,
     shellCursor = {},
     nodeLastSyncedAt = {},
+    nodeSummarySynced = {},
     nowMs = Date.now(),
     onSelectNode,
     onToggleOpen,
@@ -177,6 +179,13 @@
           </span>
           {#if selectedNode?.state === "offline"}
             <span class="shrink-0 text-[10px] text-status-warning">нет связи</span>
+          {:else if selectedNode && !signals.wsDisconnected && !nodeSummarySynced[selectedNode.nodeId]}
+            <span
+              data-testid="node-switcher-awaiting-sync"
+              class="shrink-0 text-[10px] text-text-muted"
+            >
+              сверка...
+            </span>
           {/if}
         </span>
 
@@ -186,33 +195,33 @@
         >
           {#if selectedCounts.waiting > 0}
             <Tooltip text="Ждут ответа: {selectedCounts.waiting}" placement="bottom">
-              <span class="inline-flex items-center gap-1">
-                <span class="h-1.5 w-1.5 rounded-full bg-status-waiting"></span>
-                <span>{selectedCounts.waiting}</span>
+              <span data-signal="waiting" class="inline-flex items-center gap-1">
+                <span aria-hidden="true" class="h-1.5 w-1.5 rounded-full bg-status-waiting"></span>
+                <span aria-hidden="true">{selectedCounts.waiting}</span>
               </span>
             </Tooltip>
           {/if}
           {#if selectedCounts.error > 0}
             <Tooltip text="Ошибки: {selectedCounts.error}" placement="bottom">
-              <span class="inline-flex items-center gap-1">
-                <span class="h-1.5 w-1.5 rounded-full bg-status-danger"></span>
-                <span>{selectedCounts.error}</span>
+              <span data-signal="error" class="inline-flex items-center gap-1">
+                <span aria-hidden="true" class="h-1.5 w-1.5 rounded-full bg-status-danger"></span>
+                <span aria-hidden="true">{selectedCounts.error}</span>
               </span>
             </Tooltip>
           {/if}
           {#if selectedCounts.result > 0}
             <Tooltip text="Есть результат: {selectedCounts.result}" placement="bottom">
-              <span class="inline-flex items-center gap-1">
-                <span class="h-1.5 w-1.5 rounded-full bg-accent"></span>
-                <span>{selectedCounts.result}</span>
+              <span data-signal="result" class="inline-flex items-center gap-1">
+                <span aria-hidden="true" class="h-1.5 w-1.5 rounded-full bg-accent"></span>
+                <span aria-hidden="true">{selectedCounts.result}</span>
               </span>
             </Tooltip>
           {/if}
           {#if selectedCounts.running > 0}
             <Tooltip text="В работе: {selectedCounts.running}" placement="bottom">
-              <span class="inline-flex items-center gap-1">
-                <span class="h-1.5 w-1.5 rounded-full bg-status-running"></span>
-                <span>{selectedCounts.running}</span>
+              <span data-signal="running" class="inline-flex items-center gap-1">
+                <span aria-hidden="true" class="h-1.5 w-1.5 rounded-full bg-status-running"></span>
+                <span aria-hidden="true">{selectedCounts.running}</span>
               </span>
             </Tooltip>
           {/if}
@@ -299,26 +308,55 @@
                 <span class="flex shrink-0 items-center gap-1.5 text-[11px] tabular-nums">
                   {#if node.state === "offline"}
                     <span class="text-[10px] text-status-warning">нет связи</span>
+                  {:else if !signals.wsDisconnected && !nodeSummarySynced[node.nodeId]}
+                    <span
+                      data-testid="node-option-awaiting-sync-{node.nodeId}"
+                      class="text-[10px] text-text-muted"
+                    >
+                      сверка...
+                    </span>
                   {:else if counts}
                     {#if counts.waiting > 0}
-                      <span class="inline-flex items-center gap-0.5 text-status-waiting">
-                        <span class="h-1.5 w-1.5 rounded-full bg-status-waiting"></span>
-                        {counts.waiting}
+                      <span
+                        data-signal="waiting"
+                        class="inline-flex items-center gap-0.5 text-status-waiting"
+                      >
+                        <span aria-hidden="true" class="h-1.5 w-1.5 rounded-full bg-status-waiting"></span>
+                        <span class="sr-only">Ждут ответа: {counts.waiting}</span>
+                        <span aria-hidden="true">{counts.waiting}</span>
                       </span>
                     {/if}
-                    {#if counts.running > 0}
-                      <span class="inline-flex items-center gap-0.5 text-status-running">
-                        <span class="h-1.5 w-1.5 rounded-full bg-status-running"></span>
-                        {counts.running}
+                    {#if counts.error > 0}
+                      <span
+                        data-signal="error"
+                        class="inline-flex items-center gap-0.5 text-status-danger"
+                      >
+                        <span aria-hidden="true" class="h-1.5 w-1.5 rounded-full bg-status-danger"></span>
+                        <span class="sr-only">Ошибки: {counts.error}</span>
+                        <span aria-hidden="true">{counts.error}</span>
                       </span>
                     {/if}
                     {#if counts.result > 0}
-                      <span class="inline-flex items-center gap-0.5 text-accent">
-                        <span class="h-1.5 w-1.5 rounded-full bg-accent"></span>
-                        {counts.result}
+                      <span
+                        data-signal="result"
+                        class="inline-flex items-center gap-0.5 text-accent"
+                      >
+                        <span aria-hidden="true" class="h-1.5 w-1.5 rounded-full bg-accent"></span>
+                        <span class="sr-only">Есть результат: {counts.result}</span>
+                        <span aria-hidden="true">{counts.result}</span>
                       </span>
                     {/if}
-                    {#if counts.waiting === 0 && counts.running === 0 && counts.result === 0}
+                    {#if counts.running > 0}
+                      <span
+                        data-signal="running"
+                        class="inline-flex items-center gap-0.5 text-status-running"
+                      >
+                        <span aria-hidden="true" class="h-1.5 w-1.5 rounded-full bg-status-running"></span>
+                        <span class="sr-only">В работе: {counts.running}</span>
+                        <span aria-hidden="true">{counts.running}</span>
+                      </span>
+                    {/if}
+                    {#if counts.waiting === 0 && counts.error === 0 && counts.result === 0 && counts.running === 0}
                       <span class="text-text-muted">{counts.active}</span>
                     {/if}
                   {/if}

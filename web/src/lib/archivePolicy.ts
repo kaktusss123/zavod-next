@@ -3,7 +3,7 @@ import type { Schemas, Session, SessionSummary } from "../gen/client.js";
 export type ArchiveBlockReason = Schemas["ArchiveBlockReason"];
 
 export interface ArchiveBlockInfo {
-  readonly code: ArchiveBlockReason | "offline" | "legacy";
+  readonly code: ArchiveBlockReason | "offline" | "reconciling" | "legacy";
   readonly message: string;
 }
 
@@ -58,7 +58,11 @@ export function isArchivedGroupItem(item: SessionSummary): boolean {
  */
 export function getArchiveBlockReason(
   item: SessionSummary,
-  opts: { readonly nodeOnline: boolean; readonly wsConnected: boolean },
+  opts: {
+    readonly nodeOnline: boolean;
+    readonly wsConnected: boolean;
+    readonly summarySynced: boolean;
+  },
 ): ArchiveBlockInfo | null {
   if (!opts.wsConnected) {
     return {
@@ -70,6 +74,12 @@ export function getArchiveBlockReason(
     return {
       code: "offline",
       message: "Недоступно, пока узел не в сети",
+    };
+  }
+  if (!opts.summarySynced) {
+    return {
+      code: "reconciling",
+      message: "Ожидается сверка состояния с узлом",
     };
   }
   // Restoring an archived session is not blocked by archive hide restrictions.

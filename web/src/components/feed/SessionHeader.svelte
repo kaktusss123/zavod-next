@@ -30,6 +30,7 @@
     archive: ArchiveStore;
     summary?: SessionSummary;
     wsConnected: boolean;
+    summarySynced: boolean;
     node?: NodeInfo;
     writeEnabled: boolean;
     capabilities?: Capabilities;
@@ -41,6 +42,7 @@
     archive,
     summary,
     wsConnected,
+    summarySynced,
     node,
     writeEnabled,
     capabilities,
@@ -95,11 +97,13 @@
     return getArchiveBlockReason(summary, {
       nodeOnline: node?.state === "online",
       wsConnected,
+      summarySynced,
     });
   });
   const archiveActionDisabled = $derived(
     !writeEnabled ||
       !summary ||
+      !summarySynced ||
       archiveInFlight ||
       archiveReconciling ||
       (!isArchived && archiveBlock !== null),
@@ -109,6 +113,7 @@
     if (archiveInFlight) return isArchived ? "Восстановление..." : "Архивирование...";
     if (!writeEnabled) return "Недоступно без связи с узлом";
     if (!summary) return "Сводка задачи ещё не загружена";
+    if (!summarySynced) return "Ожидается сверка состояния с узлом";
     if (!isArchived && archiveBlock) return archiveBlock.message;
     if (isArchived && isLegacyNodeSession(summary)) {
       return "Восстановить со старого узла без проверки версии";

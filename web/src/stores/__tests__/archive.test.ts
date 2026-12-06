@@ -276,6 +276,8 @@ describe("ArchiveStore guarded contract, conflicts, undo timer, and legacy nodes
       expect(patchSession).toHaveBeenCalledTimes(1); // Undo PATCH was NOT sent
       expect(sent.some((f) => f.type === "subscribe.shell")).toBe(true);
       expect(archive.getError("node-a", "sess-1")?.kind).toBe("epoch");
+      expect(archive.getError("node-a", "sess-1")?.requiresResync).toBe(true);
+      expect(archive.getError("node-a", "sess-1")?.message).toContain("эпоха");
 
       // Legacy node without archive policy: hide blocked, restore uses archived: false without undo toast
       shell.handleFrame({
@@ -395,6 +397,16 @@ describe("ArchiveStore guarded contract, conflicts, undo timer, and legacy nodes
       expect(archive.undoToast).toBeNull();
 
       // 3. Node going offline while PATCH is in flight must NOT open undo toast
+      shell.handleFrame({
+        type: "shell.snapshot",
+        nodeId: "node-a",
+        nodeEpoch: "epoch-2",
+        seq: 1,
+        items: [
+          makeSummary({ id: "sess-4", title: "Fourth" }),
+          makeSummary({ id: "sess-5", title: "Fifth" }),
+        ],
+      });
       const p4 = archive.requestArchive(shell.getSessionSummary("node-a", "sess-4")!);
       shell.handleFrame({
         type: "node.status",
@@ -414,10 +426,11 @@ describe("ArchiveStore guarded contract, conflicts, undo timer, and legacy nodes
 
       // 4. Response ID mismatch is rejected as doubtful and does not open undo toast
       shell.handleFrame({
-        type: "node.status",
+        type: "shell.snapshot",
         nodeId: "node-a",
-        state: "online",
         nodeEpoch: "epoch-2",
+        seq: 2,
+        items: [makeSummary({ id: "sess-5", title: "Fifth" })],
       });
       const mismatch = await archive.requestArchive(
         shell.getSessionSummary("node-a", "sess-5")!,
@@ -494,6 +507,103 @@ describe("ArchiveStore guarded contract, conflicts, undo timer, and legacy nodes
       allowSend = false;
       await archive.requestArchive(shell.getSessionSummary("node-a", "sess-1")!);
       expect(archive.isReconciling("node-a", "sess-1")).toBe(false);
+    } finally {
+      archive.destroy();
+    }
+  });
+
+  it("blocks archive, restore, pending confirm, and undo while a node awaits post-reconnect snapshot, then unlocks on snapshot", async () => {
+    const patchSession = vi
+      .fn<ZavodApi["patchSession"]>()
+      .mockResolvedValueOnce(
+        makeSession({ archivedAt: "2026-12-06T01:00:00Z", archiveRevision: 11 }),
+      )
+      .mockResolvedValueOnce(
+        makeSession({ archivedAt: "2026-12-06T02:00:00Z", archiveRevision: 12 }),
+      );
+
+    const { shell, archive, sent } = createHarness(patchSession);
+    shell.handleFrame({
+      type: "shell.snapshot",
+      nodeId: "node-a",
+      nodeEpoch: "epoch-1",
+      seq: 11,
+      items: [
+        makeSummary({ id: "sess-1", archive: { revision: 10, requiresConfirmation: false } }),
+        makeSummary({
+          id: "sess-arch",
+          archivedAt: "2026-12-05T10:00:00Z",
+          archive: { revision: 4, requiresConfirmation: false },
+        }),
+        makeSummary({
+          id: "sess-warn",
+          queuePaused: true,
+          queuedCount: 1,
+          archive: { revision: 6, requiresConfirmation: true },
+        }),
+      ],
+    });
+
+    try {
+      // Open undo toast and pending confirmation before reconnect
+      const archived = await archive.requestArchive(
+        shell.getSessionSummary("node-a", "sess-1")!,
+      );
+      expect(archived.status).toBe("completed");
+      expect(archive.undoToast).not.toBeNull();
+
+      const confirmReq = await archive.requestArchive(
+        shell.getSessionSummary("node-a", "sess-warn")!,
+      );
+      expect(confirmReq.status).toBe("confirm_required");
+
+      // Reconnect clears summary sync; node.status online alone does NOT reconcile it
+      shell.handleConnectionOpen();
+      shell.handleFrame({
+        type: "node.status",
+        nodeId: "node-a",
+        state: "online",
+        nodeEpoch: "epoch-1",
+      });
+
+      expect(archive.getPendingConfirmInvalidation()).toContain("сверка");
+      const blockedHide = await archive.requestArchive(
+        shell.getSessionSummary("node-a", "sess-1")!,
+      );
+      expect(blockedHide.status).toBe("reconciling");
+
+      const blockedRestore = await archive.requestRestore(
+        shell.getSessionSummary("node-a", "sess-arch")!,
+      );
+      expect(blockedRestore.status).toBe("reconciling");
+
+      sent.length = 0;
+      const blockedUndo = await archive.executeUndo();
+      expect(blockedUndo.status).toBe("failed");
+      expect(patchSession).toHaveBeenCalledTimes(1);
+      expect(blockedUndo.message).toContain("сверка");
+      expect(sent.some((f) => f.type === "subscribe.shell")).toBe(false);
+      const undoErr = archive.getError("node-a", "sess-1");
+      expect(undoErr?.kind).toBe("offline");
+      expect(undoErr?.message).toContain("сверка");
+      expect(undoErr?.requiresResync).toBe(false);
+      expect(archive.undoToast).toBeNull();
+
+      // Fresh snapshot reconciles node-a -> guarded archive works again
+      shell.handleFrame({
+        type: "shell.snapshot",
+        nodeId: "node-a",
+        nodeEpoch: "epoch-1",
+        seq: 12,
+        items: [
+          makeSummary({ id: "sess-1", archive: { revision: 11, requiresConfirmation: false } }),
+        ],
+      });
+      const afterSync = await archive.requestArchive(
+        shell.getSessionSummary("node-a", "sess-1")!,
+      );
+      expect(afterSync.status).toBe("completed");
+      expect(patchSession).toHaveBeenCalledTimes(2);
     } finally {
       archive.destroy();
     }

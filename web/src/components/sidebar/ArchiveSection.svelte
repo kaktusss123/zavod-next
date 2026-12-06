@@ -29,6 +29,7 @@
     openSessionStreams: readonly Stream[] | null;
     openSessionProjects: readonly ProjectRef[] | null;
     nodeLastSyncedAt: Readonly<Record<string, number>>;
+    nodeSummarySynced: Readonly<Record<string, boolean>>;
     nowMs: number;
     wsConnected: boolean;
     isPhone: boolean;
@@ -48,6 +49,7 @@
     openSessionStreams,
     openSessionProjects,
     nodeLastSyncedAt,
+    nodeSummarySynced,
     nowMs,
     wsConnected,
     isPhone,
@@ -332,6 +334,7 @@
                     {openSessionStreams}
                     {openSessionProjects}
                     {nodeLastSyncedAt}
+                    {nodeSummarySynced}
                     {nowMs}
                     {wsConnected}
                     {isPhone}

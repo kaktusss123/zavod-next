@@ -198,6 +198,9 @@ export class ArchiveStore {
     if (!this.shell.isNodeOnline(pending.nodeId)) {
       return "Узел не в сети.";
     }
+    if (!this.shell.isNodeSummarySynced(pending.nodeId)) {
+      return "Ожидается сверка состояния с узлом.";
+    }
 
     if (pending.mode === "guarded_hide") {
       if (summary.archivedAt) {
@@ -206,6 +209,7 @@ export class ArchiveStore {
       const block = getArchiveBlockReason(summary, {
         nodeOnline: true,
         wsConnected: true,
+        summarySynced: true,
       });
       if (block) {
         return `Состояние задачи изменилось: ${block.message.toLowerCase()}.`;
@@ -241,9 +245,13 @@ export class ArchiveStore {
     const block = getArchiveBlockReason(item, {
       nodeOnline: this.shell.isNodeOnline(item.nodeId),
       wsConnected: this.ws.status === "connected",
+      summarySynced: this.shell.isNodeSummarySynced(item.nodeId),
     });
     if (block) {
-      return { status: "blocked", message: block.message };
+      return {
+        status: block.code === "reconciling" ? "reconciling" : "blocked",
+        message: block.message,
+      };
     }
 
     const policy = item.archive;
@@ -299,6 +307,12 @@ export class ArchiveStore {
     }
     if (!this.shell.isNodeOnline(item.nodeId)) {
       return { status: "blocked", message: "Недоступно, пока узел не в сети" };
+    }
+    if (!this.shell.isNodeSummarySynced(item.nodeId)) {
+      return {
+        status: "reconciling",
+        message: "Дождитесь завершения сверки состояния с узлом.",
+      };
     }
 
     const nodeEpoch = this.shell.getNodeEpoch(item.nodeId);
@@ -447,6 +461,21 @@ export class ArchiveStore {
       return { status: "failed", message: msg };
     }
 
+    if (!this.shell.isNodeSummarySynced(nodeId)) {
+      const msg = isUndo
+        ? "Не удалось отменить: ожидается сверка состояния с узлом."
+        : "Ожидается сверка состояния с узлом. Повторите после получения актуальной сводки.";
+      this.setError({
+        nodeId,
+        sessionId,
+        title,
+        message: msg,
+        kind: "offline",
+        requiresResync: false,
+      });
+      return { status: "failed", message: msg };
+    }
+
     const requestSeq = ++this.nextMutationSeq;
     this.markInFlight(nodeId, sessionId, true);
     this.clearError(nodeId, sessionId);
@@ -483,7 +512,9 @@ export class ArchiveStore {
         const epochStillValid =
           nodeEpoch === undefined ? true : postEpoch === nodeEpoch;
         const stillReachable =
-          this.ws.status === "connected" && this.shell.isNodeOnline(nodeId);
+          this.ws.status === "connected" &&
+          this.shell.isNodeOnline(nodeId) &&
+          this.shell.isNodeSummarySynced(nodeId);
 
         if (epochStillValid && stillReachable) {
           this.undo.open({

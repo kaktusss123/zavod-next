@@ -18,6 +18,7 @@
     openSessionStreams: readonly Stream[] | null;
     openSessionProjects: readonly ProjectRef[] | null;
     nodeLastSyncedAt: Readonly<Record<string, number>>;
+    nodeSummarySynced: Readonly<Record<string, boolean>>;
     nowMs: number;
     wsConnected: boolean;
     isPhone: boolean;
@@ -37,6 +38,7 @@
     openSessionStreams,
     openSessionProjects,
     nodeLastSyncedAt,
+    nodeSummarySynced,
     nowMs,
     wsConnected,
     isPhone,
@@ -59,6 +61,7 @@
         nodesById[item.nodeId]?.role === "local"}
       {active}
       {wsConnected}
+      summarySynced={Boolean(nodeSummarySynced[item.nodeId])}
       {isPhone}
       openSessionStreams={active ? openSessionStreams : null}
       openSessionProjects={active ? openSessionProjects : null}

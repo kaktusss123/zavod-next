@@ -155,6 +155,7 @@ export function createTestStores(apiOverrides: Partial<ZavodApi> = {}): AppStore
       },
     ],
   };
+  stores.shell.nodeSummarySynced = { "node-local": true };
   return stores;
 }
 

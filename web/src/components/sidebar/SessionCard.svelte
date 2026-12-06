@@ -18,6 +18,7 @@
     formatProjectSummary,
     formatSyncAge,
     formatTooltipProjects,
+    getNodeSummaryFreshness,
     sessionAddressKey,
   } from "../../lib/sessionList.js";
   import type { ScopedArchiveError } from "../../stores/archive.svelte.js";
@@ -32,6 +33,7 @@
     isLocalNode: boolean;
     active: boolean;
     wsConnected: boolean;
+    summarySynced: boolean;
     isPhone: boolean;
     openSessionStreams: readonly Stream[] | null;
     openSessionProjects: readonly ProjectRef[] | null;
@@ -52,6 +54,7 @@
     isLocalNode,
     active,
     wsConnected,
+    summarySynced,
     isPhone,
     openSessionStreams,
     openSessionProjects,
@@ -67,9 +70,12 @@
   }: Props = $props();
 
   const nodeOnline = $derived(node?.state === "online");
-  const stale = $derived(!wsConnected || !nodeOnline);
+  const freshness = $derived(
+    getNodeSummaryFreshness({ wsConnected, nodeOnline, summarySynced }),
+  );
+  const stale = $derived(freshness !== "fresh");
   const tone = $derived(classifySessionTone(item));
-  const stateLabel = $derived(describeSessionState(item, stale));
+  const stateLabel = $derived(describeSessionState(item, freshness));
   const project = $derived(formatProjectSummary(item));
   const tooltipProjects = $derived(
     formatTooltipProjects(item, openSessionProjects),
@@ -91,14 +97,14 @@
   );
 
   const archiveBlock = $derived(
-    getArchiveBlockReason(item, { nodeOnline, wsConnected }),
+    getArchiveBlockReason(item, { nodeOnline, wsConnected, summarySynced }),
   );
 
   const actionDisabled = $derived(
     inFlight ||
       reconciling ||
-      (!isArchived && archiveBlock !== null) ||
-      (isArchived && (!wsConnected || !nodeOnline)),
+      stale ||
+      (!isArchived && archiveBlock !== null),
   );
 
   const actionLabel = $derived(
@@ -111,6 +117,7 @@
     if (!isArchived && archiveBlock) return archiveBlock.message;
     if (isArchived && !wsConnected) return "Недоступно без связи с сервером";
     if (isArchived && !nodeOnline) return "Недоступно, пока узел не в сети";
+    if (isArchived && !summarySynced) return "Ожидается сверка состояния с узлом";
     if (isArchived && legacyNode) {
       return "Восстановить со старого узла (без проверки версии)";
     }
@@ -186,6 +193,7 @@
   data-session-card-key={addressKey}
   data-tone={tone}
   data-stale={stale ? "true" : "false"}
+  data-freshness={freshness}
   data-phone={isPhone ? "true" : undefined}
   class="zavod-session-card group/card relative rounded-[10px] border transition-colors {cardSurfaceClass}"
 >
@@ -233,11 +241,20 @@
                 <Icon
                   name={isLocalNode ? "laptop" : "server"}
                   size={13}
-                  class={stale ? "text-status-warning" : "text-text-faint"}
+                  class={freshness === "offline"
+                    ? "text-status-warning"
+                    : "text-text-faint"}
                 />
 
-                {#if stale}
+                {#if freshness === "offline"}
                   <span class="shrink-0 text-status-warning">Нет связи</span>
+                {:else if freshness === "awaiting_sync"}
+                  <span
+                    data-testid="card-awaiting-sync"
+                    class="shrink-0 text-text-muted"
+                  >
+                    Сверка...
+                  </span>
                 {/if}
 
                 {#if project.text}
@@ -258,7 +275,9 @@
                 {#if item.hasUncertain}
                   <span
                     data-testid="card-uncertain-indicator"
-                    class="inline-flex shrink-0 items-center gap-0.5 text-status-uncertain"
+                    class="inline-flex shrink-0 items-center gap-0.5 {stale
+                      ? 'text-text-muted'
+                      : 'text-status-uncertain'}"
                   >
                     <Icon name="triangle-alert" size={11} />
                     <span class="sr-only">Неопределённая доставка</span>
@@ -268,7 +287,9 @@
                 {#if item.pendingDialogsCount > 0}
                   <span
                     data-testid="card-dialogs-indicator"
-                    class="inline-flex shrink-0 items-center gap-0.5 text-status-waiting tabular-nums"
+                    class="inline-flex shrink-0 items-center gap-0.5 tabular-nums {stale
+                      ? 'text-text-muted'
+                      : 'text-status-waiting'}"
                   >
                     <Icon name="circle-alert" size={11} />
                     <span>{item.pendingDialogsCount}</span>
@@ -278,9 +299,11 @@
                 {#if item.queuedCount > 0}
                   <span
                     data-testid="card-queue-indicator"
-                    class="inline-flex shrink-0 items-center gap-0.5 tabular-nums {item.queuePaused
-                      ? 'text-status-warning'
-                      : 'text-text-muted'}"
+                    class="inline-flex shrink-0 items-center gap-0.5 tabular-nums {stale
+                      ? 'text-text-muted'
+                      : item.queuePaused
+                        ? 'text-status-warning'
+                        : 'text-text-muted'}"
                   >
                     <Icon name={item.queuePaused ? "pause" : "list"} size={11} />
                     <span>{item.queuedCount}</span>
@@ -347,7 +370,9 @@
                 {#if lastSyncAge}
                   <div
                     data-testid="session-card-sync-age"
-                    class="mt-1 text-[11px] text-status-warning"
+                    class="mt-1 text-[11px] {freshness === 'offline'
+                      ? 'text-status-warning'
+                      : 'text-text-muted'}"
                   >
                     Последняя сверка: {lastSyncAge}
                   </div>

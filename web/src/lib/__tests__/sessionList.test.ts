@@ -15,6 +15,7 @@ import {
   formatProjectSummary,
   formatSyncAge,
   formatTooltipProjects,
+  getNodeSummaryFreshness,
   groupArchiveByDay,
   sessionAddressKey,
 } from "../sessionList.js";
@@ -162,7 +163,10 @@ describe("sessionList domain rules", () => {
         true,
       ),
     ).toEqual({ kind: "none" });
-    expect(describeSessionState(running, true)).toContain("Последнее состояние");
+    expect(describeSessionState(running, "offline")).toContain("Последнее состояние");
+    expect(describeSessionState(running, "awaiting_sync")).toContain("Ожидание сверки");
+    expect(describeSessionState(running, "awaiting_sync")).toContain("Последнее состояние");
+    expect(describeSessionState(running, "awaiting_sync")).not.toContain("Нет связи");
 
     // Open running session with loaded streams: exact proven count of root + running children
     const streams: Stream[] = [
@@ -177,17 +181,28 @@ describe("sessionList domain rules", () => {
       expect(open.knownTotal).toBe(true);
     }
 
-    // Error produces static red bar
+    // Error produces static red bar only when fresh
     const errored = computeActivityBars(
       makeSummary({ status: "error" }),
       null,
       false,
     );
     expect(errored.kind).toBe("error");
+    expect(computeActivityBars(makeSummary({ status: "error" }), null, true)).toEqual({
+      kind: "none",
+    });
   });
 
   it("relies on archive.blockedBy for modern nodes, handles legacy pinning, and validates guarded response including session ID", () => {
-    const online = { nodeOnline: true, wsConnected: true };
+    const online = { nodeOnline: true, wsConnected: true, summarySynced: true };
+
+    expect(
+      getArchiveBlockReason(makeSummary(), {
+        nodeOnline: true,
+        wsConnected: true,
+        summarySynced: false,
+      })?.code,
+    ).toBe("reconciling");
 
     expect(
       getArchiveBlockReason(
@@ -334,30 +349,186 @@ describe("sessionList domain rules", () => {
     expect(groups[0].items[0].nodeId).toBe("node-b");
     expect(groups[1].items[0].nodeId).toBe("node-a");
 
-    const nodes: NodeInfo[] = [
+    const sessionsByNode: Record<string, SessionSummary[]> = {
+      "node-a": [
+        makeSummary({ id: "s1", nodeId: "node-a", status: "running" }),
+        makeSummary({ id: "s2", nodeId: "node-a", status: "stopping" }),
+        makeSummary({ id: "s3", nodeId: "node-a", status: "error", hasUncertain: true }),
+        makeSummary({
+          id: "s4",
+          nodeId: "node-a",
+          archivedAt: "2026-12-06T01:00:00Z",
+        }),
+      ],
+      "node-b": [
+        makeSummary({
+          id: "s5",
+          nodeId: "node-b",
+          status: "waiting_input",
+          pendingDialogsCount: 1,
+        }),
+        makeSummary({
+          id: "s6",
+          nodeId: "node-b",
+          result: { turnId: "t1", status: "completed", text: "ok" },
+        }),
+        makeSummary({ id: "s7", nodeId: "node-b", status: "running", hasUncertain: true }),
+        makeSummary({
+          id: "s8",
+          nodeId: "node-b",
+          archivedAt: "2026-12-06T02:00:00Z",
+        }),
+      ],
+    };
+    const bothOnline: NodeInfo[] = [
       { nodeId: "node-a", name: "mac", role: "local", state: "online", capabilities: [] },
-      { nodeId: "node-b", name: "vm", role: "node", state: "offline", capabilities: [] },
+      { nodeId: "node-b", name: "vm", role: "node", state: "online", capabilities: [] },
     ];
-    const signals = computeSidebarSignals(
-      nodes,
-      {
-        "node-a": [
-          makeSummary({ id: "s1", nodeId: "node-a", pendingDialogsCount: 1 }),
-          makeSummary({
-            id: "s2",
-            nodeId: "node-a",
-            result: { turnId: "t1", status: "completed", text: "ok" },
-          }),
-        ],
-        "node-b": [makeSummary({ id: "s3", nodeId: "node-b", status: "running" })],
-      },
+    const vmOffline: NodeInfo[] = [
+      bothOnline[0],
+      { ...bothOnline[1], state: "offline" },
+    ];
+
+    const bothSynced = { "node-a": true, "node-b": true };
+
+    expect(
+      getNodeSummaryFreshness({ wsConnected: true, nodeOnline: true, summarySynced: true }),
+    ).toBe("fresh");
+    expect(
+      getNodeSummaryFreshness({ wsConnected: true, nodeOnline: true, summarySynced: false }),
+    ).toBe("awaiting_sync");
+    expect(
+      getNodeSummaryFreshness({ wsConnected: true, nodeOnline: false, summarySynced: true }),
+    ).toBe("offline");
+    expect(
+      getNodeSummaryFreshness({ wsConnected: false, nodeOnline: true, summarySynced: true }),
+    ).toBe("offline");
+
+    // Both nodes online + synced + WS connected: aggregates live signals from both nodes
+    const onlineSignals = computeSidebarSignals(
+      bothOnline,
+      sessionsByNode,
       "connected",
+      bothSynced,
     );
-    expect(signals.waiting).toBe(1);
-    expect(signals.result).toBe(1);
-    expect(signals.running).toBe(1);
-    expect(signals.offlineNodeCount).toBe(1);
-    expect(signals.wsDisconnected).toBe(false);
+    expect(onlineSignals.waiting).toBe(1);
+    expect(onlineSignals.error).toBe(1);
+    expect(onlineSignals.result).toBe(1);
+    expect(onlineSignals.running).toBe(3);
+    expect(onlineSignals.uncertain).toBe(2);
+    expect(onlineSignals.active).toBe(6);
+    expect(onlineSignals.archived).toBe(2);
+    expect(onlineSignals.offlineNodeCount).toBe(0);
+    expect(onlineSignals.awaitingSyncNodeCount).toBe(0);
+    expect(onlineSignals.wsDisconnected).toBe(false);
+
+    // VM online but awaiting snapshot: excludes VM's stale signals without counting it offline
+    const awaitingVmSignals = computeSidebarSignals(
+      bothOnline,
+      sessionsByNode,
+      "connected",
+      { "node-a": true, "node-b": false },
+    );
+    expect(awaitingVmSignals.waiting).toBe(0);
+    expect(awaitingVmSignals.error).toBe(1);
+    expect(awaitingVmSignals.result).toBe(0);
+    expect(awaitingVmSignals.running).toBe(2);
+    expect(awaitingVmSignals.uncertain).toBe(1);
+    expect(awaitingVmSignals.active).toBe(6);
+    expect(awaitingVmSignals.archived).toBe(2);
+    expect(awaitingVmSignals.offlineNodeCount).toBe(0);
+    expect(awaitingVmSignals.awaitingSyncNodeCount).toBe(1);
+    expect(awaitingVmSignals.wsDisconnected).toBe(false);
+    expect(awaitingVmSignals.byNode["node-b"]).toEqual({
+      waiting: 0,
+      running: 0,
+      result: 0,
+      error: 0,
+      uncertain: 0,
+      active: 3,
+      archived: 1,
+    });
+
+    // VM offline + WS connected: excludes offline node's colored signals, preserves list/archive sizes
+    const offlineSignals = computeSidebarSignals(
+      vmOffline,
+      sessionsByNode,
+      "connected",
+      { "node-a": true, "node-b": false },
+    );
+    expect(offlineSignals.waiting).toBe(0);
+    expect(offlineSignals.error).toBe(1);
+    expect(offlineSignals.result).toBe(0);
+    expect(offlineSignals.running).toBe(2);
+    expect(offlineSignals.uncertain).toBe(1);
+    expect(offlineSignals.active).toBe(6);
+    expect(offlineSignals.archived).toBe(2);
+    expect(offlineSignals.offlineNodeCount).toBe(1);
+    expect(offlineSignals.awaitingSyncNodeCount).toBe(0);
+    expect(offlineSignals.wsDisconnected).toBe(false);
+    expect(offlineSignals.byNode["node-b"]).toEqual({
+      waiting: 0,
+      running: 0,
+      result: 0,
+      error: 0,
+      uncertain: 0,
+      active: 3,
+      archived: 1,
+    });
+
+    // VM reconnects and receives snapshot -> live signals return
+    const recoveredSignals = computeSidebarSignals(
+      bothOnline,
+      sessionsByNode,
+      "connected",
+      bothSynced,
+    );
+    expect(recoveredSignals.waiting).toBe(1);
+    expect(recoveredSignals.result).toBe(1);
+    expect(recoveredSignals.running).toBe(3);
+    expect(recoveredSignals.offlineNodeCount).toBe(0);
+    expect(recoveredSignals.awaitingSyncNodeCount).toBe(0);
+
+    // WS disconnected / connecting / reconnecting suppresses all live signals while keeping counts
+    for (const status of ["disconnected", "connecting", "reconnecting"] as const) {
+      const wsDown = computeSidebarSignals(
+        bothOnline,
+        sessionsByNode,
+        status,
+        bothSynced,
+      );
+      expect(wsDown.waiting).toBe(0);
+      expect(wsDown.error).toBe(0);
+      expect(wsDown.result).toBe(0);
+      expect(wsDown.running).toBe(0);
+      expect(wsDown.uncertain).toBe(0);
+      expect(wsDown.active).toBe(6);
+      expect(wsDown.archived).toBe(2);
+      expect(wsDown.wsDisconnected).toBe(true);
+      expect(wsDown.byNode["node-a"].running).toBe(0);
+      expect(wsDown.byNode["node-a"].active).toBe(3);
+    }
+
+    // Single node: live when online + synced + connected, suppressed when offline or WS disconnected
+    const singleOnline = computeSidebarSignals(
+      [bothOnline[0]],
+      sessionsByNode,
+      "connected",
+      bothSynced,
+    );
+    expect(singleOnline.running).toBe(2);
+    expect(singleOnline.error).toBe(1);
+    const singleOffline = computeSidebarSignals(
+      [{ ...bothOnline[0], state: "offline" }],
+      sessionsByNode,
+      "connected",
+      bothSynced,
+    );
+    expect(singleOffline.running).toBe(0);
+    expect(singleOffline.error).toBe(0);
+    expect(singleOffline.active).toBe(3);
+    expect(singleOffline.archived).toBe(1);
+    expect(singleOffline.offlineNodeCount).toBe(1);
   });
 
   it("resolves static local executor icon URLs with null fallback and formats tooltip projects and honest sync age", () => {

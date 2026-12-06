@@ -35,6 +35,7 @@ export class ShellStore {
   shellCursor = $state<Record<string, NodeCursor>>({});
   nodeSnapshotSeq = $state<Record<string, number>>({});
   nodeLastSyncedAt = $state<Record<string, number>>({});
+  nodeSummarySynced = $state<Record<string, boolean>>({});
   loadingNodes = $state(false);
   error = $state<string | null>(null);
 
@@ -89,7 +90,18 @@ export class ShellStore {
           delete this.shellCursor[nodeId];
           delete this.nodeSnapshotSeq[nodeId];
           delete this.nodeLastSyncedAt[nodeId];
+          delete this.nodeSummarySynced[nodeId];
           this.nodeRevisions.delete(nodeId);
+        } else {
+          const prevEpoch =
+            current.nodeEpoch ?? this.shellCursor[nodeId]?.nodeEpoch;
+          const epochChanged =
+            listed.nodeEpoch !== undefined &&
+            prevEpoch !== undefined &&
+            listed.nodeEpoch !== prevEpoch;
+          if (listed.state !== "online" || epochChanged) {
+            this.nodeSummarySynced[nodeId] = false;
+          }
         }
       }
       this.nodes = nextNodes;
@@ -100,6 +112,15 @@ export class ShellStore {
     } finally {
       if (request === this.catalogRequest) this.loadingNodes = false;
     }
+  }
+
+  /**
+   * Marks all nodes as awaiting a fresh `shell.snapshot` for the newly opened
+   * WebSocket connection while preserving last known cached summaries.
+   * Voluntary `subscribe()` calls on an already-live socket must not call this.
+   */
+  handleConnectionOpen(): void {
+    this.nodeSummarySynced = {};
   }
 
   subscribe(): boolean {
@@ -123,11 +144,15 @@ export class ShellStore {
         };
         this.nodeSnapshotSeq[frame.nodeId] = ++this.nextSnapshotSeq;
         this.nodeLastSyncedAt[frame.nodeId] = Date.now();
+        this.nodeSummarySynced[frame.nodeId] = true;
         this.updateLiveNode(frame.nodeId, "online", frame.nodeEpoch);
         return;
       }
 
       case "shell.delta": {
+        if (!this.nodeSummarySynced[frame.nodeId]) {
+          return;
+        }
         const cursor = this.shellCursor[frame.nodeId];
         if (!cursor) {
           return;
@@ -157,6 +182,14 @@ export class ShellStore {
 
       case "node.status": {
         const existing = this.nodes[frame.nodeId];
+        const prevEpoch = this.getNodeEpoch(frame.nodeId);
+        const epochChanged =
+          frame.nodeEpoch !== undefined &&
+          prevEpoch !== undefined &&
+          frame.nodeEpoch !== prevEpoch;
+        if (frame.state !== "online" || epochChanged) {
+          this.nodeSummarySynced[frame.nodeId] = false;
+        }
         this.updateLiveNode(frame.nodeId, frame.state, frame.nodeEpoch);
         if (!existing || (frame.state === "online" && existing.role === "node")) {
           void this.loadNodes();
@@ -208,6 +241,10 @@ export class ShellStore {
   isNodeOnline(nodeId: string): boolean {
     const node = this.nodes[nodeId];
     return node ? node.state === "online" : false;
+  }
+
+  isNodeSummarySynced(nodeId: string): boolean {
+    return Boolean(this.nodeSummarySynced[nodeId]);
   }
 
   getNodeCapabilities(nodeId: string): Capabilities[] {
