@@ -35,30 +35,32 @@ const (
 
 // RPC method names proxied from Hub to remote Node EngineService.
 const (
-	MethodNodeInfo            = "node_info"
-	MethodListProjectPaths    = "list_project_paths"
-	MethodShellSnapshot       = "shell_snapshot"
-	MethodCreateSession       = "create_session"
-	MethodLookupCreateReceipt = "lookup_create_receipt"
-	MethodPatchSession        = "patch_session"
-	MethodGuardedArchive      = "guarded_archive"
-	MethodDeleteSession       = "delete_session"
-	MethodSubmitInput         = "submit_input"
-	MethodLookupInputReceipt  = "lookup_input_receipt"
-	MethodUpdateQueuedMessage = "update_queued_message"
-	MethodDeleteQueuedMessage = "delete_queued_message"
-	MethodResumeQueue         = "resume_queue"
-	MethodStopSession         = "stop_session"
-	MethodRestartSession      = "restart_session"
-	MethodRespondDialog       = "respond_dialog"
-	MethodAttachProject       = "attach_project"
-	MethodDetachProject       = "detach_project"
-	MethodInspectWorkspace    = "inspect_workspace"
-	MethodLocalDiff           = "local_diff"
-	MethodReadFile            = "read_file"
-	MethodSaveUpload          = "save_upload"
-	MethodGetUpload           = "get_upload"
-	MethodPutUpload           = "put_upload"
+	MethodNodeInfo                   = "node_info"
+	MethodListProjectPaths           = "list_project_paths"
+	MethodShellSnapshot              = "shell_snapshot"
+	MethodCreateSession              = "create_session"
+	MethodLookupCreateReceipt        = "lookup_create_receipt"
+	MethodPatchSession               = "patch_session"
+	MethodGuardedArchive             = "guarded_archive"
+	MethodDeleteSession              = "delete_session"
+	MethodSubmitInput                = "submit_input"
+	MethodLookupInputReceipt         = "lookup_input_receipt"
+	MethodUpdateQueuedMessage        = "update_queued_message"
+	MethodUpdateQueuedMessageVersion = "update_queued_message_version"
+	MethodDeleteQueuedMessage        = "delete_queued_message"
+	MethodDeleteQueuedMessageVersion = "delete_queued_message_version"
+	MethodResumeQueue                = "resume_queue"
+	MethodStopSession                = "stop_session"
+	MethodRestartSession             = "restart_session"
+	MethodRespondDialog              = "respond_dialog"
+	MethodAttachProject              = "attach_project"
+	MethodDetachProject              = "detach_project"
+	MethodInspectWorkspace           = "inspect_workspace"
+	MethodLocalDiff                  = "local_diff"
+	MethodReadFile                   = "read_file"
+	MethodSaveUpload                 = "save_upload"
+	MethodGetUpload                  = "get_upload"
+	MethodPutUpload                  = "put_upload"
 )
 
 // Envelope is the JSON frame exchanged over the peer WebSocket tunnel.
@@ -108,9 +110,22 @@ type updateQueuedReq struct {
 	Text      string `json:"text"`
 }
 
+type updateQueuedVersionReq struct {
+	SessionID       string `json:"sessionId"`
+	MsgID           string `json:"msgId"`
+	ExpectedVersion int64  `json:"expectedVersion"`
+	Text            string `json:"text"`
+}
+
 type deleteQueuedReq struct {
 	SessionID string `json:"sessionId"`
 	MsgID     string `json:"msgId"`
+}
+
+type deleteQueuedVersionReq struct {
+	SessionID       string `json:"sessionId"`
+	MsgID           string `json:"msgId"`
+	ExpectedVersion int64  `json:"expectedVersion"`
 }
 
 type attachProjectReq struct {

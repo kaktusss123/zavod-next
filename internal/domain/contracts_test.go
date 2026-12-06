@@ -85,7 +85,13 @@ func (*stubStore) GetQueuedMessage(context.Context, string, string) (domain.Queu
 func (*stubStore) UpdateQueuedMessage(context.Context, string, string, string) (domain.QueuedMessage, domain.StreamEvent, error) {
 	return domain.QueuedMessage{}, domain.StreamEvent{}, nil
 }
+func (*stubStore) UpdateQueuedMessageVersion(context.Context, string, string, int64, string) (domain.QueuedMessage, domain.StreamEvent, error) {
+	return domain.QueuedMessage{}, domain.StreamEvent{}, nil
+}
 func (*stubStore) DeleteQueuedMessage(context.Context, string, string) (domain.StreamEvent, error) {
+	return domain.StreamEvent{}, nil
+}
+func (*stubStore) DeleteQueuedMessageVersion(context.Context, string, string, int64) (domain.StreamEvent, error) {
 	return domain.StreamEvent{}, nil
 }
 func (*stubStore) SetQueuePaused(context.Context, string, bool) (domain.StreamEvent, error) {
@@ -188,10 +194,16 @@ func (*stubEngine) LookupInputReceipt(context.Context, string, string) (domain.I
 func (*stubEngine) UpdateQueuedMessage(context.Context, string, string, string) (domain.QueuedMessage, error) {
 	return domain.QueuedMessage{}, nil
 }
+func (*stubEngine) UpdateQueuedMessageVersion(context.Context, string, string, int64, string) (domain.QueuedMessage, error) {
+	return domain.QueuedMessage{}, nil
+}
 func (*stubEngine) DeleteQueuedMessage(context.Context, string, string) error { return nil }
-func (*stubEngine) ResumeQueue(context.Context, string) error                 { return nil }
-func (*stubEngine) RestartSession(context.Context, string) error              { return nil }
-func (*stubEngine) StopSession(context.Context, string) error                 { return nil }
+func (*stubEngine) DeleteQueuedMessageVersion(context.Context, string, string, int64) error {
+	return nil
+}
+func (*stubEngine) ResumeQueue(context.Context, string) error    { return nil }
+func (*stubEngine) RestartSession(context.Context, string) error { return nil }
+func (*stubEngine) StopSession(context.Context, string) error    { return nil }
 func (*stubEngine) RespondDialog(context.Context, domain.RespondDialogCmd) (domain.RespondDialogResult, error) {
 	return domain.RespondDialogResult{}, nil
 }

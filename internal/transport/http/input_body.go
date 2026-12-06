@@ -35,6 +35,12 @@ func (l inputBodyLimiter) UpdateQueuedMessage(w http.ResponseWriter, r *http.Req
 	}
 }
 
+func (l inputBodyLimiter) UpdateQueuedMessageVersion(w http.ResponseWriter, r *http.Request, nodeID api.NodeId, id api.SessionId, msgID api.MessageId, version api.MessageVersion) {
+	if l.limit(w, r) {
+		l.ServerInterface.UpdateQueuedMessageVersion(w, r, nodeID, id, msgID, version)
+	}
+}
+
 type limitedInputBody struct{ io.ReadCloser }
 
 func (l inputBodyLimiter) limit(w http.ResponseWriter, r *http.Request) bool {

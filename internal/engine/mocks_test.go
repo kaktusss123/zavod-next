@@ -727,12 +727,30 @@ func (s *mockStore) GetQueuedMessage(_ context.Context, sessionID, msgID string)
 	return domain.QueuedMessage{}, domain.ErrNotFound
 }
 
-func (s *mockStore) UpdateQueuedMessage(_ context.Context, sessionID, msgID, text string) (domain.QueuedMessage, domain.StreamEvent, error) {
+func (s *mockStore) UpdateQueuedMessage(ctx context.Context, sessionID, msgID, text string) (domain.QueuedMessage, domain.StreamEvent, error) {
+	return s.updateQueuedMessage(ctx, sessionID, msgID, nil, text)
+}
+
+func (s *mockStore) UpdateQueuedMessageVersion(ctx context.Context, sessionID, msgID string, expectedVersion int64, text string) (domain.QueuedMessage, domain.StreamEvent, error) {
+	if expectedVersion < 1 {
+		return domain.QueuedMessage{}, domain.StreamEvent{}, domain.ErrBadRequest
+	}
+	return s.updateQueuedMessage(ctx, sessionID, msgID, &expectedVersion, text)
+}
+
+func (s *mockStore) updateQueuedMessage(_ context.Context, sessionID, msgID string, expectedVersion *int64, text string) (domain.QueuedMessage, domain.StreamEvent, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	items := s.queue[sessionID]
 	for i := range items {
 		if items[i].ID == msgID {
+			state := items[i].State
+			if state != domain.QueuedMessageStateQueued && state != domain.QueuedMessageStatePaused && state != domain.QueuedMessageStateOversized {
+				return domain.QueuedMessage{}, domain.StreamEvent{}, domain.ErrConflict
+			}
+			if expectedVersion != nil && items[i].Version != *expectedVersion {
+				return domain.QueuedMessage{}, domain.StreamEvent{}, domain.ErrConflict
+			}
 			if items[i].State == domain.QueuedMessageStateOversized {
 				items[i].State = domain.QueuedMessageStateQueued
 				if s.sessions[sessionID].QueuePaused {
@@ -754,12 +772,29 @@ func (s *mockStore) UpdateQueuedMessage(_ context.Context, sessionID, msgID, tex
 	return domain.QueuedMessage{}, domain.StreamEvent{}, domain.ErrNotFound
 }
 
-func (s *mockStore) DeleteQueuedMessage(_ context.Context, sessionID, msgID string) (domain.StreamEvent, error) {
+func (s *mockStore) DeleteQueuedMessage(ctx context.Context, sessionID, msgID string) (domain.StreamEvent, error) {
+	return s.deleteQueuedMessage(ctx, sessionID, msgID, nil)
+}
+
+func (s *mockStore) DeleteQueuedMessageVersion(ctx context.Context, sessionID, msgID string, expectedVersion int64) (domain.StreamEvent, error) {
+	if expectedVersion < 1 {
+		return domain.StreamEvent{}, domain.ErrBadRequest
+	}
+	return s.deleteQueuedMessage(ctx, sessionID, msgID, &expectedVersion)
+}
+
+func (s *mockStore) deleteQueuedMessage(_ context.Context, sessionID, msgID string, expectedVersion *int64) (domain.StreamEvent, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	items := s.queue[sessionID]
 	for i := range items {
 		if items[i].ID == msgID {
+			if items[i].State == domain.QueuedMessageStateDispatching {
+				return domain.StreamEvent{}, domain.ErrConflict
+			}
+			if expectedVersion != nil && items[i].Version != *expectedVersion {
+				return domain.StreamEvent{}, domain.ErrConflict
+			}
 			s.queue[sessionID] = append(items[:i], items[i+1:]...)
 			ev := s.appendEventLocked(sessionID, "", "", domain.StreamEventKindQueue, domain.QueueEventPayload{
 				Kind: domain.StreamEventKindQueue, Action: domain.QueueActionDeleted,

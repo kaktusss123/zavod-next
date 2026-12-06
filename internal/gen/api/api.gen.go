@@ -1715,6 +1715,9 @@ type IdempotencyKey = string
 // MessageId defines model for MessageId.
 type MessageId = string
 
+// MessageVersion defines model for MessageVersion.
+type MessageVersion = int64
+
 // NodeId defines model for NodeId.
 type NodeId = string
 
@@ -1817,6 +1820,9 @@ type AttachProjectJSONRequestBody = AttachProjectRequest
 
 // UpdateQueuedMessageJSONRequestBody defines body for UpdateQueuedMessage for application/json ContentType.
 type UpdateQueuedMessageJSONRequestBody = UpdateQueuedMessageRequest
+
+// UpdateQueuedMessageVersionJSONRequestBody defines body for UpdateQueuedMessageVersion for application/json ContentType.
+type UpdateQueuedMessageVersionJSONRequestBody = UpdateQueuedMessageRequest
 
 // UploadSessionFileMultipartRequestBody defines body for UploadSessionFile for multipart/form-data ContentType.
 type UploadSessionFileMultipartRequestBody UploadSessionFileMultipartBody
@@ -2681,6 +2687,12 @@ type ServerInterface interface {
 	// UpdateQueuedMessage Edit a queued message text (increments version without altering intakeCommandId)
 	// (PATCH /api/nodes/{nodeId}/sessions/{id}/queue/{msgId})
 	UpdateQueuedMessage(w http.ResponseWriter, r *http.Request, nodeId NodeId, id SessionId, msgId MessageId)
+	// DeleteQueuedMessageVersion Remove a queued message before dispatch only if its current version matches the expected version
+	// (DELETE /api/nodes/{nodeId}/sessions/{id}/queue/{msgId}/versions/{version})
+	DeleteQueuedMessageVersion(w http.ResponseWriter, r *http.Request, nodeId NodeId, id SessionId, msgId MessageId, version MessageVersion)
+	// UpdateQueuedMessageVersion Edit a queued message text only if its current version matches the expected version
+	// (PATCH /api/nodes/{nodeId}/sessions/{id}/queue/{msgId}/versions/{version})
+	UpdateQueuedMessageVersion(w http.ResponseWriter, r *http.Request, nodeId NodeId, id SessionId, msgId MessageId, version MessageVersion)
 	// RestartSession Replace the CLI with the current project roots while preserving the queue pause setting
 	// (POST /api/nodes/{nodeId}/sessions/{id}/restart)
 	RestartSession(w http.ResponseWriter, r *http.Request, nodeId NodeId, id SessionId)
@@ -2797,6 +2809,18 @@ func (_ Unimplemented) DeleteQueuedMessage(w http.ResponseWriter, r *http.Reques
 // UpdateQueuedMessage Edit a queued message text (increments version without altering intakeCommandId)
 // (PATCH /api/nodes/{nodeId}/sessions/{id}/queue/{msgId})
 func (_ Unimplemented) UpdateQueuedMessage(w http.ResponseWriter, r *http.Request, nodeId NodeId, id SessionId, msgId MessageId) {
+	w.WriteHeader(http.StatusNotImplemented)
+}
+
+// DeleteQueuedMessageVersion Remove a queued message before dispatch only if its current version matches the expected version
+// (DELETE /api/nodes/{nodeId}/sessions/{id}/queue/{msgId}/versions/{version})
+func (_ Unimplemented) DeleteQueuedMessageVersion(w http.ResponseWriter, r *http.Request, nodeId NodeId, id SessionId, msgId MessageId, version MessageVersion) {
+	w.WriteHeader(http.StatusNotImplemented)
+}
+
+// UpdateQueuedMessageVersion Edit a queued message text only if its current version matches the expected version
+// (PATCH /api/nodes/{nodeId}/sessions/{id}/queue/{msgId}/versions/{version})
+func (_ Unimplemented) UpdateQueuedMessageVersion(w http.ResponseWriter, r *http.Request, nodeId NodeId, id SessionId, msgId MessageId, version MessageVersion) {
 	w.WriteHeader(http.StatusNotImplemented)
 }
 
@@ -3560,6 +3584,112 @@ func (siw *ServerInterfaceWrapper) UpdateQueuedMessage(w http.ResponseWriter, r 
 	handler.ServeHTTP(w, r)
 }
 
+// DeleteQueuedMessageVersion operation middleware
+func (siw *ServerInterfaceWrapper) DeleteQueuedMessageVersion(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "nodeId" -------------
+	var nodeId NodeId
+
+	err = runtime.BindStyledParameterWithOptions("simple", "nodeId", chi.URLParam(r, "nodeId"), &nodeId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: r.URL.RawPath == ""})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "nodeId", Err: err})
+		return
+	}
+
+	// ------------- Path parameter "id" -------------
+	var id SessionId
+
+	err = runtime.BindStyledParameterWithOptions("simple", "id", chi.URLParam(r, "id"), &id, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: r.URL.RawPath == ""})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "id", Err: err})
+		return
+	}
+
+	// ------------- Path parameter "msgId" -------------
+	var msgId MessageId
+
+	err = runtime.BindStyledParameterWithOptions("simple", "msgId", chi.URLParam(r, "msgId"), &msgId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: r.URL.RawPath == ""})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "msgId", Err: err})
+		return
+	}
+
+	// ------------- Path parameter "version" -------------
+	var version MessageVersion
+
+	err = runtime.BindStyledParameterWithOptions("simple", "version", chi.URLParam(r, "version"), &version, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "integer", Format: "int64", ValueIsUnescaped: r.URL.RawPath == ""})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "version", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.DeleteQueuedMessageVersion(w, r, nodeId, id, msgId, version)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// UpdateQueuedMessageVersion operation middleware
+func (siw *ServerInterfaceWrapper) UpdateQueuedMessageVersion(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "nodeId" -------------
+	var nodeId NodeId
+
+	err = runtime.BindStyledParameterWithOptions("simple", "nodeId", chi.URLParam(r, "nodeId"), &nodeId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: r.URL.RawPath == ""})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "nodeId", Err: err})
+		return
+	}
+
+	// ------------- Path parameter "id" -------------
+	var id SessionId
+
+	err = runtime.BindStyledParameterWithOptions("simple", "id", chi.URLParam(r, "id"), &id, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: r.URL.RawPath == ""})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "id", Err: err})
+		return
+	}
+
+	// ------------- Path parameter "msgId" -------------
+	var msgId MessageId
+
+	err = runtime.BindStyledParameterWithOptions("simple", "msgId", chi.URLParam(r, "msgId"), &msgId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: r.URL.RawPath == ""})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "msgId", Err: err})
+		return
+	}
+
+	// ------------- Path parameter "version" -------------
+	var version MessageVersion
+
+	err = runtime.BindStyledParameterWithOptions("simple", "version", chi.URLParam(r, "version"), &version, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "integer", Format: "int64", ValueIsUnescaped: r.URL.RawPath == ""})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "version", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.UpdateQueuedMessageVersion(w, r, nodeId, id, msgId, version)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
 // RestartSession operation middleware
 func (siw *ServerInterfaceWrapper) RestartSession(w http.ResponseWriter, r *http.Request) {
 
@@ -3931,6 +4061,12 @@ func HandlerWithOptions(si ServerInterface, options ChiServerOptions) http.Handl
 	})
 	r.Group(func(r chi.Router) {
 		r.Patch(options.BaseURL+"/api/nodes/{nodeId}/sessions/{id}/queue/{msgId}", wrapper.UpdateQueuedMessage)
+	})
+	r.Group(func(r chi.Router) {
+		r.Delete(options.BaseURL+"/api/nodes/{nodeId}/sessions/{id}/queue/{msgId}/versions/{version}", wrapper.DeleteQueuedMessageVersion)
+	})
+	r.Group(func(r chi.Router) {
+		r.Patch(options.BaseURL+"/api/nodes/{nodeId}/sessions/{id}/queue/{msgId}/versions/{version}", wrapper.UpdateQueuedMessageVersion)
 	})
 	r.Group(func(r chi.Router) {
 		r.Post(options.BaseURL+"/api/nodes/{nodeId}/sessions/{id}/queue/resume", wrapper.ResumeQueue)
@@ -5588,6 +5724,243 @@ func (response UpdateQueuedMessage503JSONResponse) VisitUpdateQueuedMessageRespo
 	return err
 }
 
+type DeleteQueuedMessageVersionRequestObject struct {
+	NodeId  NodeId         `json:"nodeId"`
+	Id      SessionId      `json:"id"`
+	MsgId   MessageId      `json:"msgId"`
+	Version MessageVersion `json:"version"`
+}
+
+type DeleteQueuedMessageVersionResponseObject interface {
+	VisitDeleteQueuedMessageVersionResponse(w http.ResponseWriter) error
+}
+
+type DeleteQueuedMessageVersion200JSONResponse AckResponse
+
+func (response DeleteQueuedMessageVersion200JSONResponse) VisitDeleteQueuedMessageVersionResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type DeleteQueuedMessageVersion400JSONResponse struct{ BadRequestJSONResponse }
+
+func (response DeleteQueuedMessageVersion400JSONResponse) VisitDeleteQueuedMessageVersionResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.BadRequestJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(400)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type DeleteQueuedMessageVersion401JSONResponse struct{ UnauthorizedJSONResponse }
+
+func (response DeleteQueuedMessageVersion401JSONResponse) VisitDeleteQueuedMessageVersionResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnauthorizedJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type DeleteQueuedMessageVersion404JSONResponse struct{ NotFoundJSONResponse }
+
+func (response DeleteQueuedMessageVersion404JSONResponse) VisitDeleteQueuedMessageVersionResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.NotFoundJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type DeleteQueuedMessageVersion409JSONResponse struct{ ConflictJSONResponse }
+
+func (response DeleteQueuedMessageVersion409JSONResponse) VisitDeleteQueuedMessageVersionResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ConflictJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(409)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type DeleteQueuedMessageVersion502JSONResponse struct {
+	PeerOutcomeUncertainJSONResponse
+}
+
+func (response DeleteQueuedMessageVersion502JSONResponse) VisitDeleteQueuedMessageVersionResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.PeerOutcomeUncertainJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(502)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type DeleteQueuedMessageVersion503JSONResponse struct{ NodeOfflineJSONResponse }
+
+func (response DeleteQueuedMessageVersion503JSONResponse) VisitDeleteQueuedMessageVersionResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.NodeOfflineJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(503)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type UpdateQueuedMessageVersionRequestObject struct {
+	NodeId  NodeId         `json:"nodeId"`
+	Id      SessionId      `json:"id"`
+	MsgId   MessageId      `json:"msgId"`
+	Version MessageVersion `json:"version"`
+	Body    *UpdateQueuedMessageVersionJSONRequestBody
+}
+
+type UpdateQueuedMessageVersionResponseObject interface {
+	VisitUpdateQueuedMessageVersionResponse(w http.ResponseWriter) error
+}
+
+type UpdateQueuedMessageVersion200JSONResponse QueuedMessage
+
+func (response UpdateQueuedMessageVersion200JSONResponse) VisitUpdateQueuedMessageVersionResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type UpdateQueuedMessageVersion400JSONResponse struct{ BadRequestJSONResponse }
+
+func (response UpdateQueuedMessageVersion400JSONResponse) VisitUpdateQueuedMessageVersionResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.BadRequestJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(400)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type UpdateQueuedMessageVersion401JSONResponse struct{ UnauthorizedJSONResponse }
+
+func (response UpdateQueuedMessageVersion401JSONResponse) VisitUpdateQueuedMessageVersionResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnauthorizedJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type UpdateQueuedMessageVersion404JSONResponse struct{ NotFoundJSONResponse }
+
+func (response UpdateQueuedMessageVersion404JSONResponse) VisitUpdateQueuedMessageVersionResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.NotFoundJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type UpdateQueuedMessageVersion409JSONResponse struct{ ConflictJSONResponse }
+
+func (response UpdateQueuedMessageVersion409JSONResponse) VisitUpdateQueuedMessageVersionResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ConflictJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(409)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type UpdateQueuedMessageVersion413JSONResponse struct{ PayloadTooLargeJSONResponse }
+
+func (response UpdateQueuedMessageVersion413JSONResponse) VisitUpdateQueuedMessageVersionResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.PayloadTooLargeJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(413)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type UpdateQueuedMessageVersion502JSONResponse struct {
+	PeerOutcomeUncertainJSONResponse
+}
+
+func (response UpdateQueuedMessageVersion502JSONResponse) VisitUpdateQueuedMessageVersionResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.PeerOutcomeUncertainJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(502)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type UpdateQueuedMessageVersion503JSONResponse struct{ NodeOfflineJSONResponse }
+
+func (response UpdateQueuedMessageVersion503JSONResponse) VisitUpdateQueuedMessageVersionResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.NodeOfflineJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(503)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
 type RestartSessionRequestObject struct {
 	NodeId NodeId    `json:"nodeId"`
 	Id     SessionId `json:"id"`
@@ -6254,6 +6627,12 @@ type StrictServerInterface interface {
 	// UpdateQueuedMessage Edit a queued message text (increments version without altering intakeCommandId)
 	// (PATCH /api/nodes/{nodeId}/sessions/{id}/queue/{msgId})
 	UpdateQueuedMessage(ctx context.Context, request UpdateQueuedMessageRequestObject) (UpdateQueuedMessageResponseObject, error)
+	// DeleteQueuedMessageVersion Remove a queued message before dispatch only if its current version matches the expected version
+	// (DELETE /api/nodes/{nodeId}/sessions/{id}/queue/{msgId}/versions/{version})
+	DeleteQueuedMessageVersion(ctx context.Context, request DeleteQueuedMessageVersionRequestObject) (DeleteQueuedMessageVersionResponseObject, error)
+	// UpdateQueuedMessageVersion Edit a queued message text only if its current version matches the expected version
+	// (PATCH /api/nodes/{nodeId}/sessions/{id}/queue/{msgId}/versions/{version})
+	UpdateQueuedMessageVersion(ctx context.Context, request UpdateQueuedMessageVersionRequestObject) (UpdateQueuedMessageVersionResponseObject, error)
 	// RestartSession Replace the CLI with the current project roots while preserving the queue pause setting
 	// (POST /api/nodes/{nodeId}/sessions/{id}/restart)
 	RestartSession(ctx context.Context, request RestartSessionRequestObject) (RestartSessionResponseObject, error)
@@ -6788,6 +7167,71 @@ func (sh *strictHandler) UpdateQueuedMessage(w http.ResponseWriter, r *http.Requ
 		sh.options.ResponseErrorHandlerFunc(w, r, err)
 	} else if validResponse, ok := response.(UpdateQueuedMessageResponseObject); ok {
 		if err := validResponse.VisitUpdateQueuedMessageResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// DeleteQueuedMessageVersion operation middleware
+func (sh *strictHandler) DeleteQueuedMessageVersion(w http.ResponseWriter, r *http.Request, nodeId NodeId, id SessionId, msgId MessageId, version MessageVersion) {
+	var request DeleteQueuedMessageVersionRequestObject
+
+	request.NodeId = nodeId
+	request.Id = id
+	request.MsgId = msgId
+	request.Version = version
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.DeleteQueuedMessageVersion(ctx, request.(DeleteQueuedMessageVersionRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "DeleteQueuedMessageVersion")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(DeleteQueuedMessageVersionResponseObject); ok {
+		if err := validResponse.VisitDeleteQueuedMessageVersionResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// UpdateQueuedMessageVersion operation middleware
+func (sh *strictHandler) UpdateQueuedMessageVersion(w http.ResponseWriter, r *http.Request, nodeId NodeId, id SessionId, msgId MessageId, version MessageVersion) {
+	var request UpdateQueuedMessageVersionRequestObject
+
+	request.NodeId = nodeId
+	request.Id = id
+	request.MsgId = msgId
+	request.Version = version
+
+	var body UpdateQueuedMessageVersionJSONRequestBody
+	if err := runtime.BindJSONBody(r, &body); err != nil {
+		sh.options.RequestErrorHandlerFunc(w, r, fmt.Errorf("can't decode JSON body: %w", err))
+		return
+	}
+	request.Body = &body
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.UpdateQueuedMessageVersion(ctx, request.(UpdateQueuedMessageVersionRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "UpdateQueuedMessageVersion")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(UpdateQueuedMessageVersionResponseObject); ok {
+		if err := validResponse.VisitUpdateQueuedMessageVersionResponse(w); err != nil {
 			sh.options.ResponseErrorHandlerFunc(w, r, err)
 		}
 	} else if response != nil {

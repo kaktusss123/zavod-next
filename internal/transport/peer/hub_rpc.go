@@ -165,10 +165,47 @@ func (h *Hub) UpdateQueuedMessage(ctx context.Context, nodeID, sessionID, msgID,
 	return res, err
 }
 
+func (h *Hub) UpdateQueuedMessageVersion(ctx context.Context, nodeID, sessionID, msgID string, expectedVersion int64, text string) (domain.QueuedMessage, error) {
+	if sessionID == "" || msgID == "" {
+		return domain.QueuedMessage{}, fmt.Errorf("%w: sessionId and msgId are required", domain.ErrBadRequest)
+	}
+	if expectedVersion < 1 {
+		return domain.QueuedMessage{}, fmt.Errorf("%w: expected version must be >= 1", domain.ErrBadRequest)
+	}
+	var res domain.QueuedMessage
+	err := h.callRPC(ctx, nodeID, MethodUpdateQueuedMessageVersion, updateQueuedVersionReq{
+		SessionID:       sessionID,
+		MsgID:           msgID,
+		ExpectedVersion: expectedVersion,
+		Text:            text,
+	}, &res)
+	if err != nil {
+		return domain.QueuedMessage{}, err
+	}
+	if res.ID != msgID || res.SessionID != sessionID || res.Version <= expectedVersion {
+		return domain.QueuedMessage{}, fmt.Errorf("%w: peer did not confirm versioned queue update", domain.ErrConflict)
+	}
+	return res, nil
+}
+
 func (h *Hub) DeleteQueuedMessage(ctx context.Context, nodeID, sessionID, msgID string) error {
 	return h.callRPC(ctx, nodeID, MethodDeleteQueuedMessage, deleteQueuedReq{
 		SessionID: sessionID,
 		MsgID:     msgID,
+	}, nil)
+}
+
+func (h *Hub) DeleteQueuedMessageVersion(ctx context.Context, nodeID, sessionID, msgID string, expectedVersion int64) error {
+	if sessionID == "" || msgID == "" {
+		return fmt.Errorf("%w: sessionId and msgId are required", domain.ErrBadRequest)
+	}
+	if expectedVersion < 1 {
+		return fmt.Errorf("%w: expected version must be >= 1", domain.ErrBadRequest)
+	}
+	return h.callRPC(ctx, nodeID, MethodDeleteQueuedMessageVersion, deleteQueuedVersionReq{
+		SessionID:       sessionID,
+		MsgID:           msgID,
+		ExpectedVersion: expectedVersion,
 	}, nil)
 }
 

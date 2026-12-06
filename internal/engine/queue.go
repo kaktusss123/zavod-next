@@ -9,6 +9,17 @@ import (
 )
 
 func (e *Engine) UpdateQueuedMessage(ctx context.Context, sessionID, msgID, text string) (domain.QueuedMessage, error) {
+	return e.updateQueuedMessage(ctx, sessionID, msgID, nil, text)
+}
+
+func (e *Engine) UpdateQueuedMessageVersion(ctx context.Context, sessionID, msgID string, expectedVersion int64, text string) (domain.QueuedMessage, error) {
+	if expectedVersion < 1 {
+		return domain.QueuedMessage{}, fmt.Errorf("%w: expected version must be >= 1", domain.ErrBadRequest)
+	}
+	return e.updateQueuedMessage(ctx, sessionID, msgID, &expectedVersion, text)
+}
+
+func (e *Engine) updateQueuedMessage(ctx context.Context, sessionID, msgID string, expectedVersion *int64, text string) (domain.QueuedMessage, error) {
 	if sessionID == "" || msgID == "" {
 		return domain.QueuedMessage{}, fmt.Errorf("%w: sessionId and msgId are required", domain.ErrBadRequest)
 	}
@@ -32,7 +43,15 @@ func (e *Engine) UpdateQueuedMessage(ctx context.Context, sessionID, msgID, text
 		e.commitPublishMu.Unlock()
 		return domain.QueuedMessage{}, err
 	}
-	msg, ev, err := e.store.UpdateQueuedMessage(ctx, sessionID, msgID, text)
+	var (
+		msg domain.QueuedMessage
+		ev  domain.StreamEvent
+	)
+	if expectedVersion != nil {
+		msg, ev, err = e.store.UpdateQueuedMessageVersion(ctx, sessionID, msgID, *expectedVersion, text)
+	} else {
+		msg, ev, err = e.store.UpdateQueuedMessage(ctx, sessionID, msgID, text)
+	}
 	if err != nil {
 		e.commitPublishMu.Unlock()
 		return domain.QueuedMessage{}, err
@@ -47,13 +66,32 @@ func (e *Engine) UpdateQueuedMessage(ctx context.Context, sessionID, msgID, text
 }
 
 func (e *Engine) DeleteQueuedMessage(ctx context.Context, sessionID, msgID string) error {
+	return e.deleteQueuedMessage(ctx, sessionID, msgID, nil)
+}
+
+func (e *Engine) DeleteQueuedMessageVersion(ctx context.Context, sessionID, msgID string, expectedVersion int64) error {
+	if expectedVersion < 1 {
+		return fmt.Errorf("%w: expected version must be >= 1", domain.ErrBadRequest)
+	}
+	return e.deleteQueuedMessage(ctx, sessionID, msgID, &expectedVersion)
+}
+
+func (e *Engine) deleteQueuedMessage(ctx context.Context, sessionID, msgID string, expectedVersion *int64) error {
 	if sessionID == "" || msgID == "" {
 		return fmt.Errorf("%w: sessionId and msgId are required", domain.ErrBadRequest)
 	}
 	e.commitPublishMu.Lock()
 	defer e.commitPublishMu.Unlock()
 
-	ev, err := e.store.DeleteQueuedMessage(ctx, sessionID, msgID)
+	var (
+		ev  domain.StreamEvent
+		err error
+	)
+	if expectedVersion != nil {
+		ev, err = e.store.DeleteQueuedMessageVersion(ctx, sessionID, msgID, *expectedVersion)
+	} else {
+		ev, err = e.store.DeleteQueuedMessage(ctx, sessionID, msgID)
+	}
 	if err != nil {
 		return err
 	}

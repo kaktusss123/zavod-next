@@ -16,7 +16,9 @@ import (
 
 // Compile-time + runtime smoke stub for the transport consumer (internal/transport).
 type stubTransportServer struct {
-	inputHandler func(ctx context.Context, req api.SubmitInputRequestObject) (api.SubmitInputResponseObject, error)
+	inputHandler          func(ctx context.Context, req api.SubmitInputRequestObject) (api.SubmitInputResponseObject, error)
+	updateQueueVerHandler func(ctx context.Context, req api.UpdateQueuedMessageVersionRequestObject) (api.UpdateQueuedMessageVersionResponseObject, error)
+	deleteQueueVerHandler func(ctx context.Context, req api.DeleteQueuedMessageVersionRequestObject) (api.DeleteQueuedMessageVersionResponseObject, error)
 }
 
 var _ api.StrictServerInterface = (*stubTransportServer)(nil)
@@ -95,6 +97,20 @@ func (s *stubTransportServer) DeleteQueuedMessage(context.Context, api.DeleteQue
 
 func (s *stubTransportServer) UpdateQueuedMessage(context.Context, api.UpdateQueuedMessageRequestObject) (api.UpdateQueuedMessageResponseObject, error) {
 	return api.UpdateQueuedMessage200JSONResponse{}, nil
+}
+
+func (s *stubTransportServer) DeleteQueuedMessageVersion(ctx context.Context, req api.DeleteQueuedMessageVersionRequestObject) (api.DeleteQueuedMessageVersionResponseObject, error) {
+	if s.deleteQueueVerHandler != nil {
+		return s.deleteQueueVerHandler(ctx, req)
+	}
+	return api.DeleteQueuedMessageVersion200JSONResponse{Ok: true}, nil
+}
+
+func (s *stubTransportServer) UpdateQueuedMessageVersion(ctx context.Context, req api.UpdateQueuedMessageVersionRequestObject) (api.UpdateQueuedMessageVersionResponseObject, error) {
+	if s.updateQueueVerHandler != nil {
+		return s.updateQueueVerHandler(ctx, req)
+	}
+	return api.UpdateQueuedMessageVersion200JSONResponse{}, nil
 }
 
 func (s *stubTransportServer) StopSession(context.Context, api.StopSessionRequestObject) (api.StopSessionResponseObject, error) {
@@ -185,6 +201,129 @@ func TestTransportStrictServerErrorSemantics(t *testing.T) {
 				if errResp.Code != tc.wantCode {
 					t.Fatalf("error code mismatch: got %q, want %q", errResp.Code, tc.wantCode)
 				}
+			}
+		})
+	}
+}
+
+func TestQueuedMessageVersionRoutes(t *testing.T) {
+	now := time.Now().UTC().Truncate(time.Second)
+	srv := &stubTransportServer{
+		updateQueueVerHandler: func(_ context.Context, req api.UpdateQueuedMessageVersionRequestObject) (api.UpdateQueuedMessageVersionResponseObject, error) {
+			switch {
+			case req.Version < 1:
+				return api.UpdateQueuedMessageVersion400JSONResponse{Code: api.ErrorCodeBadRequest, Message: "invalid version"}, nil
+			case req.Version == 1:
+				return api.UpdateQueuedMessageVersion409JSONResponse{Code: api.ErrorCodeConflict, Message: "stale version"}, nil
+			default:
+				return api.UpdateQueuedMessageVersion200JSONResponse{
+					Id: req.MsgId, SessionId: req.Id, Position: 1, IntakeCommandId: "cmd-1",
+					Version: req.Version + 1, Text: req.Body.Text, State: api.QueuedMessageStateQueued,
+					CreatedAt: now, UpdatedAt: now,
+				}, nil
+			}
+		},
+		deleteQueueVerHandler: func(_ context.Context, req api.DeleteQueuedMessageVersionRequestObject) (api.DeleteQueuedMessageVersionResponseObject, error) {
+			switch {
+			case req.MsgId == "missing":
+				return api.DeleteQueuedMessageVersion404JSONResponse{Code: api.ErrorCodeNotFound, Message: "not found"}, nil
+			case req.Version == 1:
+				return api.DeleteQueuedMessageVersion409JSONResponse{Code: api.ErrorCodeConflict, Message: "stale version"}, nil
+			default:
+				return api.DeleteQueuedMessageVersion200JSONResponse{Ok: true}, nil
+			}
+		},
+	}
+
+	handler := api.HandlerFromMux(api.NewStrictHandler(srv, nil), chi.NewRouter())
+
+	cases := []struct {
+		name       string
+		method     string
+		path       string
+		body       string
+		wantStatus int
+		wantCode   api.ErrorCode
+		checkOK    func(t *testing.T, body []byte)
+	}{
+		{
+			name: "patch ok", method: http.MethodPatch,
+			path: "/api/nodes/local/sessions/s-1/queue/m-1/versions/2", body: `{"text":"edited"}`,
+			wantStatus: http.StatusOK,
+			checkOK: func(t *testing.T, body []byte) {
+				var msg api.QueuedMessage
+				if err := json.Unmarshal(body, &msg); err != nil {
+					t.Fatalf("decode response: %v", err)
+				}
+				if msg.Id != "m-1" || msg.SessionId != "s-1" || msg.Version != 3 || msg.Text != "edited" {
+					t.Fatalf("unexpected updated queued message: %+v", msg)
+				}
+			},
+		},
+		{
+			name: "patch conflict", method: http.MethodPatch,
+			path: "/api/nodes/local/sessions/s-1/queue/m-1/versions/1", body: `{"text":"stale"}`,
+			wantStatus: http.StatusConflict, wantCode: api.ErrorCodeConflict,
+		},
+		{
+			name: "patch bad version", method: http.MethodPatch,
+			path: "/api/nodes/local/sessions/s-1/queue/m-1/versions/0", body: `{"text":"bad"}`,
+			wantStatus: http.StatusBadRequest, wantCode: api.ErrorCodeBadRequest,
+		},
+		{
+			name: "delete ok", method: http.MethodDelete,
+			path: "/api/nodes/local/sessions/s-1/queue/m-1/versions/3", wantStatus: http.StatusOK,
+			checkOK: func(t *testing.T, body []byte) {
+				var ack api.AckResponse
+				if err := json.Unmarshal(body, &ack); err != nil {
+					t.Fatalf("decode ack: %v", err)
+				}
+				if !ack.Ok {
+					t.Fatal("ack.Ok = false, want true")
+				}
+			},
+		},
+		{
+			name: "delete conflict", method: http.MethodDelete,
+			path:       "/api/nodes/local/sessions/s-1/queue/m-1/versions/1",
+			wantStatus: http.StatusConflict, wantCode: api.ErrorCodeConflict,
+		},
+		{
+			name: "delete not found", method: http.MethodDelete,
+			path:       "/api/nodes/local/sessions/s-1/queue/missing/versions/2",
+			wantStatus: http.StatusNotFound, wantCode: api.ErrorCodeNotFound,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var bodyReader *bytes.Reader
+			if tc.body != "" {
+				bodyReader = bytes.NewReader([]byte(tc.body))
+			} else {
+				bodyReader = bytes.NewReader(nil)
+			}
+			req := httptest.NewRequest(tc.method, tc.path, bodyReader)
+			if tc.body != "" {
+				req.Header.Set("Content-Type", "application/json")
+			}
+			rec := httptest.NewRecorder()
+			handler.ServeHTTP(rec, req)
+
+			if rec.Code != tc.wantStatus {
+				t.Fatalf("status = %d, want %d (body: %s)", rec.Code, tc.wantStatus, rec.Body.String())
+			}
+			if tc.wantCode != "" {
+				var errResp api.ErrorResponse
+				if err := json.Unmarshal(rec.Body.Bytes(), &errResp); err != nil {
+					t.Fatalf("decode error response: %v", err)
+				}
+				if errResp.Code != tc.wantCode {
+					t.Fatalf("error code = %q, want %q", errResp.Code, tc.wantCode)
+				}
+			}
+			if tc.checkOK != nil {
+				tc.checkOK(t, rec.Body.Bytes())
 			}
 		})
 	}

@@ -22,7 +22,9 @@ type PeerRouter interface {
 	SubmitInput(ctx context.Context, nodeID string, cmd domain.SubmitInputCmd) (domain.SubmitInputResult, error)
 	LookupInputReceipt(ctx context.Context, nodeID, sessionID, commandID string) (domain.InputReceipt, error)
 	UpdateQueuedMessage(ctx context.Context, nodeID, sessionID, msgID, text string) (domain.QueuedMessage, error)
+	UpdateQueuedMessageVersion(ctx context.Context, nodeID, sessionID, msgID string, expectedVersion int64, text string) (domain.QueuedMessage, error)
 	DeleteQueuedMessage(ctx context.Context, nodeID, sessionID, msgID string) error
+	DeleteQueuedMessageVersion(ctx context.Context, nodeID, sessionID, msgID string, expectedVersion int64) error
 	ResumeQueue(ctx context.Context, nodeID, sessionID string) error
 	StopSession(ctx context.Context, nodeID, sessionID string) error
 	RestartSession(ctx context.Context, nodeID, sessionID string) error
@@ -285,73 +287,6 @@ func (s *Server) SubmitInput(ctx context.Context, req api.SubmitInputRequestObje
 		resp.Seq = &seq
 	}
 	return resp, nil
-}
-
-func (s *Server) UpdateQueuedMessage(ctx context.Context, req api.UpdateQueuedMessageRequestObject) (api.UpdateQueuedMessageResponseObject, error) {
-	if req.Body == nil {
-		return nil, fmt.Errorf("%w: request body is required", domain.ErrBadRequest)
-	}
-	isLocal, err := s.isLocalNode(ctx, req.NodeId)
-	if err != nil {
-		return nil, err
-	}
-
-	var msg domain.QueuedMessage
-	if isLocal {
-		msg, err = s.engine.UpdateQueuedMessage(ctx, req.Id, req.MsgId, req.Body.Text)
-	} else {
-		peers, pErr := s.requirePeers()
-		if pErr != nil {
-			return nil, pErr
-		}
-		msg, err = peers.UpdateQueuedMessage(ctx, req.NodeId, req.Id, req.MsgId, req.Body.Text)
-	}
-	if err != nil {
-		return nil, err
-	}
-	return api.UpdateQueuedMessage200JSONResponse(convert.QueuedMessageToAPI(msg)), nil
-}
-
-func (s *Server) DeleteQueuedMessage(ctx context.Context, req api.DeleteQueuedMessageRequestObject) (api.DeleteQueuedMessageResponseObject, error) {
-	isLocal, err := s.isLocalNode(ctx, req.NodeId)
-	if err != nil {
-		return nil, err
-	}
-
-	if isLocal {
-		err = s.engine.DeleteQueuedMessage(ctx, req.Id, req.MsgId)
-	} else {
-		peers, pErr := s.requirePeers()
-		if pErr != nil {
-			return nil, pErr
-		}
-		err = peers.DeleteQueuedMessage(ctx, req.NodeId, req.Id, req.MsgId)
-	}
-	if err != nil {
-		return nil, err
-	}
-	return api.DeleteQueuedMessage200JSONResponse{Ok: true}, nil
-}
-
-func (s *Server) ResumeQueue(ctx context.Context, req api.ResumeQueueRequestObject) (api.ResumeQueueResponseObject, error) {
-	isLocal, err := s.isLocalNode(ctx, req.NodeId)
-	if err != nil {
-		return nil, err
-	}
-
-	if isLocal {
-		err = s.engine.ResumeQueue(ctx, req.Id)
-	} else {
-		peers, pErr := s.requirePeers()
-		if pErr != nil {
-			return nil, pErr
-		}
-		err = peers.ResumeQueue(ctx, req.NodeId, req.Id)
-	}
-	if err != nil {
-		return nil, err
-	}
-	return api.ResumeQueue200JSONResponse{Ok: true}, nil
 }
 
 func (s *Server) StopSession(ctx context.Context, req api.StopSessionRequestObject) (api.StopSessionResponseObject, error) {

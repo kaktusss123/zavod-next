@@ -169,6 +169,27 @@ func (s *Store) UpdateQueuedMessage(
 	ctx context.Context,
 	sessionID, msgID, text string,
 ) (domain.QueuedMessage, domain.StreamEvent, error) {
+	return s.updateQueuedMessage(ctx, sessionID, msgID, nil, text)
+}
+
+func (s *Store) UpdateQueuedMessageVersion(
+	ctx context.Context,
+	sessionID, msgID string,
+	expectedVersion int64,
+	text string,
+) (domain.QueuedMessage, domain.StreamEvent, error) {
+	if expectedVersion < 1 {
+		return domain.QueuedMessage{}, domain.StreamEvent{}, fmt.Errorf("%w: expected version must be >= 1", domain.ErrBadRequest)
+	}
+	return s.updateQueuedMessage(ctx, sessionID, msgID, &expectedVersion, text)
+}
+
+func (s *Store) updateQueuedMessage(
+	ctx context.Context,
+	sessionID, msgID string,
+	expectedVersion *int64,
+	text string,
+) (domain.QueuedMessage, domain.StreamEvent, error) {
 	var (
 		updated domain.QueuedMessage
 		ev      domain.StreamEvent
@@ -186,6 +207,9 @@ func (s *Store) UpdateQueuedMessage(
 		state := prevState
 		if state != domain.QueuedMessageStateQueued && state != domain.QueuedMessageStatePaused && state != domain.QueuedMessageStateOversized {
 			return fmt.Errorf("queued message %q in state %q cannot be updated: %w", msgID, state, domain.ErrConflict)
+		}
+		if expectedVersion != nil && row.Version != *expectedVersion {
+			return fmt.Errorf("queued message %q version %d does not match expected %d: %w", msgID, row.Version, *expectedVersion, domain.ErrConflict)
 		}
 
 		queuePausedInt, err := q.GetSessionQueuePaused(ctx, sessionID)
@@ -263,6 +287,25 @@ func (s *Store) DeleteQueuedMessage(
 	ctx context.Context,
 	sessionID, msgID string,
 ) (domain.StreamEvent, error) {
+	return s.deleteQueuedMessage(ctx, sessionID, msgID, nil)
+}
+
+func (s *Store) DeleteQueuedMessageVersion(
+	ctx context.Context,
+	sessionID, msgID string,
+	expectedVersion int64,
+) (domain.StreamEvent, error) {
+	if expectedVersion < 1 {
+		return domain.StreamEvent{}, fmt.Errorf("%w: expected version must be >= 1", domain.ErrBadRequest)
+	}
+	return s.deleteQueuedMessage(ctx, sessionID, msgID, &expectedVersion)
+}
+
+func (s *Store) deleteQueuedMessage(
+	ctx context.Context,
+	sessionID, msgID string,
+	expectedVersion *int64,
+) (domain.StreamEvent, error) {
 	var ev domain.StreamEvent
 
 	err := s.withWriterTx(ctx, func(q *db.Queries) error {
@@ -275,6 +318,9 @@ func (s *Store) DeleteQueuedMessage(
 		}
 		if domain.QueuedMessageState(row.State) == domain.QueuedMessageStateDispatching {
 			return fmt.Errorf("queued message %q is dispatching: %w", msgID, domain.ErrConflict)
+		}
+		if expectedVersion != nil && row.Version != *expectedVersion {
+			return fmt.Errorf("queued message %q version %d does not match expected %d: %w", msgID, row.Version, *expectedVersion, domain.ErrConflict)
 		}
 
 		affected, err := q.DeleteQueuedMessageByID(ctx, db.DeleteQueuedMessageByIDParams{

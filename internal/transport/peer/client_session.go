@@ -238,12 +238,26 @@ func (s *localResponder) dispatchRPC(ctx context.Context, method string, raw jso
 		}
 		return eng.UpdateQueuedMessage(ctx, req.SessionID, req.MsgID, req.Text)
 
+	case MethodUpdateQueuedMessageVersion:
+		var req updateQueuedVersionReq
+		if err := json.Unmarshal(raw, &req); err != nil {
+			return nil, fmt.Errorf("%w: %w", domain.ErrBadRequest, err)
+		}
+		return eng.UpdateQueuedMessageVersion(ctx, req.SessionID, req.MsgID, req.ExpectedVersion, req.Text)
+
 	case MethodDeleteQueuedMessage:
 		var req deleteQueuedReq
 		if err := json.Unmarshal(raw, &req); err != nil {
 			return nil, fmt.Errorf("%w: %w", domain.ErrBadRequest, err)
 		}
 		return nil, eng.DeleteQueuedMessage(ctx, req.SessionID, req.MsgID)
+
+	case MethodDeleteQueuedMessageVersion:
+		var req deleteQueuedVersionReq
+		if err := json.Unmarshal(raw, &req); err != nil {
+			return nil, fmt.Errorf("%w: %w", domain.ErrBadRequest, err)
+		}
+		return nil, eng.DeleteQueuedMessageVersion(ctx, req.SessionID, req.MsgID, req.ExpectedVersion)
 
 	case MethodResumeQueue:
 		var req sessionIDReq

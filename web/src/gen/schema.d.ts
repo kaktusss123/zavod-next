@@ -168,6 +168,24 @@ export interface paths {
         patch: operations["updateQueuedMessage"];
         trace?: never;
     };
+    "/api/nodes/{nodeId}/sessions/{id}/queue/{msgId}/versions/{version}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Remove a queued message before dispatch only if its current version matches the expected version */
+        delete: operations["deleteQueuedMessageVersion"];
+        options?: never;
+        head?: never;
+        /** Edit a queued message text only if its current version matches the expected version */
+        patch: operations["updateQueuedMessageVersion"];
+        trace?: never;
+    };
     "/api/nodes/{nodeId}/sessions/{id}/queue/resume": {
         parameters: {
             query?: never;
@@ -1151,6 +1169,8 @@ export interface components {
         SessionId: string;
         /** @description Queued message ID */
         MessageId: string;
+        /** @description Expected positive queued message version */
+        MessageVersion: number;
         /** @description Dialog request ID */
         RequestId: string;
         /** @description Client-generated intake command ID (Idempotency-Key) */
@@ -1468,6 +1488,81 @@ export interface operations {
                 id: components["parameters"]["SessionId"];
                 /** @description Queued message ID */
                 msgId: components["parameters"]["MessageId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateQueuedMessageRequest"];
+            };
+        };
+        responses: {
+            /** @description Updated queued message */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["QueuedMessage"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            413: components["responses"]["PayloadTooLarge"];
+            502: components["responses"]["PeerOutcomeUncertain"];
+            503: components["responses"]["NodeOffline"];
+        };
+    };
+    deleteQueuedMessageVersion: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Target node ID or alias `local` */
+                nodeId: components["parameters"]["NodeId"];
+                /** @description Session ID */
+                id: components["parameters"]["SessionId"];
+                /** @description Queued message ID */
+                msgId: components["parameters"]["MessageId"];
+                /** @description Expected positive queued message version */
+                version: components["parameters"]["MessageVersion"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Queued message deleted */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AckResponse"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            502: components["responses"]["PeerOutcomeUncertain"];
+            503: components["responses"]["NodeOffline"];
+        };
+    };
+    updateQueuedMessageVersion: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Target node ID or alias `local` */
+                nodeId: components["parameters"]["NodeId"];
+                /** @description Session ID */
+                id: components["parameters"]["SessionId"];
+                /** @description Queued message ID */
+                msgId: components["parameters"]["MessageId"];
+                /** @description Expected positive queued message version */
+                version: components["parameters"]["MessageVersion"];
             };
             cookie?: never;
         };

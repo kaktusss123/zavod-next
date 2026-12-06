@@ -44,7 +44,9 @@ type Store interface {
 	EnqueueMessage(ctx context.Context, cmd EnqueueCmd) (QueuedMessage, *CommandReceipt, *StreamEvent, error)
 	GetQueuedMessage(ctx context.Context, sessionID, msgID string) (QueuedMessage, error)
 	UpdateQueuedMessage(ctx context.Context, sessionID, msgID, text string) (QueuedMessage, StreamEvent, error)
+	UpdateQueuedMessageVersion(ctx context.Context, sessionID, msgID string, expectedVersion int64, text string) (QueuedMessage, StreamEvent, error)
 	DeleteQueuedMessage(ctx context.Context, sessionID, msgID string) (StreamEvent, error)
+	DeleteQueuedMessageVersion(ctx context.Context, sessionID, msgID string, expectedVersion int64) (StreamEvent, error)
 	SetQueuePaused(ctx context.Context, sessionID string, paused bool) (StreamEvent, error)
 	ClaimNextQueuedForDispatch(ctx context.Context, sessionID string) (*QueuedDispatchLease, error) // 1 tx: check !paused + lock(id,version,text) + attempt(dispatching)
 
@@ -116,7 +118,9 @@ type EngineService interface {
 	SubmitInput(ctx context.Context, cmd SubmitInputCmd) (SubmitInputResult, error)
 	LookupInputReceipt(ctx context.Context, sessionID, commandID string) (InputReceipt, error)
 	UpdateQueuedMessage(ctx context.Context, sessionID, msgID, text string) (QueuedMessage, error)
+	UpdateQueuedMessageVersion(ctx context.Context, sessionID, msgID string, expectedVersion int64, text string) (QueuedMessage, error)
 	DeleteQueuedMessage(ctx context.Context, sessionID, msgID string) error
+	DeleteQueuedMessageVersion(ctx context.Context, sessionID, msgID string, expectedVersion int64) error
 	ResumeQueue(ctx context.Context, sessionID string) error
 	StopSession(ctx context.Context, sessionID string) error
 	RestartSession(ctx context.Context, sessionID string) error

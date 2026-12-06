@@ -321,6 +321,71 @@ paths:
         '503':
           $ref: '#/components/responses/NodeOffline'
 
+  /api/nodes/{nodeId}/sessions/{id}/queue/{msgId}/versions/{version}:
+    patch:
+      operationId: updateQueuedMessageVersion
+      summary: Edit a queued message text only if its current version matches the expected version
+      parameters:
+        - $ref: '#/components/parameters/NodeId'
+        - $ref: '#/components/parameters/SessionId'
+        - $ref: '#/components/parameters/MessageId'
+        - $ref: '#/components/parameters/MessageVersion'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateQueuedMessageRequest'
+      responses:
+        '200':
+          description: Updated queued message
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/QueuedMessage'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '502':
+          $ref: '#/components/responses/PeerOutcomeUncertain'
+        '503':
+          $ref: '#/components/responses/NodeOffline'
+
+    delete:
+      operationId: deleteQueuedMessageVersion
+      summary: Remove a queued message before dispatch only if its current version matches the expected version
+      parameters:
+        - $ref: '#/components/parameters/NodeId'
+        - $ref: '#/components/parameters/SessionId'
+        - $ref: '#/components/parameters/MessageId'
+        - $ref: '#/components/parameters/MessageVersion'
+      responses:
+        '200':
+          description: Queued message deleted
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AckResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '502':
+          $ref: '#/components/responses/PeerOutcomeUncertain'
+        '503':
+          $ref: '#/components/responses/NodeOffline'
+
   /api/nodes/{nodeId}/sessions/{id}/queue/resume:
     post:
       operationId: resumeQueue
@@ -739,6 +804,15 @@ components:
       schema:
         type: string
         minLength: 1
+    MessageVersion:
+      name: version
+      in: path
+      required: true
+      description: Expected positive queued message version
+      schema:
+        type: integer
+        format: int64
+        minimum: 1
     RequestId:
       name: requestId
       in: path

@@ -26,6 +26,7 @@ func TestInputBodyLimit(t *testing.T) {
 	}{
 		{http.MethodPost, "/input", `{"mode":"queue","text":` + escaped + `,"attachments":[{"id":"picture","name":"pic.png","relativePath":"uploads/pic.png","sizeBytes":64,"mimeType":"image/png","createdAt":"2026-12-01T10:00:00Z"}]}`},
 		{http.MethodPatch, "/queue/message", `{"text":` + escaped + `}`},
+		{http.MethodPatch, "/queue/message/versions/1", `{"text":` + escaped + `}`},
 	} {
 		atLimit := operation.body + strings.Repeat(" ", limit-len(operation.body))
 		longText := strings.Replace(operation.body, escaped, `"`+strings.Repeat("a", limit+50)+`"`, 1)
@@ -187,6 +188,12 @@ func (e *inputTestEngine) UpdateQueuedMessage(_ context.Context, sessionID, msgI
 	return e.updated, nil
 }
 
+func (e *inputTestEngine) UpdateQueuedMessageVersion(_ context.Context, sessionID, msgID string, expectedVersion int64, text string) (domain.QueuedMessage, error) {
+	e.calls++
+	e.updated = domain.QueuedMessage{ID: msgID, SessionID: sessionID, Version: expectedVersion + 1, Text: text}
+	return e.updated, nil
+}
+
 func (e *inputTestEngine) SaveUpload(_ context.Context, _, filename, mimeType string, r io.Reader) (domain.AttachmentRef, error) {
 	data, err := io.ReadAll(r)
 	e.upload = string(data)
@@ -207,4 +214,9 @@ func (p *inputTestPeer) SubmitInput(ctx context.Context, nodeID string, cmd doma
 func (p *inputTestPeer) UpdateQueuedMessage(ctx context.Context, nodeID, sessionID, msgID, text string) (domain.QueuedMessage, error) {
 	p.nodeID = nodeID
 	return p.engine.UpdateQueuedMessage(ctx, sessionID, msgID, text)
+}
+
+func (p *inputTestPeer) UpdateQueuedMessageVersion(ctx context.Context, nodeID, sessionID, msgID string, expectedVersion int64, text string) (domain.QueuedMessage, error) {
+	p.nodeID = nodeID
+	return p.engine.UpdateQueuedMessageVersion(ctx, sessionID, msgID, expectedVersion, text)
 }
