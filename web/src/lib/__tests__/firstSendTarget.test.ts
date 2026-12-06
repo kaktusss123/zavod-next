@@ -55,29 +55,33 @@ const CAP_EMPTY_MODELS: Capabilities = {
 };
 
 describe("firstSendTarget helpers", () => {
-  it("picks initial node preferring online local node, then online remote, then sole offline node", () => {
+  it("picks initial node only from a confirmed catalog with localNodeId, preferring online local then online remote then sole offline", () => {
     const localOffline = makeNode("n-local", "Mac", "offline");
+    const localOnline = makeNode("n-local", "Mac", "online");
     const remoteOnline = makeNode("n-vm", "VM", "online");
     expect(pickInitialDraftNodeId([], null)).toBeNull();
-    expect(pickInitialDraftNodeId([localOffline, remoteOnline], "n-local")).toBe("n-vm");
-    expect(pickInitialDraftNodeId([localOffline], "n-local")).toBe("n-local");
-    expect(
-      pickInitialDraftNodeId([makeNode("n-local", "Mac", "online"), remoteOnline], "n-local"),
-    ).toBe("n-local");
+    expect(pickInitialDraftNodeId([remoteOnline], null, false)).toBeNull();
+    expect(pickInitialDraftNodeId([remoteOnline], "n-local", true)).toBeNull();
+    expect(pickInitialDraftNodeId([localOnline, remoteOnline], "n-local", false)).toBeNull();
+    expect(pickInitialDraftNodeId([localOffline, remoteOnline], "n-local", true)).toBe("n-vm");
+    expect(pickInitialDraftNodeId([localOffline], "n-local", true)).toBe("n-local");
+    expect(pickInitialDraftNodeId([localOnline, remoteOnline], "n-local", true)).toBe("n-local");
   });
 
-  it("hides node picker only for a single online matching node", () => {
+  it("hides node picker only for a confirmed single online matching node", () => {
     const online = makeNode("n-1", "Mac", "online");
     const offline = makeNode("n-1", "Mac", "offline");
     const other = makeNode("n-2", "VM", "online");
 
-    expect(shouldShowNodePicker([online], "n-1", null)).toBe(false);
-    expect(shouldShowNodePicker([online], null, null)).toBe(false);
-    expect(shouldShowNodePicker([offline], "n-1", null)).toBe(true);
-    expect(shouldShowNodePicker([online], "n-missing", null)).toBe(true);
-    expect(shouldShowNodePicker([online], "n-1", "n-other")).toBe(true);
-    expect(shouldShowNodePicker([online, other], "n-1", null)).toBe(true);
-    expect(shouldShowNodePicker([], null, null)).toBe(true);
+    expect(shouldShowNodePicker([online], "n-1", null, true)).toBe(false);
+    expect(shouldShowNodePicker([online], null, "n-1", true)).toBe(false);
+    expect(shouldShowNodePicker([online], null, null, true)).toBe(true);
+    expect(shouldShowNodePicker([online], "n-1", null, false)).toBe(true);
+    expect(shouldShowNodePicker([offline], "n-1", null, true)).toBe(true);
+    expect(shouldShowNodePicker([online], "n-missing", null, true)).toBe(true);
+    expect(shouldShowNodePicker([online], "n-1", "n-other", true)).toBe(true);
+    expect(shouldShowNodePicker([online, other], "n-1", null, true)).toBe(true);
+    expect(shouldShowNodePicker([], null, null, true)).toBe(true);
   });
 
   it("disambiguates duplicate node names by nodeId", () => {

@@ -32,12 +32,12 @@ export function createAppStores(options?: {
   const ws = new WSStore(options?.wsOptions);
   const readingState = new ReadingStateStore();
   const session = new SessionStore(ws, api, undefined, (nodeId, sessionId) => {
-    clearRemovedSessions(nodeId, [sessionId]);
+    clearRemovedSessions(nodeId, [sessionId], true);
   });
   const composer = new ComposerStore(api);
   const inspector = new InspectorStore(session, api);
   const shell = new ShellStore(ws, api, (nodeId, removedIds) => {
-    clearRemovedSessions(nodeId, removedIds);
+    clearRemovedSessions(nodeId, removedIds, false);
   });
   const firstSend = new FirstSendStore({
     api,
@@ -48,11 +48,16 @@ export function createAppStores(options?: {
   function clearRemovedSessions(
     nodeId: string,
     removedIds: readonly string[],
+    confirmedDeleted: boolean,
   ): void {
     if (removedIds.length === 0) return;
     readingState.clearSessions(nodeId, removedIds);
     inspector.clearSessions(nodeId, removedIds);
-    firstSend.clearSessions(nodeId, removedIds);
+    if (confirmedDeleted) {
+      firstSend.clearSessions(nodeId, removedIds);
+    } else {
+      firstSend.clearCompletedSessions(nodeId, removedIds);
+    }
   }
   const archive = new ArchiveStore(api, shell, ws);
 

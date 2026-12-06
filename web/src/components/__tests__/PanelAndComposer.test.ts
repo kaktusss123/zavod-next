@@ -787,8 +787,16 @@ describe("Shell panel reset, creation focus, scrollbar alignment, and swipe gest
 
       const panel = host.querySelector<HTMLElement>('[data-testid="draft-attempt-panel"]');
       expect(panel).not.toBeNull();
-      expect(panel?.textContent).toContain("sess-fail-1");
       expect(failedStores.firstSend.attempt?.issue).not.toBeNull();
+
+      const openCreatedBtn = panel!.querySelector<HTMLButtonElement>(
+        '[data-testid="draft-open-created"]',
+      );
+      expect(openCreatedBtn).not.toBeNull();
+      openCreatedBtn!.click();
+      await flushAll();
+      expect(failedStores.session.activeNodeId).toBe("node-local");
+      expect(failedStores.session.activeSessionId).toBe("sess-fail-1");
     } finally {
       unmount(failedComponent);
     }

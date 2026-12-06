@@ -173,14 +173,19 @@
     app.firstSend.setOnHomeView(!isSessionRoute);
   });
 
-  // Populate initial draft node once nodes arrive, and keep capabilities synced
-  // without ever overwriting valid user selections or auto-switching an offline node.
+  // Populate initial draft node only after the REST catalog confirms localNodeId,
+  // and keep capabilities synced without ever overwriting user selections or
+  // auto-switching an offline/missing node.
   $effect(() => {
     const nodes = app.shell.nodeList;
     if (app.firstSend.attempt !== null) return;
     const selectedNodeId = app.firstSend.draft.nodeId;
     if (selectedNodeId === null) {
-      const initial = pickInitialDraftNodeId(nodes, app.shell.localNodeId);
+      const initial = pickInitialDraftNodeId(
+        nodes,
+        app.shell.localNodeId,
+        app.shell.catalogLoaded,
+      );
       if (initial) {
         app.firstSend.setNodeId(initial);
       }
@@ -474,7 +479,7 @@
     target: { nodeId: string; sessionId: string },
     shouldNavigate: boolean,
   ): void {
-    if (!shouldNavigate) return;
+    if (!shouldNavigate || isSessionRoute) return;
     justSubmittedSession = target;
     handleSelectSession(target.nodeId, target.sessionId);
     if (canReturnFirstSendFocus(true)) {
@@ -707,6 +712,9 @@
           composer={app.composer}
           firstSend={app.firstSend}
           nodes={app.shell.nodeList}
+          nodesLoaded={app.shell.catalogLoaded}
+          nodesLoading={app.shell.loadingNodes}
+          nodesError={app.shell.error}
           capabilities={activeCapabilities}
           writeDisabledReason={effectiveSessionWriteDisabledReason}
           wsConnected={app.ws.status === "connected"}
@@ -718,6 +726,7 @@
           onFirstSendCompleted={handleFirstSendCompleted}
           onOpenSession={handleSelectSession}
           onOpenPeers={(triggerEl) => openPeersModal("canvas", triggerEl)}
+          onRetryNodes={() => void app.shell.loadNodes()}
         />
       </div>
     </div>

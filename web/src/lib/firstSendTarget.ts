@@ -5,42 +5,57 @@ import {
 } from "./firstSendState.js";
 
 /**
- * Picks an initial target node ID only when no node has been selected yet.
- * Never switches away from an existing user selection or an active attempt.
+ * Returns true only when the REST node catalog has been loaded with a confirmed
+ * localNodeId and its corresponding node record is present.
+ */
+export function hasConfirmedNodeCatalog(
+  nodes: readonly NodeInfo[],
+  localNodeId: string | null,
+  catalogLoaded = true,
+): boolean {
+  return (
+    catalogLoaded &&
+    Boolean(localNodeId) &&
+    nodes.some((n) => n.nodeId === localNodeId)
+  );
+}
+
+/**
+ * Picks an initial target node ID only when no node has been selected yet and
+ * the REST node catalog is confirmed. Never picks from a partial WS-only
+ * catalog and never switches away from an existing user selection or attempt.
  */
 export function pickInitialDraftNodeId(
   nodes: readonly NodeInfo[],
   localNodeId: string | null,
+  catalogLoaded = true,
 ): string | null {
-  if (nodes.length === 0) return null;
-  if (localNodeId) {
-    const localOnline = nodes.find(
-      (n) => n.nodeId === localNodeId && n.state === "online",
-    );
-    if (localOnline) return localOnline.nodeId;
-  }
+  if (!hasConfirmedNodeCatalog(nodes, localNodeId, catalogLoaded)) return null;
+  const localOnline = nodes.find(
+    (n) => n.nodeId === localNodeId && n.state === "online",
+  );
+  if (localOnline) return localOnline.nodeId;
   const firstOnline = nodes.find((n) => n.state === "online");
   if (firstOnline) return firstOnline.nodeId;
   if (nodes.length === 1) return nodes[0].nodeId;
-  if (localNodeId && nodes.some((n) => n.nodeId === localNodeId)) {
-    return localNodeId;
-  }
-  return null;
+  return localNodeId;
 }
 
 /**
- * Hides the node picker only when there is a single online node that matches
- * both the current draft target and any active attempt target.
+ * Hides the node picker only when the REST catalog is confirmed and there is a
+ * single online node matching the confirmed draft or active attempt target.
  */
 export function shouldShowNodePicker(
   nodes: readonly NodeInfo[],
   selectedNodeId: string | null,
   attemptNodeId: string | null,
+  catalogLoaded = true,
 ): boolean {
-  if (nodes.length !== 1) return true;
+  if (!catalogLoaded || nodes.length !== 1) return true;
   const sole = nodes[0];
   if (sole.state !== "online") return true;
-  if (attemptNodeId !== null && attemptNodeId !== sole.nodeId) return true;
+  const effectiveNodeId = attemptNodeId ?? selectedNodeId;
+  if (effectiveNodeId === null || effectiveNodeId !== sole.nodeId) return true;
   if (selectedNodeId !== null && selectedNodeId !== sole.nodeId) return true;
   return false;
 }

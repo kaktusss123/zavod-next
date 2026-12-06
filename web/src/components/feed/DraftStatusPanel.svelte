@@ -1,47 +1,46 @@
 <script lang="ts">
   import type { NodeInfo } from "../../gen/client.js";
-  import {
-    findContinuationBlocker,
-    requiresExplicitRemoval,
-    type FirstSendFile,
-  } from "../../lib/firstSendState.js";
+  import { findContinuationBlocker } from "../../lib/firstSendRecovery.js";
+  import { hasUnverifiedActiveFiles } from "../../lib/firstSendState.js";
   import type { FirstSendStore } from "../../stores/firstSend.svelte.js";
   import Button from "../ui/Button.svelte";
   import Icon from "../ui/Icon.svelte";
+  import DraftFilesList from "./DraftFilesList.svelte";
 
   interface Props {
     firstSend: FirstSendStore;
     nodes: readonly NodeInfo[];
+    nodesLoaded?: boolean;
+    nodesLoading?: boolean;
+    nodesError?: string | null;
     validationError?: string | null;
     onClearValidationError?: () => void;
     onReconcile: () => void;
     onContinue: () => void;
     onReplayLostInput: () => void;
     onOpenSession: (nodeId: string, sessionId: string) => void;
+    onRetryNodes?: () => void;
   }
 
   let {
     firstSend,
     nodes,
+    nodesLoaded = true,
+    nodesLoading = false,
+    nodesError = null,
     validationError = null,
     onClearValidationError,
     onReconcile,
     onContinue,
     onReplayLostInput,
     onOpenSession,
+    onRetryNodes,
   }: Props = $props();
 
-  let replaceInputEl = $state<HTMLInputElement | null>(null);
-  let replaceTarget = $state<{
-    attachmentId: string;
-    mode: "replace" | "reattach";
-  } | null>(null);
+  let confirmAbandon = $state(false);
 
   const visibleFiles = $derived(
     firstSend.files.filter((f) => f.status !== "removed"),
-  );
-  const needsNodeConfirmCount = $derived(
-    visibleFiles.filter((f) => f.status === "needs_node_confirmation").length,
   );
   const attempt = $derived(firstSend.attempt);
   const continuationBlocker = $derived(
@@ -52,6 +51,7 @@
       attempt?.sessionId &&
         attempt.input.kind === "uncertain" &&
         attempt.input.pending === null &&
+        !hasUnverifiedActiveFiles(firstSend.files) &&
         !firstSend.busy,
     ),
   );
@@ -59,103 +59,83 @@
     attempt ? nodes.find((n) => n.nodeId === attempt.nodeId) : undefined,
   );
   const attemptNodeOnline = $derived(attemptNode?.state === "online");
+  const openSessionIsPrimary = $derived(
+    Boolean(
+      attempt?.sessionId &&
+        attempt.input.kind === "accepted" &&
+        attempt.input.deliveryState !== "not_sent",
+    ),
+  );
 
-  function fileDisplayName(item: FirstSendFile): string {
-    return item.ref?.name ?? item.file?.name ?? `Вложение ${item.attachmentId.slice(0, 8)}`;
-  }
-
-  function fileStatusLabel(item: FirstSendFile): string {
-    switch (item.status) {
-      case "pending":
-        return "Готов к отправке";
-      case "needs_node_confirmation":
-        return "Требует подтверждения для новой машины";
-      case "uploading":
-        return "Загрузка…";
-      case "accepted":
-        return item.ref ? "Загружен" : "Принят (нужна сверка метаданных)";
-      case "failed":
-        return "Ошибка загрузки";
-      case "uncertain":
-        return "Статус загрузки неизвестен";
-      case "legacy_uncertain":
-        return "Статус загрузки неизвестен (узел без сверки)";
-      case "integrity_conflict":
-        return "Конфликт целостности";
-      case "missing_after_reload":
-        return "Файл не сохранился после перезагрузки";
-      case "removed":
-        return "Удалён";
+  $effect(() => {
+    if (!attempt || firstSend.busy) {
+      confirmAbandon = false;
     }
-  }
-
-  function triggerFilePicker(
-    attachmentId: string,
-    mode: "replace" | "reattach",
-  ): void {
-    replaceTarget = { attachmentId, mode };
-    replaceInputEl?.click();
-  }
-
-  function handleReplaceFileChange(event: Event): void {
-    const input = event.currentTarget as HTMLInputElement;
-    const picked = input.files?.[0];
-    const target = replaceTarget;
-    replaceTarget = null;
-    input.value = "";
-    if (!picked || !target) return;
-    if (target.mode === "reattach") {
-      firstSend.reattachFileForRetry(target.attachmentId, picked);
-    } else {
-      firstSend.replaceFile(target.attachmentId, picked);
-    }
-  }
-
-  const createdSummary = $derived.by<string | null>(() => {
-    if (!attempt) return null;
-    if (attempt.sessionId) {
-      return `Сессия уже создана (${attempt.sessionId}). Повтор продолжит её без создания дубля.`;
-    }
-    if (attempt.createUncertain) {
-      return "Создание сессии не подтверждено; отказ не доказан. Сначала выполните сверку квитанций.";
-    }
-    return "Подготовка запуска сессии…";
   });
 
-  const remainingSummary = $derived.by<string | null>(() => {
+  const attemptHeadline = $derived.by<string | null>(() => {
     if (!attempt) return null;
     if (attempt.input.kind === "accepted") {
       if (attempt.input.deliveryState === "not_sent") {
-        return "Ввод принят узлом, но не передан исполнителю. Проверьте текст и отправьте новую попытку.";
+        return "Сообщение принято, но не передано исполнителю";
       }
       if (attempt.input.deliveryState === "uncertain") {
-        return "Ввод принят узлом, исход передачи исполнителю неизвестен. Проверьте сессию перед новым действием.";
+        return "Сообщение принято, доставка исполнителю не подтверждена";
       }
-      return "Ввод принят узлом; сверьте статус доставки или откройте сессию.";
+      return "Сообщение принято машиной";
     }
     if (attempt.input.kind === "uncertain") {
-      if (attempt.input.pending === null) {
-        return "Исход отправки сообщения неизвестен, а текст потерян после перезагрузки. Выполните сверку или введите текст заново для повтора с тем же ключом.";
-      }
-      return "Исход отправки сообщения неизвестен. Выполните сверку или продолжите отправку с тем же ключом.";
+      return "Ответ на отправку сообщения не получен";
+    }
+    if (attempt.sessionId) {
+      return "Сессия уже создана";
+    }
+    if (attempt.createUncertain) {
+      return "Создание сессии не подтверждено";
+    }
+    return "Подготовка запуска…";
+  });
+
+  const attemptDetail = $derived.by<string | null>(() => {
+    if (!attempt) return null;
+    if (attempt.issue?.message) return attempt.issue.message;
+    if (continuationBlocker) return continuationBlocker;
+    if (firstSend.recoveryNotice) return firstSend.recoveryNotice;
+    if (attempt.input.kind === "uncertain") {
+      return firstSend.targetNodeSupportsRecovery
+        ? "Нажмите «Сверить» или повторите отправку в этой сессии."
+        : "Откройте сессию и проверьте переписку перед новым действием.";
     }
     const pendingUploads = visibleFiles.filter((f) => f.status !== "accepted").length;
     if (pendingUploads > 0) {
-      return `Осталось обработать вложений: ${pendingUploads}, затем отправить первое сообщение.`;
+      return `Осталось загрузить файлов — ${pendingUploads}, затем отправить сообщение в эту сессию.`;
     }
     if (attempt.sessionId) {
-      return "Осталось отправить первое сообщение в созданную сессию.";
+      return "Отправка продолжится в уже созданной сессии без дубля.";
     }
     return null;
   });
-</script>
 
-<input
-  bind:this={replaceInputEl}
-  type="file"
-  class="hidden"
-  onchange={handleReplaceFileChange}
-/>
+  const abandonWarning = $derived.by<string>(() => {
+    const parts: string[] = [];
+    if (attempt?.sessionId) {
+      parts.push("прежняя сессия уже создана");
+    } else if (attempt?.createUncertain) {
+      parts.push("прежняя сессия могла создаться");
+    }
+    if (visibleFiles.length > 0) {
+      parts.push("файлы могли загрузиться");
+    }
+    if (attempt && attempt.input.kind !== "idle" && attempt.input.kind !== "rejected") {
+      parts.push("сообщение могло дойти");
+    }
+    const summary =
+      parts.length > 0
+        ? `На машине ${parts.join(", ")}.`
+        : "Прежняя попытка могла частично сохраниться на машине.";
+    return `${summary} Сброс очистит связь с ней и ничего не отправит сам. Текст останется в поле.`;
+  });
+</script>
 
 {#if firstSend.lastCompletedSession}
   <div
@@ -164,7 +144,11 @@
     class="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-status-online/30 bg-status-online-soft px-3 py-2 text-xs text-text-primary"
   >
     <div class="min-w-0 flex-1">
-      Сессия <code class="font-mono">{firstSend.lastCompletedSession.sessionId}</code> создана и первое сообщение отправлено.
+      {#if firstSend.lastCompletedSession.preservedLocalDraft}
+        Исходное сообщение доставлено в созданную сессию. Набранный текст остался локально и не отправлялся.
+      {:else}
+        Сессия создана, первое сообщение доставлено.
+      {/if}
     </div>
     <div class="flex shrink-0 items-center gap-1.5">
       <Button
@@ -206,7 +190,7 @@
       size="xs"
       onclick={() => firstSend.acknowledgeStorageUnavailable()}
     >
-      Продолжить без сохранения ключей
+      Продолжить без сохранения состояния
     </Button>
   </div>
 {/if}
@@ -218,6 +202,30 @@
   >
     <Icon name="circle-alert" size={14} class="mt-0.5 shrink-0 text-text-muted" />
     <span>{firstSend.legacyNodeLimitationNotice}</span>
+  </div>
+{/if}
+
+{#if !nodesLoaded && nodesError && !firstSend.showRecoveryPanel}
+  <div
+    role="alert"
+    data-testid="draft-nodes-error"
+    class="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-status-danger/35 bg-status-danger-soft px-3 py-2 text-xs text-status-danger"
+  >
+    <div class="flex min-w-0 flex-1 items-start gap-2">
+      <Icon name="circle-alert" size={14} class="mt-0.5 shrink-0" />
+      <span>Не удалось загрузить список машин: {nodesError}</span>
+    </div>
+    {#if onRetryNodes}
+      <Button
+        variant="secondary"
+        size="xs"
+        data-testid="draft-nodes-retry"
+        disabled={nodesLoading}
+        onclick={onRetryNodes}
+      >
+        Повторить
+      </Button>
+    {/if}
   </div>
 {/if}
 
@@ -243,85 +251,113 @@
     class="space-y-2 rounded-xl border border-status-uncertain/40 bg-status-uncertain-soft px-3 py-2.5 text-xs text-text-primary"
   >
     <div class="space-y-1">
-      {#if createdSummary}
+      {#if attemptHeadline}
         <div class="flex items-start gap-2 font-medium">
           <Icon name="triangle-alert" size={14} class="mt-0.5 shrink-0 text-status-uncertain" />
-          <span>{createdSummary}</span>
+          <span>{attemptHeadline}</span>
         </div>
       {/if}
-      {#if remainingSummary}
-        <p class="pl-5 text-text-secondary">{remainingSummary}</p>
-      {/if}
-      {#if attempt.issue}
-        <p class="pl-5 text-status-danger">{attempt.issue.message}</p>
-      {:else if firstSend.recoveryNotice}
-        <p class="pl-5 text-text-secondary">{firstSend.recoveryNotice}</p>
-      {/if}
-      {#if continuationBlocker && continuationBlocker !== attempt.issue?.message}
-        <p class="pl-5 text-status-warning">{continuationBlocker}</p>
+      {#if attemptDetail}
+        <p class="pl-5 text-text-secondary">{attemptDetail}</p>
       {/if}
     </div>
 
-    <div class="flex flex-wrap items-center gap-1.5 pl-5">
-      {#if firstSend.targetNodeSupportsRecovery}
-        <Button
-          variant="secondary"
-          size="xs"
-          data-testid="draft-reconcile"
-          disabled={!firstSend.canReconcile || !attemptNodeOnline}
-          onclick={onReconcile}
-        >
-          <Icon
-            name="refresh-cw"
-            size={12}
-            class={firstSend.reconciling ? "animate-spin" : ""}
-          />
-          {firstSend.reconciling ? "Сверка…" : "Сверить"}
-        </Button>
-      {/if}
-
-      {#if canReplayLost}
-        <Button
-          variant="warning"
-          size="xs"
-          data-testid="draft-continue"
-          disabled={firstSend.busy || !attemptNodeOnline}
-          onclick={onReplayLostInput}
-        >
-          Повторить с тем же ключом
-        </Button>
-      {:else if !continuationBlocker}
-        <Button
-          variant="primary"
-          size="xs"
-          data-testid="draft-continue"
-          disabled={firstSend.busy || !attemptNodeOnline}
-          onclick={onContinue}
-        >
-          Продолжить отправку
-        </Button>
-      {/if}
-
-      {#if attempt.sessionId}
-        <Button
-          variant="secondary"
-          size="xs"
-          data-testid="draft-open-created"
-          onclick={() => onOpenSession(attempt.nodeId, attempt.sessionId!)}
-        >
-          Открыть сессию
-        </Button>
-      {/if}
-
-      <Button
-        variant="ghost"
-        size="xs"
-        disabled={firstSend.busy}
-        onclick={() => firstSend.abandonAttempt({ clearDraft: false })}
+    {#if confirmAbandon}
+      <div
+        data-testid="draft-abandon-confirm"
+        class="ml-5 space-y-2 rounded-lg border border-status-warning/40 bg-bg-panel/80 px-2.5 py-2 text-xs"
       >
-        Начать заново
-      </Button>
-    </div>
+        <p class="text-status-warning">{abandonWarning}</p>
+        <div class="flex flex-wrap items-center gap-1.5">
+          <Button
+            variant="warning"
+            size="xs"
+            data-testid="draft-abandon-confirm-btn"
+            disabled={firstSend.busy}
+            onclick={() => {
+              confirmAbandon = false;
+              firstSend.abandonAttempt({ clearDraft: false });
+            }}
+          >
+            Сбросить попытку
+          </Button>
+          <Button
+            variant="ghost"
+            size="xs"
+            data-testid="draft-abandon-cancel-btn"
+            onclick={() => {
+              confirmAbandon = false;
+            }}
+          >
+            Отмена
+          </Button>
+        </div>
+      </div>
+    {:else}
+      <div class="flex flex-wrap items-center gap-1.5 pl-5">
+        {#if firstSend.targetNodeSupportsRecovery}
+          <Button
+            variant="secondary"
+            size="xs"
+            data-testid="draft-reconcile"
+            disabled={!firstSend.canReconcile || !attemptNodeOnline}
+            onclick={onReconcile}
+          >
+            <Icon
+              name="refresh-cw"
+              size={12}
+              class={firstSend.reconciling ? "animate-spin" : ""}
+            />
+            {firstSend.reconciling ? "Сверка…" : "Сверить"}
+          </Button>
+        {/if}
+
+        {#if canReplayLost}
+          <Button
+            variant="warning"
+            size="xs"
+            data-testid="draft-continue"
+            disabled={firstSend.busy || !attemptNodeOnline}
+            onclick={onReplayLostInput}
+          >
+            Повторить отправку
+          </Button>
+        {:else if !continuationBlocker}
+          <Button
+            variant="primary"
+            size="xs"
+            data-testid="draft-continue"
+            disabled={firstSend.busy || !attemptNodeOnline}
+            onclick={onContinue}
+          >
+            {attempt.sessionId ? "Продолжить в сессии" : "Продолжить отправку"}
+          </Button>
+        {/if}
+
+        {#if attempt.sessionId}
+          <Button
+            variant={openSessionIsPrimary ? "primary" : "secondary"}
+            size="xs"
+            data-testid="draft-open-created"
+            onclick={() => onOpenSession(attempt.nodeId, attempt.sessionId!)}
+          >
+            Открыть сессию
+          </Button>
+        {/if}
+
+        <Button
+          variant="ghost"
+          size="xs"
+          data-testid="draft-abandon-trigger"
+          disabled={firstSend.busy}
+          onclick={() => {
+            confirmAbandon = true;
+          }}
+        >
+          Начать заново
+        </Button>
+      </div>
+    {/if}
   </div>
 {:else if validationError || firstSend.recoveryNotice}
   <div
@@ -347,131 +383,5 @@
 {/if}
 
 {#if visibleFiles.length > 0}
-  <div data-testid="draft-files-list" class="space-y-1.5">
-    {#if needsNodeConfirmCount > 1}
-      <div class="flex items-center justify-between gap-2 rounded-lg border border-status-warning/30 bg-status-warning-soft px-2.5 py-1.5 text-xs text-status-warning">
-        <span>После смены машины подтвердите отправку выбранных файлов ({needsNodeConfirmCount}).</span>
-        <Button
-          variant="warning"
-          size="xs"
-          disabled={firstSend.busy}
-          onclick={() => firstSend.confirmAllFilesForCurrentNode()}
-        >
-          Подтвердить все
-        </Button>
-      </div>
-    {/if}
-
-    {#each visibleFiles as item (item.attachmentId)}
-      {@const hasProblem =
-        item.status === "failed" ||
-        item.status === "uncertain" ||
-        item.status === "legacy_uncertain" ||
-        item.status === "integrity_conflict" ||
-        item.status === "missing_after_reload" ||
-        item.status === "needs_node_confirmation"}
-      <div
-        data-testid="draft-file-row"
-        data-file-status={item.status}
-        class="rounded-lg border px-2.5 py-1.5 text-xs {item.status === 'integrity_conflict' ||
-        item.status === 'failed'
-          ? 'border-status-danger/35 bg-status-danger-soft'
-          : hasProblem
-            ? 'border-status-warning/35 bg-status-warning-soft'
-            : 'border-border-subtle bg-bg-surface'}"
-      >
-        <div class="flex flex-wrap items-center justify-between gap-2">
-          <div class="flex min-w-0 flex-1 items-center gap-1.5">
-            <Icon
-              name={item.status === "accepted"
-                ? "circle-check"
-                : item.status === "uploading"
-                  ? "loader-circle"
-                  : hasProblem
-                    ? "triangle-alert"
-                    : "paperclip"}
-              size={13}
-              class="shrink-0 {item.status === 'accepted'
-                ? 'text-status-online'
-                : item.status === 'uploading'
-                  ? 'animate-spin text-text-muted'
-                  : item.status === 'failed' || item.status === 'integrity_conflict'
-                    ? 'text-status-danger'
-                    : hasProblem
-                      ? 'text-status-warning'
-                      : 'text-text-secondary'}"
-            />
-            <span class="truncate font-medium text-text-primary">
-              {fileDisplayName(item)}
-            </span>
-            <span class="shrink-0 text-[11px] text-text-muted">
-              · {fileStatusLabel(item)}
-            </span>
-          </div>
-
-          <div class="flex shrink-0 items-center gap-1">
-            {#if item.status === "needs_node_confirmation"}
-              <Button
-                variant="warning"
-                size="xs"
-                disabled={firstSend.busy}
-                onclick={() => firstSend.confirmFileForCurrentNode(item.attachmentId)}
-              >
-                Подтвердить
-              </Button>
-            {/if}
-
-            {#if item.status === "failed" || item.status === "missing_after_reload"}
-              <Button
-                variant="secondary"
-                size="xs"
-                disabled={firstSend.busy || firstSend.isInputFrozen}
-                onclick={() => triggerFilePicker(item.attachmentId, "replace")}
-              >
-                Выбрать заново
-              </Button>
-            {/if}
-
-            {#if item.status === "uncertain" && item.file === null && firstSend.targetNodeSupportsRecovery}
-              <Button
-                variant="secondary"
-                size="xs"
-                disabled={firstSend.busy}
-                onclick={() => triggerFilePicker(item.attachmentId, "reattach")}
-              >
-                Прикрепить тот же файл
-              </Button>
-            {/if}
-
-            {#if requiresExplicitRemoval(item)}
-              <Button
-                variant="ghost"
-                size="xs"
-                disabled={firstSend.busy}
-                onclick={() => firstSend.acknowledgeAndRemoveFile(item.attachmentId)}
-              >
-                Осознанно удалить
-              </Button>
-            {:else if !firstSend.isInputFrozen && item.status !== "uploading"}
-              <button
-                type="button"
-                disabled={firstSend.busy}
-                aria-label="Удалить файл {fileDisplayName(item)}"
-                onclick={() => firstSend.removeFile(item.attachmentId)}
-                class="inline-flex h-6 w-6 items-center justify-center rounded text-text-muted hover:bg-bg-hover hover:text-status-danger disabled:opacity-40 cursor-pointer"
-              >
-                <Icon name="x" size={12} />
-              </button>
-            {/if}
-          </div>
-        </div>
-
-        {#if item.issue}
-          <p role="alert" class="mt-1 pl-5 text-[11px] leading-snug text-status-danger">
-            {item.issue.message}
-          </p>
-        {/if}
-      </div>
-    {/each}
-  </div>
+  <DraftFilesList {firstSend} files={visibleFiles} />
 {/if}

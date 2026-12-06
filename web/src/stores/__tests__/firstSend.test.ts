@@ -200,9 +200,83 @@ describe("FirstSendStore: happy path, guards, node switch, and storage gate", ()
       "input:sess-1:id-4:send:2",
     ]);
     expect(store.draft.text).toBe("");
+    expect(store.draft.nodeId).toBe("work-mac");
+    expect(store.draft.projectPaths).toEqual([]);
+    expect(store.draft.title).toBe("");
     expect(store.files).toEqual([]);
     expect(store.attempt).toBeNull();
     expect(storage.getItem(FIRST_SEND_RECOVERY_STORAGE_KEY)).toBeNull();
+    expect(storage.data.size).toBe(0);
+  });
+
+  it("preserves last selected nodeId on clean reset without elevated params and requires file confirmation if attached before initial node selection", async () => {
+    const storage = createMemoryStorage();
+    const nodes: Record<string, NodeInfo> = {
+      "node-remote": makeNode("node-remote", {
+        name: "Build VM",
+        role: "node",
+        capabilities: [
+          {
+            harness: "codex",
+            supportsSteer: true,
+            supportsThinking: true,
+            supportsNativeResume: true,
+            supportsSubagents: true,
+            dialogAnswerMode: "protocol_acked",
+            models: [
+              { id: "gpt-5.4", displayName: "GPT-5.4", thinkingLevels: ["low", "high"] },
+            ],
+            permissionModes: ["on-request", "never"],
+          },
+        ],
+      }),
+    };
+    const createSession = vi.fn<ZavodApi["createSession"]>(async (_n, key) => ({
+      commandId: key,
+      created: true,
+      session: makeSession("sess-remote"),
+    }));
+    const putSessionUpload = vi.fn<ZavodApi["putSessionUpload"]>(async (_n, _s, id, file) =>
+      makeRef(id, file.name),
+    );
+    const submitInput = vi.fn<ZavodApi["submitInput"]>(async (_n, _s, key) => ({
+      commandId: key,
+      mode: "send",
+      accepted: true,
+      replayed: false,
+      deliveryAttemptId: "del-1",
+      deliveryState: "delivered",
+    }));
+
+    const { store } = createStore({
+      api: { createSession, putSessionUpload, submitInput },
+      nodes,
+      storage,
+    });
+
+    // Attaching a file before any node is confirmed must require confirmation once assigned.
+    store.addFiles([new File(["abc"], "early.txt", { type: "text/plain" })]);
+    expect(store.draft.nodeId).toBeNull();
+    expect((await store.submit()).kind).toBe("invalid");
+
+    store.setNodeId("node-remote");
+    expect(store.files[0].status).toBe("needs_node_confirmation");
+    expect((await store.submit()).kind).toBe("invalid");
+    expect(store.confirmFileForCurrentNode(store.files[0].attachmentId)).toBe(true);
+
+    store.setProjectPaths(["/srv/app"]);
+    store.setTitle("Dangerous run");
+    store.setPermissionMode("never");
+    store.setText("Run on remote");
+
+    expect((await store.submit()).kind).toBe("completed");
+    expect(storage.data.size).toBe(0);
+    expect(store.draft.nodeId).toBe("node-remote");
+    expect(store.draft.text).toBe("");
+    expect(store.draft.title).toBe("");
+    expect(store.draft.projectPaths).toEqual([]);
+    expect(store.draft.permissionMode).toBe("on-request");
+    expect(store.files).toEqual([]);
   });
 
   it("blocks silent send when storage write fails and allows explicit continuation with warning", async () => {
@@ -225,7 +299,7 @@ describe("FirstSendStore: happy path, guards, node switch, and storage gate", ()
       storage: null,
     });
     expect(store.storageAvailable).toBe(false);
-    expect(store.storageWarning).toMatch(/sessionStorage/i);
+    expect(store.storageWarning).toMatch(/памяти вкладки/i);
 
     store.setNodeId("work-mac");
     store.setText("Run task");
@@ -925,5 +999,216 @@ describe("FirstSendStore: reload recovery, legacy nodes, and late-result fencing
     expect(store.lastCompletedSession).toBeNull();
     expect(store.draft.text).toBe("New draft after delete");
     expect(storage.getItem(FIRST_SEND_RECOVERY_STORAGE_KEY)).toBeNull();
+  });
+
+  it("blocks acknowledgeAndRemoveFile while input is frozen and blocks abandon while busy", async () => {
+    const storage = createMemoryStorage();
+    storage.setItem(
+      FIRST_SEND_RECOVERY_STORAGE_KEY,
+      JSON.stringify({
+        version: 1,
+        nodeId: "work-mac",
+        supportsRecovery: true,
+        createCommandId: "c-1",
+        sessionId: "sess-9",
+        uploads: [{ attachmentId: "up-1", state: "uncertain" }],
+        inputCommandId: "in-1",
+        inputAccepted: false,
+      }),
+    );
+
+    let finishReconcile!: () => void;
+    const getInputReceipt = vi.fn<ZavodApi["getInputReceipt"]>(
+      () =>
+        new Promise((resolve) => {
+          finishReconcile = () =>
+            resolve({
+              sessionId: "sess-9",
+              deliveryAttemptId: "del-9",
+              deliveryState: "dispatching",
+            });
+        }),
+    );
+    const submitInput = vi.fn<ZavodApi["submitInput"]>();
+
+    const { store } = createStore({
+      api: { getInputReceipt, submitInput },
+      storage,
+    });
+
+    expect(store.isInputFrozen).toBe(true);
+    expect(store.acknowledgeAndRemoveFile("up-1")).toBe(false);
+    expect(store.files[0].status).toBe("uncertain");
+
+    store.setText("Should not replay without up-1");
+    expect((await store.replayLostInputWithSameKey()).kind).toBe("needs_action");
+    expect(submitInput).not.toHaveBeenCalled();
+
+    const pendingReconcile = store.reconcile();
+    expect(store.busy).toBe(true);
+    expect(store.abandonAttempt()).toBe(false);
+    finishReconcile();
+    await pendingReconcile;
+    expect(store.attempt?.input.kind).toBe("accepted");
+  });
+
+  it("preserves newly typed text after reload when reconcile confirms original message (both 404 and 409 paths)", async () => {
+    for (const triggerConflict of [false, true]) {
+      const storage = createMemoryStorage();
+      storage.setItem(
+        FIRST_SEND_RECOVERY_STORAGE_KEY,
+        JSON.stringify({
+          version: 1,
+          nodeId: "work-mac",
+          supportsRecovery: true,
+          createCommandId: "c-1",
+          sessionId: "sess-9",
+          uploads: [],
+          inputCommandId: "in-1",
+          inputAccepted: false,
+        }),
+      );
+
+      const getInputReceipt = vi
+        .fn<ZavodApi["getInputReceipt"]>()
+        .mockRejectedValueOnce(new ApiError(404, "not_found", "not yet"))
+        .mockResolvedValueOnce({
+          sessionId: "sess-9",
+          deliveryAttemptId: "del-9",
+          deliveryState: "delivered",
+        });
+      const submitInput = vi
+        .fn<ZavodApi["submitInput"]>()
+        .mockRejectedValueOnce(new ApiError(409, "conflict", "different body"));
+
+      const { store } = createStore({
+        api: { getInputReceipt, submitInput },
+        storage,
+      });
+
+      await store.reconcile();
+      expect(store.isTextLocked).toBe(false);
+      store.setText("Different local text");
+
+      if (triggerConflict) {
+        const conflictRes = await store.replayLostInputWithSameKey();
+        expect(conflictRes.kind).toBe("needs_action");
+        expect(store.isTextLocked).toBe(false);
+        expect(store.draft.text).toBe("Different local text");
+      }
+
+      const confirmed = await store.reconcile();
+      expect(confirmed).toEqual({
+        kind: "completed",
+        target: { nodeId: "work-mac", sessionId: "sess-9" },
+        shouldNavigate: false,
+        deliveryState: "delivered",
+      });
+      expect(store.attempt).toBeNull();
+      expect(store.draft.text).toBe("Different local text");
+      expect(store.lastCompletedSession).toEqual({
+        nodeId: "work-mac",
+        sessionId: "sess-9",
+        deliveryState: "delivered",
+        preservedLocalDraft: true,
+      });
+      expect(storage.getItem(FIRST_SEND_RECOVERY_STORAGE_KEY)).toBeNull();
+    }
+  });
+
+  it("keeps recovery attempt when shell list hides row, treats PUT 403 as integrity conflict with explicit replacement, and never claims unverified uploads are confirmed", async () => {
+    const storage = createMemoryStorage();
+    const createSession = vi.fn<ZavodApi["createSession"]>(async (_n, key) => ({
+      commandId: key,
+      created: true,
+      session: makeSession("sess-1"),
+    }));
+    const putSessionUpload = vi
+      .fn<ZavodApi["putSessionUpload"]>()
+      .mockRejectedValueOnce(new ApiError(403, "forbidden", "public copy tampered"))
+      .mockResolvedValueOnce(makeRef("id-3", "replacement.txt"));
+    const getSessionUpload = vi
+      .fn<ZavodApi["getSessionUpload"]>()
+      .mockRejectedValueOnce(new ApiError(404, "not_found", "missing"));
+    const submitInput = vi.fn<ZavodApi["submitInput"]>(async (_n, _s, key) => ({
+      commandId: key,
+      mode: "send",
+      accepted: true,
+      replayed: false,
+      deliveryAttemptId: "del-1",
+      deliveryState: "delivered",
+    }));
+
+    const app = createAppStores({
+      api: makeMockApi({ createSession, putSessionUpload, getSessionUpload, submitInput }),
+      firstSendStorage: storage,
+    });
+    app.ws.status = "connected";
+    app.shell.nodes = { "work-mac": makeNode("work-mac") };
+
+    app.firstSend.setNodeId("work-mac");
+    app.firstSend.setText("Check upload recovery");
+    app.firstSend.addFiles([new File(["v1"], "orig.txt", { type: "text/plain" })]);
+
+    expect((await app.firstSend.submit()).kind).toBe("needs_action");
+    expect(app.firstSend.files[0].status).toBe("integrity_conflict");
+
+    // Hiding the session row from the shell list must NOT drop active recovery.
+    app.shell.handleFrame({
+      type: "shell.snapshot",
+      nodeId: "work-mac",
+      nodeEpoch: "e1",
+      seq: 1,
+      items: [
+        {
+          id: "sess-1",
+          nodeId: "work-mac",
+          title: "First",
+          harness: "codex",
+          status: "idle",
+          queuePaused: false,
+          hasUncertain: false,
+          pendingDialogsCount: 0,
+          queuedCount: 0,
+          createdAt: "2026-12-06T00:00:00Z",
+          updatedAt: "2026-12-06T00:00:00Z",
+        },
+      ],
+    });
+    app.shell.handleFrame({
+      type: "shell.delta",
+      nodeId: "work-mac",
+      nodeEpoch: "e1",
+      seq: 2,
+      upserts: [],
+      removedIds: ["sess-1"],
+    });
+    expect(app.firstSend.attempt?.sessionId).toBe("sess-1");
+    expect(storage.getItem(FIRST_SEND_RECOVERY_STORAGE_KEY)).not.toBeNull();
+
+    // Reconcile when upload returns 404 must not claim uploads are confirmed.
+    const rec = await app.firstSend.reconcile();
+    expect(rec.kind).toBe("needs_action");
+    if (rec.kind === "needs_action") {
+      expect(rec.reason).not.toMatch(/подтверждены/i);
+    }
+
+    // Explicit replacement assigns a fresh attachmentId and completes on the same session.
+    const oldId = app.firstSend.files[0].attachmentId;
+    expect(
+      app.firstSend.replaceFile(
+        oldId,
+        new File(["v2"], "replacement.txt", { type: "text/plain" }),
+      ),
+    ).toBe(true);
+    expect(app.firstSend.files[0].attachmentId).not.toBe(oldId);
+    putSessionUpload.mockReset();
+    putSessionUpload.mockResolvedValueOnce(
+      makeRef(app.firstSend.files[0].attachmentId, "replacement.txt"),
+    );
+
+    expect((await app.firstSend.continueAttempt()).kind).toBe("completed");
+    expect(createSession).toHaveBeenCalledTimes(1);
+    app.destroy();
   });
 });

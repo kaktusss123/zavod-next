@@ -15,6 +15,9 @@
   interface Props {
     firstSend: FirstSendStore;
     nodes: readonly NodeInfo[];
+    nodesLoaded?: boolean;
+    nodesLoading?: boolean;
+    nodesError?: string | null;
     isPhone?: boolean;
     projectsMenuOpen?: boolean;
     onOpenPeers: (triggerEl?: HTMLElement | null) => void;
@@ -23,6 +26,9 @@
   let {
     firstSend,
     nodes,
+    nodesLoaded = true,
+    nodesLoading = false,
+    nodesError = null,
     isPhone = false,
     projectsMenuOpen = $bindable(false),
     onOpenPeers,
@@ -44,11 +50,14 @@
       nodes,
       firstSend.draft.nodeId,
       firstSend.attempt?.nodeId ?? null,
+      nodesLoaded,
     ),
   );
   const nodeLabel = $derived.by(() => {
     if (selectedNode) return formatNodeDisplayName(selectedNode, nodes);
     if (effectiveNodeId) return `Недоступна (${effectiveNodeId})`;
+    if (!nodesLoaded && nodesLoading) return "Загрузка машин…";
+    if (!nodesLoaded && nodesError) return "Машины не загружены";
     return nodes.length === 0 ? "Нет машин" : "Выбрать машину";
   });
   const nodeAriaLabel = $derived.by(() => {
@@ -61,10 +70,13 @@
         : `Машина запуска: ${base}`;
     }
     if (effectiveNodeId) return `Машина запуска: недоступна, ID ${effectiveNodeId}`;
+    if (!nodesLoaded && nodesLoading) return "Загрузка списка машин";
+    if (!nodesLoaded && nodesError) return "Ошибка загрузки списка машин";
     return "Выбрать машину запуска";
   });
   const nodeIsOffline = $derived(
-    Boolean(effectiveNodeId) && (!selectedNode || selectedNode.state !== "online"),
+    (Boolean(effectiveNodeId) && (!selectedNode || selectedNode.state !== "online")) ||
+      (!effectiveNodeId && !nodesLoaded && Boolean(nodesError)),
   );
 
   const knownProjects = $derived(
@@ -84,7 +96,11 @@
     if (firstSend.isLaunchLocked) {
       return "Параметры запуска зафиксированы для текущей попытки";
     }
-    if (!effectiveNodeId) return "Сначала выберите машину";
+    if (!effectiveNodeId) {
+      return !nodesLoaded && nodesLoading
+        ? "Загрузка списка машин…"
+        : "Сначала выберите машину";
+    }
     if (!selectedNode) return "Выбранная машина недоступна";
     if (selectedNode.state !== "online") return "Выбранная машина не в сети";
     return undefined;
@@ -156,10 +172,21 @@
             <div class="px-2 py-1 text-[11px] font-medium text-text-muted">
               Машина запуска
             </div>
-            {#if nodes.length === 0}
-              <div class="px-2 py-2 text-xs text-text-secondary">
-                Нет подключённых машин.
+            {#if !nodesLoaded && nodesLoading}
+              <div class="px-2 py-1.5 text-xs text-text-secondary">
+                Загрузка списка машин…
               </div>
+            {:else if !nodesLoaded && nodesError}
+              <div class="px-2 py-1.5 text-xs text-status-warning">
+                Не удалось загрузить каталог машин.
+              </div>
+            {/if}
+            {#if nodes.length === 0}
+              {#if nodesLoaded}
+                <div class="px-2 py-2 text-xs text-text-secondary">
+                  Нет подключённых машин.
+                </div>
+              {/if}
             {:else}
               <div class="space-y-0.5">
                 {#if effectiveNodeId && !selectedNode}

@@ -225,7 +225,7 @@ describe("Home first-send draft, single textarea continuity, and recovery UI", (
         '[data-testid="draft-attempt-panel"]',
       )!;
       expect(attemptPanel).not.toBeNull();
-      expect(attemptPanel.textContent).toContain("sess-partial");
+      expect(attemptPanel.textContent).toContain("Ответ на отправку сообщения не получен");
 
       // Opening the created session locks its composer against a parallel second first-send
       host
@@ -657,6 +657,352 @@ describe("Home first-send draft, single textarea continuity, and recovery UI", (
       expect(uncertainErr.textContent).toContain("В настройках: on-request");
       expect(uncertainErr.textContent).toContain("Выбрано: never (исход неизвестен)");
       expect(uncertainErr.textContent).not.toContain("не сохранено");
+    } finally {
+      unmount(component);
+    }
+  });
+
+  it("requires explicit confirmation before abandoning recovery, hides file removal while input is frozen, and preserves newly typed text on reconcile", async () => {
+    const storage = createMemoryStorage();
+    storage.setItem(
+      FIRST_SEND_RECOVERY_STORAGE_KEY,
+      JSON.stringify({
+        version: 1,
+        nodeId: "node-local",
+        supportsRecovery: true,
+        createCommandId: "cmd-create-1",
+        sessionId: "sess-reloaded",
+        uploads: [{ attachmentId: "up-1", state: "uncertain" }],
+        inputCommandId: "cmd-input-1",
+        inputAccepted: false,
+      }),
+    );
+
+    const getInputReceipt = vi
+      .fn()
+      .mockRejectedValueOnce(new ApiError(404, "not_found", "not yet"))
+      .mockResolvedValueOnce({
+        sessionId: "sess-reloaded",
+        deliveryAttemptId: "del-1",
+        deliveryState: "delivered" as const,
+      });
+    const getSessionUpload = vi
+      .fn()
+      .mockRejectedValueOnce(new ApiError(404, "not_found", "missing"));
+    const submitInput = vi.fn();
+
+    const stores = createTestStores(
+      { getInputReceipt, getSessionUpload, submitInput },
+      storage,
+    );
+    vi.spyOn(stores.ws, "send").mockReturnValue(true);
+    const layout = new LayoutStore({ viewportWidth: 1365, storage: null });
+
+    const component = mount(App, {
+      target: host,
+      props: { stores, layout, autoStart: false },
+    });
+
+    try {
+      await flushAll();
+
+      // Auto-reconcile got 404 -> recovery panel visible, file removal hidden while input is frozen
+      const fileRow = host.querySelector<HTMLElement>('[data-testid="draft-file-row"]')!;
+      expect(fileRow.dataset.fileStatus).toBe("uncertain");
+      expect(fileRow.querySelector("button")).toBeNull();
+
+      // Clicking "Начать заново" opens inline warning and does NOT drop attempt in one click
+      host
+        .querySelector<HTMLButtonElement>('[data-testid="draft-abandon-trigger"]')!
+        .click();
+      await flushAll();
+      expect(host.querySelector('[data-testid="draft-abandon-confirm"]')).not.toBeNull();
+      expect(stores.firstSend.attempt).not.toBeNull();
+
+      // Cancel keeps attempt intact
+      host
+        .querySelector<HTMLButtonElement>('[data-testid="draft-abandon-cancel-btn"]')!
+        .click();
+      await flushAll();
+      expect(host.querySelector('[data-testid="draft-abandon-confirm"]')).toBeNull();
+      expect(stores.firstSend.attempt).not.toBeNull();
+
+      // User types different text and clicks "Сверить" -> original delivered, local text preserved, no auto-send
+      const textarea = host.querySelector<HTMLTextAreaElement>(
+        'textarea[aria-label="Message to agent"]',
+      )!;
+      textarea.value = "Другой локальный текст";
+      textarea.dispatchEvent(new Event("input", { bubbles: true }));
+      await flushAll();
+
+      host
+        .querySelector<HTMLButtonElement>('[data-testid="draft-reconcile"]')!
+        .click();
+      await flushAll();
+
+      expect(submitInput).not.toHaveBeenCalled();
+      expect(stores.session.activeSessionId).toBeNull();
+      expect(stores.firstSend.attempt).toBeNull();
+      expect(textarea.value).toBe("Другой локальный текст");
+      const notice = host.querySelector<HTMLElement>('[data-testid="draft-completed-notice"]')!;
+      expect(notice).not.toBeNull();
+      expect(notice.textContent).toContain("Набранный текст остался локально");
+    } finally {
+      unmount(component);
+    }
+  });
+
+  it("ignores provisional WS-only nodes until REST confirms localNodeId, shows catalog errors, and never overrides explicit user selection", async () => {
+    const localCaps = createTestStores().shell.nodes["node-local"].capabilities;
+    const remoteNode = {
+      nodeId: "node-remote",
+      name: "remote-vm",
+      role: "node" as const,
+      state: "online" as const,
+      nodeEpoch: "epoch-r1",
+      supportsFirstSendRecovery: true,
+      capabilities: localCaps,
+    };
+    const localNode = {
+      nodeId: "node-local",
+      name: "work-mac",
+      role: "local" as const,
+      state: "online" as const,
+      nodeEpoch: "epoch-l1",
+      supportsFirstSendRecovery: true,
+      capabilities: localCaps,
+    };
+
+    let resolveNodes!: (value: { localNodeId: string; nodes: (typeof localNode | typeof remoteNode)[] }) => void;
+    const listNodes = vi
+      .fn()
+      .mockRejectedValueOnce(new Error("Gateway timeout"))
+      .mockImplementationOnce(
+        () =>
+          new Promise<{ localNodeId: string; nodes: (typeof localNode | typeof remoteNode)[] }>(
+            (resolve) => {
+              resolveNodes = resolve;
+            },
+          ),
+      );
+
+    const stores = createTestStores({ listNodes });
+    stores.shell.localNodeId = null;
+    stores.shell.catalogLoaded = false;
+    stores.shell.nodes = {};
+    stores.shell.sessionsByNode = {};
+    stores.shell.nodeSummarySynced = {};
+    vi.spyOn(stores.ws, "send").mockReturnValue(true);
+
+    const layout = new LayoutStore({ viewportWidth: 1365, storage: null });
+    const component = mount(App, {
+      target: host,
+      props: { stores, layout, autoStart: false },
+    });
+
+    try {
+      await flushAll();
+
+      // Remote WS snapshot arrives before REST catalog -> must NOT auto-select or hide picker
+      stores.shell.handleFrame({
+        type: "shell.snapshot",
+        nodeId: "node-remote",
+        nodeEpoch: "epoch-r1",
+        seq: 1,
+        items: [],
+      });
+      await flushAll();
+
+      expect(stores.firstSend.draft.nodeId).toBeNull();
+      expect(host.querySelector('[data-testid="draft-node"]')).not.toBeNull();
+      expect(
+        host.querySelector<HTMLButtonElement>('button[aria-label="Send message"]')!.disabled,
+      ).toBe(true);
+
+      // Typed text and early file survive while waiting for REST
+      const textarea = host.querySelector<HTMLTextAreaElement>(
+        'textarea[aria-label="Message to agent"]',
+      )!;
+      textarea.value = "Typed during startup race";
+      textarea.dispatchEvent(new Event("input", { bubbles: true }));
+      stores.firstSend.addFiles([new File(["data"], "early.txt", { type: "text/plain" })]);
+      await flushAll();
+
+      // Failed GET /api/nodes surfaces explicit error banner with retry and preserves text
+      await stores.shell.loadNodes();
+      await flushAll();
+      expect(host.querySelector('[data-testid="draft-nodes-error"]')?.textContent).toContain(
+        "Gateway timeout",
+      );
+      expect(stores.firstSend.draft.nodeId).toBeNull();
+      expect(textarea.value).toBe("Typed during startup race");
+
+      // Retry starts delayed loadNodes; resolving with full catalog picks localNodeId and flags early file
+      host.querySelector<HTMLButtonElement>('[data-testid="draft-nodes-retry"]')!.click();
+      await flushAll();
+      expect(stores.firstSend.draft.nodeId).toBeNull();
+
+      resolveNodes({ localNodeId: "node-local", nodes: [remoteNode, localNode] });
+      await flushAll();
+
+      expect(stores.firstSend.draft.nodeId).toBe("node-local");
+      expect(textarea.value).toBe("Typed during startup race");
+      expect(host.querySelector('[data-testid="draft-nodes-error"]')).toBeNull();
+      const fileRow = host.querySelector<HTMLElement>('[data-testid="draft-file-row"]')!;
+      expect(fileRow.dataset.fileStatus).toBe("needs_node_confirmation");
+      expect(
+        host.querySelector<HTMLButtonElement>('button[aria-label="Send message"]')!.disabled,
+      ).toBe(true);
+    } finally {
+      unmount(component);
+    }
+
+    // Explicit user selection before delayed REST resolves must never be overwritten
+    let resolveLateNodes!: (value: { localNodeId: string; nodes: (typeof localNode | typeof remoteNode)[] }) => void;
+    const lateStores = createTestStores({
+      listNodes: vi.fn(
+        () =>
+          new Promise<{ localNodeId: string; nodes: (typeof localNode | typeof remoteNode)[] }>(
+            (resolve) => {
+              resolveLateNodes = resolve;
+            },
+          ),
+      ),
+    });
+    lateStores.shell.localNodeId = null;
+    lateStores.shell.catalogLoaded = false;
+    lateStores.shell.nodes = {};
+    lateStores.shell.sessionsByNode = {};
+    lateStores.shell.nodeSummarySynced = {};
+    vi.spyOn(lateStores.ws, "send").mockReturnValue(true);
+
+    const lateComponent = mount(App, {
+      target: host,
+      props: {
+        stores: lateStores,
+        layout: new LayoutStore({ viewportWidth: 1365, storage: null }),
+        autoStart: false,
+      },
+    });
+
+    try {
+      await flushAll();
+      lateStores.shell.handleFrame({
+        type: "shell.snapshot",
+        nodeId: "node-remote",
+        nodeEpoch: "epoch-r1",
+        seq: 1,
+        items: [],
+      });
+      const pendingLoad = lateStores.shell.loadNodes();
+      await flushAll();
+
+      // User explicitly picks the provisional remote node before REST completes
+      lateStores.firstSend.setNodeId("node-remote");
+      await flushAll();
+
+      resolveLateNodes({ localNodeId: "node-local", nodes: [localNode, remoteNode] });
+      await pendingLoad;
+      await flushAll();
+
+      expect(lateStores.firstSend.draft.nodeId).toBe("node-remote");
+      expect(lateStores.firstSend.draft.harness).toBe("codex");
+    } finally {
+      unmount(lateComponent);
+    }
+  });
+
+  it("preserves last selected nodeId on the next clean form after success, including same-name replacement as unavailable and blocked", async () => {
+    const created = makeSession({ id: "sess-remote-1", title: "Remote task" });
+    const createSession = vi.fn(async (_nodeId, commandId) => ({
+      commandId,
+      created: true,
+      session: created,
+    }));
+    const submitInput = vi.fn(async (_nodeId, _sessionId, commandId) => ({
+      commandId,
+      mode: "send" as const,
+      accepted: true,
+      replayed: false,
+      deliveryAttemptId: "del-1",
+      deliveryState: "delivered" as const,
+    }));
+
+    const stores = createTestStores({ createSession, submitInput });
+    stores.shell.nodes = {
+      ...stores.shell.nodes,
+      "node-remote-old": {
+        nodeId: "node-remote-old",
+        name: "Build VM",
+        role: "node",
+        state: "online",
+        nodeEpoch: "epoch-r1",
+        supportsFirstSendRecovery: true,
+        capabilities: [
+          {
+            ...stores.shell.nodes["node-local"].capabilities[0],
+            permissionModes: ["on-request", "never"],
+          },
+        ],
+      },
+    };
+    vi.spyOn(stores.ws, "send").mockReturnValue(true);
+
+    const component = mount(App, {
+      target: host,
+      props: {
+        stores,
+        layout: new LayoutStore({ viewportWidth: 1365, storage: null }),
+        autoStart: false,
+      },
+    });
+
+    try {
+      await flushAll();
+      stores.firstSend.setNodeId("node-remote-old");
+      stores.firstSend.setProjectPaths(["/srv/build"]);
+      stores.firstSend.setPermissionMode("never");
+      stores.firstSend.setText("Ship it");
+      await flushAll();
+
+      host.querySelector<HTMLButtonElement>('button[aria-label="Send message"]')!.click();
+      await flushAll();
+      expect(stores.session.activeSessionId).toBe("sess-remote-1");
+
+      // Remote node disappears and is replaced by a different ID with the same name
+      const restNodes = { ...stores.shell.nodes };
+      delete restNodes["node-remote-old"];
+      stores.shell.nodes = {
+        ...restNodes,
+        "node-remote-new": {
+          nodeId: "node-remote-new",
+          name: "Build VM",
+          role: "node",
+          state: "online",
+          nodeEpoch: "epoch-r2",
+          supportsFirstSendRecovery: true,
+          capabilities: stores.shell.nodes["node-local"].capabilities,
+        },
+      };
+      await flushAll();
+
+      // Next "+" opens clean form keeping the disappeared nodeId, blocked without silent switch
+      host.querySelector<HTMLButtonElement>('[data-testid="sidebar-new-session-btn"]')!.click();
+      await flushAll();
+
+      expect(stores.session.activeSessionId).toBeNull();
+      expect(stores.firstSend.draft.nodeId).toBe("node-remote-old");
+      expect(stores.firstSend.draft.text).toBe("");
+      expect(stores.firstSend.draft.projectPaths).toEqual([]);
+      expect(stores.firstSend.draft.permissionMode).not.toBe("never");
+      expect(stores.firstSend.files).toEqual([]);
+
+      const nodeBtn = host.querySelector<HTMLButtonElement>('[data-testid="draft-node"]')!;
+      expect(nodeBtn).not.toBeNull();
+      expect(nodeBtn.textContent).toContain("Недоступна (node-remote-old)");
+      expect(
+        host.querySelector<HTMLButtonElement>('button[aria-label="Send message"]')!.disabled,
+      ).toBe(true);
     } finally {
       unmount(component);
     }

@@ -2,8 +2,8 @@
   import { onDestroy, tick } from "svelte";
   import type { Capabilities, NodeInfo, Session } from "../../gen/client.js";
   import { ApiError } from "../../lib/api.js";
+  import { findContinuationBlocker } from "../../lib/firstSendRecovery.js";
   import {
-    findContinuationBlocker,
     validateLaunchDraft,
     type FirstSendActionResult,
   } from "../../lib/firstSendState.js";
@@ -27,6 +27,9 @@
     composer: ComposerStore;
     firstSend: FirstSendStore;
     nodes: readonly NodeInfo[];
+    nodesLoaded?: boolean;
+    nodesLoading?: boolean;
+    nodesError?: string | null;
     capabilities?: Capabilities;
     writeDisabledReason?: string | null;
     wsConnected: boolean;
@@ -41,6 +44,7 @@
     ) => void;
     onOpenSession?: (nodeId: string, sessionId: string) => void;
     onOpenPeers: (triggerEl?: HTMLElement | null) => void;
+    onRetryNodes?: () => void;
   }
 
   let {
@@ -51,6 +55,9 @@
     composer,
     firstSend,
     nodes,
+    nodesLoaded = true,
+    nodesLoading = false,
+    nodesError = null,
     capabilities,
     writeDisabledReason = null,
     wsConnected,
@@ -62,6 +69,7 @@
     onFirstSendCompleted,
     onOpenSession,
     onOpenPeers,
+    onRetryNodes,
   }: Props = $props();
 
   let fileInputEl = $state<HTMLInputElement | null>(null);
@@ -323,6 +331,12 @@
       if (blocker) return blocker;
       return undefined;
     }
+    if (!firstSend.draft.nodeId) {
+      if (!nodesLoaded && nodesLoading) return "Загрузка списка машин…";
+      if (!nodesLoaded && nodesError) {
+        return "Не удалось загрузить список машин. Повторите загрузку или выберите машину.";
+      }
+    }
     const checked = validateLaunchDraft(firstSend.draft, draftNode, firstSend.files);
     return checked.ok ? undefined : checked.reason;
   });
@@ -514,7 +528,11 @@
       ? firstSend.isLaunchLocked
         ? "Параметры запуска зафиксированы для текущей попытки"
         : !draftNode
-          ? "Выберите машину"
+          ? !firstSend.draft.nodeId && !nodesLoaded && nodesLoading
+            ? "Загрузка списка машин…"
+            : !firstSend.draft.nodeId && !nodesLoaded && nodesError
+              ? "Ошибка загрузки списка машин"
+              : "Выберите машину"
           : draftNode.state !== "online"
             ? "Выбранная машина не в сети"
             : undefined
@@ -714,12 +732,16 @@
       <DraftStatusPanel
         {firstSend}
         {nodes}
+        {nodesLoaded}
+        {nodesLoading}
+        {nodesError}
         {validationError}
         onClearValidationError={() => (validationError = null)}
         onReconcile={() => void handleReconcile()}
         onContinue={() => void handleContinue()}
         onReplayLostInput={() => void handleReplayLostInput()}
         onOpenSession={(nId, sId) => onOpenSession?.(nId, sId)}
+        {onRetryNodes}
       />
     {:else}
       {#if sessionDraft.error || (pending && sessionDraft.outcomeUncertain)}
@@ -1147,6 +1169,9 @@
       <DraftLaunchBar
         {firstSend}
         {nodes}
+        {nodesLoaded}
+        {nodesLoading}
+        {nodesError}
         {isPhone}
         bind:projectsMenuOpen
         {onOpenPeers}

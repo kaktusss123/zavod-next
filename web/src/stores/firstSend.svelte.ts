@@ -1,6 +1,6 @@
-import type { AttachmentRef, Capabilities, NodeInfo, Schemas } from "../gen/client.js";
+import type { AttachmentRef, Capabilities, NodeInfo } from "../gen/client.js";
 import { ApiError, supportsFirstSendRecovery, type ZavodApi } from "../lib/api.js";
-import { isNonEmptyString } from "../lib/firstSendApi.js";
+import { isDeliveryState, isNonEmptyString } from "../lib/firstSendApi.js";
 import {
   clearFirstSendRecoveryRecord,
   getDefaultSessionStorage,
@@ -10,15 +10,22 @@ import {
   type KeyValueStorage,
 } from "../lib/firstSendRecoveryStorage.js";
 import {
+  acceptedDeliveryIssue,
   buildRecoveryRecord,
   classifyFirstSendError,
+  findContinuationBlocker,
+  hydrateFromRecoveryRecord,
+  resolveUploadFailureStatus,
+  shouldPreserveLocalDraftOnDelivery,
+  summarizeReconcileUploads,
+} from "../lib/firstSendRecovery.js";
+import {
   createEmptyFirstSendDraft,
   createPendingFile,
   deduplicatePaths,
-  findContinuationBlocker,
   findDraftCapabilityConflicts,
   freezePendingInput,
-  hydrateFromRecoveryRecord,
+  hasUnverifiedActiveFiles,
   populateMissingDraftCapabilities,
   reconcileDraftWithCapabilities,
   requiresExplicitRemoval,
@@ -40,18 +47,23 @@ export interface FirstSendStoreOptions {
   readonly generateId?: () => string;
 }
 
-export interface FirstSendSubmitOptions {
-  readonly allowWithoutStorage?: boolean;
-}
-
 const STORAGE_UNAVAILABLE_WARNING =
-  "Не удалось записать журнал восстановления в sessionStorage. При перезагрузке вкладки автоматическое восстановление будет недоступно.";
+  "Не удалось сохранить состояние запуска в памяти вкладки. После перезагрузки восстановление будет недоступно.";
 const CORRUPTED_STORAGE_NOTICE =
   "Повреждённая запись восстановления очищена. Проверьте существующие сессии перед новым запуском.";
 const LEGACY_NODE_NOTICE =
-  "Этот узел не поддерживает сверку квитанций первого запуска; загрузка файлов идёт без проверки квитанций.";
+  "Эта машина не поддерживает проверку статуса после обрыва. Загрузка файлов идёт без сверки.";
 const DISCONNECTED_REASON =
-  "Нет соединения с сервером. Текст остался в этой вкладке; повторите после восстановления связи.";
+  "Нет связи с сервером. Текст остался в этой вкладке, повторите после восстановления связи.";
+
+const REPLACEABLE_STATUSES = new Set<FirstSendFile["status"]>([
+  "failed",
+  "missing_after_reload",
+  "needs_node_confirmation",
+  "integrity_conflict",
+  "legacy_uncertain",
+  "uncertain",
+]);
 
 /**
  * Single in-memory owner of the home first-send draft, sequential
@@ -140,13 +152,10 @@ export class FirstSendStore {
   });
 
   legacyNodeLimitationNotice = $derived.by<string | null>(() => {
-    if (this.attempt) {
-      if (!this.attempt.supportsRecovery) return LEGACY_NODE_NOTICE;
-      const live = this.getNode(this.attempt.nodeId);
-      return live && !supportsFirstSendRecovery(live) ? LEGACY_NODE_NOTICE : null;
-    }
-    if (!this.draft.nodeId) return null;
-    const node = this.getNode(this.draft.nodeId);
+    const nodeId = this.attempt?.nodeId ?? this.draft.nodeId;
+    if (this.attempt && !this.attempt.supportsRecovery) return LEGACY_NODE_NOTICE;
+    if (!nodeId) return null;
+    const node = this.getNode(nodeId);
     return node && !supportsFirstSendRecovery(node) ? LEGACY_NODE_NOTICE : null;
   });
 
@@ -194,15 +203,10 @@ export class FirstSendStore {
   setNodeId(nodeId: string | null): void {
     if (this.isLaunchLocked || this.draft.nodeId === nodeId) return;
     const prevNodeId = this.draft.nodeId;
-    const hadPreviousNode = prevNodeId !== null;
     if (prevNodeId) {
-      this.knownProjectsSeq[prevNodeId] =
-        (this.knownProjectsSeq[prevNodeId] ?? 0) + 1;
+      this.knownProjectsSeq[prevNodeId] = (this.knownProjectsSeq[prevNodeId] ?? 0) + 1;
       if (this.knownProjectsLoading[prevNodeId]) {
-        this.knownProjectsLoading = {
-          ...this.knownProjectsLoading,
-          [prevNodeId]: false,
-        };
+        this.knownProjectsLoading = { ...this.knownProjectsLoading, [prevNodeId]: false };
       }
     }
     const node = nodeId ? this.getNode(nodeId) : undefined;
@@ -210,7 +214,7 @@ export class FirstSendStore {
     this.draft = node
       ? reconcileDraftWithCapabilities(base, node.capabilities)
       : { ...base, harness: null, modelId: null, thinkingLevel: null, permissionMode: null };
-    if (hadPreviousNode && this.files.length > 0) {
+    if (nodeId !== null && this.files.length > 0) {
       this.files = this.files.map((item) =>
         item.status === "removed"
           ? item
@@ -266,9 +270,7 @@ export class FirstSendStore {
   syncCapabilities(nodeId: string, capabilities: readonly Capabilities[]): void {
     if (this.isLaunchLocked || this.draft.nodeId !== nodeId) return;
     const next = populateMissingDraftCapabilities(this.draft, capabilities);
-    if (next !== this.draft) {
-      this.draft = next;
-    }
+    if (next !== this.draft) this.draft = next;
   }
 
   addFiles(newFiles: readonly File[]): void {
@@ -298,11 +300,10 @@ export class FirstSendStore {
   }
 
   removeFile(attachmentId: string): boolean {
-    if (this.busy) return false;
+    if (this.busy || this.isInputFrozen) return false;
     const item = this.files.find((f) => f.attachmentId === attachmentId);
     if (!item || requiresExplicitRemoval(item)) return false;
     if (this.attempt) {
-      if (this.isInputFrozen) return false;
       this.updateFile(attachmentId, { status: "removed", file: null, ref: null, issue: null });
       this.tryPersistAttempt();
       return true;
@@ -312,7 +313,7 @@ export class FirstSendStore {
   }
 
   acknowledgeAndRemoveFile(attachmentId: string): boolean {
-    if (this.busy) return false;
+    if (this.busy || this.isInputFrozen) return false;
     const item = this.files.find((f) => f.attachmentId === attachmentId);
     if (!item || !requiresExplicitRemoval(item)) return false;
     this.updateFile(attachmentId, { status: "removed", file: null, ref: null, issue: null });
@@ -323,14 +324,7 @@ export class FirstSendStore {
   replaceFile(attachmentId: string, newFile: File): boolean {
     if (this.busy || this.isInputFrozen) return false;
     const item = this.files.find((f) => f.attachmentId === attachmentId);
-    if (
-      !item ||
-      (item.status !== "failed" &&
-        item.status !== "missing_after_reload" &&
-        item.status !== "needs_node_confirmation")
-    ) {
-      return false;
-    }
+    if (!item || !REPLACEABLE_STATUSES.has(item.status)) return false;
     const replacement = createPendingFile(this.generateId(), newFile);
     this.files = this.files.map((f) => (f.attachmentId === attachmentId ? replacement : f));
     if (this.attempt) this.tryPersistAttempt();
@@ -338,7 +332,7 @@ export class FirstSendStore {
   }
 
   reattachFileForRetry(attachmentId: string, file: File): boolean {
-    if (this.busy || !this.targetNodeSupportsRecovery) return false;
+    if (this.busy || this.isInputFrozen || !this.targetNodeSupportsRecovery) return false;
     const item = this.files.find((f) => f.attachmentId === attachmentId);
     if (!item || item.status !== "uncertain" || item.file !== null) return false;
     this.updateFile(attachmentId, { file, issue: null });
@@ -370,9 +364,9 @@ export class FirstSendStore {
     }
   }
 
-  async submit(options?: FirstSendSubmitOptions): Promise<FirstSendActionResult> {
+  async submit(): Promise<FirstSendActionResult> {
     if (this.activity !== "idle") return { kind: "busy" };
-    if (this.attempt) return this.continueAttempt(options);
+    if (this.attempt) return this.continueAttempt();
     if (!this.isConnected()) return { kind: "invalid", reason: DISCONNECTED_REASON };
 
     const node = this.draft.nodeId ? this.getNode(this.draft.nodeId) : undefined;
@@ -398,7 +392,7 @@ export class FirstSendStore {
     if (!persisted) {
       this.storageAvailable = false;
       this.storageWarning = STORAGE_UNAVAILABLE_WARNING;
-      if (!this.storageRiskAcknowledged && !options?.allowWithoutStorage) {
+      if (!this.storageRiskAcknowledged) {
         return this.needsAction(STORAGE_UNAVAILABLE_WARNING, null, true);
       }
     } else {
@@ -407,10 +401,10 @@ export class FirstSendStore {
 
     this.attempt = candidate;
     this.recoveryNotice = null;
-    return this.continueAttempt(options);
+    return this.continueAttempt();
   }
 
-  async continueAttempt(options?: FirstSendSubmitOptions): Promise<FirstSendActionResult> {
+  async continueAttempt(): Promise<FirstSendActionResult> {
     if (this.activity !== "idle") return { kind: "busy" };
     const cur = this.attempt;
     if (!cur) return { kind: "invalid", reason: "Нет активной попытки запуска." };
@@ -419,49 +413,38 @@ export class FirstSendStore {
     const blocker = findContinuationBlocker(cur, this.files);
     if (blocker) return this.needsAction(blocker, cur.sessionId);
 
-    const allow = Boolean(options?.allowWithoutStorage);
     return this.runActivity("submitting", async (epoch) => {
       if (!this.isActive(epoch)) return { kind: "aborted" };
       if (this.attempt!.sessionId === null) {
-        const stop = await this.executeCreateStep(epoch, allow);
+        const stop = await this.executeCreateStep(epoch);
         if (stop) return stop;
       }
       if (!this.isActive(epoch) || !this.attempt!.sessionId) return { kind: "aborted" };
-      const uploadStop = await this.executeUploadSteps(epoch, allow);
+      const uploadStop = await this.executeUploadSteps(epoch);
       if (uploadStop) return uploadStop;
       if (!this.isActive(epoch) || !this.attempt!.sessionId) return { kind: "aborted" };
-      return this.executeInputStep(epoch, false, allow);
+      return this.executeInputStep(epoch, false);
     });
   }
 
-  async replayLostInputWithSameKey(
-    options?: FirstSendSubmitOptions,
-  ): Promise<FirstSendActionResult> {
+  async replayLostInputWithSameKey(): Promise<FirstSendActionResult> {
     if (this.activity !== "idle") return { kind: "busy" };
     const cur = this.attempt;
     if (!cur?.sessionId || cur.input.kind !== "uncertain" || cur.input.pending !== null) {
-      return {
-        kind: "invalid",
-        reason: "Нет потерянного после перезагрузки ввода для повтора с тем же ключом.",
-      };
+      return { kind: "invalid", reason: "Нет потерянной после перезагрузки отправки для повтора." };
     }
     const targetError = this.checkTargetOnline(cur.nodeId);
     if (targetError) return this.needsAction(targetError, cur.sessionId);
-    if (this.hasUnverifiedActiveFiles()) {
+    if (hasUnverifiedActiveFiles(this.files)) {
       return this.needsAction(
-        "Нельзя повторить ввод под старым ключом с неполным набором вложений. Сначала сверьте все файлы или откажитесь от попытки.",
+        "Нельзя повторить отправку с неполным набором вложений. Сначала сверьте файлы или начните заново.",
         cur.sessionId,
       );
     }
     if (!this.draft.text.trim() && this.acceptedAttachments.length === 0) {
-      return {
-        kind: "invalid",
-        reason: "Введите сообщение заново перед повтором с тем же ключом.",
-      };
+      return { kind: "invalid", reason: "Введите сообщение перед повтором отправки." };
     }
-    return this.runActivity("submitting", (epoch) =>
-      this.executeInputStep(epoch, true, Boolean(options?.allowWithoutStorage)),
-    );
+    return this.runActivity("submitting", (epoch) => this.executeInputStep(epoch, true));
   }
 
   async reconcile(): Promise<FirstSendActionResult> {
@@ -470,9 +453,7 @@ export class FirstSendStore {
     if (!cur) return { kind: "invalid", reason: "Нет активной попытки для сверки." };
     const targetError = this.checkTargetOnline(cur.nodeId);
     if (targetError) return this.needsAction(targetError, cur.sessionId);
-    if (!this.targetNodeSupportsRecovery) {
-      return this.needsAction(LEGACY_NODE_NOTICE, cur.sessionId);
-    }
+    if (!this.targetNodeSupportsRecovery) return this.needsAction(LEGACY_NODE_NOTICE, cur.sessionId);
 
     return this.runActivity("reconciling", async (epoch) => {
       if (!this.isActive(epoch)) return { kind: "aborted" };
@@ -485,6 +466,9 @@ export class FirstSendStore {
             this.attempt.createCommandId,
           );
           if (!this.isActive(epoch)) return { kind: "aborted" };
+          if (!isNonEmptyString(receipt.sessionId)) {
+            throw new ApiError(200, "invalid_response", "Invalid creation receipt");
+          }
           this.attempt = {
             ...this.attempt!,
             sessionId: receipt.sessionId,
@@ -494,7 +478,7 @@ export class FirstSendStore {
           this.tryPersistAttempt();
         } catch (err) {
           if (!this.isActive(epoch)) return { kind: "aborted" };
-          const classified = classifyFirstSendError(err, "reconcile");
+          const classified = classifyFirstSendError(err, "reconcile", true);
           this.attempt = { ...this.attempt!, issue: classified.issue };
           return this.needsAction(classified.issue.message, null);
         }
@@ -513,25 +497,36 @@ export class FirstSendStore {
             inputCommandId,
           );
           if (!this.isActive(epoch)) return { kind: "aborted" };
+          if (
+            receipt.sessionId !== activeSessionId ||
+            !isNonEmptyString(receipt.deliveryAttemptId) ||
+            !isDeliveryState(receipt.deliveryState)
+          ) {
+            throw new ApiError(200, "invalid_response", "Mismatched input receipt");
+          }
           const outcome = this.applyAcceptedInputOutcome(
             this.attempt!.nodeId,
             receipt.sessionId,
             inputCommandId,
             receipt.deliveryAttemptId,
             receipt.deliveryState,
+            true,
+            null,
           );
           if (receipt.deliveryState === "not_sent") {
-            const aborted = await this.reconcileUploads(epoch, this.attempt!.nodeId, activeSessionId);
-            if (aborted) return { kind: "aborted" };
+            if (await this.reconcileUploads(epoch, this.attempt!.nodeId, activeSessionId)) {
+              return { kind: "aborted" };
+            }
           }
           return outcome;
         } catch (err) {
           if (!this.isActive(epoch)) return { kind: "aborted" };
-          const classified = classifyFirstSendError(err, "reconcile");
+          const classified = classifyFirstSendError(err, "reconcile", true);
           this.attempt = { ...this.attempt!, issue: classified.issue };
           if (classified.isNotFound) {
-            const aborted = await this.reconcileUploads(epoch, this.attempt!.nodeId, activeSessionId);
-            if (aborted) return { kind: "aborted" };
+            if (await this.reconcileUploads(epoch, this.attempt!.nodeId, activeSessionId)) {
+              return { kind: "aborted" };
+            }
           }
           return this.needsAction(classified.issue.message, activeSessionId);
         }
@@ -540,28 +535,32 @@ export class FirstSendStore {
       if (await this.reconcileUploads(epoch, this.attempt.nodeId, activeSessionId)) {
         return { kind: "aborted" };
       }
-      return this.needsAction(
-        "Сессия и вложения сверены. Проверьте сообщение и продолжите отправку.",
-        activeSessionId,
-      );
+      return this.needsAction(summarizeReconcileUploads(this.files), activeSessionId);
     });
   }
 
   abandonAttempt(options?: { readonly clearDraft?: boolean }): boolean {
+    if (this.busy) return false;
     this.attemptEpoch++;
-    this.activity = "idle";
     this.resetAttemptState(Boolean(options?.clearDraft));
     return true;
   }
 
-  clearSessions(nodeId: string, removedIds: readonly string[]): void {
-    if (removedIds.length === 0) return;
+  /** Clears only completed-session notices when rows are hidden/removed from the shell list. */
+  clearCompletedSessions(nodeId: string, removedIds: readonly string[]): void {
     if (
+      removedIds.length > 0 &&
       this.lastCompletedSession?.nodeId === nodeId &&
       removedIds.includes(this.lastCompletedSession.sessionId)
     ) {
       this.lastCompletedSession = null;
     }
+  }
+
+  /** Clears both completed notice and active recovery attempt on confirmed session deletion. */
+  clearSessions(nodeId: string, removedIds: readonly string[]): void {
+    if (removedIds.length === 0) return;
+    this.clearCompletedSessions(nodeId, removedIds);
     if (
       this.attempt?.nodeId === nodeId &&
       this.attempt.sessionId !== null &&
@@ -570,7 +569,7 @@ export class FirstSendStore {
       this.attemptEpoch++;
       this.activity = "idle";
       this.resetAttemptState(false);
-      this.recoveryNotice = "Созданная сессия была удалена; текст остался в этой вкладке.";
+      this.recoveryNotice = "Созданная сессия была удалена. Текст остался в этой вкладке.";
     }
   }
 
@@ -590,7 +589,6 @@ export class FirstSendStore {
       return;
     }
     const hydrated = hydrateFromRecoveryRecord(read.record);
-    // Do not set draft.nodeId from unverified storage as a default target.
     this.files = hydrated.files;
     this.attempt = hydrated.attempt;
     this.attemptNeedsRecovery = true;
@@ -604,12 +602,6 @@ export class FirstSendStore {
 
   private isActive(epoch: number): boolean {
     return epoch === this.attemptEpoch && this.attempt !== null;
-  }
-
-  private hasUnverifiedActiveFiles(): boolean {
-    return this.files.some(
-      (f) => f.status !== "removed" && (f.status !== "accepted" || f.ref === null),
-    );
   }
 
   private needsAction(
@@ -631,13 +623,25 @@ export class FirstSendStore {
       : "Исходная машина не в сети. Текст остался в этой вкладке.";
   }
 
-  private resetAttemptState(clearDraft: boolean): void {
+  private resetAttemptState(
+    clearDraft: boolean,
+    preservedNodeId?: string | null,
+  ): void {
     this.attempt = null;
     this.attemptNeedsRecovery = false;
     this.recoveryNotice = null;
     clearFirstSendRecoveryRecord(this.storage);
     if (clearDraft) {
-      this.draft = createEmptyFirstSendDraft();
+      const nextNodeId =
+        preservedNodeId !== undefined ? preservedNodeId : this.draft.nodeId;
+      const base: FirstSendDraft = {
+        ...createEmptyFirstSendDraft(),
+        nodeId: nextNodeId,
+      };
+      const node = nextNodeId ? this.getNode(nextNodeId) : undefined;
+      this.draft = node
+        ? reconcileDraftWithCapabilities(base, node.capabilities)
+        : base;
       this.files = [];
       return;
     }
@@ -658,15 +662,13 @@ export class FirstSendStore {
       return await fn(epoch);
     } finally {
       if (epoch === this.attemptEpoch) {
-        if (this.attempt !== null) {
-          this.attemptNeedsRecovery = true;
-        }
+        if (this.attempt !== null) this.attemptNeedsRecovery = true;
         this.activity = "idle";
       }
     }
   }
 
-  private persistOrBlock(allowWithoutStorage: boolean): boolean {
+  private persistOrBlock(): boolean {
     if (!this.attempt) return false;
     if (writeFirstSendRecoveryRecord(this.storage, buildRecoveryRecord(this.attempt, this.files))) {
       this.storageAvailable = true;
@@ -674,7 +676,7 @@ export class FirstSendStore {
     }
     this.storageAvailable = false;
     this.storageWarning = STORAGE_UNAVAILABLE_WARNING;
-    return this.storageRiskAcknowledged || allowWithoutStorage;
+    return this.storageRiskAcknowledged;
   }
 
   private tryPersistAttempt(): void {
@@ -685,14 +687,11 @@ export class FirstSendStore {
     }
   }
 
-  private async executeCreateStep(
-    epoch: number,
-    allowWithoutStorage: boolean,
-  ): Promise<FirstSendActionResult | null> {
+  private async executeCreateStep(epoch: number): Promise<FirstSendActionResult | null> {
     const cur = this.attempt;
     if (!cur?.createRequest) return null;
     this.attempt = { ...cur, issue: null };
-    if (!this.persistOrBlock(allowWithoutStorage)) {
+    if (!this.persistOrBlock()) {
       this.attempt = { ...this.attempt, issue: { code: "storage", message: STORAGE_UNAVAILABLE_WARNING } };
       return this.needsAction(STORAGE_UNAVAILABLE_WARNING, null, true);
     }
@@ -707,7 +706,7 @@ export class FirstSendStore {
       return null;
     } catch (err) {
       if (!this.isActive(epoch)) return { kind: "aborted" };
-      const classified = classifyFirstSendError(err, "create");
+      const classified = classifyFirstSendError(err, "create", cur.supportsRecovery);
       if (cur.createUncertain || classified.isUncertain || classified.isConflict) {
         this.attempt = { ...this.attempt!, createUncertain: true, issue: classified.issue };
         this.tryPersistAttempt();
@@ -721,10 +720,7 @@ export class FirstSendStore {
     }
   }
 
-  private async executeUploadSteps(
-    epoch: number,
-    allowWithoutStorage: boolean,
-  ): Promise<FirstSendActionResult | null> {
+  private async executeUploadSteps(epoch: number): Promise<FirstSendActionResult | null> {
     const cur = this.attempt;
     if (!cur?.sessionId) return null;
     const sessionId = cur.sessionId;
@@ -735,7 +731,7 @@ export class FirstSendStore {
       if (!item.file) return this.needsAction("Отсутствует локальный файл для загрузки.", sessionId);
       const prevStatus = item.status;
       this.updateFile(item.attachmentId, { status: "uploading", issue: null });
-      if (!this.persistOrBlock(allowWithoutStorage)) {
+      if (!this.persistOrBlock()) {
         this.updateFile(item.attachmentId, {
           status: prevStatus,
           issue: { code: "storage", message: STORAGE_UNAVAILABLE_WARNING },
@@ -747,20 +743,15 @@ export class FirstSendStore {
           ? await this.api.putSessionUpload(cur.nodeId, sessionId, item.attachmentId, item.file)
           : await this.api.uploadSessionFile(cur.nodeId, sessionId, item.file);
         if (!this.isActive(epoch)) return { kind: "aborted" };
-        if (usePut && ref.id !== item.attachmentId) {
+        if (!isNonEmptyString(ref?.id) || (usePut && ref.id !== item.attachmentId)) {
           throw new ApiError(200, "invalid_response", "Mismatched attachmentId");
         }
         this.updateFile(item.attachmentId, { status: "accepted", ref, issue: null });
         this.tryPersistAttempt();
       } catch (err) {
         if (!this.isActive(epoch)) return { kind: "aborted" };
-        const classified = classifyFirstSendError(err, "upload");
-        const wasUncertain = prevStatus === "uncertain" || prevStatus === "legacy_uncertain";
-        const nextStatus = classified.isIntegrityConflict
-          ? "integrity_conflict"
-          : wasUncertain || classified.isUncertain
-            ? usePut ? "uncertain" : "legacy_uncertain"
-            : "failed";
+        const classified = classifyFirstSendError(err, "upload", usePut);
+        const nextStatus = resolveUploadFailureStatus(prevStatus, classified, usePut);
         this.updateFile(item.attachmentId, { status: nextStatus, issue: classified.issue });
         this.tryPersistAttempt();
         return this.needsAction(classified.issue.message, sessionId);
@@ -772,16 +763,13 @@ export class FirstSendStore {
   private async executeInputStep(
     epoch: number,
     reuseLostKey: boolean,
-    allowWithoutStorage: boolean,
   ): Promise<FirstSendActionResult> {
     const cur = this.attempt;
-    if (!cur?.sessionId) {
-      return { kind: "invalid", reason: "Сессия ещё не готова к отправке сообщения." };
-    }
+    if (!cur?.sessionId) return { kind: "invalid", reason: "Сессия ещё не готова к отправке сообщения." };
     const sessionId = cur.sessionId;
-    if (this.hasUnverifiedActiveFiles()) {
+    if (hasUnverifiedActiveFiles(this.files)) {
       return this.needsAction(
-        "Не все выбранные вложения подтверждены. Сверьте вложения перед отправкой сообщения.",
+        "Не все вложения подтверждены. Сверьте файлы перед отправкой сообщения.",
         sessionId,
       );
     }
@@ -801,10 +789,10 @@ export class FirstSendStore {
     const prevInput = cur.input;
     this.attempt = {
       ...cur,
-      input: { kind: "uncertain", commandId: pending.commandId, pending },
+      input: { kind: "uncertain", commandId: pending.commandId, pending: reuseLostKey ? null : pending },
       issue: null,
     };
-    if (!this.persistOrBlock(allowWithoutStorage)) {
+    if (!this.persistOrBlock()) {
       this.attempt = {
         ...this.attempt,
         input: prevInput,
@@ -830,16 +818,23 @@ export class FirstSendStore {
         pending.commandId,
         res.deliveryAttemptId ?? null,
         res.deliveryState ?? null,
+        false,
+        pending.request.text,
       );
     } catch (err) {
       if (!this.isActive(epoch)) return { kind: "aborted" };
-      const classified = classifyFirstSendError(err, "input");
+      const classified = classifyFirstSendError(err, "input", cur.supportsRecovery);
+      const keepUncertain =
+        prevInput.kind === "uncertain" || classified.isUncertain || classified.isConflict;
       this.attempt = {
         ...this.attempt!,
-        input:
-          prevInput.kind === "uncertain" || classified.isUncertain || classified.isConflict
-            ? { kind: "uncertain", commandId: pending.commandId, pending }
-            : { kind: "rejected" },
+        input: keepUncertain
+          ? {
+              kind: "uncertain",
+              commandId: pending.commandId,
+              pending: reuseLostKey || classified.isConflict ? null : pending,
+            }
+          : { kind: "rejected" },
         issue: classified.issue,
       };
       this.tryPersistAttempt();
@@ -857,14 +852,14 @@ export class FirstSendStore {
       try {
         const ref = await this.api.getSessionUpload(nodeId, sessionId, item.attachmentId);
         if (!this.isActive(epoch)) return true;
-        if (ref.id !== item.attachmentId) {
+        if (ref.id !== item.attachmentId || !isNonEmptyString(ref.name)) {
           throw new ApiError(200, "invalid_response", "Mismatched attachmentId");
         }
         this.updateFile(item.attachmentId, { status: "accepted", ref, issue: null });
         this.tryPersistAttempt();
       } catch (err) {
         if (!this.isActive(epoch)) return true;
-        const classified = classifyFirstSendError(err, "upload_reconcile");
+        const classified = classifyFirstSendError(err, "upload_reconcile", true);
         if (classified.isIntegrityConflict) {
           this.updateFile(item.attachmentId, { status: "integrity_conflict", ref: null, issue: classified.issue });
           this.tryPersistAttempt();
@@ -888,39 +883,54 @@ export class FirstSendStore {
     sessionId: string,
     commandId: string,
     deliveryAttemptId: string | null,
-    deliveryState: Schemas["DeliveryState"] | null,
+    deliveryState: "dispatching" | "delivered" | "not_sent" | "uncertain" | null,
+    fromReconcile: boolean,
+    confirmedText: string | null,
   ): FirstSendActionResult {
+    const cur = this.attempt;
+    const knownSentText =
+      confirmedText ??
+      (cur?.input.kind === "uncertain"
+        ? (cur.input.pending?.request.text ?? null)
+        : cur?.input.kind === "accepted"
+          ? cur.input.sentText
+          : null);
+
     if (deliveryState === "delivered") {
-      clearFirstSendRecoveryRecord(this.storage);
-      this.attempt = null;
-      this.attemptNeedsRecovery = false;
-      this.draft = createEmptyFirstSendDraft();
-      this.files = [];
-      this.recoveryNotice = null;
-      const shouldNavigate = this.onHomeView;
-      if (!shouldNavigate) this.lastCompletedSession = { nodeId, sessionId, deliveryState };
+      const preserveLocalDraft = shouldPreserveLocalDraftOnDelivery(
+        knownSentText,
+        this.draft,
+        this.files,
+        fromReconcile,
+      );
+
+      this.resetAttemptState(
+        !preserveLocalDraft,
+        preserveLocalDraft ? undefined : nodeId,
+      );
+      const shouldNavigate = !preserveLocalDraft && this.onHomeView;
+      if (!shouldNavigate) {
+        this.lastCompletedSession = {
+          nodeId,
+          sessionId,
+          deliveryState,
+          ...(preserveLocalDraft ? { preservedLocalDraft: true } : {}),
+        };
+      }
       return { kind: "completed", target: { nodeId, sessionId }, shouldNavigate, deliveryState };
     }
 
-    if (this.attempt) {
-      const issue =
-        deliveryState === "not_sent"
-          ? {
-              code: "policy" as const,
-              message:
-                "Ввод принят узлом, но не передан исполнителю. Проверьте или отредактируйте сообщение и отправьте новую попытку.",
-            }
-          : deliveryState === "uncertain"
-            ? {
-                code: "peer_outcome_uncertain" as const,
-                message:
-                  "Исход передачи исполнителю неизвестен. Не отправляйте повторно автоматически; проверьте сессию.",
-              }
-            : null;
+    if (cur) {
       this.attempt = {
-        ...this.attempt,
-        input: { kind: "accepted", commandId, deliveryAttemptId, deliveryState },
-        issue,
+        ...cur,
+        input: {
+          kind: "accepted",
+          commandId,
+          deliveryAttemptId,
+          deliveryState,
+          sentText: knownSentText,
+        },
+        issue: acceptedDeliveryIssue(deliveryState),
       };
       this.tryPersistAttempt();
     }
