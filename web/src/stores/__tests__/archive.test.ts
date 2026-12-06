@@ -337,7 +337,7 @@ describe("ArchiveStore guarded contract, conflicts, undo timer, and legacy nodes
         }),
       );
 
-    const { shell, archive } = createHarness(patchSession);
+    const { shell, archive, sent } = createHarness(patchSession);
     shell.handleFrame({
       type: "shell.snapshot",
       nodeId: "node-a",
@@ -379,6 +379,7 @@ describe("ArchiveStore guarded contract, conflicts, undo timer, and legacy nodes
       archive.dismissUndoToast();
 
       // 2. Epoch change while PATCH is in flight must NOT open undo toast on the new epoch
+      //    and must request reconciliation even while summarySynced is false.
       const p3 = archive.requestArchive(shell.getSessionSummary("node-a", "sess-3")!);
       shell.handleFrame({
         type: "node.status",
@@ -386,6 +387,7 @@ describe("ArchiveStore guarded contract, conflicts, undo timer, and legacy nodes
         state: "online",
         nodeEpoch: "epoch-2",
       });
+      sent.length = 0;
       resolveEpochShift(
         makeSession({
           id: "sess-3",
@@ -395,6 +397,7 @@ describe("ArchiveStore guarded contract, conflicts, undo timer, and legacy nodes
       );
       await p3;
       expect(archive.undoToast).toBeNull();
+      expect(sent.some((f) => f.type === "subscribe.shell")).toBe(true);
 
       // 3. Node going offline while PATCH is in flight must NOT open undo toast
       shell.handleFrame({

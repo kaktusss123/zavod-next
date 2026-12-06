@@ -101,10 +101,7 @@
   );
 
   const actionDisabled = $derived(
-    inFlight ||
-      reconciling ||
-      stale ||
-      (!isArchived && archiveBlock !== null),
+    inFlight || reconciling || archiveBlock !== null,
   );
 
   const actionLabel = $derived(
@@ -114,10 +111,7 @@
   const actionTooltipText = $derived.by(() => {
     if (reconciling) return "Ожидается сверка состояния с узлом";
     if (inFlight) return isArchived ? "Восстановление..." : "Архивирование...";
-    if (!isArchived && archiveBlock) return archiveBlock.message;
-    if (isArchived && !wsConnected) return "Недоступно без связи с сервером";
-    if (isArchived && !nodeOnline) return "Недоступно, пока узел не в сети";
-    if (isArchived && !summarySynced) return "Ожидается сверка состояния с узлом";
+    if (archiveBlock) return archiveBlock.message;
     if (isArchived && legacyNode) {
       return "Восстановить со старого узла (без проверки версии)";
     }

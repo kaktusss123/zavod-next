@@ -523,8 +523,10 @@
             isPhone={layout.isPhone}
             onUndo={() => void shellFocus.runUndoAction()}
             onDismiss={() => shellFocus.dismissUndoToast()}
-            onHoverChange={(hovered) => app.archive.setUndoHover(hovered)}
-            onFocusChange={(focused) => app.archive.setUndoFocus(focused)}
+            onHoverChange={(hovered, owner) =>
+              app.archive.setUndoHover(hovered, owner)}
+            onFocusChange={(focused, owner) =>
+              app.archive.setUndoFocus(focused, owner)}
           />
         </div>
       </div>

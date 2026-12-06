@@ -12,7 +12,10 @@ import {
   type ClassifiedArchiveError,
   type PendingArchiveConfirmation,
 } from "../lib/archiveDecision.js";
-import { getArchiveWarningInfo } from "../lib/archivePolicy.js";
+import {
+  getArchiveConnectionBlock,
+  getArchiveWarningInfo,
+} from "../lib/archivePolicy.js";
 import {
   sessionAddressKey,
   type SessionStatusFilter,
@@ -476,10 +479,7 @@ export class ArchiveStore {
 
       if (showUndo) {
         const postEnv = this.readConfirmationEnv(nodeId, sessionId);
-        const epochStillValid =
-          nodeEpoch === undefined || postEnv.currentEpoch === nodeEpoch;
-        const stillReachable =
-          postEnv.wsConnected && postEnv.nodeOnline && postEnv.summarySynced;
+        const connectionBlock = getArchiveConnectionBlock(postEnv, nodeEpoch);
         const postArchive = postEnv.summary?.archive;
         const summaryStillFresh =
           postEnv.summary !== undefined &&
@@ -488,7 +488,7 @@ export class ArchiveStore {
             (postArchive.revision === validation.archiveRevision &&
               Boolean(postEnv.summary.archivedAt) === (action === "hide")));
 
-        if (epochStillValid && stillReachable && summaryStillFresh) {
+        if (connectionBlock === null && summaryStillFresh) {
           const effectiveUndoRequiresConfirmation =
             action === "restore" &&
             postArchive?.revision === validation.archiveRevision
@@ -505,7 +505,7 @@ export class ArchiveStore {
             nodeEpoch,
             undoRequiresConfirmation: effectiveUndoRequiresConfirmation,
           });
-        } else if (!epochStillValid) {
+        } else if (connectionBlock?.code === "epoch") {
           this.requestReconciliation(nodeId, sessionId);
         }
       }
@@ -522,12 +522,12 @@ export class ArchiveStore {
     }
   }
 
-  setUndoHover(hovered: boolean): void {
-    this.undo.setHover(hovered);
+  setUndoHover(hovered: boolean, owner?: symbol): void {
+    this.undo.setHover(hovered, owner);
   }
 
-  setUndoFocus(focused: boolean): void {
-    this.undo.setFocus(focused);
+  setUndoFocus(focused: boolean, owner?: symbol): void {
+    this.undo.setFocus(focused, owner);
   }
 
   dismissUndoToast(): void {

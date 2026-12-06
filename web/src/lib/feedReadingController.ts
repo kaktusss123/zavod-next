@@ -69,7 +69,6 @@ export class FeedReadingController {
   private restoreToken = 0;
   private cancelRestoreFrame: (() => void) | null = null;
   private cancelLiveAnchorFrame: (() => void) | null = null;
-  private state: "idle" | "pending" | "settled" | "cancelled" = "idle";
   private pendingSnapshot: ReadingSnapshot | null = null;
   private liveAnchor: ReadingAnchor | null = null;
   private adjustingLiveAnchor = false;
@@ -91,7 +90,7 @@ export class FeedReadingController {
   }
 
   isRestoring(): boolean {
-    return this.state === "pending";
+    return this.pendingSnapshot !== null;
   }
 
   updateContext(next: FeedRestoreContext): void {
@@ -100,20 +99,19 @@ export class FeedReadingController {
     if (
       listChanged &&
       next.virtualList &&
-      this.state === "pending" &&
       this.pendingSnapshot &&
       !this.pendingSnapshot.followBottom
     ) {
       next.virtualList.setPinnedToBottom(false);
       next.virtualList.setRestoring(true);
     }
-    if (this.state === "pending" && next.scrollEl && next.virtualList) {
+    if (this.pendingSnapshot && next.scrollEl && next.virtualList) {
       this.attemptRestore(this.restoreToken);
     }
   }
 
   onLayoutChange(): void {
-    if (this.state === "pending") {
+    if (this.pendingSnapshot) {
       this.scheduleTick(this.restoreToken);
       return;
     }
@@ -132,7 +130,7 @@ export class FeedReadingController {
   }
 
   onUserScroll(): void {
-    if (this.state === "pending" || this.adjustingLiveAnchor) return;
+    if (this.pendingSnapshot || this.adjustingLiveAnchor) return;
     this.clearLiveAnchorRaf();
     this.liveAnchorRetries = 0;
     const { scrollEl: container, virtualList: list } = this.context;
@@ -158,7 +156,6 @@ export class FeedReadingController {
 
     if (saved && !saved.followBottom) {
       this.pendingSnapshot = saved;
-      this.state = "pending";
       this.context.virtualList?.setPinnedToBottom(false);
       this.context.virtualList?.setRestoring(true);
       this.scheduleTick(token);
@@ -170,13 +167,11 @@ export class FeedReadingController {
 
     if (saved && (saved.selection || saved.focus)) {
       this.pendingSnapshot = saved;
-      this.state = "pending";
       this.scheduleTick(token);
       return;
     }
 
     this.pendingSnapshot = null;
-    this.state = "idle";
   }
 
   cancel(): void {
@@ -184,9 +179,6 @@ export class FeedReadingController {
     this.clearScheduledTick();
     this.clearLiveAnchorRaf();
     this.liveAnchorRetries = 0;
-    if (this.state === "pending") {
-      this.state = "cancelled";
-    }
     this.pendingSnapshot = null;
     this.tracker.markCancelled();
     this.context.virtualList?.setRestoring(false);
@@ -205,7 +197,6 @@ export class FeedReadingController {
     this.pendingSnapshot = null;
     this.liveAnchor = null;
     this.liveAnchorRetries = 0;
-    this.state = "idle";
     this.context.virtualList?.setRestoring(false);
   }
 
@@ -215,7 +206,7 @@ export class FeedReadingController {
   ): void {
     // Never overwrite a valid saved snapshot if we leave while restoration is
     // still pending and the user has not interacted with the feed.
-    if (this.state === "pending" && !this.tracker.userInteracted) {
+    if (this.pendingSnapshot && !this.tracker.userInteracted) {
       return;
     }
     const { scrollEl: container, virtualList: list, nodeEpoch } = this.context;
@@ -270,7 +261,7 @@ export class FeedReadingController {
 
   private reconcileLiveAnchor(): void {
     if (
-      this.state === "pending" ||
+      this.pendingSnapshot ||
       this.adjustingLiveAnchor ||
       !this.liveAnchor
     ) {
@@ -332,7 +323,6 @@ export class FeedReadingController {
 
   private settle(settledAnchor: ReadingAnchor | null = null): void {
     this.clearScheduledTick();
-    this.state = "settled";
     this.pendingSnapshot = null;
     this.context.virtualList?.setRestoring(false);
     this.liveAnchor = settledAnchor;
@@ -387,8 +377,8 @@ export class FeedReadingController {
   }
 
   private attemptRestore(token: number): void {
-    if (token !== this.restoreToken || this.state !== "pending") return;
     const saved = this.pendingSnapshot;
+    if (token !== this.restoreToken || !saved) return;
     const {
       turns,
       loading,
@@ -397,7 +387,7 @@ export class FeedReadingController {
       scrollEl: container,
       virtualList: list,
     } = this.context;
-    if (!saved || !container || !list) return;
+    if (!container || !list) return;
 
     const anchor = saved.anchor;
     if (!anchor) {

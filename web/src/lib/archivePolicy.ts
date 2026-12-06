@@ -1,9 +1,22 @@
 import type { Schemas, SessionSummary } from "../gen/client.js";
 
 export type ArchiveBlockReason = Schemas["ArchiveBlockReason"];
+export type ArchiveConnectionBlockCode = "offline" | "reconciling" | "epoch";
+
+export interface ArchiveConnectionBlock {
+  readonly code: ArchiveConnectionBlockCode;
+  readonly message: string;
+}
+
+export interface ArchiveConnectionEnv {
+  readonly wsConnected: boolean;
+  readonly nodeOnline: boolean;
+  readonly summarySynced: boolean;
+  readonly currentEpoch?: string | undefined;
+}
 
 export interface ArchiveBlockInfo {
-  readonly code: ArchiveBlockReason | "offline" | "reconciling" | "legacy";
+  readonly code: ArchiveBlockReason | ArchiveConnectionBlockCode | "legacy";
   readonly message: string;
 }
 
@@ -48,36 +61,49 @@ export function isArchivedGroupItem(item: SessionSummary): boolean {
 }
 
 /**
- * Evaluates whether hiding a session in archive is blocked.
- * For modern nodes (`item.archive` present), relies strictly on `archive.blockedBy`
- * from the backend without duplicating raw status/dialog business logic.
+ * Evaluates connection and freshness blockers for archive actions.
+ * When `expectedEpoch` is provided, an epoch mismatch takes precedence even if
+ * the connection dropped or summary sync is pending.
  */
-export function getArchiveBlockReason(
-  item: SessionSummary,
-  opts: {
-    readonly nodeOnline: boolean;
-    readonly wsConnected: boolean;
-    readonly summarySynced: boolean;
-  },
-): ArchiveBlockInfo | null {
-  if (!opts.wsConnected) {
+export function getArchiveConnectionBlock(
+  env: ArchiveConnectionEnv,
+  expectedEpoch?: string,
+): ArchiveConnectionBlock | null {
+  if (expectedEpoch !== undefined && env.currentEpoch !== expectedEpoch) {
     return {
-      code: "offline",
-      message: "Недоступно без связи с сервером",
+      code: "epoch",
+      message: "Эпоха узла изменилась",
     };
   }
-  if (!opts.nodeOnline) {
+  if (!env.wsConnected) {
     return {
       code: "offline",
-      message: "Недоступно, пока узел не в сети",
+      message: "Связь с сервером потеряна",
     };
   }
-  if (!opts.summarySynced) {
+  if (!env.nodeOnline) {
+    return {
+      code: "offline",
+      message: "Узел не в сети",
+    };
+  }
+  if (!env.summarySynced) {
     return {
       code: "reconciling",
       message: "Ожидается сверка состояния с узлом",
     };
   }
+  return null;
+}
+
+/**
+ * Evaluates item-level archive hide restrictions without connection checks.
+ * For modern nodes (`item.archive` present), relies strictly on `archive.blockedBy`
+ * from the backend without duplicating raw status/dialog business logic.
+ */
+export function getArchiveItemBlockReason(
+  item: SessionSummary,
+): ArchiveBlockInfo | null {
   // Restoring an archived session is not blocked by archive hide restrictions.
   if (item.archivedAt) {
     return null;
@@ -96,6 +122,17 @@ export function getArchiveBlockReason(
     };
   }
   return null;
+}
+
+/**
+ * Evaluates whether hiding a session in archive is blocked by connection
+ * freshness or item-level backend policy.
+ */
+export function getArchiveBlockReason(
+  item: SessionSummary,
+  env: ArchiveConnectionEnv,
+): ArchiveBlockInfo | null {
+  return getArchiveConnectionBlock(env) ?? getArchiveItemBlockReason(item);
 }
 
 /**

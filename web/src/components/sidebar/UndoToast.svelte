@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { untrack } from "svelte";
   import type { UndoToastState } from "../../stores/undoTimer.svelte.js";
   import Icon from "../ui/Icon.svelte";
 
@@ -7,8 +8,8 @@
     isPhone?: boolean;
     onUndo: () => void;
     onDismiss: () => void;
-    onHoverChange: (hovered: boolean) => void;
-    onFocusChange: (focused: boolean) => void;
+    onHoverChange: (hovered: boolean, owner?: symbol) => void;
+    onFocusChange: (focused: boolean, owner?: symbol) => void;
   }
 
   let {
@@ -19,6 +20,12 @@
     onHoverChange,
     onFocusChange,
   }: Props = $props();
+
+  const pauseOwner = Symbol("undo-toast");
+  let toastEl = $state<HTMLDivElement | null>(null);
+  let lastPointerType: string | null = null;
+  // Isolate the primitive id so replacement effects do not re-run on 50ms timer ticks.
+  const toastId = $derived(toast.id);
 
   const prefersReducedMotion = $derived.by(() => {
     if (typeof window === "undefined" || typeof window.matchMedia !== "function") {
@@ -39,24 +46,91 @@
     toast.completedAction === "hide" ? "В архиве" : "В списке",
   );
 
+  function isHoveredNow(el: HTMLElement): boolean {
+    if (lastPointerType === "touch") return false;
+    if (
+      lastPointerType === null &&
+      typeof window.matchMedia === "function" &&
+      window.matchMedia("(any-hover: none)").matches
+    ) {
+      return false;
+    }
+    return el.matches(":hover");
+  }
+
+  function handlePointerEnter(event: PointerEvent): void {
+    lastPointerType = event.pointerType;
+    onHoverChange(event.pointerType !== "touch", pauseOwner);
+  }
+
+  function handlePointerMove(event: PointerEvent): void {
+    if (event.pointerType === "touch") {
+      lastPointerType = "touch";
+      onHoverChange(false, pauseOwner);
+      return;
+    }
+    if (lastPointerType === "touch") {
+      lastPointerType = event.pointerType;
+      onHoverChange(true, pauseOwner);
+    }
+  }
+
+  function handlePointerDown(event: PointerEvent): void {
+    lastPointerType = event.pointerType;
+    if (event.pointerType === "touch") {
+      onHoverChange(false, pauseOwner);
+    }
+  }
+
+  function handlePointerLeave(): void {
+    onHoverChange(false, pauseOwner);
+  }
+
   function handleFocusOut(event: FocusEvent): void {
     const current = event.currentTarget as HTMLElement | null;
     const related = event.relatedTarget as Node | null;
     if (current && related && current.contains(related)) {
       return;
     }
-    onFocusChange(false);
+    onFocusChange(false, pauseOwner);
   }
+
+  // Release this instance's pause ownership on unmount.
+  $effect(() => {
+    if (!toastEl) return;
+    return () => {
+      lastPointerType = null;
+      untrack(() => {
+        onHoverChange(false, pauseOwner);
+        onFocusChange(false, pauseOwner);
+      });
+    };
+  });
+
+  // Re-sync actual :hover and focus once on mount and whenever toastId changes.
+  $effect(() => {
+    const el = toastEl;
+    const id = toastId;
+    if (!el || id <= 0) return;
+    untrack(() => {
+      onHoverChange(isHoveredNow(el), pauseOwner);
+      const active = document.activeElement;
+      onFocusChange(active !== null && el.contains(active), pauseOwner);
+    });
+  });
 </script>
 
 <div
+  bind:this={toastEl}
   role="status"
   aria-live="polite"
   data-testid="archive-undo-toast"
   data-paused={toast.paused ? "true" : "false"}
-  onpointerenter={() => onHoverChange(true)}
-  onpointerleave={() => onHoverChange(false)}
-  onfocusin={() => onFocusChange(true)}
+  onpointerenter={handlePointerEnter}
+  onpointermove={handlePointerMove}
+  onpointerdown={handlePointerDown}
+  onpointerleave={handlePointerLeave}
+  onfocusin={() => onFocusChange(true, pauseOwner)}
   onfocusout={handleFocusOut}
   class="relative overflow-hidden rounded-lg border border-border-default bg-bg-elevated shadow-lg"
 >

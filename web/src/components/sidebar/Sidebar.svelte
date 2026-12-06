@@ -486,8 +486,8 @@
           onDismissUndoToast
             ? onDismissUndoToast()
             : archive.dismissUndoToast()}
-        onHoverChange={(hovered) => archive.setUndoHover(hovered)}
-        onFocusChange={(focused) => archive.setUndoFocus(focused)}
+        onHoverChange={(hovered, owner) => archive.setUndoHover(hovered, owner)}
+        onFocusChange={(focused, owner) => archive.setUndoFocus(focused, owner)}
       />
     </div>
   {/if}

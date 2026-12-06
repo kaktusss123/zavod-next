@@ -105,18 +105,16 @@
   const archiveActionDisabled = $derived(
     !writeEnabled ||
       !summary ||
-      !summarySynced ||
       archiveInFlight ||
       archiveReconciling ||
-      (!isArchived && archiveBlock !== null),
+      archiveBlock !== null,
   );
   const archiveTooltipText = $derived.by(() => {
     if (archiveReconciling) return "Ожидается сверка состояния с узлом";
     if (archiveInFlight) return isArchived ? "Восстановление..." : "Архивирование...";
     if (!writeEnabled) return "Недоступно без связи с узлом";
     if (!summary) return "Сводка задачи ещё не загружена";
-    if (!summarySynced) return "Ожидается сверка состояния с узлом";
-    if (!isArchived && archiveBlock) return archiveBlock.message;
+    if (archiveBlock) return archiveBlock.message;
     if (isArchived && isLegacyNodeSession(summary)) {
       return "Восстановить со старого узла без проверки версии";
     }

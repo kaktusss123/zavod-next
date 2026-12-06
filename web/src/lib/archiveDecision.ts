@@ -1,6 +1,12 @@
 import type { Session, SessionSummary } from "../gen/client.js";
 import { ApiError } from "./api.js";
-import { getArchiveBlockReason, getArchiveWarningInfo } from "./archivePolicy.js";
+import {
+  getArchiveConnectionBlock,
+  getArchiveItemBlockReason,
+  getArchiveWarningInfo,
+  type ArchiveConnectionBlock,
+  type ArchiveConnectionEnv,
+} from "./archivePolicy.js";
 
 export type ArchiveAction = "hide" | "restore";
 
@@ -38,12 +44,9 @@ export type PendingArchiveConfirmation =
       readonly nodeEpoch: string | undefined;
     };
 
-export interface ArchiveConfirmationEnv {
+export interface ArchiveConfirmationEnv extends ArchiveConnectionEnv {
   readonly summary: SessionSummary | undefined;
   readonly currentEpoch: string | undefined;
-  readonly wsConnected: boolean;
-  readonly nodeOnline: boolean;
-  readonly summarySynced: boolean;
 }
 
 export interface ArchiveUndoTarget {
@@ -82,61 +85,32 @@ export type GuardedArchiveValidation =
   | { readonly ok: true; readonly archiveRevision: number }
   | { readonly ok: false; readonly reason: string };
 
-const ONLINE_ENV = {
-  nodeOnline: true,
-  wsConnected: true,
-  summarySynced: true,
-} as const;
+function lowerFirst(text: string): string {
+  return text ? text[0].toLowerCase() + text.slice(1) : text;
+}
 
-export function checkArchiveConnectionFreshness(
-  env: ArchiveConfirmationEnv,
-  expectedEpoch: string | undefined,
-  opts: { readonly isUndo?: boolean; readonly forConfirmModal?: boolean } = {},
-): ClassifiedArchiveError | null {
-  const { currentEpoch, wsConnected, nodeOnline, summarySynced } = env;
-  const undoPrefix = opts.isUndo ? "Не удалось отменить: " : "";
-
-  if (!wsConnected) {
-    return {
-      kind: "offline",
-      message: opts.forConfirmModal
-        ? "Связь с сервером потеряна."
-        : opts.isUndo
-          ? "Не удалось отменить: нет связи с сервером."
-          : "Недоступно без связи с сервером.",
-      shouldReconcile: false,
-    };
-  }
-  if (!nodeOnline) {
-    return {
-      kind: "offline",
-      message: opts.forConfirmModal
-        ? "Узел не в сети."
-        : opts.isUndo
-          ? "Не удалось отменить: узел не в сети."
-          : "Недоступно, пока узел не в сети.",
-      shouldReconcile: false,
-    };
-  }
-  if (expectedEpoch !== undefined && currentEpoch !== expectedEpoch) {
+function connectionBlockToError(
+  block: ArchiveConnectionBlock,
+  context: "confirm" | "undo",
+): ClassifiedArchiveError {
+  if (block.code === "epoch") {
     return {
       kind: "epoch",
-      message: opts.forConfirmModal
-        ? "Эпоха узла изменилась. Закройте окно и проверьте актуальное состояние задачи."
-        : `${undoPrefix}${opts.isUndo ? "эпоха" : "Эпоха"} узла изменилась. Запрошена актуальная сводка.`,
+      message:
+        context === "confirm"
+          ? `${block.message}. Закройте окно и проверьте актуальное состояние задачи.`
+          : `Не удалось отменить: ${lowerFirst(block.message)}. Запрошена актуальная сводка.`,
       shouldReconcile: true,
     };
   }
-  if (!summarySynced) {
-    return {
-      kind: "offline",
-      message: opts.isUndo
-        ? "Не удалось отменить: ожидается сверка состояния с узлом."
-        : "Ожидается сверка состояния с узлом.",
-      shouldReconcile: false,
-    };
-  }
-  return null;
+  return {
+    kind: "offline",
+    message:
+      context === "confirm"
+        ? `${block.message}.`
+        : `Не удалось отменить: ${lowerFirst(block.message)}.`,
+    shouldReconcile: false,
+  };
 }
 
 /**
@@ -149,25 +123,12 @@ export function prepareArchiveRequest(
   item: SessionSummary,
   env: ArchiveConfirmationEnv,
 ): PreparedArchiveRequest {
-  if (!env.wsConnected) {
+  const connectionBlock = getArchiveConnectionBlock(env);
+  if (connectionBlock) {
     return {
       kind: "blocked",
-      status: "blocked",
-      message: "Недоступно без связи с сервером",
-    };
-  }
-  if (!env.nodeOnline) {
-    return {
-      kind: "blocked",
-      status: "blocked",
-      message: "Недоступно, пока узел не в сети",
-    };
-  }
-  if (!env.summarySynced) {
-    return {
-      kind: "blocked",
-      status: "reconciling",
-      message: "Ожидается сверка состояния с узлом",
+      status: connectionBlock.code === "reconciling" ? "reconciling" : "blocked",
+      message: connectionBlock.message,
     };
   }
 
@@ -218,7 +179,7 @@ export function prepareArchiveRequest(
   }
 
   if (action === "hide") {
-    const block = getArchiveBlockReason(live, ONLINE_ENV);
+    const block = getArchiveItemBlockReason(live);
     if (block) {
       return { kind: "blocked", status: "blocked", message: block.message };
     }
@@ -239,13 +200,9 @@ export function evaluatePendingConfirmInvalidation(
       shouldReconcile: true,
     };
   }
-  const connectionError = checkArchiveConnectionFreshness(
-    env,
-    pending.nodeEpoch,
-    { forConfirmModal: true },
-  );
-  if (connectionError) {
-    return connectionError;
+  const connectionBlock = getArchiveConnectionBlock(env, pending.nodeEpoch);
+  if (connectionBlock) {
+    return connectionBlockToError(connectionBlock, "confirm");
   }
 
   if (pending.mode === "legacy_restore") {
@@ -284,7 +241,7 @@ export function evaluatePendingConfirmInvalidation(
     };
   }
 
-  const block = getArchiveBlockReason(summary, ONLINE_ENV);
+  const block = getArchiveItemBlockReason(summary);
   if (block) {
     return {
       kind: "conflict",
@@ -322,13 +279,12 @@ export function planArchiveUndo(
   target: ArchiveUndoTarget,
   env: ArchiveConfirmationEnv,
 ): ArchiveUndoPlan {
-  const connectionError = checkArchiveConnectionFreshness(
-    env,
-    target.nodeEpoch,
-    { isUndo: true },
-  );
-  if (connectionError) {
-    return { kind: "fail", failure: connectionError };
+  const connectionBlock = getArchiveConnectionBlock(env, target.nodeEpoch);
+  if (connectionBlock) {
+    return {
+      kind: "fail",
+      failure: connectionBlockToError(connectionBlock, "undo"),
+    };
   }
 
   const summary = env.summary;
@@ -384,7 +340,7 @@ export function planArchiveUndo(
         },
       };
     }
-    const block = getArchiveBlockReason(summary, ONLINE_ENV);
+    const block = getArchiveItemBlockReason(summary);
     if (block) {
       return {
         kind: "fail",

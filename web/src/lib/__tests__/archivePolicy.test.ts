@@ -8,7 +8,12 @@ import {
   type ArchiveConfirmationEnv,
   type PendingArchiveConfirmation,
 } from "../archiveDecision.js";
-import { getArchiveWarningInfo } from "../archivePolicy.js";
+import {
+  getArchiveBlockReason,
+  getArchiveConnectionBlock,
+  getArchiveItemBlockReason,
+  getArchiveWarningInfo,
+} from "../archivePolicy.js";
 
 function makeSummary(overrides: Partial<SessionSummary> = {}): SessionSummary {
   return {
@@ -204,5 +209,64 @@ describe("archivePolicy and archiveDecision invariants", () => {
       message: "boom",
       shouldReconcile: false,
     });
+  });
+
+  it("prioritizes epoch mismatch over offline and unsynced states in getArchiveConnectionBlock and combines connection and item blocks", () => {
+    expect(
+      getArchiveConnectionBlock(
+        { wsConnected: false, nodeOnline: false, summarySynced: false, currentEpoch: "epoch-2" },
+        "epoch-1",
+      ),
+    ).toMatchObject({ code: "epoch" });
+    expect(
+      getArchiveConnectionBlock(
+        { wsConnected: false, nodeOnline: true, summarySynced: true, currentEpoch: "epoch-1" },
+        "epoch-1",
+      ),
+    ).toMatchObject({ code: "offline", message: expect.stringContaining("Связь") });
+    expect(
+      getArchiveConnectionBlock(
+        { wsConnected: true, nodeOnline: false, summarySynced: false, currentEpoch: "epoch-1" },
+        "epoch-1",
+      ),
+    ).toMatchObject({ code: "offline" });
+    expect(
+      getArchiveConnectionBlock(
+        { wsConnected: true, nodeOnline: true, summarySynced: false, currentEpoch: "epoch-1" },
+        "epoch-1",
+      ),
+    ).toMatchObject({ code: "reconciling", message: expect.stringContaining("сверка") });
+    expect(
+      getArchiveConnectionBlock(
+        { wsConnected: true, nodeOnline: true, summarySynced: true, currentEpoch: "epoch-1" },
+        "epoch-1",
+      ),
+    ).toBeNull();
+
+    expect(
+      getArchiveItemBlockReason(
+        makeSummary({ archive: { revision: 10, requiresConfirmation: false, blockedBy: "running" } }),
+      ),
+    ).toMatchObject({ code: "running" });
+    expect(getArchiveItemBlockReason(makeSummary({ archive: undefined }))).toMatchObject({
+      code: "legacy",
+    });
+    expect(
+      getArchiveItemBlockReason(
+        makeSummary({ archivedAt: "2026-12-06T01:00:00Z", archive: undefined }),
+      ),
+    ).toBeNull();
+    expect(
+      getArchiveBlockReason(
+        makeSummary({ archive: { revision: 10, requiresConfirmation: false, blockedBy: "running" } }),
+        { wsConnected: true, nodeOnline: true, summarySynced: false },
+      ),
+    ).toMatchObject({ code: "reconciling" });
+    expect(
+      getArchiveBlockReason(
+        makeSummary({ archive: { revision: 10, requiresConfirmation: false, blockedBy: "running" } }),
+        { wsConnected: true, nodeOnline: true, summarySynced: true },
+      ),
+    ).toMatchObject({ code: "running" });
   });
 });
