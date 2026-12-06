@@ -376,9 +376,10 @@ describe("ChangesTab request lifecycle, stale retention, pagination, and focus r
       );
       await flushAll();
 
-      const errorBanner = host.querySelector<HTMLElement>('[data-testid="changes-error-banner"]')!;
-      expect(errorBanner).not.toBeNull();
-      expect(errorBanner.dataset.cursorShifted).toBe("true");
+      const shiftedBanner = host.querySelector<HTMLElement>('[data-testid="changes-stale-banner"]')!;
+      expect(shiftedBanner).not.toBeNull();
+      expect(shiftedBanner.dataset.staleReason).toBe("refresh_failed");
+      expect(shiftedBanner.dataset.cursorShifted).toBe("true");
       expect(
         host.querySelector<HTMLButtonElement>('[data-testid="changes-retry-btn"]')?.textContent,
       ).toContain("Reload from start");
@@ -392,6 +393,7 @@ describe("ChangesTab request lifecycle, stale retention, pagination, and focus r
       // Reload from start succeeds and allows loading page 2.
       host.querySelector<HTMLButtonElement>('[data-testid="changes-retry-btn"]')!.click();
       await flushAll();
+      expect(host.querySelector('[data-testid="changes-stale-banner"]')).toBeNull();
       expect(host.querySelector('[data-testid="changes-error-banner"]')).toBeNull();
       expect(host.textContent).toContain("src/file-0.ts");
 
@@ -404,11 +406,11 @@ describe("ChangesTab request lifecycle, stale retention, pagination, and focus r
       await flushAll();
       const statusRegion = host.querySelector<HTMLElement>('[data-testid="changes-status-region"]')!;
       const scrollList = host.querySelector<HTMLElement>('[data-testid="changes-scroll-list"]')!;
-      const staleBanner = host.querySelector<HTMLElement>('[data-testid="changes-stale-banner"]')!;
-      expect(staleBanner).not.toBeNull();
-      expect(staleBanner.dataset.staleReason).toBe("refresh_failed");
-      expect(statusRegion.contains(staleBanner)).toBe(true);
-      expect(scrollList.contains(staleBanner)).toBe(false);
+      const failedBanner = host.querySelector<HTMLElement>('[data-testid="changes-stale-banner"]')!;
+      expect(failedBanner).not.toBeNull();
+      expect(failedBanner.dataset.staleReason).toBe("refresh_failed");
+      expect(statusRegion.contains(failedBanner)).toBe(true);
+      expect(scrollList.contains(failedBanner)).toBe(false);
       expect(host.textContent).toContain("503 Service Unavailable");
       expect(host.textContent).toContain("src/file-0.ts");
       expect(host.textContent).toContain("src/file-51.ts");
@@ -633,6 +635,142 @@ describe("ChangesTab request lifecycle, stale retention, pagination, and focus r
       expect(getLocalDiff).toHaveBeenCalledTimes(3);
       expect(host.textContent).toContain("src/reopened.ts");
       expect(host.querySelector('[data-testid="changes-focus-loss-notice"]')).toBeNull();
+    } finally {
+      unmount(activeMount);
+      stores.destroy();
+    }
+  });
+
+  it("reconciles all loaded pages after reopening during in-flight loadMore, preserves expansion/scroll without false freshness, and keeps Refresh changes focusable without duplicate reload button", async () => {
+    const page2Deferred = deferred<WorkspaceDiff>();
+    const reconcileP1Deferred = deferred<WorkspaceDiff>();
+    const reconcileP2Deferred = deferred<WorkspaceDiff>();
+    const manualReloadDeferred = deferred<WorkspaceDiff>();
+
+    const getLocalDiff = vi
+      .fn<ZavodApi["getLocalDiff"]>()
+      // Initial page 1
+      .mockResolvedValueOnce(makeDiff([{ path: "src/p1.ts", patch: "@@ -1 +1 @@\n+old" }], "50"))
+      // In-flight loadMore page 2
+      .mockReturnValueOnce(page2Deferred.promise)
+      // Follow-up atomic reconciliation of pages 1..2 after panel reopen
+      .mockReturnValueOnce(reconcileP1Deferred.promise)
+      .mockReturnValueOnce(reconcileP2Deferred.promise)
+      // Explicit reload from pagination boundary note
+      .mockReturnValueOnce(manualReloadDeferred.promise);
+
+    const stores = createTestStores({ getLocalDiff });
+    activateSession(stores);
+
+    let activeMount = mount(ChangesTab, {
+      target: host,
+      props: {
+        session: stores.session,
+        inspector: stores.inspector,
+        active: true,
+      },
+    });
+
+    try {
+      await flushAll();
+      expect(host.textContent).toContain("src/p1.ts");
+      expect(
+        host.querySelector('[data-testid="changes-pagination-note"]')?.textContent,
+      ).toContain(
+        "Files can be missed if the list changes between pages. Use Refresh changes above to reload from the start.",
+      );
+      expect(host.querySelector('[data-testid="changes-reload-all-btn"]')).toBeNull();
+
+      // Expand page-1 file and record scroll offset before closing during loadMore.
+      host.querySelector<HTMLButtonElement>('button[aria-label="Toggle diff patch"]')!.click();
+      const scrollList = host.querySelector<HTMLDivElement>('[data-testid="changes-scroll-list"]')!;
+      scrollList.scrollTop = 180;
+      scrollList.dispatchEvent(new Event("scroll"));
+      await flushAll();
+
+      host.querySelector<HTMLButtonElement>('[data-testid="changes-load-more-btn"]')!.click();
+      await flushAll();
+      expect(getLocalDiff).toHaveBeenCalledTimes(2);
+
+      // Close and reopen panel while page 2 is still in flight (external edit on page 1, no WS event).
+      unmount(activeMount);
+      activeMount = mount(ChangesTab, {
+        target: host,
+        props: {
+          session: stores.session,
+          inspector: stores.inspector,
+          active: true,
+        },
+      });
+      await flushAll();
+
+      // Still waiting on page 2: no duplicate request yet, and freshness is marked unconfirmed (stale).
+      expect(getLocalDiff).toHaveBeenCalledTimes(2);
+      expect(
+        host.querySelector<HTMLElement>('[data-testid="changes-stale-banner"]')?.dataset.staleReason,
+      ).toBe("refreshing");
+
+      // Page 2 resolves -> depth=2 and appended file are kept, still stale while full 2-page reconcile runs.
+      page2Deferred.resolve(makeDiff([{ path: "src/p2.ts" }]));
+      await flushAll();
+      expect(getLocalDiff).toHaveBeenCalledTimes(3);
+      expect(host.textContent).toContain("src/p2.ts");
+      expect(
+        host.querySelector<HTMLElement>('[data-testid="changes-stale-banner"]')?.dataset.staleReason,
+      ).toBe("refreshing");
+
+      // Page 1 of reconciliation arrives -> does not publish partial 1-page list before page 2 finishes.
+      reconcileP1Deferred.resolve(
+        makeDiff([{ path: "src/p1.ts", patch: "@@ -1 +1 @@\n+updated-on-disk" }], "50-v2"),
+      );
+      await flushAll();
+      expect(getLocalDiff).toHaveBeenCalledTimes(4);
+      expect(host.textContent).toContain("src/p2.ts");
+      expect(host.textContent).toContain("+old");
+
+      // While reconciliation is in flight, Refresh changes stays focusable (aria-disabled) and ignores clicks.
+      const refreshBtn = host.querySelector<HTMLButtonElement>(
+        '[data-testid="changes-refresh-btn"]',
+      )!;
+      refreshBtn.focus();
+      expect(document.activeElement).toBe(refreshBtn);
+      expect(refreshBtn.disabled).toBe(false);
+      expect(refreshBtn.getAttribute("aria-disabled")).toBe("true");
+      refreshBtn.click();
+      await flushAll();
+      expect(getLocalDiff).toHaveBeenCalledTimes(4);
+      expect(document.activeElement).toBe(refreshBtn);
+
+      // Page 2 of reconciliation arrives -> publishes fresh pages 1..2 atomically, preserves expansion & scroll.
+      reconcileP2Deferred.resolve(makeDiff([{ path: "src/p2-v2.ts" }]));
+      await flushAll();
+      expect(host.querySelector('[data-testid="changes-stale-banner"]')).toBeNull();
+      expect(host.textContent).toContain("+updated-on-disk");
+      expect(host.textContent).toContain("src/p2-v2.ts");
+      expect(
+        host.querySelector<HTMLDivElement>('[data-testid="changes-scroll-list"]')?.scrollTop,
+      ).toBe(180);
+
+      // After reconciliation finishes, Refresh changes can be pressed again, ignores in-flight repeats, and keeps focus even when the list shrinks.
+      expect(host.querySelector('[data-testid="changes-pagination-note"]')).not.toBeNull();
+      expect(host.querySelector('[data-testid="changes-reload-all-btn"]')).toBeNull();
+      expect(refreshBtn.getAttribute("aria-disabled")).toBeNull();
+      expect(document.activeElement).toBe(refreshBtn);
+      refreshBtn.click();
+      await flushAll();
+      expect(getLocalDiff).toHaveBeenCalledTimes(5);
+      expect(refreshBtn.getAttribute("aria-disabled")).toBe("true");
+      expect(document.activeElement).toBe(refreshBtn);
+      refreshBtn.click();
+      await flushAll();
+      expect(getLocalDiff).toHaveBeenCalledTimes(5);
+
+      manualReloadDeferred.resolve(makeDiff([{ path: "src/p1-clean.ts" }]));
+      await flushAll();
+      expect(host.textContent).toContain("src/p1-clean.ts");
+      expect(host.querySelector('[data-testid="changes-pagination-note"]')).toBeNull();
+      expect(refreshBtn.getAttribute("aria-disabled")).toBeNull();
+      expect(document.activeElement).toBe(refreshBtn);
     } finally {
       unmount(activeMount);
       stores.destroy();

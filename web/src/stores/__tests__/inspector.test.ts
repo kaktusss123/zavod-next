@@ -915,4 +915,165 @@ describe("InspectorStore addressing, WS authority, bounded cache, and viewer lif
 
     inspector.destroy();
   });
+
+  it("reconciles loaded pages on activate during in-flight append or refresh", async () => {
+    const diff = (path: string, nextCursor?: string): WorkspaceDiff => ({
+      files: [makeDiffFile(path)],
+      ...(nextCursor ? { nextCursor } : {}),
+      truncated: false,
+    });
+    const loadMoreD = deferred<WorkspaceDiff>();
+    const recP1 = deferred<WorkspaceDiff>();
+    const recP2 = deferred<WorkspaceDiff>();
+    const staleRefresh = deferred<WorkspaceDiff>();
+    const reopenP1 = deferred<WorkspaceDiff>();
+    const reopenP2 = deferred<WorkspaceDiff>();
+
+    const getLocalDiff = vi
+      .fn<ZavodApi["getLocalDiff"]>()
+      .mockResolvedValueOnce(diff("src/p1-v1.ts", "50-v1"))
+      .mockReturnValueOnce(loadMoreD.promise)
+      .mockReturnValueOnce(recP1.promise)
+      .mockReturnValueOnce(recP2.promise)
+      .mockReturnValueOnce(staleRefresh.promise)
+      .mockReturnValueOnce(reopenP1.promise)
+      .mockReturnValueOnce(reopenP2.promise);
+
+    const api = createMockApi({ getLocalDiff });
+    const session = new SessionStore(createFakeTransport(), api);
+    const inspector = new InspectorStore(session, api);
+    openWithSnapshot(session, "node-A", "sess-A");
+    const scope = makeScope(session);
+    const paths = () => inspector.changes.getView(scope).data?.files.map((f) => f.path);
+
+    await inspector.changes.refresh(scope);
+    const pendingMore = inspector.changes.loadMore(scope);
+
+    // Repeated activate during in-flight append marks refreshing once without extra requests.
+    inspector.changes.activate(scope);
+    inspector.changes.activate(scope);
+    expect(getLocalDiff).toHaveBeenCalledTimes(2);
+    expect(inspector.changes.getView(scope)).toMatchObject({
+      loadingMore: true,
+      stale: true,
+      staleReason: "refreshing",
+    });
+
+    loadMoreD.resolve(diff("src/p2-v1.ts"));
+    await pendingMore;
+    expect(getLocalDiff).toHaveBeenCalledTimes(3);
+    expect(inspector.changes.getView(scope)).toMatchObject({
+      pages: 2,
+      loading: true,
+      stale: true,
+      staleReason: "refreshing",
+    });
+    expect(paths()).toEqual(["src/p1-v1.ts", "src/p2-v1.ts"]);
+
+    // 503 on reconcile page 2 preserves both pages without publishing partial page 1.
+    recP1.resolve(diff("src/p1-partial.ts", "50-v2"));
+    await vi.waitFor(() => expect(getLocalDiff).toHaveBeenCalledTimes(4));
+    recP2.reject(new Error("503 Service Unavailable"));
+    await vi.waitFor(() => expect(inspector.changes.getView(scope).loading).toBe(false));
+    expect(inspector.changes.getView(scope)).toMatchObject({
+      pages: 2,
+      stale: true,
+      staleReason: "refresh_failed",
+      error: "503 Service Unavailable",
+    });
+    expect(paths()).toEqual(["src/p1-v1.ts", "src/p2-v1.ts"]);
+
+    // activate() supersedes in-flight refresh, drops its late response, and reloads both pages.
+    const superseded = inspector.changes.refresh(scope);
+    inspector.changes.activate(scope);
+    expect(getLocalDiff).toHaveBeenCalledTimes(6);
+
+    staleRefresh.resolve(diff("src/stale-superseded.ts"));
+    await superseded;
+    expect(paths()).toEqual(["src/p1-v1.ts", "src/p2-v1.ts"]);
+
+    reopenP1.resolve(diff("src/p1-v3.ts", "50-v3"));
+    await vi.waitFor(() => expect(getLocalDiff).toHaveBeenCalledTimes(7));
+    reopenP2.resolve(diff("src/p2-v3.ts"));
+    await vi.waitFor(() => expect(inspector.changes.getView(scope).stale).toBe(false));
+    expect(paths()).toEqual(["src/p1-v3.ts", "src/p2-v3.ts"]);
+
+    inspector.destroy();
+  });
+
+  it("handles append failure after activate and late append across scopes", async () => {
+    const failedAppend = deferred<WorkspaceDiff>();
+    const lateAppend = deferred<WorkspaceDiff>();
+    const getLocalDiff = vi
+      .fn<ZavodApi["getLocalDiff"]>()
+      .mockResolvedValueOnce({ files: [makeDiffFile("src/p1.ts")], nextCursor: "50", truncated: false })
+      .mockReturnValueOnce(failedAppend.promise)
+      .mockResolvedValueOnce({ files: [makeDiffFile("src/p1-v2.ts")], nextCursor: "50-v2", truncated: false })
+      .mockReturnValueOnce(lateAppend.promise)
+      .mockRejectedValueOnce(new Error("Scope B failure"));
+
+    const api = createMockApi({ getLocalDiff });
+    const session = new SessionStore(createFakeTransport(), api);
+    const inspector = new InspectorStore(session, api);
+    openWithSnapshot(session, "node-A", "sess-A", [
+      makeProject("repo-a", "/repo/a"),
+      makeProject("repo-b", "/repo/b"),
+    ]);
+    const scopeAll = makeScope(session);
+
+    await inspector.changes.refresh(scopeAll);
+    const pendingFailed = inspector.changes.loadMore(scopeAll);
+    inspector.changes.activate(scopeAll);
+    failedAppend.reject(new Error("502 Bad Gateway"));
+    await pendingFailed;
+
+    expect(getLocalDiff).toHaveBeenCalledTimes(2);
+    expect(inspector.changes.getView(scopeAll)).toMatchObject({
+      stale: true,
+      staleReason: "refresh_failed",
+      error: "502 Bad Gateway",
+      loading: false,
+      loadingMore: false,
+    });
+    expect(inspector.changes.getView(scopeAll).data?.files.map((f) => f.path)).toEqual(["src/p1.ts"]);
+
+    await inspector.changes.refresh(scopeAll);
+    expect(inspector.changes.getView(scopeAll)).toMatchObject({ stale: false, error: null });
+
+    // Late append from scopeAll must not clear an error on newly selected scopeB.
+    const pendingLate = inspector.changes.loadMore(scopeAll);
+    const scopeB = makeScope(session, { project: "repo-b" });
+    await inspector.changes.refresh(scopeB);
+    expect(inspector.changes.getView(scopeB).error).toBe("Scope B failure");
+    lateAppend.resolve({ files: [makeDiffFile("src/late-p2.ts")], truncated: false });
+    await pendingLate;
+    expect(inspector.changes.getView(scopeB).error).toBe("Scope B failure");
+
+    inspector.destroy();
+  });
+
+  it("drops in-flight workspace mutation after clearSessions on recreated address", async () => {
+    const lateAttach = deferred<Schemas["ProjectMutationResponse"]>();
+    const attachProject = vi.fn<ZavodApi["attachProject"]>().mockReturnValueOnce(lateAttach.promise);
+    const api = createMockApi({ attachProject });
+    const session = new SessionStore(createFakeTransport(), api);
+    const inspector = new InspectorStore(session, api);
+
+    openWithSnapshot(session, "node-A", "sess-A");
+    inspector.setAttachPath("node-A", "sess-A", "/repo/old");
+    const pendingAttach = inspector.attachProject("node-A", "sess-A");
+
+    inspector.clearSessions("node-A", ["sess-A"]);
+    inspector.setAttachPath("node-A", "sess-A", "/repo/recreated");
+    lateAttach.reject(new Error("Late failure from deleted session"));
+
+    expect(await pendingAttach).toBe(false);
+    expect(inspector.getWorkspaceState("node-A", "sess-A")).toEqual({
+      attachPath: "/repo/recreated",
+      mutating: false,
+      mutationError: null,
+    });
+
+    inspector.destroy();
+  });
 });

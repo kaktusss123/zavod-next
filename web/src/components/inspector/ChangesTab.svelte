@@ -4,6 +4,7 @@
   import type { Schemas } from "../../gen/client.js";
   import { diffStatusTone } from "../../lib/diffFiles.js";
   import {
+    isDisabledControl,
     isUsableFocusTarget,
     restoreFocusWithoutTooltip,
   } from "../../lib/focus.js";
@@ -227,14 +228,16 @@
       );
       const fallback =
         filterSelectEl ??
-        (refreshButtonEl && !refreshButtonEl.disabled ? refreshButtonEl : null);
+        (refreshButtonEl && !isDisabledControl(refreshButtonEl)
+          ? refreshButtonEl
+          : null);
       restoreFocusWithoutTooltip(fallback);
     });
   });
 
   function refreshDiff(): void {
     const scope = diffScope;
-    if (!scope) return;
+    if (!scope || diffView.loadingCurrentRevision) return;
     inspector.changes.setNotice(null);
     void inspector.changes.refresh(scope);
   }
@@ -330,9 +333,11 @@
       data-testid="changes-refresh-btn"
       data-changes-focus-fallback="true"
       onclick={refreshDiff}
-      disabled={diffView.loadingCurrentRevision}
+      aria-disabled={diffView.loadingCurrentRevision ? "true" : undefined}
       aria-label="Refresh changes"
-      class="inline-flex items-center justify-center rounded-md px-2 py-1 text-xs text-text-secondary transition-colors hover:bg-bg-hover hover:text-text-primary disabled:opacity-45 cursor-pointer"
+      class="inline-flex items-center justify-center rounded-md px-2 py-1 text-xs text-text-secondary transition-colors {diffView.loadingCurrentRevision
+        ? 'opacity-45 cursor-not-allowed'
+        : 'hover:bg-bg-hover hover:text-text-primary cursor-pointer'}"
     >
       <RefreshCw class="h-3 w-3 {diffView.loading ? 'animate-spin' : ''}" />
     </button>
@@ -458,9 +463,9 @@
         </div>
       {/each}
 
-      {#if currentDiff?.nextCursor || currentDiff?.truncated}
-        <div class="pt-1 text-center">
-          {#if currentDiff.nextCursor}
+      {#if currentDiff?.nextCursor || currentDiff?.truncated || diffView.pages > 1}
+        <div class="pt-1 text-center space-y-1">
+          {#if currentDiff?.nextCursor}
             <Button
               variant="secondary"
               size="xs"
@@ -470,8 +475,16 @@
             >
               {diffView.loadingMore ? "Loading more..." : "Load more changes"}
             </Button>
-          {:else}
-            <span class="text-[11px] text-text-muted">Diff output truncated to size limit.</span>
+          {:else if currentDiff?.truncated}
+            <span class="block text-[11px] text-text-muted">Diff output truncated to size limit.</span>
+          {/if}
+          {#if (currentDiff?.nextCursor || diffView.pages > 1) && !diffView.cursorShifted}
+            <p
+              data-testid="changes-pagination-note"
+              class="text-[11px] text-text-muted"
+            >
+              Files can be missed if the list changes between pages. Use Refresh changes above to reload from the start.
+            </p>
           {/if}
         </div>
       {/if}

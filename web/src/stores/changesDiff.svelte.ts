@@ -34,6 +34,7 @@ export interface ChangesScope {
 export interface ChangesDiffView {
   readonly data: WorkspaceDiff | null;
   readonly dataRevision: number | null;
+  readonly pages: number;
   readonly loading: boolean;
   readonly loadingMore: boolean;
   readonly loadingCurrentRevision: boolean;
@@ -61,6 +62,7 @@ interface ActiveDiffEntry {
   readonly error: string | null;
   readonly cursorShifted: boolean;
   readonly unconfirmedFreshness: boolean;
+  readonly reconcileAfterInFlight: boolean;
   readonly notice: string | null;
   readonly inFlight: InFlightRequest | null;
 }
@@ -80,6 +82,7 @@ const DEFAULT_CHANGES_STATE: ChangesSessionState = Object.freeze({
 const EMPTY_DIFF_VIEW: ChangesDiffView = Object.freeze({
   data: null,
   dataRevision: null,
+  pages: 0,
   loading: false,
   loadingMore: false,
   loadingCurrentRevision: false,
@@ -95,8 +98,26 @@ const DIFF_REVISION_DEBOUNCE_MS = 250;
 const CURSOR_SHIFT_ERROR =
   "Changes shifted on disk while paginating. Reload from the beginning to get a consistent list.";
 
-function makeSessionKey(nodeId: string, sessionId: string): string {
+export function makeSessionKey(nodeId: string, sessionId: string): string {
   return `${nodeId}\u0000${sessionId}`;
+}
+
+export function omitSessionEntries<T>(
+  record: Record<string, T>,
+  nodeId: string,
+  sessionIds: readonly string[],
+): Record<string, T> | null {
+  let next: Record<string, T> | null = null;
+  for (const sessionId of sessionIds) {
+    const key = makeSessionKey(nodeId, sessionId);
+    if (Object.prototype.hasOwnProperty.call(record, key)) {
+      if (!next) {
+        next = { ...record };
+      }
+      delete next[key];
+    }
+  }
+  return next;
 }
 
 /**
@@ -254,6 +275,9 @@ export class ChangesDiffStore {
 
   cancelPendingRefresh(): void {
     this.clearRefreshTimer();
+    if (this.activeDiff?.reconcileAfterInFlight) {
+      this.activeDiff = { ...this.activeDiff, reconcileAfterInFlight: false };
+    }
   }
 
   private clearRefreshTimer(): void {
@@ -345,6 +369,7 @@ export class ChangesDiffStore {
     return {
       data: entry.data,
       dataRevision: entry.dataRevision,
+      pages: entry.pages,
       loading,
       loadingMore,
       loadingCurrentRevision,
@@ -360,7 +385,20 @@ export class ChangesDiffStore {
     if (!this.isScopeValid(scope)) return;
     const existing = this.getMatchingActive(scope);
     if (existing?.inFlight?.append && existing.inFlight.revision === scope.revision) {
+      if (!existing.unconfirmedFreshness || !existing.reconcileAfterInFlight) {
+        this.activeDiff = {
+          ...existing,
+          unconfirmedFreshness: true,
+          reconcileAfterInFlight: true,
+        };
+      }
       return;
+    }
+    if (existing && existing.data !== null && !existing.unconfirmedFreshness) {
+      this.activeDiff = {
+        ...existing,
+        unconfirmedFreshness: true,
+      };
     }
     void this.refresh(scope);
   }
@@ -416,7 +454,10 @@ export class ChangesDiffStore {
       error,
       cursorShifted,
       unconfirmedFreshness:
-        !append && current.data !== null ? true : current.unconfirmedFreshness,
+        (!append || current.reconcileAfterInFlight) && current.data !== null
+          ? true
+          : current.unconfirmedFreshness,
+      reconcileAfterInFlight: false,
       inFlight: null,
     };
   }
@@ -438,7 +479,8 @@ export class ChangesDiffStore {
       pages: existing?.pages ?? 0,
       error: null,
       cursorShifted: false,
-      unconfirmedFreshness: existing?.unconfirmedFreshness ?? false,
+      unconfirmedFreshness: Boolean(existing?.unconfirmedFreshness),
+      reconcileAfterInFlight: false,
       notice: existing?.notice ?? null,
       inFlight: { id: requestId, revision: scope.revision, append },
     };
@@ -473,6 +515,7 @@ export class ChangesDiffStore {
 
       if (!lastRes || !this.isCurrentRequest(requestId, scope)) return;
       const current = this.activeDiff!;
+      const needsReconcile = append && current.reconcileAfterInFlight;
       this.activeDiff = {
         ...current,
         data: { ...lastRes, files },
@@ -480,9 +523,13 @@ export class ChangesDiffStore {
         pages: loadedPages,
         error: null,
         cursorShifted: false,
-        unconfirmedFreshness: false,
+        unconfirmedFreshness: needsReconcile,
+        reconcileAfterInFlight: false,
         inFlight: null,
       };
+      if (needsReconcile) {
+        void this.refresh(scope);
+      }
     } catch (err) {
       if (!this.isCurrentRequest(requestId, scope)) return;
       this.failActiveDiff(
@@ -494,6 +541,21 @@ export class ChangesDiffStore {
       if (this.activeDiff?.inFlight?.id === requestId) {
         this.activeDiff = { ...this.activeDiff, inFlight: null };
       }
+    }
+  }
+
+  clearSessions(nodeId: string, sessionIds: readonly string[]): void {
+    if (sessionIds.length === 0) return;
+    const nextBySession = omitSessionEntries(this.bySession, nodeId, sessionIds);
+    if (nextBySession) {
+      this.bySession = nextBySession;
+    }
+    if (
+      this.activeDiff &&
+      this.activeDiff.nodeId === nodeId &&
+      sessionIds.includes(this.activeDiff.sessionId)
+    ) {
+      this.resetActiveDiff();
     }
   }
 

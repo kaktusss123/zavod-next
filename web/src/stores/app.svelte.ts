@@ -27,12 +27,13 @@ export function createAppStores(options?: {
   const api = options?.api ?? createZavodApi();
   const ws = new WSStore(options?.wsOptions);
   const readingState = new ReadingStateStore();
-  const shell = new ShellStore(ws, api, (nodeId, removedIds) => {
-    readingState.clearSessions(nodeId, removedIds);
-  });
   const session = new SessionStore(ws, api);
   const composer = new ComposerStore(api);
   const inspector = new InspectorStore(session, api);
+  const shell = new ShellStore(ws, api, (nodeId, removedIds) => {
+    readingState.clearSessions(nodeId, removedIds);
+    inspector.clearSessions(nodeId, removedIds);
+  });
   const archive = new ArchiveStore(api, shell, ws);
 
   const offFrame = ws.onFrame((frame) => {

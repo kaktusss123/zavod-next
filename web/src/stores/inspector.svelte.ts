@@ -4,6 +4,8 @@ import { isUsableFocusTarget } from "../lib/focus.js";
 import {
   ChangesDiffStore,
   diffFileKey,
+  makeSessionKey,
+  omitSessionEntries,
   type ChangesDiffView,
   type ChangesScope,
   type ChangesSessionState,
@@ -63,10 +65,6 @@ const CLOSED_VIEWER_STATE: FileViewerState = Object.freeze({
   file: null,
 });
 
-function makeSessionKey(nodeId: string, sessionId: string): string {
-  return `${nodeId}\u0000${sessionId}`;
-}
-
 /**
  * Single owner of transient inspector UI state across responsive panel mode
  * switches (pinned <-> overlay <-> phone), Details close/reopen, and tab switches.
@@ -87,6 +85,7 @@ export class InspectorStore {
   private viewerTriggerEl: HTMLElement | null = null;
   private viewerTriggerFileKey: string | null = null;
   private viewerTriggerFilePath: string | null = null;
+  private workspaceMutationToken: Record<string, symbol> = {};
 
   private readonly session: SessionStore;
   private readonly api: ZavodApi;
@@ -145,6 +144,8 @@ export class InspectorStore {
     const key = makeSessionKey(nodeId, sessionId);
     const current = this.workspaceBySession[key] ?? DEFAULT_WORKSPACE_STATE;
     if (current.mutating) return false;
+    const token = Symbol();
+    this.workspaceMutationToken[key] = token;
 
     this.workspaceBySession[key] = {
       ...current,
@@ -154,6 +155,8 @@ export class InspectorStore {
 
     try {
       await run();
+      if (this.workspaceMutationToken[key] !== token) return false;
+      delete this.workspaceMutationToken[key];
       const latest = this.workspaceBySession[key] ?? DEFAULT_WORKSPACE_STATE;
       this.workspaceBySession[key] = {
         ...latest,
@@ -163,6 +166,8 @@ export class InspectorStore {
       };
       return true;
     } catch (err) {
+      if (this.workspaceMutationToken[key] !== token) return false;
+      delete this.workspaceMutationToken[key];
       const message = err instanceof Error ? err.message : fallbackError;
       const latest = this.workspaceBySession[key] ?? DEFAULT_WORKSPACE_STATE;
       this.workspaceBySession[key] = {
@@ -272,7 +277,28 @@ export class InspectorStore {
     }
   }
 
+  clearSessions(nodeId: string, sessionIds: readonly string[]): void {
+    if (sessionIds.length === 0) return;
+    for (const sessionId of sessionIds) {
+      delete this.workspaceMutationToken[makeSessionKey(nodeId, sessionId)];
+    }
+    const nextWorkspace = omitSessionEntries(this.workspaceBySession, nodeId, sessionIds);
+    if (nextWorkspace) {
+      this.workspaceBySession = nextWorkspace;
+    }
+    if (
+      this.viewer.open &&
+      this.viewer.nodeId === nodeId &&
+      this.viewer.sessionId !== null &&
+      sessionIds.includes(this.viewer.sessionId)
+    ) {
+      this.closeFile({ clearFocusTarget: true });
+    }
+    this.changes.clearSessions(nodeId, sessionIds);
+  }
+
   destroy(): void {
+    this.workspaceMutationToken = {};
     this.changes.destroy();
   }
 }
