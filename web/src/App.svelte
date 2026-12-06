@@ -60,6 +60,8 @@
   let createModalClosing = $state(false);
   let leftOpenBtn = $state<HTMLButtonElement | null>(null);
   let leftCollapseBtn = $state<HTMLButtonElement | null>(null);
+  let leftCreateBtn = $state<HTMLButtonElement | null>(null);
+  let leftPeersBtn = $state<HTMLButtonElement | null>(null);
   let rightOpenBtn = $state<HTMLButtonElement | null>(null);
   let rightCloseBtn = $state<HTMLButtonElement | null>(null);
 
@@ -78,6 +80,20 @@
     restoreFocusWithoutTooltip(toggleRef(side, openNow));
   }
 
+  let wasPinned: boolean | null = null;
+  $effect.pre(() => {
+    const isPinnedNow = layout.isPinned;
+    const becamePinned = wasPinned === false && isPinnedNow;
+    wasPinned = isPinnedNow;
+    if (!becamePinned) return;
+    const active = document.activeElement;
+    if (active === leftOpenBtn && layout.leftOpen) {
+      void focusToggle("left", true, true);
+    } else if (active === rightOpenBtn && layout.rightOpen) {
+      void focusToggle("right", true, true);
+    }
+  });
+
   function handleOverlayAfterClose(side: "left" | "right"): void {
     void tick().then(() => {
       focusManager.restoreOverlay(
@@ -94,6 +110,13 @@
     });
   }
 
+  function sidebarModalFallback(kind: "create" | "peers"): HTMLElement | null {
+    if (layout.isPinned && layout.leftOpen) {
+      return (kind === "create" ? leftCreateBtn : leftPeersBtn) ?? leftCollapseBtn;
+    }
+    return leftOpenBtn;
+  }
+
   function openModal(
     kind: "create" | "peers",
     source: "sidebar" | "canvas",
@@ -104,7 +127,7 @@
       const target = layout.isOverlay
         ? (focusManager.getOverlayTarget() ?? leftOpenBtn)
         : (triggerEl ?? null);
-      focusManager.rememberModal(target, () => leftOpenBtn);
+      focusManager.rememberModal(target, () => sidebarModalFallback(kind));
     } else {
       focusManager.rememberModal(triggerEl ?? null);
     }
@@ -331,6 +354,8 @@
       onSelectSession={handleSelectSession}
       onCollapse={() => togglePanel("left")}
       bind:collapseButtonEl={leftCollapseBtn}
+      bind:createButtonEl={leftCreateBtn}
+      bind:peersButtonEl={leftPeersBtn}
     />
   </SidePanel>
 
@@ -471,7 +496,7 @@
     {#key app.session.openGeneration}
       <RightInspector
         session={app.session}
-        nodeOnline={sessionWritable}
+        {writeDisabledReason}
         activeTab={inspectorTab}
         asSheet={layout.detailsAsSheet}
         {hasActiveSession}

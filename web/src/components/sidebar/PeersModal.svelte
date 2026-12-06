@@ -14,7 +14,7 @@
     Server,
     X,
   } from "lucide-svelte";
-  import { onDestroy } from "svelte";
+  import { onDestroy, tick } from "svelte";
   import type {
     CreatePeerInviteResponse,
     PeersListResponse,
@@ -57,6 +57,14 @@
 
   let activeTab = $state<ModalTab>("connect");
   let dialogEl = $state<HTMLElement | null>(null);
+  let closeButtonEl = $state<HTMLElement | null>(null);
+
+  async function focusInitialControl(): Promise<void> {
+    await tick();
+    if (!open || !dialogEl?.isConnected) return;
+    if (dialogEl.contains(document.activeElement)) return;
+    restoreFocusWithoutTooltip(closeButtonEl ?? dialogEl);
+  }
 
   // Peer list state
   let peersData = $state<PeersListResponse | null>(null);
@@ -345,10 +353,7 @@
       bind:ref={dialogEl}
       onOpenAutoFocus={(event) => {
         event.preventDefault();
-        const first = dialogEl?.querySelector<HTMLElement>(
-          "button:not([disabled]), input:not([disabled])",
-        );
-        restoreFocusWithoutTooltip(first ?? dialogEl);
+        void focusInitialControl();
       }}
       onCloseAutoFocus={onAfterClose
         ? (event) => {
@@ -382,6 +387,7 @@
             </Button>
           </Tooltip>
           <Dialog.Close
+            bind:ref={closeButtonEl}
             class="rounded p-1 text-text-muted hover:bg-bg-hover hover:text-text-primary cursor-pointer"
             aria-label="Close"
           >

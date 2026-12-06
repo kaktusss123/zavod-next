@@ -443,11 +443,11 @@ export class SessionStore {
   }
 
   patchSession(patch: Schemas["PatchSessionRequest"]): Promise<Session | null> {
-    return this.runActiveRequest(
-      (api, nodeId, sessionId) => api.patchSession(nodeId, sessionId, patch),
-      (updated) => {
-        this.session = updated;
-      },
+    // Session metadata updates are committed and published in monotonic seq order
+    // over the session subscription (with snapshot/history recovery on reconnect),
+    // so the unordered HTTP response must not overwrite authoritative WS state.
+    return this.runActiveRequest((api, nodeId, sessionId) =>
+      api.patchSession(nodeId, sessionId, patch),
     );
   }
 

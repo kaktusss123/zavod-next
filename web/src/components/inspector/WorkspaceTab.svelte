@@ -16,17 +16,22 @@
 
   interface Props {
     session: SessionStore;
-    nodeOnline: boolean;
+    writeDisabledReason: string | null;
     active?: boolean;
   }
 
-  let { session, nodeOnline, active = true }: Props = $props();
+  let { session, writeDisabledReason, active = true }: Props = $props();
+
+  let canWrite = $derived(writeDisabledReason === null);
 
   let workspace = $state<WorkspaceView | null>(null);
   let loading = $state(false);
   let error = $state<string | null>(null);
   let attachPath = $state("");
   let mutating = $state(false);
+  let mutationDisabledReason = $derived<string | undefined>(
+    writeDisabledReason ?? (mutating ? "Updating projects..." : undefined),
+  );
   let refreshRequest = 0;
 
   async function refresh(): Promise<void> {
@@ -96,7 +101,7 @@
   async function handleAttach(event: SubmitEvent): Promise<void> {
     event.preventDefault();
     const raw = attachPath.trim();
-    if (!raw || mutating || !nodeOnline) return;
+    if (!raw || mutating || !canWrite) return;
     const generation = session.openGeneration;
     mutating = true;
     error = null;
@@ -113,7 +118,7 @@
   }
 
   async function handleDetach(name: string): Promise<void> {
-    if (mutating || !nodeOnline) return;
+    if (mutating || !canWrite) return;
     const generation = session.openGeneration;
     mutating = true;
     error = null;
@@ -151,7 +156,7 @@
             The active CLI process retains its previous OS sandbox write roots until restarted.
             ZAVOD file reads and diffs already reflect the updated project list.
           </p>
-          {#if nodeOnline}
+          {#if canWrite}
             <Button
               variant="warning"
               size="xs"
@@ -207,17 +212,13 @@
 
             <Tooltip
               text="Detach project"
-              detail={!nodeOnline
-                ? "Unavailable while node is offline"
-                : mutating
-                  ? "Updating projects..."
-                  : undefined}
+              detail={mutationDisabledReason}
               placement="left"
             >
               <Button
                 variant="ghost"
                 size="xs"
-                disabled={!nodeOnline || mutating}
+                disabled={!canWrite || mutating}
                 onclick={() => handleDetach(item.project.name)}
                 aria-label="Detach project {item.project.name}"
               >
@@ -280,17 +281,13 @@
             </div>
             <Tooltip
               text="Detach project"
-              detail={!nodeOnline
-                ? "Unavailable while node is offline"
-                : mutating
-                  ? "Updating projects..."
-                  : undefined}
+              detail={mutationDisabledReason}
               placement="left"
             >
               <Button
                 variant="ghost"
                 size="xs"
-                disabled={!nodeOnline || mutating}
+                disabled={!canWrite || mutating}
                 onclick={() => handleDetach(proj.name)}
                 aria-label="Detach project {proj.name}"
               >
@@ -322,24 +319,20 @@
         id="attach-project-path"
         type="text"
         bind:value={attachPath}
-        disabled={!nodeOnline || mutating}
+        disabled={!canWrite || mutating}
         placeholder="/path/to/repo-or-worktree"
         class="min-w-0 flex-1 rounded-md border border-border-default bg-bg-surface px-2.5 py-1.5 font-mono text-xs text-text-primary placeholder:text-text-faint focus:border-accent focus:outline-none disabled:opacity-50"
       />
       <Tooltip
-        disabled={nodeOnline && !mutating && Boolean(attachPath.trim())}
-        text={!nodeOnline
-          ? "Unavailable while node is offline"
-          : mutating
-            ? "Updating projects..."
-            : "Enter a project path to attach"}
+        disabled={canWrite && !mutating && Boolean(attachPath.trim())}
+        text={mutationDisabledReason ?? "Enter a project path to attach"}
         placement="top"
       >
         <Button
           type="submit"
           variant="secondary"
           size="sm"
-          disabled={!nodeOnline || mutating || !attachPath.trim()}
+          disabled={!canWrite || mutating || !attachPath.trim()}
         >
           <FolderPlus class="h-3.5 w-3.5" />
           Attach

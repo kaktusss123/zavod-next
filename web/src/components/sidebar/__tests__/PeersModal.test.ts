@@ -511,4 +511,34 @@ describe("PeersModal", () => {
       });
     }
   });
+
+  it("moves initial focus inside the dialog without opening a tooltip while peers are loading", async () => {
+    const bgButton = document.createElement("button");
+    bgButton.type = "button";
+    host.appendChild(bgButton);
+    bgButton.focus();
+
+    let finishList!: (res: PeersListResponse) => void;
+    const api = createMockApi({
+      listPeers: vi.fn<ZavodApi["listPeers"]>(() => new Promise((r) => { finishList = r; })),
+    });
+    const component = mount(PeersModal, {
+      target: host,
+      props: { open: true, api, onClose: vi.fn() },
+    });
+
+    try {
+      await flushPromises();
+      const dialog = document.body.querySelector<HTMLElement>('[role="dialog"]')!;
+      expect(dialog.contains(document.activeElement)).toBe(true);
+      expect(document.body.querySelector('[role="tooltip"]')).toBeNull();
+
+      finishList(makePeersResponse());
+      await flushPromises();
+      expect(dialog.contains(document.activeElement)).toBe(true);
+      expect(document.body.querySelector('[role="tooltip"]')).toBeNull();
+    } finally {
+      unmount(component);
+    }
+  });
 });

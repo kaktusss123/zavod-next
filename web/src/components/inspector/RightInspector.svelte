@@ -12,7 +12,7 @@
 
   interface Props {
     session: SessionStore;
-    nodeOnline: boolean;
+    writeDisabledReason: string | null;
     activeTab: InspectorTab;
     asSheet?: boolean;
     hasActiveSession: boolean;
@@ -23,7 +23,7 @@
 
   let {
     session,
-    nodeOnline,
+    writeDisabledReason,
     activeTab,
     asSheet = false,
     hasActiveSession,
@@ -110,7 +110,7 @@
       </div>
 
       <Tabs.Content value="workspace" class="min-h-0 flex-1 overflow-hidden">
-        <WorkspaceTab {session} {nodeOnline} active={activeTab === "workspace"} />
+        <WorkspaceTab {session} {writeDisabledReason} active={activeTab === "workspace"} />
       </Tabs.Content>
 
       <Tabs.Content value="changes" class="min-h-0 flex-1 overflow-hidden">

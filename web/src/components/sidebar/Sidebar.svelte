@@ -20,6 +20,8 @@
     onSelectSession: (nodeId: string, sessionId: string) => void;
     onCollapse?: () => void;
     collapseButtonEl?: HTMLButtonElement | null;
+    createButtonEl?: HTMLButtonElement | null;
+    peersButtonEl?: HTMLButtonElement | null;
   }
 
   let {
@@ -32,6 +34,8 @@
     onSelectSession,
     onCollapse,
     collapseButtonEl = $bindable(null),
+    createButtonEl = $bindable(null),
+    peersButtonEl = $bindable(null),
   }: Props = $props();
 
   let searchQuery = $state("");
@@ -162,6 +166,7 @@
       {#if onOpenPeers}
         <Tooltip text="Nodes and peers" placement="bottom">
           <button
+            bind:this={peersButtonEl}
             type="button"
             onclick={(e) => onOpenPeers(e.currentTarget)}
             aria-label="Nodes and peers"
@@ -177,6 +182,7 @@
 
       <Tooltip text="New task session" placement="bottom">
         <button
+          bind:this={createButtonEl}
           type="button"
           onclick={(e) => onOpenCreate(e.currentTarget)}
           aria-label="New task session"
