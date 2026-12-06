@@ -65,6 +65,7 @@ export function createAppStores(options?: {
     destroy() {
       offFrame();
       offConnect();
+      inspector.destroy();
       archive.destroy();
       ws.disconnect();
     },

@@ -1,4 +1,4 @@
-import { mount, unmount } from "svelte";
+import { flushSync, mount, unmount } from "svelte";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { WorkspaceDiff } from "../../../gen/client.js";
 import type { ZavodApi } from "../../../lib/api.js";
@@ -11,32 +11,44 @@ import ChangesTab from "../ChangesTab.svelte";
 
 function deferred<T>() {
   let resolve!: (value: T) => void;
-  const promise = new Promise<T>((r) => {
+  let reject!: (error: Error) => void;
+  const promise = new Promise<T>((r, rej) => {
     resolve = r;
+    reject = rej;
   });
-  return { promise, resolve };
+  return { promise, resolve, reject };
 }
 
-function makeDiff(path: string, patch: string): WorkspaceDiff {
+function makeDiff(
+  files: Array<{ path: string; projectName?: string; patch?: string }>,
+  nextCursor?: string,
+): WorkspaceDiff {
   return {
-    files: [
-      {
-        projectName: "zavod-next",
-        path,
-        status: "modified",
-        staged: false,
-        additions: 1,
-        deletions: 0,
-        binary: false,
-        truncated: false,
-        patch,
-      },
-    ],
+    files: files.map(({ path, projectName = "zavod-next", patch = "@@ -1 +1 @@\n+x" }) => ({
+      projectName,
+      path,
+      status: "modified",
+      staged: false,
+      additions: 1,
+      deletions: 0,
+      binary: false,
+      truncated: false,
+      patch,
+    })),
+    ...(nextCursor ? { nextCursor } : {}),
     truncated: false,
   };
 }
 
-describe("ChangesTab unmount request invalidation", () => {
+async function flushMicrotasks(): Promise<void> {
+  flushSync();
+  for (let i = 0; i < 6; i++) {
+    await Promise.resolve();
+  }
+  flushSync();
+}
+
+describe("ChangesTab request lifecycle, stale retention, pagination, and focus recovery", () => {
   let host: HTMLDivElement;
 
   beforeEach(() => {
@@ -46,22 +58,28 @@ describe("ChangesTab unmount request invalidation", () => {
 
   afterEach(() => {
     host.remove();
+    vi.useRealTimers();
     vi.restoreAllMocks();
   });
 
-  it("ignores a delayed diff response from an unmounted instance after remount receives a fresh diff", async () => {
-    const delayedStale = deferred<WorkspaceDiff>();
-    const freshAfterRemount = deferred<WorkspaceDiff>();
+  it("starts a fresh request on remount while initial request is pending and ignores delayed responses or errors from superseded requests", async () => {
+    const firstReq = deferred<WorkspaceDiff>();
+    const remountFresh = deferred<WorkspaceDiff>();
+    const lateFailure = deferred<WorkspaceDiff>();
+    const finalFresh = deferred<WorkspaceDiff>();
     const getLocalDiff = vi
       .fn<ZavodApi["getLocalDiff"]>()
-      .mockReturnValueOnce(delayedStale.promise)
-      .mockReturnValueOnce(freshAfterRemount.promise);
+      .mockReturnValueOnce(firstReq.promise)
+      .mockReturnValueOnce(remountFresh.promise)
+      .mockReturnValueOnce(lateFailure.promise)
+      .mockReturnValueOnce(finalFresh.promise);
 
     const stores = createTestStores({ getLocalDiff });
     activateSession(stores);
 
-    const staleDiff = makeDiff("src/stale.ts", "@@ -1 +1 @@\n+stale");
-    const freshDiff = makeDiff("src/fresh.ts", "@@ -1 +1 @@\n+fresh");
+    const firstDiff = makeDiff([{ path: "src/first.ts" }]);
+    const freshDiff = makeDiff([{ path: "src/fresh.ts" }]);
+    const finalDiff = makeDiff([{ path: "src/final.ts" }]);
     const scopeKey = JSON.stringify(["node-local", "sess-1", "", "[]"]);
 
     let activeMount = mount(ChangesTab, {
@@ -77,9 +95,7 @@ describe("ChangesTab unmount request invalidation", () => {
       await flushAll();
       expect(getLocalDiff).toHaveBeenCalledTimes(1);
 
-      // Simulate responsive panel mode switch unmounting the old ChangesTab
-      // while its diff request is still in flight, then mounting a new one
-      // for the same address, generation, scope, and workspaceRevision.
+      // Remounting while the initial request is still pending starts a new request and supersedes the first.
       unmount(activeMount);
       activeMount = mount(ChangesTab, {
         target: host,
@@ -92,39 +108,534 @@ describe("ChangesTab unmount request invalidation", () => {
       await flushAll();
       expect(getLocalDiff).toHaveBeenCalledTimes(2);
 
-      // The remounted instance resolves first with fresh diff data.
-      freshAfterRemount.resolve(freshDiff);
+      // Newer request resolves first; delayed older response must be ignored.
+      remountFresh.resolve(freshDiff);
       await flushAll();
-
       expect(
-        stores.inspector.getActiveDiff(
-          "node-local",
-          "sess-1",
-          stores.session.openGeneration,
+        stores.inspector.changes.getView({
+          nodeId: "node-local",
+          sessionId: "sess-1",
+          openGeneration: stores.session.openGeneration,
           scopeKey,
-          stores.session.workspaceRevision,
-        ),
+          project: "",
+          revision: stores.session.workspaceRevision,
+        }).data,
       ).toEqual(freshDiff);
       expect(host.textContent).toContain("src/fresh.ts");
 
-      // The delayed response from the destroyed instance arrives last and must
-      // not overwrite the fresh diff in the shared InspectorStore.
-      delayedStale.resolve(staleDiff);
+      firstReq.resolve(firstDiff);
+      await flushAll();
+      expect(host.textContent).toContain("src/fresh.ts");
+      expect(host.textContent).not.toContain("src/first.ts");
+
+      // A late rejection from a superseded request must also be ignored.
+      host.querySelector<HTMLButtonElement>('[data-testid="changes-refresh-btn"]')!.click();
+      await flushAll();
+      expect(getLocalDiff).toHaveBeenCalledTimes(3);
+
+      unmount(activeMount);
+      activeMount = mount(ChangesTab, {
+        target: host,
+        props: {
+          session: stores.session,
+          inspector: stores.inspector,
+          active: true,
+        },
+      });
+      await flushAll();
+      expect(getLocalDiff).toHaveBeenCalledTimes(4);
+
+      finalFresh.resolve(finalDiff);
+      await flushAll();
+      lateFailure.reject(new Error("Stale network error"));
       await flushAll();
 
-      expect(
-        stores.inspector.getActiveDiff(
-          "node-local",
-          "sess-1",
-          stores.session.openGeneration,
-          scopeKey,
-          stores.session.workspaceRevision,
-        ),
-      ).toEqual(freshDiff);
-      expect(host.textContent).toContain("src/fresh.ts");
-      expect(host.textContent).not.toContain("src/stale.ts");
+      expect(host.textContent).toContain("src/final.ts");
+      expect(host.textContent).not.toContain("Stale network error");
+      expect(host.querySelector('[data-testid="changes-error-banner"]')).toBeNull();
     } finally {
       unmount(activeMount);
+      stores.destroy();
+    }
+  });
+
+  it("keeps visible diff marked stale across debounce, frequent updates, and refresh failure with retry, without mixing pagination revisions", async () => {
+    vi.useFakeTimers();
+
+    const rev0Page1 = makeDiff([{ path: "src/rev0.ts" }], "50");
+    const rev1Failed = deferred<WorkspaceDiff>();
+    const rev2Success = deferred<WorkspaceDiff>();
+    const rev2Page2 = makeDiff([{ path: "src/rev2-p2.ts" }]);
+    const getLocalDiff = vi
+      .fn<ZavodApi["getLocalDiff"]>()
+      .mockResolvedValueOnce(rev0Page1)
+      .mockReturnValueOnce(rev1Failed.promise)
+      .mockReturnValueOnce(rev2Success.promise)
+      .mockResolvedValueOnce(rev2Page2);
+
+    const stores = createTestStores({ getLocalDiff });
+    activateSession(stores);
+
+    const activeMount = mount(ChangesTab, {
+      target: host,
+      props: {
+        session: stores.session,
+        inspector: stores.inspector,
+        active: true,
+      },
+    });
+
+    try {
+      await flushMicrotasks();
+      expect(host.textContent).toContain("src/rev0.ts");
+      expect(host.querySelector('[data-testid="changes-stale-banner"]')).toBeNull();
+
+      // Advance revision: previous diff stays visible during debounce with stale indicator, and Load more is disabled.
+      stores.session.workspaceRevision = 1;
+      await flushMicrotasks();
+      expect(host.textContent).toContain("src/rev0.ts");
+      const staleDebounce = host.querySelector<HTMLElement>('[data-testid="changes-stale-banner"]')!;
+      expect(staleDebounce).not.toBeNull();
+      expect(staleDebounce.dataset.staleReason).toBe("pending_refresh");
+      expect(
+        host.querySelector<HTMLButtonElement>('[data-testid="changes-load-more-btn"]')?.disabled,
+      ).toBe(true);
+
+      // Fire debounce -> refresh in flight; previous diff still stays visible.
+      vi.advanceTimersByTime(250);
+      await flushMicrotasks();
+      expect(getLocalDiff).toHaveBeenCalledTimes(2);
+      expect(host.textContent).toContain("src/rev0.ts");
+      expect(
+        host.querySelector<HTMLElement>('[data-testid="changes-stale-banner"]')?.dataset.staleReason,
+      ).toBe("refreshing");
+
+      // Refresh fails -> previous diff stays visible with error and Retry button.
+      rev1Failed.reject(new Error("Temporary git lock"));
+      await flushMicrotasks();
+      expect(host.textContent).toContain("src/rev0.ts");
+      expect(host.textContent).toContain("Temporary git lock");
+      const failedBanner = host.querySelector<HTMLElement>('[data-testid="changes-stale-banner"]')!;
+      expect(failedBanner.dataset.staleReason).toBe("refresh_failed");
+
+      // Another rapid revision bump during failure -> still keeps rev0 visible, Retry fetches rev2 immediately.
+      stores.session.workspaceRevision = 2;
+      await flushMicrotasks();
+      expect(host.textContent).toContain("src/rev0.ts");
+      host.querySelector<HTMLButtonElement>('[data-testid="changes-retry-btn"]')!.click();
+      await flushMicrotasks();
+      expect(getLocalDiff).toHaveBeenCalledTimes(3);
+
+      rev2Success.resolve(makeDiff([{ path: "src/rev2-p1.ts" }], "50"));
+      await flushMicrotasks();
+      expect(host.textContent).toContain("src/rev2-p1.ts");
+      expect(host.textContent).not.toContain("src/rev0.ts");
+      expect(host.querySelector('[data-testid="changes-stale-banner"]')).toBeNull();
+
+      // Now pagination for matching revision 2 works and appends page 2.
+      const loadMoreBtn = host.querySelector<HTMLButtonElement>('[data-testid="changes-load-more-btn"]')!;
+      expect(loadMoreBtn.disabled).toBe(false);
+      loadMoreBtn.click();
+      await flushMicrotasks();
+      expect(host.textContent).toContain("src/rev2-p1.ts");
+      expect(host.textContent).toContain("src/rev2-p2.ts");
+    } finally {
+      unmount(activeMount);
+      stores.destroy();
+    }
+  });
+
+  it("hides foreign diff immediately on project filter change and recovers focus to panel control with explicit notice when a focused file disappears", async () => {
+    const allDiff = makeDiff([
+      { path: "src/a.ts", projectName: "repo-a" },
+      { path: "src/b.ts", projectName: "repo-a" },
+      { path: "src/c.ts", projectName: "repo-a" },
+    ]);
+    const repoBDeferred = deferred<WorkspaceDiff>();
+    const afterDelete = makeDiff([
+      { path: "src/a.ts", projectName: "repo-a" },
+      { path: "src/c.ts", projectName: "repo-a" },
+    ]);
+
+    const getLocalDiff = vi
+      .fn<ZavodApi["getLocalDiff"]>()
+      .mockResolvedValueOnce(allDiff)
+      .mockResolvedValueOnce(afterDelete)
+      .mockReturnValueOnce(repoBDeferred.promise);
+
+    const stores = createTestStores({ getLocalDiff });
+    activateSession(stores);
+    stores.session.projects = [
+      { name: "repo-a", canonicalPath: "/repo/a", kind: "repo", addedAt: "2026-01-01T00:00:00Z" },
+      { name: "repo-b", canonicalPath: "/repo/b", kind: "repo", addedAt: "2026-01-01T00:00:00Z" },
+    ];
+
+    const activeMount = mount(ChangesTab, {
+      target: host,
+      props: {
+        session: stores.session,
+        inspector: stores.inspector,
+        active: true,
+      },
+    });
+
+    try {
+      await flushAll();
+      const fileBBtn = host.querySelector<HTMLButtonElement>(
+        'button[aria-label="Open file src/b.ts"]',
+      )!;
+      fileBBtn.focus();
+      expect(document.activeElement).toBe(fileBBtn);
+
+      // Refresh removes src/b.ts -> focus recovers to panel parent control and explains loss.
+      host.querySelector<HTMLButtonElement>('[data-testid="changes-refresh-btn"]')!.click();
+      await flushAll();
+      expect(host.querySelector('button[aria-label="Open file src/b.ts"]')).toBeNull();
+      const filter = host.querySelector<HTMLSelectElement>(
+        '[data-testid="changes-project-filter"]',
+      )!;
+      expect(document.activeElement).toBe(filter);
+      const notice = host.querySelector<HTMLElement>('[data-testid="changes-focus-loss-notice"]');
+      expect(notice).not.toBeNull();
+      expect(notice?.textContent).toContain("src/b.ts");
+
+      // Switching project filter to repo-b immediately clears repo-a files and notice while repo-b loads.
+      filter.value = "repo-b";
+      filter.dispatchEvent(new Event("change", { bubbles: true }));
+      await flushAll();
+
+      expect(host.textContent).not.toContain("src/a.ts");
+      expect(host.textContent).not.toContain("src/c.ts");
+      expect(host.querySelector('[data-testid="changes-focus-loss-notice"]')).toBeNull();
+
+      repoBDeferred.resolve(makeDiff([{ path: "src/only-b.ts", projectName: "repo-b" }]));
+      await flushAll();
+      expect(host.textContent).toContain("src/only-b.ts");
+    } finally {
+      unmount(activeMount);
+      stores.destroy();
+    }
+  });
+
+  it("preserves in-flight loadMore across remount, blocks duplicate keys on cursor shift with reload action, and keeps both pages on page-2 refresh 503", async () => {
+    const loadMoreDeferred = deferred<WorkspaceDiff>();
+    const getLocalDiff = vi
+      .fn<ZavodApi["getLocalDiff"]>()
+      // Initial page 1
+      .mockResolvedValueOnce(makeDiff([{ path: "src/file-50.ts" }], "50"))
+      // Load more returns overlapping key src/file-50.ts
+      .mockReturnValueOnce(loadMoreDeferred.promise)
+      // Reload from start after cursor shift
+      .mockResolvedValueOnce(
+        makeDiff([{ path: "src/file-0.ts" }, { path: "src/file-50.ts" }], "50-fresh"),
+      )
+      // Load more page 2 cleanly
+      .mockResolvedValueOnce(makeDiff([{ path: "src/file-51.ts" }]))
+      // Manual refresh of 2 pages: page 1 succeeds, page 2 fails with 503
+      .mockResolvedValueOnce(
+        makeDiff([{ path: "src/file-0-new.ts" }], "50-v3"),
+      )
+      .mockRejectedValueOnce(new Error("503 Service Unavailable"));
+
+    const stores = createTestStores({ getLocalDiff });
+    activateSession(stores);
+
+    let activeMount = mount(ChangesTab, {
+      target: host,
+      props: {
+        session: stores.session,
+        inspector: stores.inspector,
+        active: true,
+      },
+    });
+
+    try {
+      await flushAll();
+      expect(host.textContent).toContain("src/file-50.ts");
+
+      // Start loadMore and remount mid-flight: must preserve the in-flight page load.
+      host.querySelector<HTMLButtonElement>('[data-testid="changes-load-more-btn"]')!.click();
+      await flushAll();
+      expect(getLocalDiff).toHaveBeenCalledTimes(2);
+
+      unmount(activeMount);
+      activeMount = mount(ChangesTab, {
+        target: host,
+        props: {
+          session: stores.session,
+          inspector: stores.inspector,
+          active: true,
+        },
+      });
+      await flushAll();
+      expect(getLocalDiff).toHaveBeenCalledTimes(2);
+
+      // Overlapping key from shifted cursor must NOT crash Svelte or publish duplicates.
+      loadMoreDeferred.resolve(
+        makeDiff([{ path: "src/file-50.ts" }, { path: "src/file-51.ts" }]),
+      );
+      await flushAll();
+
+      const errorBanner = host.querySelector<HTMLElement>('[data-testid="changes-error-banner"]')!;
+      expect(errorBanner).not.toBeNull();
+      expect(errorBanner.dataset.cursorShifted).toBe("true");
+      expect(
+        host.querySelector<HTMLButtonElement>('[data-testid="changes-retry-btn"]')?.textContent,
+      ).toContain("Reload from start");
+      expect(
+        host.querySelector<HTMLButtonElement>('[data-testid="changes-load-more-btn"]')?.disabled,
+      ).toBe(true);
+      expect(
+        host.querySelectorAll('button[aria-label="Open file src/file-50.ts"]').length,
+      ).toBe(1);
+
+      // Reload from start succeeds and allows loading page 2.
+      host.querySelector<HTMLButtonElement>('[data-testid="changes-retry-btn"]')!.click();
+      await flushAll();
+      expect(host.querySelector('[data-testid="changes-error-banner"]')).toBeNull();
+      expect(host.textContent).toContain("src/file-0.ts");
+
+      host.querySelector<HTMLButtonElement>('[data-testid="changes-load-more-btn"]')!.click();
+      await flushAll();
+      expect(host.textContent).toContain("src/file-51.ts");
+
+      // Refreshing 2 pages with 503 on page 2 keeps both previous pages intact with Retry outside scroll list.
+      host.querySelector<HTMLButtonElement>('[data-testid="changes-refresh-btn"]')!.click();
+      await flushAll();
+      const statusRegion = host.querySelector<HTMLElement>('[data-testid="changes-status-region"]')!;
+      const scrollList = host.querySelector<HTMLElement>('[data-testid="changes-scroll-list"]')!;
+      const staleBanner = host.querySelector<HTMLElement>('[data-testid="changes-stale-banner"]')!;
+      expect(staleBanner).not.toBeNull();
+      expect(staleBanner.dataset.staleReason).toBe("refresh_failed");
+      expect(statusRegion.contains(staleBanner)).toBe(true);
+      expect(scrollList.contains(staleBanner)).toBe(false);
+      expect(host.textContent).toContain("503 Service Unavailable");
+      expect(host.textContent).toContain("src/file-0.ts");
+      expect(host.textContent).toContain("src/file-51.ts");
+      expect(host.textContent).not.toContain("src/file-0-new.ts");
+      expect(host.querySelector('[data-testid="changes-retry-btn"]')).not.toBeNull();
+    } finally {
+      unmount(activeMount);
+      stores.destroy();
+    }
+  });
+
+  it("resets selected project filter when that project is detached externally, fetches remaining projects without forbidden project param, and ignores late responses", async () => {
+    const lateDetachedRefresh = deferred<WorkspaceDiff>();
+    const getLocalDiff = vi
+      .fn<ZavodApi["getLocalDiff"]>()
+      // Initial all-projects diff
+      .mockResolvedValueOnce(
+        makeDiff([
+          { path: "src/a.ts", projectName: "repo-a" },
+          { path: "src/b.ts", projectName: "repo-b" },
+        ]),
+      )
+      // Filtered to repo-b
+      .mockResolvedValueOnce(makeDiff([{ path: "src/b.ts", projectName: "repo-b" }]))
+      // Manual refresh of repo-b in flight when repo-b is detached remotely
+      .mockReturnValueOnce(lateDetachedRefresh.promise)
+      // Automatic reload for remaining attached projects (no project filter)
+      .mockResolvedValueOnce(makeDiff([{ path: "src/a.ts", projectName: "repo-a" }]));
+
+    const stores = createTestStores({ getLocalDiff });
+    vi.spyOn(stores.ws, "send").mockReturnValue(true);
+    const subId = stores.session.open("node-local", "sess-1");
+    stores.session.handleFrame({
+      type: "session.snapshot",
+      subId,
+      nodeId: "node-local",
+      sessionId: "sess-1",
+      nodeEpoch: "epoch-1",
+      seq: 1,
+      state: {
+        session: {
+          id: "sess-1",
+          title: "Two projects",
+          harness: "codex",
+          workspaceDir: "/tmp/session",
+          status: "idle",
+          hasUncertain: false,
+          queuePaused: false,
+          sandboxRestartRequired: false,
+          updatedAt: "2026-12-06T00:00:00Z",
+          createdAt: "2026-12-06T00:00:00Z",
+          modelId: "gpt-5.4",
+          thinkingLevel: "high",
+          permissionMode: "workspace-write",
+        },
+        streams: [],
+        events: [],
+        queue: [],
+        dialogs: [],
+        projects: [
+          { name: "repo-a", canonicalPath: "/repo/a", kind: "repo", addedAt: "2026-01-01T00:00:00Z" },
+          { name: "repo-b", canonicalPath: "/repo/b", kind: "repo", addedAt: "2026-01-01T00:00:00Z" },
+        ],
+        sandboxRestartRequired: false,
+      },
+    });
+
+    const activeMount = mount(ChangesTab, {
+      target: host,
+      props: {
+        session: stores.session,
+        inspector: stores.inspector,
+        active: true,
+      },
+    });
+
+    try {
+      await flushAll();
+      const filter = host.querySelector<HTMLSelectElement>(
+        '[data-testid="changes-project-filter"]',
+      )!;
+      filter.value = "repo-b";
+      filter.dispatchEvent(new Event("change", { bubbles: true }));
+      await flushAll();
+
+      expect(getLocalDiff).toHaveBeenLastCalledWith("node-local", "sess-1", {
+        project: "repo-b",
+        limit: 50,
+      });
+      expect(host.textContent).toContain("src/b.ts");
+
+      // Trigger a refresh for repo-b, then detach repo-b from another machine.
+      host.querySelector<HTMLButtonElement>('[data-testid="changes-refresh-btn"]')!.click();
+      await flushAll();
+      expect(getLocalDiff).toHaveBeenCalledTimes(3);
+
+      stores.session.handleFrame({
+        type: "session.events",
+        subId,
+        nodeId: "node-local",
+        sessionId: "sess-1",
+        nodeEpoch: "epoch-1",
+        events: [
+          {
+            seq: 2,
+            sessionId: "sess-1",
+            streamId: "stream-root",
+            createdAt: "2026-12-06T00:01:00Z",
+            payload: {
+              kind: "session",
+              action: "project_detached",
+              projectName: "repo-b",
+            },
+          },
+        ],
+      });
+      await flushAll();
+
+      expect(filter.value).toBe("");
+      expect(getLocalDiff).toHaveBeenCalledTimes(4);
+      expect(getLocalDiff).toHaveBeenLastCalledWith("node-local", "sess-1", {
+        limit: 50,
+      });
+      expect(host.textContent).toContain("src/a.ts");
+      expect(host.textContent).not.toContain("src/b.ts");
+
+      // Late response for detached repo-b must not overwrite remaining projects' diff.
+      lateDetachedRefresh.resolve(
+        makeDiff([{ path: "src/stale-b.ts", projectName: "repo-b" }]),
+      );
+      await flushAll();
+      expect(host.textContent).toContain("src/a.ts");
+      expect(host.textContent).not.toContain("src/stale-b.ts");
+    } finally {
+      unmount(activeMount);
+      stores.destroy();
+    }
+  });
+
+  it("renders focus-loss notice outside the scroll container and reloads when the same session reopens with a new openGeneration", async () => {
+    const getLocalDiff = vi
+      .fn<ZavodApi["getLocalDiff"]>()
+      .mockResolvedValueOnce(
+        makeDiff([{ path: "src/keep.ts" }, { path: "src/vanish.ts" }]),
+      )
+      .mockResolvedValueOnce(makeDiff([{ path: "src/keep.ts" }]))
+      .mockResolvedValueOnce(makeDiff([{ path: "src/reopened.ts" }]));
+
+    const stores = createTestStores({ getLocalDiff });
+    vi.spyOn(stores.ws, "send").mockReturnValue(true);
+    activateSession(stores);
+
+    const activeMount = mount(ChangesTab, {
+      target: host,
+      props: {
+        session: stores.session,
+        inspector: stores.inspector,
+        active: true,
+      },
+    });
+
+    try {
+      await flushAll();
+      const scrollList = host.querySelector<HTMLDivElement>(
+        '[data-testid="changes-scroll-list"]',
+      )!;
+      scrollList.scrollTop = 640;
+      scrollList.dispatchEvent(new Event("scroll"));
+
+      const vanishBtn = host.querySelector<HTMLButtonElement>(
+        'button[aria-label="Open file src/vanish.ts"]',
+      )!;
+      vanishBtn.focus();
+      host.querySelector<HTMLButtonElement>('[data-testid="changes-refresh-btn"]')!.click();
+      await flushAll();
+
+      const notice = host.querySelector<HTMLElement>('[data-testid="changes-focus-loss-notice"]')!;
+      const statusRegion = host.querySelector<HTMLElement>('[data-testid="changes-status-region"]')!;
+      expect(notice).not.toBeNull();
+      expect(statusRegion.contains(notice)).toBe(true);
+      expect(scrollList.contains(notice)).toBe(false);
+      expect(scrollList.scrollTop).toBe(640);
+
+      // Reopen the exact same (nodeId, sessionId) with a new openGeneration and same workspaceRevision=0.
+      const prevGen = stores.session.openGeneration;
+      stores.session.close();
+      const subId = stores.session.open("node-local", "sess-1");
+      stores.session.handleFrame({
+        type: "session.snapshot",
+        subId,
+        nodeId: "node-local",
+        sessionId: "sess-1",
+        nodeEpoch: "epoch-1",
+        seq: 1,
+        state: {
+          session: {
+            id: "sess-1",
+            title: "Reopened",
+            harness: "codex",
+            workspaceDir: "/tmp/session",
+            status: "idle",
+            hasUncertain: false,
+            queuePaused: false,
+            sandboxRestartRequired: false,
+            updatedAt: "2026-12-06T00:00:00Z",
+            createdAt: "2026-12-06T00:00:00Z",
+            modelId: "gpt-5.4",
+            thinkingLevel: "high",
+            permissionMode: "workspace-write",
+          },
+          streams: [],
+          events: [],
+          queue: [],
+          dialogs: [],
+          projects: [],
+          sandboxRestartRequired: false,
+        },
+      });
+      expect(stores.session.openGeneration).toBeGreaterThan(prevGen);
+      await flushAll();
+
+      expect(getLocalDiff).toHaveBeenCalledTimes(3);
+      expect(host.textContent).toContain("src/reopened.ts");
+      expect(host.querySelector('[data-testid="changes-focus-loss-notice"]')).toBeNull();
+    } finally {
+      unmount(activeMount);
+      stores.destroy();
     }
   });
 });

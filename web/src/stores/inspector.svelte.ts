@@ -1,17 +1,30 @@
-import type { FileContent, WorkspaceDiff } from "../gen/client.js";
+import type { FileContent } from "../gen/client.js";
 import type { ZavodApi } from "../lib/api.js";
 import { isUsableFocusTarget } from "../lib/focus.js";
+import {
+  ChangesDiffStore,
+  diffFileKey,
+  type ChangesDiffView,
+  type ChangesScope,
+  type ChangesSessionState,
+  type DiffStaleReason,
+  type PatchScrollPosition,
+} from "./changesDiff.svelte.js";
 import type { SessionStore } from "./session.svelte.js";
+
+export {
+  diffFileKey,
+  type ChangesDiffView,
+  type ChangesScope,
+  type ChangesSessionState,
+  type DiffStaleReason,
+  type PatchScrollPosition,
+};
 
 export interface WorkspaceSessionState {
   readonly attachPath: string;
   readonly mutating: boolean;
   readonly mutationError: string | null;
-}
-
-export interface ChangesSessionState {
-  readonly projectFilter: string;
-  readonly expandedPaths: Readonly<Record<string, boolean>>;
 }
 
 export interface FileViewerState {
@@ -29,26 +42,13 @@ export interface FileViewerState {
 export interface ViewerFocusTarget {
   readonly triggerEl: HTMLElement | null;
   readonly fileKey: string | null;
-}
-
-interface ActiveDiffEntry {
-  readonly nodeId: string;
-  readonly sessionId: string;
-  readonly openGeneration: number;
-  readonly scopeKey: string;
-  readonly revision: number;
-  readonly data: WorkspaceDiff;
+  readonly filePath: string | null;
 }
 
 const DEFAULT_WORKSPACE_STATE: WorkspaceSessionState = Object.freeze({
   attachPath: "",
   mutating: false,
   mutationError: null,
-});
-
-const DEFAULT_CHANGES_STATE: ChangesSessionState = Object.freeze({
-  projectFilter: "",
-  expandedPaths: Object.freeze({}),
 });
 
 const CLOSED_VIEWER_STATE: FileViewerState = Object.freeze({
@@ -76,17 +76,17 @@ function makeSessionKey(nodeId: string, sessionId: string): string {
  * through ordered WebSocket session events/snapshots/history so unordered HTTP
  * responses never overwrite newer state. Heavy payloads (active diff and opened
  * file content) are kept only for the active session view and dropped on close
- * or session/revision changes.
+ * or session/scope changes.
  */
 export class InspectorStore {
   private workspaceBySession = $state<Record<string, WorkspaceSessionState>>({});
-  private changesBySession = $state<Record<string, ChangesSessionState>>({});
-  private activeDiff = $state.raw<ActiveDiffEntry | null>(null);
   viewer = $state.raw<FileViewerState>(CLOSED_VIEWER_STATE);
+  readonly changes: ChangesDiffStore;
 
   private viewerRequestSeq = 0;
   private viewerTriggerEl: HTMLElement | null = null;
   private viewerTriggerFileKey: string | null = null;
+  private viewerTriggerFilePath: string | null = null;
 
   private readonly session: SessionStore;
   private readonly api: ZavodApi;
@@ -94,6 +94,7 @@ export class InspectorStore {
   constructor(session: SessionStore, api: ZavodApi) {
     this.session = session;
     this.api = api;
+    this.changes = new ChangesDiffStore(session);
   }
 
   getWorkspaceState(
@@ -173,93 +174,13 @@ export class InspectorStore {
     }
   }
 
-  getChangesState(
-    nodeId: string | null,
-    sessionId: string | null,
-  ): ChangesSessionState {
-    if (!nodeId || !sessionId) return DEFAULT_CHANGES_STATE;
-    return this.changesBySession[makeSessionKey(nodeId, sessionId)] ?? DEFAULT_CHANGES_STATE;
-  }
-
-  setProjectFilter(nodeId: string, sessionId: string, projectFilter: string): void {
-    const key = makeSessionKey(nodeId, sessionId);
-    const current = this.changesBySession[key] ?? DEFAULT_CHANGES_STATE;
-    if (current.projectFilter === projectFilter) return;
-    this.changesBySession[key] = { ...current, projectFilter };
-  }
-
-  toggleExpandedPath(nodeId: string, sessionId: string, fileKey: string): void {
-    const key = makeSessionKey(nodeId, sessionId);
-    const current = this.changesBySession[key] ?? DEFAULT_CHANGES_STATE;
-    this.changesBySession[key] = {
-      ...current,
-      expandedPaths: {
-        ...current.expandedPaths,
-        [fileKey]: !current.expandedPaths[fileKey],
-      },
-    };
-  }
-
-  private isCurrentDiffTarget(
-    nodeId: string | null,
-    sessionId: string | null,
-    openGeneration: number,
-    revision: number,
-  ): boolean {
-    return (
-      Boolean(nodeId) &&
-      Boolean(sessionId) &&
-      this.session.activeNodeId === nodeId &&
-      this.session.activeSessionId === sessionId &&
-      this.session.openGeneration === openGeneration &&
-      this.session.workspaceRevision === revision
-    );
-  }
-
-  getActiveDiff(
-    nodeId: string | null,
-    sessionId: string | null,
-    openGeneration: number,
-    scopeKey: string,
-    revision: number,
-  ): WorkspaceDiff | null {
-    const cached = this.activeDiff;
-    if (
-      !cached ||
-      !this.isCurrentDiffTarget(nodeId, sessionId, openGeneration, revision) ||
-      cached.nodeId !== nodeId ||
-      cached.sessionId !== sessionId ||
-      cached.openGeneration !== openGeneration ||
-      cached.scopeKey !== scopeKey ||
-      cached.revision !== revision
-    ) {
-      return null;
-    }
-    return cached.data;
-  }
-
-  setActiveDiff(
-    nodeId: string,
-    sessionId: string,
-    openGeneration: number,
-    scopeKey: string,
-    revision: number,
-    data: WorkspaceDiff | null,
-  ): void {
-    if (!this.isCurrentDiffTarget(nodeId, sessionId, openGeneration, revision)) {
-      return;
-    }
-    this.activeDiff = data
-      ? { nodeId, sessionId, openGeneration, scopeKey, revision, data }
-      : null;
-  }
-
   async openFile(
     nodeId: string,
     sessionId: string,
     fileKey: string,
     requestedPath: string,
     triggerEl?: HTMLElement | null,
+    filePath?: string,
   ): Promise<void> {
     const request = ++this.viewerRequestSeq;
     const generation = this.session.openGeneration;
@@ -268,6 +189,7 @@ export class InspectorStore {
       ? (triggerEl ?? null)
       : null;
     this.viewerTriggerFileKey = fileKey;
+    this.viewerTriggerFilePath = filePath ?? requestedPath;
 
     this.viewer = {
       open: true,
@@ -314,6 +236,7 @@ export class InspectorStore {
     if (options?.clearFocusTarget) {
       this.viewerTriggerEl = null;
       this.viewerTriggerFileKey = null;
+      this.viewerTriggerFilePath = null;
     }
     if (this.viewer === CLOSED_VIEWER_STATE) return;
     this.viewer = CLOSED_VIEWER_STATE;
@@ -323,9 +246,11 @@ export class InspectorStore {
     const target: ViewerFocusTarget = {
       triggerEl: this.viewerTriggerEl,
       fileKey: this.viewerTriggerFileKey,
+      filePath: this.viewerTriggerFilePath,
     };
     this.viewerTriggerEl = null;
     this.viewerTriggerFileKey = null;
+    this.viewerTriggerFilePath = null;
     return target;
   }
 
@@ -335,15 +260,7 @@ export class InspectorStore {
     openGeneration: number,
     hasSession: boolean,
   ): void {
-    if (
-      this.activeDiff &&
-      (!hasSession ||
-        this.activeDiff.nodeId !== nodeId ||
-        this.activeDiff.sessionId !== sessionId ||
-        this.activeDiff.openGeneration !== openGeneration)
-    ) {
-      this.activeDiff = null;
-    }
+    this.changes.syncActiveSession(nodeId, sessionId, openGeneration, hasSession);
     if (!this.viewer.open) return;
     const matches =
       hasSession &&
@@ -353,5 +270,9 @@ export class InspectorStore {
     if (!matches) {
       this.closeFile({ clearFocusTarget: true });
     }
+  }
+
+  destroy(): void {
+    this.changes.destroy();
   }
 }

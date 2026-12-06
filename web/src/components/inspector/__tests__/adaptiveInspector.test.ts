@@ -519,4 +519,318 @@ describe("Adaptive inspector regressions (1148<->1147, phone, close/reopen, nest
     expect(document.body.textContent).toContain("src/fresh.ts");
     expect(document.body.textContent).not.toContain("src/stale.ts");
   });
+
+  it("preserves page-2 diff depth, expansions, scroll position, and viewer focus return across 1148->1147, phone, close/reopen, refreshes both pages on deliberate tab return, and recovers focus with notice when viewed file disappears", async () => {
+    const project = makeProject("repo-a", "/repo/a");
+    const page1Files = Array.from({ length: 50 }, (_, idx) =>
+      makeDiffFile(`src/file-${idx + 1}.ts`, `@@ -1 +1 @@\n+line-${idx + 1}`),
+    );
+    const page2Files = [
+      makeDiffFile("src/file-51.ts", "@@ -1 +1 @@\n+page2-expand-marker"),
+      makeDiffFile("src/file-52.ts", "@@ -1 +1 @@\n+page2-viewer-target"),
+      makeDiffFile("src/file-53.ts", "@@ -1 +1 @@\n+page2-neighbor"),
+    ];
+    const diskUpdatedPage2 = [
+      makeDiffFile("src/file-51.ts", "@@ -1 +1 @@\n+page2-expand-marker"),
+      makeDiffFile("src/file-52.ts", "@@ -1 +1 @@\n+page2-viewer-target"),
+      makeDiffFile("src/file-53.ts", "@@ -1 +1 @@\n+external-disk-edit"),
+    ];
+    const afterDeletePage2 = [
+      makeDiffFile("src/file-51.ts", "@@ -1 +1 @@\n+page2-expand-marker"),
+      makeDiffFile("src/file-53.ts", "@@ -1 +1 @@\n+external-disk-edit"),
+    ];
+    const fileContent: FileContent = {
+      path: "/repo/a/src/file-52.ts",
+      content: "export const pageTwo = 52;\n",
+      sizeBytes: 27,
+      truncated: false,
+      binary: false,
+    };
+
+    let phase: "initial" | "diskUpdated" | "afterDelete" = "initial";
+    const getLocalDiff = vi
+      .fn<ZavodApi["getLocalDiff"]>()
+      .mockImplementation(async (_nodeId, _sessionId, opts) => {
+        if (!opts?.cursor) {
+          const nextCursor =
+            phase === "initial"
+              ? "50"
+              : phase === "diskUpdated"
+                ? "50-disk"
+                : "50-del";
+          return { files: page1Files, nextCursor, truncated: false };
+        }
+        if (phase === "diskUpdated") {
+          return { files: diskUpdatedPage2, truncated: false };
+        }
+        if (phase === "afterDelete") {
+          return { files: afterDeletePage2, truncated: false };
+        }
+        return { files: page2Files, truncated: false };
+      });
+    const readSessionFile = vi
+      .fn<ZavodApi["readSessionFile"]>()
+      .mockResolvedValue(fileContent);
+
+    const { stores: app, layout } = await mountShell(
+      { getLocalDiff, readSessionFile },
+      1148,
+    );
+    openSession(app, "node-A", "sess-A", [project]);
+    await flushAll();
+
+    const clickTab = (label: string) => {
+      const btn = Array.from(
+        document.querySelectorAll<HTMLButtonElement>('[role="tab"]'),
+      ).find((el) => el.textContent?.includes(label));
+      expect(btn).not.toBeNull();
+      btn!.click();
+    };
+
+    clickTab("Changes");
+    await flushAll();
+    expect(getLocalDiff).toHaveBeenCalledTimes(1);
+
+    // Load page 2 (files 51..53).
+    document
+      .querySelector<HTMLButtonElement>('[data-testid="changes-load-more-btn"]')!
+      .click();
+    await flushAll();
+    expect(getLocalDiff).toHaveBeenCalledTimes(2);
+    expect(document.body.textContent).toContain("src/file-52.ts");
+
+    // Expand file-51 on page 2 and scroll down.
+    const file51Btn = document.querySelector<HTMLButtonElement>(
+      'button[aria-label="Open file src/file-51.ts"]',
+    )!;
+    file51Btn
+      .closest("div")!
+      .querySelector<HTMLButtonElement>('button[aria-label="Toggle diff patch"]')!
+      .click();
+    await flushAll();
+    expect(document.body.textContent).toContain("+page2-expand-marker");
+
+    const scrollList = document.querySelector<HTMLDivElement>(
+      '[data-testid="changes-scroll-list"]',
+    )!;
+    scrollList.scrollTop = 860;
+    scrollList.dispatchEvent(new Event("scroll"));
+    await flushAll();
+
+    // Open FileViewerModal on page-2 file-52.
+    document
+      .querySelector<HTMLButtonElement>('button[aria-label="Open file src/file-52.ts"]')!
+      .click();
+    await flushAll();
+    expect(document.querySelector('[data-testid="file-viewer-modal"]')).not.toBeNull();
+
+    // Cross 1148 -> 1147 -> open overlay -> phone 390 -> close/reopen -> 1148 pinned:
+    // page-2 depth, expansion, and scrollTop are preserved across remounts.
+    layout.setViewportWidth(1147);
+    await flushAll();
+    layout.openRight();
+    await flushAll();
+    layout.setViewportWidth(390);
+    await flushAll();
+    layout.closeRight();
+    await flushAll();
+    layout.openRight();
+    await flushAll();
+    layout.setViewportWidth(1148);
+    await flushAll();
+
+    expect(document.body.textContent).toContain("src/file-52.ts");
+    expect(document.body.textContent).toContain("+page2-expand-marker");
+    expect(
+      document.querySelector<HTMLDivElement>('[data-testid="changes-scroll-list"]')
+        ?.scrollTop,
+    ).toBe(860);
+
+    // Close FileViewerModal -> focus returns to exact surviving page-2 file button.
+    document
+      .querySelector<HTMLButtonElement>('button[aria-label="Close file viewer"]')!
+      .click();
+    await flushAll();
+    expect(document.activeElement).toBe(
+      document.querySelector('button[aria-label="Open file src/file-52.ts"]'),
+    );
+
+    // Deliberate tab return (Workspace -> Changes) refreshes both pages from disk without WS events.
+    phase = "diskUpdated";
+    const callsBeforeTabReturn = getLocalDiff.mock.calls.length;
+    clickTab("Workspace");
+    await flushAll();
+    clickTab("Changes");
+    await flushAll();
+    expect(getLocalDiff.mock.calls.length).toBe(callsBeforeTabReturn + 2);
+    expect(document.body.textContent).toContain("src/file-52.ts");
+    expect(document.body.textContent).toContain("+page2-expand-marker");
+
+    // Open file-52, then delete it via a diff refresh while viewer is open ->
+    // closing FileViewerModal recovers focus to panel parent control with explicit loss notice.
+    document
+      .querySelector<HTMLButtonElement>('button[aria-label="Open file src/file-52.ts"]')!
+      .click();
+    await flushAll();
+    phase = "afterDelete";
+    document
+      .querySelector<HTMLButtonElement>('[data-testid="changes-refresh-btn"]')!
+      .click();
+    await flushAll();
+    const changesList = document.querySelector<HTMLElement>(
+      '[data-testid="changes-scroll-list"]',
+    )!;
+    expect(
+      changesList.querySelector('button[aria-label="Open file src/file-52.ts"]'),
+    ).toBeNull();
+    expect(changesList.textContent).not.toContain("src/file-52.ts");
+    expect(document.querySelector('[data-testid="file-viewer-modal"]')).not.toBeNull();
+
+    document
+      .querySelector<HTMLButtonElement>('button[aria-label="Close file viewer"]')!
+      .click();
+    await flushAll();
+    expect(document.activeElement).toBe(
+      document.querySelector('[data-testid="changes-project-filter"]'),
+    );
+    const lossNotice = document.querySelector<HTMLElement>(
+      '[data-testid="changes-focus-loss-notice"]',
+    );
+    expect(lossNotice).not.toBeNull();
+    expect(lossNotice?.textContent).toContain("src/file-52.ts");
+  });
+
+  it("preserves expanded page-2 patch scrollTop and scrollLeft across 1148->390 remount and Details reopen, isolates by session, and resets on collapse", async () => {
+    const project = makeProject("repo-a", "/repo/a");
+    const longWidePatch = [
+      "@@ -1,2 +1,120 @@",
+      ...Array.from(
+        { length: 120 },
+        (_, idx) => `+const line_${idx + 1} = "${"x".repeat(160)}";`,
+      ),
+    ].join("\n");
+    const page1Files = Array.from({ length: 50 }, (_, idx) =>
+      makeDiffFile(`src/file-${idx + 1}.ts`, `@@ -1 +1 @@\n+line-${idx + 1}`),
+    );
+    const page2Files = [
+      makeDiffFile("src/wide-page2.ts", longWidePatch),
+      makeDiffFile("src/other-page2.ts", "@@ -1 +1 @@\n+other"),
+    ];
+
+    const getLocalDiff = vi
+      .fn<ZavodApi["getLocalDiff"]>()
+      .mockImplementation(async (_nodeId, sessionId, opts) => {
+        if (sessionId === "sess-B") {
+          return {
+            files: [makeDiffFile("src/wide-page2.ts", longWidePatch)],
+            truncated: false,
+          };
+        }
+        if (!opts?.cursor) {
+          return { files: page1Files, nextCursor: "50", truncated: false };
+        }
+        return { files: page2Files, truncated: false };
+      });
+
+    const { stores: app, layout } = await mountShell({ getLocalDiff }, 1148);
+    openSession(app, "node-A", "sess-A", [project]);
+    await flushAll();
+
+    const clickChangesTab = () => {
+      const btn = Array.from(
+        document.querySelectorAll<HTMLButtonElement>('[role="tab"]'),
+      ).find((el) => el.textContent?.includes("Changes"));
+      expect(btn).not.toBeNull();
+      btn!.click();
+    };
+    const getToggleBtn = (path: string) =>
+      document
+        .querySelector<HTMLButtonElement>(`button[aria-label="Open file ${path}"]`)!
+        .closest("div")!
+        .querySelector<HTMLButtonElement>('button[aria-label="Toggle diff patch"]')!;
+    const getPatchPre = () =>
+      document.querySelector<HTMLPreElement>('[data-testid="changes-patch-pre"]');
+
+    clickChangesTab();
+    await flushAll();
+
+    // Load page 2, expand the long and wide patch, and scroll both list and patch pre.
+    document
+      .querySelector<HTMLButtonElement>('[data-testid="changes-load-more-btn"]')!
+      .click();
+    await flushAll();
+
+    getToggleBtn("src/wide-page2.ts").click();
+    await flushAll();
+
+    const listBefore = document.querySelector<HTMLDivElement>(
+      '[data-testid="changes-scroll-list"]',
+    )!;
+    listBefore.scrollTop = 720;
+    listBefore.dispatchEvent(new Event("scroll"));
+
+    const preBefore = getPatchPre()!;
+    expect(preBefore).not.toBeNull();
+    preBefore.scrollTop = 1100;
+    preBefore.scrollLeft = 210;
+    preBefore.dispatchEvent(new Event("scroll"));
+    await flushAll();
+
+    // Resize 1148 -> 390 (closes pinned Details and unmounts ChangesTab) and reopen Details sheet.
+    layout.setViewportWidth(390);
+    await flushAll();
+    // A late zero-scroll event on the detached pre must not overwrite saved offsets.
+    preBefore.scrollTop = 0;
+    preBefore.scrollLeft = 0;
+    preBefore.dispatchEvent(new Event("scroll"));
+
+    layout.openRight();
+    await flushAll();
+
+    expect(
+      document.querySelector<HTMLDivElement>('[data-testid="changes-scroll-list"]')
+        ?.scrollTop,
+    ).toBe(720);
+    const prePhone = getPatchPre()!;
+    expect(prePhone).not.toBeNull();
+    expect(prePhone.scrollTop).toBe(1100);
+    expect(prePhone.scrollLeft).toBe(210);
+
+    // Returning to 1148 pinned preserves both axes as well.
+    layout.setViewportWidth(1148);
+    await flushAll();
+    const prePinned = getPatchPre()!;
+    expect(prePinned.scrollTop).toBe(1100);
+    expect(prePinned.scrollLeft).toBe(210);
+
+    // Switching to another session with the same file path starts isolated at [0, 0],
+    // and returning to sess-A restores [1100, 210] once page 2 is loaded.
+    openSession(app, "node-A", "sess-B", [project]);
+    await flushAll();
+    getToggleBtn("src/wide-page2.ts").click();
+    await flushAll();
+    const preSessionB = getPatchPre()!;
+    expect(preSessionB.scrollTop).toBe(0);
+    expect(preSessionB.scrollLeft).toBe(0);
+
+    openSession(app, "node-A", "sess-A", [project]);
+    await flushAll();
+    document
+      .querySelector<HTMLButtonElement>('[data-testid="changes-load-more-btn"]')!
+      .click();
+    await flushAll();
+    const preReturned = getPatchPre()!;
+    expect(preReturned.scrollTop).toBe(1100);
+    expect(preReturned.scrollLeft).toBe(210);
+
+    // Collapsing and re-expanding discards stored scroll offsets and starts at [0, 0].
+    getToggleBtn("src/wide-page2.ts").click();
+    await flushAll();
+    expect(getPatchPre()).toBeNull();
+    getToggleBtn("src/wide-page2.ts").click();
+    await flushAll();
+    const preReexpanded = getPatchPre()!;
+    expect(preReexpanded.scrollTop).toBe(0);
+    expect(preReexpanded.scrollLeft).toBe(0);
+  });
 });

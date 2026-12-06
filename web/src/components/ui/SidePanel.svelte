@@ -84,7 +84,7 @@
   async function focusOpenedPanel(): Promise<void> {
     const gen = ++openFocusGen;
     await tick();
-    if (gen !== openFocusGen || !open || layout.isPinned) return;
+    if (gen !== openFocusGen || !open || layout.isPinned || suppressDismiss) return;
     const container = drawerContentEl;
     if (!container || !container.isConnected) return;
     const firstFocusable = container.querySelector<HTMLElement>(

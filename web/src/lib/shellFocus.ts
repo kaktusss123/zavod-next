@@ -25,18 +25,35 @@ export interface ShellFocusContext {
   readonly getRightCloseBtn: () => HTMLButtonElement | null;
 }
 
+function isVisibleFocusTarget(el: Element | null): el is HTMLElement {
+  return isUsableFocusTarget(el) && el.closest("[hidden]") === null;
+}
+
 function findFileViewerTrigger(fileKey: string | null): HTMLElement | null {
   if (!fileKey || typeof document === "undefined") return null;
   const details = document.getElementById("zavod-details");
   if (!details) return null;
   for (const el of details.querySelectorAll<HTMLElement>("[data-file-viewer-key]")) {
-    if (el.dataset.fileViewerKey === fileKey && isUsableFocusTarget(el)) {
+    if (el.dataset.fileViewerKey === fileKey && isVisibleFocusTarget(el)) {
       return el;
     }
   }
   return null;
 }
 
+function findChangesPanelFallback(): HTMLElement | null {
+  if (typeof document === "undefined") return null;
+  const details = document.getElementById("zavod-details");
+  if (!details) return null;
+  for (const el of details.querySelectorAll<HTMLElement>(
+    "[data-changes-focus-fallback]",
+  )) {
+    if (isVisibleFocusTarget(el) && !isDisabledControl(el)) {
+      return el;
+    }
+  }
+  return null;
+}
 function getSidebarRoot(): HTMLElement | null {
   return typeof document === "undefined"
     ? null
@@ -156,17 +173,31 @@ export class ShellFocusController {
   }
 
   handleFileViewerAfterClose(): void {
-    const { triggerEl, fileKey } = this.ctx.inspector.consumeViewerFocusTarget();
+    const { triggerEl, fileKey, filePath } =
+      this.ctx.inspector.consumeViewerFocusTarget();
     if (!triggerEl && !fileKey) return;
     void tick().then(() => {
       if (isUsableFocusTarget(document.activeElement)) return;
-      const target =
-        (isUsableFocusTarget(triggerEl) ? triggerEl : null) ??
-        (this.ctx.layout.rightOpen ? findFileViewerTrigger(fileKey) : null) ??
-        (this.ctx.layout.rightOpen
-          ? this.ctx.getRightCloseBtn()
-          : this.ctx.getRightOpenBtn());
-      restoreFocusWithoutTooltip(target);
+      if (!this.ctx.layout.rightOpen) {
+        restoreFocusWithoutTooltip(this.ctx.getRightOpenBtn());
+        return;
+      }
+      const surviving =
+        (isVisibleFocusTarget(triggerEl) ? triggerEl : null) ??
+        findFileViewerTrigger(fileKey);
+      if (surviving) {
+        surviving.scrollIntoView?.({ block: "nearest" });
+        restoreFocusWithoutTooltip(surviving);
+        return;
+      }
+      this.ctx.inspector.changes.setNotice(
+        filePath
+          ? `File ${filePath} is no longer in the changes list.`
+          : "Previously opened file is no longer in the changes list.",
+      );
+      restoreFocusWithoutTooltip(
+        findChangesPanelFallback() ?? this.ctx.getRightCloseBtn(),
+      );
     });
   }
 

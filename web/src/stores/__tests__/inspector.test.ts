@@ -12,7 +12,11 @@ import type {
   WSClientFrame,
 } from "../../gen/client.js";
 import type { ZavodApi } from "../../lib/api.js";
-import { InspectorStore } from "../inspector.svelte.js";
+import {
+  diffFileKey,
+  InspectorStore,
+  type ChangesScope,
+} from "../inspector.svelte.js";
 import { SessionStore } from "../session.svelte.js";
 
 function makeProject(name: string, canonicalPath: string): ProjectRef {
@@ -68,6 +72,51 @@ function openWithSnapshot(
     state: makeSnapshotState(sessionId, projects),
   });
   return subId;
+}
+
+function makeDiffFile(
+  path: string,
+  overrides: Partial<Schemas["DiffFile"]> = {},
+): Schemas["DiffFile"] {
+  return {
+    projectName: "repo-a",
+    path,
+    status: "modified",
+    staged: false,
+    additions: 1,
+    deletions: 0,
+    binary: false,
+    truncated: false,
+    patch: "@@ -1 +1 @@\n+x",
+    ...overrides,
+  };
+}
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  let reject!: (error: Error) => void;
+  const promise = new Promise<T>((r, rej) => {
+    resolve = r;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
+function makeScope(
+  session: SessionStore,
+  overrides: Partial<ChangesScope> = {},
+): ChangesScope {
+  const nodeId = overrides.nodeId ?? session.activeNodeId ?? "node-A";
+  const sessionId = overrides.sessionId ?? session.activeSessionId ?? "sess-A";
+  const project = overrides.project ?? "";
+  return {
+    nodeId,
+    sessionId,
+    openGeneration: overrides.openGeneration ?? session.openGeneration,
+    scopeKey: overrides.scopeKey ?? JSON.stringify([nodeId, sessionId, project, "[]"]),
+    project,
+    revision: overrides.revision ?? session.workspaceRevision,
+  };
 }
 
 describe("InspectorStore addressing, WS authority, bounded cache, and viewer lifecycle", () => {
@@ -248,7 +297,7 @@ describe("InspectorStore addressing, WS authority, bounded cache, and viewer lif
     expect(inspector.getWorkspaceState("node-A", "sess-A").attachPath).toBe("/repo/unsent");
   });
 
-  it("keeps heavy diff only for the active address/revision and clears file text on close or session switch", async () => {
+  it("keeps heavy diff only for the active address/generation/revision, drops late responses, and clears file text on close or session switch", async () => {
     const firstFile: FileContent = {
       path: "/repo/a/src/main.ts",
       content: "export const ok = true;",
@@ -256,6 +305,18 @@ describe("InspectorStore addressing, WS authority, bounded cache, and viewer lif
       truncated: false,
       binary: false,
     };
+    const lateOldGenDiff = deferred<WorkspaceDiff>();
+    const diffRev0: WorkspaceDiff = { files: [makeDiffFile("src/rev0.ts")], truncated: false };
+    const diffRev1: WorkspaceDiff = {
+      files: [makeDiffFile("src/main.ts", { patch: "@@ -1 +1 @@\n+new" })],
+      truncated: false,
+    };
+    const getLocalDiff = vi
+      .fn<ZavodApi["getLocalDiff"]>()
+      .mockResolvedValueOnce(diffRev0)
+      .mockResolvedValueOnce(diffRev1)
+      .mockReturnValueOnce(lateOldGenDiff.promise);
+
     let resolveLateFile!: (file: FileContent) => void;
     const readSessionFile = vi
       .fn<ZavodApi["readSessionFile"]>()
@@ -266,34 +327,22 @@ describe("InspectorStore addressing, WS authority, bounded cache, and viewer lif
             resolveLateFile = resolve;
           }),
       );
-    const api = createMockApi({ readSessionFile });
+    const api = createMockApi({ readSessionFile, getLocalDiff });
     const session = new SessionStore(createFakeTransport(), api);
     const inspector = new InspectorStore(session, api);
 
     const subA = openWithSnapshot(session, "node-A", "sess-A");
     const genA = session.openGeneration;
-    const diffRev0: WorkspaceDiff = { files: [], truncated: false };
-    const diffRev1: WorkspaceDiff = {
-      files: [
-        {
-          projectName: "repo-a",
-          path: "src/main.ts",
-          status: "modified",
-          staged: false,
-          additions: 1,
-          deletions: 0,
-          binary: false,
-          truncated: false,
-          patch: "@@ -1 +1 @@\n+new",
-        },
-      ],
-      truncated: false,
-    };
+    const scopeRev0 = makeScope(session, { openGeneration: genA, revision: 0 });
 
-    inspector.setActiveDiff("node-A", "sess-A", genA, "scope-1", 0, diffRev0);
-    expect(inspector.getActiveDiff("node-A", "sess-A", genA, "scope-1", 0)).toBe(diffRev0);
+    await inspector.changes.refresh(scopeRev0);
+    expect(inspector.changes.getView(scopeRev0)).toMatchObject({
+      data: diffRev0,
+      dataRevision: 0,
+      stale: false,
+    });
 
-    // Terminal tool call bumps workspaceRevision to 1: rev 0 diff is stale and late writes drop.
+    // Terminal tool call bumps workspaceRevision to 1: rev 0 diff stays visible as stale until refreshed.
     session.handleFrame({
       type: "session.events",
       subId: subA,
@@ -317,18 +366,25 @@ describe("InspectorStore addressing, WS authority, bounded cache, and viewer lif
       ],
     });
     expect(session.workspaceRevision).toBe(1);
-    expect(inspector.getActiveDiff("node-A", "sess-A", genA, "scope-1", 1)).toBeNull();
-    inspector.setActiveDiff("node-A", "sess-A", genA, "scope-1", 0, diffRev0);
-    expect(inspector.getActiveDiff("node-A", "sess-A", genA, "scope-1", 0)).toBeNull();
+    const scopeRev1 = makeScope(session, { openGeneration: genA, revision: 1 });
+    expect(inspector.changes.getView(scopeRev1)).toMatchObject({
+      data: diffRev0,
+      dataRevision: 0,
+      stale: true,
+    });
 
-    inspector.setActiveDiff("node-A", "sess-A", genA, "scope-1", 1, diffRev1);
-    expect(inspector.getActiveDiff("node-A", "sess-A", genA, "scope-1", 1)).toBe(diffRev1);
+    await inspector.changes.refresh(scopeRev1);
+    expect(inspector.changes.getView(scopeRev1)).toMatchObject({
+      data: diffRev1,
+      dataRevision: 1,
+      stale: false,
+    });
 
     // Closing the file viewer releases file content immediately.
     await inspector.openFile(
       "node-A",
       "sess-A",
-      "repo-a:src/main.ts:u",
+      diffFileKey(diffRev1.files[0]),
       "/repo/a/src/main.ts",
     );
     expect(inspector.viewer.file).toEqual(firstFile);
@@ -336,35 +392,527 @@ describe("InspectorStore addressing, WS authority, bounded cache, and viewer lif
     expect(inspector.viewer.open).toBe(false);
     expect(inspector.viewer.file).toBeNull();
 
-    // Pending read + session switch drops both active diff and late file response.
+    // Pending diff + pending read on old generation -> session switch drops both and ignores late responses.
+    const pendingOldGenDiff = inspector.changes.refresh(scopeRev1);
     const pendingRead = inspector.openFile(
       "node-A",
       "sess-A",
-      "repo-a:src/main.ts:u",
+      diffFileKey(diffRev1.files[0]),
       "/repo/a/src/main.ts",
     );
     expect(inspector.viewer.open).toBe(true);
     expect(inspector.viewer.loading).toBe(true);
 
     openWithSnapshot(session, "node-A", "sess-B");
-    expect(inspector.getActiveDiff("node-A", "sess-A", genA, "scope-1", 1)).toBeNull();
+    expect(inspector.changes.getView(scopeRev1).data).toBeNull();
     inspector.syncActiveSession(
       session.activeNodeId,
       session.activeSessionId,
       session.openGeneration,
       session.session !== null,
     );
-    expect(inspector.getActiveDiff("node-A", "sess-A", genA, "scope-1", 1)).toBeNull();
+    expect(inspector.changes.getView(scopeRev1).data).toBeNull();
     expect(inspector.viewer.open).toBe(false);
     expect(inspector.consumeViewerFocusTarget()).toEqual({
       triggerEl: null,
       fileKey: null,
+      filePath: null,
     });
 
+    lateOldGenDiff.resolve({ files: [makeDiffFile("src/late.ts")], truncated: false });
+    await pendingOldGenDiff;
     resolveLateFile(firstFile);
     await pendingRead;
 
+    expect(inspector.changes.getView(makeScope(session)).data).toBeNull();
     expect(inspector.viewer.open).toBe(false);
     expect(inspector.viewer.file).toBeNull();
+    inspector.destroy();
+  });
+
+  it("retains previous diff as stale across workspaceRevision advances, prevents cross-revision pagination, and isolates scroll per session and scope", async () => {
+    const page1Rev0: WorkspaceDiff = {
+      files: [makeDiffFile("src/a.ts", { patch: "@@ -1 +1 @@\n+a" })],
+      nextCursor: "50",
+      truncated: false,
+    };
+    const getLocalDiff = vi.fn<ZavodApi["getLocalDiff"]>().mockResolvedValue(page1Rev0);
+    const api = createMockApi({ getLocalDiff });
+    const session = new SessionStore(createFakeTransport(), api);
+    const inspector = new InspectorStore(session, api);
+
+    const subA = openWithSnapshot(session, "node-A", "sess-A");
+    const scopeRev0 = makeScope(session);
+
+    await inspector.changes.refresh(scopeRev0);
+    expect(inspector.changes.getView(scopeRev0)).toMatchObject({
+      data: page1Rev0,
+      dataRevision: 0,
+      stale: false,
+      staleReason: null,
+    });
+
+    // Advance workspaceRevision: previous diff stays visible as stale and pagination is blocked.
+    session.handleFrame({
+      type: "session.events",
+      subId: subA,
+      nodeId: "node-A",
+      sessionId: "sess-A",
+      nodeEpoch: "epoch-1",
+      events: [
+        {
+          seq: 2,
+          sessionId: "sess-A",
+          streamId: "stream-root",
+          createdAt: "2026-01-01T00:01:00Z",
+          payload: {
+            kind: "tool_call",
+            toolCallId: "tc-1",
+            name: "edit_file",
+            category: "edit",
+            status: "completed",
+          },
+        },
+      ],
+    });
+    expect(session.workspaceRevision).toBe(1);
+    const scopeRev1 = makeScope(session);
+    expect(inspector.changes.getView(scopeRev1)).toMatchObject({
+      data: page1Rev0,
+      dataRevision: 0,
+      stale: true,
+    });
+
+    await inspector.changes.loadMore(scopeRev1);
+    expect(getLocalDiff).toHaveBeenCalledTimes(1);
+
+    // Scroll position is scoped to (nodeId, sessionId, scopeKey) and resets on filter change.
+    inspector.changes.setScrollTop("node-A", "sess-A", scopeRev0.scopeKey, 740);
+    expect(inspector.changes.getScrollTop("node-A", "sess-A", scopeRev0.scopeKey)).toBe(740);
+    expect(inspector.changes.getScrollTop("node-A", "sess-A", "other-scope")).toBe(0);
+    expect(inspector.changes.getScrollTop("node-B", "sess-A", scopeRev0.scopeKey)).toBe(0);
+    inspector.changes.setProjectFilter("node-A", "sess-A", "repo-a");
+    expect(inspector.changes.getScrollTop("node-A", "sess-A", scopeRev0.scopeKey)).toBe(0);
+
+    inspector.destroy();
+  });
+
+  it("refreshes multi-page diffs atomically using fresh cursors, retains both pages on page-2 failure, and drops responses after scope switch", async () => {
+    const p2RefreshDeferred = deferred<WorkspaceDiff>();
+    const scopeADeferred = deferred<WorkspaceDiff>();
+
+    const getLocalDiff = vi
+      .fn<ZavodApi["getLocalDiff"]>()
+      // Initial page 1 + loadMore page 2
+      .mockResolvedValueOnce({
+        files: [makeDiffFile("src/p1-v1.ts")],
+        nextCursor: "50-v1",
+        truncated: false,
+      })
+      .mockResolvedValueOnce({
+        files: [makeDiffFile("src/p2-v1.ts")],
+        truncated: false,
+      })
+      // Atomic multi-page refresh (page 1 returns fresh cursor, page 2 is deferred)
+      .mockResolvedValueOnce({
+        files: [makeDiffFile("src/p1-v2.ts")],
+        nextCursor: "50-v2",
+        truncated: false,
+      })
+      .mockReturnValueOnce(p2RefreshDeferred.promise)
+      // Refresh with 503 on page 2
+      .mockResolvedValueOnce({
+        files: [makeDiffFile("src/p1-v3.ts")],
+        nextCursor: "50-v3",
+        truncated: false,
+      })
+      .mockRejectedValueOnce(new Error("503 Service Unavailable"))
+      // Scope change mid-load: scopeA pending, scopeB resolves
+      .mockReturnValueOnce(scopeADeferred.promise)
+      .mockResolvedValueOnce({
+        files: [makeDiffFile("src/only-b.ts", { projectName: "repo-b" })],
+        truncated: false,
+      });
+
+    const api = createMockApi({ getLocalDiff });
+    const session = new SessionStore(createFakeTransport(), api);
+    const inspector = new InspectorStore(session, api);
+
+    openWithSnapshot(session, "node-A", "sess-A", [
+      makeProject("repo-a", "/repo/a"),
+      makeProject("repo-b", "/repo/b"),
+    ]);
+    const scopeAll = makeScope(session);
+
+    await inspector.changes.refresh(scopeAll);
+    await inspector.changes.loadMore(scopeAll);
+    expect(inspector.changes.getView(scopeAll).data?.files.map((f) => f.path)).toEqual([
+      "src/p1-v1.ts",
+      "src/p2-v1.ts",
+    ]);
+
+    // Multi-page refresh keeps v1 visible until page 2 resolves, then publishes v2 atomically.
+    const refreshPromise = inspector.changes.refresh(scopeAll);
+    await vi.waitFor(() => {
+      expect(getLocalDiff).toHaveBeenLastCalledWith("node-A", "sess-A", {
+        cursor: "50-v2",
+        limit: 50,
+      });
+    });
+    expect(inspector.changes.getView(scopeAll).data?.files.map((f) => f.path)).toEqual([
+      "src/p1-v1.ts",
+      "src/p2-v1.ts",
+    ]);
+
+    p2RefreshDeferred.resolve({
+      files: [makeDiffFile("src/p2-v2.ts")],
+      truncated: false,
+    });
+    await refreshPromise;
+    expect(inspector.changes.getView(scopeAll).data?.files.map((f) => f.path)).toEqual([
+      "src/p1-v2.ts",
+      "src/p2-v2.ts",
+    ]);
+
+    // 503 on page 2 keeps both previous pages intact, marks freshness unconfirmed, and surfaces the error.
+    await inspector.changes.refresh(scopeAll);
+    expect(inspector.changes.getView(scopeAll)).toMatchObject({
+      error: "503 Service Unavailable",
+      loading: false,
+      stale: true,
+      staleReason: "refresh_failed",
+    });
+    expect(inspector.changes.getView(scopeAll).data?.files.map((f) => f.path)).toEqual([
+      "src/p1-v2.ts",
+      "src/p2-v2.ts",
+    ]);
+
+    // Changing scope mid-load discards the previous scope's late response.
+    const pendingScopeA = inspector.changes.refresh(scopeAll);
+    const scopeB = makeScope(session, { project: "repo-b" });
+    await inspector.changes.refresh(scopeB);
+    scopeADeferred.resolve({
+      files: [makeDiffFile("src/late-from-a.ts")],
+      truncated: false,
+    });
+    await pendingScopeA;
+
+    expect(inspector.changes.getView(scopeB).data?.files.map((f) => f.path)).toEqual([
+      "src/only-b.ts",
+    ]);
+    expect(inspector.changes.getView(scopeAll).data).toBeNull();
+    inspector.destroy();
+  });
+
+  it("rejects duplicate keys on cursor shift without publishing duplicates, preserves in-flight loadMore on activate, and distinguishes project/path/staged keys", async () => {
+    expect(
+      new Set([
+        diffFileKey(makeDiffFile("src/a.ts", { projectName: "repo-a", staged: false })),
+        diffFileKey(makeDiffFile("src/a.ts", { projectName: "repo-a", staged: true })),
+        diffFileKey(makeDiffFile("src/a.ts", { projectName: "repo-b", staged: false })),
+        diffFileKey(makeDiffFile("src/b.ts", { projectName: "repo-a", staged: false })),
+      ]).size,
+    ).toBe(4);
+
+    const loadMoreDeferred = deferred<WorkspaceDiff>();
+    const getLocalDiff = vi
+      .fn<ZavodApi["getLocalDiff"]>()
+      .mockResolvedValueOnce({
+        files: [makeDiffFile("src/f1.ts"), makeDiffFile("src/f50.ts")],
+        nextCursor: "50",
+        truncated: false,
+      })
+      .mockReturnValueOnce(loadMoreDeferred.promise)
+      .mockResolvedValueOnce({
+        files: [makeDiffFile("src/f0.ts"), makeDiffFile("src/f1.ts")],
+        nextCursor: "50",
+        truncated: false,
+      });
+
+    const api = createMockApi({ getLocalDiff });
+    const session = new SessionStore(createFakeTransport(), api);
+    const inspector = new InspectorStore(session, api);
+
+    openWithSnapshot(session, "node-A", "sess-A");
+    const scope = makeScope(session);
+
+    await inspector.changes.refresh(scope);
+
+    // Start loadMore, then simulate remount via activate(): in-flight loadMore must not be cancelled.
+    const pendingMore = inspector.changes.loadMore(scope);
+    inspector.changes.activate(scope);
+    expect(getLocalDiff).toHaveBeenCalledTimes(2);
+
+    // Cursor shifted externally -> page 2 repeats src/f50.ts -> refuse duplicate merge.
+    loadMoreDeferred.resolve({
+      files: [makeDiffFile("src/f50.ts"), makeDiffFile("src/f51.ts")],
+      truncated: false,
+    });
+    await pendingMore;
+
+    const shiftedView = inspector.changes.getView(scope);
+    expect(shiftedView.cursorShifted).toBe(true);
+    expect(shiftedView.error).toContain("shifted");
+    expect(shiftedView.data?.files.map((f) => f.path)).toEqual(["src/f1.ts", "src/f50.ts"]);
+
+    // Reloading from start clears cursorShifted and publishes the fresh list.
+    await inspector.changes.refresh(scope);
+    const reloadedView = inspector.changes.getView(scope);
+    expect(reloadedView.cursorShifted).toBe(false);
+    expect(reloadedView.error).toBeNull();
+    expect(reloadedView.data?.files.map((f) => f.path)).toEqual(["src/f0.ts", "src/f1.ts"]);
+    inspector.destroy();
+  });
+
+  it("preserves project filter while session snapshot is loading, resets it on confirmed detach, and drops late detached-project responses", async () => {
+    const repoA = makeProject("repo-a", "/repo/a");
+    const repoB = makeProject("repo-b", "/repo/b");
+    const lateDetachedDiff = deferred<WorkspaceDiff>();
+    const getLocalDiff = vi
+      .fn<ZavodApi["getLocalDiff"]>()
+      .mockResolvedValueOnce({
+        files: [makeDiffFile("src/b.ts", { projectName: "repo-b" })],
+        truncated: false,
+      })
+      .mockReturnValueOnce(lateDetachedDiff.promise);
+
+    const api = createMockApi({ getLocalDiff });
+    const session = new SessionStore(createFakeTransport(), api);
+    const inspector = new InspectorStore(session, api);
+
+    const subA = openWithSnapshot(session, "node-A", "sess-A", [repoA, repoB]);
+    inspector.changes.setProjectFilter("node-A", "sess-A", "repo-b");
+    expect(inspector.changes.getEffectiveProjectFilter("node-A", "sess-A")).toBe("repo-b");
+
+    // Switch away and reopen sess-A before its snapshot arrives: projects is temporarily empty,
+    // so the saved filter must NOT be lost.
+    openWithSnapshot(session, "node-A", "sess-B", [repoA]);
+    const subReturn = session.open("node-A", "sess-A");
+    expect(session.session).toBeNull();
+    expect(session.loading).toBe(true);
+    expect(session.projects).toEqual([]);
+    inspector.syncActiveSession(
+      session.activeNodeId,
+      session.activeSessionId,
+      session.openGeneration,
+      false,
+    );
+    inspector.changes.reconcileProjectFilter("node-A", "sess-A");
+    expect(inspector.changes.getSessionState("node-A", "sess-A").projectFilter).toBe("repo-b");
+    expect(inspector.changes.getEffectiveProjectFilter("node-A", "sess-A")).toBe("repo-b");
+
+    // Snapshot arrives with both projects still attached: filter remains intact.
+    session.handleFrame({
+      type: "session.snapshot",
+      subId: subReturn,
+      nodeId: "node-A",
+      sessionId: "sess-A",
+      nodeEpoch: "epoch-1",
+      seq: 2,
+      state: makeSnapshotState("sess-A", [repoA, repoB]),
+    });
+    inspector.syncActiveSession(
+      session.activeNodeId,
+      session.activeSessionId,
+      session.openGeneration,
+      true,
+    );
+    expect(inspector.changes.getEffectiveProjectFilter("node-A", "sess-A")).toBe("repo-b");
+
+    const scopeB = makeScope(session, { project: "repo-b" });
+    await inspector.changes.refresh(scopeB);
+    expect(inspector.changes.getView(scopeB).data?.files.map((f) => f.path)).toEqual(["src/b.ts"]);
+
+    // Start an in-flight refresh for repo-b, then detach repo-b from another machine.
+    const pendingDetached = inspector.changes.refresh(scopeB);
+    expect(subA).not.toBe(subReturn);
+    session.handleFrame({
+      type: "session.events",
+      subId: subReturn,
+      nodeId: "node-A",
+      sessionId: "sess-A",
+      nodeEpoch: "epoch-1",
+      events: [
+        {
+          seq: 3,
+          sessionId: "sess-A",
+          streamId: "stream-root",
+          createdAt: "2026-01-01T00:03:00Z",
+          payload: {
+            kind: "session",
+            action: "project_detached",
+            projectName: "repo-b",
+          },
+        },
+      ],
+    });
+
+    // Effective filter immediately falls back to "" and reconcile resets persisted state.
+    expect(inspector.changes.getEffectiveProjectFilter("node-A", "sess-A")).toBe("");
+    expect(inspector.changes.getView(scopeB).data).toBeNull();
+    inspector.changes.reconcileProjectFilter("node-A", "sess-A");
+    expect(inspector.changes.getSessionState("node-A", "sess-A").projectFilter).toBe("");
+
+    // Late response for detached repo-b must be ignored.
+    lateDetachedDiff.resolve({
+      files: [makeDiffFile("src/late-b.ts", { projectName: "repo-b" })],
+      truncated: false,
+    });
+    await pendingDetached;
+    expect(inspector.changes.getView(scopeB).data).toBeNull();
+    expect(inspector.changes.getView(makeScope(session, { project: "" })).data).toBeNull();
+    inspector.destroy();
+  });
+
+  it("marks unconfirmed freshness on same-revision refresh failure, clears error on retry, scopes notice, and prevents destroy resurrection", async () => {
+    const retryDeferred = deferred<WorkspaceDiff>();
+    const afterDestroyDeferred = deferred<WorkspaceDiff>();
+    const getLocalDiff = vi
+      .fn<ZavodApi["getLocalDiff"]>()
+      .mockResolvedValueOnce({
+        files: [makeDiffFile("src/v1.ts")],
+        truncated: false,
+      })
+      .mockRejectedValueOnce(new Error("git lock busy"))
+      .mockReturnValueOnce(retryDeferred.promise)
+      .mockReturnValueOnce(afterDestroyDeferred.promise);
+
+    const api = createMockApi({ getLocalDiff });
+    const session = new SessionStore(createFakeTransport(), api);
+    const inspector = new InspectorStore(session, api);
+
+    openWithSnapshot(session, "node-A", "sess-A", [makeProject("repo-a", "/repo/a")]);
+    const scope = makeScope(session);
+
+    await inspector.changes.refresh(scope);
+    expect(inspector.changes.getView(scope)).toMatchObject({
+      stale: false,
+      staleReason: null,
+      error: null,
+    });
+
+    // Explicit refresh failure at the same workspaceRevision marks freshness unconfirmed and keeps data.
+    await inspector.changes.refresh(scope);
+    expect(inspector.changes.getView(scope)).toMatchObject({
+      stale: true,
+      staleReason: "refresh_failed",
+      error: "git lock busy",
+    });
+    expect(inspector.changes.getView(scope).data?.files.map((f) => f.path)).toEqual(["src/v1.ts"]);
+
+    // Starting a retry clears the previous error while keeping previous data visible as refreshing.
+    const retryPromise = inspector.changes.refresh(scope);
+    expect(inspector.changes.getView(scope)).toMatchObject({
+      stale: true,
+      staleReason: "refreshing",
+      error: null,
+    });
+    expect(inspector.changes.getView(scope).data?.files.map((f) => f.path)).toEqual(["src/v1.ts"]);
+
+    retryDeferred.resolve({
+      files: [makeDiffFile("src/v2.ts")],
+      truncated: false,
+    });
+    await retryPromise;
+    expect(inspector.changes.getView(scope)).toMatchObject({
+      stale: false,
+      staleReason: null,
+      error: null,
+    });
+    expect(inspector.changes.getView(scope).data?.files.map((f) => f.path)).toEqual(["src/v2.ts"]);
+
+    // Notice is scoped to the active diff and never leaks across filter changes.
+    inspector.changes.setNotice("File src/old.ts is no longer in the changes list.");
+    expect(inspector.changes.getView(scope).notice).toContain("src/old.ts");
+    inspector.changes.setProjectFilter("node-A", "sess-A", "repo-a");
+    expect(inspector.changes.getView(makeScope(session, { project: "repo-a" })).notice).toBeNull();
+
+    // Destroying the owner while a request is in flight prevents late responses from resurrecting data.
+    const scopeA = makeScope(session, { project: "repo-a" });
+    const pendingBeforeDestroy = inspector.changes.refresh(scopeA);
+    inspector.destroy();
+    afterDestroyDeferred.resolve({
+      files: [makeDiffFile("src/resurrected.ts")],
+      truncated: false,
+    });
+    await pendingBeforeDestroy;
+    expect(inspector.changes.getView(scopeA).data).toBeNull();
+  });
+
+  it("tracks expanded patch scroll offsets per (nodeId, sessionId, fileKey), ignores closed blocks, and drops offsets on collapse", () => {
+    const api = createMockApi();
+    const session = new SessionStore(createFakeTransport(), api);
+    const inspector = new InspectorStore(session, api);
+
+    const fileA = diffFileKey(
+      makeDiffFile("src/long.ts", { projectName: "repo-a", staged: false }),
+    );
+    const fileAStaged = diffFileKey(
+      makeDiffFile("src/long.ts", { projectName: "repo-a", staged: true }),
+    );
+    const fileB = diffFileKey(
+      makeDiffFile("src/other.ts", { projectName: "repo-a", staged: false }),
+    );
+
+    // Closed blocks return [0, 0] and ignore scroll writes without retaining entries.
+    expect(inspector.changes.getPatchScroll("node-A", "sess-1", fileA)).toEqual({
+      scrollTop: 0,
+      scrollLeft: 0,
+    });
+    inspector.changes.setPatchScroll("node-A", "sess-1", fileA, 1100, 210);
+    expect(inspector.changes.getSessionState("node-A", "sess-1").expandedPaths).toEqual({});
+    expect(inspector.changes.getPatchScroll("node-A", "sess-1", fileA)).toEqual({
+      scrollTop: 0,
+      scrollLeft: 0,
+    });
+
+    // Expanding stores offsets for both axes and isolates across node, session, and file key.
+    inspector.changes.toggleExpandedPath("node-A", "sess-1", fileA);
+    inspector.changes.setPatchScroll("node-A", "sess-1", fileA, 1100, 210);
+    expect(inspector.changes.getPatchScroll("node-A", "sess-1", fileA)).toEqual({
+      scrollTop: 1100,
+      scrollLeft: 210,
+    });
+    expect(inspector.changes.getPatchScroll("node-B", "sess-1", fileA)).toEqual({
+      scrollTop: 0,
+      scrollLeft: 0,
+    });
+    expect(inspector.changes.getPatchScroll("node-A", "sess-2", fileA)).toEqual({
+      scrollTop: 0,
+      scrollLeft: 0,
+    });
+    expect(inspector.changes.getPatchScroll("node-A", "sess-1", fileAStaged)).toEqual({
+      scrollTop: 0,
+      scrollLeft: 0,
+    });
+    expect(inspector.changes.getPatchScroll("node-A", "sess-1", fileB)).toEqual({
+      scrollTop: 0,
+      scrollLeft: 0,
+    });
+
+    // Negative scroll values clamp to 0.
+    inspector.changes.setPatchScroll("node-A", "sess-1", fileA, -12, -5);
+    expect(inspector.changes.getPatchScroll("node-A", "sess-1", fileA)).toEqual({
+      scrollTop: 0,
+      scrollLeft: 0,
+    });
+
+    // Collapsing deletes the entry so closed blocks are never retained, and re-expanding starts at [0, 0].
+    inspector.changes.setPatchScroll("node-A", "sess-1", fileA, 640, 140);
+    inspector.changes.toggleExpandedPath("node-A", "sess-1", fileA);
+    expect(
+      Object.keys(inspector.changes.getSessionState("node-A", "sess-1").expandedPaths),
+    ).toEqual([]);
+    expect(inspector.changes.getPatchScroll("node-A", "sess-1", fileA)).toEqual({
+      scrollTop: 0,
+      scrollLeft: 0,
+    });
+    inspector.changes.toggleExpandedPath("node-A", "sess-1", fileA);
+    expect(inspector.changes.getPatchScroll("node-A", "sess-1", fileA)).toEqual({
+      scrollTop: 0,
+      scrollLeft: 0,
+    });
+
+    inspector.destroy();
   });
 });
