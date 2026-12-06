@@ -15,6 +15,7 @@
    - При каждом `SendInput` / `Steer` / `RespondDialog` движок передаёт в драйвер `DeliveryGuard{LaunchAttemptID, DeliveryAttemptID, BeforeWrite}`.
    - `BeforeWrite` проверяет в памяти актуальность `activeLaunchID` и отсутствие `queuePaused`/`stopping` (для queue/send) **синхронно непосредственно перед записью в stdin**. Если за время подготовки прошёл `Stop`, `BeforeWrite` возвращает отказ → драйвер не пишет ни байта и возвращает `NotSent`.
    - `StopSession` немедленно ставит `queue_paused = true` в SQLite, отзывает `activeLaunchID` в памяти/SQLite и вызывает `StopTurn` / `Close` вне блокировки `SendInput`.
+   - `PatchSession` с переходом архива сериализуется у владельца вместе с публикацией мутаций и при скрытии дополнительно проверяет текущее состояние сессии в памяти до записи в `Store`. Простаивающий прикреплённый процесс архивированию не мешает.
 2. **Запуск и защита окна `spawn → lease` (F1.1):**
    - `Resume`: `ReserveLaunch` → `driver.Start(ctx, spec, onSpawned, sink)`.
    - Колбэк `onSpawned(lease)` вызывается сразу после `exec.Cmd.Start()` **до** открытия нативной сессии CLI и вызывает `Store.RecordRuntimeLease`. Если `stillValid == false`, возвращает `ErrLaunchSuperseded`, и драйвер немедленно убивает процесс.

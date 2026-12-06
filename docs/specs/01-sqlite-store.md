@@ -16,7 +16,8 @@
    - `BeginDialogAnswer` в **одной** SQLite-транзакции: либо возвращает существующую квитанцию по `(command_id, op, target_id)` (при другом `body_hash` → `ErrConflict`), либо атомарно вставляет `command_receipts` + `delivery_attempts(dispatching)` + `UPDATE dialogs SET state='answering', answer_json=? WHERE request_id=? AND state='pending'` (0 строк → `ErrConflict`).
    - `ClaimNextQueuedForDispatch` в **одной** SQLite-транзакции: проверяет `sessions.queue_paused == 0`, выбирает первую `queued` запись с её `(id, version, text)`, переводит её в `dispatching` и вставляет `delivery_attempts(dispatching)`.
    - Каждая видимая мутация (`PatchSession`, `EnqueueMessage`, `UpdateQueuedMessage`, `DeleteQueuedMessage`, `SetQueuePaused`, `AttachProject`, `DetachProject`, `OpenDialog`, `FinishDialogAnswer`, `FinishDelivery`) пишет событие в `stream_events` в той же транзакции, продвигая `session.seq`.
-   - Дельта оболочки читает сводку одной сессии по её ID через ту же SQL-проекцию, что и полный снимок.
+   - Дельта оболочки читает сводку одной сессии по её ID через ту же SQL-проекцию (`shell_session_summaries` + `session_result_projections`), что и полный снимок. Проекция результата обновляется в одной транзакции с записью событий корневого потока и синхронизируется при открытии БД (обычная смена версий и восстановление ответа после записи старой версией проверены на прежней базе).
+   - `PatchSession` проверяет политику архива (`ArchivePolicy`: блокировки `dialog > delivery > running > queue` и `requiresConfirmation`), сверяет `expectedRevision` для `guardedArchive` и возвращает `ArchiveRevision = ev.Seq` при изменении состояния архива.
    - `ListShellSnapshot` и `ReadSessionSnapshot` читают данные и `maxSeq` + `nodeEpoch` в одной read-транзакции.
    - `ReserveLaunch` / `RecordRuntimeLease` атомарно проверяют `active_launch_id` и `deleted_at IS NULL`.
    - Полная реализация `domain.AuthPeerStore` (`peers`, `peer_invites`, `auth_sessions`).

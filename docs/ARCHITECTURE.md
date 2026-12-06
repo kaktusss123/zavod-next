@@ -55,8 +55,8 @@ zavod-next/
 |---|---|---|
 | Список нод | `GET /api/nodes` | `200` (локальная нода + подключённые peer-ноды, `online\|offline`, `nodeEpoch`, `capabilities`) |
 | Создать сессию | `POST /api/nodes/{nodeId}/sessions` | `Idempotency-Key`; `201`/`200` (повтор), `409` (другой `body_hash`), `503 node_offline`, `502 peer_outcome_uncertain` |
-| Изменить сессию | `PATCH /api/nodes/{nodeId}/sessions/{id}` | Переименование, модель, thinking, permissionMode; пишет событие в `stream_events` → продвигает `seq` |
-| Удалить / архивировать | `DELETE /api/nodes/{nodeId}/sessions/{id}` | `200` (1 tx `ON DELETE CASCADE`, отзывает `active_launch_id`) |
+| Изменить сессию / архив | `PATCH /api/nodes/{nodeId}/sessions/{id}` | Переименование, модель, thinking, permissionMode, условный переход архива `guardedArchive` с `action: hide\|restore`, `expectedRevision` и `confirm` только для `hide`, либо устаревшее `archived`. `guardedArchive` несовместим с метаданными и `archived` → `400`. На обновлённом узле устаревшее `archived` проходит ту же политику; `archived: true` при блокировке или предупреждении → `409`. Пишет событие в `stream_events`, продвигает `seq`, при смене архива возвращает `archiveRevision`. Конфликт версии, блокировка или неподтверждённое предупреждение → `409` |
+| Удалить сессию | `DELETE /api/nodes/{nodeId}/sessions/{id}` | `200` (необратимое удаление: 1 tx `ON DELETE CASCADE`, отзывает `active_launch_id`; для обратимого закрытия задачи в архив не используется) |
 | Отправить ввод | `POST /api/nodes/{nodeId}/sessions/{id}/input` | `Idempotency-Key`; `mode: send \| queue \| steer`; `409`, `503 node_offline`, `502 peer_outcome_uncertain` |
 | Правка / удаление очереди | `PATCH\|DELETE /api/nodes/{nodeId}/sessions/{id}/queue/{msgId}` | `PATCH` инкрементит `version` (не трогает `intake_command_id`) и пишет событие в `stream_events` |
 | Снять очередь с паузы | `POST /api/nodes/{nodeId}/sessions/{id}/queue/resume` | `queue_paused = false`, пишет событие в `stream_events` и запускает диспетчер |
@@ -75,6 +75,10 @@ HTTP принимает до 32 МиБ сырого JSON в `POST .../input` и 
 **Различение ошибок на границе Hub → Peer (критично для идемпотентности):**
 - **`503 node_offline`:** Hub отказал **до** пересылки команды в туннель (операция гарантированно не отправлена).
 - **`502 peer_outcome_uncertain`:** Hub **уже отправил** команду в туннель, но связь оборвалась до получения ответа от ноды. Клиент обязан трактовать исход как неопределённый и повторять запрос с тем же `Idempotency-Key` после возврата ноды (а не генерировать новый UUID).
+
+**Совместимость условного архивирования со старыми узлами:**
+- Через peer-туннель `guardedArchive` идёт отдельным RPC-методом `guarded_archive` без поля `archived`. Старый `PATCH` мог проигнорировать незнакомое условие и вернуть ложный `200`, поэтому отдельный метод нужен для явного отказа старого владельца с кодом `400`. Hub также проверяет `archiveRevision >= 1` и ожидаемое значение `archivedAt` в ответе; при несоответствии возвращает `409`.
+- Старый узел не соблюдает новые запреты архива. Обновлённый интерфейс отключает скрытие на узлах без `SessionSummary.archive`, допускает восстановление только после явного подтверждения через `archived: false` без проверки версии и удерживает в основном списке архивные задачи старого узла с активностью, ожиданием, ошибкой или неопределённостью.
 
 ---
 
