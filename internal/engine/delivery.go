@@ -450,7 +450,10 @@ func (e *Engine) tryReserveDirectSendTurn(
 		cur.status == domain.SessionStatusStopping ||
 		cur.status == domain.SessionStatusWaitingInput
 	if busy {
-		return nil, false, fmt.Errorf("%w: session is busy", domain.ErrConflict)
+		return nil, false, &domain.ConflictError{
+			Reason:  domain.ConflictReasonSessionBusy,
+			Message: "session is busy",
+		}
 	}
 	cur.turnActive = true
 	cur.turnID = turnID

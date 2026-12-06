@@ -44,6 +44,40 @@ func TestMapError(t *testing.T) {
 			if resp.Message == "" {
 				t.Fatal("expected non-empty error message")
 			}
+			if resp.Details != nil {
+				t.Fatalf("expected nil details for plain error, got %+v", resp.Details)
+			}
+		})
+	}
+}
+
+func TestMapErrorConflictReasons(t *testing.T) {
+	cases := []struct {
+		name       string
+		err        error
+		wantReason string
+	}{
+		{
+			name:       "session_busy",
+			err:        &domain.ConflictError{Reason: domain.ConflictReasonSessionBusy, Message: "session is busy"},
+			wantReason: "session_busy",
+		},
+		{
+			name:       "idempotency_key_conflict",
+			err:        fmt.Errorf("wrapped: %w", &domain.ConflictError{Reason: domain.ConflictReasonIdempotencyKeyConflict, Message: "body hash mismatch"}),
+			wantReason: "idempotency_key_conflict",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			status, resp := convert.MapError(tc.err)
+			if status != http.StatusConflict || resp.Code != api.ErrorCodeConflict {
+				t.Fatalf("got status=%d code=%q, want 409 conflict", status, resp.Code)
+			}
+			if got := resp.Details["reason"]; got != tc.wantReason {
+				t.Fatalf("details.reason = %v, want %q", got, tc.wantReason)
+			}
 		})
 	}
 }

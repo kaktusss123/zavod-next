@@ -63,3 +63,53 @@ func (e *DriverTurnExitError) Error() string {
 }
 
 func (e *DriverTurnExitError) Unwrap() error { return e.Cause }
+
+// ConflictReason refines ErrConflict when callers can safely distinguish
+// specific conflict causes without inspecting free-form error messages.
+type ConflictReason string
+
+const (
+	// ConflictReasonSessionBusy indicates direct input was reliably rejected
+	// before recording an intake receipt because the session is currently busy.
+	ConflictReasonSessionBusy ConflictReason = "session_busy"
+
+	// ConflictReasonIdempotencyKeyConflict indicates the Idempotency-Key was
+	// already accepted for a different request payload or mode.
+	ConflictReasonIdempotencyKeyConflict ConflictReason = "idempotency_key_conflict"
+)
+
+// ConflictError wraps ErrConflict with an optional structured ConflictReason.
+type ConflictError struct {
+	Reason  ConflictReason
+	Message string
+}
+
+func (e *ConflictError) Error() string {
+	if e.Message == "" {
+		return ErrConflict.Error()
+	}
+	return ErrConflict.Error() + ": " + e.Message
+}
+
+func (e *ConflictError) Unwrap() error { return ErrConflict }
+
+// ConflictReasonOf extracts a structured ConflictReason from err if present.
+func ConflictReasonOf(err error) ConflictReason {
+	var ce *ConflictError
+	if errors.As(err, &ce) {
+		return ce.Reason
+	}
+	return ""
+}
+
+// ParseConflictReason validates a wire-encoded conflict reason string.
+func ParseConflictReason(raw string) (ConflictReason, bool) {
+	switch ConflictReason(raw) {
+	case ConflictReasonSessionBusy:
+		return ConflictReasonSessionBusy, true
+	case ConflictReasonIdempotencyKeyConflict:
+		return ConflictReasonIdempotencyKeyConflict, true
+	default:
+		return "", false
+	}
+}

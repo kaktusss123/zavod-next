@@ -53,10 +53,14 @@ func MapError(err error) (int, api.ErrorResponse) {
 			Message: msg,
 		}
 	case errors.Is(err, domain.ErrConflict), errors.Is(err, domain.ErrQueuePaused):
-		return http.StatusConflict, api.ErrorResponse{
+		resp := api.ErrorResponse{
 			Code:    api.ErrorCodeConflict,
 			Message: msg,
 		}
+		if reason := domain.ConflictReasonOf(err); reason != "" {
+			resp.Details = map[string]any{"reason": string(reason)}
+		}
+		return http.StatusConflict, resp
 	case errors.Is(err, domain.ErrPayloadTooLarge):
 		return http.StatusRequestEntityTooLarge, api.ErrorResponse{
 			Code:    api.ErrorCodePayloadTooLarge,

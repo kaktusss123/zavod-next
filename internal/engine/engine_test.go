@@ -620,3 +620,81 @@ func TestCrashInjectionBeforeAndAfterDriverSend(t *testing.T) {
 		})
 	}
 }
+
+func TestSubmitInputBusySessionReturnsSessionBusyBeforeReceipt(t *testing.T) {
+	store := newMockStore("node-1", "epoch-1")
+	drv := &mockDriver{
+		name: "codex",
+		caps: domain.Capabilities{Harness: "codex"},
+		onStart: func(_ context.Context, spec domain.LaunchSpec, onSpawned func(domain.RuntimeLease) error, sink domain.DriverEventSink) (domain.DriverSession, error) {
+			ds := newMockDriverSession(6006, "native-busy", sink)
+			if err := onSpawned(domain.RuntimeLease{
+				SessionID: spec.SessionID, LaunchAttemptID: spec.LaunchAttemptID,
+				PID: ds.PID(), PGID: ds.PGID(), StartedAt: time.Now().UTC(),
+			}); err != nil {
+				return nil, err
+			}
+			ds.sendHook = func(_ context.Context, _ domain.TurnInput, guard domain.DeliveryGuard) domain.DeliveryOutcome {
+				if err := guard.BeforeWrite(); err != nil {
+					return domain.DeliveryOutcome{State: domain.DeliveryStateNotSent, Err: err}
+				}
+				return domain.DeliveryOutcome{State: domain.DeliveryStateDelivered}
+			}
+			return ds, nil
+		},
+	}
+
+	eng, err := engine.New(engine.Config{
+		Store:         store,
+		Workspace:     &mockWorkspace{},
+		Drivers:       map[string]domain.HarnessDriver{"codex": drv},
+		ProcessKiller: &mockKiller{},
+	})
+	if err != nil {
+		t.Fatalf("engine.New: %v", err)
+	}
+	if err := eng.Start(context.Background()); err != nil {
+		t.Fatalf("engine.Start: %v", err)
+	}
+	defer func() { _ = eng.Shutdown(context.Background()) }()
+
+	sess := createTestSession(t, eng, "codex")
+
+	// Start an active turn from another client/tab.
+	if _, err := eng.SubmitInput(context.Background(), domain.SubmitInputCmd{
+		CommandID: "cmd-tab-1",
+		SessionID: sess.ID,
+		Mode:      domain.InputModeSend,
+		Text:      "turn from another tab",
+	}); err != nil {
+		t.Fatalf("first SubmitInput: %v", err)
+	}
+
+	// A fresh direct send while the session is busy must fail with session_busy before any receipt is stored.
+	_, err = eng.SubmitInput(context.Background(), domain.SubmitInputCmd{
+		CommandID: "cmd-tab-2",
+		SessionID: sess.ID,
+		Mode:      domain.InputModeSend,
+		Text:      "first-send prompt",
+	})
+	if !errors.Is(err, domain.ErrConflict) || domain.ConflictReasonOf(err) != domain.ConflictReasonSessionBusy {
+		t.Fatalf("busy SubmitInput err = %v (reason=%q), want ErrConflict(session_busy)", err, domain.ConflictReasonOf(err))
+	}
+	store.mu.Lock()
+	_, hasReceipt := store.receipts["cmd-tab-2"]
+	store.mu.Unlock()
+	if hasReceipt {
+		t.Fatal("busy rejection must happen before recording an intake receipt")
+	}
+
+	// Reusing an already accepted key with different text while busy must report idempotency_key_conflict, not session_busy.
+	_, err = eng.SubmitInput(context.Background(), domain.SubmitInputCmd{
+		CommandID: "cmd-tab-1",
+		SessionID: sess.ID,
+		Mode:      domain.InputModeSend,
+		Text:      "different body for same key",
+	})
+	if !errors.Is(err, domain.ErrConflict) || domain.ConflictReasonOf(err) != domain.ConflictReasonIdempotencyKeyConflict {
+		t.Fatalf("key collision err = %v (reason=%q), want ErrConflict(idempotency_key_conflict)", err, domain.ConflictReasonOf(err))
+	}
+}

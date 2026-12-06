@@ -615,7 +615,10 @@ func lookupReceiptTx(
 }
 
 func receiptConflict(commandID string) error {
-	return fmt.Errorf("command receipt body_hash mismatch for %q: %w", commandID, domain.ErrConflict)
+	return &domain.ConflictError{
+		Reason:  domain.ConflictReasonIdempotencyKeyConflict,
+		Message: fmt.Sprintf("command receipt body_hash mismatch for %q", commandID),
+	}
 }
 
 func findReceiptTx(

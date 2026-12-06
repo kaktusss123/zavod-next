@@ -74,6 +74,7 @@ type Envelope struct {
 type RPCError struct {
 	Code    string `json:"code"`
 	Message string `json:"message"`
+	Reason  string `json:"reason,omitempty"`
 }
 
 type helloPayload struct {
@@ -231,6 +232,7 @@ func encodeRPCError(err error) *RPCError {
 		return nil
 	}
 	code := "internal_error"
+	var reason string
 	switch {
 	case errors.Is(err, domain.ErrBadRequest):
 		code = "bad_request"
@@ -244,6 +246,7 @@ func encodeRPCError(err error) *RPCError {
 		code = "not_found"
 	case errors.Is(err, domain.ErrConflict):
 		code = "conflict"
+		reason = string(domain.ConflictReasonOf(err))
 	case errors.Is(err, domain.ErrQueuePaused):
 		code = "queue_paused"
 	case errors.Is(err, domain.ErrLaunchSuperseded):
@@ -255,7 +258,7 @@ func encodeRPCError(err error) *RPCError {
 	case errors.Is(err, domain.ErrPeerUncertain):
 		code = "peer_outcome_uncertain"
 	}
-	return &RPCError{Code: code, Message: err.Error()}
+	return &RPCError{Code: code, Message: err.Error(), Reason: reason}
 }
 
 func decodeRPCError(e *RPCError) error {
@@ -275,6 +278,15 @@ func decodeRPCError(e *RPCError) error {
 	case "not_found":
 		sentinel = domain.ErrNotFound
 	case "conflict":
+		if reason, ok := domain.ParseConflictReason(e.Reason); ok {
+			msg := e.Message
+			if msg == domain.ErrConflict.Error() {
+				msg = ""
+			} else {
+				msg = strings.TrimPrefix(msg, domain.ErrConflict.Error()+": ")
+			}
+			return &domain.ConflictError{Reason: reason, Message: msg}
+		}
 		sentinel = domain.ErrConflict
 	case "queue_paused":
 		sentinel = domain.ErrQueuePaused

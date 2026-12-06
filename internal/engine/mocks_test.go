@@ -496,7 +496,10 @@ func (s *mockStore) LookupInputReplay(_ context.Context, cmd domain.SubmitInputC
 		return nil, nil
 	}
 	if receipt.BodyHash != bodyHash || (receipt.Operation == "enqueue_message") != (cmd.Mode == domain.InputModeQueue) {
-		return nil, domain.ErrConflict
+		return nil, &domain.ConflictError{
+			Reason:  domain.ConflictReasonIdempotencyKeyConflict,
+			Message: "body hash mismatch",
+		}
 	}
 	result := &domain.SubmitInputResult{
 		CommandID: cmd.CommandID, Mode: cmd.Mode, Accepted: true, Replayed: true,

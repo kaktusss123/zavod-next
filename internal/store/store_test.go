@@ -667,8 +667,13 @@ func TestPatchRuntimeProjectsEventsAndMarkInflightUncertain(t *testing.T) {
 	if err != nil || hitRec == nil || hitRec.CommandID != "direct-1" {
 		t.Fatalf("expected hit receipt, got %+v err=%v", hitRec, err)
 	}
-	if _, err := s.LookupReceipt(ctx, "direct-1", opSubmitInput, "sess-1", "wrong-hash"); !errors.Is(err, domain.ErrConflict) {
-		t.Fatalf("expected ErrConflict from LookupReceipt, got %v", err)
+	if _, err := s.LookupReceipt(ctx, "direct-1", opSubmitInput, "sess-1", "wrong-hash"); !errors.Is(err, domain.ErrConflict) || domain.ConflictReasonOf(err) != domain.ConflictReasonIdempotencyKeyConflict {
+		t.Fatalf("expected ErrConflict(idempotency_key_conflict) from LookupReceipt, got %v (reason=%q)", err, domain.ConflictReasonOf(err))
+	}
+	if _, err := s.LookupInputReplay(ctx, domain.SubmitInputCmd{
+		CommandID: "direct-1", SessionID: "sess-1", Mode: domain.InputModeSend, Text: "other",
+	}, "wrong-hash"); !errors.Is(err, domain.ErrConflict) || domain.ConflictReasonOf(err) != domain.ConflictReasonIdempotencyKeyConflict {
+		t.Fatalf("expected ErrConflict(idempotency_key_conflict) from LookupInputReplay, got %v (reason=%q)", err, domain.ConflictReasonOf(err))
 	}
 
 	// FinishDelivery for direct input attempt writes turn StreamEvent.

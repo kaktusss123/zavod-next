@@ -1028,7 +1028,12 @@ type ErrorCode string
 
 // ErrorResponse defines model for ErrorResponse.
 type ErrorResponse struct {
-	Code    ErrorCode      `json:"code"`
+	Code ErrorCode `json:"code"`
+
+	// Details Optional structured error metadata. For `409 Conflict` (`code: conflict`), `details.reason` may carry a machine-readable refinement:
+	// `session_busy` (direct input was reliably rejected before recording an intake receipt because the session is currently busy) or
+	// `idempotency_key_conflict` (the `Idempotency-Key` was already accepted for a different request payload or mode).
+	// Older nodes or peer proxies may omit `details.reason` while preserving `code: conflict`.
 	Details map[string]any `json:"details,omitempty"`
 	Message string         `json:"message"`
 }
