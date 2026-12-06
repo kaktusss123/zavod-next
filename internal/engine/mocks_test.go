@@ -156,6 +156,10 @@ func (s *mockStore) LookupCreateReplay(_ context.Context, commandID, bodyHash st
 	return s.lookupCreateReplayLocked(commandID, bodyHash)
 }
 
+func (*mockStore) LookupCreateReceipt(context.Context, string) (string, error) {
+	panic("mockStore.LookupCreateReceipt: unexpected call; use real store.Store")
+}
+
 func (s *mockStore) lookupCreateReplayLocked(commandID, bodyHash string) (*domain.CreateSessionResult, error) {
 	r, ok := s.receipts[commandID]
 	if !ok || r.Operation != "create_session" {
@@ -513,6 +517,10 @@ func (s *mockStore) LookupInputReplay(_ context.Context, cmd domain.SubmitInputC
 		result.DeliveryState = attempt.State
 	}
 	return result, nil
+}
+
+func (*mockStore) LookupInputReceipt(context.Context, string, string) (domain.InputReceipt, error) {
+	panic("mockStore.LookupInputReceipt: unexpected call; use real store.Store")
 }
 
 func (s *mockStore) BeginDirectInput(_ context.Context, req domain.BeginDirectInputReq) (domain.DirectInputLease, error) {
@@ -1084,6 +1092,10 @@ func (s *mockStore) ListProjects(_ context.Context, sessionID string) ([]domain.
 	return append([]domain.ProjectRef(nil), s.projects[sessionID]...), nil
 }
 
+func (*mockStore) ListProjectPaths(context.Context) ([]string, error) {
+	panic("mockStore.ListProjectPaths: unexpected call; use real store.Store")
+}
+
 // --- Mock Driver & Session ---
 
 type mockDriver struct {
@@ -1283,6 +1295,14 @@ func (w *mockWorkspace) SaveUpload(_ context.Context, _, filename, mimeType stri
 	w.uploads[ref.ID] = mockUploadRecord{ref: ref, data: append([]byte(nil), data...)}
 	w.mu.Unlock()
 	return ref, nil
+}
+
+func (*mockWorkspace) PutUpload(context.Context, string, string, string, string, io.Reader) (domain.AttachmentRef, error) {
+	panic("mockWorkspace.PutUpload: unexpected call; use real workspace.Inspector")
+}
+
+func (*mockWorkspace) GetUpload(context.Context, string, string) (domain.AttachmentRef, error) {
+	panic("mockWorkspace.GetUpload: unexpected call; use real workspace.Inspector")
 }
 
 func (w *mockWorkspace) ResolveUpload(ctx context.Context, sessionDir, attachmentID string, prepare func(domain.AttachmentRef) (bool, error)) (domain.AttachmentRef, []byte, error) {

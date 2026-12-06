@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"strings"
 	"sync"
 	"syscall"
 
@@ -236,15 +237,10 @@ func (e *Engine) SaveUpload(ctx context.Context, sessionID, filename, mimeType s
 	if sessionID == "" || filename == "" || content == nil {
 		return domain.AttachmentRef{}, fmt.Errorf("%w: sessionId, filename, and content are required", domain.ErrBadRequest)
 	}
-	if e.workspace == nil {
-		return domain.AttachmentRef{}, fmt.Errorf("%w: workspace inspector not configured", domain.ErrBadRequest)
-	}
-
-	sess, err := e.store.GetSession(ctx, sessionID)
+	sessionDir, err := e.sessionUploadDir(ctx, sessionID)
 	if err != nil {
 		return domain.AttachmentRef{}, err
 	}
-	sessionDir := sess.WorkspaceDir
 	if sessionDir == "" {
 		sessionDir, err = e.workspace.EnsureSessionDir(sessionID)
 		if err != nil {
@@ -252,4 +248,47 @@ func (e *Engine) SaveUpload(ctx context.Context, sessionID, filename, mimeType s
 		}
 	}
 	return e.workspace.SaveUpload(ctx, sessionDir, filename, mimeType, content)
+}
+
+func (e *Engine) ListProjectPaths(ctx context.Context) ([]string, error) {
+	return e.store.ListProjectPaths(ctx)
+}
+
+func (e *Engine) PutUpload(ctx context.Context, sessionID, attachmentID, filename, mimeType string, content io.Reader) (domain.AttachmentRef, error) {
+	if strings.TrimSpace(sessionID) == "" || strings.TrimSpace(attachmentID) == "" || strings.TrimSpace(filename) == "" || content == nil {
+		return domain.AttachmentRef{}, fmt.Errorf("%w: sessionId, attachmentId, filename, and content are required", domain.ErrBadRequest)
+	}
+	sessionDir, err := e.sessionUploadDir(ctx, sessionID)
+	if err != nil {
+		return domain.AttachmentRef{}, err
+	}
+	if sessionDir == "" {
+		return domain.AttachmentRef{}, fmt.Errorf("%w: session %q has no workspace directory", domain.ErrForbidden, sessionID)
+	}
+	return e.workspace.PutUpload(ctx, sessionDir, attachmentID, filename, mimeType, content)
+}
+
+func (e *Engine) GetUpload(ctx context.Context, sessionID, attachmentID string) (domain.AttachmentRef, error) {
+	if strings.TrimSpace(sessionID) == "" || strings.TrimSpace(attachmentID) == "" {
+		return domain.AttachmentRef{}, fmt.Errorf("%w: sessionId and attachmentId are required", domain.ErrBadRequest)
+	}
+	sessionDir, err := e.sessionUploadDir(ctx, sessionID)
+	if err != nil {
+		return domain.AttachmentRef{}, err
+	}
+	if sessionDir == "" {
+		return domain.AttachmentRef{}, fmt.Errorf("upload %q: %w", attachmentID, domain.ErrNotFound)
+	}
+	return e.workspace.GetUpload(ctx, sessionDir, attachmentID)
+}
+
+func (e *Engine) sessionUploadDir(ctx context.Context, sessionID string) (string, error) {
+	if e.workspace == nil {
+		return "", fmt.Errorf("%w: workspace inspector not configured", domain.ErrBadRequest)
+	}
+	sess, err := e.store.GetSession(ctx, sessionID)
+	if err != nil {
+		return "", err
+	}
+	return sess.WorkspaceDir, nil
 }

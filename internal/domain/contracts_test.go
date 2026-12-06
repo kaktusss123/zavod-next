@@ -28,6 +28,7 @@ func (*stubStore) CreateSession(context.Context, domain.CreateSessionCmd) (domai
 func (*stubStore) LookupCreateReplay(context.Context, string, string) (*domain.CreateSessionResult, error) {
 	return nil, nil
 }
+func (*stubStore) LookupCreateReceipt(context.Context, string) (string, error) { return "", nil }
 func (*stubStore) GetSession(context.Context, string) (domain.Session, error) {
 	return domain.Session{}, nil
 }
@@ -64,6 +65,9 @@ func (*stubStore) ListStaleLeases(context.Context) ([]domain.RuntimeLease, error
 }
 func (*stubStore) LookupInputReplay(context.Context, domain.SubmitInputCmd, string) (*domain.SubmitInputResult, error) {
 	return nil, nil
+}
+func (*stubStore) LookupInputReceipt(context.Context, string, string) (domain.InputReceipt, error) {
+	return domain.InputReceipt{}, nil
 }
 func (*stubStore) BeginDirectInput(context.Context, domain.BeginDirectInputReq) (domain.DirectInputLease, error) {
 	return domain.DirectInputLease{}, nil
@@ -121,6 +125,7 @@ func (*stubStore) DetachProject(context.Context, string, string, bool) (domain.S
 	return domain.StreamEvent{}, nil
 }
 func (*stubStore) ListProjects(context.Context, string) ([]domain.ProjectRef, error) { return nil, nil }
+func (*stubStore) ListProjectPaths(context.Context) ([]string, error)                { return nil, nil }
 
 func (*stubStore) CreatePeerInvite(context.Context, string, string, time.Time) (domain.PeerInvite, error) {
 	return domain.PeerInvite{}, nil
@@ -242,6 +247,12 @@ func (*stubWorkspace) ReadAuthorizedFile(context.Context, string, []domain.Proje
 	return domain.FileContent{}, nil
 }
 func (*stubWorkspace) SaveUpload(context.Context, string, string, string, io.Reader) (domain.AttachmentRef, error) {
+	return domain.AttachmentRef{}, nil
+}
+func (*stubWorkspace) PutUpload(context.Context, string, string, string, string, io.Reader) (domain.AttachmentRef, error) {
+	return domain.AttachmentRef{}, nil
+}
+func (*stubWorkspace) GetUpload(context.Context, string, string) (domain.AttachmentRef, error) {
 	return domain.AttachmentRef{}, nil
 }
 func (*stubWorkspace) ResolveUpload(context.Context, string, string, func(domain.AttachmentRef) (bool, error)) (domain.AttachmentRef, []byte, error) {

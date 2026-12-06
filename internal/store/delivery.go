@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -51,6 +52,40 @@ func (s *Store) LookupInputReplay(ctx context.Context, cmd domain.SubmitInputCmd
 		return nil
 	})
 	return result, err
+}
+
+func (s *Store) LookupInputReceipt(ctx context.Context, sessionID, commandID string) (domain.InputReceipt, error) {
+	if strings.TrimSpace(sessionID) == "" || strings.TrimSpace(commandID) == "" {
+		return domain.InputReceipt{}, fmt.Errorf("%w: sessionId and commandId are required", domain.ErrBadRequest)
+	}
+	var out domain.InputReceipt
+	err := s.withReaderTx(ctx, func(q *db.Queries) error {
+		var receipt *domain.CommandReceipt
+		for _, op := range []string{opSubmitInput, "direct_input"} {
+			r, err := findReceiptTx(ctx, q, commandID, op, sessionID)
+			if err != nil {
+				return err
+			}
+			if r != nil && r.SessionID == sessionID {
+				receipt = r
+				break
+			}
+		}
+		if receipt == nil {
+			return fmt.Errorf("input command receipt %q: %w", commandID, domain.ErrNotFound)
+		}
+		attempt, err := attemptFromReceiptTx(ctx, q, receipt)
+		if err != nil {
+			return err
+		}
+		out = domain.InputReceipt{
+			SessionID:         receipt.SessionID,
+			DeliveryAttemptID: attempt.AttemptID,
+			DeliveryState:     attempt.State,
+		}
+		return nil
+	})
+	return out, err
 }
 
 // All modes share the input endpoint's command scope. Keep the persisted

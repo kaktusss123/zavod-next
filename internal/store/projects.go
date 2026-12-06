@@ -167,6 +167,14 @@ func (s *Store) ListProjects(ctx context.Context, sessionID string) ([]domain.Pr
 	return out, err
 }
 
+func (s *Store) ListProjectPaths(ctx context.Context) ([]string, error) {
+	paths, err := db.New(s.readers).ListProjectPaths(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("list project paths: %w", err)
+	}
+	return paths, nil
+}
+
 func projectFromRow(r db.ListSessionProjectsRow) (domain.ProjectRef, error) {
 	addedAt, err := parseTime(r.AddedAt)
 	if err != nil {

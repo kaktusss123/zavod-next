@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -477,6 +478,20 @@ func (s *Store) LookupCreateReplay(ctx context.Context, commandID, bodyHash stri
 		return err
 	})
 	return result, err
+}
+
+func (s *Store) LookupCreateReceipt(ctx context.Context, commandID string) (string, error) {
+	if strings.TrimSpace(commandID) == "" {
+		return "", fmt.Errorf("%w: commandId is required", domain.ErrBadRequest)
+	}
+	receipt, err := findReceiptTx(ctx, db.New(s.readers), commandID, opCreateSession, "")
+	if err != nil {
+		return "", err
+	}
+	if receipt == nil {
+		return "", fmt.Errorf("create command receipt %q: %w", commandID, domain.ErrNotFound)
+	}
+	return receipt.SessionID, nil
 }
 
 func lookupCreateReplayTx(ctx context.Context, q *db.Queries, commandID, bodyHash string) (*domain.CreateSessionResult, error) {

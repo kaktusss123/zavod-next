@@ -235,6 +235,12 @@ type SubmitInputResult struct {
 	Seq               int64
 }
 
+type InputReceipt struct {
+	SessionID         string
+	DeliveryAttemptID string
+	DeliveryState     DeliveryState
+}
+
 type RespondDialogCmd struct {
 	CommandID  string
 	BodyHash   string

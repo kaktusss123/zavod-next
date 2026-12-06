@@ -14,6 +14,7 @@ type Store interface {
 	// Sessions, snapshots, and runtime transitions
 	CreateSession(ctx context.Context, cmd CreateSessionCmd) (CreateSessionResult, error)
 	LookupCreateReplay(ctx context.Context, commandID, bodyHash string) (*CreateSessionResult, error)
+	LookupCreateReceipt(ctx context.Context, commandID string) (string, error)
 	GetSession(ctx context.Context, sessionID string) (Session, error)
 	GetShellSession(ctx context.Context, nodeID, sessionID string) (SessionSummary, error)
 	ListShellSnapshot(ctx context.Context) (ShellSnapshot, error) // 1 read-tx: items + maxSeq + nodeEpoch
@@ -32,6 +33,7 @@ type Store interface {
 
 	// Two-phase delivery and idempotency receipts
 	LookupInputReplay(ctx context.Context, cmd SubmitInputCmd, bodyHash string) (*SubmitInputResult, error)
+	LookupInputReceipt(ctx context.Context, sessionID, commandID string) (InputReceipt, error)
 	BeginDirectInput(ctx context.Context, req BeginDirectInputReq) (DirectInputLease, error) // 1 tx: receipt lookup/insert + attempt(dispatching) + event
 	FinishDelivery(ctx context.Context, attemptID string, state DeliveryState, errCode string) (StreamEvent, error)
 	MarkInflightUncertain(ctx context.Context) (int64, error)
@@ -65,6 +67,7 @@ type Store interface {
 	AttachProject(ctx context.Context, sessionID string, p ProjectRef, preparingLaunch bool) (ProjectRef, StreamEvent, error)
 	DetachProject(ctx context.Context, sessionID, projectName string, preparingLaunch bool) (StreamEvent, error)
 	ListProjects(ctx context.Context, sessionID string) ([]ProjectRef, error)
+	ListProjectPaths(ctx context.Context) ([]string, error)
 }
 
 // AuthPeerStore is the persistence port for peer pairing and operator auth sessions.
@@ -181,6 +184,8 @@ type WorkspaceInspector interface {
 	LocalDiff(ctx context.Context, projects []ProjectRef, opts DiffOpts) (WorkspaceDiff, error)
 	ReadAuthorizedFile(ctx context.Context, sessionDir string, projects []ProjectRef, reqPath string) (FileContent, error) // via os.OpenRoot (Go 1.24+)
 	SaveUpload(ctx context.Context, sessionDir, filename, mimeType string, content io.Reader) (AttachmentRef, error)
+	PutUpload(ctx context.Context, sessionDir, attachmentID, filename, mimeType string, content io.Reader) (AttachmentRef, error)
+	GetUpload(ctx context.Context, sessionDir, attachmentID string) (AttachmentRef, error)
 	// ResolveUpload verifies private upload metadata and file identity. It calls
 	// prepare with the authoritative reference before reading the blob. A nil
 	// prepare or a true result returns a caller-owned copy of the verified bytes.

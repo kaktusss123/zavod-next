@@ -82,6 +82,13 @@ func (e *Engine) SubmitInput(ctx context.Context, cmd domain.SubmitInputCmd) (do
 	}
 }
 
+func (e *Engine) LookupInputReceipt(ctx context.Context, sessionID, commandID string) (domain.InputReceipt, error) {
+	if strings.TrimSpace(sessionID) == "" || strings.TrimSpace(commandID) == "" {
+		return domain.InputReceipt{}, fmt.Errorf("%w: sessionId and commandId are required", domain.ErrBadRequest)
+	}
+	return e.store.LookupInputReceipt(ctx, sessionID, commandID)
+}
+
 type directInputTarget struct {
 	stopGen  uint64
 	launchID int64

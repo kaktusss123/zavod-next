@@ -3,6 +3,7 @@ package engine
 import (
 	"context"
 	"fmt"
+	"strings"
 
 	"github.com/kaktusss123/zavod-next/internal/domain"
 )
@@ -114,6 +115,13 @@ func (e *Engine) CreateSession(ctx context.Context, cmd domain.CreateSessionCmd)
 	finishIntake()
 	e.syncAgentManifest(res.Session.ID)
 	return res, nil
+}
+
+func (e *Engine) LookupCreateReceipt(ctx context.Context, commandID string) (string, error) {
+	if strings.TrimSpace(commandID) == "" {
+		return "", fmt.Errorf("%w: commandId is required", domain.ErrBadRequest)
+	}
+	return e.store.LookupCreateReceipt(ctx, commandID)
 }
 
 func (e *Engine) PatchSession(ctx context.Context, cmd domain.PatchSessionCmd) (domain.Session, error) {

@@ -56,6 +56,38 @@ func (q *Queries) InsertSessionProject(ctx context.Context, arg InsertSessionPro
 	return err
 }
 
+const listProjectPaths = `-- name: ListProjectPaths :many
+SELECT DISTINCT sp.canonical_path
+FROM session_projects sp
+JOIN sessions s ON s.id = sp.session_id
+WHERE s.deleted_at IS NULL
+  AND sp.canonical_path <> ''
+ORDER BY sp.canonical_path ASC
+`
+
+func (q *Queries) ListProjectPaths(ctx context.Context) ([]string, error) {
+	rows, err := q.db.QueryContext(ctx, listProjectPaths)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []string{}
+	for rows.Next() {
+		var canonical_path string
+		if err := rows.Scan(&canonical_path); err != nil {
+			return nil, err
+		}
+		items = append(items, canonical_path)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listSessionProjects = `-- name: ListSessionProjects :many
 SELECT name, canonical_path, kind, agent_kit_task_ref, added_at
 FROM session_projects

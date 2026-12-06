@@ -14,3 +14,11 @@ SELECT name, canonical_path, kind, agent_kit_task_ref, added_at
 FROM session_projects
 WHERE session_id = ?
 ORDER BY added_at ASC, name ASC;
+
+-- name: ListProjectPaths :many
+SELECT DISTINCT sp.canonical_path
+FROM session_projects sp
+JOIN sessions s ON s.id = sp.session_id
+WHERE s.deleted_at IS NULL
+  AND sp.canonical_path <> ''
+ORDER BY sp.canonical_path ASC;
