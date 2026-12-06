@@ -227,24 +227,6 @@ export function getPermissionModeMeta(mode: string): PermissionModeMeta {
 }
 
 /**
- * Purely visual brand tint for executor marks in the composer parameter row.
- */
-export function getExecutorAccentClass(harness: string | null | undefined): string {
-  switch (harness?.trim().toLowerCase()) {
-    case "codex":
-      return "text-[#73b7ff]";
-    case "claude":
-      return "text-[#e08b5f]";
-    case "agy":
-      return "text-[#6ee7b7]";
-    case "pi":
-      return "text-[#c084fc]";
-    default:
-      return "text-text-secondary";
-  }
-}
-
-/**
  * Extracts the trailing directory segment of a Unix project path for compact pills
  * without trimming spaces or altering case.
  */

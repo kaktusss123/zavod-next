@@ -1,7 +1,7 @@
 <script lang="ts">
   import { Popover } from "bits-ui";
   import type { Capabilities } from "../../gen/client.js";
-  import { getExecutorAccentClass } from "../../lib/firstSendTarget.js";
+  import { getExecutorAccentClass } from "../../lib/executors.js";
   import { restoreFocusWithoutTooltip } from "../../lib/focus.js";
   import ExecutorIcon from "../ui/ExecutorIcon.svelte";
   import Icon from "../ui/Icon.svelte";

@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Capabilities, NodeInfo } from "../../gen/client.js";
+import { getExecutorAccentClass, getExecutorIconUrl } from "../executors.js";
 import {
   createEmptyFirstSendDraft,
   findDraftCapabilityConflicts,
@@ -160,5 +161,29 @@ describe("firstSendTarget helpers", () => {
     expect(conflicts.length).toBe(2);
     expect(conflicts.join(" ")).toContain("gpt-5.4");
     expect(conflicts.join(" ")).toContain("on-request");
+  });
+
+  it("resolves declarative executor visuals safely for known, unknown, and Object.prototype names", () => {
+    expect(getExecutorAccentClass("codex")).toBe("text-[#73b7ff]");
+    expect(getExecutorAccentClass(" Claude ")).toBe("text-[#e08b5f]");
+    expect(getExecutorAccentClass("AGY")).toBe("text-[#6ee7b7]");
+    expect(getExecutorAccentClass("pi")).toBe("text-[#c084fc]");
+    expect(getExecutorIconUrl("codex")).not.toBeNull();
+
+    for (const fallbackName of [
+      "unknown-agent",
+      "",
+      null,
+      undefined,
+      "toString",
+      "constructor",
+      "__proto__",
+      "hasOwnProperty",
+    ]) {
+      expect(getExecutorAccentClass(fallbackName)).toBe("text-text-secondary");
+      if (typeof fallbackName === "string") {
+        expect(getExecutorIconUrl(fallbackName)).toBeNull();
+      }
+    }
   });
 });
