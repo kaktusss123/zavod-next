@@ -93,13 +93,14 @@ func NodeInfoToAPI(n domain.NodeInfo) api.NodeInfo {
 		caps = append(caps, CapabilitiesToAPI(c))
 	}
 	return api.NodeInfo{
-		NodeId:       n.NodeID,
-		Name:         n.Name,
-		Role:         api.NodeRole(n.Role),
-		State:        api.NodeState(n.State),
-		NodeEpoch:    strPtr(n.NodeEpoch),
-		LastSeenAt:   n.LastSeenAt,
-		Capabilities: caps,
+		NodeId:                    n.NodeID,
+		Name:                      n.Name,
+		Role:                      api.NodeRole(n.Role),
+		State:                     api.NodeState(n.State),
+		NodeEpoch:                 strPtr(n.NodeEpoch),
+		LastSeenAt:                n.LastSeenAt,
+		SupportsFirstSendRecovery: boolPtr(n.SupportsFirstSendRecovery),
+		Capabilities:              caps,
 	}
 }
 
@@ -201,6 +202,14 @@ func AttachmentRefToAPI(a domain.AttachmentRef) api.AttachmentRef {
 		MimeType:     a.MimeType,
 		SizeBytes:    a.SizeBytes,
 		CreatedAt:    a.CreatedAt,
+	}
+}
+
+func InputReceiptToAPI(r domain.InputReceipt) api.InputReceipt {
+	return api.InputReceipt{
+		SessionId:         r.SessionID,
+		DeliveryAttemptId: r.DeliveryAttemptID,
+		DeliveryState:     api.DeliveryState(r.DeliveryState),
 	}
 }
 

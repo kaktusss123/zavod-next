@@ -423,6 +423,7 @@ func (m *OutboundManager) ListOfflineNodeInfos() []domain.NodeInfo {
 		}
 		name := ""
 		role := domain.NodeRoleHub
+		var supportsFirstSendRecovery bool
 		var caps []domain.Capabilities
 		if s.client != nil {
 			if ri := s.client.RemoteNodeInfo(); ri != nil {
@@ -432,6 +433,7 @@ func (m *OutboundManager) ListOfflineNodeInfos() []domain.NodeInfo {
 				if ri.Role != "" {
 					role = ri.Role
 				}
+				supportsFirstSendRecovery = ri.SupportsFirstSendRecovery
 				if len(ri.Capabilities) > 0 {
 					caps = append([]domain.Capabilities(nil), ri.Capabilities...)
 				}
@@ -450,11 +452,12 @@ func (m *OutboundManager) ListOfflineNodeInfos() []domain.NodeInfo {
 			caps = []domain.Capabilities{}
 		}
 		out = append(out, domain.NodeInfo{
-			NodeID:       hubNodeID,
-			Name:         name,
-			Role:         role,
-			State:        domain.NodeStateOffline,
-			Capabilities: caps,
+			NodeID:                    hubNodeID,
+			Name:                      name,
+			Role:                      role,
+			State:                     domain.NodeStateOffline,
+			SupportsFirstSendRecovery: supportsFirstSendRecovery,
+			Capabilities:              caps,
 		})
 	}
 	return out

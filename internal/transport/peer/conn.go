@@ -139,6 +139,10 @@ func (pc *peerConn) nodeInfoSnapshot() domain.NodeInfo {
 	return pc.info
 }
 
+func (pc *peerConn) supportsFirstSendRecovery() bool {
+	return pc.nodeInfoSnapshot().SupportsFirstSendRecovery
+}
+
 func (pc *peerConn) registerPendingRPC(reqID string, ch chan rpcResult) bool {
 	pc.mu.Lock()
 	defer pc.mu.Unlock()
@@ -295,7 +299,7 @@ func (pc *peerConn) handleBinaryMessage(raw []byte) {
 	if err != nil {
 		return
 	}
-	if header.Type == FrameRPCRequest && header.Method == MethodSaveUpload && header.Total == 0 && header.Offset == 0 {
+	if isBinaryUploadRPC(header) {
 		if pc.responder != nil {
 			pc.responder.handleBinaryRPC(pc.ctx, header.Envelope, data, &pc.responderWG)
 		}

@@ -341,3 +341,45 @@ func TestSessionArchiveRevisionAndRestoredFromArchiveConversion(t *testing.T) {
 		t.Fatalf("dialog RestoredFromArchive = %v (err=%v), want true", dp.RestoredFromArchive, err)
 	}
 }
+
+func TestNodeInfoAndInputReceiptConversion(t *testing.T) {
+	supported := convert.NodeInfoToAPI(domain.NodeInfo{
+		NodeID:                    "n-new",
+		Name:                      "New",
+		Role:                      domain.NodeRoleNode,
+		State:                     domain.NodeStateOnline,
+		SupportsFirstSendRecovery: true,
+	})
+	if supported.SupportsFirstSendRecovery == nil || !*supported.SupportsFirstSendRecovery {
+		t.Fatalf("expected supportsFirstSendRecovery=true, got %v", supported.SupportsFirstSendRecovery)
+	}
+
+	var legacyDomain domain.NodeInfo
+	if err := json.Unmarshal([]byte(`{"NodeID":"n-old","Name":"Old","Role":"node","State":"online"}`), &legacyDomain); err != nil {
+		t.Fatalf("unmarshal legacy NodeInfo: %v", err)
+	}
+	if legacyDomain.SupportsFirstSendRecovery {
+		t.Fatal("legacy NodeInfo without field must decode as false")
+	}
+	legacyAPI := convert.NodeInfoToAPI(legacyDomain)
+	raw, err := json.Marshal(legacyAPI)
+	if err != nil {
+		t.Fatalf("marshal legacy api.NodeInfo: %v", err)
+	}
+	var obj map[string]any
+	if err := json.Unmarshal(raw, &obj); err != nil {
+		t.Fatalf("unmarshal legacy api.NodeInfo map: %v", err)
+	}
+	if _, exists := obj["supportsFirstSendRecovery"]; exists {
+		t.Fatalf("expected supportsFirstSendRecovery omitted when false, got %s", raw)
+	}
+
+	receipt := convert.InputReceiptToAPI(domain.InputReceipt{
+		SessionID:         "s-1",
+		DeliveryAttemptID: "att-1",
+		DeliveryState:     domain.DeliveryStateUncertain,
+	})
+	if receipt.SessionId != "s-1" || receipt.DeliveryAttemptId != "att-1" || receipt.DeliveryState != api.DeliveryStateUncertain {
+		t.Fatalf("unexpected api.InputReceipt: %+v", receipt)
+	}
+}

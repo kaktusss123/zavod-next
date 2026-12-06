@@ -21,6 +21,49 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/nodes/{nodeId}/known-projects": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List known project paths recorded by the owning node without scanning the filesystem
+         * @description Returns known project paths currently held in the owning node's persisted records without traversing the filesystem.
+         *     Returns `400 Bad Request` when the target node does not support first-send recovery operations or request parameters are invalid.
+         */
+        get: operations["listKnownProjects"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/nodes/{nodeId}/creation-receipts/{commandId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Look up an accepted session creation receipt by commandId
+         * @description Returns the persisted session creation receipt for `commandId` within the target node's scope.
+         *     A `404 Not Found` response only means no receipt is recorded yet; it does not prove that an in-flight creation request will not be accepted later.
+         *     Returns `400 Bad Request` when the target node does not support first-send recovery operations or request parameters are invalid.
+         */
+        get: operations["getCreationReceipt"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/nodes/{nodeId}/sessions": {
         parameters: {
             query?: never;
@@ -78,6 +121,29 @@ export interface paths {
         put?: never;
         /** Submit user input to a session (send, queue, or steer) */
         post: operations["submitInput"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/nodes/{nodeId}/sessions/{id}/input-receipts/{commandId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Look up a direct-input acceptance receipt by commandId within a session
+         * @description Returns the persisted direct-input receipt (excluding queued messages) for `commandId` within the target session's scope.
+         *     A `404 Not Found` response only means no matching direct-input receipt is recorded yet; it does not prove that an in-flight request will not be accepted later.
+         *     Finding an input receipt proves only that the input was accepted, not that it was delivered to the executor; inspect `deliveryState` so `not_sent`, `dispatching`, or `uncertain` is never mistaken for `delivered`.
+         *     Returns `400 Bad Request` when the target node does not support first-send recovery operations or request parameters are invalid.
+         */
+        get: operations["getInputReceipt"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -256,6 +322,35 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/nodes/{nodeId}/sessions/{id}/uploads/{attachmentId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Look up an authoritative attachment record by client attachmentId
+         * @description Returns the authoritative `AttachmentRef` recorded for `attachmentId` within the target session.
+         *     Returns `404 Not Found` if no attachment with this ID is recorded for the session.
+         *     Returns `400 Bad Request` when the target node does not support first-send recovery operations or request parameters are invalid.
+         */
+        get: operations["getSessionUpload"];
+        /**
+         * Idempotently upload an attachment into <sessionDir>/uploads/ under a client UUID
+         * @description Idempotently saves an attachment into `<sessionDir>/uploads/` under the client-supplied UUID `attachmentId` using the same `multipart/form-data` format as `POST /api/nodes/{nodeId}/sessions/{id}/uploads`.
+         *     Returns `200 OK` with `AttachmentRef` both on initial save and on an identical idempotent replay.
+         *     Returns `409 Conflict` if `attachmentId` already exists in this session with different content or metadata.
+         *     Returns `400 Bad Request` when the target node does not support first-send recovery operations or request parameters/payload are invalid.
+         */
+        put: operations["putSessionUpload"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -324,11 +419,17 @@ export interface components {
             nodeEpoch?: string;
             /** Format: date-time */
             lastSeenAt?: string;
+            /** @description Explicit confirmation from the owning node that it supports all first-send recovery operations (known projects listing, creation and direct-input receipt lookups, and idempotent attachment upload/lookup by client UUID). Omission or false indicates an older node that does not guarantee these operations. */
+            supportsFirstSendRecovery?: boolean;
             capabilities: components["schemas"]["Capabilities"][];
         };
         ListNodesResponse: {
             localNodeId: string;
             nodes: components["schemas"]["NodeInfo"][];
+        };
+        /** @description Known project paths currently recorded by the owning node without filesystem traversal. */
+        KnownProjectsResponse: {
+            paths: string[];
         };
         Session: {
             id: string;
@@ -500,6 +601,10 @@ export interface components {
             created: boolean;
             session: components["schemas"]["Session"];
         };
+        /** @description Accepted session creation receipt found for a commandId within the target node's scope. */
+        CreationReceipt: {
+            sessionId: string;
+        };
         /**
          * @description Conditional archive transition performed via `PatchSessionRequest.guardedArchive`.
          * @enum {string}
@@ -559,6 +664,12 @@ export interface components {
             queuedMessage?: components["schemas"]["QueuedMessage"];
             /** Format: int64 */
             seq?: number;
+        };
+        /** @description Direct-input receipt found for a commandId within the target session's scope (direct send/steer only, not queued messages). Presence of this receipt does not prove delivery to the executor; callers must check `deliveryState`. */
+        InputReceipt: {
+            sessionId: string;
+            deliveryAttemptId: string;
+            deliveryState: components["schemas"]["DeliveryState"];
         };
         UpdateQueuedMessageRequest: {
             text: string;
@@ -938,7 +1049,7 @@ export interface components {
         };
     };
     responses: {
-        /** @description Invalid request parameters or payload */
+        /** @description Invalid request parameters, payload, or unsupported capability */
         BadRequest: {
             headers: {
                 [name: string]: unknown;
@@ -1020,6 +1131,10 @@ export interface components {
         MessageId: string;
         /** @description Dialog request ID */
         RequestId: string;
+        /** @description Client-generated intake command ID (Idempotency-Key) */
+        CommandId: string;
+        /** @description Client-generated attachment UUID */
+        AttachmentId: string;
         /** @description Client-generated intake command ID (e.g. UUIDv7) reused on retry */
         IdempotencyKey: string;
     };
@@ -1048,6 +1163,64 @@ export interface operations {
                 };
             };
             401: components["responses"]["Unauthorized"];
+        };
+    };
+    listKnownProjects: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Target node ID or alias `local` */
+                nodeId: components["parameters"]["NodeId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Known project paths currently recorded by the owning node */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["KnownProjectsResponse"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            404: components["responses"]["NotFound"];
+            502: components["responses"]["PeerOutcomeUncertain"];
+            503: components["responses"]["NodeOffline"];
+        };
+    };
+    getCreationReceipt: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Target node ID or alias `local` */
+                nodeId: components["parameters"]["NodeId"];
+                /** @description Client-generated intake command ID (Idempotency-Key) */
+                commandId: components["parameters"]["CommandId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Found session creation receipt */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CreationReceipt"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            404: components["responses"]["NotFound"];
+            502: components["responses"]["PeerOutcomeUncertain"];
+            503: components["responses"]["NodeOffline"];
         };
     };
     createSession: {
@@ -1194,6 +1367,38 @@ export interface operations {
             404: components["responses"]["NotFound"];
             409: components["responses"]["Conflict"];
             413: components["responses"]["PayloadTooLarge"];
+            502: components["responses"]["PeerOutcomeUncertain"];
+            503: components["responses"]["NodeOffline"];
+        };
+    };
+    getInputReceipt: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Target node ID or alias `local` */
+                nodeId: components["parameters"]["NodeId"];
+                /** @description Session ID */
+                id: components["parameters"]["SessionId"];
+                /** @description Client-generated intake command ID (Idempotency-Key) */
+                commandId: components["parameters"]["CommandId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Found direct-input receipt */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["InputReceipt"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            404: components["responses"]["NotFound"];
             502: components["responses"]["PeerOutcomeUncertain"];
             503: components["responses"]["NodeOffline"];
         };
@@ -1598,6 +1803,81 @@ export interface operations {
             400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             404: components["responses"]["NotFound"];
+            413: components["responses"]["PayloadTooLarge"];
+            502: components["responses"]["PeerOutcomeUncertain"];
+            503: components["responses"]["NodeOffline"];
+        };
+    };
+    getSessionUpload: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Target node ID or alias `local` */
+                nodeId: components["parameters"]["NodeId"];
+                /** @description Session ID */
+                id: components["parameters"]["SessionId"];
+                /** @description Client-generated attachment UUID */
+                attachmentId: components["parameters"]["AttachmentId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Authoritative attachment metadata */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AttachmentRef"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            502: components["responses"]["PeerOutcomeUncertain"];
+            503: components["responses"]["NodeOffline"];
+        };
+    };
+    putSessionUpload: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Target node ID or alias `local` */
+                nodeId: components["parameters"]["NodeId"];
+                /** @description Session ID */
+                id: components["parameters"]["SessionId"];
+                /** @description Client-generated attachment UUID */
+                attachmentId: components["parameters"]["AttachmentId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "multipart/form-data": {
+                    /** Format: binary */
+                    file: string;
+                };
+            };
+        };
+        responses: {
+            /** @description Attachment saved (initial write or identical idempotent replay) */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AttachmentRef"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
             413: components["responses"]["PayloadTooLarge"];
             502: components["responses"]["PeerOutcomeUncertain"];
             503: components["responses"]["NodeOffline"];

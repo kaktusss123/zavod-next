@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 
@@ -17,7 +18,7 @@ func MountOpenAPI(router chi.Router, srv api.StrictServerInterface) {
 }
 
 func mountOpenAPI(router chi.Router, srv api.StrictServerInterface, inputBodyLimit int64) {
-	strict := api.NewStrictHandlerWithOptions(srv, []api.StrictMiddlewareFunc{finishInputBody}, api.StrictHTTPServerOptions{
+	strict := api.NewStrictHandlerWithOptions(srv, []api.StrictMiddlewareFunc{noStoreRecoveryReads, finishInputBody}, api.StrictHTTPServerOptions{
 		RequestErrorHandlerFunc: func(w http.ResponseWriter, _ *http.Request, err error) {
 			convert.WriteError(w, inputBodyError(err))
 		},
@@ -32,4 +33,16 @@ func mountOpenAPI(router chi.Router, srv api.StrictServerInterface, inputBodyLim
 			convert.WriteError(w, fmt.Errorf("%w: %w", domain.ErrBadRequest, err))
 		},
 	})
+}
+
+func noStoreRecoveryReads(next api.StrictHandlerFunc, operationID string) api.StrictHandlerFunc {
+	switch operationID {
+	case "ListKnownProjects", "GetCreationReceipt", "GetInputReceipt", "GetSessionUpload":
+		return func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+			w.Header().Set("Cache-Control", "no-store")
+			return next(ctx, w, r, request)
+		}
+	default:
+		return next
+	}
 }

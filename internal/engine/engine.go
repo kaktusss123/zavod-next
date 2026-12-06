@@ -372,12 +372,13 @@ func (e *Engine) NodeInfo(ctx context.Context) (domain.NodeInfo, error) {
 	}
 
 	return domain.NodeInfo{
-		NodeID:       meta.NodeID,
-		Name:         e.nodeName(meta),
-		Role:         e.cfg.NodeRole,
-		State:        domain.NodeStateOnline,
-		NodeEpoch:    meta.NodeEpoch,
-		Capabilities: caps,
+		NodeID:                    meta.NodeID,
+		Name:                      e.nodeName(meta),
+		Role:                      e.cfg.NodeRole,
+		State:                     domain.NodeStateOnline,
+		NodeEpoch:                 meta.NodeEpoch,
+		SupportsFirstSendRecovery: true,
+		Capabilities:              caps,
 	}, nil
 }
 

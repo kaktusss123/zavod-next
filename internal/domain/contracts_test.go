@@ -168,15 +168,22 @@ func (*stubEngine) NodeActivity(context.Context) (domain.NodeActivity, error) {
 }
 
 func (*stubEngine) NodeInfo(context.Context) (domain.NodeInfo, error) { return domain.NodeInfo{}, nil }
+func (*stubEngine) ListProjectPaths(context.Context) ([]string, error) {
+	return nil, nil
+}
 func (*stubEngine) CreateSession(context.Context, domain.CreateSessionCmd) (domain.CreateSessionResult, error) {
 	return domain.CreateSessionResult{}, nil
 }
+func (*stubEngine) LookupCreateReceipt(context.Context, string) (string, error) { return "", nil }
 func (*stubEngine) PatchSession(context.Context, domain.PatchSessionCmd) (domain.Session, error) {
 	return domain.Session{}, nil
 }
 func (*stubEngine) DeleteSession(context.Context, string) error { return nil }
 func (*stubEngine) SubmitInput(context.Context, domain.SubmitInputCmd) (domain.SubmitInputResult, error) {
 	return domain.SubmitInputResult{}, nil
+}
+func (*stubEngine) LookupInputReceipt(context.Context, string, string) (domain.InputReceipt, error) {
+	return domain.InputReceipt{}, nil
 }
 func (*stubEngine) UpdateQueuedMessage(context.Context, string, string, string) (domain.QueuedMessage, error) {
 	return domain.QueuedMessage{}, nil
@@ -202,6 +209,12 @@ func (*stubEngine) ReadFile(context.Context, string, string) (domain.FileContent
 	return domain.FileContent{}, nil
 }
 func (*stubEngine) SaveUpload(context.Context, string, string, string, io.Reader) (domain.AttachmentRef, error) {
+	return domain.AttachmentRef{}, nil
+}
+func (*stubEngine) PutUpload(context.Context, string, string, string, string, io.Reader) (domain.AttachmentRef, error) {
+	return domain.AttachmentRef{}, nil
+}
+func (*stubEngine) GetUpload(context.Context, string, string) (domain.AttachmentRef, error) {
 	return domain.AttachmentRef{}, nil
 }
 func (*stubEngine) SubscribeShell(context.Context) (domain.ShellSubscription, error) { return nil, nil }

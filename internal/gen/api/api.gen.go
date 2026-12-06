@@ -953,6 +953,11 @@ type CreateSessionResponse struct {
 	Session   Session `json:"session"`
 }
 
+// CreationReceipt Accepted session creation receipt found for a commandId within the target node's scope.
+type CreationReceipt struct {
+	SessionId string `json:"sessionId"`
+}
+
 // DeleteSessionResponse defines model for DeleteSessionResponse.
 type DeleteSessionResponse struct {
 	Deleted   bool   `json:"deleted"`
@@ -1058,6 +1063,18 @@ type GuardedArchiveAction string
 // InputMode defines model for InputMode.
 type InputMode string
 
+// InputReceipt Direct-input receipt found for a commandId within the target session's scope (direct send/steer only, not queued messages). Presence of this receipt does not prove delivery to the executor; callers must check `deliveryState`.
+type InputReceipt struct {
+	DeliveryAttemptId string        `json:"deliveryAttemptId"`
+	DeliveryState     DeliveryState `json:"deliveryState"`
+	SessionId         string        `json:"sessionId"`
+}
+
+// KnownProjectsResponse Known project paths currently recorded by the owning node without filesystem traversal.
+type KnownProjectsResponse struct {
+	Paths []string `json:"paths"`
+}
+
 // ListNodesResponse defines model for ListNodesResponse.
 type ListNodesResponse struct {
 	LocalNodeId string     `json:"localNodeId"`
@@ -1106,6 +1123,9 @@ type NodeInfo struct {
 	NodeId       string         `json:"nodeId"`
 	Role         NodeRole       `json:"role"`
 	State        NodeState      `json:"state"`
+
+	// SupportsFirstSendRecovery Explicit confirmation from the owning node that it supports all first-send recovery operations (known projects listing, creation and direct-input receipt lookups, and idempotent attachment upload/lookup by client UUID). Omission or false indicates an older node that does not guarantee these operations.
+	SupportsFirstSendRecovery *bool `json:"supportsFirstSendRecovery,omitempty"`
 }
 
 // NodeRole defines model for NodeRole.
@@ -1624,6 +1644,12 @@ type WorkspaceView struct {
 	SessionDir             string                   `json:"sessionDir"`
 }
 
+// AttachmentId defines model for AttachmentId.
+type AttachmentId = string
+
+// CommandId defines model for CommandId.
+type CommandId = string
+
 // IdempotencyKey defines model for IdempotencyKey.
 type IdempotencyKey = string
 
@@ -1710,6 +1736,11 @@ type UploadSessionFileMultipartBody struct {
 	File openapi_types.File `json:"file"`
 }
 
+// PutSessionUploadMultipartBody defines body for PutSessionUpload for multipart/form-data ContentType.
+type PutSessionUploadMultipartBody struct {
+	File openapi_types.File `json:"file"`
+}
+
 // CreateSessionJSONRequestBody defines body for CreateSession for application/json ContentType.
 type CreateSessionJSONRequestBody = CreateSessionRequest
 
@@ -1730,6 +1761,9 @@ type UpdateQueuedMessageJSONRequestBody = UpdateQueuedMessageRequest
 
 // UploadSessionFileMultipartRequestBody defines body for UploadSessionFile for multipart/form-data ContentType.
 type UploadSessionFileMultipartRequestBody UploadSessionFileMultipartBody
+
+// PutSessionUploadMultipartRequestBody defines body for PutSessionUpload for multipart/form-data ContentType.
+type PutSessionUploadMultipartRequestBody PutSessionUploadMultipartBody
 
 // AsMessageEventPayload returns the union data inside the StreamEventPayload as a MessageEventPayload
 func (t StreamEventPayload) AsMessageEventPayload() (MessageEventPayload, error) {
@@ -2543,6 +2577,12 @@ type ServerInterface interface {
 	// ListNodes List local node and known peer nodes
 	// (GET /api/nodes)
 	ListNodes(w http.ResponseWriter, r *http.Request)
+	// GetCreationReceipt Look up an accepted session creation receipt by commandId
+	// (GET /api/nodes/{nodeId}/creation-receipts/{commandId})
+	GetCreationReceipt(w http.ResponseWriter, r *http.Request, nodeId NodeId, commandId CommandId)
+	// ListKnownProjects List known project paths recorded by the owning node without scanning the filesystem
+	// (GET /api/nodes/{nodeId}/known-projects)
+	ListKnownProjects(w http.ResponseWriter, r *http.Request, nodeId NodeId)
 	// CreateSession Create a new task session (idempotent)
 	// (POST /api/nodes/{nodeId}/sessions)
 	CreateSession(w http.ResponseWriter, r *http.Request, nodeId NodeId, params CreateSessionParams)
@@ -2564,6 +2604,9 @@ type ServerInterface interface {
 	// SubmitInput Submit user input to a session (send, queue, or steer)
 	// (POST /api/nodes/{nodeId}/sessions/{id}/input)
 	SubmitInput(w http.ResponseWriter, r *http.Request, nodeId NodeId, id SessionId, params SubmitInputParams)
+	// GetInputReceipt Look up a direct-input acceptance receipt by commandId within a session
+	// (GET /api/nodes/{nodeId}/sessions/{id}/input-receipts/{commandId})
+	GetInputReceipt(w http.ResponseWriter, r *http.Request, nodeId NodeId, id SessionId, commandId CommandId)
 	// DetachProject Detach a project from the session immediately in SQLite
 	// (DELETE /api/nodes/{nodeId}/sessions/{id}/projects)
 	DetachProject(w http.ResponseWriter, r *http.Request, nodeId NodeId, id SessionId, params DetachProjectParams)
@@ -2588,6 +2631,12 @@ type ServerInterface interface {
 	// UploadSessionFile Upload an attachment into <sessionDir>/uploads/
 	// (POST /api/nodes/{nodeId}/sessions/{id}/uploads)
 	UploadSessionFile(w http.ResponseWriter, r *http.Request, nodeId NodeId, id SessionId)
+	// GetSessionUpload Look up an authoritative attachment record by client attachmentId
+	// (GET /api/nodes/{nodeId}/sessions/{id}/uploads/{attachmentId})
+	GetSessionUpload(w http.ResponseWriter, r *http.Request, nodeId NodeId, id SessionId, attachmentId AttachmentId)
+	// PutSessionUpload Idempotently upload an attachment into <sessionDir>/uploads/ under a client UUID
+	// (PUT /api/nodes/{nodeId}/sessions/{id}/uploads/{attachmentId})
+	PutSessionUpload(w http.ResponseWriter, r *http.Request, nodeId NodeId, id SessionId, attachmentId AttachmentId)
 	// InspectWorkspace Inspect attached projects, branches, agent-kit state, and sandbox restart flag
 	// (GET /api/nodes/{nodeId}/sessions/{id}/workspace)
 	InspectWorkspace(w http.ResponseWriter, r *http.Request, nodeId NodeId, id SessionId)
@@ -2599,6 +2648,18 @@ type Unimplemented struct{}
 // ListNodes List local node and known peer nodes
 // (GET /api/nodes)
 func (_ Unimplemented) ListNodes(w http.ResponseWriter, r *http.Request) {
+	w.WriteHeader(http.StatusNotImplemented)
+}
+
+// GetCreationReceipt Look up an accepted session creation receipt by commandId
+// (GET /api/nodes/{nodeId}/creation-receipts/{commandId})
+func (_ Unimplemented) GetCreationReceipt(w http.ResponseWriter, r *http.Request, nodeId NodeId, commandId CommandId) {
+	w.WriteHeader(http.StatusNotImplemented)
+}
+
+// ListKnownProjects List known project paths recorded by the owning node without scanning the filesystem
+// (GET /api/nodes/{nodeId}/known-projects)
+func (_ Unimplemented) ListKnownProjects(w http.ResponseWriter, r *http.Request, nodeId NodeId) {
 	w.WriteHeader(http.StatusNotImplemented)
 }
 
@@ -2641,6 +2702,12 @@ func (_ Unimplemented) ReadSessionFile(w http.ResponseWriter, r *http.Request, n
 // SubmitInput Submit user input to a session (send, queue, or steer)
 // (POST /api/nodes/{nodeId}/sessions/{id}/input)
 func (_ Unimplemented) SubmitInput(w http.ResponseWriter, r *http.Request, nodeId NodeId, id SessionId, params SubmitInputParams) {
+	w.WriteHeader(http.StatusNotImplemented)
+}
+
+// GetInputReceipt Look up a direct-input acceptance receipt by commandId within a session
+// (GET /api/nodes/{nodeId}/sessions/{id}/input-receipts/{commandId})
+func (_ Unimplemented) GetInputReceipt(w http.ResponseWriter, r *http.Request, nodeId NodeId, id SessionId, commandId CommandId) {
 	w.WriteHeader(http.StatusNotImplemented)
 }
 
@@ -2692,6 +2759,18 @@ func (_ Unimplemented) UploadSessionFile(w http.ResponseWriter, r *http.Request,
 	w.WriteHeader(http.StatusNotImplemented)
 }
 
+// GetSessionUpload Look up an authoritative attachment record by client attachmentId
+// (GET /api/nodes/{nodeId}/sessions/{id}/uploads/{attachmentId})
+func (_ Unimplemented) GetSessionUpload(w http.ResponseWriter, r *http.Request, nodeId NodeId, id SessionId, attachmentId AttachmentId) {
+	w.WriteHeader(http.StatusNotImplemented)
+}
+
+// PutSessionUpload Idempotently upload an attachment into <sessionDir>/uploads/ under a client UUID
+// (PUT /api/nodes/{nodeId}/sessions/{id}/uploads/{attachmentId})
+func (_ Unimplemented) PutSessionUpload(w http.ResponseWriter, r *http.Request, nodeId NodeId, id SessionId, attachmentId AttachmentId) {
+	w.WriteHeader(http.StatusNotImplemented)
+}
+
 // InspectWorkspace Inspect attached projects, branches, agent-kit state, and sandbox restart flag
 // (GET /api/nodes/{nodeId}/sessions/{id}/workspace)
 func (_ Unimplemented) InspectWorkspace(w http.ResponseWriter, r *http.Request, nodeId NodeId, id SessionId) {
@@ -2712,6 +2791,67 @@ func (siw *ServerInterfaceWrapper) ListNodes(w http.ResponseWriter, r *http.Requ
 
 	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		siw.Handler.ListNodes(w, r)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// GetCreationReceipt operation middleware
+func (siw *ServerInterfaceWrapper) GetCreationReceipt(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "nodeId" -------------
+	var nodeId NodeId
+
+	err = runtime.BindStyledParameterWithOptions("simple", "nodeId", chi.URLParam(r, "nodeId"), &nodeId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: r.URL.RawPath == ""})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "nodeId", Err: err})
+		return
+	}
+
+	// ------------- Path parameter "commandId" -------------
+	var commandId CommandId
+
+	err = runtime.BindStyledParameterWithOptions("simple", "commandId", chi.URLParam(r, "commandId"), &commandId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: r.URL.RawPath == ""})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "commandId", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.GetCreationReceipt(w, r, nodeId, commandId)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// ListKnownProjects operation middleware
+func (siw *ServerInterfaceWrapper) ListKnownProjects(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "nodeId" -------------
+	var nodeId NodeId
+
+	err = runtime.BindStyledParameterWithOptions("simple", "nodeId", chi.URLParam(r, "nodeId"), &nodeId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: r.URL.RawPath == ""})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "nodeId", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.ListKnownProjects(w, r, nodeId)
 	}))
 
 	for _, middleware := range siw.HandlerMiddlewares {
@@ -3108,6 +3248,50 @@ func (siw *ServerInterfaceWrapper) SubmitInput(w http.ResponseWriter, r *http.Re
 	handler.ServeHTTP(w, r)
 }
 
+// GetInputReceipt operation middleware
+func (siw *ServerInterfaceWrapper) GetInputReceipt(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "nodeId" -------------
+	var nodeId NodeId
+
+	err = runtime.BindStyledParameterWithOptions("simple", "nodeId", chi.URLParam(r, "nodeId"), &nodeId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: r.URL.RawPath == ""})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "nodeId", Err: err})
+		return
+	}
+
+	// ------------- Path parameter "id" -------------
+	var id SessionId
+
+	err = runtime.BindStyledParameterWithOptions("simple", "id", chi.URLParam(r, "id"), &id, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: r.URL.RawPath == ""})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "id", Err: err})
+		return
+	}
+
+	// ------------- Path parameter "commandId" -------------
+	var commandId CommandId
+
+	err = runtime.BindStyledParameterWithOptions("simple", "commandId", chi.URLParam(r, "commandId"), &commandId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: r.URL.RawPath == ""})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "commandId", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.GetInputReceipt(w, r, nodeId, id, commandId)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
 // DetachProject operation middleware
 func (siw *ServerInterfaceWrapper) DetachProject(w http.ResponseWriter, r *http.Request) {
 
@@ -3422,6 +3606,94 @@ func (siw *ServerInterfaceWrapper) UploadSessionFile(w http.ResponseWriter, r *h
 	handler.ServeHTTP(w, r)
 }
 
+// GetSessionUpload operation middleware
+func (siw *ServerInterfaceWrapper) GetSessionUpload(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "nodeId" -------------
+	var nodeId NodeId
+
+	err = runtime.BindStyledParameterWithOptions("simple", "nodeId", chi.URLParam(r, "nodeId"), &nodeId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: r.URL.RawPath == ""})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "nodeId", Err: err})
+		return
+	}
+
+	// ------------- Path parameter "id" -------------
+	var id SessionId
+
+	err = runtime.BindStyledParameterWithOptions("simple", "id", chi.URLParam(r, "id"), &id, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: r.URL.RawPath == ""})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "id", Err: err})
+		return
+	}
+
+	// ------------- Path parameter "attachmentId" -------------
+	var attachmentId AttachmentId
+
+	err = runtime.BindStyledParameterWithOptions("simple", "attachmentId", chi.URLParam(r, "attachmentId"), &attachmentId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: r.URL.RawPath == ""})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "attachmentId", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.GetSessionUpload(w, r, nodeId, id, attachmentId)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// PutSessionUpload operation middleware
+func (siw *ServerInterfaceWrapper) PutSessionUpload(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "nodeId" -------------
+	var nodeId NodeId
+
+	err = runtime.BindStyledParameterWithOptions("simple", "nodeId", chi.URLParam(r, "nodeId"), &nodeId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: r.URL.RawPath == ""})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "nodeId", Err: err})
+		return
+	}
+
+	// ------------- Path parameter "id" -------------
+	var id SessionId
+
+	err = runtime.BindStyledParameterWithOptions("simple", "id", chi.URLParam(r, "id"), &id, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: r.URL.RawPath == ""})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "id", Err: err})
+		return
+	}
+
+	// ------------- Path parameter "attachmentId" -------------
+	var attachmentId AttachmentId
+
+	err = runtime.BindStyledParameterWithOptions("simple", "attachmentId", chi.URLParam(r, "attachmentId"), &attachmentId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: r.URL.RawPath == ""})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "attachmentId", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.PutSessionUpload(w, r, nodeId, id, attachmentId)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
 // InspectWorkspace operation middleware
 func (siw *ServerInterfaceWrapper) InspectWorkspace(w http.ResponseWriter, r *http.Request) {
 
@@ -3575,6 +3847,12 @@ func HandlerWithOptions(si ServerInterface, options ChiServerOptions) http.Handl
 		r.Get(options.BaseURL+"/api/nodes", wrapper.ListNodes)
 	})
 	r.Group(func(r chi.Router) {
+		r.Get(options.BaseURL+"/api/nodes/{nodeId}/known-projects", wrapper.ListKnownProjects)
+	})
+	r.Group(func(r chi.Router) {
+		r.Get(options.BaseURL+"/api/nodes/{nodeId}/creation-receipts/{commandId}", wrapper.GetCreationReceipt)
+	})
+	r.Group(func(r chi.Router) {
 		r.Post(options.BaseURL+"/api/nodes/{nodeId}/sessions", wrapper.CreateSession)
 	})
 	r.Group(func(r chi.Router) {
@@ -3585,6 +3863,9 @@ func HandlerWithOptions(si ServerInterface, options ChiServerOptions) http.Handl
 	})
 	r.Group(func(r chi.Router) {
 		r.Post(options.BaseURL+"/api/nodes/{nodeId}/sessions/{id}/input", wrapper.SubmitInput)
+	})
+	r.Group(func(r chi.Router) {
+		r.Get(options.BaseURL+"/api/nodes/{nodeId}/sessions/{id}/input-receipts/{commandId}", wrapper.GetInputReceipt)
 	})
 	r.Group(func(r chi.Router) {
 		r.Delete(options.BaseURL+"/api/nodes/{nodeId}/sessions/{id}/queue/{msgId}", wrapper.DeleteQueuedMessage)
@@ -3621,6 +3902,12 @@ func HandlerWithOptions(si ServerInterface, options ChiServerOptions) http.Handl
 	})
 	r.Group(func(r chi.Router) {
 		r.Post(options.BaseURL+"/api/nodes/{nodeId}/sessions/{id}/uploads", wrapper.UploadSessionFile)
+	})
+	r.Group(func(r chi.Router) {
+		r.Get(options.BaseURL+"/api/nodes/{nodeId}/sessions/{id}/uploads/{attachmentId}", wrapper.GetSessionUpload)
+	})
+	r.Group(func(r chi.Router) {
+		r.Put(options.BaseURL+"/api/nodes/{nodeId}/sessions/{id}/uploads/{attachmentId}", wrapper.PutSessionUpload)
 	})
 
 	return r
@@ -3673,6 +3960,195 @@ func (response ListNodes401JSONResponse) VisitListNodesResponse(w http.ResponseW
 	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetCreationReceiptRequestObject struct {
+	NodeId    NodeId    `json:"nodeId"`
+	CommandId CommandId `json:"commandId"`
+}
+
+type GetCreationReceiptResponseObject interface {
+	VisitGetCreationReceiptResponse(w http.ResponseWriter) error
+}
+
+type GetCreationReceipt200JSONResponse CreationReceipt
+
+func (response GetCreationReceipt200JSONResponse) VisitGetCreationReceiptResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetCreationReceipt400JSONResponse struct{ BadRequestJSONResponse }
+
+func (response GetCreationReceipt400JSONResponse) VisitGetCreationReceiptResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.BadRequestJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(400)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetCreationReceipt401JSONResponse struct{ UnauthorizedJSONResponse }
+
+func (response GetCreationReceipt401JSONResponse) VisitGetCreationReceiptResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnauthorizedJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetCreationReceipt404JSONResponse struct{ NotFoundJSONResponse }
+
+func (response GetCreationReceipt404JSONResponse) VisitGetCreationReceiptResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.NotFoundJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetCreationReceipt502JSONResponse struct {
+	PeerOutcomeUncertainJSONResponse
+}
+
+func (response GetCreationReceipt502JSONResponse) VisitGetCreationReceiptResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.PeerOutcomeUncertainJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(502)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetCreationReceipt503JSONResponse struct{ NodeOfflineJSONResponse }
+
+func (response GetCreationReceipt503JSONResponse) VisitGetCreationReceiptResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.NodeOfflineJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(503)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListKnownProjectsRequestObject struct {
+	NodeId NodeId `json:"nodeId"`
+}
+
+type ListKnownProjectsResponseObject interface {
+	VisitListKnownProjectsResponse(w http.ResponseWriter) error
+}
+
+type ListKnownProjects200JSONResponse KnownProjectsResponse
+
+func (response ListKnownProjects200JSONResponse) VisitListKnownProjectsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListKnownProjects400JSONResponse struct{ BadRequestJSONResponse }
+
+func (response ListKnownProjects400JSONResponse) VisitListKnownProjectsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.BadRequestJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(400)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListKnownProjects401JSONResponse struct{ UnauthorizedJSONResponse }
+
+func (response ListKnownProjects401JSONResponse) VisitListKnownProjectsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnauthorizedJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListKnownProjects404JSONResponse struct{ NotFoundJSONResponse }
+
+func (response ListKnownProjects404JSONResponse) VisitListKnownProjectsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.NotFoundJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListKnownProjects502JSONResponse struct {
+	PeerOutcomeUncertainJSONResponse
+}
+
+func (response ListKnownProjects502JSONResponse) VisitListKnownProjectsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.PeerOutcomeUncertainJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(502)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListKnownProjects503JSONResponse struct{ NodeOfflineJSONResponse }
+
+func (response ListKnownProjects503JSONResponse) VisitListKnownProjectsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.NodeOfflineJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(503)
 	_, err := buf.WriteTo(w)
 	return err
 }
@@ -4424,6 +4900,102 @@ func (response SubmitInput502JSONResponse) VisitSubmitInputResponse(w http.Respo
 type SubmitInput503JSONResponse struct{ NodeOfflineJSONResponse }
 
 func (response SubmitInput503JSONResponse) VisitSubmitInputResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.NodeOfflineJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(503)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetInputReceiptRequestObject struct {
+	NodeId    NodeId    `json:"nodeId"`
+	Id        SessionId `json:"id"`
+	CommandId CommandId `json:"commandId"`
+}
+
+type GetInputReceiptResponseObject interface {
+	VisitGetInputReceiptResponse(w http.ResponseWriter) error
+}
+
+type GetInputReceipt200JSONResponse InputReceipt
+
+func (response GetInputReceipt200JSONResponse) VisitGetInputReceiptResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetInputReceipt400JSONResponse struct{ BadRequestJSONResponse }
+
+func (response GetInputReceipt400JSONResponse) VisitGetInputReceiptResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.BadRequestJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(400)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetInputReceipt401JSONResponse struct{ UnauthorizedJSONResponse }
+
+func (response GetInputReceipt401JSONResponse) VisitGetInputReceiptResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnauthorizedJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetInputReceipt404JSONResponse struct{ NotFoundJSONResponse }
+
+func (response GetInputReceipt404JSONResponse) VisitGetInputReceiptResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.NotFoundJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetInputReceipt502JSONResponse struct {
+	PeerOutcomeUncertainJSONResponse
+}
+
+func (response GetInputReceipt502JSONResponse) VisitGetInputReceiptResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.PeerOutcomeUncertainJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(502)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetInputReceipt503JSONResponse struct{ NodeOfflineJSONResponse }
+
+func (response GetInputReceipt503JSONResponse) VisitGetInputReceiptResponse(w http.ResponseWriter) error {
 
 	var buf bytes.Buffer
 	if err := runtime.JSONMarshalWrite(&buf, response.NodeOfflineJSONResponse); err != nil {
@@ -5243,6 +5815,255 @@ func (response UploadSessionFile503JSONResponse) VisitUploadSessionFileResponse(
 	return err
 }
 
+type GetSessionUploadRequestObject struct {
+	NodeId       NodeId       `json:"nodeId"`
+	Id           SessionId    `json:"id"`
+	AttachmentId AttachmentId `json:"attachmentId"`
+}
+
+type GetSessionUploadResponseObject interface {
+	VisitGetSessionUploadResponse(w http.ResponseWriter) error
+}
+
+type GetSessionUpload200JSONResponse AttachmentRef
+
+func (response GetSessionUpload200JSONResponse) VisitGetSessionUploadResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetSessionUpload400JSONResponse struct{ BadRequestJSONResponse }
+
+func (response GetSessionUpload400JSONResponse) VisitGetSessionUploadResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.BadRequestJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(400)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetSessionUpload401JSONResponse struct{ UnauthorizedJSONResponse }
+
+func (response GetSessionUpload401JSONResponse) VisitGetSessionUploadResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnauthorizedJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetSessionUpload403JSONResponse struct{ ForbiddenJSONResponse }
+
+func (response GetSessionUpload403JSONResponse) VisitGetSessionUploadResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ForbiddenJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(403)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetSessionUpload404JSONResponse struct{ NotFoundJSONResponse }
+
+func (response GetSessionUpload404JSONResponse) VisitGetSessionUploadResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.NotFoundJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetSessionUpload502JSONResponse struct {
+	PeerOutcomeUncertainJSONResponse
+}
+
+func (response GetSessionUpload502JSONResponse) VisitGetSessionUploadResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.PeerOutcomeUncertainJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(502)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetSessionUpload503JSONResponse struct{ NodeOfflineJSONResponse }
+
+func (response GetSessionUpload503JSONResponse) VisitGetSessionUploadResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.NodeOfflineJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(503)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PutSessionUploadRequestObject struct {
+	NodeId       NodeId       `json:"nodeId"`
+	Id           SessionId    `json:"id"`
+	AttachmentId AttachmentId `json:"attachmentId"`
+	Body         *multipart.Reader
+}
+
+type PutSessionUploadResponseObject interface {
+	VisitPutSessionUploadResponse(w http.ResponseWriter) error
+}
+
+type PutSessionUpload200JSONResponse AttachmentRef
+
+func (response PutSessionUpload200JSONResponse) VisitPutSessionUploadResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PutSessionUpload400JSONResponse struct{ BadRequestJSONResponse }
+
+func (response PutSessionUpload400JSONResponse) VisitPutSessionUploadResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.BadRequestJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(400)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PutSessionUpload401JSONResponse struct{ UnauthorizedJSONResponse }
+
+func (response PutSessionUpload401JSONResponse) VisitPutSessionUploadResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnauthorizedJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PutSessionUpload403JSONResponse struct{ ForbiddenJSONResponse }
+
+func (response PutSessionUpload403JSONResponse) VisitPutSessionUploadResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ForbiddenJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(403)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PutSessionUpload404JSONResponse struct{ NotFoundJSONResponse }
+
+func (response PutSessionUpload404JSONResponse) VisitPutSessionUploadResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.NotFoundJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PutSessionUpload409JSONResponse struct{ ConflictJSONResponse }
+
+func (response PutSessionUpload409JSONResponse) VisitPutSessionUploadResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ConflictJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(409)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PutSessionUpload413JSONResponse struct{ PayloadTooLargeJSONResponse }
+
+func (response PutSessionUpload413JSONResponse) VisitPutSessionUploadResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.PayloadTooLargeJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(413)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PutSessionUpload502JSONResponse struct {
+	PeerOutcomeUncertainJSONResponse
+}
+
+func (response PutSessionUpload502JSONResponse) VisitPutSessionUploadResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.PeerOutcomeUncertainJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(502)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PutSessionUpload503JSONResponse struct{ NodeOfflineJSONResponse }
+
+func (response PutSessionUpload503JSONResponse) VisitPutSessionUploadResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.NodeOfflineJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(503)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
 type InspectWorkspaceRequestObject struct {
 	NodeId NodeId    `json:"nodeId"`
 	Id     SessionId `json:"id"`
@@ -5329,6 +6150,12 @@ type StrictServerInterface interface {
 	// ListNodes List local node and known peer nodes
 	// (GET /api/nodes)
 	ListNodes(ctx context.Context, request ListNodesRequestObject) (ListNodesResponseObject, error)
+	// GetCreationReceipt Look up an accepted session creation receipt by commandId
+	// (GET /api/nodes/{nodeId}/creation-receipts/{commandId})
+	GetCreationReceipt(ctx context.Context, request GetCreationReceiptRequestObject) (GetCreationReceiptResponseObject, error)
+	// ListKnownProjects List known project paths recorded by the owning node without scanning the filesystem
+	// (GET /api/nodes/{nodeId}/known-projects)
+	ListKnownProjects(ctx context.Context, request ListKnownProjectsRequestObject) (ListKnownProjectsResponseObject, error)
 	// CreateSession Create a new task session (idempotent)
 	// (POST /api/nodes/{nodeId}/sessions)
 	CreateSession(ctx context.Context, request CreateSessionRequestObject) (CreateSessionResponseObject, error)
@@ -5350,6 +6177,9 @@ type StrictServerInterface interface {
 	// SubmitInput Submit user input to a session (send, queue, or steer)
 	// (POST /api/nodes/{nodeId}/sessions/{id}/input)
 	SubmitInput(ctx context.Context, request SubmitInputRequestObject) (SubmitInputResponseObject, error)
+	// GetInputReceipt Look up a direct-input acceptance receipt by commandId within a session
+	// (GET /api/nodes/{nodeId}/sessions/{id}/input-receipts/{commandId})
+	GetInputReceipt(ctx context.Context, request GetInputReceiptRequestObject) (GetInputReceiptResponseObject, error)
 	// DetachProject Detach a project from the session immediately in SQLite
 	// (DELETE /api/nodes/{nodeId}/sessions/{id}/projects)
 	DetachProject(ctx context.Context, request DetachProjectRequestObject) (DetachProjectResponseObject, error)
@@ -5374,6 +6204,12 @@ type StrictServerInterface interface {
 	// UploadSessionFile Upload an attachment into <sessionDir>/uploads/
 	// (POST /api/nodes/{nodeId}/sessions/{id}/uploads)
 	UploadSessionFile(ctx context.Context, request UploadSessionFileRequestObject) (UploadSessionFileResponseObject, error)
+	// GetSessionUpload Look up an authoritative attachment record by client attachmentId
+	// (GET /api/nodes/{nodeId}/sessions/{id}/uploads/{attachmentId})
+	GetSessionUpload(ctx context.Context, request GetSessionUploadRequestObject) (GetSessionUploadResponseObject, error)
+	// PutSessionUpload Idempotently upload an attachment into <sessionDir>/uploads/ under a client UUID
+	// (PUT /api/nodes/{nodeId}/sessions/{id}/uploads/{attachmentId})
+	PutSessionUpload(ctx context.Context, request PutSessionUploadRequestObject) (PutSessionUploadResponseObject, error)
 	// InspectWorkspace Inspect attached projects, branches, agent-kit state, and sandbox restart flag
 	// (GET /api/nodes/{nodeId}/sessions/{id}/workspace)
 	InspectWorkspace(ctx context.Context, request InspectWorkspaceRequestObject) (InspectWorkspaceResponseObject, error)
@@ -5438,6 +6274,59 @@ func (sh *strictHandler) ListNodes(w http.ResponseWriter, r *http.Request) {
 		sh.options.ResponseErrorHandlerFunc(w, r, err)
 	} else if validResponse, ok := response.(ListNodesResponseObject); ok {
 		if err := validResponse.VisitListNodesResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// GetCreationReceipt operation middleware
+func (sh *strictHandler) GetCreationReceipt(w http.ResponseWriter, r *http.Request, nodeId NodeId, commandId CommandId) {
+	var request GetCreationReceiptRequestObject
+
+	request.NodeId = nodeId
+	request.CommandId = commandId
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.GetCreationReceipt(ctx, request.(GetCreationReceiptRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "GetCreationReceipt")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(GetCreationReceiptResponseObject); ok {
+		if err := validResponse.VisitGetCreationReceiptResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// ListKnownProjects operation middleware
+func (sh *strictHandler) ListKnownProjects(w http.ResponseWriter, r *http.Request, nodeId NodeId) {
+	var request ListKnownProjectsRequestObject
+
+	request.NodeId = nodeId
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.ListKnownProjects(ctx, request.(ListKnownProjectsRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "ListKnownProjects")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(ListKnownProjectsResponseObject); ok {
+		if err := validResponse.VisitListKnownProjectsResponse(w); err != nil {
 			sh.options.ResponseErrorHandlerFunc(w, r, err)
 		}
 	} else if response != nil {
@@ -5660,6 +6549,34 @@ func (sh *strictHandler) SubmitInput(w http.ResponseWriter, r *http.Request, nod
 		sh.options.ResponseErrorHandlerFunc(w, r, err)
 	} else if validResponse, ok := response.(SubmitInputResponseObject); ok {
 		if err := validResponse.VisitSubmitInputResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// GetInputReceipt operation middleware
+func (sh *strictHandler) GetInputReceipt(w http.ResponseWriter, r *http.Request, nodeId NodeId, id SessionId, commandId CommandId) {
+	var request GetInputReceiptRequestObject
+
+	request.NodeId = nodeId
+	request.Id = id
+	request.CommandId = commandId
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.GetInputReceipt(ctx, request.(GetInputReceiptRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "GetInputReceipt")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(GetInputReceiptResponseObject); ok {
+		if err := validResponse.VisitGetInputReceiptResponse(w); err != nil {
 			sh.options.ResponseErrorHandlerFunc(w, r, err)
 		}
 	} else if response != nil {
@@ -5900,6 +6817,69 @@ func (sh *strictHandler) UploadSessionFile(w http.ResponseWriter, r *http.Reques
 		sh.options.ResponseErrorHandlerFunc(w, r, err)
 	} else if validResponse, ok := response.(UploadSessionFileResponseObject); ok {
 		if err := validResponse.VisitUploadSessionFileResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// GetSessionUpload operation middleware
+func (sh *strictHandler) GetSessionUpload(w http.ResponseWriter, r *http.Request, nodeId NodeId, id SessionId, attachmentId AttachmentId) {
+	var request GetSessionUploadRequestObject
+
+	request.NodeId = nodeId
+	request.Id = id
+	request.AttachmentId = attachmentId
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.GetSessionUpload(ctx, request.(GetSessionUploadRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "GetSessionUpload")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(GetSessionUploadResponseObject); ok {
+		if err := validResponse.VisitGetSessionUploadResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// PutSessionUpload operation middleware
+func (sh *strictHandler) PutSessionUpload(w http.ResponseWriter, r *http.Request, nodeId NodeId, id SessionId, attachmentId AttachmentId) {
+	var request PutSessionUploadRequestObject
+
+	request.NodeId = nodeId
+	request.Id = id
+	request.AttachmentId = attachmentId
+
+	if reader, err := r.MultipartReader(); err != nil {
+		sh.options.RequestErrorHandlerFunc(w, r, fmt.Errorf("can't decode multipart body: %w", err))
+		return
+	} else {
+		request.Body = reader
+	}
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.PutSessionUpload(ctx, request.(PutSessionUploadRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "PutSessionUpload")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(PutSessionUploadResponseObject); ok {
+		if err := validResponse.VisitPutSessionUploadResponse(w); err != nil {
 			sh.options.ResponseErrorHandlerFunc(w, r, err)
 		}
 	} else if response != nil {

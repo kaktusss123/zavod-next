@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"time"
 
@@ -154,6 +155,16 @@ func (s *localResponder) dispatchRPC(ctx context.Context, method string, raw jso
 	case MethodNodeInfo:
 		return eng.NodeInfo(ctx)
 
+	case MethodListProjectPaths:
+		paths, err := eng.ListProjectPaths(ctx)
+		if err != nil {
+			return nil, err
+		}
+		if paths == nil {
+			paths = []string{}
+		}
+		return knownProjectsResp{Paths: paths}, nil
+
 	case MethodShellSnapshot:
 		sub, err := eng.SubscribeShell(ctx)
 		if err != nil {
@@ -169,6 +180,17 @@ func (s *localResponder) dispatchRPC(ctx context.Context, method string, raw jso
 			return nil, fmt.Errorf("%w: %w", domain.ErrBadRequest, err)
 		}
 		return eng.CreateSession(ctx, cmd)
+
+	case MethodLookupCreateReceipt:
+		var req createReceiptReq
+		if err := json.Unmarshal(raw, &req); err != nil {
+			return nil, fmt.Errorf("%w: %w", domain.ErrBadRequest, err)
+		}
+		sessionID, err := eng.LookupCreateReceipt(ctx, req.CommandID)
+		if err != nil {
+			return nil, err
+		}
+		return createReceiptResp{SessionID: sessionID}, nil
 
 	case MethodPatchSession:
 		var cmd domain.PatchSessionCmd
@@ -201,6 +223,13 @@ func (s *localResponder) dispatchRPC(ctx context.Context, method string, raw jso
 			return nil, fmt.Errorf("%w: %w", domain.ErrBadRequest, err)
 		}
 		return eng.SubmitInput(ctx, cmd)
+
+	case MethodLookupInputReceipt:
+		var req inputReceiptReq
+		if err := json.Unmarshal(raw, &req); err != nil {
+			return nil, fmt.Errorf("%w: %w", domain.ErrBadRequest, err)
+		}
+		return eng.LookupInputReceipt(ctx, req.SessionID, req.CommandID)
 
 	case MethodUpdateQueuedMessage:
 		var req updateQueuedReq
@@ -279,7 +308,7 @@ func (s *localResponder) dispatchRPC(ctx context.Context, method string, raw jso
 		}
 		return eng.ReadFile(ctx, req.SessionID, req.ReqPath)
 
-	case MethodSaveUpload:
+	case MethodSaveUpload, MethodPutUpload:
 		var req saveUploadReq
 		if err := json.Unmarshal(raw, &req); err != nil {
 			return nil, fmt.Errorf("%w: %w", domain.ErrBadRequest, err)
@@ -287,7 +316,23 @@ func (s *localResponder) dispatchRPC(ctx context.Context, method string, raw jso
 		if uploadData != nil {
 			req.Data = uploadData
 		}
+		if method == MethodPutUpload {
+			if strings.TrimSpace(req.AttachmentID) == "" {
+				return nil, fmt.Errorf("%w: attachmentId is required", domain.ErrBadRequest)
+			}
+			return eng.PutUpload(ctx, req.SessionID, req.AttachmentID, req.Filename, req.MimeType, bytes.NewReader(req.Data))
+		}
+		if strings.TrimSpace(req.AttachmentID) != "" {
+			return nil, fmt.Errorf("%w: attachmentId is not allowed for %s", domain.ErrBadRequest, MethodSaveUpload)
+		}
 		return eng.SaveUpload(ctx, req.SessionID, req.Filename, req.MimeType, bytes.NewReader(req.Data))
+
+	case MethodGetUpload:
+		var req getUploadReq
+		if err := json.Unmarshal(raw, &req); err != nil {
+			return nil, fmt.Errorf("%w: %w", domain.ErrBadRequest, err)
+		}
+		return eng.GetUpload(ctx, req.SessionID, req.AttachmentID)
 
 	default:
 		return nil, fmt.Errorf("%w: unknown peer method %q", domain.ErrBadRequest, method)

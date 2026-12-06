@@ -14,10 +14,13 @@ import (
 // PeerRouter is the narrow peer RPC router consumed by the HTTP REST adapter.
 type PeerRouter interface {
 	ListPeerNodes(ctx context.Context) ([]domain.NodeInfo, error)
+	ListProjectPaths(ctx context.Context, nodeID string) ([]string, error)
 	CreateSession(ctx context.Context, nodeID string, cmd domain.CreateSessionCmd) (domain.CreateSessionResult, error)
+	LookupCreateReceipt(ctx context.Context, nodeID, commandID string) (string, error)
 	PatchSession(ctx context.Context, nodeID string, cmd domain.PatchSessionCmd) (domain.Session, error)
 	DeleteSession(ctx context.Context, nodeID, sessionID string) error
 	SubmitInput(ctx context.Context, nodeID string, cmd domain.SubmitInputCmd) (domain.SubmitInputResult, error)
+	LookupInputReceipt(ctx context.Context, nodeID, sessionID, commandID string) (domain.InputReceipt, error)
 	UpdateQueuedMessage(ctx context.Context, nodeID, sessionID, msgID, text string) (domain.QueuedMessage, error)
 	DeleteQueuedMessage(ctx context.Context, nodeID, sessionID, msgID string) error
 	ResumeQueue(ctx context.Context, nodeID, sessionID string) error
@@ -30,6 +33,8 @@ type PeerRouter interface {
 	LocalDiff(ctx context.Context, nodeID, sessionID string, opts domain.DiffOpts) (domain.WorkspaceDiff, error)
 	ReadFile(ctx context.Context, nodeID, sessionID, reqPath string) (domain.FileContent, error)
 	SaveUpload(ctx context.Context, nodeID, sessionID, filename, mimeType string, content io.Reader) (domain.AttachmentRef, error)
+	PutUpload(ctx context.Context, nodeID, sessionID, attachmentID, filename, mimeType string, content io.Reader) (domain.AttachmentRef, error)
+	GetUpload(ctx context.Context, nodeID, sessionID, attachmentID string) (domain.AttachmentRef, error)
 }
 
 // ServerConfig configures the OpenAPI StrictServerInterface implementation.

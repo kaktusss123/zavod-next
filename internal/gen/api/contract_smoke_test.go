@@ -25,6 +25,14 @@ func (s *stubTransportServer) ListNodes(context.Context, api.ListNodesRequestObj
 	return api.ListNodes200JSONResponse{LocalNodeId: "local", Nodes: []api.NodeInfo{}}, nil
 }
 
+func (s *stubTransportServer) ListKnownProjects(context.Context, api.ListKnownProjectsRequestObject) (api.ListKnownProjectsResponseObject, error) {
+	return api.ListKnownProjects200JSONResponse{Paths: []string{}}, nil
+}
+
+func (s *stubTransportServer) GetCreationReceipt(context.Context, api.GetCreationReceiptRequestObject) (api.GetCreationReceiptResponseObject, error) {
+	return api.GetCreationReceipt200JSONResponse{SessionId: "s-1"}, nil
+}
+
 func (s *stubTransportServer) CreateSession(context.Context, api.CreateSessionRequestObject) (api.CreateSessionResponseObject, error) {
 	return api.CreateSession201JSONResponse{CommandId: "cmd-1", Created: true}, nil
 }
@@ -61,6 +69,14 @@ func (s *stubTransportServer) SubmitInput(ctx context.Context, req api.SubmitInp
 	}, nil
 }
 
+func (s *stubTransportServer) GetInputReceipt(context.Context, api.GetInputReceiptRequestObject) (api.GetInputReceiptResponseObject, error) {
+	return api.GetInputReceipt200JSONResponse{
+		SessionId:         "s-1",
+		DeliveryAttemptId: "att-1",
+		DeliveryState:     api.DeliveryStateDelivered,
+	}, nil
+}
+
 func (s *stubTransportServer) DetachProject(context.Context, api.DetachProjectRequestObject) (api.DetachProjectResponseObject, error) {
 	return api.DetachProject200JSONResponse{}, nil
 }
@@ -91,6 +107,14 @@ func (s *stubTransportServer) RestartSession(context.Context, api.RestartSession
 
 func (s *stubTransportServer) UploadSessionFile(context.Context, api.UploadSessionFileRequestObject) (api.UploadSessionFileResponseObject, error) {
 	return api.UploadSessionFile201JSONResponse{}, nil
+}
+
+func (s *stubTransportServer) GetSessionUpload(context.Context, api.GetSessionUploadRequestObject) (api.GetSessionUploadResponseObject, error) {
+	return api.GetSessionUpload200JSONResponse{}, nil
+}
+
+func (s *stubTransportServer) PutSessionUpload(context.Context, api.PutSessionUploadRequestObject) (api.PutSessionUploadResponseObject, error) {
+	return api.PutSessionUpload200JSONResponse{}, nil
 }
 
 func (s *stubTransportServer) InspectWorkspace(context.Context, api.InspectWorkspaceRequestObject) (api.InspectWorkspaceResponseObject, error) {

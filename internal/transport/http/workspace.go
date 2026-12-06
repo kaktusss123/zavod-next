@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"mime/multipart"
 	"strings"
 
 	"github.com/kaktusss123/zavod-next/internal/domain"
@@ -167,34 +168,33 @@ func (s *Server) ReadSessionFile(ctx context.Context, req api.ReadSessionFileReq
 	return api.ReadSessionFile200JSONResponse(convert.FileContentToAPI(fc)), nil
 }
 
-func (s *Server) UploadSessionFile(ctx context.Context, req api.UploadSessionFileRequestObject) (api.UploadSessionFileResponseObject, error) {
-	if req.Body == nil {
-		return nil, fmt.Errorf("%w: multipart body is required", domain.ErrBadRequest)
-	}
+type uploadedFile struct {
+	filename string
+	mimeType string
+	data     []byte
+}
 
-	var (
-		filename string
-		mimeType string
-		data     []byte
-		found    bool
-	)
+func (s *Server) readMultipartUpload(body *multipart.Reader) (uploadedFile, error) {
+	if body == nil {
+		return uploadedFile{}, fmt.Errorf("%w: multipart body is required", domain.ErrBadRequest)
+	}
 	for {
-		part, err := req.Body.NextPart()
+		part, err := body.NextPart()
 		if errors.Is(err, io.EOF) {
 			break
 		}
 		if err != nil {
-			return nil, fmt.Errorf("%w: read multipart part: %w", domain.ErrBadRequest, err)
+			return uploadedFile{}, fmt.Errorf("%w: read multipart part: %w", domain.ErrBadRequest, err)
 		}
 		if part.FormName() != "file" && part.FileName() == "" {
 			_ = part.Close()
 			continue
 		}
-		filename = part.FileName()
+		filename := part.FileName()
 		if filename == "" {
 			filename = "upload.bin"
 		}
-		mimeType = part.Header.Get("Content-Type")
+		mimeType := part.Header.Get("Content-Type")
 		if mimeType == "" {
 			mimeType = "application/octet-stream"
 		}
@@ -202,17 +202,24 @@ func (s *Server) UploadSessionFile(ctx context.Context, req api.UploadSessionFil
 		buf, readErr := io.ReadAll(limited)
 		_ = part.Close()
 		if readErr != nil {
-			return nil, fmt.Errorf("%w: read upload file: %w", domain.ErrBadRequest, readErr)
+			return uploadedFile{}, fmt.Errorf("%w: read upload file: %w", domain.ErrBadRequest, readErr)
 		}
 		if int64(len(buf)) > s.maxUploadBytes {
-			return nil, domain.ErrPayloadTooLarge
+			return uploadedFile{}, domain.ErrPayloadTooLarge
 		}
-		data = buf
-		found = true
-		break
+		return uploadedFile{
+			filename: filename,
+			mimeType: mimeType,
+			data:     buf,
+		}, nil
 	}
-	if !found {
-		return nil, fmt.Errorf("%w: multipart field 'file' is required", domain.ErrBadRequest)
+	return uploadedFile{}, fmt.Errorf("%w: multipart field 'file' is required", domain.ErrBadRequest)
+}
+
+func (s *Server) UploadSessionFile(ctx context.Context, req api.UploadSessionFileRequestObject) (api.UploadSessionFileResponseObject, error) {
+	file, err := s.readMultipartUpload(req.Body)
+	if err != nil {
+		return nil, err
 	}
 
 	isLocal, err := s.isLocalNode(ctx, req.NodeId)
@@ -222,16 +229,78 @@ func (s *Server) UploadSessionFile(ctx context.Context, req api.UploadSessionFil
 
 	var att domain.AttachmentRef
 	if isLocal {
-		att, err = s.engine.SaveUpload(ctx, req.Id, filename, mimeType, bytes.NewReader(data))
+		att, err = s.engine.SaveUpload(ctx, req.Id, file.filename, file.mimeType, bytes.NewReader(file.data))
 	} else {
 		peers, pErr := s.requirePeers()
 		if pErr != nil {
 			return nil, pErr
 		}
-		att, err = peers.SaveUpload(ctx, req.NodeId, req.Id, filename, mimeType, bytes.NewReader(data))
+		att, err = peers.SaveUpload(ctx, req.NodeId, req.Id, file.filename, file.mimeType, bytes.NewReader(file.data))
 	}
 	if err != nil {
 		return nil, err
 	}
 	return api.UploadSessionFile201JSONResponse(convert.AttachmentRefToAPI(att)), nil
+}
+
+func (s *Server) GetSessionUpload(ctx context.Context, req api.GetSessionUploadRequestObject) (api.GetSessionUploadResponseObject, error) {
+	if strings.TrimSpace(req.Id) == "" || strings.TrimSpace(req.AttachmentId) == "" {
+		return nil, fmt.Errorf("%w: sessionId and attachmentId are required", domain.ErrBadRequest)
+	}
+	isLocal, err := s.isLocalNode(ctx, req.NodeId)
+	if err != nil {
+		return nil, err
+	}
+
+	var att domain.AttachmentRef
+	if isLocal {
+		att, err = s.engine.GetUpload(ctx, req.Id, req.AttachmentId)
+	} else {
+		peers, pErr := s.requirePeers()
+		if pErr != nil {
+			return nil, pErr
+		}
+		att, err = peers.GetUpload(ctx, req.NodeId, req.Id, req.AttachmentId)
+	}
+	if err != nil {
+		return nil, err
+	}
+	if err := att.ValidateUploadRef(req.AttachmentId, nil); err != nil {
+		return nil, invalidReceiptError(isLocal, err.Error())
+	}
+	return api.GetSessionUpload200JSONResponse(convert.AttachmentRefToAPI(att)), nil
+}
+
+func (s *Server) PutSessionUpload(ctx context.Context, req api.PutSessionUploadRequestObject) (api.PutSessionUploadResponseObject, error) {
+	if strings.TrimSpace(req.Id) == "" || strings.TrimSpace(req.AttachmentId) == "" {
+		return nil, fmt.Errorf("%w: sessionId and attachmentId are required", domain.ErrBadRequest)
+	}
+	file, err := s.readMultipartUpload(req.Body)
+	if err != nil {
+		return nil, err
+	}
+
+	isLocal, err := s.isLocalNode(ctx, req.NodeId)
+	if err != nil {
+		return nil, err
+	}
+
+	var att domain.AttachmentRef
+	if isLocal {
+		att, err = s.engine.PutUpload(ctx, req.Id, req.AttachmentId, file.filename, file.mimeType, bytes.NewReader(file.data))
+	} else {
+		peers, pErr := s.requirePeers()
+		if pErr != nil {
+			return nil, pErr
+		}
+		att, err = peers.PutUpload(ctx, req.NodeId, req.Id, req.AttachmentId, file.filename, file.mimeType, bytes.NewReader(file.data))
+	}
+	if err != nil {
+		return nil, err
+	}
+	size := int64(len(file.data))
+	if err := att.ValidateUploadRef(req.AttachmentId, &size); err != nil {
+		return nil, invalidReceiptError(isLocal, err.Error())
+	}
+	return api.PutSessionUpload200JSONResponse(convert.AttachmentRefToAPI(att)), nil
 }

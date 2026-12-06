@@ -2,6 +2,8 @@ package domain
 
 import (
 	"encoding/json"
+	"fmt"
+	"path"
 	"strings"
 	"time"
 )
@@ -48,6 +50,16 @@ const (
 	DeliveryStateNotSent     DeliveryState = "not_sent"
 	DeliveryStateUncertain   DeliveryState = "uncertain"
 )
+
+// Valid reports whether s is a known delivery state value.
+func (s DeliveryState) Valid() bool {
+	switch s {
+	case DeliveryStateDispatching, DeliveryStateDelivered, DeliveryStateNotSent, DeliveryStateUncertain:
+		return true
+	default:
+		return false
+	}
+}
 
 const (
 	DeliveryErrorAttachmentVerificationFailed = "attachment_verification_failed"
@@ -165,13 +177,14 @@ type NodeActivity struct {
 }
 
 type NodeInfo struct {
-	NodeID       string
-	Name         string
-	Role         NodeRole
-	State        NodeState
-	NodeEpoch    string
-	LastSeenAt   *time.Time
-	Capabilities []Capabilities
+	NodeID                    string
+	Name                      string
+	Role                      NodeRole
+	State                     NodeState
+	NodeEpoch                 string
+	LastSeenAt                *time.Time
+	SupportsFirstSendRecovery bool `json:",omitempty"`
+	Capabilities              []Capabilities
 }
 
 type Session struct {
@@ -261,6 +274,30 @@ type AttachmentRef struct {
 
 func (a AttachmentRef) IsImage() bool {
 	return strings.HasPrefix(strings.ToLower(strings.TrimSpace(a.MimeType)), "image/")
+}
+
+// ValidateUploadRef checks that an upload reference returned by GET/PUT matches
+// expectedID, has a safe non-empty name and uploads/<id>-<name> relative path,
+// a valid size (equal to *expectedSize when provided), and a non-zero timestamp.
+func (a AttachmentRef) ValidateUploadRef(expectedID string, expectedSize *int64) error {
+	if expectedID == "" || a.ID != expectedID || strings.ContainsAny(a.ID, `/\`) || strings.ContainsRune(a.ID, '\x00') || strings.Contains(a.ID, "..") {
+		return fmt.Errorf("invalid attachment id")
+	}
+	if a.Name == "" || strings.TrimSpace(a.Name) != a.Name || a.Name == "." || a.Name == ".." ||
+		strings.ContainsAny(a.Name, `/\`) || strings.ContainsRune(a.Name, '\x00') || strings.Contains(a.Name, "..") {
+		return fmt.Errorf("invalid attachment name")
+	}
+	wantPath := "uploads/" + a.ID + "-" + a.Name
+	if a.RelativePath != wantPath || path.Clean(a.RelativePath) != a.RelativePath {
+		return fmt.Errorf("invalid attachment relativePath")
+	}
+	if a.SizeBytes < 0 || (expectedSize != nil && a.SizeBytes != *expectedSize) {
+		return fmt.Errorf("invalid attachment size")
+	}
+	if a.CreatedAt.IsZero() {
+		return fmt.Errorf("missing attachment createdAt")
+	}
+	return nil
 }
 
 type QueuedMessage struct {

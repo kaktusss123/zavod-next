@@ -108,10 +108,13 @@ type SessionSubscription interface {
 type EngineService interface {
 	NodeInfo(ctx context.Context) (NodeInfo, error)
 	NodeActivity(ctx context.Context) (NodeActivity, error)
+	ListProjectPaths(ctx context.Context) ([]string, error)
 	CreateSession(ctx context.Context, cmd CreateSessionCmd) (CreateSessionResult, error)
+	LookupCreateReceipt(ctx context.Context, commandID string) (string, error)
 	PatchSession(ctx context.Context, cmd PatchSessionCmd) (Session, error)
 	DeleteSession(ctx context.Context, sessionID string) error
 	SubmitInput(ctx context.Context, cmd SubmitInputCmd) (SubmitInputResult, error)
+	LookupInputReceipt(ctx context.Context, sessionID, commandID string) (InputReceipt, error)
 	UpdateQueuedMessage(ctx context.Context, sessionID, msgID, text string) (QueuedMessage, error)
 	DeleteQueuedMessage(ctx context.Context, sessionID, msgID string) error
 	ResumeQueue(ctx context.Context, sessionID string) error
@@ -124,6 +127,8 @@ type EngineService interface {
 	LocalDiff(ctx context.Context, sessionID string, opts DiffOpts) (WorkspaceDiff, error)
 	ReadFile(ctx context.Context, sessionID, reqPath string) (FileContent, error)
 	SaveUpload(ctx context.Context, sessionID, filename, mimeType string, content io.Reader) (AttachmentRef, error)
+	PutUpload(ctx context.Context, sessionID, attachmentID, filename, mimeType string, content io.Reader) (AttachmentRef, error)
+	GetUpload(ctx context.Context, sessionID, attachmentID string) (AttachmentRef, error)
 
 	SubscribeShell(ctx context.Context) (ShellSubscription, error)
 	SubscribeSession(ctx context.Context, sessionID string, afterEpoch string, afterSeq int64) (SessionSubscription, error)

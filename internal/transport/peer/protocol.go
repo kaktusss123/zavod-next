@@ -36,12 +36,15 @@ const (
 // RPC method names proxied from Hub to remote Node EngineService.
 const (
 	MethodNodeInfo            = "node_info"
+	MethodListProjectPaths    = "list_project_paths"
 	MethodShellSnapshot       = "shell_snapshot"
 	MethodCreateSession       = "create_session"
+	MethodLookupCreateReceipt = "lookup_create_receipt"
 	MethodPatchSession        = "patch_session"
 	MethodGuardedArchive      = "guarded_archive"
 	MethodDeleteSession       = "delete_session"
 	MethodSubmitInput         = "submit_input"
+	MethodLookupInputReceipt  = "lookup_input_receipt"
 	MethodUpdateQueuedMessage = "update_queued_message"
 	MethodDeleteQueuedMessage = "delete_queued_message"
 	MethodResumeQueue         = "resume_queue"
@@ -54,6 +57,8 @@ const (
 	MethodLocalDiff           = "local_diff"
 	MethodReadFile            = "read_file"
 	MethodSaveUpload          = "save_upload"
+	MethodGetUpload           = "get_upload"
+	MethodPutUpload           = "put_upload"
 )
 
 // Envelope is the JSON frame exchanged over the peer WebSocket tunnel.
@@ -128,10 +133,39 @@ type readFileReq struct {
 }
 
 type saveUploadReq struct {
+	SessionID    string `json:"sessionId"`
+	AttachmentID string `json:"attachmentId,omitempty"`
+	Filename     string `json:"filename"`
+	MimeType     string `json:"mimeType"`
+	Data         []byte `json:"data,omitempty"`
+}
+
+type knownProjectsResp struct {
+	Paths []string `json:"paths"`
+}
+
+type createReceiptReq struct {
+	CommandID string `json:"commandId"`
+}
+
+type createReceiptResp struct {
 	SessionID string `json:"sessionId"`
-	Filename  string `json:"filename"`
-	MimeType  string `json:"mimeType"`
-	Data      []byte `json:"data,omitempty"`
+}
+
+type inputReceiptReq struct {
+	SessionID string `json:"sessionId"`
+	CommandID string `json:"commandId"`
+}
+
+type getUploadReq struct {
+	SessionID    string `json:"sessionId"`
+	AttachmentID string `json:"attachmentId"`
+}
+
+func isBinaryUploadRPC(header binaryHeader) bool {
+	return header.Type == FrameRPCRequest &&
+		(header.Method == MethodSaveUpload || header.Method == MethodPutUpload) &&
+		header.Total == 0 && header.Offset == 0
 }
 
 // A negotiated binary message is a JSON header, a newline, and raw bytes.

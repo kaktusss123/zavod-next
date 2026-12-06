@@ -234,25 +234,57 @@ func (h *Hub) SaveUpload(ctx context.Context, nodeID, sessionID, filename, mimeT
 	if _, ok := h.getPeer(nodeID); !ok {
 		return domain.AttachmentRef{}, domain.ErrNodeOffline
 	}
-	limited := io.LimitReader(content, h.maxUploadBytes+1)
-	data, err := io.ReadAll(limited)
+	data, err := h.readBoundedUpload(content)
 	if err != nil {
-		return domain.AttachmentRef{}, fmt.Errorf("%w: read upload: %w", domain.ErrBadRequest, err)
-	}
-	if int64(len(data)) > h.maxUploadBytes {
-		return domain.AttachmentRef{}, domain.ErrPayloadTooLarge
+		return domain.AttachmentRef{}, err
 	}
 	pc, ok := h.getPeer(nodeID)
 	if !ok {
 		return domain.AttachmentRef{}, domain.ErrNodeOffline
 	}
-	var res domain.AttachmentRef
 	req := saveUploadReq{SessionID: sessionID, Filename: filename, MimeType: mimeType}
-	if !pc.binaryFrames {
-		req.Data = data
-		data = nil
+	return h.sendUploadRPC(ctx, pc, MethodSaveUpload, req, data, false)
+}
+
+func (h *Hub) readBoundedUpload(content io.Reader) ([]byte, error) {
+	if content == nil {
+		return nil, fmt.Errorf("%w: upload content is required", domain.ErrBadRequest)
 	}
-	err = h.callRPCOnPeer(ctx, pc, MethodSaveUpload, req, data, &res)
+	limited := io.LimitReader(content, h.maxUploadBytes+1)
+	data, err := io.ReadAll(limited)
+	if err != nil {
+		return nil, fmt.Errorf("%w: read upload: %w", domain.ErrBadRequest, err)
+	}
+	if int64(len(data)) > h.maxUploadBytes {
+		return nil, domain.ErrPayloadTooLarge
+	}
+	return data, nil
+}
+
+func (h *Hub) sendUploadRPC(
+	ctx context.Context,
+	pc *peerConn,
+	method string,
+	req saveUploadReq,
+	data []byte,
+	strict bool,
+) (domain.AttachmentRef, error) {
+	var uploadData []byte
+	if pc.binaryFrames {
+		uploadData = data
+		if uploadData == nil {
+			uploadData = []byte{}
+		}
+	} else {
+		req.Data = data
+	}
+	var res domain.AttachmentRef
+	var err error
+	if strict {
+		err = h.callStrictRPCOnPeer(ctx, pc, method, req, uploadData, &res)
+	} else {
+		err = h.callRPCOnPeer(ctx, pc, method, req, uploadData, &res)
+	}
 	return res, err
 }
 
@@ -280,15 +312,28 @@ func (h *Hub) callRPC(ctx context.Context, nodeID, method string, reqPayload any
 }
 
 func (h *Hub) callRPCOnPeer(ctx context.Context, pc *peerConn, method string, reqPayload any, uploadData []byte, respOut any) error {
+	payload, err := h.callRPCRaw(ctx, pc, method, reqPayload, uploadData)
+	if err != nil {
+		return err
+	}
+	if respOut != nil && len(payload) > 0 {
+		if err := json.Unmarshal(payload, respOut); err != nil {
+			return fmt.Errorf("decode rpc response %s: %w", method, err)
+		}
+	}
+	return nil
+}
+
+func (h *Hub) callRPCRaw(ctx context.Context, pc *peerConn, method string, reqPayload any, uploadData []byte) (json.RawMessage, error) {
 	rawReq, err := marshalPayload(reqPayload)
 	if err != nil {
-		return fmt.Errorf("%w: marshal rpc request: %w", domain.ErrBadRequest, err)
+		return nil, fmt.Errorf("%w: marshal rpc request: %w", domain.ErrBadRequest, err)
 	}
 
 	reqID := uuid.NewString()
 	respCh := make(chan rpcResult, 1)
 	if !pc.registerPendingRPC(reqID, respCh) {
-		return domain.ErrNodeOffline
+		return nil, domain.ErrNodeOffline
 	}
 
 	env := Envelope{Type: FrameRPCRequest, ID: reqID, Method: method, Payload: rawReq}
@@ -297,11 +342,11 @@ func (h *Hub) callRPCOnPeer(ctx context.Context, pc *peerConn, method string, re
 		pc.removePendingRPC(reqID)
 		if !sent {
 			if errors.Is(writeErr, domain.ErrPayloadTooLarge) {
-				return writeErr
+				return nil, writeErr
 			}
-			return domain.ErrNodeOffline
+			return nil, domain.ErrNodeOffline
 		}
-		return domain.ErrPeerUncertain
+		return nil, domain.ErrPeerUncertain
 	}
 
 	waitCtx, cancel := context.WithTimeout(ctx, h.rpcTimeout)
@@ -310,20 +355,15 @@ func (h *Hub) callRPCOnPeer(ctx context.Context, pc *peerConn, method string, re
 	select {
 	case res := <-respCh:
 		if res.disconnected {
-			return domain.ErrPeerUncertain
+			return nil, domain.ErrPeerUncertain
 		}
 		if res.err != nil {
-			return res.err
+			return nil, res.err
 		}
-		if respOut != nil && len(res.payload) > 0 {
-			if err := json.Unmarshal(res.payload, respOut); err != nil {
-				return fmt.Errorf("decode rpc response %s: %w", method, err)
-			}
-		}
-		return nil
+		return res.payload, nil
 	case <-waitCtx.Done():
 		pc.removePendingRPC(reqID)
-		return domain.ErrPeerUncertain
+		return nil, domain.ErrPeerUncertain
 	}
 }
 

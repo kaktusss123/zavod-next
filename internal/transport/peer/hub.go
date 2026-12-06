@@ -244,6 +244,7 @@ func (h *Hub) ListPeerNodes(ctx context.Context) ([]domain.NodeInfo, error) {
 		}
 		if prev, ok := cached[p.PeerID]; ok {
 			info.NodeEpoch = prev.NodeEpoch
+			info.SupportsFirstSendRecovery = prev.SupportsFirstSendRecovery
 			if len(prev.Capabilities) > 0 {
 				info.Capabilities = prev.Capabilities
 			}
@@ -288,6 +289,9 @@ func (h *Hub) ListPeerNodes(ctx context.Context) ([]domain.NodeInfo, error) {
 				}
 				if len(prev.Capabilities) > 0 && len(info.Capabilities) == 0 {
 					info.Capabilities = prev.Capabilities
+				}
+				if prev.SupportsFirstSendRecovery {
+					info.SupportsFirstSendRecovery = true
 				}
 			}
 			if info.Role == "" {

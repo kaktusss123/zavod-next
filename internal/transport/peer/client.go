@@ -388,7 +388,7 @@ func (c *Client) connectAndServe(ctx context.Context) error {
 				continue
 			}
 			header, data, err := decodeBinaryFrame(raw)
-			if err != nil || header.Type != FrameRPCRequest || header.Method != MethodSaveUpload || header.Total != 0 || header.Offset != 0 {
+			if err != nil || !isBinaryUploadRPC(header) {
 				continue
 			}
 			responder.handleBinaryRPC(connCtx, header.Envelope, data, &wg)
