@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { NodeInfo, Session, SessionSummary, Stream } from "../../gen/client.js";
 import { validateGuardedArchiveResponse } from "../archiveDecision.js";
+import { groupArchiveByDay } from "../archiveList.js";
 import {
   getArchiveBlockReason,
   getArchiveWarningInfo,
@@ -16,7 +17,6 @@ import {
   formatSyncAge,
   formatTooltipProjects,
   getNodeSummaryFreshness,
-  groupArchiveByDay,
   sessionAddressKey,
 } from "../sessionList.js";
 

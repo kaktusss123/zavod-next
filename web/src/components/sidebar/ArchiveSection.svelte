@@ -13,8 +13,8 @@
   import {
     filterArchiveItems,
     groupArchiveByDay,
-    sessionAddressKey,
-  } from "../../lib/sessionList.js";
+  } from "../../lib/archiveList.js";
+  import { sessionAddressKey } from "../../lib/sessionList.js";
   import {
     ARCHIVE_PAGE_SIZE,
     type ArchiveStore,

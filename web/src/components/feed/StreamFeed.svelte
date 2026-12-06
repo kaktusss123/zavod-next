@@ -127,7 +127,7 @@
     const unregister = untrack(() =>
       store.registerCapture(() => {
         controller.captureSnapshot(store, addr);
-      }),
+      }, addr),
     );
 
     return () => {

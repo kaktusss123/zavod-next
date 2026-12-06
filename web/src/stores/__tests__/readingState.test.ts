@@ -1,7 +1,10 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import type { SessionSummary } from "../../gen/client.js";
+import type { ZavodApi } from "../../lib/api.js";
 import { computeTextFingerprint } from "../../lib/feedReadingAnchor.js";
 import { SessionNavigationController } from "../../lib/sessionNavigation.js";
 import { formatSessionHash } from "../../lib/sessionRoute.js";
+import { createAppStores } from "../app.svelte.js";
 import {
   ReadingStateStore,
   type ReadingSnapshot,
@@ -45,7 +48,15 @@ describe("ReadingStateStore", () => {
     const addrSub = { nodeId: "node-a", sessionId: "shared-id", streamId: "stream-sub-1" };
 
     store.saveSnapshot(addrA, makeSnapshot({ nodeEpoch: "epoch-a" }));
-    store.saveSnapshot(addrB, makeSnapshot({ followBottom: true, anchor: null, nodeEpoch: "epoch-b" }));
+    store.saveSnapshot(
+      addrB,
+      makeSnapshot({
+        followBottom: true,
+        anchor: null,
+        focus: { kind: "feed" },
+        nodeEpoch: "epoch-b",
+      }),
+    );
     store.saveSnapshot(addrSub, makeSnapshot({ nodeEpoch: "epoch-a" }));
 
     store.toggleGroup(addrA, "grp-1");
@@ -119,6 +130,225 @@ describe("ReadingStateStore", () => {
         streamId: "stream-root",
       })?.capturedAt,
     ).toBe(320);
+  });
+
+  it("does not retain default follow-bottom snapshots without anchor, selection, or focus across many addresses and revisits", () => {
+    const store = new ReadingStateStore();
+
+    for (let i = 1; i <= 150; i += 1) {
+      store.saveSnapshot(
+        { nodeId: "node-a", sessionId: `sess-${i}`, streamId: "stream-root" },
+        makeSnapshot({
+          followBottom: true,
+          anchor: null,
+          selection: null,
+          focus: null,
+          capturedAt: i,
+        }),
+      );
+    }
+    expect(store.snapshotCount).toBe(0);
+
+    // Returning to bottom edge after an earlier scrolled-up visit removes the old snapshot
+    // while leaving explicit X-Ray disclosures intact.
+    const addr = { nodeId: "node-a", sessionId: "sess-1", streamId: "stream-root" };
+    store.saveSnapshot(addr, makeSnapshot());
+    store.toggleGroup(addr, "grp-1");
+    expect(store.snapshotCount).toBe(1);
+
+    store.saveSnapshot(
+      addr,
+      makeSnapshot({
+        followBottom: true,
+        anchor: null,
+        selection: null,
+        focus: null,
+      }),
+    );
+    expect(store.getSnapshot(addr)).toBeUndefined();
+    expect(store.snapshotCount).toBe(0);
+    expect(store.isGroupExpanded(addr, "grp-1")).toBe(true);
+  });
+
+  it("clears multiple sessions in one batch and blocks recapture after proven removal", () => {
+    const store = new ReadingStateStore();
+    const addr1 = { nodeId: "node-a", sessionId: "sess-1", streamId: "stream-root" };
+    const addr2 = { nodeId: "node-a", sessionId: "sess-2", streamId: "stream-root" };
+    const addrKeep = { nodeId: "node-a", sessionId: "sess-3", streamId: "stream-root" };
+    const addrOtherNode = { nodeId: "node-b", sessionId: "sess-1", streamId: "stream-root" };
+
+    for (const addr of [addr1, addr2, addrKeep, addrOtherNode]) {
+      store.saveSnapshot(addr, makeSnapshot());
+      store.toggleGroup(addr, "grp-1");
+    }
+
+    const captureRemoved = vi.fn(() => {
+      store.saveSnapshot(addr1, makeSnapshot({ capturedAt: 9999 }));
+    });
+    const captureKept = vi.fn();
+    store.registerCapture(captureRemoved, { nodeId: "node-a", sessionId: "sess-1" });
+    store.registerCapture(captureKept, { nodeId: "node-a", sessionId: "sess-3" });
+
+    store.clearSessions("node-a", ["sess-1", "sess-2"]);
+
+    expect(store.getSnapshot(addr1)).toBeUndefined();
+    expect(store.getSnapshot(addr2)).toBeUndefined();
+    expect(store.isGroupExpanded(addr1, "grp-1")).toBe(false);
+    expect(store.isGroupExpanded(addr2, "grp-1")).toBe(false);
+    expect(store.getSnapshot(addrKeep)).toBeDefined();
+    expect(store.isGroupExpanded(addrKeep, "grp-1")).toBe(true);
+    expect(store.getSnapshot(addrOtherNode)).toBeDefined();
+    expect(store.isGroupExpanded(addrOtherNode, "grp-1")).toBe(true);
+
+    store.captureActive();
+    expect(captureRemoved).not.toHaveBeenCalled();
+    expect(captureKept).toHaveBeenCalledTimes(1);
+    expect(store.getSnapshot(addr1)).toBeUndefined();
+  });
+
+  it("preserves live registration and saved state across delayed first shell.snapshot and clears only proven deletions", async () => {
+    const makeSummary = (nodeId: string, id: string): SessionSummary => ({
+      id,
+      nodeId,
+      title: `Task ${id}`,
+      harness: "codex",
+      status: "idle",
+      queuePaused: false,
+      hasUncertain: false,
+      pendingDialogsCount: 0,
+      queuedCount: 0,
+      createdAt: "2026-12-06T00:00:00Z",
+      updatedAt: "2026-12-06T00:00:00Z",
+    });
+
+    const listNodes = vi.fn<ZavodApi["listNodes"]>().mockResolvedValue({
+      localNodeId: "node-local",
+      nodes: [],
+    });
+    const app = createAppStores({
+      api: { listNodes } as unknown as ZavodApi,
+    });
+    const { shell, readingState } = app;
+
+    try {
+      const liveAddr = { nodeId: "node-a", sessionId: "sess-live", streamId: "stream-root" };
+      const savedAddr = { nodeId: "node-a", sessionId: "sess-saved", streamId: "stream-root" };
+      const knownAddr = { nodeId: "node-a", sessionId: "sess-known", streamId: "stream-root" };
+
+      // User opened sess-live via direct link before the first shell.snapshot arrived,
+      // and already navigated away from sess-saved before that delayed snapshot arrived.
+      const captureLive = vi.fn(() => {
+        readingState.saveSnapshot(liveAddr, makeSnapshot({ capturedAt: 2000 }));
+      });
+      readingState.registerCapture(captureLive, {
+        nodeId: "node-a",
+        sessionId: "sess-live",
+      });
+      readingState.toggleGroup(liveAddr, "grp-live");
+      readingState.saveSnapshot(savedAddr, makeSnapshot({ capturedAt: 1500 }));
+      readingState.toggleGroup(savedAddr, "grp-saved");
+
+      // Delayed first shell.snapshot (seq=1) does not include sess-live or sess-saved yet.
+      shell.handleFrame({
+        type: "shell.snapshot",
+        nodeId: "node-a",
+        nodeEpoch: "epoch-1",
+        seq: 1,
+        items: [makeSummary("node-a", "sess-known")],
+      });
+
+      // Neither live capture registration nor saved reading state/disclosures are dropped.
+      expect(readingState.isGroupExpanded(liveAddr, "grp-live")).toBe(true);
+      expect(readingState.getSnapshot(savedAddr)?.capturedAt).toBe(1500);
+      expect(readingState.isGroupExpanded(savedAddr, "grp-saved")).toBe(true);
+
+      // Subsequent delta brings sess-live and sess-saved into the confirmed list.
+      shell.handleFrame({
+        type: "shell.delta",
+        nodeId: "node-a",
+        nodeEpoch: "epoch-1",
+        seq: 2,
+        upserts: [
+          makeSummary("node-a", "sess-live"),
+          makeSummary("node-a", "sess-saved"),
+        ],
+        removedIds: [],
+      });
+
+      // Leaving sess-live still captures because its registration survived the delayed snapshot.
+      readingState.captureActive();
+      expect(captureLive).toHaveBeenCalledTimes(1);
+      expect(readingState.getSnapshot(liveAddr)?.capturedAt).toBe(2000);
+
+      // Save state for previously known sess-known as well.
+      readingState.saveSnapshot(knownAddr, makeSnapshot({ capturedAt: 1000 }));
+      readingState.toggleGroup(knownAddr, "grp-known");
+
+      // Stale snapshot with smaller seq in same epoch is ignored and does not clear anything.
+      shell.handleFrame({
+        type: "shell.snapshot",
+        nodeId: "node-a",
+        nodeEpoch: "epoch-1",
+        seq: 1,
+        items: [],
+      });
+      expect(readingState.getSnapshot(knownAddr)?.capturedAt).toBe(1000);
+
+      // Delta with both removedIds and upsert for the same ID lets upsert win.
+      shell.handleFrame({
+        type: "shell.delta",
+        nodeId: "node-a",
+        nodeEpoch: "epoch-1",
+        seq: 3,
+        upserts: [makeSummary("node-a", "sess-live")],
+        removedIds: ["sess-live"],
+      });
+      expect(readingState.getSnapshot(liveAddr)?.capturedAt).toBe(2000);
+
+      // Next confirmed snapshot drops previously known sess-known -> proven deletion clears it.
+      shell.handleFrame({
+        type: "shell.snapshot",
+        nodeId: "node-a",
+        nodeEpoch: "epoch-1",
+        seq: 4,
+        items: [
+          makeSummary("node-a", "sess-live"),
+          makeSummary("node-a", "sess-saved"),
+        ],
+      });
+      expect(readingState.getSnapshot(knownAddr)).toBeUndefined();
+      expect(readingState.isGroupExpanded(knownAddr, "grp-known")).toBe(false);
+      expect(readingState.getSnapshot(liveAddr)?.capturedAt).toBe(2000);
+
+      // Delta removes sess-live -> clears snapshot, disclosures, and capture registration.
+      shell.handleFrame({
+        type: "shell.delta",
+        nodeId: "node-a",
+        nodeEpoch: "epoch-1",
+        seq: 5,
+        upserts: [],
+        removedIds: ["sess-live"],
+      });
+      expect(readingState.getSnapshot(liveAddr)).toBeUndefined();
+      expect(readingState.isGroupExpanded(liveAddr, "grp-live")).toBe(false);
+      captureLive.mockClear();
+      readingState.captureActive();
+      expect(captureLive).not.toHaveBeenCalled();
+
+      // If catalog forgets node-a, the next first snapshot after rediscovery preserves
+      // uncertain state for sess-saved until deletion is actually proven.
+      await shell.loadNodes();
+      shell.handleFrame({
+        type: "shell.snapshot",
+        nodeId: "node-a",
+        nodeEpoch: "epoch-2",
+        seq: 1,
+        items: [],
+      });
+      expect(readingState.getSnapshot(savedAddr)?.capturedAt).toBe(1500);
+    } finally {
+      app.destroy();
+    }
   });
 });
 

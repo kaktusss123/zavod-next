@@ -283,7 +283,13 @@ export class ArchiveStore {
     if (!prep.ok) return prep.outcome;
 
     const { live, nodeEpoch } = prep;
-    const policy = live.archive!;
+    const policy = live.archive;
+    if (!policy) {
+      return {
+        status: "blocked",
+        message: "Узел не поддерживает безопасное архивирование с проверкой версии",
+      };
+    }
     const warning = getArchiveWarningInfo(live);
 
     if (warning.requiresConfirmation) {

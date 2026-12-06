@@ -1,20 +1,25 @@
 <script lang="ts">
   import { tick, untrack } from "svelte";
   import type { SessionSummary } from "../../gen/client.js";
-  import { isArchivedGroupItem } from "../../lib/archivePolicy.js";
   import {
-    findSessionCardSelectButton,
-    isDisabledControl,
     isUsableFocusTarget,
     restoreFocusWithoutTooltip,
   } from "../../lib/focus.js";
   import {
     computeSidebarSignals,
-    filterArchiveItems,
-    matchesSessionFilter,
     sessionAddressKey,
-    sortArchivedNewestFirst,
   } from "../../lib/sessionList.js";
+  import {
+    captureCardRemovalRecovery,
+    hasUsableSidebarFocus,
+    restoreFocusAfterCardRemoval,
+    type CardFocusRecovery,
+  } from "../../lib/sidebarFocus.js";
+  import {
+    buildSidebarSessionLists,
+    filterSidebarSessions,
+    findDetachedArchiveErrors,
+  } from "../../lib/sidebarListView.js";
   import type { ArchiveStore } from "../../stores/archive.svelte.js";
   import type { SessionStore } from "../../stores/session.svelte.js";
   import type { ShellStore } from "../../stores/shell.svelte.js";
@@ -67,11 +72,7 @@
   let mainScrollEl = $state<HTMLDivElement | null>(null);
   let searchInputEl = $state<HTMLInputElement | null>(null);
   let restoringMainScroll = false;
-  let pendingFocusRecovery = $state<{
-    readonly source: "active" | "archive";
-    readonly removedKey: string;
-    readonly fallbackKeys: readonly string[];
-  } | null>(null);
+  let pendingFocusRecovery = $state<CardFocusRecovery | null>(null);
 
   const wsConnected = $derived(ws.status === "connected");
   const signals = $derived(
@@ -93,102 +94,54 @@
     }
   });
 
-  const visibleNodes = $derived(
-    archive.selectedNodeFilter === "all"
-      ? shell.nodeList
-      : shell.nodeList.filter((n) => n.nodeId === archive.selectedNodeFilter),
+  const sessionLists = $derived(
+    buildSidebarSessionLists(
+      shell.nodeList,
+      shell.sessionsByNode,
+      archive.selectedNodeFilter,
+    ),
   );
-
-  const scopedSessions = $derived.by<SessionSummary[]>(() => {
-    const list: SessionSummary[] = [];
-    for (const node of visibleNodes) {
-      for (const item of shell.sessionsByNode[node.nodeId] ?? []) {
-        list.push(item);
-      }
-    }
-    return list.sort((a, b) => {
-      const tDiff = Date.parse(b.updatedAt) - Date.parse(a.updatedAt);
-      if (!Number.isNaN(tDiff) && tDiff !== 0) return tDiff;
-      const nodeCmp = a.nodeId.localeCompare(b.nodeId);
-      if (nodeCmp !== 0) return nodeCmp;
-      return a.id.localeCompare(b.id);
-    });
-  });
+  const activeSessions = $derived(sessionLists.activeSessions);
+  const archivedSessions = $derived(sessionLists.archivedSessions);
 
   const isGlobalFiltering = $derived(
     archive.searchQuery.trim().length > 0 || archive.statusFilter !== "all",
   );
-
-  const activeSessions = $derived(
-    scopedSessions.filter((item) => !isArchivedGroupItem(item)),
+  const filteredLists = $derived(
+    isGlobalFiltering
+      ? filterSidebarSessions(
+          activeSessions,
+          archivedSessions,
+          shell.nodes,
+          archive.searchQuery,
+          archive.statusFilter,
+        )
+      : null,
   );
-  const archivedSessions = $derived(
-    sortArchivedNewestFirst(
-      scopedSessions.filter((item) => isArchivedGroupItem(item)),
-    ),
-  );
-
   const filteredActiveSessions = $derived(
-    activeSessions.filter((item) =>
-      matchesSessionFilter(
-        item,
-        shell.nodes[item.nodeId]?.name ?? item.nodeId,
-        archive.searchQuery,
-        archive.statusFilter,
-      ),
-    ),
+    filteredLists ? filteredLists.filteredActiveSessions : activeSessions,
   );
   const filteredArchivedSessions = $derived(
-    archivedSessions.filter((item) =>
-      matchesSessionFilter(
-        item,
-        shell.nodes[item.nodeId]?.name ?? item.nodeId,
-        archive.searchQuery,
-        archive.statusFilter,
-      ),
-    ),
+    filteredLists ? filteredLists.filteredArchivedSessions : archivedSessions,
   );
-
-  // Track currently rendered session card addresses so errors for hidden, collapsed,
-  // filtered-out, or unpaginated cards remain visible in the in-flow feedback slot.
-  const renderedCardKeys = $derived.by<Record<string, true>>(() => {
-    const keys: Record<string, true> = {};
-    if (isGlobalFiltering) {
-      for (const item of filteredActiveSessions) {
-        keys[sessionAddressKey(item.nodeId, item.id)] = true;
-      }
-      for (const item of filteredArchivedSessions) {
-        keys[sessionAddressKey(item.nodeId, item.id)] = true;
-      }
-      return keys;
-    }
-    if (!archive.archiveExpanded) {
-      for (const item of activeSessions) {
-        keys[sessionAddressKey(item.nodeId, item.id)] = true;
-      }
-    }
-    if (archive.archiveOpen && archivedSessions.length > 0) {
-      const hasArchiveQuery = archive.archiveQuery.trim().length > 0;
-      const limit = hasArchiveQuery
-        ? archive.archiveFilterVisibleLimit
-        : archive.archiveVisibleLimit;
-      const visibleArchive = filterArchiveItems(
-        archivedSessions,
-        shell.nodes,
-        archive.archiveQuery,
-      ).slice(0, limit);
-      for (const item of visibleArchive) {
-        keys[sessionAddressKey(item.nodeId, item.id)] = true;
-      }
-    }
-    return keys;
+  const detachedArchiveErrors = $derived.by(() => {
+    const errors = archive.errorList;
+    if (errors.length === 0) return [];
+    return findDetachedArchiveErrors({
+      archiveErrors: errors,
+      isGlobalFiltering,
+      activeSessions,
+      archivedSessions,
+      filteredActiveSessions,
+      filteredArchivedSessions,
+      nodesById: shell.nodes,
+      archiveOpen: archive.archiveOpen,
+      archiveExpanded: archive.archiveExpanded,
+      archiveQuery: archive.archiveQuery,
+      archiveVisibleLimit: archive.archiveVisibleLimit,
+      archiveFilterVisibleLimit: archive.archiveFilterVisibleLimit,
+    });
   });
-
-  const detachedArchiveErrors = $derived(
-    archive.errorList.filter(
-      (err) => !renderedCardKeys[sessionAddressKey(err.nodeId, err.sessionId)],
-    ),
-  );
 
   const openSessionLoaded = $derived(
     Boolean(
@@ -247,10 +200,7 @@
     const stillInSource = sourceItems.some(
       (item) => sessionAddressKey(item.nodeId, item.id) === recovery.removedKey,
     );
-    const hasUsableFocus = () =>
-      isUsableFocusTarget(document.activeElement) &&
-      !isDisabledControl(document.activeElement);
-    if (stillInSource && hasUsableFocus()) {
+    if (stillInSource && hasUsableSidebarFocus()) {
       return;
     }
     // Restoring the last archived card will unmount the archive group toggle itself.
@@ -258,77 +208,30 @@
       recovery.source === "active" ||
       archivedSessions.length > (stillInSource ? 1 : 0);
     void tick().then(() => {
-      if (hasUsableFocus()) {
+      if (hasUsableSidebarFocus()) {
         if (!stillInSource) pendingFocusRecovery = null;
         return;
       }
       pendingFocusRecovery = null;
-      const root = sidebarEl;
-      if (root) {
-        for (const key of recovery.fallbackKeys) {
-          const btn = findSessionCardSelectButton(root, key);
-          if (btn) {
-            restoreFocusWithoutTooltip(btn);
-            return;
-          }
-        }
-        if (archiveToggleWillSurvive) {
-          const archiveToggle = root.querySelector<HTMLButtonElement>(
-            '[data-testid="archive-group-toggle"]',
-          );
-          if (archiveToggle && isUsableFocusTarget(archiveToggle)) {
-            restoreFocusWithoutTooltip(archiveToggle);
-            return;
-          }
-        }
-      }
-      restoreFocusWithoutTooltip(collapseButtonEl ?? createButtonEl);
+      restoreFocusAfterCardRemoval(
+        sidebarEl,
+        recovery,
+        archiveToggleWillSurvive,
+        collapseButtonEl ?? createButtonEl,
+      );
     });
   });
-
-  function captureNeighborKeys(
-    item: SessionSummary,
-    list: readonly SessionSummary[],
-  ): string[] {
-    const key = sessionAddressKey(item.nodeId, item.id);
-    const idx = list.findIndex(
-      (entry) => sessionAddressKey(entry.nodeId, entry.id) === key,
-    );
-    const fallbacks: string[] = [];
-    if (idx >= 0) {
-      if (idx + 1 < list.length) {
-        fallbacks.push(sessionAddressKey(list[idx + 1].nodeId, list[idx + 1].id));
-      }
-      if (idx - 1 >= 0) {
-        fallbacks.push(sessionAddressKey(list[idx - 1].nodeId, list[idx - 1].id));
-      }
-    }
-    return fallbacks;
-  }
-
-  function trackCardFocusRemoval(
-    source: "active" | "archive",
-    item: SessionSummary,
-    triggerEl: HTMLElement | null,
-  ): void {
-    const wasFocused =
-      triggerEl !== null &&
-      (document.activeElement === triggerEl ||
-        triggerEl.contains(document.activeElement));
-    if (!wasFocused) return;
-    const list = source === "active" ? filteredActiveSessions : archivedSessions;
-    pendingFocusRecovery = {
-      source,
-      removedKey: sessionAddressKey(item.nodeId, item.id),
-      fallbackKeys: captureNeighborKeys(item, list),
-    };
-  }
 
   function handleArchiveItem(
     item: SessionSummary,
     triggerEl: HTMLElement | null,
   ): void {
-    trackCardFocusRemoval("active", item, triggerEl);
+    pendingFocusRecovery = captureCardRemovalRecovery(
+      "active",
+      item,
+      triggerEl,
+      filteredActiveSessions,
+    );
     void archive.requestArchive(item);
   }
 
@@ -336,7 +239,12 @@
     item: SessionSummary,
     triggerEl: HTMLElement | null,
   ): void {
-    trackCardFocusRemoval("archive", item, triggerEl);
+    pendingFocusRecovery = captureCardRemovalRecovery(
+      "archive",
+      item,
+      triggerEl,
+      archivedSessions,
+    );
     void archive.requestRestore(item);
   }
 
@@ -381,6 +289,27 @@
     });
   }
 </script>
+
+{#snippet cardList(items: readonly SessionSummary[])}
+  <SessionCardList
+    {items}
+    nodesById={shell.nodes}
+    localNodeId={shell.localNodeId}
+    activeNodeId={session.activeNodeId}
+    activeSessionId={session.activeSessionId}
+    {openSessionStreams}
+    {openSessionProjects}
+    nodeLastSyncedAt={shell.nodeLastSyncedAt}
+    nodeSummarySynced={shell.nodeSummarySynced}
+    nowMs={staleNowMs}
+    {wsConnected}
+    {isPhone}
+    {archive}
+    onSelect={onSelectSession}
+    onArchive={handleArchiveItem}
+    onRestore={handleRestoreItem}
+  />
+{/snippet}
 
 <aside
   bind:this={sidebarEl}
@@ -521,48 +450,14 @@
             Ничего не найдено
           </div>
         {:else}
-          <SessionCardList
-            items={filteredActiveSessions}
-            nodesById={shell.nodes}
-            localNodeId={shell.localNodeId}
-            activeNodeId={session.activeNodeId}
-            activeSessionId={session.activeSessionId}
-            {openSessionStreams}
-            {openSessionProjects}
-            nodeLastSyncedAt={shell.nodeLastSyncedAt}
-            nodeSummarySynced={shell.nodeSummarySynced}
-            nowMs={staleNowMs}
-            {wsConnected}
-            {isPhone}
-            {archive}
-            onSelect={onSelectSession}
-            onArchive={handleArchiveItem}
-            onRestore={handleRestoreItem}
-          />
+          {@render cardList(filteredActiveSessions)}
 
           {#if filteredArchivedSessions.length > 0}
             <div class="mt-3 border-t border-border-subtle pt-2">
               <div class="px-1.5 pb-1 text-[10px] font-medium tracking-wide text-text-muted uppercase">
                 В архиве ({filteredArchivedSessions.length})
               </div>
-              <SessionCardList
-                items={filteredArchivedSessions}
-                nodesById={shell.nodes}
-                localNodeId={shell.localNodeId}
-                activeNodeId={session.activeNodeId}
-                activeSessionId={session.activeSessionId}
-                {openSessionStreams}
-                {openSessionProjects}
-                nodeLastSyncedAt={shell.nodeLastSyncedAt}
-                nodeSummarySynced={shell.nodeSummarySynced}
-                nowMs={staleNowMs}
-                {wsConnected}
-                {isPhone}
-                {archive}
-                onSelect={onSelectSession}
-                onArchive={handleArchiveItem}
-                onRestore={handleRestoreItem}
-              />
+              {@render cardList(filteredArchivedSessions)}
             </div>
           {/if}
         {/if}
@@ -571,24 +466,7 @@
           Активных задач нет
         </div>
       {:else}
-        <SessionCardList
-          items={activeSessions}
-          nodesById={shell.nodes}
-          localNodeId={shell.localNodeId}
-          activeNodeId={session.activeNodeId}
-          activeSessionId={session.activeSessionId}
-          {openSessionStreams}
-          {openSessionProjects}
-          nodeLastSyncedAt={shell.nodeLastSyncedAt}
-          nodeSummarySynced={shell.nodeSummarySynced}
-          nowMs={staleNowMs}
-          {wsConnected}
-          {isPhone}
-          {archive}
-          onSelect={onSelectSession}
-          onArchive={handleArchiveItem}
-          onRestore={handleRestoreItem}
-        />
+        {@render cardList(activeSessions)}
       {/if}
     </div>
   {/if}

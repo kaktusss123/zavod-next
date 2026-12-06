@@ -276,13 +276,15 @@ export function captureFocusTargetInFeed(
       );
       const linkIndex = links.indexOf(activeEl as HTMLAnchorElement);
       if (linkIndex >= 0) {
+        const rawHref = activeEl.getAttribute("href");
         return {
           kind: "link",
           turnId,
           segmentId,
           blockIndex,
           linkIndex,
-          href: activeEl.getAttribute("href"),
+          hrefFingerprint:
+            rawHref !== null ? computeTextFingerprint(rawHref) : null,
         };
       }
     }
@@ -324,18 +326,22 @@ export function restoreFocusTargetInFeed(
   );
   if (!container) return false;
   const links = Array.from(container.querySelectorAll<HTMLAnchorElement>("a"));
+  const matchesHref = (anchorEl: HTMLAnchorElement): boolean => {
+    if (target.hrefFingerprint === null) return true;
+    const rawHref = anchorEl.getAttribute("href");
+    return (
+      rawHref !== null &&
+      matchesTextFingerprint(rawHref, target.hrefFingerprint)
+    );
+  };
   const exact = links[target.linkIndex];
-  if (
-    exact &&
-    (target.href === null || exact.getAttribute("href") === target.href) &&
-    isUsableFocusTarget(exact)
-  ) {
+  if (exact && matchesHref(exact) && isUsableFocusTarget(exact)) {
     restoreFocusWithoutTooltip(exact);
     return document.activeElement === exact;
   }
-  if (target.href !== null) {
+  if (target.hrefFingerprint !== null) {
     const byHref = links.find(
-      (a) => a.getAttribute("href") === target.href && isUsableFocusTarget(a),
+      (a) => matchesHref(a) && isUsableFocusTarget(a),
     );
     if (byHref) {
       restoreFocusWithoutTooltip(byHref);

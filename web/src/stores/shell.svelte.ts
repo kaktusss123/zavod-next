@@ -8,10 +8,16 @@ import type {
   WSServerFrame,
 } from "../gen/client.js";
 import type { ZavodApi } from "../lib/api.js";
+import { findRemovedSessionIds } from "../lib/removedSessions.js";
 
 export interface ShellTransport {
   send(frame: WSClientFrame): boolean;
 }
+
+export type SessionsRemovedHandler = (
+  nodeId: string,
+  removedIds: readonly string[],
+) => void;
 
 function sortSessions(items: SessionSummary[]): SessionSummary[] {
   return [...items].sort((a, b) => {
@@ -41,14 +47,20 @@ export class ShellStore {
 
   private readonly transport: ShellTransport;
   private readonly api?: ZavodApi;
+  private readonly onSessionsRemoved?: SessionsRemovedHandler;
   private catalogRequest = 0;
   private liveRevision = 0;
   private nextSnapshotSeq = 0;
   private readonly nodeRevisions = new SvelteMap<string, number>();
 
-  constructor(transport: ShellTransport, api?: ZavodApi) {
+  constructor(
+    transport: ShellTransport,
+    api?: ZavodApi,
+    onSessionsRemoved?: SessionsRemovedHandler,
+  ) {
     this.transport = transport;
     this.api = api;
+    this.onSessionsRemoved = onSessionsRemoved;
   }
 
   nodeList = $derived.by<NodeInfo[]>(() => {
@@ -137,6 +149,18 @@ export class ShellStore {
   handleFrame(frame: WSServerFrame): void {
     switch (frame.type) {
       case "shell.snapshot": {
+        const cursor = this.shellCursor[frame.nodeId];
+        if (
+          cursor &&
+          cursor.nodeEpoch === frame.nodeEpoch &&
+          frame.seq < cursor.seq
+        ) {
+          return;
+        }
+        const previous = cursor ? this.sessionsByNode[frame.nodeId] : undefined;
+        const removedIds = previous
+          ? findRemovedSessionIds(previous, frame.items)
+          : [];
         this.sessionsByNode[frame.nodeId] = sortSessions(frame.items);
         this.shellCursor[frame.nodeId] = {
           nodeEpoch: frame.nodeEpoch,
@@ -146,6 +170,9 @@ export class ShellStore {
         this.nodeLastSyncedAt[frame.nodeId] = Date.now();
         this.nodeSummarySynced[frame.nodeId] = true;
         this.updateLiveNode(frame.nodeId, "online", frame.nodeEpoch);
+        if (removedIds.length > 0) {
+          this.onSessionsRemoved?.(frame.nodeId, removedIds);
+        }
         return;
       }
 
@@ -171,12 +198,19 @@ export class ShellStore {
         for (const upsert of frame.upserts) {
           byId[upsert.id] = upsert;
         }
+        const actuallyRemoved =
+          frame.removedIds.length > 0
+            ? frame.removedIds.filter((id) => !(id in byId))
+            : [];
         this.sessionsByNode[frame.nodeId] = sortSessions(Object.values(byId));
         this.shellCursor[frame.nodeId] = {
           nodeEpoch: frame.nodeEpoch,
           seq: frame.seq,
         };
         this.nodeLastSyncedAt[frame.nodeId] = Date.now();
+        if (actuallyRemoved.length > 0) {
+          this.onSessionsRemoved?.(frame.nodeId, actuallyRemoved);
+        }
         return;
       }
 

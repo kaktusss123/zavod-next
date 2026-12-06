@@ -25,8 +25,7 @@ export function isUsableFocusTarget(el: Element | null): el is HTMLElement {
 export function isDisabledControl(el: Element | null): boolean {
   return (
     el instanceof HTMLElement &&
-    ((el as { disabled?: boolean }).disabled === true ||
-      el.hasAttribute("disabled"))
+    el.matches(':disabled, [disabled], [aria-disabled="true"]')
   );
 }
 

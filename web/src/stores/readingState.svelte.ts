@@ -1,3 +1,5 @@
+import { createRemovedSessionMatcher } from "../lib/removedSessions.js";
+
 export interface ReadingStreamAddress {
   readonly nodeId: string;
   readonly sessionId: string;
@@ -45,7 +47,7 @@ export type FeedFocusTarget =
       readonly segmentId: string;
       readonly blockIndex: number;
       readonly linkIndex: number;
-      readonly href: string | null;
+      readonly hrefFingerprint: TextFingerprint | null;
     }
   | {
       readonly kind: "feed";
@@ -76,12 +78,29 @@ const EMPTY_DISCLOSURES: StreamDisclosures = Object.freeze({
   expandedToolSubagent: Object.freeze({}),
 });
 
+const READING_STREAM_KEY_SEPARATOR = "\u0000";
+
 export function makeReadingStreamKey(address: ReadingStreamAddress): string {
-  return `${address.nodeId}\u0000${address.sessionId}\u0000${address.streamId}`;
+  return `${address.nodeId}${READING_STREAM_KEY_SEPARATOR}${address.sessionId}${READING_STREAM_KEY_SEPARATOR}${address.streamId}`;
 }
 
-function makeSessionPrefix(nodeId: string, sessionId: string): string {
-  return `${nodeId}\u0000${sessionId}\u0000`;
+function isMeaningfulReadingSnapshot(snapshot: ReadingSnapshot): boolean {
+  return (
+    !snapshot.followBottom ||
+    snapshot.anchor !== null ||
+    snapshot.selection !== null ||
+    snapshot.focus !== null
+  );
+}
+
+function makeNodePrefix(nodeId: string): string {
+  return `${nodeId}${READING_STREAM_KEY_SEPARATOR}`;
+}
+
+interface CaptureRegistration {
+  readonly handler: () => void;
+  readonly nodeId?: string;
+  readonly sessionId?: string;
 }
 
 function toggleKey(
@@ -108,21 +127,35 @@ function isDisclosuresEmpty(d: StreamDisclosures): boolean {
 /**
  * In-memory per-tab store of reading position, text selection, feed focus,
  * follow-bottom mode, and X-Ray disclosure state keyed by (nodeId, sessionId, streamId).
- * Retains compact snapshots for the lifetime of the tab until a session is
- * confirmed removed or explicitly cleared. Never persists to disk, Web Storage, or URL.
+ * Retains only meaningful non-default snapshots and disclosures for the lifetime
+ * of the tab until a session is confirmed removed by its owner or explicitly cleared.
+ * Never persists to disk, Web Storage, or URL.
  */
 export class ReadingStateStore {
   private readonly snapshots: Record<string, ReadingSnapshot> =
     Object.create(null) as Record<string, ReadingSnapshot>;
   private disclosuresByKey = $state<Record<string, StreamDisclosures>>({});
-  private captureHandlers: Array<() => void> = [];
+  private captureHandlers: CaptureRegistration[] = [];
+
+  get snapshotCount(): number {
+    return Object.keys(this.snapshots).length;
+  }
+
+  get disclosureStreamCount(): number {
+    return Object.keys(this.disclosuresByKey).length;
+  }
 
   getSnapshot(address: ReadingStreamAddress): ReadingSnapshot | undefined {
     return this.snapshots[makeReadingStreamKey(address)];
   }
 
   saveSnapshot(address: ReadingStreamAddress, snapshot: ReadingSnapshot): void {
-    this.snapshots[makeReadingStreamKey(address)] = snapshot;
+    const key = makeReadingStreamKey(address);
+    if (!isMeaningfulReadingSnapshot(snapshot)) {
+      delete this.snapshots[key];
+      return;
+    }
+    this.snapshots[key] = snapshot;
   }
 
   clearStream(address: ReadingStreamAddress): void {
@@ -136,22 +169,43 @@ export class ReadingStateStore {
   }
 
   clearSession(nodeId: string, sessionId: string): void {
-    const prefix = makeSessionPrefix(nodeId, sessionId);
+    this.clearSessions(nodeId, [sessionId]);
+  }
+
+  clearSessions(nodeId: string, sessionIds: readonly string[]): void {
+    if (sessionIds.length === 0) return;
+    const removed = createRemovedSessionMatcher(
+      sessionIds,
+      makeNodePrefix(nodeId),
+      READING_STREAM_KEY_SEPARATOR,
+    );
+
     for (const key of Object.keys(this.snapshots)) {
-      if (key.startsWith(prefix)) {
+      if (removed.matchesStreamKey(key)) {
         delete this.snapshots[key];
       }
     }
-    let changed = false;
-    const next = { ...this.disclosuresByKey };
-    for (const key of Object.keys(next)) {
-      if (key.startsWith(prefix)) {
-        delete next[key];
-        changed = true;
+
+    let nextDisclosures: Record<string, StreamDisclosures> | null = null;
+    for (const key of Object.keys(this.disclosuresByKey)) {
+      if (removed.matchesStreamKey(key)) {
+        if (!nextDisclosures) {
+          nextDisclosures = { ...this.disclosuresByKey };
+        }
+        delete nextDisclosures[key];
       }
     }
-    if (changed) {
-      this.disclosuresByKey = next;
+    if (nextDisclosures) {
+      this.disclosuresByKey = nextDisclosures;
+    }
+
+    if (this.captureHandlers.length > 0) {
+      this.captureHandlers = this.captureHandlers.filter(
+        (entry) =>
+          entry.nodeId !== nodeId ||
+          entry.sessionId === undefined ||
+          !removed.hasSessionId(entry.sessionId),
+      );
     }
   }
 
@@ -217,18 +271,27 @@ export class ReadingStateStore {
     }
   }
 
-  registerCapture(handler: () => void): () => void {
-    if (!this.captureHandlers.includes(handler)) {
-      this.captureHandlers.push(handler);
+  registerCapture(
+    handler: () => void,
+    address?: Pick<ReadingStreamAddress, "nodeId" | "sessionId">,
+  ): () => void {
+    if (!this.captureHandlers.some((existing) => existing.handler === handler)) {
+      this.captureHandlers.push({
+        handler,
+        nodeId: address?.nodeId,
+        sessionId: address?.sessionId,
+      });
     }
     return () => {
-      this.captureHandlers = this.captureHandlers.filter((h) => h !== handler);
+      this.captureHandlers = this.captureHandlers.filter(
+        (existing) => existing.handler !== handler,
+      );
     };
   }
 
   captureActive(): void {
-    for (const handler of [...this.captureHandlers]) {
-      handler();
+    for (const entry of [...this.captureHandlers]) {
+      entry.handler();
     }
   }
 

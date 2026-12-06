@@ -7,7 +7,9 @@ import {
   normalizeBlockText,
 } from "../feedReadingAnchor.js";
 import {
+  captureFocusTargetInFeed,
   captureSelectionInFeed,
+  restoreFocusTargetInFeed,
   restoreSelectionInFeed,
 } from "../feedReadingSelection.js";
 import type { ReadingAnchor } from "../../stores/readingState.svelte.js";
@@ -206,5 +208,39 @@ describe("feedReadingAnchor and feedReadingSelection", () => {
       200,
       2,
     );
+  });
+
+  it("stores a compact href fingerprint instead of the raw URL when capturing and restoring link focus", () => {
+    const scrollEl = buildFeedDom(["Links container"]);
+    const p = scrollEl.querySelector("p")!;
+    const longHref = `https://example.test/path?payload=${"x".repeat(4096)}`;
+    const linkA = document.createElement("a");
+    linkA.href = "https://example.test/other";
+    linkA.textContent = "Other";
+    const linkB = document.createElement("a");
+    linkB.href = longHref;
+    linkB.textContent = "Long target";
+    p.append(" ", linkA, " ", linkB);
+    host.appendChild(scrollEl);
+
+    linkB.focus();
+    const target = captureFocusTargetInFeed(scrollEl, document.activeElement);
+    expect(target?.kind).toBe("link");
+    expect("href" in (target as unknown as Record<string, unknown>)).toBe(false);
+    if (target?.kind === "link") {
+      expect(target.hrefFingerprint?.length).toBe(longHref.length);
+      expect(target.hrefFingerprint?.hash).toHaveLength(16);
+    }
+
+    // Shift linkB to index 0 by removing linkA -> fallback by hrefFingerprint still restores linkB
+    linkB.blur();
+    linkA.remove();
+    expect(restoreFocusTargetInFeed(scrollEl, target!)).toBe(true);
+    expect(document.activeElement).toBe(linkB);
+
+    // Mutate href -> must refuse to focus the wrong link
+    linkB.blur();
+    linkB.href = "https://example.test/different";
+    expect(restoreFocusTargetInFeed(scrollEl, target!)).toBe(false);
   });
 });
