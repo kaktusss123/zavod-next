@@ -15,11 +15,12 @@
   interface Props {
     open: boolean;
     target: AttachmentPreviewTarget | null;
+    isPhone?: boolean;
     onClose: () => void;
     onAfterClose?: () => void;
   }
 
-  let { open, target, onClose, onAfterClose }: Props = $props();
+  let { open, target, isPhone = false, onClose, onAfterClose }: Props = $props();
 
   let dialogEl = $state<HTMLElement | null>(null);
   let closeButtonEl = $state<HTMLElement | null>(null);
@@ -109,10 +110,10 @@
       style="z-index: var(--zavod-z-modal);"
       class="fixed top-1/2 left-1/2 flex max-h-[min(82dvh,calc(100dvh_-_24px))] w-[min(52rem,calc(100vw_-_24px))] -translate-x-1/2 -translate-y-1/2 flex-col rounded-lg border border-border-default bg-bg-panel shadow-2xl"
     >
-      <div class="flex items-center justify-between gap-3 border-b border-border-subtle px-4 py-3">
-        <div class="flex min-w-0 items-center gap-2">
+      <div class="flex items-start justify-between gap-2 border-b border-border-subtle px-4 py-3">
+        <div class="flex min-w-0 flex-1 flex-wrap items-center gap-2">
           <Icon name="file-text" size={16} class="shrink-0 text-accent" />
-          <Dialog.Title class="truncate font-mono text-xs font-medium text-text-primary">
+          <Dialog.Title class="min-w-0 break-all font-mono font-medium text-text-primary {isPhone ? 'text-[13px] leading-[18px]' : 'truncate text-xs'}">
             {target?.name ?? "Просмотр файла"}
           </Dialog.Title>
           {#if displaySize}
@@ -127,10 +128,12 @@
         </div>
         <Dialog.Close
           bind:ref={closeButtonEl}
-          class="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded text-text-muted hover:bg-bg-hover hover:text-text-primary cursor-pointer"
+          class="inline-flex shrink-0 items-center justify-center rounded-md text-text-secondary hover:bg-bg-hover hover:text-text-primary cursor-pointer {isPhone
+            ? 'h-11 w-11'
+            : 'h-8 w-8 text-text-muted'}"
           aria-label="Закрыть просмотр файла"
         >
-          <Icon name="x" size={16} />
+          <Icon name="x" size={isPhone ? 18 : 16} />
         </Dialog.Close>
       </div>
 

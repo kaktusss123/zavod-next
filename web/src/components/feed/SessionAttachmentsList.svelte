@@ -12,6 +12,7 @@
     uploads: readonly SessionUploadItem[];
     canWrite: boolean;
     nodeSupportsDedup: boolean;
+    isPhone?: boolean;
     onPreview: (item: SessionUploadItem, triggerEl: HTMLElement | null) => void;
     onReconcile: (localId: string) => void;
     onRetry: (localId: string) => void;
@@ -23,6 +24,7 @@
     uploads,
     canWrite,
     nodeSupportsDedup,
+    isPhone = false,
     onPreview,
     onReconcile,
     onRetry,
@@ -36,10 +38,12 @@
     {#each uploads as item (item.localId)}
       {@const hasProblem = isSessionUploadProblem(item.status)}
       {@const canDedup = item.supportsDedup && nodeSupportsDedup}
+      {@const sizeText = item.sizeBytes > 0 ? formatFileSize(item.sizeBytes) : ""}
+      {@const statusText = sessionUploadStatusLabel(item)}
       <div
         data-testid="session-attachment-row"
         data-upload-status={item.status}
-        class="rounded-lg border px-2.5 py-1.5 text-xs {item.status === 'failed' ||
+        class="rounded-lg border px-2.5 py-1.5 {isPhone ? 'text-[13px]' : 'text-xs'} {item.status === 'failed' ||
         item.status === 'integrity_conflict'
           ? 'border-status-danger/35 bg-status-danger-soft'
           : hasProblem
@@ -47,50 +51,89 @@
             : 'border-border-subtle bg-bg-surface'}"
       >
         <div class="flex flex-wrap items-center justify-between gap-2">
-          <div class="flex min-w-0 flex-1 items-center gap-1.5">
-            <Icon
-              name={item.status === "accepted"
-                ? "circle-check"
-                : item.status === "uploading" || item.reconciling
-                  ? "loader-circle"
-                  : hasProblem
-                    ? "triangle-alert"
-                    : "paperclip"}
-              size={13}
-              class="shrink-0 {item.status === 'accepted'
-                ? 'text-status-online'
-                : item.status === 'uploading' || item.reconciling
-                  ? 'animate-spin text-text-muted'
-                  : item.status === 'failed' || item.status === 'integrity_conflict'
-                    ? 'text-status-danger'
-                    : hasProblem
-                      ? 'text-status-warning'
-                      : 'text-text-secondary'}"
-            />
+          {#if isPhone}
             <button
               type="button"
               data-testid="session-attachment-preview-btn"
               aria-label="Просмотр файла {item.name}"
               onclick={(e) => onPreview(item, e.currentTarget)}
-              class="min-w-0 truncate text-left font-medium text-text-primary underline-offset-2 hover:underline cursor-pointer"
+              class="flex min-h-[44px] min-w-[44px] flex-1 items-center gap-2 rounded-md py-1 text-left transition-colors hover:bg-bg-hover/60 cursor-pointer"
             >
-              {item.name}
-            </button>
-            {#if item.sizeBytes > 0}
-              <span class="shrink-0 text-[11px] text-text-faint">
-                {formatFileSize(item.sizeBytes)}
+              <Icon
+                name={item.status === "accepted"
+                  ? "circle-check"
+                  : item.status === "uploading" || item.reconciling
+                    ? "loader-circle"
+                    : hasProblem
+                      ? "triangle-alert"
+                      : "paperclip"}
+                size={15}
+                class="shrink-0 {item.status === 'accepted'
+                  ? 'text-status-online'
+                  : item.status === 'uploading' || item.reconciling
+                    ? 'animate-spin text-text-muted'
+                    : item.status === 'failed' || item.status === 'integrity_conflict'
+                      ? 'text-status-danger'
+                      : hasProblem
+                        ? 'text-status-warning'
+                        : 'text-text-secondary'}"
+              />
+              <span class="min-w-0 flex-1">
+                <span class="block break-words text-[14px] leading-[19px] font-medium text-text-primary">
+                  {item.name}
+                </span>
+                <span class="block break-words text-[12px] leading-[16px] text-text-secondary">
+                  {#if sizeText}{sizeText} · {/if}{statusText}
+                </span>
               </span>
-            {/if}
-            <span class="shrink-0 text-[11px] text-text-muted">
-              · {sessionUploadStatusLabel(item)}
-            </span>
-          </div>
+            </button>
+          {:else}
+            <div class="flex min-w-0 flex-1 items-center gap-1.5">
+              <Icon
+                name={item.status === "accepted"
+                  ? "circle-check"
+                  : item.status === "uploading" || item.reconciling
+                    ? "loader-circle"
+                    : hasProblem
+                      ? "triangle-alert"
+                      : "paperclip"}
+                size={13}
+                class="shrink-0 {item.status === 'accepted'
+                  ? 'text-status-online'
+                  : item.status === 'uploading' || item.reconciling
+                    ? 'animate-spin text-text-muted'
+                    : item.status === 'failed' || item.status === 'integrity_conflict'
+                      ? 'text-status-danger'
+                      : hasProblem
+                        ? 'text-status-warning'
+                        : 'text-text-secondary'}"
+              />
+              <button
+                type="button"
+                data-testid="session-attachment-preview-btn"
+                aria-label="Просмотр файла {item.name}"
+                onclick={(e) => onPreview(item, e.currentTarget)}
+                class="min-w-0 truncate text-left font-medium text-text-primary underline-offset-2 hover:underline cursor-pointer"
+              >
+                {item.name}
+              </button>
+              {#if sizeText}
+                <span class="shrink-0 text-[11px] text-text-faint">
+                  {sizeText}
+                </span>
+              {/if}
+              <span class="shrink-0 text-[11px] text-text-muted">
+                · {statusText}
+              </span>
+            </div>
+          {/if}
 
-          <div class="flex shrink-0 items-center gap-1">
+          <div class="flex shrink-0 flex-wrap items-center gap-1">
             {#if item.status === "uncertain" && canDedup}
               <Button
                 variant="secondary"
                 size="xs"
+                class={isPhone ? "min-h-[44px] px-3" : ""}
                 disabled={!canWrite || item.reconciling}
                 onclick={() => onReconcile(item.localId)}
               >
@@ -100,6 +143,7 @@
                 <Button
                   variant="secondary"
                   size="xs"
+                  class={isPhone ? "min-h-[44px] px-3" : ""}
                   disabled={!canWrite || item.reconciling}
                   onclick={() => onRetry(item.localId)}
                 >
@@ -110,6 +154,7 @@
               <Button
                 variant="secondary"
                 size="xs"
+                class={isPhone ? "min-h-[44px] px-3" : ""}
                 disabled={!canWrite}
                 onclick={() => onRetry(item.localId)}
               >
@@ -119,6 +164,7 @@
               <Button
                 variant="secondary"
                 size="xs"
+                class={isPhone ? "min-h-[44px] px-3" : ""}
                 disabled={!canWrite}
                 onclick={() => onReuploadAsNew(item.localId)}
               >
@@ -130,6 +176,7 @@
               <Button
                 variant="ghost"
                 size="xs"
+                class={isPhone ? "min-h-[44px] px-3" : ""}
                 disabled={item.reconciling}
                 onclick={() => onRemove(item.localId)}
               >
@@ -139,17 +186,19 @@
               <button
                 type="button"
                 onclick={() => onRemove(item.localId)}
-                class="inline-flex h-6 w-6 items-center justify-center rounded text-text-muted hover:bg-bg-hover hover:text-status-danger cursor-pointer"
+                class="inline-flex shrink-0 items-center justify-center rounded-md text-text-secondary hover:bg-bg-hover hover:text-status-danger cursor-pointer {isPhone
+                  ? 'h-11 w-11'
+                  : 'h-6 w-6 text-text-muted'}"
                 aria-label="Remove attachment {item.name}"
               >
-                <Icon name="x" size={12} />
+                <Icon name="x" size={isPhone ? 16 : 12} />
               </button>
             {/if}
           </div>
         </div>
 
         {#if item.error}
-          <p role="alert" class="mt-1 pl-5 text-[11px] leading-snug text-status-danger">
+          <p role="alert" class="mt-1 pl-5 text-[12px] leading-snug text-status-danger">
             {item.error}
           </p>
         {/if}

@@ -97,6 +97,27 @@ function stubObjectUrl(returnUrl: string): {
   };
 }
 
+function setTouchPhoneMedia(): () => void {
+  const orig = window.matchMedia;
+  window.matchMedia = ((query: string) => ({
+    matches: query.includes("coarse") || query.includes("hover: none"),
+    media: query,
+    onchange: null,
+    addListener: () => {},
+    removeListener: () => {},
+    addEventListener: () => {},
+    removeEventListener: () => {},
+    dispatchEvent: () => false,
+  })) as typeof window.matchMedia;
+  return () => {
+    if (orig === undefined) {
+      delete (window as { matchMedia?: typeof window.matchMedia }).matchMedia;
+    } else {
+      window.matchMedia = orig;
+    }
+  };
+}
+
 describe("Composer materials (+, @, keyboard, paste/drop, preview, session upload dedup)", () => {
   let host: HTMLDivElement;
 
@@ -130,17 +151,19 @@ describe("Composer materials (+, @, keyboard, paste/drop, preview, session uploa
       )!;
       const addBtn = host.querySelector<HTMLButtonElement>('[data-testid="composer-add"]')!;
 
-      // Clicking + opens shared material picker with draft explanation and restores focus on Esc
+      // Clicking + opens shared material picker in a portal outside composer-region and restores focus on Esc
+      const composerRegion = host.querySelector<HTMLElement>('[data-testid="composer-region"]')!;
       addBtn.click();
       await flushAll();
-      const popup = host.querySelector<HTMLElement>('[data-testid="composer-suggestion-popup"]')!;
+      const popup = document.body.querySelector<HTMLElement>('[data-testid="composer-suggestion-popup"]')!;
       expect(popup).not.toBeNull();
+      expect(composerRegion.contains(popup)).toBe(false);
       expect(popup.textContent).toContain("/work/alpha");
       expect(popup.textContent).toContain("Локальный выбор до создания сессии");
 
       addBtn.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
       await flushAll();
-      expect(host.querySelector('[data-testid="composer-suggestion-popup"]')).toBeNull();
+      expect(document.body.querySelector('[data-testid="composer-suggestion-popup"]')).toBeNull();
       expect(document.activeElement).toBe(addBtn);
 
       // Typing @ opens popup, empty query hides it, editing brings it back, ArrowDown+Enter inserts backtick path
@@ -149,13 +172,13 @@ describe("Composer materials (+, @, keyboard, paste/drop, preview, session uploa
       textarea.setSelectionRange(10, 10);
       textarea.dispatchEvent(new Event("input", { bubbles: true }));
       await flushAll();
-      expect(host.querySelector('[data-testid="composer-suggestion-popup"]')).toBeNull();
+      expect(document.body.querySelector('[data-testid="composer-suggestion-popup"]')).toBeNull();
 
       textarea.value = "Check @";
       textarea.setSelectionRange(7, 7);
       textarea.dispatchEvent(new Event("input", { bubbles: true }));
       await flushAll();
-      expect(host.querySelector('[data-testid="composer-suggestion-popup"]')).not.toBeNull();
+      expect(document.body.querySelector('[data-testid="composer-suggestion-popup"]')).not.toBeNull();
 
       textarea.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }));
       await flushAll();
@@ -163,7 +186,7 @@ describe("Composer materials (+, @, keyboard, paste/drop, preview, session uploa
       await flushAll();
 
       expect(textarea.value).toBe("Check `/work/beta`");
-      expect(host.querySelector('[data-testid="composer-suggestion-popup"]')).toBeNull();
+      expect(document.body.querySelector('[data-testid="composer-suggestion-popup"]')).toBeNull();
       expect(stores.firstSend.draft.projectPaths).toEqual(["/work/alpha", "/work/beta"]);
 
       // Session mode: shows real attached projects + session upload explanation; @ + Tab inserts path without attachProject
@@ -180,9 +203,11 @@ describe("Composer materials (+, @, keyboard, paste/drop, preview, session uploa
 
       addBtn.click();
       await flushAll();
-      const sessionPopup = host.querySelector<HTMLElement>(
+      const sessionPopup = document.body.querySelector<HTMLElement>(
         '[data-testid="composer-suggestion-popup"]',
       )!;
+      expect(sessionPopup).not.toBeNull();
+      expect(composerRegion.contains(sessionPopup)).toBe(false);
       expect(sessionPopup.textContent).toContain("/srv/backend");
       expect(sessionPopup.textContent).toContain("Сразу загружается в папку сессии");
       addBtn.click();
@@ -199,17 +224,22 @@ describe("Composer materials (+, @, keyboard, paste/drop, preview, session uploa
       expect(textarea.value).toBe("Read `/srv/backend` now");
       expect(attachProject).not.toHaveBeenCalled();
 
-      // Phone layout: Enter does not apply @ suggestion and + keeps 44x44 touch target
-      layout.setViewportWidth(360);
-      await flushAll();
-      expect(addBtn.className).toContain("h-11");
-      textarea.value = "@back";
-      textarea.setSelectionRange(5, 5);
-      textarea.dispatchEvent(new Event("input", { bubbles: true }));
-      await flushAll();
-      textarea.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
-      await flushAll();
-      expect(textarea.value).toBe("@back");
+      // Touch phone layout: Enter does not apply @ suggestion and + keeps 44x44 touch target
+      const restoreMedia = setTouchPhoneMedia();
+      try {
+        layout.setViewportWidth(360);
+        await flushAll();
+        expect(addBtn.className).toContain("h-11");
+        textarea.value = "@back";
+        textarea.setSelectionRange(5, 5);
+        textarea.dispatchEvent(new Event("input", { bubbles: true }));
+        await flushAll();
+        textarea.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+        await flushAll();
+        expect(textarea.value).toBe("@back");
+      } finally {
+        restoreMedia();
+      }
     } finally {
       unmount(component);
     }
@@ -302,6 +332,31 @@ describe("Composer materials (+, @, keyboard, paste/drop, preview, session uploa
           (row) => row.dataset.fileStatus === "needs_node_confirmation",
         ),
       ).toBe(true);
+
+      // Phone 390px: draft attachment preview, remove, and preview modal close keep 44x44 touch targets
+      layout.setViewportWidth(390);
+      await flushAll();
+      const phonePreviewBtn = host.querySelector<HTMLButtonElement>(
+        '[data-testid="draft-file-preview-btn"]',
+      )!;
+      expect(phonePreviewBtn.className).toContain("min-h-[44px]");
+      const phoneRemoveBtn = host.querySelector<HTMLButtonElement>(
+        'button[aria-label^="Удалить файл"]',
+      )!;
+      expect(phoneRemoveBtn.className).toContain("h-11");
+      expect(phoneRemoveBtn.className).toContain("w-11");
+
+      phonePreviewBtn.click();
+      await vi.waitFor(() => {
+        expect(document.body.querySelector('[data-testid="attachment-preview-modal"]')).not.toBeNull();
+      });
+      const phoneCloseBtn = document.body.querySelector<HTMLButtonElement>(
+        'button[aria-label="Закрыть просмотр файла"]',
+      )!;
+      expect(phoneCloseBtn.className).toContain("h-11");
+      expect(phoneCloseBtn.className).toContain("w-11");
+      phoneCloseBtn.click();
+      await flushAll();
     } finally {
       unmount(component);
       urlStub.restore();

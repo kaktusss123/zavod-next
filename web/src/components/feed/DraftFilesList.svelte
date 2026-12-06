@@ -11,10 +11,11 @@
   interface Props {
     firstSend: FirstSendStore;
     files: readonly FirstSendFile[];
+    isPhone?: boolean;
     onPreviewFile?: (item: FirstSendFile, index: number, triggerEl: HTMLElement | null) => void;
   }
 
-  let { firstSend, files, onPreviewFile }: Props = $props();
+  let { firstSend, files, isPhone = false, onPreviewFile }: Props = $props();
 
   let replaceInputEl = $state<HTMLInputElement | null>(null);
   let replaceTarget = $state<{
@@ -87,11 +88,12 @@
 
 <div data-testid="draft-files-list" class="space-y-1.5">
   {#if needsNodeConfirmCount > 1}
-    <div class="flex items-center justify-between gap-2 rounded-lg border border-status-warning/30 bg-status-warning-soft px-2.5 py-1.5 text-xs text-status-warning">
+    <div class="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-status-warning/30 bg-status-warning-soft px-2.5 py-1.5 text-xs text-status-warning">
       <span>После смены машины подтвердите отправку выбранных файлов ({needsNodeConfirmCount}).</span>
       <Button
         variant="warning"
         size="xs"
+        class={isPhone ? "min-h-[44px] px-3" : ""}
         disabled={firstSend.busy}
         onclick={() => firstSend.confirmAllFilesForCurrentNode()}
       >
@@ -108,10 +110,16 @@
       item.status === "integrity_conflict" ||
       item.status === "missing_after_reload" ||
       item.status === "needs_node_confirmation"}
+    {@const sizeText =
+      (item.file?.size ?? item.ref?.sizeBytes ?? 0) > 0
+        ? formatFileSize(item.file?.size ?? item.ref?.sizeBytes)
+        : ""}
+    {@const statusText = fileStatusLabel(item)}
+    {@const displayName = fileDisplayName(item, index)}
     <div
       data-testid="draft-file-row"
       data-file-status={item.status}
-      class="rounded-lg border px-2.5 py-1.5 text-xs {item.status === 'integrity_conflict' ||
+      class="rounded-lg border px-2.5 py-1.5 {isPhone ? 'text-[13px]' : 'text-xs'} {item.status === 'integrity_conflict' ||
       item.status === 'failed'
         ? 'border-status-danger/35 bg-status-danger-soft'
         : hasProblem
@@ -119,56 +127,106 @@
           : 'border-border-subtle bg-bg-surface'}"
     >
       <div class="flex flex-wrap items-center justify-between gap-2">
-        <div class="flex min-w-0 flex-1 items-center gap-1.5">
-          <Icon
-            name={item.status === "accepted"
-              ? "circle-check"
-              : item.status === "uploading"
-                ? "loader-circle"
-                : hasProblem
-                  ? "triangle-alert"
-                  : "paperclip"}
-            size={13}
-            class="shrink-0 {item.status === 'accepted'
-              ? 'text-status-online'
-              : item.status === 'uploading'
-                ? 'animate-spin text-text-muted'
-                : item.status === 'failed' || item.status === 'integrity_conflict'
-                  ? 'text-status-danger'
+        {#if onPreviewFile && !firstSend.isInputFrozen && isPhone}
+          <button
+            type="button"
+            data-testid="draft-file-preview-btn"
+            aria-label="Просмотр файла {displayName}"
+            onclick={(e) => onPreviewFile(item, index, e.currentTarget)}
+            class="flex min-h-[44px] min-w-[44px] flex-1 items-center gap-2 rounded-md py-1 text-left transition-colors hover:bg-bg-hover/60 cursor-pointer"
+          >
+            <Icon
+              name={item.status === "accepted"
+                ? "circle-check"
+                : item.status === "uploading"
+                  ? "loader-circle"
                   : hasProblem
-                    ? 'text-status-warning'
-                    : 'text-text-secondary'}"
-          />
-          {#if onPreviewFile && !firstSend.isInputFrozen}
-            <button
-              type="button"
-              data-testid="draft-file-preview-btn"
-              aria-label="Просмотр файла {fileDisplayName(item, index)}"
-              onclick={(e) => onPreviewFile(item, index, e.currentTarget)}
-              class="min-w-0 truncate text-left font-medium text-text-primary underline-offset-2 hover:underline cursor-pointer"
-            >
-              {fileDisplayName(item, index)}
-            </button>
-          {:else}
-            <span class="truncate font-medium text-text-primary">
-              {fileDisplayName(item, index)}
+                    ? "triangle-alert"
+                    : "paperclip"}
+              size={15}
+              class="shrink-0 {item.status === 'accepted'
+                ? 'text-status-online'
+                : item.status === 'uploading'
+                  ? 'animate-spin text-text-muted'
+                  : item.status === 'failed' || item.status === 'integrity_conflict'
+                    ? 'text-status-danger'
+                    : hasProblem
+                      ? 'text-status-warning'
+                      : 'text-text-secondary'}"
+            />
+            <span class="min-w-0 flex-1">
+              <span class="block break-words text-[14px] leading-[19px] font-medium text-text-primary">
+                {displayName}
+              </span>
+              <span class="block break-words text-[12px] leading-[16px] text-text-secondary">
+                {#if sizeText}{sizeText} · {/if}{statusText}
+              </span>
             </span>
-          {/if}
-          {#if (item.file?.size ?? item.ref?.sizeBytes ?? 0) > 0}
-            <span class="shrink-0 text-[11px] text-text-faint">
-              {formatFileSize(item.file?.size ?? item.ref?.sizeBytes)}
-            </span>
-          {/if}
-          <span class="shrink-0 text-[11px] text-text-muted">
-            · {fileStatusLabel(item)}
-          </span>
-        </div>
+          </button>
+        {:else}
+          <div class="flex min-w-0 flex-1 items-center gap-1.5 {isPhone ? 'min-h-[44px] py-1' : ''}">
+            <Icon
+              name={item.status === "accepted"
+                ? "circle-check"
+                : item.status === "uploading"
+                  ? "loader-circle"
+                  : hasProblem
+                    ? "triangle-alert"
+                    : "paperclip"}
+              size={isPhone ? 15 : 13}
+              class="shrink-0 {item.status === 'accepted'
+                ? 'text-status-online'
+                : item.status === 'uploading'
+                  ? 'animate-spin text-text-muted'
+                  : item.status === 'failed' || item.status === 'integrity_conflict'
+                    ? 'text-status-danger'
+                    : hasProblem
+                      ? 'text-status-warning'
+                      : 'text-text-secondary'}"
+            />
+            {#if isPhone}
+              <div class="min-w-0 flex-1">
+                <span class="block break-words text-[14px] leading-[19px] font-medium text-text-primary">
+                  {displayName}
+                </span>
+                <span class="block break-words text-[12px] leading-[16px] text-text-secondary">
+                  {#if sizeText}{sizeText} · {/if}{statusText}
+                </span>
+              </div>
+            {:else}
+              {#if onPreviewFile && !firstSend.isInputFrozen}
+                <button
+                  type="button"
+                  data-testid="draft-file-preview-btn"
+                  aria-label="Просмотр файла {displayName}"
+                  onclick={(e) => onPreviewFile(item, index, e.currentTarget)}
+                  class="min-w-0 truncate text-left font-medium text-text-primary underline-offset-2 hover:underline cursor-pointer"
+                >
+                  {displayName}
+                </button>
+              {:else}
+                <span class="truncate font-medium text-text-primary">
+                  {displayName}
+                </span>
+              {/if}
+              {#if sizeText}
+                <span class="shrink-0 text-[11px] text-text-faint">
+                  {sizeText}
+                </span>
+              {/if}
+              <span class="shrink-0 text-[11px] text-text-muted">
+                · {statusText}
+              </span>
+            {/if}
+          </div>
+        {/if}
 
-        <div class="flex shrink-0 items-center gap-1">
+        <div class="flex shrink-0 flex-wrap items-center gap-1">
           {#if item.status === "needs_node_confirmation"}
             <Button
               variant="warning"
               size="xs"
+              class={isPhone ? "min-h-[44px] px-3" : ""}
               disabled={firstSend.busy}
               onclick={() => firstSend.confirmFileForCurrentNode(item.attachmentId)}
             >
@@ -181,6 +239,7 @@
               <Button
                 variant="secondary"
                 size="xs"
+                class={isPhone ? "min-h-[44px] px-3" : ""}
                 disabled={firstSend.busy}
                 onclick={() => triggerFilePicker(item.attachmentId, "replace")}
               >
@@ -190,6 +249,7 @@
               <Button
                 variant="secondary"
                 size="xs"
+                class={isPhone ? "min-h-[44px] px-3" : ""}
                 disabled={firstSend.busy}
                 onclick={() => triggerFilePicker(item.attachmentId, "replace")}
               >
@@ -199,6 +259,7 @@
               <Button
                 variant="secondary"
                 size="xs"
+                class={isPhone ? "min-h-[44px] px-3" : ""}
                 disabled={firstSend.busy}
                 onclick={() => triggerFilePicker(item.attachmentId, "reattach")}
               >
@@ -210,6 +271,7 @@
               <Button
                 variant="ghost"
                 size="xs"
+                class={isPhone ? "min-h-[44px] px-3" : ""}
                 disabled={firstSend.busy}
                 onclick={() => firstSend.acknowledgeAndRemoveFile(item.attachmentId)}
               >
@@ -219,11 +281,13 @@
               <button
                 type="button"
                 disabled={firstSend.busy}
-                aria-label="Удалить файл {fileDisplayName(item, index)}"
+                aria-label="Удалить файл {displayName}"
                 onclick={() => firstSend.removeFile(item.attachmentId)}
-                class="inline-flex h-6 w-6 items-center justify-center rounded text-text-muted hover:bg-bg-hover hover:text-status-danger disabled:opacity-40 cursor-pointer"
+                class="inline-flex shrink-0 items-center justify-center rounded-md text-text-secondary hover:bg-bg-hover hover:text-status-danger disabled:opacity-40 cursor-pointer {isPhone
+                  ? 'h-11 w-11'
+                  : 'h-6 w-6 text-text-muted'}"
               >
-                <Icon name="x" size={12} />
+                <Icon name="x" size={isPhone ? 16 : 12} />
               </button>
             {/if}
           {/if}
@@ -231,7 +295,7 @@
       </div>
 
       {#if item.issue}
-        <p role="alert" class="mt-1 pl-5 text-[11px] leading-snug text-status-danger">
+        <p role="alert" class="mt-1 pl-5 text-[12px] leading-snug text-status-danger">
           {item.issue.message}
         </p>
       {/if}

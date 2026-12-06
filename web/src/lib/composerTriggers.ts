@@ -12,6 +12,8 @@ export interface CursorTriggerMatch {
 
 export type ComposerPopupItemKind = "project-path" | "local-file" | "command";
 
+export type ComposerCommandId = "model" | "access" | "projects" | "files";
+
 export interface ComposerPopupItem {
   readonly id: string;
   readonly kind: ComposerPopupItemKind;
@@ -20,6 +22,7 @@ export interface ComposerPopupItem {
   readonly detail?: string;
   readonly badge?: string;
   readonly value?: string;
+  readonly commandId?: ComposerCommandId;
   readonly disabled?: boolean;
   readonly disabledReason?: string;
 }
@@ -38,7 +41,25 @@ export interface BuildMaterialItemsOptions {
   readonly openedByTrigger: boolean;
 }
 
+export interface BuildCommandItemsOptions {
+  readonly mode: "draft" | "session";
+  readonly query: string;
+  readonly canOpenModel: boolean;
+  readonly modelDisabledReason?: string;
+  readonly canOpenAccess: boolean;
+  readonly accessDisabledReason?: string;
+  readonly showProjects: boolean;
+  readonly canOpenProjects: boolean;
+  readonly projectsDisabledReason?: string;
+  readonly canPickFile: boolean;
+  readonly fileDisabledReason?: string;
+}
+
 const AT_BOUNDARY_RE = /[\s([{"']/;
+const TOKEN_END_STOP_RE = /[\s)\]}",;!?'`]/;
+const TRAILING_PUNCT_RE = /[.,;:!?)\]}"'`]/;
+const EXACT_SLASH_TOKEN_RE = /^\/[^\s/]+$/;
+
 const LOCAL_FILE_KEYWORDS = [
   "файл",
   "вложение",
@@ -50,9 +71,51 @@ const LOCAL_FILE_KEYWORDS = [
   "local",
 ];
 
+interface AppCommandSpec {
+  readonly id: ComposerCommandId;
+  readonly command: string;
+  readonly aliases: readonly string[];
+  readonly keywords: readonly string[];
+}
+
+const APP_COMMAND_SPECS: readonly AppCommandSpec[] = [
+  {
+    id: "model",
+    command: "/model",
+    aliases: ["/model", "/models", "/модель", "/рассуждение"],
+    keywords: ["model", "models", "thinking", "harness", "модель", "рассуждение", "среда"],
+  },
+  {
+    id: "access",
+    command: "/access",
+    aliases: ["/access", "/permission", "/permissions", "/доступ", "/права"],
+    keywords: ["access", "permission", "permissions", "доступ", "права", "режим"],
+  },
+  {
+    id: "projects",
+    command: "/projects",
+    aliases: ["/projects", "/project", "/проекты", "/проект"],
+    keywords: ["projects", "project", "workspace", "folder", "проект", "проекты", "папка"],
+  },
+  {
+    id: "files",
+    command: "/files",
+    aliases: ["/files", "/file", "/attach", "/upload", "/файлы", "/файл"],
+    keywords: ["files", "file", "attach", "upload", "файл", "файлы", "вложение", "загрузить"],
+  },
+];
+
+export const UNAVAILABLE_SKILLS_NOTE =
+  "Каталог навыков среды недоступен в этой версии — показаны только команды приложения.";
+
 /**
- * Detects an active inline trigger token (such as `@query`) immediately before
- * the cursor. Ignores triggers embedded inside words (e.g. email addresses).
+ * Detects an active inline trigger token (`@query` or leading `/query`) around
+ * the cursor. Searches by the prefix before the cursor while computing `[start, end)`
+ * across the entire token so mid-token selection replaces the full token without
+ * leaving a stray tail or swallowing surrounding punctuation.
+ *
+ * Rejects embedded `@` (emails), mid-phrase `/`, URLs, and multi-segment paths
+ * such as `/usr/local/bin`.
  */
 export function findCursorTrigger(
   text: string,
@@ -65,14 +128,35 @@ export function findCursorTrigger(
     const ch = text[i];
     if (/\s/.test(ch)) return null;
     if (triggers.includes(ch as ComposerTriggerChar)) {
-      const prev = i > 0 ? text[i - 1] : "";
-      const validBoundary =
-        i === 0 || (ch === "@" ? AT_BOUNDARY_RE.test(prev) : /\s/.test(prev));
-      if (!validBoundary) return null;
+      const trigger = ch as ComposerTriggerChar;
+      if (trigger === "@") {
+        const prev = i > 0 ? text[i - 1] : "";
+        const validBoundary = i === 0 || AT_BOUNDARY_RE.test(prev);
+        if (!validBoundary) return null;
+      } else {
+        // Slash commands are recognized only at the leading position of the message.
+        const before = text.slice(0, i);
+        if (before.length > 0 && !/^\s+$/.test(before)) return null;
+      }
+
+      let end = clamped;
+      while (end < text.length && !TOKEN_END_STOP_RE.test(text[end])) {
+        end += 1;
+      }
+      while (end > clamped && TRAILING_PUNCT_RE.test(text[end - 1])) {
+        end -= 1;
+      }
+
+      const fullBody = text.slice(i + 1, end);
+      if (trigger === "/" && fullBody.includes("/")) {
+        // Multi-segment path like `/usr/local/bin` is never a slash command.
+        return null;
+      }
+
       return {
-        trigger: ch as ComposerTriggerChar,
+        trigger,
         start: i,
-        end: clamped,
+        end,
         query: text.slice(i + 1, clamped),
       };
     }
@@ -94,6 +178,23 @@ export function replaceTextRange(
   const safeEnd = Math.max(safeStart, Math.min(text.length, end));
   const next = `${text.slice(0, safeStart)}${replacement}${text.slice(safeEnd)}`;
   return { text: next, cursor: safeStart + replacement.length };
+}
+
+/**
+ * Removes a leading `/command` token and at most one immediately following
+ * horizontal space so remaining draft text stays cleanly formatted.
+ */
+export function removeLeadingCommandToken(
+  text: string,
+  start: number,
+  end: number,
+): { readonly text: string; readonly cursor: number } {
+  const safeStart = Math.max(0, Math.min(text.length, start));
+  let safeEnd = Math.max(safeStart, Math.min(text.length, end));
+  if (safeEnd < text.length && text[safeEnd] === " ") {
+    safeEnd += 1;
+  }
+  return replaceTextRange(text, safeStart, safeEnd, "");
 }
 
 /**
@@ -180,4 +281,118 @@ export function buildMaterialPopupItems(
   }
 
   return items;
+}
+
+function matchesCommandQuery(
+  spec: AppCommandSpec,
+  label: string,
+  detail: string,
+  query: string,
+): boolean {
+  const needle = query.trim().toLowerCase();
+  if (!needle) return true;
+  const cmdName = spec.command.slice(1).toLowerCase();
+  if (cmdName.includes(needle)) return true;
+  if (label.toLowerCase().includes(needle)) return true;
+  if (detail.toLowerCase().includes(needle)) return true;
+  return (
+    spec.keywords.some((kw) => kw.includes(needle)) ||
+    spec.aliases.some((alias) => alias.slice(1).toLowerCase().includes(needle))
+  );
+}
+
+/**
+ * Builds supported application-level `/` commands. Only exposes real menus and
+ * actions implemented in the app, clearly explaining who handles the command
+ * and how the token/input is affected.
+ */
+export function buildCommandPopupItems(
+  options: BuildCommandItemsOptions,
+): ComposerPopupItem[] {
+  const all: ComposerPopupItem[] = [
+    {
+      id: "cmd:model",
+      kind: "command",
+      commandId: "model",
+      icon: "sparkles",
+      label: "/model — Модель и рассуждение",
+      detail:
+        "Приложение: уберёт команду из поля и откроет меню выбора модели и глубины рассуждения.",
+      badge: "приложение",
+      disabled: !options.canOpenModel,
+      disabledReason: options.modelDisabledReason,
+    },
+    {
+      id: "cmd:access",
+      kind: "command",
+      commandId: "access",
+      icon: "shield",
+      label: "/access — Режим доступа",
+      detail: "Приложение: уберёт команду из поля и откроет меню режима доступа.",
+      badge: "приложение",
+      disabled: !options.canOpenAccess,
+      disabledReason: options.accessDisabledReason,
+    },
+  ];
+
+  if (options.showProjects) {
+    all.push({
+      id: "cmd:projects",
+      kind: "command",
+      commandId: "projects",
+      icon: "folder",
+      label: "/projects — Проекты",
+      detail:
+        options.mode === "draft"
+          ? "Приложение: уберёт команду из поля и откроет выбор проектов запуска."
+          : "Приложение: уберёт команду из поля и откроет вкладку Workspace в Details.",
+      badge: "приложение",
+      disabled: !options.canOpenProjects,
+      disabledReason: options.projectsDisabledReason,
+    });
+  }
+
+  all.push({
+    id: "cmd:files",
+    kind: "command",
+    commandId: "files",
+    icon: "paperclip",
+    label: "/files — Прикрепить файл",
+    detail:
+      options.mode === "draft"
+        ? "Приложение: уберёт команду из поля и откроет выбор файла (загрузится при отправке)."
+        : "Приложение: уберёт команду из поля и откроет выбор файла для загрузки в сессию.",
+    badge: "приложение",
+    disabled: !options.canPickFile,
+    disabledReason: options.fileDisabledReason,
+  });
+
+  const specById = new Map(APP_COMMAND_SPECS.map((s) => [s.id, s]));
+  return all.filter((item) => {
+    const spec = item.commandId ? specById.get(item.commandId) : undefined;
+    if (!spec) return false;
+    return matchesCommandQuery(spec, item.label, item.detail ?? "", options.query);
+  });
+}
+
+/**
+ * Matches an exact standalone recognized application command (e.g. `/model`)
+ * so submitting it after closing the popup executes the app command locally
+ * instead of sending it to the executor. Ignores paths, URLs, unknown commands,
+ * and multi-word prose.
+ */
+export function matchExactAppCommand(
+  text: string,
+  availableCommands: readonly ComposerPopupItem[],
+): ComposerPopupItem | null {
+  const trimmed = text.trim();
+  if (!EXACT_SLASH_TOKEN_RE.test(trimmed)) return null;
+  const normalized = trimmed.toLowerCase();
+  const matchedSpec = APP_COMMAND_SPECS.find((spec) =>
+    spec.aliases.includes(normalized),
+  );
+  if (!matchedSpec) return null;
+  return (
+    availableCommands.find((item) => item.commandId === matchedSpec.id) ?? null
+  );
 }

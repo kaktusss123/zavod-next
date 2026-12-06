@@ -106,6 +106,10 @@ export class ComposerPopupController {
     return this.source === "trigger" ? (this.triggerMatch?.query ?? "") : "";
   }
 
+  get activeTrigger(): ComposerTriggerChar | null {
+    return this.source === "trigger" ? (this.triggerMatch?.trigger ?? null) : null;
+  }
+
   syncActiveIndex(items: readonly ComposerPopupItem[]): void {
     if (!this.isOpen(items) || items.length === 0) {
       this.activeIndex = 0;
@@ -145,7 +149,7 @@ export class ComposerPopupController {
     this.source = "closed";
     this.triggerMatch = null;
     if (prevSource === "trigger" && prevMatch) {
-      this.dismissedTriggerKey = `${prevMatch.start}:${prevMatch.query}`;
+      this.dismissedTriggerKey = `${prevMatch.trigger}:${prevMatch.start}:${prevMatch.query}`;
     }
     if (restoreTargets) {
       if (prevSource === "button") {
@@ -182,7 +186,7 @@ export class ComposerPopupController {
       }
       return;
     }
-    const key = `${match.start}:${match.query}`;
+    const key = `${match.trigger}:${match.start}:${match.query}`;
     if (this.dismissedTriggerKey === key) return;
     this.dismissedTriggerKey = null;
     this.triggerMatch = match;
@@ -204,7 +208,7 @@ export class ComposerPopupController {
     event: KeyboardEvent,
     items: readonly ComposerPopupItem[],
     options: {
-      readonly isPhone: boolean;
+      readonly isTouchPhone: boolean;
       readonly onSelect: (item: ComposerPopupItem) => void;
       readonly buttonEl?: HTMLElement | null;
       readonly textareaEl?: HTMLElement | null;
@@ -232,12 +236,16 @@ export class ComposerPopupController {
     if (
       event.key === "Tab" ||
       (event.key === "Enter" &&
-        !options.isPhone &&
+        !options.isTouchPhone &&
         !event.shiftKey &&
         !event.ctrlKey &&
         !event.metaKey &&
         !event.altKey)
     ) {
+      if (event.repeat) {
+        event.preventDefault();
+        return true;
+      }
       const selected = items[this.activeIndex];
       if (selected && !selected.disabled) {
         event.preventDefault();

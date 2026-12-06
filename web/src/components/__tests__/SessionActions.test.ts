@@ -178,7 +178,7 @@ describe("Session rename, disabled touch tooltips, and write availability reason
     const stores = createTestStores();
     activateSession(stores, [], { status: "idle" });
     const layout = new LayoutStore({ viewportWidth: 390, storage: null });
-    const setDraftModeSpy = vi.spyOn(stores.composer, "setDraftMode");
+    const submitSpy = vi.spyOn(stores.composer, "submitInput");
 
     const component = mount(App, {
       target: host,
@@ -188,11 +188,11 @@ describe("Session rename, disabled touch tooltips, and write availability reason
     try {
       await flushAll();
 
-      const steerBtn = Array.from(
-        host.querySelectorAll<HTMLButtonElement>("button"),
-      ).find((b) => b.textContent?.trim() === "steer")!;
-      expect(steerBtn.disabled).toBe(true);
-      const wrapper = steerBtn.parentElement!;
+      const sendBtn = host.querySelector<HTMLButtonElement>(
+        '[data-testid="composer-send"]',
+      )!;
+      expect(sendBtn.disabled).toBe(true);
+      const wrapper = sendBtn.parentElement!;
 
       // Scroll gesture does not open tooltip
       touchPointer(wrapper, "pointerdown", 1, 40, 40);
@@ -201,7 +201,7 @@ describe("Session rename, disabled touch tooltips, and write availability reason
       await flushAll();
       expect(document.body.querySelector('[role="tooltip"]')).toBeNull();
 
-      // Touch tap focuses wrapper, opens tooltip, survives synthetic click, and does not activate steer
+      // Touch tap focuses wrapper, opens tooltip, survives synthetic click, and does not submit
       touchPointer(wrapper, "pointerdown", 2, 40, 40);
       touchPointer(wrapper, "pointerup", 2, 40, 40);
       wrapper.click();
@@ -209,8 +209,8 @@ describe("Session rename, disabled touch tooltips, and write availability reason
       expect(document.activeElement).toBe(wrapper);
       expect(
         document.body.querySelector('[role="tooltip"]')?.textContent,
-      ).toContain("Available only while a turn is active");
-      expect(setDraftModeSpy).not.toHaveBeenCalled();
+      ).toContain("Enter a message or attach a file");
+      expect(submitSpy).not.toHaveBeenCalled();
 
       // Repeat tap closes tooltip while keeping wrapper focused so synthetic mouse events do not reopen it
       touchPointer(wrapper, "pointerdown", 3, 40, 40);
@@ -276,10 +276,18 @@ describe("Session rename, disabled touch tooltips, and write availability reason
       )!;
       expect(textarea.placeholder).toContain("Unavailable while resyncing session");
 
-      const queueBtn = host.querySelector<HTMLButtonElement>(
-        'button[aria-label="Queue message"]',
+      const primaryBtn = host.querySelector<HTMLButtonElement>(
+        '[data-testid="composer-send"]',
       )!;
-      const queueDesc = document.getElementById(queueBtn.getAttribute("aria-describedby")!);
+      expect(primaryBtn.getAttribute("aria-label")).toBe("Stop active run");
+      const stopDesc = document.getElementById(primaryBtn.getAttribute("aria-describedby")!);
+      expect(stopDesc?.textContent).toContain("Unavailable while resyncing session");
+
+      textarea.value = "Queued while resyncing";
+      textarea.dispatchEvent(new Event("input", { bubbles: true }));
+      await flushAll();
+      expect(primaryBtn.getAttribute("aria-label")).toBe("Queue message");
+      const queueDesc = document.getElementById(primaryBtn.getAttribute("aria-describedby")!);
       expect(queueDesc?.textContent).toContain("Unavailable while resyncing session");
 
       const addBtn = host.querySelector<HTMLButtonElement>(
@@ -290,7 +298,7 @@ describe("Session rename, disabled touch tooltips, and write availability reason
 
       addBtn.click();
       await flushAll();
-      const fileItem = host.querySelector<HTMLButtonElement>(
+      const fileItem = document.body.querySelector<HTMLButtonElement>(
         '[data-testid="composer-popup-item"][data-item-kind="local-file"]',
       )!;
       expect(fileItem.disabled).toBe(true);

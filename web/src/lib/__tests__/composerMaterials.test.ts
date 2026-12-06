@@ -6,21 +6,122 @@ import {
   revokePreviewContent,
 } from "../attachmentPreview.js";
 import {
+  buildCommandPopupItems,
   buildMaterialPopupItems,
   findCursorTrigger,
   formatBacktickPath,
+  matchExactAppCommand,
+  removeLeadingCommandToken,
   replaceTextRange,
 } from "../composerTriggers.js";
+import { resolveComposerActions } from "../composerActions.js";
 
 describe("composerTriggers", () => {
   it.each([
     { text: "@", cursor: 1, expected: { trigger: "@", start: 0, end: 1, query: "" } },
     { text: "check @app", cursor: 10, expected: { trigger: "@", start: 6, end: 10, query: "app" } },
     { text: "(@repo/src) tail", cursor: 10, expected: { trigger: "@", start: 1, end: 10, query: "repo/src" } },
+    { text: "до @проект после", cursor: 7, expected: { trigger: "@", start: 3, end: 10, query: "про" } },
+    { text: "до @проект, после", cursor: 7, expected: { trigger: "@", start: 3, end: 10, query: "про" } },
+    { text: "до @проект. после", cursor: 7, expected: { trigger: "@", start: 3, end: 10, query: "про" } },
+    { text: "(@repo/src) tail", cursor: 5, expected: { trigger: "@", start: 1, end: 10, query: "rep" } },
     { text: "user@example.com", cursor: 16, expected: null },
     { text: "hello @foo bar", cursor: 14, expected: null },
   ])("detects cursor trigger for $text at $cursor", ({ text, cursor, expected }) => {
     expect(findCursorTrigger(text, cursor, ["@"])).toEqual(expected);
+  });
+
+  it.each([
+    { text: "/", cursor: 1, expected: { trigger: "/", start: 0, end: 1, query: "" } },
+    { text: "  /mod", cursor: 6, expected: { trigger: "/", start: 2, end: 6, query: "mod" } },
+    { text: "/модель текст", cursor: 3, expected: { trigger: "/", start: 0, end: 7, query: "мо" } },
+    { text: "hello /model", cursor: 12, expected: null },
+    { text: "https://example.com/model", cursor: 25, expected: null },
+    { text: "/usr/local/bin", cursor: 14, expected: null },
+    { text: "/usr/local/bin", cursor: 3, expected: null },
+  ])("detects leading slash command only for $text at $cursor", ({ text, cursor, expected }) => {
+    expect(findCursorTrigger(text, cursor, ["@", "/"])).toEqual(expected);
+  });
+
+  it("matches only supported app commands and ignores paths/URLs/unknown commands", () => {
+    const items = buildCommandPopupItems({
+      mode: "draft",
+      query: "",
+      canOpenModel: true,
+      canOpenAccess: true,
+      showProjects: true,
+      canOpenProjects: true,
+      canPickFile: true,
+    });
+    expect(items.map((i) => i.commandId)).toEqual(["model", "access", "projects", "files"]);
+    expect(items.every((i) => i.badge === "приложение" && i.detail?.includes("Приложение:"))).toBe(
+      true,
+    );
+
+    expect(matchExactAppCommand("/model", items)?.commandId).toBe("model");
+    expect(matchExactAppCommand(" /доступ ", items)?.commandId).toBe("access");
+    expect(matchExactAppCommand("/usr/local/bin", items)).toBeNull();
+    expect(matchExactAppCommand("https://example.com/model", items)).toBeNull();
+    expect(matchExactAppCommand("/unknown", items)).toBeNull();
+    expect(matchExactAppCommand("/model extra text", items)).toBeNull();
+
+    expect(removeLeadingCommandToken("/модель текст", 0, 7)).toEqual({
+      text: "текст",
+      cursor: 0,
+    });
+  });
+
+  it("resolves primary, alternative, and one-shot composer actions without silent Steer fallback", () => {
+    const busyEmpty = resolveComposerActions({
+      mode: "session",
+      isBusySession: true,
+      hasInput: false,
+      preferredMode: "send",
+      supportsSteer: true,
+      canSubmitDraft: false,
+      draftBusy: false,
+      canSubmitSession: false,
+      sessionSubmitting: false,
+      canStop: true,
+      stopping: false,
+    });
+    expect(busyEmpty.primary).toMatchObject({ kind: "stop", ariaLabel: "Stop active run", disabled: false });
+    expect(busyEmpty.alternative).toBeNull();
+
+    const busyWithSteer = resolveComposerActions({
+      mode: "session",
+      isBusySession: true,
+      hasInput: true,
+      preferredMode: "send",
+      supportsSteer: true,
+      canSubmitDraft: false,
+      draftBusy: false,
+      canSubmitSession: true,
+      sessionSubmitting: false,
+      canStop: true,
+      stopping: false,
+    });
+    expect(busyWithSteer.primary.kind).toBe("queue");
+    expect(busyWithSteer.alternative?.kind).toBe("steer");
+    expect(busyWithSteer.menuItems.map((i) => i.kind)).toEqual(["queue", "steer", "stop"]);
+
+    const unsupportedSteer = resolveComposerActions({
+      mode: "session",
+      isBusySession: true,
+      hasInput: true,
+      preferredMode: "steer",
+      supportsSteer: false,
+      canSubmitDraft: false,
+      draftBusy: false,
+      canSubmitSession: true,
+      sessionSubmitting: false,
+      canStop: true,
+      stopping: false,
+    });
+    expect(unsupportedSteer.primary.kind).toBe("steer");
+    expect(unsupportedSteer.primary.disabled).toBe(true);
+    expect(unsupportedSteer.primary.disabledReason).toContain("Steer");
+    expect(unsupportedSteer.alternative?.kind).toBe("queue");
   });
 
   it("replaces only the active token and formats paths safely in backticks", () => {

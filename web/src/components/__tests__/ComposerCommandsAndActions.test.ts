@@ -1,0 +1,533 @@
+import { mount, unmount } from "svelte";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import App from "../../App.svelte";
+import type { ZavodApi } from "../../lib/api.js";
+import { LayoutStore } from "../../stores/layout.svelte.js";
+import {
+  activateSession,
+  createTestStores,
+  flushAll,
+  makeSession,
+} from "./shellFixtures.js";
+
+function dispatchPointer(
+  el: EventTarget,
+  type: "pointerdown" | "pointerup" | "pointerleave" | "pointercancel",
+  opts: { pointerType?: string; pointerId?: number; button?: number; clientX?: number; clientY?: number } = {},
+): void {
+  const init = {
+    bubbles: type !== "pointerleave",
+    cancelable: true,
+    button: opts.button ?? 0,
+    clientX: opts.clientX ?? 20,
+    clientY: opts.clientY ?? 20,
+  };
+  const ev =
+    typeof PointerEvent === "function"
+      ? new PointerEvent(type, {
+          ...init,
+          pointerType: opts.pointerType ?? "touch",
+          pointerId: opts.pointerId ?? 1,
+        })
+      : Object.assign(new MouseEvent(type, init), {
+          pointerType: opts.pointerType ?? "touch",
+          pointerId: opts.pointerId ?? 1,
+        });
+  el.dispatchEvent(ev);
+}
+
+function setPointerMedia(mode: "desktop" | "touchPhone"): void {
+  window.matchMedia = ((query: string) => ({
+    matches:
+      mode === "touchPhone"
+        ? query.includes("coarse") || query.includes("hover: none")
+        : query.includes("fine") || query.includes("hover: hover"),
+    media: query,
+    onchange: null,
+    addListener: () => {},
+    removeListener: () => {},
+    addEventListener: () => {},
+    removeEventListener: () => {},
+    dispatchEvent: () => false,
+  })) as typeof window.matchMedia;
+}
+
+function setWindowSize(width: number, height: number): void {
+  Object.defineProperty(window, "innerWidth", {
+    configurable: true,
+    writable: true,
+    value: width,
+  });
+  Object.defineProperty(window, "innerHeight", {
+    configurable: true,
+    writable: true,
+    value: height,
+  });
+}
+
+describe("Composer slash commands, mid-token triggers, keyboard rules, single button, and one-shot menu", () => {
+  let host: HTMLDivElement;
+  let origMatchMedia: typeof window.matchMedia | undefined;
+  let origInnerWidthDesc: PropertyDescriptor | undefined;
+  let origInnerHeightDesc: PropertyDescriptor | undefined;
+
+  beforeEach(() => {
+    host = document.createElement("div");
+    document.body.appendChild(host);
+    window.history.replaceState(null, "", "/");
+    origMatchMedia = window.matchMedia;
+    origInnerWidthDesc = Object.getOwnPropertyDescriptor(window, "innerWidth");
+    origInnerHeightDesc = Object.getOwnPropertyDescriptor(window, "innerHeight");
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    host.remove();
+    if (origMatchMedia === undefined) {
+      delete (window as { matchMedia?: typeof window.matchMedia }).matchMedia;
+    } else {
+      window.matchMedia = origMatchMedia;
+    }
+    if (origInnerWidthDesc) {
+      Object.defineProperty(window, "innerWidth", origInnerWidthDesc);
+    } else {
+      delete (window as { innerWidth?: number }).innerWidth;
+    }
+    if (origInnerHeightDesc) {
+      Object.defineProperty(window, "innerHeight", origInnerHeightDesc);
+    } else {
+      delete (window as { innerHeight?: number }).innerHeight;
+    }
+    vi.restoreAllMocks();
+  });
+
+  it("handles / app commands, honest skills note, mid-token replacement, and never sends recognized app commands as prompt input", async () => {
+    const createSession = vi.fn<ZavodApi["createSession"]>();
+    const submitInput = vi.fn<ZavodApi["submitInput"]>();
+    const stores = createTestStores({ createSession, submitInput });
+    stores.firstSend.setNodeId("node-local");
+    stores.firstSend.setProjectPaths(["/work/проект-один"]);
+    const layout = new LayoutStore({ viewportWidth: 1365, storage: null });
+
+    const component = mount(App, {
+      target: host,
+      props: { stores, layout, autoStart: false },
+    });
+
+    try {
+      await flushAll();
+      const composerRegion = host.querySelector<HTMLElement>('[data-testid="composer-region"]')!;
+      const textarea = host.querySelector<HTMLTextAreaElement>(
+        'textarea[aria-label="Message to agent"]',
+      )!;
+
+      // Mid-token @ replacement replaces full token without tail or swallowing punctuation
+      textarea.focus();
+      textarea.value = "до @проект, после";
+      textarea.setSelectionRange(7, 7);
+      textarea.dispatchEvent(new Event("input", { bubbles: true }));
+      await flushAll();
+      const matPopup = document.body.querySelector<HTMLElement>(
+        '[data-testid="composer-suggestion-popup"]',
+      )!;
+      expect(matPopup).not.toBeNull();
+      expect(composerRegion.contains(matPopup)).toBe(false);
+
+      textarea.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+      await flushAll();
+      expect(textarea.value).toBe("до `/work/проект-один`, после");
+      expect(createSession).not.toHaveBeenCalled();
+
+      // Leading / opens only supported app commands with honest unavailable skills catalog note
+      textarea.value = "/модель текст";
+      textarea.setSelectionRange(3, 3);
+      textarea.dispatchEvent(new Event("input", { bubbles: true }));
+      await flushAll();
+      const cmdPopup = document.body.querySelector<HTMLElement>(
+        '[data-testid="composer-suggestion-popup"]',
+      )!;
+      expect(cmdPopup).not.toBeNull();
+      expect(composerRegion.contains(cmdPopup)).toBe(false);
+      expect(cmdPopup.textContent).toContain("/model");
+      expect(cmdPopup.textContent).toContain("Приложение:");
+      expect(cmdPopup.textContent).toContain("Каталог навыков среды недоступен");
+
+      // Applying /model removes full /модель token, keeps remaining text, opens model menu, never submits
+      textarea.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", bubbles: true, cancelable: true }));
+      await flushAll();
+      expect(textarea.value).toBe("текст");
+      expect(document.body.querySelector('[data-testid="composer-model-menu"]')).not.toBeNull();
+      expect(createSession).not.toHaveBeenCalled();
+
+      // Close model menu via Esc
+      document.body
+        .querySelector<HTMLElement>('[data-testid="composer-model-menu"]')!
+        .dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+      await flushAll();
+
+      // Typing /model, dismissing with Esc, then pressing Enter still runs app command locally instead of sending
+      textarea.focus();
+      textarea.value = "/model";
+      textarea.setSelectionRange(6, 6);
+      textarea.dispatchEvent(new Event("input", { bubbles: true }));
+      await flushAll();
+      textarea.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+      await flushAll();
+      expect(textarea.value).toBe("/model");
+      expect(document.body.querySelector('[data-testid="composer-suggestion-popup"]')).toBeNull();
+
+      textarea.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+      await flushAll();
+      expect(textarea.value).toBe("");
+      expect(document.body.querySelector('[data-testid="composer-model-menu"]')).not.toBeNull();
+      expect(createSession).not.toHaveBeenCalled();
+      expect(submitInput).not.toHaveBeenCalled();
+
+      // URLs and filesystem paths never trigger / popup
+      textarea.value = "https://example.com/model";
+      textarea.setSelectionRange(25, 25);
+      textarea.dispatchEvent(new Event("input", { bubbles: true }));
+      await flushAll();
+      expect(document.body.querySelector('[data-testid="composer-suggestion-popup"]')).toBeNull();
+
+      textarea.value = "/usr/local/bin";
+      textarea.setSelectionRange(14, 14);
+      textarea.dispatchEvent(new Event("input", { bubbles: true }));
+      await flushAll();
+      expect(document.body.querySelector('[data-testid="composer-suggestion-popup"]')).toBeNull();
+    } finally {
+      unmount(component);
+    }
+  });
+
+  it("enforces desktop/phone Enter, IME/repeat/double-click guards, single round button, Cmd+Enter alternative, and portaled one-shot menu", async () => {
+    const submitInput = vi.fn<ZavodApi["submitInput"]>(async (_n, _s, commandId, body) => ({
+      commandId,
+      mode: body.mode,
+      accepted: true,
+      replayed: false,
+      deliveryState: "delivered",
+      seq: 10,
+    }));
+    const stopSession = vi.fn<ZavodApi["stopSession"]>(async () => ({ ok: true }));
+    const stores = createTestStores({ submitInput, stopSession });
+    activateSession(stores, [], { status: "running" });
+    const layout = new LayoutStore({ viewportWidth: 1365, storage: null });
+
+    const component = mount(App, {
+      target: host,
+      props: { stores, layout, autoStart: false },
+    });
+
+    try {
+      await flushAll();
+      const composerRegion = host.querySelector<HTMLElement>('[data-testid="composer-region"]')!;
+      const textarea = host.querySelector<HTMLTextAreaElement>(
+        'textarea[aria-label="Message to agent"]',
+      )!;
+      const primaryBtn = () =>
+        host.querySelector<HTMLButtonElement>('[data-testid="composer-send"]')!;
+      const primaryTipDesc = () => {
+        const id = primaryBtn().getAttribute("aria-describedby");
+        return id ? (document.getElementById(id)?.textContent ?? "") : "";
+      };
+
+      // Permanent mode row is removed; only one round primary button exists
+      const modeButtons = Array.from(host.querySelectorAll<HTMLButtonElement>("button")).filter(
+        (b) => ["send", "queue", "steer"].includes(b.textContent?.trim() ?? ""),
+      );
+      expect(modeButtons).toHaveLength(0);
+
+      // Busy session + empty input -> Stop active run
+      expect(primaryBtn().getAttribute("aria-label")).toBe("Stop active run");
+
+      // Busy session + input -> Queue message; Shift+Enter, IME, repeat do not submit
+      textarea.focus();
+      textarea.value = "Follow up";
+      textarea.dispatchEvent(new Event("input", { bubbles: true }));
+      await flushAll();
+      expect(primaryBtn().getAttribute("aria-label")).toBe("Queue message");
+      expect(primaryTipDesc()).toContain("Shortcut: Enter · ⌘↵");
+
+      textarea.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", shiftKey: true, bubbles: true, cancelable: true }));
+      textarea.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", isComposing: true, bubbles: true, cancelable: true }));
+      textarea.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", repeat: true, bubbles: true, cancelable: true }));
+      await flushAll();
+      expect(submitInput).not.toHaveBeenCalled();
+
+      // Cmd+Enter executes one-shot Steer when supportsSteer is true
+      textarea.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", metaKey: true, bubbles: true, cancelable: true }));
+      await flushAll();
+      expect(submitInput).toHaveBeenCalledTimes(1);
+      expect(submitInput.mock.calls[0][3].mode).toBe("steer");
+
+      // Desktop plain Enter executes primary Queue
+      textarea.value = "Queued via Enter";
+      textarea.dispatchEvent(new Event("input", { bubbles: true }));
+      await flushAll();
+      textarea.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+      await flushAll();
+      expect(submitInput).toHaveBeenCalledTimes(2);
+      expect(submitInput.mock.calls[1][3].mode).toBe("queue");
+
+      // Right-click opens portaled one-shot menu outside composer-region; selecting Stop executes stop and keeps text
+      textarea.value = "Keep my draft";
+      textarea.dispatchEvent(new Event("input", { bubbles: true }));
+      await flushAll();
+      primaryBtn().dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
+      await flushAll();
+      const menu = document.body.querySelector<HTMLElement>('[data-testid="composer-actions"]')!;
+      expect(menu).not.toBeNull();
+      expect(composerRegion.contains(menu)).toBe(false);
+      menu.querySelector<HTMLButtonElement>('[data-action="stop"]')!.click();
+      await flushAll();
+      expect(stopSession).toHaveBeenCalledTimes(1);
+      expect(textarea.value).toBe("Keep my draft");
+
+      // Shift+F10 opens one-shot menu; if turn finishes while open, stale Steer click is ignored
+      primaryBtn().dispatchEvent(
+        new KeyboardEvent("keydown", { key: "F10", shiftKey: true, bubbles: true, cancelable: true }),
+      );
+      await flushAll();
+      const menuBeforeFinish = document.body.querySelector<HTMLElement>(
+        '[data-testid="composer-actions"]',
+      )!;
+      expect(menuBeforeFinish).not.toBeNull();
+      const steerItem = menuBeforeFinish.querySelector<HTMLButtonElement>('[data-action="steer"]')!;
+      stores.session.session = makeSession({ id: "sess-1", status: "idle" });
+      await flushAll();
+      steerItem.click();
+      await flushAll();
+      expect(submitInput).toHaveBeenCalledTimes(2);
+
+      // When supportsSteer is false, Cmd+Enter must NOT silently redirect to queue
+      stores.session.session = makeSession({ id: "sess-1", status: "running" });
+      stores.shell.nodes["node-local"] = {
+        ...stores.shell.nodes["node-local"],
+        capabilities: [
+          {
+            ...stores.shell.nodes["node-local"].capabilities[0],
+            supportsSteer: false,
+          },
+        ],
+      };
+      await flushAll();
+      textarea.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", metaKey: true, bubbles: true, cancelable: true }));
+      await flushAll();
+      expect(submitInput).toHaveBeenCalledTimes(2);
+
+      // Narrow desktop window (780x900 with mouse): Enter selects /model suggestion and submits normal text
+      setPointerMedia("desktop");
+      layout.setViewportWidth(780);
+      await flushAll();
+      textarea.focus();
+      textarea.value = "/mod";
+      textarea.setSelectionRange(4, 4);
+      textarea.dispatchEvent(new Event("input", { bubbles: true }));
+      await flushAll();
+      expect(document.body.querySelector('[data-testid="composer-suggestion-popup"]')).not.toBeNull();
+      textarea.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+      await flushAll();
+      expect(document.body.querySelector('[data-testid="composer-model-menu"]')).not.toBeNull();
+      document.body
+        .querySelector<HTMLElement>('[data-testid="composer-model-menu"]')!
+        .dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+      await flushAll();
+
+      textarea.value = "Narrow desktop submit";
+      textarea.dispatchEvent(new Event("input", { bubbles: true }));
+      await flushAll();
+      expect(primaryTipDesc()).toContain("Shortcut: Enter");
+      expect(primaryTipDesc()).not.toContain("⌘↵");
+      textarea.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+      await flushAll();
+      expect(submitInput).toHaveBeenCalledTimes(3);
+
+      // Touch phone (320px, coarse pointer): plain Enter inserts newline (no submit),
+      // tooltip keeps Ctrl+Enter shortcut, and 1.6s long-press keeps menu open after release
+      layout.setViewportWidth(1365);
+      await flushAll();
+      setPointerMedia("touchPhone");
+      setWindowSize(320, window.innerHeight);
+      layout.setViewportWidth(320);
+      textarea.value = "Touch phone draft";
+      textarea.dispatchEvent(new Event("input", { bubbles: true }));
+      await flushAll();
+      expect(primaryTipDesc()).toContain("Shortcut: Ctrl+Enter");
+      expect(primaryTipDesc()).not.toContain("⌘↵");
+      textarea.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+      await flushAll();
+      expect(submitInput).toHaveBeenCalledTimes(3);
+
+      vi.useFakeTimers();
+      dispatchPointer(primaryBtn(), "pointerdown", { pointerType: "touch", pointerId: 7 });
+      vi.advanceTimersByTime(1600);
+      vi.useRealTimers();
+      await flushAll();
+      expect(document.body.querySelector('[data-testid="composer-actions"]')).not.toBeNull();
+
+      setWindowSize(320, 520);
+      window.dispatchEvent(new Event("resize"));
+      dispatchPointer(primaryBtn(), "pointerup", { pointerType: "touch", pointerId: 7 });
+      primaryBtn().click();
+      await flushAll();
+      expect(document.body.querySelector('[data-testid="composer-actions"]')).not.toBeNull();
+      expect(submitInput).toHaveBeenCalledTimes(3);
+      expect(stopSession).toHaveBeenCalledTimes(1);
+
+      // Touch phone 320px: available alternative adds ⌘↵ and disabled state keeps blocking reason
+      primaryBtn().click();
+      stores.shell.nodes["node-local"] = {
+        ...stores.shell.nodes["node-local"],
+        capabilities: [
+          { ...stores.shell.nodes["node-local"].capabilities[0], supportsSteer: true },
+        ],
+      };
+      await flushAll();
+      expect(primaryTipDesc()).toContain("Shortcut: Ctrl+Enter · ⌘↵");
+
+      stores.session.session = makeSession({ id: "sess-1", status: "idle" });
+      stores.composer.setDraftText("node-local", "sess-1", "");
+      await flushAll();
+      expect(primaryTipDesc()).toContain("Enter a message or attach a file");
+      expect(primaryTipDesc()).toContain("Shortcut: Ctrl+Enter");
+    } finally {
+      unmount(component);
+    }
+  });
+
+  it("blocks unintended Stop on Enter repeat, double-click/tap across action change, and handles mouse hold/leave/scroll/cancel", async () => {
+    const submitInput = vi.fn<ZavodApi["submitInput"]>(async (_n, _s, commandId, body) => ({
+      commandId,
+      mode: body.mode,
+      accepted: true,
+      replayed: false,
+      deliveryState: "delivered",
+      seq: 20,
+    }));
+    const stopSession = vi.fn<ZavodApi["stopSession"]>(async () => ({ ok: true }));
+    const stores = createTestStores({ submitInput, stopSession });
+    activateSession(stores, [], { status: "running" });
+    const layout = new LayoutStore({ viewportWidth: 1365, storage: null });
+    setPointerMedia("desktop");
+
+    const component = mount(App, {
+      target: host,
+      props: { stores, layout, autoStart: false },
+    });
+
+    try {
+      await flushAll();
+      const textarea = host.querySelector<HTMLTextAreaElement>(
+        'textarea[aria-label="Message to agent"]',
+      )!;
+      const primaryBtn = () =>
+        host.querySelector<HTMLButtonElement>('[data-testid="composer-send"]')!;
+
+      // Holding Enter on primary button: first press submits Queue, button flips to Stop,
+      // repeated Enter keydown is prevented and follow-up click before keyup does not trigger Stop.
+      textarea.value = "First queued";
+      textarea.dispatchEvent(new Event("input", { bubbles: true }));
+      await flushAll();
+      expect(primaryBtn().dataset.action).toBe("queue");
+
+      primaryBtn().focus();
+      primaryBtn().dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Enter", repeat: false, bubbles: true, cancelable: true }),
+      );
+      primaryBtn().click();
+      await flushAll();
+      expect(submitInput).toHaveBeenCalledTimes(1);
+      expect(primaryBtn().dataset.action).toBe("stop");
+
+      const repeatEv = new KeyboardEvent("keydown", {
+        key: "Enter",
+        repeat: true,
+        bubbles: true,
+        cancelable: true,
+      });
+      primaryBtn().dispatchEvent(repeatEv);
+      expect(repeatEv.defaultPrevented).toBe(true);
+      primaryBtn().click();
+      await flushAll();
+      expect(stopSession).not.toHaveBeenCalled();
+      primaryBtn().dispatchEvent(new KeyboardEvent("keyup", { key: "Enter", bubbles: true }));
+
+      // Double-click (detail: 2) and rapid second tap across Queue -> Stop never trigger Stop
+      textarea.value = "Second queued";
+      textarea.dispatchEvent(new Event("input", { bubbles: true }));
+      await flushAll();
+      primaryBtn().dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, detail: 1 }));
+      await flushAll();
+      expect(submitInput).toHaveBeenCalledTimes(2);
+      expect(primaryBtn().dataset.action).toBe("stop");
+      primaryBtn().dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, detail: 2 }));
+      primaryBtn().dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, detail: 1 }));
+      await flushAll();
+      expect(stopSession).not.toHaveBeenCalled();
+
+      // Pointerdown as Queue, action flips to Stop before release -> click does not trigger Stop
+      textarea.value = "Third queued";
+      textarea.dispatchEvent(new Event("input", { bubbles: true }));
+      await flushAll();
+      dispatchPointer(primaryBtn(), "pointerdown", { pointerType: "mouse", pointerId: 2, button: 0 });
+      stores.composer.setDraftText("node-local", "sess-1", "");
+      await flushAll();
+      expect(primaryBtn().dataset.action).toBe("stop");
+      dispatchPointer(primaryBtn(), "pointerup", { pointerType: "mouse", pointerId: 2, button: 0 });
+      primaryBtn().dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, detail: 1 }));
+      await flushAll();
+      expect(stopSession).not.toHaveBeenCalled();
+
+      // Mouse 1.6s hold opens menu and keeps it open on release; repeat Enter on menuitem is prevented
+      textarea.value = "Hold menu draft";
+      textarea.dispatchEvent(new Event("input", { bubbles: true }));
+      await flushAll();
+      vi.useFakeTimers();
+      dispatchPointer(primaryBtn(), "pointerdown", { pointerType: "mouse", pointerId: 3, button: 0 });
+      vi.advanceTimersByTime(1600);
+      vi.useRealTimers();
+      await flushAll();
+      const menu = document.body.querySelector<HTMLElement>('[data-testid="composer-actions"]')!;
+      expect(menu).not.toBeNull();
+      dispatchPointer(primaryBtn(), "pointerup", { pointerType: "mouse", pointerId: 3, button: 0 });
+      primaryBtn().click();
+      await flushAll();
+      expect(document.body.querySelector('[data-testid="composer-actions"]')).not.toBeNull();
+
+      const menuRepeat = new KeyboardEvent("keydown", {
+        key: "Enter",
+        repeat: true,
+        bubbles: true,
+        cancelable: true,
+      });
+      menu.querySelector<HTMLButtonElement>('[data-action="stop"]')!.dispatchEvent(menuRepeat);
+      expect(menuRepeat.defaultPrevented).toBe(true);
+      expect(stopSession).not.toHaveBeenCalled();
+
+      // Close menu, then verify pointerleave / scroll / pointercancel cancel pending long-press
+      primaryBtn().click();
+      await flushAll();
+      expect(document.body.querySelector('[data-testid="composer-actions"]')).toBeNull();
+
+      for (const cancelKind of ["leave", "scroll", "cancel"] as const) {
+        vi.useFakeTimers();
+        dispatchPointer(primaryBtn(), "pointerdown", { pointerType: "mouse", pointerId: 9, button: 0 });
+        vi.advanceTimersByTime(200);
+        if (cancelKind === "leave") {
+          dispatchPointer(primaryBtn(), "pointerleave", { pointerType: "mouse", pointerId: 9 });
+        } else if (cancelKind === "scroll") {
+          document.dispatchEvent(new Event("scroll"));
+        } else {
+          dispatchPointer(primaryBtn(), "pointercancel", { pointerType: "mouse", pointerId: 9 });
+        }
+        vi.advanceTimersByTime(500);
+        vi.useRealTimers();
+        await flushAll();
+        expect(document.body.querySelector('[data-testid="composer-actions"]')).toBeNull();
+      }
+    } finally {
+      unmount(component);
+    }
+  });
+});

@@ -726,6 +726,7 @@
           onFirstSendCompleted={handleFirstSendCompleted}
           onOpenSession={handleSelectSession}
           onOpenPeers={(triggerEl) => openPeersModal("canvas", triggerEl)}
+          onOpenWorkspace={() => openInspectorTab("workspace")}
           onRetryNodes={() => void app.shell.loadNodes()}
         />
       </div>

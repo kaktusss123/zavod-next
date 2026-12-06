@@ -17,6 +17,7 @@
     nodesLoading?: boolean;
     nodesError?: string | null;
     validationError?: string | null;
+    isPhone?: boolean;
     onClearValidationError?: () => void;
     onReconcile: () => void;
     onContinue: () => void;
@@ -33,6 +34,7 @@
     nodesLoading = false,
     nodesError = null,
     validationError = null,
+    isPhone = false,
     onClearValidationError,
     onReconcile,
     onContinue,
@@ -388,5 +390,5 @@
 {/if}
 
 {#if visibleFiles.length > 0}
-  <DraftFilesList {firstSend} files={visibleFiles} {onPreviewFile} />
+  <DraftFilesList {firstSend} files={visibleFiles} {isPhone} {onPreviewFile} />
 {/if}
