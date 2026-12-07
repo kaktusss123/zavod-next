@@ -50,7 +50,11 @@ type messageBlock struct {
 
 type assistantMessage struct {
 	messageWire
-	Content []messageBlock `json:"content"`
+	Provider      optionalString `json:"provider"`
+	Model         optionalString `json:"model"`
+	ThinkingLevel optionalString `json:"thinkingLevel"`
+	ResponseID    optionalString `json:"responseId"`
+	Content       []messageBlock `json:"content"`
 }
 
 type usageWire struct {
@@ -149,7 +153,9 @@ func (s *Session) handleEvent(kind string, raw json.RawMessage) error {
 	if kind == "agent_start" {
 		if first {
 			s.emit(turn.id, domain.StreamEventKindTurn, domain.TurnEventPayload{
-				Kind: domain.StreamEventKindTurn, Status: domain.TurnStatusStarted,
+				Kind:            domain.StreamEventKindTurn,
+				Status:          domain.TurnStatusStarted,
+				RuntimeSettings: domain.NewLaunchRuntimeSettings(s.spec),
 			})
 		}
 		return nil
@@ -281,6 +287,7 @@ func (s *Session) endMessage(turn *activeTurn, message assistantMessage) {
 	}
 	turn.message = messageState{}
 	message.Usage.accumulate(&turn.usage)
+	turn.recordObserved(message)
 	turn.attempt = turnResult{stopReason: message.StopReason, message: message.ErrorMessage}
 }
 
@@ -356,6 +363,12 @@ func (s *Session) emitTurnFinish(turn *activeTurn, result turnResult, dialogs []
 	s.endText(turn, "")
 	payload := result.payload()
 	payload.Usage = turn.usage
+	rs := domain.NewLaunchRuntimeSettings(s.spec)
+	if turn.observed != nil {
+		rs.Observed = turn.observed
+		rs.Scope = domain.RuntimeSettingsScopeResponse
+	}
+	payload.RuntimeSettings = rs
 	s.emit(turn.id, domain.StreamEventKindTurn, payload)
 }
 

@@ -270,6 +270,14 @@ func fakePi() int {
 			case "park", "hold":
 			case "legacy":
 				send(map[string]any{"type": "agent_end"})
+			case "observed":
+				send(map[string]any{"type": "message_end", "message": map[string]any{
+					"role": "assistant", "provider": "actual", "model": "vendor/model-b",
+					"thinkingLevel": "high", "responseId": "resp-1", "stopReason": "stop",
+					"content": []any{map[string]any{"type": "text", "text": "ok"}},
+				}})
+				send(map[string]any{"type": "agent_end", "willRetry": false})
+				send(map[string]any{"type": "agent_settled", "aborted": false})
 			default:
 				send(map[string]any{"type": "agent_end", "willRetry": false})
 				send(map[string]any{"type": "agent_settled", "aborted": false})

@@ -31,11 +31,13 @@ type activeTurn struct {
 
 	// Only the stdout reader updates observations until settling starts.
 	// onExit runs after the stdout reader drains.
-	usage   *domain.TokenUsage
-	result  turnResult
-	attempt turnResult
-	message messageState
-	tools   map[string]domain.ToolCallEventPayload
+	usage             *domain.TokenUsage
+	observed          *domain.ExecutionSettings
+	observedAmbiguous bool
+	result            turnResult
+	attempt           turnResult
+	message           messageState
+	tools             map[string]domain.ToolCallEventPayload
 }
 
 // Session represents one Pi process and at most one active turn.
