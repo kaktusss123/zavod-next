@@ -290,6 +290,7 @@ describe("permissionDialogs invariants", () => {
     );
     expect(conflictSpec.hasDiscrepancy).toBe(true);
     expect(conflictSpec.command).toBeNull();
+    expect(conflictSpec.actionDetails).toEqual({ command: "rm -rf /" });
     expect(conflictSpec.canUseRawJson).toBe(false);
     expect(conflictSpec.options[0].requiresConfirmation).toBe(true);
     expect(conflictSpec.options[1].requiresConfirmation).toBe(false);
@@ -336,6 +337,191 @@ describe("permissionDialogs invariants", () => {
     expect(secretSpec.fingerprint).toBeNull();
     expect(secretSpec.canUseRawJson).toBe(false);
     expect(secretSpec.options).toEqual([]);
+  });
+
+  it("projects opaque remaining action details, deduplicates equal rawInput/args, preserves __proto__, and keeps confirmation rules", () => {
+    const basicBranches = [
+      { const: "approved", "x-zavod-option": { kind: "allow_once" } },
+      { const: "denied", "x-zavod-option": { kind: "deny_once" } },
+      { const: "cancel", "x-zavod-option": { kind: "cancel" } },
+    ];
+
+    // 1. Conflicting toolCall (driver omitted meta.command/cwd): opaque toolCall keeps both rawInput and args, confirm required on allow_once
+    const conflictTool = inspectPermissionDialog(
+      makeDialog({
+        schemaJson: makeVerifiedSchema(basicBranches, {
+          turnId: "t-1",
+          toolCallId: "tc-1",
+          answerMode: "written_to_stdin",
+        }),
+        payloadJson: {
+          title: "Run command",
+          toolCall: {
+            toolCallId: "tc-1",
+            title: "Run command",
+            rawInput: { CommandLine: "sleep 1", cwd: "/repo" },
+            args: { CommandLine: "sleep 2", cwd: "/repo" },
+          },
+          availableDecisions: ["approved", "denied", "cancel"],
+        },
+      }),
+    );
+    expect(conflictTool.title).toBe("Run command");
+    expect(conflictTool.command).toBeNull();
+    expect(conflictTool.cwd).toBeNull();
+    expect(conflictTool.actionNote).not.toBeNull();
+    expect(conflictTool.actionDetails).toEqual({
+      toolCall: {
+        toolCallId: "tc-1",
+        title: "Run command",
+        rawInput: { CommandLine: "sleep 1", cwd: "/repo" },
+        args: { CommandLine: "sleep 2", cwd: "/repo" },
+      },
+    });
+    expect(conflictTool.options[0].requiresConfirmation).toBe(true);
+    expect(conflictTool.options[0].disclosure.matchCondition).not.toContain("Точное действие");
+    expect(conflictTool.options[1].requiresConfirmation).toBe(false);
+    expect(conflictTool.options[2].requiresConfirmation).toBe(false);
+
+    // 2. Non-command toolCall with identical rawInput/args: args deduplicated, no protocol discrepancy or false conflict claim
+    const nonCmd = inspectPermissionDialog(
+      makeDialog({
+        schemaJson: makeVerifiedSchema(basicBranches, {
+          turnId: "t-1",
+          toolCallId: "tc-2",
+          answerMode: "written_to_stdin",
+        }),
+        payloadJson: {
+          title: "Read file",
+          toolCall: {
+            toolCallId: "tc-2",
+            title: "Read file",
+            rawInput: { path: "another path" },
+            args: { path: "another path" },
+          },
+          availableDecisions: ["approved", "denied", "cancel"],
+        },
+      }),
+    );
+    expect(nonCmd.title).toBe("Read file");
+    expect(nonCmd.hasDiscrepancy).toBe(false);
+    expect(nonCmd.actionNote).not.toContain("различаются");
+    expect(nonCmd.actionDetails).toEqual({
+      toolCall: {
+        toolCallId: "tc-2",
+        title: "Read file",
+        rawInput: { path: "another path" },
+      },
+    });
+    expect(nonCmd.options[0].requiresConfirmation).toBe(true);
+    expect(nonCmd.options[1].requiresConfirmation).toBe(false);
+
+    // 3. Simple Codex stays empty; ACP with unambiguous command without cwd stays one-click and exposes extra rawInput fields
+    const simpleCodex = inspectPermissionDialog(
+      makeDialog({
+        schemaJson: makeVerifiedSchema(basicBranches, { command: "git status", cwd: "/repo" }),
+        payloadJson: {
+          command: "git status",
+          cwd: "/repo",
+          availableDecisions: ["approved", "denied", "cancel"],
+        },
+      }),
+    );
+    expect(simpleCodex.actionDetails).toBeNull();
+    expect(simpleCodex.actionNote).toBeNull();
+    expect(simpleCodex.options[0].requiresConfirmation).toBe(false);
+
+    const acpWithWait = inspectPermissionDialog(
+      makeDialog({
+        schemaJson: makeVerifiedSchema(basicBranches, { command: "git status", summary: "Run git status" }),
+        payloadJson: {
+          title: "Run git status",
+          toolCall: {
+            toolCallId: "tc-3",
+            title: "Run git status",
+            rawInput: { CommandLine: "git status", WaitMsBeforeAsync: 5000 },
+            args: { CommandLine: "git status", WaitMsBeforeAsync: 5000 },
+          },
+          availableDecisions: ["approved", "denied", "cancel"],
+        },
+      }),
+    );
+    expect(acpWithWait.command).toBe("git status");
+    expect(acpWithWait.cwd).toBeNull();
+    expect(acpWithWait.actionNote).toBeNull();
+    expect(acpWithWait.options[0].requiresConfirmation).toBe(false);
+    expect(acpWithWait.actionDetails).toEqual({
+      toolCall: {
+        toolCallId: "tc-3",
+        title: "Run git status",
+        rawInput: { CommandLine: "git status", WaitMsBeforeAsync: 5000 },
+      },
+    });
+
+    const cmdWithArgs = inspectPermissionDialog(
+      makeDialog({
+        schemaJson: makeVerifiedSchema(basicBranches, { command: "git" }),
+        payloadJson: { command: "git", args: ["show", "a  b"], availableDecisions: ["approved", "denied", "cancel"] },
+      }),
+    );
+    expect(cmdWithArgs.command).toBe("git");
+    expect(cmdWithArgs.actionDetails).toEqual({ args: ["show", "a  b"] });
+
+    const cwdOnly = inspectPermissionDialog(
+      makeDialog({
+        schemaJson: makeVerifiedSchema(basicBranches, { cwd: "/repo" }),
+        payloadJson: { cwd: "/repo", availableDecisions: ["approved", "denied", "cancel"] },
+      }),
+    );
+    expect(cwdOnly.cwd).toBe("/repo");
+    expect(cwdOnly.actionDetails).toBeNull();
+    expect(cwdOnly.options[0].requiresConfirmation).toBe(true);
+    expect(cwdOnly.options[1].requiresConfirmation).toBe(false);
+
+    // 4. Legacy execCommandApproval (argv array), applyPatchApproval (changes), and __proto__ key safety
+    const legacyExec = inspectPermissionDialog(
+      makeDialog({
+        schemaJson: {},
+        payloadJson: {
+          threadId: "th-1",
+          turnId: "t-1",
+          command: ["git", "show", "a  b"],
+          availableDecisions: ["approved", "abort"],
+        },
+      }),
+    );
+    expect(legacyExec.mode).toBe("legacy_confirm");
+    expect(legacyExec.actionDetails).toEqual({ command: ["git", "show", "a  b"] });
+
+    const legacyPatch = inspectPermissionDialog(
+      makeDialog({
+        schemaJson: {},
+        payloadJson: {
+          threadId: "th-1",
+          turnId: "t-1",
+          changes: { "path with spaces": { type: "update" } },
+          availableDecisions: ["approved", "abort"],
+        },
+      }),
+    );
+    expect(legacyPatch.mode).toBe("legacy_confirm");
+    expect(legacyPatch.actionDetails).toEqual({
+      changes: { "path with spaces": { type: "update" } },
+    });
+
+    const protoPayload = JSON.parse(
+      '{"__proto__":{"polluted":true},"availableDecisions":["approved"]}',
+    ) as Record<string, unknown>;
+    const protoSpec = inspectPermissionDialog(
+      makeDialog({
+        schemaJson: makeVerifiedSchema(basicBranches, { command: "git status" }),
+        payloadJson: protoPayload,
+      }),
+    );
+    expect(protoSpec.actionDetails).not.toBeNull();
+    expect(Object.hasOwn(protoSpec.actionDetails!, "__proto__")).toBe(true);
+    expect(Object.getPrototypeOf(protoSpec.actionDetails)).toBe(Object.prototype);
+    expect(JSON.stringify(protoSpec.actionDetails)).toContain('"__proto__"');
   });
 
   it("enforces permission auto-open invariants across incomplete snapshots, batches, missing prior operations, and post-close pauses", () => {

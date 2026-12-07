@@ -7,6 +7,7 @@
   } from "../../lib/dialogReconciliation.js";
   import {
     buildDefaultRawDialogAnswer,
+    getOwnRecordValue,
     parseRawDialogAnswer,
   } from "../../lib/dialogs.js";
   import { restoreFocusWithoutTooltip } from "../../lib/focus.js";
@@ -197,7 +198,12 @@
   function previewForGate(dialog: Dialog): string {
     const spec = inspectPermissionDialog(dialog);
     if (spec.secretBlocked) return "Запрос со скрытыми полями";
-    return spec.command ?? spec.description ?? spec.title;
+    if (spec.command) return spec.command;
+    const rawCommand = getOwnRecordValue(spec.actionDetails, "command");
+    if (rawCommand !== undefined) {
+      return typeof rawCommand === "string" ? rawCommand : JSON.stringify(rawCommand);
+    }
+    return spec.description ?? spec.title;
   }
 
   function openConfirmation(next: PendingPermissionConfirmation): void {

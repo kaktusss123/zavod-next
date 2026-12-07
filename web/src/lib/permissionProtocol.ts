@@ -22,6 +22,7 @@ export interface ReconciledActionContext {
   readonly command: string | null;
   readonly cwd: string | null;
   readonly agentReason: string | null;
+  readonly conflicts: readonly ("command" | "cwd" | "reason")[];
   readonly conflictNote: string | null;
 }
 
@@ -233,7 +234,7 @@ export function reconcileActionContext(
   meta: PermissionMetadata,
   payload: Record<string, unknown>,
 ): ReconciledActionContext {
-  const conflicts: string[] = [];
+  const conflicts: ("command" | "cwd" | "reason")[] = [];
   const resolve = (field: "command" | "cwd" | "reason"): string | null => {
     const metaVal = nonEmptyString(meta[field]);
     const hasPayload =
@@ -253,6 +254,7 @@ export function reconcileActionContext(
     command: resolve("command"),
     cwd: resolve("cwd"),
     agentReason: resolve("reason"),
+    conflicts,
     conflictNote:
       conflicts.length > 0
         ? `Сведения о действии в схеме и исходном запросе расходятся (${conflicts.join(", ")})`

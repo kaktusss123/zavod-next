@@ -521,6 +521,7 @@ describe("PermissionDock sequencing, confirmation, gestures, and recovery", () =
         "Решение действует только для этой команды.",
       );
       expect(host.querySelector('[data-testid="permission-option-meta"]')).toBeNull();
+      expect(host.querySelector('[data-testid="permission-details"]')).toBeNull();
 
       // 2. ACP permission with two identical Allows + Deny + extended rule: all options show optionId, name, nativeKind
       const acpPerm = makeVerifiedPermission({
@@ -864,6 +865,147 @@ describe("PermissionDock sequencing, confirmation, gestures, and recovery", () =
 
       expect(cards[1].querySelector('[data-secret-redacted="true"]')).not.toBeNull();
       expect(cards[1].textContent).not.toContain("super-secret-value");
+    } finally {
+      unmount(component);
+    }
+  });
+
+  it("renders ambiguous toolCall conflict, non-command toolCall, legacy argv, and patch changes on 320px with exact spaces and safe confirm cancel", async () => {
+    const respondDialog = vi.fn<ZavodApi["respondDialog"]>();
+    const stores = createTestStores({ respondDialog });
+    vi.spyOn(stores.ws, "send").mockReturnValue(true);
+    const component = mount(App, {
+      target: host,
+      props: { stores, layout: new LayoutStore({ viewportWidth: 320, storage: null }), autoStart: false },
+    });
+
+    try {
+      // 1. Conflicting toolCall (sleep 1 vs sleep 2, same cwd): both visible, allow_once requires confirm, cancel sends nothing
+      await openSnapshot(stores, {
+        session: { id: "sess-c1" },
+        dialogs: [
+          makeVerifiedPermission({
+            requestId: "perm-c1",
+            sessionId: "sess-c1",
+            schemaJson: {
+              type: "object",
+              required: ["decision"],
+              properties: {
+                decision: {
+                  anyOf: [
+                    { const: "approved", "x-zavod-option": { kind: "allow_once" } },
+                    { const: "denied", "x-zavod-option": { kind: "deny_once" } },
+                    { const: "cancel", "x-zavod-option": { kind: "cancel" } },
+                  ],
+                },
+              },
+              "x-zavod-permission": { turnId: "t-1", toolCallId: "tc-1", answerMode: "written_to_stdin" },
+            },
+            payloadJson: {
+              title: "Run command",
+              toolCall: {
+                toolCallId: "tc-1",
+                title: "Run command",
+                rawInput: { CommandLine: "sleep 1", cwd: "/repo" },
+                args: { CommandLine: "sleep 2", cwd: "/repo" },
+              },
+              availableDecisions: ["approved", "denied", "cancel"],
+            },
+          }),
+        ],
+      });
+      const dock1 = host.querySelector<HTMLElement>('[data-testid="permission-dock"]')!;
+      expect(dock1.textContent).toContain("sleep 1");
+      expect(dock1.textContent).toContain("sleep 2");
+      expect(host.querySelector('[data-testid="permission-cwd"]')).toBeNull();
+      expect(host.querySelector('[data-testid="permission-action-note"]')).not.toBeNull();
+      host.querySelector<HTMLButtonElement>('[data-testid="permission-option-allow_once"]')!.click();
+      await flushAll();
+      expect(respondDialog).not.toHaveBeenCalled();
+      expect(host.querySelector('[data-testid="permission-confirm-step"]')).not.toBeNull();
+      host.querySelector<HTMLButtonElement>('[data-testid="permission-confirm-cancel-btn"]')!.click();
+      await flushAll();
+      expect(respondDialog).not.toHaveBeenCalled();
+      expect(host.querySelector('[data-testid="permission-history-card"]')).toBeNull();
+
+      // 2. Non-command toolCall (Read file + another path)
+      await openSnapshot(stores, {
+        session: { id: "sess-c2" },
+        dialogs: [
+          makeVerifiedPermission({
+            requestId: "perm-c2",
+            sessionId: "sess-c2",
+            schemaJson: {
+              type: "object",
+              required: ["decision"],
+              properties: {
+                decision: {
+                  anyOf: [
+                    { const: "approved", "x-zavod-option": { kind: "allow_once" } },
+                    { const: "denied", "x-zavod-option": { kind: "deny_once" } },
+                  ],
+                },
+              },
+              "x-zavod-permission": { turnId: "t-2", toolCallId: "tc-2", answerMode: "written_to_stdin" },
+            },
+            payloadJson: {
+              title: "Read file",
+              toolCall: { toolCallId: "tc-2", title: "Read file", rawInput: { path: "another path" } },
+              availableDecisions: ["approved", "denied"],
+            },
+          }),
+        ],
+      });
+      const dock2 = host.querySelector<HTMLElement>('[data-testid="permission-dock"]')!;
+      expect(dock2.textContent).toContain("Read file");
+      expect(dock2.textContent).toContain("another path");
+
+      // 3. Legacy execCommandApproval argv array preserving double space
+      await openSnapshot(stores, {
+        session: { id: "sess-c3" },
+        dialogs: [
+          {
+            requestId: "perm-c3",
+            sessionId: "sess-c3",
+            streamId: "stream-root",
+            kind: "confirm",
+            schemaJson: {},
+            payloadJson: {
+              command: ["git", "show", "a  b"],
+              availableDecisions: ["approved", "abort"],
+            },
+            state: "pending",
+            createdAt: "2026-12-07T00:00:00Z",
+          },
+        ],
+      });
+      const argvPre = host.querySelector<HTMLElement>('[data-testid="permission-details"]')!;
+      expect(argvPre.className).toContain("whitespace-pre-wrap");
+      expect(argvPre.textContent).toContain('"git"');
+      expect(argvPre.textContent).toContain('"a  b"');
+
+      // 4. Legacy applyPatchApproval changes with spaced path
+      await openSnapshot(stores, {
+        session: { id: "sess-c4" },
+        dialogs: [
+          {
+            requestId: "perm-c4",
+            sessionId: "sess-c4",
+            streamId: "stream-root",
+            kind: "confirm",
+            schemaJson: {},
+            payloadJson: {
+              changes: { "path with spaces": { type: "update" } },
+              availableDecisions: ["approved", "abort"],
+            },
+            state: "pending",
+            createdAt: "2026-12-07T00:00:00Z",
+          },
+        ],
+      });
+      const changesPre = host.querySelector<HTMLElement>('[data-testid="permission-details"]')!;
+      expect(changesPre.className).toContain("whitespace-pre-wrap");
+      expect(changesPre.textContent).toContain('"path with spaces"');
     } finally {
       unmount(component);
     }

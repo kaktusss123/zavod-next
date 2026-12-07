@@ -69,9 +69,9 @@
     Boolean(
       spec.description ||
         spec.command ||
-        spec.args ||
         spec.cwd ||
-        spec.permissionsPayload,
+        spec.permissionsPayload ||
+        spec.actionDetails !== null,
     ),
   );
 </script>
@@ -99,7 +99,7 @@
   class="permission-card rounded-[12px] border border-focus-ring/45 bg-bg-canvas p-[15px]"
 >
   <div class="flex flex-wrap items-start justify-between gap-2">
-    <h2 class="min-w-0 flex-1 text-[15px] font-normal leading-snug text-text-primary break-words [overflow-wrap:anywhere]">
+    <h2 class="min-w-0 flex-1 text-[15px] font-normal leading-snug text-text-primary whitespace-pre-wrap break-words [overflow-wrap:anywhere]">
       {spec.title}
     </h2>
 
@@ -144,7 +144,7 @@
     {#if spec.description}
       <p
         data-testid="permission-description"
-        class="text-[14px] leading-snug text-text-secondary break-words [overflow-wrap:anywhere]"
+        class="text-[14px] leading-snug text-text-secondary whitespace-pre-wrap break-words [overflow-wrap:anywhere]"
       >
         {spec.description}
       </p>
@@ -157,13 +157,6 @@
       >{spec.command}</pre>
     {/if}
 
-    {#if spec.args}
-      <pre
-        data-testid="permission-args"
-        class="max-h-32 overflow-y-auto font-mono text-xs leading-snug text-text-primary whitespace-pre-wrap break-words [overflow-wrap:anywhere]"
-      >{formatJsonSafe(spec.args)}</pre>
-    {/if}
-
     {#if spec.cwd}
       <p
         data-testid="permission-cwd"
@@ -171,6 +164,13 @@
       >
         Каталог · <span class="font-mono whitespace-pre-wrap">{spec.cwd}</span>
       </p>
+    {/if}
+
+    {#if spec.actionDetails}
+      <pre
+        data-testid="permission-details"
+        class="max-h-40 overflow-y-auto rounded-lg border border-border-subtle bg-bg-code px-2.5 py-1.5 font-mono text-xs leading-relaxed text-text-primary whitespace-pre-wrap break-words [overflow-wrap:anywhere]"
+      >{formatJsonSafe(spec.actionDetails)}</pre>
     {/if}
 
     {#if !spec.secretBlocked && !hasActionDetails}
@@ -192,6 +192,15 @@
         class="rounded-lg border border-status-warning/35 bg-status-warning-soft px-2.5 py-1.5 text-xs text-text-primary break-words [overflow-wrap:anywhere]"
       >
         {spec.discrepancyNote}
+      </p>
+    {/if}
+
+    {#if spec.actionNote}
+      <p
+        data-testid="permission-action-note"
+        class="rounded-lg border border-status-warning/35 bg-status-warning-soft px-2.5 py-1.5 text-xs text-text-primary break-words [overflow-wrap:anywhere]"
+      >
+        {spec.actionNote}
       </p>
     {/if}
 

@@ -63,7 +63,9 @@
   const title = $derived(
     pending.kind === "option"
       ? pending.option.verified
-        ? "Подтвердите расширенное решение"
+        ? pending.option.kind === "allow_once"
+          ? "Подтвердите действие"
+          : "Подтвердите расширенное решение"
         : "Подтвердите непроверенное решение"
       : "Подтвердите отправку JSON",
   );

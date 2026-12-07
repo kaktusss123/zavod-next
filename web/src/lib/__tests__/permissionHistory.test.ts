@@ -294,6 +294,53 @@ describe("permissionHistory projection and toolCallId correlation", () => {
       forbiddenText: "Bearer SECRET",
     },
     {
+      name: "non-command verified toolCall preserves title, stdin ack mode, and tool attribution",
+      dialog: {
+        ...makeVerifiedDialog({
+          requestId: "perm-noncmd",
+          payload: {
+            title: "Read file",
+            toolCall: { toolCallId: "tc-1", title: "Read file", rawInput: { path: "another path" } },
+          },
+          answerJson: { decision: "accept" },
+        }),
+        schemaJson: {
+          type: "object",
+          required: ["decision"],
+          properties: {
+            decision: {
+              anyOf: [
+                { const: "accept", "x-zavod-option": { kind: "allow_once" } },
+                { const: "decline", "x-zavod-option": { kind: "deny_once" } },
+              ],
+            },
+          },
+          "x-zavod-permission": {
+            turnId: "t-1",
+            toolCallId: "tc-1",
+            answerMode: "written_to_stdin",
+          },
+        },
+        payloadJson: {
+          title: "Read file",
+          toolCall: { toolCallId: "tc-1", title: "Read file", rawInput: { path: "another path" } },
+          availableDecisions: ["accept", "decline"],
+        },
+      },
+      expected: {
+        title: "Read file",
+        command: undefined,
+        recordedAckMode: "written_to_stdin",
+        toolExecution: {
+          toolCallId: "tc-1",
+          toolName: "bash",
+          status: "completed",
+          exitCode: 0,
+          firstEventBeforeRequest: true,
+        },
+      },
+    },
+    {
       name: "secret flag in answerJson redacts entry",
       dialog: makeVerifiedDialog({
         requestId: "perm-secret-answer",

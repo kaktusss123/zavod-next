@@ -8,6 +8,10 @@ import {
 } from "./dialogs.js";
 import { isMCPElicitation } from "./mcp-elicitation.js";
 import {
+  extractRawActionTitle,
+  projectActionDetails,
+} from "./permissionActionDetails.js";
+import {
   canonicalJson,
   computeDialogProposalFingerprint,
   hasPermissionSchemaExtension,
@@ -71,14 +75,15 @@ export interface PermissionDialogSpec {
   readonly title: string;
   readonly description: string | null;
   readonly command: string | null;
-  readonly args: readonly string[] | null;
   readonly cwd: string | null;
+  readonly actionDetails: Readonly<Record<string, unknown>> | null;
   readonly permissionsPayload: Record<string, unknown> | null;
   readonly permissionMeta: PermissionMetadata | null;
   readonly options: readonly PermissionActionOption[];
   readonly emptyDecisionList: boolean;
   readonly hasDiscrepancy: boolean;
   readonly discrepancyNote: string | null;
+  readonly actionNote: string | null;
 }
 
 interface OptionCopy {
@@ -256,7 +261,15 @@ function makeVerifiedOption(
           ...copy.disclosure,
           matchCondition: `Точный префикс аргументов ${JSON.stringify(meta.prefix)}`,
         }
-      : copy.disclosure;
+      : forceConfirmAllow && meta.kind === "allow_once"
+        ? {
+            duration: "Только этот запрос",
+            scope: "Текущий запрос",
+            matchCondition: "Действие определяется исходными данными запроса выше",
+            unknownParts:
+              "Однозначная команда не подтверждена схемой, проверьте исходные данные перед подтверждением",
+          }
+        : copy.disclosure;
 
   return {
     key: `opt-${index}`,
@@ -314,13 +327,6 @@ function extractLegacySchemaDecisions(schemaJson: Record<string, unknown>): unkn
   return out;
 }
 
-function extractPayloadArgs(payload: Record<string, unknown>): readonly string[] | null {
-  const raw = getOwnRecordValue(payload, "args") ?? getOwnRecordValue(payload, "argv");
-  return Array.isArray(raw) && raw.length > 0 && raw.every((x): x is string => typeof x === "string")
-    ? raw
-    : null;
-}
-
 function buildSpec(
   mode: PermissionDialogMode,
   title: string,
@@ -334,14 +340,15 @@ function buildSpec(
     title,
     description: null,
     command: null,
-    args: null,
     cwd: null,
+    actionDetails: null,
     permissionsPayload: null,
     permissionMeta: null,
     options: [],
     emptyDecisionList: false,
     hasDiscrepancy: false,
     discrepancyNote: null,
+    actionNote: null,
     ...overrides,
   };
 }
@@ -385,19 +392,32 @@ export function inspectPermissionDialog(dialog: Dialog): PermissionDialogSpec {
       const meta = verifiedSchema["x-zavod-permission"];
       const ctx = reconcileActionContext(meta, payload);
       const reconciled = reconcileVerifiedDecisions(verifiedSchema, payload);
-      const options = disambiguateOptionLabels(
-        reconciled.matches.map((m, idx) =>
-          makeVerifiedOption(m.decision, m.meta, idx, ctx.conflictNote !== null),
-        ),
-      );
       const summary = nonEmptyString(meta.summary);
       const heading = resolveHeading(
         ctx.agentReason,
-        summary,
+        summary ?? extractRawActionTitle(payload),
         ctx.command ? "Разрешить выполнение команды?" : "Разрешить действие?",
+      );
+      const actionDetails = projectActionDetails(payload, {
+        command: ctx.command,
+        cwd: ctx.cwd,
+        title: heading.title,
+        description: heading.description,
+        hasPermissionsPayload: false,
+        conflicts: ctx.conflicts,
+      });
+      const forceConfirmAllow = ctx.conflictNote !== null || ctx.command === null;
+      const options = disambiguateOptionLabels(
+        reconciled.matches.map((m, idx) =>
+          makeVerifiedOption(m.decision, m.meta, idx, forceConfirmAllow),
+        ),
       );
       const notes = [ctx.conflictNote, reconciled.discrepancyNote].filter(Boolean);
       const hasDiscrepancy = reconciled.hasDiscrepancy || ctx.conflictNote !== null;
+      const actionNote =
+        ctx.conflictNote === null && ctx.command === null
+          ? "Однозначная команда не подтверждена схемой, проверьте исходные данные действия перед подтверждением."
+          : null;
 
       return buildSpec("verified_confirm", heading.title, {
         fingerprint,
@@ -405,13 +425,14 @@ export function inspectPermissionDialog(dialog: Dialog): PermissionDialogSpec {
         canUseRawJson: false,
         description: heading.description,
         command: ctx.command,
-        args: ctx.command ? null : extractPayloadArgs(payload),
         cwd: ctx.cwd,
+        actionDetails,
         permissionMeta: meta,
         options,
         emptyDecisionList: reconciled.emptyDecisionList,
         hasDiscrepancy,
         discrepancyNote: notes.length > 0 ? notes.join(". ") : null,
+        actionNote,
       });
     }
     if (hasPermissionSchemaExtension(dialog.schemaJson)) {
@@ -438,10 +459,20 @@ export function inspectPermissionDialog(dialog: Dialog): PermissionDialogSpec {
       disclosure: item.copy.disclosure,
     }));
     const reason = nonEmptyString(req.reason);
-    return buildSpec("structured_permissions", reason ?? "Запрос дополнительных прав", {
+    const title = reason ?? "Запрос дополнительных прав";
+    const cwd = nonEmptyString(getOwnRecordValue(payload, "cwd"));
+    const actionDetails = projectActionDetails(payload, {
+      command: null,
+      cwd,
+      title,
+      description: null,
+      hasPermissionsPayload: true,
+    });
+    return buildSpec("structured_permissions", title, {
       fingerprint,
       canUseRawJson: true,
-      cwd: nonEmptyString(getOwnRecordValue(payload, "cwd")),
+      cwd,
+      actionDetails,
       permissionsPayload: req.permissions,
       options,
     });
@@ -452,13 +483,14 @@ export function inspectPermissionDialog(dialog: Dialog): PermissionDialogSpec {
   const rawDesc =
     nonEmptyString(getOwnRecordValue(payload, "description")) ??
     nonEmptyString(getOwnRecordValue(payload, "message")) ??
-    nonEmptyString(getOwnRecordValue(payload, "prompt"));
+    nonEmptyString(getOwnRecordValue(payload, "prompt")) ??
+    extractRawActionTitle(payload);
   const rawReason = nonEmptyString(getOwnRecordValue(payload, "reason"));
+  const cwd = nonEmptyString(getOwnRecordValue(payload, "cwd"));
   const baseContext = {
     fingerprint,
     command,
-    args: command ? null : extractPayloadArgs(payload),
-    cwd: nonEmptyString(getOwnRecordValue(payload, "cwd")),
+    cwd,
   };
 
   if (classifyDialog(dialog) === "confirm") {
@@ -498,9 +530,17 @@ export function inspectPermissionDialog(dialog: Dialog): PermissionDialogSpec {
       rawDesc,
       "Запрос подтверждения без проверенной схемы",
     );
+    const actionDetails = projectActionDetails(payload, {
+      command,
+      cwd,
+      title: heading.title,
+      description: heading.description,
+      hasPermissionsPayload: false,
+    });
     return buildSpec("legacy_confirm", heading.title, {
       ...baseContext,
       description: heading.description,
+      actionDetails,
       // Legacy confirm excludes submitting decisions outside the explicit list.
       canUseRawJson: false,
       options: disambiguateOptionLabels(options),
@@ -515,9 +555,17 @@ export function inspectPermissionDialog(dialog: Dialog): PermissionDialogSpec {
     rawDesc,
     "Запрос с неизвестным форматом ответа",
   );
+  const actionDetails = projectActionDetails(payload, {
+    command,
+    cwd,
+    title: rawHeading.title,
+    description: rawHeading.description,
+    hasPermissionsPayload: false,
+  });
   return buildSpec("raw_fallback", rawHeading.title, {
     ...baseContext,
     description: rawHeading.description,
+    actionDetails,
     canUseRawJson: true,
     discrepancyNote:
       "Формат этого запроса не проверен, отправка доступна только через JSON с отдельным подтверждением",
