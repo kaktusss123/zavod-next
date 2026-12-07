@@ -107,6 +107,7 @@
     onOpenPeers: (triggerEl?: HTMLElement | null) => void;
     onOpenWorkspace?: () => void;
     onRetryNodes?: () => void;
+    onDismissRestartRequired?: () => void;
   }
 
   let {
@@ -135,6 +136,7 @@
     onOpenPeers,
     onOpenWorkspace,
     onRetryNodes,
+    onDismissRestartRequired,
   }: Props = $props();
 
   type ComposerMenu = "access" | "model" | "projects";
@@ -157,13 +159,19 @@
   const actionRunner = new ComposerActionRunner();
 
   let lastTargetKey = "";
+  let lastSessionReady = false;
   let lastSessionTarget: SessionParamTarget | null = null;
   let lastReconciledSnapshot = { key: "", rev: -1 };
 
+  const activeSessionId = $derived(
+    mode === "session" && nodeId
+      ? (session?.id ?? sessionStore.activeSessionId ?? null)
+      : null,
+  );
   const targetKey = $derived(
     mode === "draft"
       ? "draft"
-      : sessionAddressKey(nodeId ?? "", session?.id ?? sessionStore.activeSessionId ?? ""),
+      : sessionAddressKey(nodeId ?? "", activeSessionId ?? ""),
   );
 
   onDestroy(() => {
@@ -176,7 +184,11 @@
   }
 
   function captureTextareaSelection(): void {
-    const selection = selectionCache.capture(targetKey, textareaEl);
+    const selection = selectionCache.capture(
+      targetKey,
+      textareaEl,
+      textareaValue,
+    );
     if (selection && mode === "draft") {
       firstSend.setSelection(selection);
     }
@@ -188,10 +200,10 @@
     if (key === lastTargetKey) return;
     const prevSessionTarget = lastSessionTarget;
     lastTargetKey = key;
-    const nextSessionId = session?.id ?? sessionStore.activeSessionId;
+    lastSessionReady = Boolean(mode === "session" && nodeId && session);
     lastSessionTarget =
-      mode === "session" && nodeId && nextSessionId
-        ? { nodeId, sessionId: nextSessionId }
+      mode === "session" && nodeId && activeSessionId
+        ? { nodeId, sessionId: activeSessionId }
         : null;
     if (prevSessionTarget) {
       untrack(() => composer.sessionParams.clearSavedConfirmations(prevSessionTarget));
@@ -209,7 +221,27 @@
       key,
       getActiveTextarea,
       mode === "draft" ? untrack(() => firstSend.draft.selection) : null,
+      untrack(() => textareaValue),
     );
+  });
+
+  // Preserve saved selection and scroll when a snapshot finishes loading in the
+  // background for the already-selected address, without stealing focus.
+  $effect(() => {
+    const key = targetKey;
+    const ready = sessionReady;
+    if (key !== lastTargetKey) return;
+    if (ready && !lastSessionReady) {
+      lastSessionReady = true;
+      selectionCache.restoreViewport(
+        key,
+        getActiveTextarea,
+        null,
+        untrack(() => textareaValue),
+      );
+    } else if (!ready && lastSessionReady) {
+      lastSessionReady = false;
+    }
   });
 
   $effect.pre(() => {
@@ -261,18 +293,18 @@
     sessionReady && sessionWriteDisabledReason === null,
   );
   const sessionDraft = $derived(
-    mode === "session" && nodeId && session
-      ? composer.getDraft(nodeId, session.id)
+    mode === "session" && nodeId && activeSessionId
+      ? composer.getDraft(nodeId, activeSessionId)
       : defaultSessionDraft(),
   );
   const recoveredInputs = $derived(
-    mode === "session" && nodeId && session
-      ? composer.getRecoveredInputs(nodeId, session.id)
+    mode === "session" && nodeId && activeSessionId
+      ? composer.getRecoveredInputs(nodeId, activeSessionId)
       : [],
   );
   const hasBlockingRecoveredInputs = $derived(
-    mode === "session" && nodeId && session
-      ? composer.hasBlockingRecoveredInputs(nodeId, session.id)
+    mode === "session" && nodeId && activeSessionId
+      ? composer.hasBlockingRecoveredInputs(nodeId, activeSessionId)
       : false,
   );
   const recoveryStorageWarning = $derived(
@@ -304,12 +336,18 @@
     }),
   );
   const processRestartAvailability = $derived(
-    canOfferProcessRestart(
-      mode === "session" ? session : null,
-      sessionStore.restarting,
-      canWriteSession,
-      sessionWriteDisabledReason,
-    ),
+    sessionStore.restartPhase === "uncertain"
+      ? {
+          allowed: false,
+          reason:
+            "Сначала сверьте состояние сессии или откажитесь от проверки прошлого перезапуска.",
+        }
+      : canOfferProcessRestart(
+          mode === "session" ? session : null,
+          sessionStore.restarting,
+          canWriteSession,
+          sessionWriteDisabledReason,
+        ),
   );
   const canStop = $derived(
     mode === "session" &&
@@ -743,26 +781,9 @@
         }}
         {onRetryNodes}
       />
-    {:else if nodeId && session}
-      {#if commandNotice}
-        <div
-          role="alert"
-          data-testid="composer-command-notice"
-          class="flex items-start justify-between gap-2 rounded-xl border border-status-warning/35 bg-status-warning-soft px-3 py-2 text-xs text-status-warning"
-        >
-          <span>{commandNotice}</span>
-          <button
-            type="button"
-            aria-label="Скрыть предупреждение"
-            onclick={() => (commandNotice = null)}
-            class="shrink-0 rounded p-0.5 hover:bg-bg-hover cursor-pointer"
-          >
-            <Icon name="x" size={12} />
-          </button>
-        </div>
-      {/if}
-
+    {:else if nodeId && activeSessionId}
       <SessionSubmissionAlerts
+        {commandNotice}
         {sessionDraft}
         {pending}
         {recoveredInputs}
@@ -774,10 +795,12 @@
         stopping={sessionStore.stopPending}
         stopPhase={sessionStore.stopPhase}
         stopError={sessionStore.stopError}
+        restartPhase={sessionStore.restartPhase}
+        restartError={sessionStore.restartError}
         resyncing={sessionStore.resyncing}
         confirmedStop={sessionStore.confirmedStop}
-        {hasSessionInput}
-        queuePaused={Boolean(session.queuePaused)}
+        canPromiseContinue={actionsState.primary.kind === "continue" && !actionsState.primary.disabled}
+        queuePaused={Boolean(session?.queuePaused)}
         canRestartProcess={processRestartAvailability.allowed}
         restartProcessDisabledReason={processRestartAvailability.reason ?? null}
         restartingProcess={sessionStore.restarting}
@@ -786,32 +809,41 @@
         {isPhone}
         paramEntry={activeParamEntry}
         activeParams={modeView.params}
+        onDismissCommandNotice={() => (commandNotice = null)}
         onDismissStopError={() => sessionStore.dismissStopError()}
         onReconcileStop={() => sessionStore.reconcileStop()}
+        onDismissRestartError={() => sessionStore.dismissRestartError()}
+        onReconcileRestart={() => sessionStore.reconcileRestart()}
         onReconcileSession={() =>
-          void composer.reconcilePendingSubmission(nodeId, session.id, {
+          void composer.reconcilePendingSubmission(nodeId, activeSessionId, {
             node: sessionNode,
             onRequestResync: () =>
-              sessionStore.resubscribeAddress(nodeId, session.id, true),
+              sessionStore.resubscribeAddress(nodeId, activeSessionId, true),
           })}
         onReconcileRecovered={(commandId) =>
-          void composer.reconcileRecoveredInput(nodeId, session.id, commandId, {
+          void composer.reconcileRecoveredInput(nodeId, activeSessionId, commandId, {
             node: sessionNode,
             onRequestResync: () =>
-              sessionStore.resubscribeAddress(nodeId, session.id, true),
+              sessionStore.resubscribeAddress(nodeId, activeSessionId, true),
           })}
         onDismissRecovered={(commandId) =>
-          composer.dismissRecoveredInput(nodeId, session.id, commandId)}
+          composer.dismissRecoveredInput(nodeId, activeSessionId, commandId)}
         onDismissStorageWarning={() => composer.ledger?.dismissWarnings()}
         onRestartProcess={() => void sessionStore.restart()}
         onStop={() => void actionRunner.stop(getActionContext())}
         onQueueOnce={() => void actionRunner.execute("queue", getActionContext())}
-        onRetryInput={() => composer.retryInput(nodeId, session.id)}
-        onDiscardPending={() => composer.discardPendingSubmission(nodeId, session.id)}
+        onRetryInput={() => composer.retryInput(nodeId, activeSessionId)}
+        onDiscardPending={() => {
+          const wasRestartRequired = sessionDraft.restartRequired;
+          composer.discardPendingSubmission(nodeId, activeSessionId);
+          if (wasRestartRequired) {
+            onDismissRestartRequired?.();
+          }
+        }}
         onRetryParamEdit={(field) =>
           void composer.sessionParams.retryFailed(
             sessionStore,
-            { nodeId, sessionId: session.id },
+            { nodeId, sessionId: activeSessionId },
             field,
             {
               canWrite: canWriteSession,
@@ -821,7 +853,7 @@
           )}
         onDismissParamEdit={(field) =>
           composer.sessionParams.dismissFailedEdit(
-            { nodeId, sessionId: session.id },
+            { nodeId, sessionId: activeSessionId },
             field,
           )}
       />
@@ -836,12 +868,12 @@
           previewTarget = buildSessionUploadPreviewTarget(item);
         }}
         onReconcile={(localId) =>
-          void composer.reconcileUpload(nodeId, session.id, localId, sessionNodeSupportsDedup)}
+          void composer.reconcileUpload(nodeId, activeSessionId, localId, sessionNodeSupportsDedup)}
         onRetry={(localId) =>
-          void composer.retryUpload(nodeId, session.id, localId, sessionNodeSupportsDedup)}
+          void composer.retryUpload(nodeId, activeSessionId, localId, sessionNodeSupportsDedup)}
         onReuploadAsNew={(localId) =>
-          void composer.reuploadAsNew(nodeId, session.id, localId, sessionNodeSupportsDedup)}
-        onRemove={(localId) => composer.removeUpload(nodeId, session.id, localId)}
+          void composer.reuploadAsNew(nodeId, activeSessionId, localId, sessionNodeSupportsDedup)}
+        onRemove={(localId) => composer.removeUpload(nodeId, activeSessionId, localId)}
       />
     {/if}
 

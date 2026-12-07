@@ -54,6 +54,7 @@ export class QueuePromoteStore {
 
   private readonly api: ZavodApi;
   private readonly generateId: () => string;
+  private readonly getRestartEpoch: (nodeId: string, sessionId: string) => number;
   private nextAttemptSeq = 0;
 
   constructor(
@@ -62,10 +63,12 @@ export class QueuePromoteStore {
       readonly generateId?: () => string;
       readonly ledger?: SessionCommandRecoveryLedger;
       readonly storage?: KeyValueStorage | null;
+      readonly getRestartEpoch?: (nodeId: string, sessionId: string) => number;
     },
   ) {
     this.api = api;
     this.generateId = options?.generateId ?? uuidv7;
+    this.getRestartEpoch = options?.getRestartEpoch ?? (() => 0);
     this.ledger =
       options?.ledger ?? new SessionCommandRecoveryLedger(options?.storage);
     this.hydrateFromLedger();
@@ -340,6 +343,7 @@ export class QueuePromoteStore {
     if (!target || target.attemptSeq !== attemptSeq) return;
 
     const { nodeId, sessionId, expectedTurnId, msgId, version } = target;
+    const startRestartEpoch = this.getRestartEpoch(nodeId, sessionId);
     try {
       const res = await this.api.steerSession(nodeId, sessionId, commandId, {
         expectedTurnId,
@@ -368,6 +372,13 @@ export class QueuePromoteStore {
       const live = this.find(key, commandId);
       if (!live || live.attemptSeq !== attemptSeq) return;
       const normalized = formatQueueError(err, "promote");
+      if (
+        normalized.isRestartRequired &&
+        this.getRestartEpoch(nodeId, sessionId) !== startRestartEpoch
+      ) {
+        this.remove(key, commandId);
+        return;
+      }
       live.status = normalized.isUncertain ? "uncertain" : "rejected";
       live.error = normalized.message;
       live.restartRequired = normalized.isRestartRequired;

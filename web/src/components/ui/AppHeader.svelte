@@ -30,6 +30,7 @@
     node?: NodeInfo;
     writeEnabled: boolean;
     hasActiveSession: boolean;
+    isSessionRoute?: boolean;
     onToggleLeft: () => void;
     onToggleRight: () => void;
     leftToggleEl?: HTMLButtonElement | null;
@@ -50,6 +51,7 @@
     node,
     writeEnabled,
     hasActiveSession,
+    isSessionRoute = false,
     onToggleLeft,
     onToggleRight,
     leftToggleEl = $bindable(null),
@@ -62,13 +64,13 @@
   let draftTitleTriggerEl = $state<HTMLButtonElement | null>(null);
 
   $effect(() => {
-    if (hasActiveSession || firstSend?.isLaunchLocked) {
+    if (isSessionRoute || hasActiveSession || firstSend?.isLaunchLocked) {
       editingDraftTitle = false;
     }
   });
 
   async function startDraftTitleEdit(): Promise<void> {
-    if (!firstSend || firstSend.isLaunchLocked) return;
+    if (isSessionRoute || !firstSend || firstSend.isLaunchLocked) return;
     draftTitleInput = firstSend.draft.title;
     editingDraftTitle = true;
     await tick();
@@ -111,7 +113,9 @@
   });
 
   let showLeftToggle = $derived(!layout.leftOpen || layout.isOverlay);
-  let showRightToggle = $derived(!layout.rightOpen || layout.isOverlay);
+  let showRightToggle = $derived(
+    (!isSessionRoute || hasActiveSession) && (!layout.rightOpen || layout.isOverlay),
+  );
 
   // Align the header column with the feed and composer track. Only add edge
   // clearance when the centered column would actually overlap a visible edge toggle.
@@ -229,6 +233,15 @@
             isPhone={layout.isPhone}
           />
         {/key}
+      {:else if isSessionRoute}
+        <div class="inline-flex min-w-0 max-w-full items-center px-[9px] py-[7px]">
+          <h1
+            data-testid="pending-session-title"
+            class="truncate text-[15px] font-semibold leading-[21px] text-text-primary"
+          >
+            {summary?.title?.trim() || "Сессия"}
+          </h1>
+        </div>
       {:else if editingDraftTitle && firstSend}
         <form
           onsubmit={(e) => {

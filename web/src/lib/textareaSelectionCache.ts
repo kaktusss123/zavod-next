@@ -27,21 +27,33 @@ function applyClampedRange(
 
 /**
  * Bounded per-target cache for textarea selection range and scroll offset,
- * preserving caret placement across draft/session switches on a persistent
- * physical textarea.
+ * preserving caret placement across draft/session switches and snapshot loads
+ * on a persistent physical textarea without stealing focus or clobbering a
+ * saved range from transient empty/mismatched DOM events.
  */
 export class TextareaSelectionCache {
   private readonly entries = new Map<string, CachedTextareaViewport>();
+  private restoringKey: string | null = null;
+  private restoreSeq = 0;
 
   get(targetKey: string): CachedTextareaViewport | undefined {
     return this.entries.get(targetKey);
   }
 
+  delete(targetKey: string): void {
+    this.entries.delete(targetKey);
+  }
+
   capture(
     targetKey: string,
     textareaEl: HTMLTextAreaElement | null,
+    expectedText?: string,
   ): TextSelection | null {
     if (!textareaEl) return null;
+    if (this.restoringKey === targetKey) return null;
+    if (expectedText !== undefined && textareaEl.value !== expectedText) {
+      return null;
+    }
     const start = textareaEl.selectionStart ?? textareaEl.value.length;
     const end = textareaEl.selectionEnd ?? textareaEl.value.length;
     this.entries.delete(targetKey);
@@ -57,18 +69,31 @@ export class TextareaSelectionCache {
     targetKey: string,
     getActiveTextarea: (targetKey: string) => HTMLTextAreaElement | null,
     preferredSelection: TextSelection | null = null,
+    expectedText?: string,
   ): void {
     const cached = this.entries.get(targetKey);
     const savedSelection = preferredSelection ?? cached ?? null;
     const savedScrollTop = cached?.scrollTop ?? 0;
+    const seq = ++this.restoreSeq;
+    this.restoringKey = targetKey;
 
     void tick().then(() => {
-      const textareaEl = getActiveTextarea(targetKey);
-      if (!textareaEl?.isConnected) return;
-      if (savedSelection) {
-        applyClampedRange(textareaEl, savedSelection.start, savedSelection.end);
+      if (this.restoreSeq !== seq) return;
+      try {
+        const textareaEl = getActiveTextarea(targetKey);
+        if (!textareaEl?.isConnected) return;
+        if (expectedText !== undefined && textareaEl.value !== expectedText) {
+          return;
+        }
+        if (savedSelection) {
+          applyClampedRange(textareaEl, savedSelection.start, savedSelection.end);
+        }
+        textareaEl.scrollTop = savedScrollTop;
+      } finally {
+        if (this.restoreSeq === seq && this.restoringKey === targetKey) {
+          this.restoringKey = null;
+        }
       }
-      textareaEl.scrollTop = savedScrollTop;
     });
   }
 
@@ -79,11 +104,22 @@ export class TextareaSelectionCache {
     refocus: boolean,
     onApplied?: () => void,
   ): void {
+    const seq = ++this.restoreSeq;
+    this.restoringKey = targetKey;
     void tick().then(() => {
+      if (this.restoreSeq !== seq) return;
+      try {
+        const textareaEl = getActiveTextarea(targetKey);
+        if (!textareaEl?.isConnected) return;
+        if (refocus) restoreFocusWithoutTooltip(textareaEl);
+        applyClampedRange(textareaEl, cursor, cursor);
+      } finally {
+        if (this.restoreSeq === seq && this.restoringKey === targetKey) {
+          this.restoringKey = null;
+        }
+      }
       const textareaEl = getActiveTextarea(targetKey);
       if (!textareaEl?.isConnected) return;
-      if (refocus) restoreFocusWithoutTooltip(textareaEl);
-      applyClampedRange(textareaEl, cursor, cursor);
       if (onApplied) {
         onApplied();
       } else {
@@ -94,5 +130,7 @@ export class TextareaSelectionCache {
 
   clear(): void {
     this.entries.clear();
+    this.restoringKey = null;
+    this.restoreSeq += 1;
   }
 }

@@ -1,5 +1,7 @@
 import type { KeyValueStorage } from "./firstSendRecoveryStorage.js";
 import {
+  getSessionCommandRecoveryRecordKey,
+  makeUnkeyedRecoveryKey,
   readSessionCommandRecoveryRecords,
   resolveSessionCommandStorage,
   sanitizeSessionCommandRecoveryRecord,
@@ -7,6 +9,8 @@ import {
   writeSessionCommandRecoveryRecords,
   type SessionCommandKind,
   type SessionCommandRecoveryRecord,
+  type SessionCommandRecoveryRecordByKind,
+  type UnkeyedSessionCommandKind,
 } from "./sessionCommandRecoveryStorage.js";
 
 export const STORAGE_UNAVAILABLE_RECOVERY_WARNING =
@@ -40,7 +44,7 @@ export class SessionCommandRecoveryLedger {
       const read = readSessionCommandRecoveryRecords(this.storage);
       if (read.kind === "ok") {
         for (const rec of read.records) {
-          this.records[rec.commandId] = rec;
+          this.records[getSessionCommandRecoveryRecordKey(rec)] = rec;
         }
         this.lastWrittenJson = serializeSessionCommandRecoveryRecords(
           Object.values(this.records),
@@ -76,13 +80,11 @@ export class SessionCommandRecoveryLedger {
 
   getByKind<K extends SessionCommandKind>(
     kind: K,
-  ): Extract<SessionCommandRecoveryRecord, { readonly kind: K }>[] {
-    const out: Extract<SessionCommandRecoveryRecord, { readonly kind: K }>[] = [];
+  ): SessionCommandRecoveryRecordByKind<K>[] {
+    const out: SessionCommandRecoveryRecordByKind<K>[] = [];
     for (const rec of Object.values(this.records)) {
       if (rec.kind === kind) {
-        out.push(
-          rec as Extract<SessionCommandRecoveryRecord, { readonly kind: K }>,
-        );
+        out.push(rec as SessionCommandRecoveryRecordByKind<K>);
       }
     }
     return out;
@@ -91,13 +93,24 @@ export class SessionCommandRecoveryLedger {
   upsert(record: SessionCommandRecoveryRecord): boolean {
     const clean = sanitizeSessionCommandRecoveryRecord(record);
     if (!clean) return false;
-    this.records[clean.commandId] = clean;
+    this.records[getSessionCommandRecoveryRecordKey(clean)] = clean;
     return this.flush(true);
   }
 
   remove(commandId: string): boolean {
     if (!(commandId in this.records)) return true;
     delete this.records[commandId];
+    return this.flush(false);
+  }
+
+  removeUnkeyed(
+    kind: UnkeyedSessionCommandKind,
+    nodeId: string,
+    sessionId: string,
+  ): boolean {
+    const key = makeUnkeyedRecoveryKey(kind, nodeId, sessionId);
+    if (!(key in this.records)) return true;
+    delete this.records[key];
     return this.flush(false);
   }
 

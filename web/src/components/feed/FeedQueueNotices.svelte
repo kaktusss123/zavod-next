@@ -25,6 +25,7 @@
     resyncing: boolean;
     restartAvailability: ProcessRestartAvailability;
     restarting: boolean;
+    suppressRestartButton?: boolean;
     isPhone?: boolean;
     onReconcileSession: () => void;
     onDismissEdit: (msgId: string) => void;
@@ -46,6 +47,7 @@
     resyncing,
     restartAvailability,
     restarting,
+    suppressRestartButton = false,
     isPhone = false,
     onReconcileSession,
     onDismissEdit,
@@ -123,15 +125,17 @@
       data-testid="queue-delete-notice"
       data-queue-id={del.msgId}
       data-delete-status={del.phase}
-      class="flex flex-wrap items-center justify-between gap-2 rounded-xl border px-3 py-2 text-xs {del.phase ===
+      class="flex {isPhone
+        ? 'flex-col items-stretch'
+        : 'flex-wrap items-center justify-between'} gap-2 rounded-xl border px-3 py-2 text-xs {del.phase ===
       'uncertain'
         ? 'border-status-uncertain/40 bg-status-uncertain-soft text-status-uncertain'
         : 'border-status-danger/35 bg-status-danger-soft text-status-danger'}"
     >
-      <span class="min-w-0 flex-1 break-words [overflow-wrap:anywhere]">
+      <span class="min-w-0 {isPhone ? 'w-full' : 'flex-1 basis-52'} break-words [overflow-wrap:anywhere]">
         {del.error ?? "Не удалось удалить запись очереди."}
       </span>
-      <div class="flex shrink-0 flex-wrap items-center gap-1.5">
+      <div class="flex {isPhone ? 'w-full' : 'shrink-0'} flex-wrap items-center gap-1.5">
         {#if del.phase === "uncertain"}
           <Button
             variant="warning"
@@ -267,6 +271,15 @@
               Скрытие не отменяет прошлую команду — новая попытка без сверки может создать дубль.
             </p>
           {/if}
+          {#if p.restartRequired && !restarting && suppressRestartButton}
+            <p class="text-[11px] opacity-90">
+              Перезапуск процесса доступен в панели у поля ввода.
+            </p>
+          {:else if p.restartRequired && !restarting && !restartAvailability.allowed && restartAvailability.reason}
+            <p class="text-[11px] opacity-90">
+              Перезапуск недоступен: {restartAvailability.reason}
+            </p>
+          {/if}
           {#if p.text}
             <p
               data-testid="queue-promote-text"
@@ -321,10 +334,10 @@
           </Tooltip>
         {/if}
 
-        {#if p.restartRequired && onRestartProcess}
+        {#if p.restartRequired && onRestartProcess && !restarting && !suppressRestartButton}
           <Tooltip
-            disabled={restartAvailability.allowed && !restarting}
-            text={restartAvailability.reason ?? "Перезапуск процесса выполняется…"}
+            disabled={restartAvailability.allowed}
+            text={restartAvailability.reason ?? "Перезапуск сейчас недоступен."}
             placement="top"
           >
             <Button
@@ -332,10 +345,10 @@
               size="xs"
               data-testid="queue-promote-restart"
               class={touchActionClass}
-              disabled={!restartAvailability.allowed || restarting}
+              disabled={!restartAvailability.allowed}
               onclick={onRestartProcess}
             >
-              <Icon name="refresh-cw" size={12} class={restarting ? "motion-safe:animate-spin" : ""} />
+              <Icon name="refresh-cw" size={12} />
               Перезапустить процесс
             </Button>
           </Tooltip>

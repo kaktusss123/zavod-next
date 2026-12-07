@@ -64,6 +64,7 @@ export class ComposerStore {
     options?: {
       readonly ledger?: SessionCommandRecoveryLedger;
       readonly storage?: KeyValueStorage | null;
+      readonly getRestartEpoch?: (nodeId: string, sessionId: string) => number;
     },
   ) {
     this.api = api;
@@ -82,6 +83,7 @@ export class ComposerStore {
         this.sessionDrafts[key] = next;
       },
       getGeneration: (key) => this.getSessionGeneration(key),
+      getRestartEpoch: options?.getRestartEpoch,
     };
   }
 

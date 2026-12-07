@@ -12,18 +12,29 @@ import {
 export const SESSION_COMMAND_RECOVERY_STORAGE_KEY =
   "zavod.sessionCommandRecovery.v1";
 
-export type SessionCommandKind =
+export type KeyedSessionCommandKind =
   | "send"
   | "queue"
   | "steer"
   | "queue_promote"
   | "dialog_respond";
 
+export type UnkeyedSessionCommandKind =
+  | "session_stop"
+  | "session_restart"
+  | "queue_resume";
+
+export type SessionCommandKind =
+  | KeyedSessionCommandKind
+  | UnkeyedSessionCommandKind;
+
 export type SessionCommandRecoveryStatus =
   | "pending"
   | "uncertain"
   | "awaiting_sync"
   | "owner_uncertain";
+
+export type UnkeyedCommandRecoveryStatus = "pending" | "uncertain";
 
 interface BaseSessionCommandRecoveryRecord {
   readonly version: 1;
@@ -55,17 +66,55 @@ export interface DialogRespondCommandRecoveryRecord
   readonly requestId: string;
 }
 
+export interface UnkeyedCommandRecoveryRecord {
+  readonly version: 1;
+  readonly kind: UnkeyedSessionCommandKind;
+  readonly nodeId: string;
+  readonly sessionId: string;
+  readonly status: UnkeyedCommandRecoveryStatus;
+}
+
 /**
  * Minimal recovery record stored in tab sessionStorage for addressed session
- * commands with idempotency keys. Contains ONLY opaque technical identifiers,
- * version integers, operation kind, and recovery status. Never persists user
- * text, answers, file names/paths, attachment contents, session settings,
- * error bodies, or other private data.
+ * commands. Keyed commands store opaque idempotency identifiers; unkeyed
+ * session-control commands (`session_stop`, `session_restart`, `queue_resume`)
+ * store ONLY the target address, kind, and temporary ambiguity status without
+ * inventing a command key. Never persists user text, answers, file names/paths,
+ * attachment contents, session settings, error bodies, or other private data.
  */
 export type SessionCommandRecoveryRecord =
   | InputCommandRecoveryRecord
   | QueuePromoteCommandRecoveryRecord
-  | DialogRespondCommandRecoveryRecord;
+  | DialogRespondCommandRecoveryRecord
+  | UnkeyedCommandRecoveryRecord;
+
+export type SessionCommandRecoveryRecordByKind<K extends SessionCommandKind> =
+  K extends "send" | "queue" | "steer"
+    ? InputCommandRecoveryRecord & { readonly kind: K }
+    : K extends "queue_promote"
+      ? QueuePromoteCommandRecoveryRecord
+      : K extends "dialog_respond"
+        ? DialogRespondCommandRecoveryRecord
+        : K extends UnkeyedSessionCommandKind
+          ? UnkeyedCommandRecoveryRecord & { readonly kind: K }
+          : never;
+
+export function makeUnkeyedRecoveryKey(
+  kind: UnkeyedSessionCommandKind,
+  nodeId: string,
+  sessionId: string,
+): string {
+  return `unkeyed\u0000${kind}\u0000${nodeId}\u0000${sessionId}`;
+}
+
+export function getSessionCommandRecoveryRecordKey(
+  record: SessionCommandRecoveryRecord,
+): string {
+  if ("commandId" in record) {
+    return record.commandId;
+  }
+  return makeUnkeyedRecoveryKey(record.kind, record.nodeId, record.sessionId);
+}
 
 export type ReadSessionCommandRecoveryResult =
   | { readonly kind: "empty" }
@@ -98,15 +147,31 @@ export function sanitizeSessionCommandRecoveryRecord(
   value: unknown,
 ): SessionCommandRecoveryRecord | null {
   if (!isRecord(value) || value.version !== 1) return null;
-  const { nodeId, sessionId, commandId, kind, status, deliveryAttemptId } =
-    value;
+  const { nodeId, sessionId, kind, status } = value;
+
+  if (!isSafeEntityId(nodeId) || !isSafeEntityId(sessionId)) {
+    return null;
+  }
 
   if (
-    !isSafeEntityId(nodeId) ||
-    !isSafeEntityId(sessionId) ||
-    !isSafeEntityId(commandId) ||
-    !isRecoveryStatus(status)
+    kind === "session_stop" ||
+    kind === "session_restart" ||
+    kind === "queue_resume"
   ) {
+    if (status !== "pending" && status !== "uncertain") {
+      return null;
+    }
+    return {
+      version: 1,
+      kind,
+      nodeId,
+      sessionId,
+      status,
+    };
+  }
+
+  const { commandId, deliveryAttemptId } = value;
+  if (!isSafeEntityId(commandId) || !isRecoveryStatus(status)) {
     return null;
   }
   if (deliveryAttemptId !== undefined && !isSafeEntityId(deliveryAttemptId)) {
@@ -180,13 +245,14 @@ export function parseSessionCommandRecoveryRecords(
   }
   if (!Array.isArray(parsed)) return null;
 
-  const seenCommands = new Set<string>();
+  const seenKeys = new Set<string>();
   const out: SessionCommandRecoveryRecord[] = [];
   for (const entry of parsed) {
     const valid = sanitizeSessionCommandRecoveryRecord(entry);
     if (!valid) return null;
-    if (seenCommands.has(valid.commandId)) continue;
-    seenCommands.add(valid.commandId);
+    const key = getSessionCommandRecoveryRecordKey(valid);
+    if (seenKeys.has(key)) continue;
+    seenKeys.add(key);
     out.push(valid);
     if (out.length >= MAX_RECORDS) break;
   }
@@ -200,8 +266,10 @@ export function serializeSessionCommandRecoveryRecords(
   const seen = new Set<string>();
   for (const record of records) {
     const valid = sanitizeSessionCommandRecoveryRecord(record);
-    if (!valid || seen.has(valid.commandId)) continue;
-    seen.add(valid.commandId);
+    if (!valid) continue;
+    const key = getSessionCommandRecoveryRecordKey(valid);
+    if (seen.has(key)) continue;
+    seen.add(key);
     clean.push(valid);
     if (clean.length >= MAX_RECORDS) break;
   }

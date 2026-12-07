@@ -695,12 +695,20 @@ describe("Guarded /steer delivery, old-node fallback, hung request + Stop, Conti
       expect(primaryBtn().dataset.action).toBe("continue");
       expect(primaryBtn().getAttribute("aria-label")).toBe("Отправить «Продолжай»");
       expect(primaryBtn().disabled).toBe(false);
+      // Unconfirmed Stop warning stays separately until explicitly dismissed
       expect(
-        host.querySelector('[data-testid="session-stop-status"]')?.textContent,
-      ).toContain("Продолжай");
-      expect(
-        host.querySelector('[data-testid="session-stop-status"]')?.textContent,
-      ).toContain("паузу очереди");
+        host.querySelector<HTMLElement>('[data-testid="session-stop-error"]')?.dataset
+          .stopPhase,
+      ).toBe("uncertain");
+      // Continue hint remains visible with stable DOM addressing and explains both the text
+      // and preserved queue pause without attributing the interruption to our unconfirmed Stop command
+      const continueHint = host.querySelector<HTMLElement>(
+        '[data-testid="session-continue-hint"]',
+      );
+      expect(continueHint?.dataset.stopPhase).toBe("continue-hint");
+      expect(continueHint?.textContent).toContain("Продолжай");
+      expect(continueHint?.textContent).toContain("паузу очереди");
+      expect(continueHint?.textContent).not.toContain("Процесс сессии остановлен");
 
       // Leaving to another session and returning restores Continue from snapshot history
       const subOther = stores.session.open("node-local", "sess-other");
@@ -748,6 +756,12 @@ describe("Guarded /steer delivery, old-node fallback, hung request + Stop, Conti
       });
       await flushAll();
       expect(primaryBtn().dataset.action).toBe("continue");
+      expect(
+        host.querySelector('[data-testid="session-continue-hint"]')?.textContent,
+      ).toContain("Продолжай");
+      expect(
+        host.querySelector('[data-testid="session-continue-hint"]')?.textContent,
+      ).toContain("паузу очереди");
 
       // Immediate accidental click right after Stop is blocked by the action-change guard;
       // deliberate click after guard window sends exact visible "Продолжай" via /input without calling resumeQueue
@@ -785,7 +799,8 @@ describe("Guarded /steer delivery, old-node fallback, hung request + Stop, Conti
     const stores = createTestStores({ stopSession, submitInput });
     vi.spyOn(stores.ws, "send").mockReturnValue(true);
 
-    // WS confirms Stop BEFORE HTTP stop response rejects -> stays completed without error
+    // WS delivers interrupted BEFORE HTTP stop rejects -> owner state is confirmedStop,
+    // while unkeyed HTTP 502 keeps stopPhase "uncertain" so delayed-Stop risk is not hidden.
     const subId = stores.session.open("node-local", "sess-1");
     stores.session.handleFrame({
       type: "session.snapshot",
@@ -814,15 +829,21 @@ describe("Guarded /steer delivery, old-node fallback, hung request + Stop, Conti
       nodeEpoch: "epoch-1",
       events: confirmedStopEvents("sess-1", 2),
     });
+    expect(stores.session.stopPhase).toBe("requesting");
+    expect(stores.session.confirmedStop).toBe(true);
+
     rejectStop(new ApiError(502, "peer_outcome_uncertain", "Late tunnel drop"));
     await stopPromise;
 
-    expect(stores.session.stopPhase).toBe("completed");
-    expect(stores.session.stopError).toBeNull();
+    expect(stores.session.stopPhase).toBe("uncertain");
+    expect(stores.session.stopError).not.toBeNull();
     expect(stores.session.confirmedStop).toBe(true);
 
     // Mount fresh App to simulate page reload / second client with snapshot history
-    const reloadedStores = createTestStores({ submitInput });
+    const reloadStopSession = vi
+      .fn<ZavodApi["stopSession"]>()
+      .mockRejectedValueOnce(new ApiError(403, "forbidden", "Denied"));
+    const reloadedStores = createTestStores({ submitInput, stopSession: reloadStopSession });
     vi.spyOn(reloadedStores.ws, "send").mockReturnValue(true);
     const subReload = reloadedStores.session.open("node-local", "sess-1");
     reloadedStores.session.handleFrame({
@@ -864,9 +885,11 @@ describe("Guarded /steer delivery, old-node fallback, hung request + Stop, Conti
       expect(submitInput).toHaveBeenCalledTimes(1);
       expect(primaryBtn().dataset.action).toBe("continue");
 
-      // New activity clears old stop error and hides Continue
-      reloadedStores.session.stopPhase = "failed";
-      reloadedStores.session.stopError = "Old stop error";
+      // Definitive stop error is cleared by new running activity and Continue hides
+      await reloadedStores.session.stop();
+      await flushAll();
+      expect(reloadedStores.session.stopPhase).toBe("failed");
+      expect(reloadedStores.session.stopError).not.toBeNull();
       reloadedStores.session.handleFrame({
         type: "session.events",
         subId: subReload,

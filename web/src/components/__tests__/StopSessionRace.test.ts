@@ -81,12 +81,12 @@ describe("Session-wide Stop semantics, turn-change races, late HTTP ordering, an
     vi.restoreAllMocks();
   });
 
-  it("keeps in-flight Stop warning across turn-1 idle and turn-2 start, blocks duplicate Stop, ignores late HTTP error after WS stopping, and preserves Continue + queuePaused", async () => {
-    let rejectStop!: (err: unknown) => void;
+  it("keeps in-flight Stop warning across turn-1 idle and turn-2 start, waits for HTTP before transitioning from requesting, blocks duplicate Stop, and preserves Continue + queuePaused", async () => {
+    let resolveStop!: (val: { ok: boolean }) => void;
     const stopSession = vi.fn<ZavodApi["stopSession"]>(
       () =>
-        new Promise((_resolve, reject) => {
-          rejectStop = reject;
+        new Promise((resolve) => {
+          resolveStop = resolve;
         }),
     );
     const submitInput = vi.fn<ZavodApi["submitInput"]>(
@@ -200,7 +200,7 @@ describe("Session-wide Stop semantics, turn-change races, late HTTP ordering, an
       await flushAll();
       expect(stopSession).toHaveBeenCalledTimes(1);
 
-      // Delayed Stop finally reaches turn-2 -> WS delivers stopping(queuePaused: true) BEFORE HTTP settles
+      // WS delivers stopping(queuePaused: true) BEFORE HTTP settles -> stays requesting until HTTP confirms
       stores.session.handleFrame({
         type: "session.events",
         subId,
@@ -210,15 +210,17 @@ describe("Session-wide Stop semantics, turn-change races, late HTTP ordering, an
         events: [makeSessionUpdateEvent(6, "stopping", true)],
       });
       await flushAll();
-      expect(stores.session.stopPhase).toBe("requested");
-      expect(stopStatusBanner()?.dataset.stopPhase).toBe("requested");
+      expect(stores.session.session?.status).toBe("stopping");
+      expect(stores.session.stopPhase).toBe("requesting");
+      expect(stopStatusBanner()?.dataset.stopPhase).toBe("requesting");
       expect(stopStatusBanner()?.textContent).not.toContain(":");
       expect(primaryBtn().disabled).toBe(true);
 
-      // Late HTTP 502 arrives after WS already confirmed stopping -> ignored, no error alert
-      rejectStop(new ApiError(502, "peer_outcome_uncertain", "Late tunnel drop"));
+      // Direct HTTP 200 confirms our Stop while session is stopping -> requested
+      resolveStop({ ok: true });
       await flushAll();
       expect(stores.session.stopPhase).toBe("requested");
+      expect(stopStatusBanner()?.dataset.stopPhase).toBe("requested");
       expect(stores.session.stopError).toBeNull();
       expect(host.querySelector('[data-testid="session-stop-error"]')).toBeNull();
 
@@ -242,6 +244,15 @@ describe("Session-wide Stop semantics, turn-change races, late HTTP ordering, an
       expect(stores.session.stopPhase).toBe("completed");
       expect(stores.session.confirmedStop).toBe(true);
       expect(stores.session.session?.queuePaused).toBe(true);
+      expect(host.querySelector('[data-testid="session-stop-status"]')).toBeNull();
+      const completedHint = host.querySelector<HTMLElement>(
+        '[data-testid="session-continue-hint"]',
+      );
+      expect(host.querySelectorAll('[data-testid="session-continue-hint"]').length).toBe(1);
+      expect(completedHint?.dataset.stopPhase).toBe("completed");
+      expect(completedHint?.textContent).toContain("Процесс сессии остановлен");
+      expect(completedHint?.textContent).toContain("Продолжай");
+      expect(completedHint?.textContent).toContain("паузу очереди");
       expect(primaryBtn().dataset.action).toBe("continue");
       expect(primaryBtn().disabled).toBe(false);
 
@@ -313,7 +324,7 @@ describe("Session-wide Stop semantics, turn-change races, late HTTP ordering, an
       expect(stopErrorAlert()?.textContent).not.toContain(":");
       expect(primaryBtn().disabled).toBe(true);
 
-      // Incremental turn-1 idle + turn-2 start must NOT dismiss uncertain warning or enable duplicate Stop
+      // Another client's stopping + interrupted + turn-2 start MUST NOT dismiss uncertain warning
       stores.session.handleFrame({
         type: "session.events",
         subId,
@@ -321,15 +332,72 @@ describe("Session-wide Stop semantics, turn-change races, late HTTP ordering, an
         sessionId: "sess-1",
         nodeEpoch: "epoch-1",
         events: [
-          makeTurnEvent(2, "turn-1", "completed"),
-          makeSessionUpdateEvent(3, "idle", false),
-          makeTurnEvent(4, "turn-2", "started"),
-          makeSessionUpdateEvent(5, "running", false),
+          makeSessionUpdateEvent(2, "stopping", true),
+          makeTurnEvent(3, "turn-1", "interrupted"),
+          makeSessionUpdateEvent(4, "interrupted", true),
+        ],
+      });
+      await flushAll();
+      expect(stores.session.session?.status).toBe("interrupted");
+      expect(stores.session.confirmedStop).toBe(true);
+      expect(stores.session.stopPhase).toBe("uncertain");
+      expect(stopErrorAlert()?.dataset.stopPhase).toBe("uncertain");
+      expect(stopErrorAlert()?.textContent).toContain("задержавшаяся команда");
+      const alertsScroll = host.querySelector<HTMLElement>(
+        '[data-testid="composer-alerts-scroll"]',
+      )!;
+      const continueHint = host.querySelector<HTMLElement>(
+        '[data-testid="session-continue-hint"]',
+      )!;
+      const fieldBox = host.querySelector<HTMLElement>(
+        '[data-testid="composer-field-box"]',
+      )!;
+      expect(continueHint).not.toBeNull();
+      expect(continueHint.dataset.stopPhase).toBe("continue-hint");
+      expect(continueHint.textContent).toContain("Продолжай");
+      expect(continueHint.textContent).toContain("паузу очереди");
+      expect(continueHint.textContent).not.toContain("Процесс сессии остановлен");
+      expect(alertsScroll.contains(continueHint)).toBe(false);
+      expect(
+        alertsScroll.compareDocumentPosition(continueHint) &
+          Node.DOCUMENT_POSITION_FOLLOWING,
+      ).toBeTruthy();
+      expect(
+        continueHint.compareDocumentPosition(fieldBox) &
+          Node.DOCUMENT_POSITION_FOLLOWING,
+      ).toBeTruthy();
+      expect(stopSession).toHaveBeenCalledTimes(1);
+
+      // Typing draft switches primary action away from Continue -> hint does not promise "Продолжай"
+      const textarea = host.querySelector<HTMLTextAreaElement>(
+        'textarea[aria-label="Message to agent"]',
+      )!;
+      textarea.value = "Draft hides continue promise";
+      textarea.dispatchEvent(new Event("input", { bubbles: true }));
+      await flushAll();
+      expect(host.querySelector('[data-testid="session-continue-hint"]')).toBeNull();
+      textarea.value = "";
+      textarea.dispatchEvent(new Event("input", { bubbles: true }));
+      await flushAll();
+      expect(host.querySelector('[data-testid="session-continue-hint"]')).not.toBeNull();
+
+      // Turn-2 starts after client B's stop -> uncertain warning stays visible and blocks duplicate Stop
+      stores.session.handleFrame({
+        type: "session.events",
+        subId,
+        nodeId: "node-local",
+        sessionId: "sess-1",
+        nodeEpoch: "epoch-1",
+        events: [
+          makeTurnEvent(5, "turn-2", "started"),
+          makeSessionUpdateEvent(6, "running", false),
         ],
       });
       await flushAll();
       expect(stores.session.stopPhase).toBe("uncertain");
       expect(stopErrorAlert()?.dataset.stopPhase).toBe("uncertain");
+      expect(host.querySelector('[data-testid="session-stop-status"]')).toBeNull();
+      expect(host.querySelector('[data-testid="session-continue-hint"]')).toBeNull();
       expect(primaryBtn().disabled).toBe(true);
       await stores.session.stop();
       expect(stopSession).toHaveBeenCalledTimes(1);
@@ -343,21 +411,22 @@ describe("Session-wide Stop semantics, turn-change races, late HTTP ordering, an
       expect(sendSpy).toHaveBeenCalled();
       expect(stopSession).toHaveBeenCalledTimes(1);
 
-      // Fresh snapshot shows turn-2 still running -> uncertain cleared, Stop re-enabled
+      // Fresh snapshot shows turn-2 still running -> keeps residual-risk uncertain warning honestly
+      // until delayed Stop arrives or user explicitly dismisses the check
       stores.session.handleFrame({
         type: "session.snapshot",
         subId: stores.session.activeSubId!,
         nodeId: "node-local",
         sessionId: "sess-1",
         nodeEpoch: "epoch-1",
-        seq: 5,
+        seq: 6,
         state: {
           session: makeSession({ id: "sess-1", status: "running", queuePaused: false }),
           streams: [makeRootStream({ sessionId: "sess-1" })],
           events: [
             makeTurnEvent(1, "turn-1", "started"),
-            makeTurnEvent(2, "turn-1", "completed"),
-            makeTurnEvent(4, "turn-2", "started"),
+            makeTurnEvent(3, "turn-1", "interrupted"),
+            makeTurnEvent(5, "turn-2", "started"),
           ],
           queue: [],
           dialogs: [],
@@ -365,6 +434,16 @@ describe("Session-wide Stop semantics, turn-change races, late HTTP ordering, an
           sandboxRestartRequired: false,
         },
       });
+      await flushAll();
+      expect(stores.session.stopPhase).toBe("uncertain");
+      expect(stopErrorAlert()?.textContent).toContain("выполняет ход");
+      expect(stopErrorAlert()?.textContent).not.toContain(":");
+      expect(primaryBtn().disabled).toBe(true);
+
+      // Explicit dismissal clears the residual-risk check and re-enables Stop
+      host
+        .querySelector<HTMLButtonElement>('[data-testid="stop-dismiss-btn"]')!
+        .click();
       await flushAll();
       expect(stores.session.stopPhase).toBe("idle");
       expect(stores.session.stopError).toBeNull();
@@ -427,5 +506,121 @@ describe("Session-wide Stop semantics, turn-change races, late HTTP ordering, an
     await stopPromise;
     expect(stores.session.stopPhase).toBe("idle");
     expect(stores.session.confirmedStop).toBe(false);
+  });
+
+  it("syncs Continue hint with actual primary button availability when an incomplete upload blocks Continue and formats hint without concatenation or duplicate pause", async () => {
+    let rejectUpload!: (err: unknown) => void;
+    const putSessionUpload = vi.fn<ZavodApi["putSessionUpload"]>(
+      () =>
+        new Promise((_resolve, reject) => {
+          rejectUpload = reject;
+        }),
+    );
+    const stopSession = vi.fn<ZavodApi["stopSession"]>(async () => ({ ok: true }));
+    const stores = createTestStores({ stopSession, putSessionUpload });
+    vi.spyOn(stores.ws, "send").mockReturnValue(true);
+
+    const subId = stores.session.open("node-local", "sess-1");
+    stores.session.handleFrame({
+      type: "session.snapshot",
+      subId,
+      nodeId: "node-local",
+      sessionId: "sess-1",
+      nodeEpoch: "epoch-1",
+      seq: 1,
+      state: {
+        session: makeSession({ id: "sess-1", status: "running", queuePaused: false }),
+        streams: [makeRootStream({ sessionId: "sess-1" })],
+        events: [makeTurnEvent(1, "turn-1", "started")],
+        queue: [],
+        dialogs: [],
+        projects: [],
+        sandboxRestartRequired: false,
+      },
+    });
+
+    const component = mount(App, {
+      target: host,
+      props: {
+        stores,
+        layout: new LayoutStore({ viewportWidth: 1365, storage: null }),
+        autoStart: false,
+      },
+    });
+
+    try {
+      await flushAll();
+      const primaryBtn = () =>
+        host.querySelector<HTMLButtonElement>('[data-testid="composer-send"]')!;
+      const continueHint = () =>
+        host.querySelector<HTMLElement>('[data-testid="session-continue-hint"]');
+
+      primaryBtn().click();
+      await flushAll();
+      stores.session.handleFrame({
+        type: "session.events",
+        subId,
+        nodeId: "node-local",
+        sessionId: "sess-1",
+        nodeEpoch: "epoch-1",
+        events: [
+          makeSessionUpdateEvent(2, "stopping", true),
+          makeTurnEvent(3, "turn-1", "interrupted"),
+          makeSessionUpdateEvent(4, "interrupted", true),
+        ],
+      });
+      await flushAll();
+
+      // Available Continue shows single clean phrase with explicit separator and no duplicate pause
+      expect(primaryBtn().dataset.action).toBe("continue");
+      expect(primaryBtn().disabled).toBe(false);
+      expect(continueHint()?.textContent?.trim()).toBe(
+        "Процесс сессии остановлен. Стрелка отправит «Продолжай» и сохранит паузу очереди.",
+      );
+
+      // In-flight upload disables Continue -> hint must not promise "Продолжай"
+      const uploadPromise = stores.composer.uploadFiles(
+        "node-local",
+        "sess-1",
+        [new File(["data"], "pending.txt", { type: "text/plain" })],
+        { supportsDedup: true },
+      );
+      await flushAll();
+
+      expect(primaryBtn().dataset.action).toBe("continue");
+      expect(primaryBtn().disabled).toBe(true);
+      expect(continueHint()?.dataset.stopPhase).toBe("completed");
+      expect(continueHint()?.textContent?.trim()).toBe(
+        "Процесс сессии остановлен, очередь на паузе.",
+      );
+      expect(continueHint()?.textContent).not.toContain("Продолжай");
+
+      // Failed upload still blocks Continue; dismissing completed banner hides hint until upload is removed
+      rejectUpload(new ApiError(500, "internal_error", "Upload failed"));
+      await uploadPromise;
+      await flushAll();
+
+      expect(primaryBtn().dataset.action).toBe("continue");
+      expect(primaryBtn().disabled).toBe(true);
+      expect(continueHint()?.textContent).not.toContain("Продолжай");
+
+      stores.session.dismissStopError();
+      await flushAll();
+      expect(continueHint()).toBeNull();
+
+      // Removing the failed upload re-enables Continue and restores the continue-hint banner cleanly
+      const failedUploadId = stores.composer.getDraft("node-local", "sess-1").uploads[0]!.localId;
+      stores.composer.removeUpload("node-local", "sess-1", failedUploadId);
+      await flushAll();
+
+      expect(primaryBtn().dataset.action).toBe("continue");
+      expect(primaryBtn().disabled).toBe(false);
+      expect(continueHint()?.dataset.stopPhase).toBe("continue-hint");
+      expect(continueHint()?.textContent?.trim()).toBe(
+        "Работа сессии прервана. Стрелка отправит «Продолжай» и сохранит паузу очереди.",
+      );
+    } finally {
+      unmount(component);
+    }
   });
 });

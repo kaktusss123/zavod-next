@@ -14,10 +14,20 @@ import type {
   WSClientFrame,
   WSServerFrame,
 } from "../gen/client.js";
-import { ApiError, type ZavodApi } from "../lib/api.js";
+import type { ZavodApi } from "../lib/api.js";
+import type { SessionCommandRecoveryLedger } from "../lib/sessionCommandRecoveryLedger.svelte.js";
+import {
+  SessionControlOps,
+  type RestartOpState,
+  type RestartPhase,
+  type StopOpState,
+  type StopPhase,
+} from "../lib/sessionControlOps.svelte.js";
 import { sessionAddressKey } from "../lib/sessionList.js";
 import { hasConfirmedStop, resolveActiveRootTurnId } from "../lib/steerTarget.js";
 import { uuidv7 } from "../lib/uuidv7.js";
+
+export type { RestartOpState, RestartPhase, StopOpState, StopPhase };
 
 type SessionHistoryFrame = Schemas["SessionHistoryFrame"];
 
@@ -35,14 +45,6 @@ interface SessionHistoryAssembly {
   projects: ProjectRef[];
 }
 
-export type StopPhase =
-  | "idle"
-  | "requesting"
-  | "requested"
-  | "completed"
-  | "uncertain"
-  | "failed";
-
 export interface SessionTransport {
   send(frame: WSClientFrame): boolean;
   readonly status?: string;
@@ -50,36 +52,6 @@ export interface SessionTransport {
 
 function sortQueue(items: QueuedMessage[]): QueuedMessage[] {
   return [...items].sort((a, b) => a.position - b.position);
-}
-
-const STOP_UNCERTAIN_ERROR =
-  "Связь оборвалась до подтверждения остановки процесса сессии. Команда могла остановить текущую или следующую работу, поставить очередь на паузу и отменить открытые запросы. Сверьте состояние сессии.";
-
-function formatStopError(error: unknown): string {
-  if (error instanceof ApiError) {
-    if (error.isForbidden) {
-      return "Не удалось остановить процесс сессии. Операция отклонена проверкой на машине.";
-    }
-    if (error.isNodeOffline) {
-      return "Не удалось остановить процесс сессии. Машина не в сети.";
-    }
-    if (error.code === "unauthorized") {
-      return "Не удалось остановить процесс сессии. Нужна авторизация.";
-    }
-    if (error.isNotFound) {
-      return "Не удалось остановить процесс сессии. Сессия не найдена.";
-    }
-    if (
-      error.isUncertain ||
-      error.status === 0 ||
-      error.status === 408 ||
-      error.status >= 500 ||
-      error.code === "internal_error"
-    ) {
-      return STOP_UNCERTAIN_ERROR;
-    }
-  }
-  return "Не удалось остановить процесс сессии. Повторите попытку.";
 }
 
 /**
@@ -103,11 +75,6 @@ export class SessionStore {
   dialogs = $state<Dialog[]>([]);
   projects = $state<ProjectRef[]>([]);
   sandboxRestartRequired = $state(false);
-  restarting = $state(false);
-  restartError = $state<string | null>(null);
-  stopping = $state(false);
-  stopPhase = $state<StopPhase>("idle");
-  stopError = $state<string | null>(null);
 
   loading = $state(false);
   resyncing = $state(false);
@@ -119,11 +86,11 @@ export class SessionStore {
   snapshotRevision = $state(0);
   snapshotAddressKey = $state<string | null>(null);
 
+  readonly controlOps: SessionControlOps;
   private readonly transport: SessionTransport;
   private readonly api?: ZavodApi;
   private readonly generateSubId: () => string;
   private readonly onSessionNotFound?: (nodeId: string, sessionId: string) => void;
-  private readonly onSessionRestarted?: (nodeId: string, sessionId: string) => void;
   private history: SessionHistoryAssembly | null = null;
 
   constructor(
@@ -132,13 +99,33 @@ export class SessionStore {
     generateSubId: () => string = uuidv7,
     onSessionNotFound?: (nodeId: string, sessionId: string) => void,
     onSessionRestarted?: (nodeId: string, sessionId: string) => void,
+    ledger?: SessionCommandRecoveryLedger | null,
   ) {
     this.transport = transport;
     this.api = api;
     this.generateSubId = generateSubId;
     this.onSessionNotFound = onSessionNotFound;
-    this.onSessionRestarted = onSessionRestarted;
+    this.controlOps = new SessionControlOps({
+      api,
+      ledger,
+      onSessionRestarted,
+    });
   }
+
+  stopState = $derived.by<Readonly<StopOpState>>(() =>
+    this.controlOps.getStopState(this.activeNodeId, this.activeSessionId),
+  );
+
+  restartState = $derived.by<Readonly<RestartOpState>>(() =>
+    this.controlOps.getRestartState(this.activeNodeId, this.activeSessionId),
+  );
+
+  stopPhase = $derived<StopPhase>(this.stopState.phase);
+  stopError = $derived<string | null>(this.stopState.error);
+  stopping = $derived<boolean>(this.stopState.phase === "requesting");
+  restartPhase = $derived<RestartPhase>(this.restartState.phase);
+  restarting = $derived<boolean>(this.restartState.phase === "requesting");
+  restartError = $derived<string | null>(this.restartState.error);
 
   rootStream = $derived.by<Stream | null>(() => {
     return this.streams.find((s) => s.role === "root") ?? this.streams[0] ?? null;
@@ -158,18 +145,37 @@ export class SessionStore {
     );
   });
 
-  hasUncertain = $derived.by<boolean>(() => {
-    if (this.session?.hasUncertain) return true;
+  /**
+   * True only for active unresolved uncertainty in the live session (an
+   * uncertain item still in the queue or an uncertain event on the currently
+   * running root turn). Historical uncertain turns already display their own
+   * inline delivery notices in the feed and never pin a permanent top banner.
+   */
+  hasActiveUncertain = $derived.by<boolean>(() => {
     if (this.queue.some((q) => q.state === "uncertain")) return true;
-    if (this.dialogs.some((d) => d.state === "uncertain")) return true;
+    const status = this.session?.status;
+    if (
+      status !== "running" &&
+      status !== "waiting_input" &&
+      status !== "stopping"
+    ) {
+      return false;
+    }
+    const activeTurnId = this.activeRootTurnId;
+    if (!activeTurnId) return false;
     return this.events.some(
       (e) =>
+        e.turnId === activeTurnId &&
         e.payload.kind === "turn" &&
         (e.payload.status === "uncertain" ||
           e.payload.deliveryState === "uncertain" ||
           e.payload.deliveryEvidence === "uncertain"),
     );
   });
+
+  hasUncertain = $derived<boolean>(
+    Boolean(this.session?.hasUncertain) || this.hasActiveUncertain,
+  );
 
   activeRootTurnId = $derived.by<string | null>(() => {
     return resolveActiveRootTurnId(
@@ -335,44 +341,21 @@ export class SessionStore {
       }
 
       case "session.snapshot": {
-        const shouldBumpWorkspace = this.resyncing || this.session !== null;
-        const prevStatus = this.session?.status ?? null;
-        const nextStreams = [...frame.state.streams];
-        const sortedEvents = [...frame.state.events].sort((a, b) => a.seq - b.seq);
-        const nextConfirmedStop = hasConfirmedStop(
-          frame.state.session,
-          nextStreams,
-          sortedEvents,
-          this.restarting,
-        );
-        this.history = null;
-        this.session = frame.state.session;
-        this.streams = nextStreams;
-        this.events = sortedEvents;
-        this.queue = sortQueue(frame.state.queue);
-        this.dialogs = [...frame.state.dialogs];
-        this.projects = [...frame.state.projects];
-        this.sandboxRestartRequired =
-          frame.state.sandboxRestartRequired ||
-          frame.state.session.sandboxRestartRequired;
-        this.syncStopStateFromSession(
-          prevStatus,
-          frame.state.session,
-          true,
-          nextConfirmedStop,
-        );
-        this.setCursor(frame.nodeId, frame.sessionId, {
+        this.commitLoadedState({
+          nodeId: frame.nodeId,
+          sessionId: frame.sessionId,
           nodeEpoch: frame.nodeEpoch,
           seq: frame.seq,
+          session: frame.state.session,
+          streams: [...frame.state.streams],
+          events: [...frame.state.events].sort((a, b) => a.seq - b.seq),
+          queue: frame.state.queue,
+          dialogs: [...frame.state.dialogs],
+          projects: [...frame.state.projects],
+          sandboxRestartRequired:
+            frame.state.sandboxRestartRequired ||
+            frame.state.session.sandboxRestartRequired,
         });
-        this.loading = false;
-        this.resyncing = false;
-        this.subscriptionError = null;
-        this.snapshotAddressKey = sessionAddressKey(frame.nodeId, frame.sessionId);
-        this.snapshotRevision += 1;
-        if (shouldBumpWorkspace) {
-          this.workspaceRevision += 1;
-        }
         return;
       }
 
@@ -481,42 +464,73 @@ export class SessionStore {
     history.nextIndex += 1;
 
     if (frame.done) {
-      const shouldBumpWorkspace = this.resyncing || this.session !== null;
-      const prevStatus = this.session?.status ?? null;
       const nextEvents =
         history.baseSeq > 0 ? this.events.concat(history.events) : history.events;
-      const nextConfirmedStop = hasConfirmedStop(
-        history.session,
-        history.streams,
-        nextEvents,
-        this.restarting,
-      );
-      this.session = history.session;
-      this.streams = history.streams;
-      this.events = nextEvents;
-      this.queue = sortQueue(history.queue);
-      this.dialogs = history.dialogs;
-      this.projects = history.projects;
-      this.sandboxRestartRequired = history.session.sandboxRestartRequired;
-      this.syncStopStateFromSession(
-        prevStatus,
-        history.session,
-        true,
-        nextConfirmedStop,
-      );
-      this.setCursor(frame.nodeId, frame.sessionId, { nodeEpoch: history.nodeEpoch, seq: history.seq });
-      this.history = null;
-      this.loading = false;
-      this.resyncing = false;
-      this.subscriptionError = null;
-      this.snapshotAddressKey = sessionAddressKey(frame.nodeId, frame.sessionId);
-      this.snapshotRevision += 1;
-      if (shouldBumpWorkspace) {
-        this.workspaceRevision += 1;
-      }
+      this.commitLoadedState({
+        nodeId: frame.nodeId,
+        sessionId: frame.sessionId,
+        nodeEpoch: history.nodeEpoch,
+        seq: history.seq,
+        session: history.session,
+        streams: history.streams,
+        events: nextEvents,
+        queue: history.queue,
+        dialogs: history.dialogs,
+        projects: history.projects,
+        sandboxRestartRequired: history.session.sandboxRestartRequired,
+      });
     }
     if (!this.transport.send({ type: "session.history_ack", subId: frame.subId, index: frame.index })) {
       this.setSubscriptionError("connection_unavailable");
+    }
+  }
+
+  private commitLoadedState(input: {
+    readonly nodeId: string;
+    readonly sessionId: string;
+    readonly nodeEpoch: string;
+    readonly seq: number;
+    readonly session: Session;
+    readonly streams: Stream[];
+    readonly events: StreamEvent[];
+    readonly queue: QueuedMessage[];
+    readonly dialogs: Dialog[];
+    readonly projects: ProjectRef[];
+    readonly sandboxRestartRequired: boolean;
+  }): void {
+    const shouldBumpWorkspace = this.resyncing || this.session !== null;
+    const nextConfirmedStop = hasConfirmedStop(
+      input.session,
+      input.streams,
+      input.events,
+      this.controlOps.getRestartState(input.nodeId, input.sessionId).phase === "requesting",
+    );
+    this.history = null;
+    this.session = input.session;
+    this.streams = input.streams;
+    this.events = input.events;
+    this.queue = sortQueue(input.queue);
+    this.dialogs = input.dialogs;
+    this.projects = input.projects;
+    this.sandboxRestartRequired = input.sandboxRestartRequired;
+    this.controlOps.syncFromSession(
+      input.nodeId,
+      input.sessionId,
+      input.session,
+      true,
+      nextConfirmedStop,
+    );
+    this.setCursor(input.nodeId, input.sessionId, {
+      nodeEpoch: input.nodeEpoch,
+      seq: input.seq,
+    });
+    this.loading = false;
+    this.resyncing = false;
+    this.subscriptionError = null;
+    this.snapshotAddressKey = sessionAddressKey(input.nodeId, input.sessionId);
+    this.snapshotRevision += 1;
+    if (shouldBumpWorkspace) {
+      this.workspaceRevision += 1;
     }
   }
 
@@ -529,15 +543,17 @@ export class SessionStore {
     this.selectedSubagentStreamId = streamId;
   }
 
+  getRestartEpoch(nodeId: string, sessionId: string): number {
+    return this.controlOps.getRestartEpoch(nodeId, sessionId);
+  }
+
+  clearControlSessions(nodeId: string, removedIds: readonly string[]): void {
+    this.controlOps.clearSessions(nodeId, removedIds);
+  }
+
   dismissStopError(): void {
-    this.stopError = null;
-    if (
-      this.stopPhase === "failed" ||
-      this.stopPhase === "completed" ||
-      this.stopPhase === "uncertain"
-    ) {
-      this.stopPhase = "idle";
-    }
+    if (!this.activeNodeId || !this.activeSessionId) return;
+    this.controlOps.dismissStop(this.activeNodeId, this.activeSessionId);
   }
 
   reconcileStop(): void {
@@ -545,77 +561,34 @@ export class SessionStore {
     this.resubscribe(true);
   }
 
+  dismissRestartError(): void {
+    if (!this.activeNodeId || !this.activeSessionId) return;
+    this.controlOps.dismissRestart(this.activeNodeId, this.activeSessionId);
+  }
+
+  reconcileRestart(): void {
+    if (!this.activeNodeId || !this.activeSessionId) return;
+    this.resubscribe(true);
+  }
+
   async stop(): Promise<void> {
-    if (
-      this.stopPending ||
-      this.stopPhase === "uncertain" ||
-      !this.activeNodeId ||
-      !this.activeSessionId
-    ) {
-      return;
-    }
-    const generation = this.generation;
+    if (!this.activeNodeId || !this.activeSessionId) return;
     const nodeId = this.activeNodeId;
     const sessionId = this.activeSessionId;
-    const isSameView = () =>
-      this.generation === generation &&
-      this.activeNodeId === nodeId &&
-      this.activeSessionId === sessionId;
-    this.stopping = true;
-    this.stopPhase = "requesting";
-    this.stopError = null;
-    try {
-      await this.runActiveRequest((api, nId, sId) => api.stopSession(nId, sId));
-      if (!isSameView() || this.stopPhase !== "requesting") return;
-      if (this.session?.status === "interrupted" && this.confirmedStop) {
-        this.stopPhase = "completed";
-      } else if (
-        this.session?.status === "idle" ||
-        this.session?.status === "error"
-      ) {
-        this.stopPhase = "idle";
-      } else {
-        this.stopPhase = "requested";
+    await this.controlOps.stop(nodeId, sessionId, () => {
+      if (this.activeNodeId !== nodeId || this.activeSessionId !== sessionId) {
+        return { status: null, confirmedStop: false };
       }
-    } catch (error) {
-      if (!isSameView() || this.stopPhase !== "requesting") return;
-      const isUncertain =
-        (error instanceof ApiError && error.isUncertain) ||
-        !(error instanceof ApiError);
-      this.stopPhase = isUncertain ? "uncertain" : "failed";
-      this.stopError = isUncertain
-        ? STOP_UNCERTAIN_ERROR
-        : formatStopError(error);
-    } finally {
-      if (isSameView()) {
-        this.stopping = false;
-      }
-    }
+      return {
+        status: this.session?.status ?? null,
+        confirmedStop: this.confirmedStop,
+      };
+    });
   }
 
   async restart(): Promise<void> {
-    if (this.restarting || !this.api || !this.activeNodeId || !this.activeSessionId) {
-      return;
-    }
-    const generation = this.generation;
-    const nodeId = this.activeNodeId;
-    const sessionId = this.activeSessionId;
-    const isCurrent = () =>
-      generation === this.generation &&
-      nodeId === this.activeNodeId &&
-      sessionId === this.activeSessionId;
-    this.restarting = true;
-    this.restartError = null;
-    try {
-      await this.api.restartSession(nodeId, sessionId);
-      this.onSessionRestarted?.(nodeId, sessionId);
-    } catch (error) {
-      if (isCurrent()) {
-        this.restartError = error instanceof Error ? error.message : "Request failed";
-      }
-    } finally {
-      if (isCurrent()) this.restarting = false;
-    }
+    if (!this.activeNodeId || !this.activeSessionId) return;
+    await this.controlOps.restart(this.activeNodeId, this.activeSessionId);
   }
 
   async resumeQueue(): Promise<void> {
@@ -763,11 +736,6 @@ export class SessionStore {
     this.dialogs = [];
     this.projects = [];
     this.sandboxRestartRequired = false;
-    this.restarting = false;
-    this.restartError = null;
-    this.stopping = false;
-    this.stopPhase = "idle";
-    this.stopError = null;
     this.loading = false;
     this.resyncing = false;
     this.lastResyncReason = null;
@@ -858,7 +826,6 @@ export class SessionStore {
 
       case "session": {
         if (payload.session) {
-          const prevStatus = this.session?.status ?? null;
           const nextConfirmedStop = hasConfirmedStop(
             payload.session,
             this.streams,
@@ -867,12 +834,15 @@ export class SessionStore {
           );
           this.session = payload.session;
           this.sandboxRestartRequired = payload.session.sandboxRestartRequired;
-          this.syncStopStateFromSession(
-            prevStatus,
-            payload.session,
-            false,
-            nextConfirmedStop,
-          );
+          if (this.activeNodeId && this.activeSessionId) {
+            this.controlOps.syncFromSession(
+              this.activeNodeId,
+              this.activeSessionId,
+              payload.session,
+              false,
+              nextConfirmedStop,
+            );
+          }
         }
         if (payload.action === "project_attached" && payload.project) {
           this.upsertProject(payload.project);
@@ -933,71 +903,6 @@ export class SessionStore {
 
       case "thinking":
         return;
-    }
-  }
-
-  private syncStopStateFromSession(
-    prevStatus: Session["status"] | null,
-    nextSession: Session,
-    fromSnapshot: boolean,
-    isConfirmedStop: boolean,
-  ): void {
-    const awaitingStop =
-      this.stopPhase === "requesting" ||
-      this.stopPhase === "requested" ||
-      this.stopPhase === "uncertain" ||
-      prevStatus === "stopping";
-
-    if (nextSession.status === "stopping") {
-      if (
-        this.stopPhase === "requesting" ||
-        this.stopPhase === "uncertain" ||
-        this.stopPhase === "failed"
-      ) {
-        this.stopPhase = "requested";
-        this.stopError = null;
-      }
-      return;
-    }
-
-    if (nextSession.status === "interrupted") {
-      if (isConfirmedStop && awaitingStop) {
-        this.stopPhase = "completed";
-        this.stopError = null;
-      } else if (
-        fromSnapshot &&
-        (this.stopPhase === "requested" || this.stopPhase === "uncertain")
-      ) {
-        this.stopPhase = "idle";
-        this.stopError = null;
-      }
-      return;
-    }
-
-    if (nextSession.status === "idle" || nextSession.status === "error") {
-      if (
-        fromSnapshot &&
-        (this.stopPhase === "requested" || this.stopPhase === "uncertain")
-      ) {
-        this.stopPhase = "idle";
-        this.stopError = null;
-      }
-      return;
-    }
-
-    if (
-      nextSession.status === "running" ||
-      nextSession.status === "waiting_input"
-    ) {
-      if (
-        this.stopPhase === "completed" ||
-        this.stopPhase === "failed" ||
-        (fromSnapshot &&
-          (this.stopPhase === "requested" || this.stopPhase === "uncertain"))
-      ) {
-        this.stopPhase = "idle";
-        this.stopError = null;
-      }
     }
   }
 

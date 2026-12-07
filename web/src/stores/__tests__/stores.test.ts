@@ -242,14 +242,14 @@ describe("Session HTTP responses during navigation", () => {
     expect(session.activeNodeId).toBeNull();
     expect(deleteSession).toHaveBeenLastCalledWith("node-B", "shared-id");
   });
-  it.each([null, "Restart timed out"])(
+  it.each([null, "Restart rejected"])(
     "settles the restart after selecting the current session again (error: %s)",
     async (error) => {
       let finishRestart!: () => void;
       const restartSession = vi.fn<ZavodApi["restartSession"]>()
         .mockImplementationOnce(() => new Promise((resolve, reject) => {
           finishRestart = () => {
-            if (error) reject(new Error(error));
+            if (error) reject(new ApiError(400, "bad_request", error));
             else resolve({ ok: true });
           };
         }))
@@ -274,13 +274,11 @@ describe("Session HTTP responses during navigation", () => {
   );
 
   it.each([
-    ["node-B", "shared-id", false],
-    ["node-A", "sess-B", false],
-    ["node-A", "shared-id", true],
-  ])("isolates a stale restart from the next attempt in %s/%s (reopened: %s)", async (
+    ["node-B", "shared-id"],
+    ["node-A", "sess-B"],
+  ])("isolates a stale restart from another session address %s/%s", async (
     nextNodeId,
     nextSessionId,
-    reopen,
   ) => {
     let rejectOldRestart!: (error: Error) => void;
     let finishNewRestart!: (response: Schemas["AckResponse"]) => void;
@@ -298,7 +296,6 @@ describe("Session HTTP responses during navigation", () => {
     await session.restart();
     expect(restartSession).toHaveBeenCalledTimes(1);
 
-    if (reopen) session.open("node-A", "sess-B");
     session.open(nextNodeId, nextSessionId);
     const newRestart = session.restart();
     rejectOldRestart(new Error("old restart failed"));
@@ -313,6 +310,31 @@ describe("Session HTTP responses during navigation", () => {
       ["node-A", "shared-id"],
       [nextNodeId, nextSessionId],
     ]);
+  });
+
+  it("keeps in-flight restart addressed across A -> B -> A without starting a duplicate restart", async () => {
+    let finishRestart!: (response: Schemas["AckResponse"]) => void;
+    const restartSession = vi.fn<ZavodApi["restartSession"]>(
+      () => new Promise((resolve) => {
+        finishRestart = resolve;
+      }),
+    );
+    const session = new SessionStore(createFakeTransport(), createMockApi({ restartSession }));
+    session.open("node-A", "shared-id");
+    const pending = session.restart();
+    expect(session.restarting).toBe(true);
+
+    session.open("node-A", "sess-B");
+    expect(session.restarting).toBe(false);
+
+    session.open("node-A", "shared-id");
+    expect(session.restarting).toBe(true);
+    await session.restart();
+    expect(restartSession).toHaveBeenCalledTimes(1);
+
+    finishRestart({ ok: true });
+    await pending;
+    expect(session.restarting).toBe(false);
   });
 
 });

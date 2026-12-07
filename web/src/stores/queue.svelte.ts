@@ -36,6 +36,7 @@ export interface QueueResumeState {
   busy: boolean;
   error: string | null;
   uncertain: boolean;
+  fromStorage: boolean;
   restartRequired: boolean;
   attemptId: number;
 }
@@ -46,11 +47,21 @@ export interface SessionQueueState {
   resume: QueueResumeState;
 }
 
+export const RESUME_UNCERTAIN_ERROR =
+  "Ответ на возобновление очереди потерян. Команда могла задержаться и всё ещё способна возобновить текущую очередь при получении владельцем, даже после новой паузы. Автоматический повтор не выполняется.";
+
+export const RESUME_RECOVERED_UNCERTAIN_ERROR =
+  "После перезагрузки осталась неподтверждённая команда возобновления очереди. Она могла задержаться и всё ещё способна возобновить текущую очередь при получении владельцем, даже после новой паузы. Автоматический повтор не выполняется.";
+
+export const RESUME_STILL_PAUSED_RECONCILED_ERROR =
+  "После сверки очередь всё ещё на паузе. Задержавшаяся команда возобновления всё ещё может дойти до владельца и запустить очередь при получении.";
+
 function createEmptyResumeState(): QueueResumeState {
   return {
     busy: false,
     error: null,
     uncertain: false,
+    fromStorage: false,
     restartRequired: false,
     attemptId: 0,
   };
@@ -76,6 +87,8 @@ export class QueueStore {
   readonly promote: QueuePromoteStore;
 
   private readonly api: ZavodApi;
+  private readonly getRestartEpoch: (nodeId: string, sessionId: string) => number;
+  private readonly sessionGenerations: Record<string, number> = Object.create(null);
   private nextAttemptId = 0;
 
   constructor(
@@ -84,51 +97,26 @@ export class QueueStore {
       readonly generateId?: () => string;
       readonly ledger?: SessionCommandRecoveryLedger;
       readonly storage?: KeyValueStorage | null;
+      readonly getRestartEpoch?: (nodeId: string, sessionId: string) => number;
     },
   ) {
     this.api = api;
+    this.getRestartEpoch = options?.getRestartEpoch ?? (() => 0);
     this.promote = new QueuePromoteStore(api, options);
+    this.hydrateResumeFromLedger();
   }
 
   getState(nodeId: string, sessionId: string): SessionQueueState {
     return this.bySession[sessionAddressKey(nodeId, sessionId)] ?? emptySessionQueueState();
   }
 
-  hasVisibleNotices(
-    nodeId: string,
-    sessionId: string,
-    visibleQueueIds?: ReadonlySet<string>,
-  ): boolean {
-    if (this.promote.getPromotes(nodeId, sessionId).length > 0) return true;
-    const state = this.bySession[sessionAddressKey(nodeId, sessionId)];
-    if (!state) return false;
-    if (
-      state.resume.error !== null ||
-      state.resume.uncertain ||
-      state.resume.restartRequired
-    ) {
-      return true;
-    }
-    if (
-      Object.values(state.deleting).some(
-        (d) => d.phase === "uncertain" || d.phase === "error",
-      )
-    ) {
-      return true;
-    }
-    for (const msgId of Object.keys(state.edits)) {
-      if (!visibleQueueIds || !visibleQueueIds.has(msgId)) {
-        return true;
-      }
-    }
-    return false;
-  }
-
   clearSessions(nodeId: string, removedIds: readonly string[]): void {
     if (removedIds.length === 0) return;
     this.promote.clearSessions(nodeId, removedIds);
+    this.promote.ledger.clearSessions(nodeId, removedIds);
     for (const sessionId of removedIds) {
       const key = sessionAddressKey(nodeId, sessionId);
+      this.sessionGenerations[key] = (this.sessionGenerations[key] ?? 0) + 1;
       delete this.bySession[key];
     }
   }
@@ -184,8 +172,10 @@ export class QueueStore {
   dismissResumeError(nodeId: string, sessionId: string): void {
     const state = this.bySession[sessionAddressKey(nodeId, sessionId)];
     if (!state || state.resume.busy) return;
+    this.promote.ledger.removeUnkeyed("queue_resume", nodeId, sessionId);
     state.resume.error = null;
     state.resume.uncertain = false;
+    state.resume.fromStorage = false;
     state.resume.restartRequired = false;
   }
 
@@ -198,6 +188,7 @@ export class QueueStore {
     if (state && state.resume.restartRequired && !state.resume.busy) {
       state.resume.error = null;
       state.resume.uncertain = false;
+      state.resume.fromStorage = false;
       state.resume.restartRequired = false;
     }
     this.promote.clearRestartRequired(nodeId, sessionId);
@@ -324,30 +315,74 @@ export class QueueStore {
   async resumeQueue(nodeId: string, sessionId: string): Promise<void> {
     const key = sessionAddressKey(nodeId, sessionId);
     const state = this.ensureSession(key);
-    if (state.resume.busy) return;
+    if (state.resume.busy || state.resume.uncertain) return;
 
+    const gen = this.sessionGenerations[key] ?? 0;
+    const startRestartEpoch = this.getRestartEpoch(nodeId, sessionId);
     const attemptId = ++this.nextAttemptId;
     state.resume.attemptId = attemptId;
     state.resume.busy = true;
     state.resume.error = null;
     state.resume.uncertain = false;
+    state.resume.fromStorage = false;
     state.resume.restartRequired = false;
+
+    // Persist minimal unkeyed ambiguity marker BEFORE sending the HTTP request.
+    this.promote.ledger.upsert({
+      version: 1,
+      kind: "queue_resume",
+      nodeId,
+      sessionId,
+      status: "pending",
+    });
+
+    const isCurrent = (): boolean => {
+      if ((this.sessionGenerations[key] ?? 0) !== gen) return false;
+      const live = this.bySession[key]?.resume;
+      return Boolean(live && live.attemptId === attemptId && live.busy);
+    };
 
     try {
       await this.api.resumeQueue(nodeId, sessionId);
-      const live = this.bySession[key]?.resume;
-      if (!live || live.attemptId !== attemptId) return;
+      if (!isCurrent()) return;
+      const live = this.bySession[key].resume;
+      this.promote.ledger.removeUnkeyed("queue_resume", nodeId, sessionId);
       live.busy = false;
       live.error = null;
       live.uncertain = false;
+      live.fromStorage = false;
       live.restartRequired = false;
     } catch (err) {
-      const live = this.bySession[key]?.resume;
-      if (!live || live.attemptId !== attemptId) return;
+      if (!isCurrent()) return;
+      const live = this.bySession[key].resume;
       const normalized = formatQueueError(err, "resume");
       live.busy = false;
+      if (normalized.isUncertain) {
+        live.error = RESUME_UNCERTAIN_ERROR;
+        live.uncertain = true;
+        live.restartRequired = false;
+        this.promote.ledger.upsert({
+          version: 1,
+          kind: "queue_resume",
+          nodeId,
+          sessionId,
+          status: "uncertain",
+        });
+        return;
+      }
+      this.promote.ledger.removeUnkeyed("queue_resume", nodeId, sessionId);
+      // Ignore a late 409 restart_required from a request sent before a successful restart.
+      if (
+        normalized.isRestartRequired &&
+        this.getRestartEpoch(nodeId, sessionId) !== startRestartEpoch
+      ) {
+        live.error = null;
+        live.uncertain = false;
+        live.restartRequired = false;
+        return;
+      }
       live.error = normalized.message;
-      live.uncertain = normalized.isUncertain;
+      live.uncertain = false;
       live.restartRequired = normalized.isRestartRequired;
     }
   }
@@ -429,16 +464,38 @@ export class QueueStore {
       }
     }
 
-    // 3. Clear resume error once queue is authoritatively unpaused.
+    // 3. Reconcile resume state with authoritative queue pause status.
     if (
       !queuePaused &&
-      (state.resume.error !== null ||
+      (state.resume.busy ||
+        state.resume.error !== null ||
         state.resume.uncertain ||
         state.resume.restartRequired)
     ) {
+      this.promote.ledger.removeUnkeyed("queue_resume", nodeId, sessionId);
+      state.resume.busy = false;
       state.resume.error = null;
       state.resume.uncertain = false;
+      state.resume.fromStorage = false;
       state.resume.restartRequired = false;
+    } else if (queuePaused && state.resume.uncertain && isFreshSnapshot) {
+      state.resume.error = RESUME_STILL_PAUSED_RECONCILED_ERROR;
+    }
+  }
+
+  private hydrateResumeFromLedger(): void {
+    for (const rec of this.promote.ledger.getByKind("queue_resume")) {
+      const state = this.ensureSession(
+        sessionAddressKey(rec.nodeId, rec.sessionId),
+      );
+      state.resume = {
+        busy: false,
+        error: RESUME_RECOVERED_UNCERTAIN_ERROR,
+        uncertain: true,
+        fromStorage: true,
+        restartRequired: false,
+        attemptId: ++this.nextAttemptId,
+      };
     }
   }
 

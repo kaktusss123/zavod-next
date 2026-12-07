@@ -459,10 +459,14 @@
           </div>
 
           {#if opError}
-            <div class="mt-2 flex items-center justify-between gap-2 rounded border border-status-uncertain/35 bg-status-uncertain-soft px-2.5 py-1.5 text-[11px] text-status-uncertain">
-              <div class="flex items-center gap-1.5">
-                <AlertTriangle class="h-3 w-3 shrink-0" />
-                <span>
+            <div
+              class="mt-2 flex {isPhone
+                ? 'flex-col items-stretch'
+                : 'flex-wrap items-center justify-between'} gap-2 rounded border border-status-uncertain/35 bg-status-uncertain-soft px-2.5 py-1.5 text-[11px] text-status-uncertain"
+            >
+              <div class="flex min-w-0 flex-1 basis-52 items-start gap-1.5">
+                <AlertTriangle class="mt-0.5 h-3 w-3 shrink-0" />
+                <span class="min-w-0 break-words [overflow-wrap:anywhere]">
                   {opError}
                   {#if op?.kind === "network_uncertain"}
                     <code class="ml-1 opacity-80">({op.attempt.commandId.slice(0, 8)})</code>
@@ -473,6 +477,7 @@
                 <Button
                   variant="warning"
                   size="xs"
+                  data-testid="dialog-retry-same-key-btn"
                   class={touchBtnClass}
                   disabled={!nodeOnline || submitting}
                   onclick={() =>
@@ -483,7 +488,7 @@
                     )}
                 >
                   <RotateCcw class="h-3 w-3" />
-                  Retry
+                  Повторить ответ тем же ключом
                 </Button>
               {/if}
             </div>

@@ -361,7 +361,7 @@ export function classifyDialogSubmitError(err: unknown): NormalizedDialogError {
         kind: "network_uncertain",
         code: err.code,
         message:
-          "Связь оборвалась до квитанции. Автоматический повтор не выполняется — сверьте тем же ключом.",
+          "Связь оборвалась до квитанции. Автоматический повтор не выполняется — можно повторить ответ тем же ключом (если прошлый запрос не дошёл, ответ отправится впервые).",
         isUncertain: true,
         isIdempotencyConflict: false,
       };
@@ -421,7 +421,7 @@ export function classifyDialogSubmitError(err: unknown): NormalizedDialogError {
     kind: "network_uncertain",
     code: "network_error",
     message:
-      "Связь оборвалась до квитанции. Автоматический повтор не выполняется — сверьте тем же ключом.",
+      "Связь оборвалась до квитанции. Автоматический повтор не выполняется — можно повторить ответ тем же ключом (если прошлый запрос не дошёл, ответ отправится впервые).",
     isUncertain: true,
     isIdempotencyConflict: false,
   };

@@ -76,6 +76,7 @@ export interface ComposerSubmissionHost {
   readDraft(key: string): SessionDraft | undefined;
   writeDraft(key: string, next: SessionDraft): void;
   getGeneration(key: string): number;
+  getRestartEpoch?(nodeId: string, sessionId: string): number;
 }
 
 function persistSubmission(
@@ -164,6 +165,8 @@ export async function executeSessionSubmission(
   submission: PendingSubmission,
 ): Promise<ValidatedSubmitInputResponse | null> {
   const gen = host.getGeneration(key);
+  const startRestartEpoch =
+    host.getRestartEpoch?.(submission.nodeId, submission.sessionId) ?? 0;
   const current = host.readDraft(key) ?? defaultSessionDraft();
   const wasUncertain = current.outcomeUncertain;
 
@@ -251,6 +254,17 @@ export async function executeSessionSubmission(
       );
     } else {
       host.ledger?.remove(submission.commandId);
+    }
+    const staleRestartRejection =
+      Boolean(parsed.restartRequired) &&
+      (host.getRestartEpoch?.(submission.nodeId, submission.sessionId) ?? 0) !==
+        startRestartEpoch;
+    if (staleRestartRejection) {
+      host.writeDraft(key, {
+        ...latest,
+        ...IDLE_SUBMISSION_FIELDS,
+      });
+      return null;
     }
     host.writeDraft(key, {
       ...latest,

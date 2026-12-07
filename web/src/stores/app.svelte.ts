@@ -68,15 +68,20 @@ export function createAppStores(options?: {
       queue.clearRestartRequired(nodeId, sessionId);
       composer.clearRestartRequired(nodeId, sessionId);
     },
+    commandRecovery,
   );
+  const getRestartEpoch = (nodeId: string, sessionId: string) =>
+    session.getRestartEpoch(nodeId, sessionId);
   const queue = new QueueStore(api, {
     ledger: commandRecovery,
+    getRestartEpoch,
   });
   const dialogs = new DialogStore(api, undefined, {
     ledger: commandRecovery,
   });
   const composer = new ComposerStore(api, undefined, {
     ledger: commandRecovery,
+    getRestartEpoch,
   });
   const inspector = new InspectorStore(session, api);
   const shell = new ShellStore(ws, api, (nodeId, removedIds) => {
@@ -97,6 +102,7 @@ export function createAppStores(options?: {
     readingState.clearSessions(nodeId, removedIds);
     inspector.clearSessions(nodeId, removedIds);
     if (confirmedDeleted) {
+      session.clearControlSessions(nodeId, removedIds);
       composer.clearSessions(nodeId, removedIds);
       dialogs.clearSessions(nodeId, removedIds);
       queue.clearSessions(nodeId, removedIds);

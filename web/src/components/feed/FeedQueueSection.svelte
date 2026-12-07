@@ -1,50 +1,15 @@
 <script lang="ts" module>
-  import type { NodeInfo } from "../../gen/client.js";
-  import type {
-    ProcessRestartAvailability,
-    VisibleQueueItem,
-  } from "../../lib/queuePresentation.js";
-  import type {
-    PendingQueuePromote,
-    QueueEditEntry,
-    QueueStore,
-    SessionQueueState,
-  } from "../../stores/queue.svelte.js";
-
-  export type FeedQueueRowEntry =
-    | { readonly kind: "queue_header"; readonly id: string }
-    | { readonly kind: "queue_item"; readonly id: string; readonly item: VisibleQueueItem }
-    | { readonly kind: "queue_resume"; readonly id: string }
-    | { readonly kind: "queue_notices"; readonly id: string };
-
-  export interface FeedQueueView {
-    readonly nodeId: string;
-    readonly sessionId: string;
-    readonly addressKey: string;
-    readonly node: NodeInfo | null | undefined;
-    readonly queueStore: QueueStore;
-    readonly queueState: SessionQueueState;
-    readonly promotes: readonly PendingQueuePromote[];
-    readonly orphanedEdits: readonly QueueEditEntry[];
-    readonly rows: readonly FeedQueueRowEntry[];
-    readonly showPausedQueueChrome: boolean;
-    readonly showOldNodeLimitation: boolean;
-    readonly supportsGuarded: boolean;
-    readonly canWrite: boolean;
-    readonly writeDisabledReason: string | null;
-    readonly canPromote: boolean;
-    readonly promoteDisabledReason: string | null;
-    readonly activeRootTurnId: string | null;
-    readonly restartAvailability: ProcessRestartAvailability;
-    readonly restarting: boolean;
-    readonly resyncing: boolean;
-    readonly isPhone: boolean;
-    readonly onRestart?: () => void;
-    readonly onResync?: () => void;
-  }
+  export type {
+    FeedQueueRowEntry,
+    FeedQueueView,
+  } from "../../lib/feedQueueView.js";
 </script>
 
 <script lang="ts">
+  import type {
+    FeedQueueRowEntry,
+    FeedQueueView,
+  } from "../../lib/feedQueueView.js";
   import FeedQueueNotices from "./FeedQueueNotices.svelte";
   import FeedQueueRow from "./FeedQueueRow.svelte";
   import QueuePanel from "./QueuePanel.svelte";
@@ -122,6 +87,7 @@
     writeDisabledReason={feed.writeDisabledReason}
     restartAvailability={feed.restartAvailability}
     restarting={feed.restarting}
+    suppressRestartButton={Boolean(feed.suppressRestartButton)}
     resyncing={feed.resyncing}
     isPhone={feed.isPhone}
     onResume={() => void feed.queueStore.resumeQueue(feed.nodeId, feed.sessionId)}
@@ -142,6 +108,7 @@
     resyncing={feed.resyncing}
     restartAvailability={feed.restartAvailability}
     restarting={feed.restarting}
+    suppressRestartButton={Boolean(feed.suppressRestartButton)}
     isPhone={feed.isPhone}
     onReconcileSession={() => feed.onResync?.()}
     onDismissEdit={(msgId) => feed.queueStore.cancelEdit(feed.nodeId, feed.sessionId, msgId)}

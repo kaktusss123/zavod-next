@@ -101,9 +101,9 @@ const DELIVERY_FAILED_MESSAGE =
   "Ответ не доставлен исполнителю. Можно исправить и отправить снова.";
 const DIALOG_NOT_FOUND_REASON = "Вопрос больше не найден в сессии.";
 const NETWORK_UNCERTAIN_CLOSED_NOTE =
-  "На сервере вопрос уже закрыт. Сверьте тем же ключом, чтобы проверить, принят ли ваш ответ.";
+  "На сервере вопрос уже закрыт. Повторная отправка тем же ключом покажет, принят ли ваш ответ, без создания дубля.";
 const NETWORK_UNCERTAIN_MISSING_NOTE =
-  "Вопрос больше не найден в сессии. Сверьте тем же ключом, чтобы проверить, принят ли ваш ответ.";
+  "Вопрос больше не найден в сессии. Повторная отправка тем же ключом покажет, принят ли ваш ответ, без создания дубля.";
 const RECOVERED_DIALOG_MISSING_NOTE =
   "Вопрос больше не найден в сессии. Сверьте историю перед новым действием.";
 const RECOVERED_DIALOG_ANSWERING_NOTE =
@@ -540,4 +540,41 @@ export function reconcileMissingDialog(
     default:
       return NO_CHANGE;
   }
+}
+
+export function hasVisibleDialogSurface(input: {
+  readonly dialogs: readonly Dialog[];
+  readonly openDialogs: readonly Dialog[];
+  readonly hasVisibleOperations: boolean;
+  readonly getOperation: (requestId: string) => DialogOperation | null;
+  readonly isNoticeDismissed: (requestId: string) => boolean;
+}): boolean {
+  if (input.hasVisibleOperations) return true;
+  if (
+    input.openDialogs.some((d) => {
+      if (isAddressedQuestionDialog(d)) return false;
+      const op = input.getOperation(d.requestId);
+      return op?.kind !== "accepted";
+    })
+  ) {
+    return true;
+  }
+  return input.dialogs.some((d) => {
+    if (!isAddressedQuestionDialog(d)) return false;
+    const op = input.getOperation(d.requestId);
+    const dismissed = input.isNoticeDismissed(d.requestId);
+    if (op?.kind === "network_uncertain") return true;
+    if ((d.state === "uncertain" || op?.kind === "owner_uncertain") && !dismissed) {
+      return true;
+    }
+    if (op?.kind === "closed" && !dismissed) return true;
+    if (
+      op?.kind === "submitting" ||
+      op?.kind === "dispatching" ||
+      op?.kind === "accepted"
+    ) {
+      return false;
+    }
+    return d.state === "pending" || d.state === "failed";
+  });
 }

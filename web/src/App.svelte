@@ -2,10 +2,6 @@
   import { onDestroy, onMount, tick, untrack } from "svelte";
   import Composer from "./components/feed/Composer.svelte";
   import DialogsPanel from "./components/feed/DialogsPanel.svelte";
-  import type {
-    FeedQueueRowEntry,
-    FeedQueueView,
-  } from "./components/feed/FeedQueueSection.svelte";
   import StatusBanners from "./components/feed/StatusBanners.svelte";
   import StreamFeed from "./components/feed/StreamFeed.svelte";
   import FileViewerModal from "./components/inspector/FileViewerModal.svelte";
@@ -21,8 +17,8 @@
   import AppHeader from "./components/ui/AppHeader.svelte";
   import Button from "./components/ui/Button.svelte";
   import SidePanel from "./components/ui/SidePanel.svelte";
-  import { supportsGuardedDelivery } from "./lib/api.js";
-  import { isAddressedQuestionDialog } from "./lib/dialogAnswers.js";
+  import { hasVisibleDialogSurface } from "./lib/dialogReconciliation.js";
+  import { buildFeedQueueView } from "./lib/feedQueueView.js";
   import {
     hasConfirmedNodeCatalog,
     pickInitialDraftNodeId,
@@ -33,10 +29,6 @@
     isUsableFocusTarget,
     restoreFocusWithoutTooltip,
   } from "./lib/focus.js";
-  import {
-    canOfferProcessRestart,
-    deduplicateVisibleQueue,
-  } from "./lib/queuePresentation.js";
   import { computeSidebarSignals, sessionAddressKey } from "./lib/sessionList.js";
   import { SessionNavigationController } from "./lib/sessionNavigation.js";
   import { ShellFocusController } from "./lib/shellFocus.js";
@@ -85,8 +77,7 @@
     null,
   );
   let autoReconciledCommandId = "";
-  let lastReconciledQueueSnapshot = { key: "", rev: 0 };
-  let lastReconciledDialogSnapshot = { key: "", rev: 0 };
+  let lastReconciledSnapshot = { key: "", rev: 0 };
   let leftOpenBtn = $state<HTMLButtonElement | null>(null);
   let leftCollapseBtn = $state<HTMLButtonElement | null>(null);
   let leftCreateBtn = $state<HTMLButtonElement | null>(null);
@@ -317,13 +308,13 @@
       case null:
         return null;
       case "node_offline":
-        return `Node ${activeNodeName} is offline. The session will open when the node reconnects.`;
+        return `Машина ${activeNodeName} сейчас недоступна. Сессия откроется после восстановления связи.`;
       case "not_found":
-        return `This session no longer exists on ${activeNodeName}.`;
+        return `Сессия больше не существует на машине ${activeNodeName}.`;
       case "connection_unavailable":
-        return "Waiting for the WebSocket to reconnect.";
+        return "Ждём восстановления связи с сервером.";
       default:
-        return `Could not load the session from ${activeNodeName} (${subscriptionError}).`;
+        return `Не удалось загрузить сессию с машины ${activeNodeName} (${subscriptionError}).`;
     }
   }
 
@@ -381,114 +372,54 @@
       : [],
   );
   const hasHistory = $derived(rootTurns.length > 0);
-  const feedQueue = $derived.by<FeedQueueView | null>(() => {
+  const hasPrimaryRestartAction = $derived(
+    Boolean(
+      isSessionRoute &&
+        app.session.activeNodeId &&
+        app.session.session &&
+        app.composer.getDraft(app.session.activeNodeId, app.session.session.id)
+          .restartRequired,
+    ),
+  );
+  const feedQueue = $derived.by(() => {
     const nodeId = app.session.activeNodeId;
     const session = app.session.session;
-    if (!isSessionRoute || !nodeId || !session) return null;
-
-    const sessionId = session.id;
-    const addressKey = sessionAddressKey(nodeId, sessionId);
-    const queueState = app.queue.getState(nodeId, sessionId);
-    const promotes = app.queue.promote.getPromotes(nodeId, sessionId);
-    const visibleQueue = deduplicateVisibleQueue(app.session.queue, rootTurns);
-    const visibleIds: Record<string, true> = Object.create(null);
-    for (const item of visibleQueue) {
-      visibleIds[item.message.id] = true;
-    }
-    const orphanedEdits = Object.values(queueState.edits).filter(
-      (edit) => !(edit.msgId in visibleIds),
-    );
-
-    const canWrite = effectiveSessionWriteDisabledReason === null;
-    const supportsGuarded = supportsGuardedDelivery(activeNode);
-    const steerAvailability =
-      visibleQueue.length > 0
-        ? resolveSteerAvailability({
-            session,
-            streams: app.session.streams,
-            events: app.session.events,
-            node: activeNode,
-            capabilities: activeCapabilities,
-            restarting: app.session.restarting,
-            activeRootTurnId: app.session.activeRootTurnId,
-          })
-        : { ok: false as const, reasonCode: "not_busy" as const, reason: "" };
-    const canPromote = canWrite && !app.session.stopPending && steerAvailability.ok;
-    const restartAvailability = canOfferProcessRestart(
-      session,
-      app.session.restarting,
-      canWrite,
-      effectiveSessionWriteDisabledReason,
-    );
-    const showOldNodeLimitation = visibleQueue.length > 0 && !supportsGuarded;
-    const showPausedQueueChrome = Boolean(session.queuePaused) && visibleQueue.length > 0;
-    const hasResumeAlert =
-      queueState.resume.error !== null ||
-      queueState.resume.uncertain ||
-      queueState.resume.restartRequired;
-    const hasDeleteAlerts = Object.values(queueState.deleting).some(
-      (d) => d.phase === "uncertain" || d.phase === "error",
-    );
-    const hasNotices =
-      showOldNodeLimitation ||
-      orphanedEdits.length > 0 ||
-      promotes.length > 0 ||
-      hasDeleteAlerts;
-
-    const rows: FeedQueueRowEntry[] = [];
-    if (showPausedQueueChrome) {
-      rows.push({ kind: "queue_header", id: "__feed-queue-header__" });
-    }
-    for (const item of visibleQueue) {
-      rows.push({
-        kind: "queue_item",
-        id: `__feed-queue-item-${item.message.id}`,
-        item,
-      });
-    }
-    if (showPausedQueueChrome || hasResumeAlert) {
-      rows.push({ kind: "queue_resume", id: "__feed-queue-resume__" });
-    }
-    if (hasNotices) {
-      rows.push({ kind: "queue_notices", id: "__feed-queue-notices__" });
-    }
-
-    return {
+    return buildFeedQueueView({
+      isSessionRoute,
       nodeId,
-      sessionId,
-      addressKey,
+      session,
       node: activeNode,
+      capabilities: activeCapabilities,
+      streams: app.session.streams,
+      events: app.session.events,
+      queue: app.session.queue,
+      rootTurns,
       queueStore: app.queue,
-      queueState,
-      promotes,
-      orphanedEdits,
-      rows,
-      showPausedQueueChrome,
-      showOldNodeLimitation,
-      supportsGuarded,
-      canWrite,
-      writeDisabledReason: effectiveSessionWriteDisabledReason,
-      canPromote,
-      promoteDisabledReason: steerAvailability.ok ? null : steerAvailability.reason,
       activeRootTurnId: app.session.activeRootTurnId,
-      restartAvailability,
+      stopPending: app.session.stopPending,
       restarting: app.session.restarting,
+      restartUncertain: app.session.restartPhase === "uncertain",
       resyncing: app.session.resyncing,
+      hasPrimaryRestartAction,
+      writeDisabledReason: effectiveSessionWriteDisabledReason,
+      sessionWritable,
       isPhone: layout.isPhone,
-      onRestart: sessionWritable
-        ? () => {
-            if (
-              app.session.activeNodeId === nodeId &&
-              app.session.activeSessionId === sessionId
-            ) {
-              void app.session.restart();
-            }
-          }
-        : undefined,
-      onResync: () => {
-        app.session.resubscribeAddress(nodeId, sessionId, true);
+      onRestart: () => {
+        if (
+          nodeId &&
+          session &&
+          app.session.activeNodeId === nodeId &&
+          app.session.activeSessionId === session.id
+        ) {
+          void app.session.restart();
+        }
       },
-    };
+      onResync: () => {
+        if (nodeId && session) {
+          app.session.resubscribeAddress(nodeId, session.id, true);
+        }
+      },
+    });
   });
   const hasQueueFeedContent = $derived(
     Boolean(feedQueue && feedQueue.rows.length > 0),
@@ -502,6 +433,7 @@
     if (!nodeId || !sessionId || !session || session.id !== sessionId) return;
     const key = sessionAddressKey(nodeId, sessionId);
     const q = app.session.queue;
+    const dlgs = app.session.dialogs;
     const evs = app.session.events;
     const streamId = app.session.rootStream?.id ?? "";
     const paused = Boolean(session.queuePaused);
@@ -509,10 +441,10 @@
     const isFreshSnapshot =
       app.session.snapshotAddressKey === key &&
       snapRev > 0 &&
-      (lastReconciledQueueSnapshot.key !== key ||
-        lastReconciledQueueSnapshot.rev !== snapRev);
+      (lastReconciledSnapshot.key !== key ||
+        lastReconciledSnapshot.rev !== snapRev);
     if (isFreshSnapshot) {
-      lastReconciledQueueSnapshot = { key, rev: snapRev };
+      lastReconciledSnapshot = { key, rev: snapRev };
     }
     untrack(() => {
       app.queue.reconcileWithSession(
@@ -525,27 +457,6 @@
         isFreshSnapshot,
       );
       app.composer.reconcileWithSession(nodeId, sessionId, q, evs);
-    });
-  });
-
-  $effect(() => {
-    const nodeId = app.session.activeNodeId;
-    const sessionId = app.session.activeSessionId;
-    const session = app.session.session;
-    if (!nodeId || !sessionId || !session || session.id !== sessionId) return;
-    const key = sessionAddressKey(nodeId, sessionId);
-    const dlgs = app.session.dialogs;
-    const evs = app.session.events;
-    const snapRev = app.session.snapshotRevision;
-    const isFreshSnapshot =
-      app.session.snapshotAddressKey === key &&
-      snapRev > 0 &&
-      (lastReconciledDialogSnapshot.key !== key ||
-        lastReconciledDialogSnapshot.rev !== snapRev);
-    if (isFreshSnapshot) {
-      lastReconciledDialogSnapshot = { key, rev: snapRev };
-    }
-    untrack(() => {
       app.dialogs.reconcileWithSession(
         nodeId,
         sessionId,
@@ -590,35 +501,14 @@
     const nodeId = app.session.activeNodeId;
     const sessionId = app.session.session?.id;
     if (!isSessionRoute || !nodeId || !sessionId) return false;
-    if (app.dialogs.hasVisibleOperations(nodeId, sessionId)) {
-      return true;
-    }
-    if (
-      app.session.openDialogs.some((d) => {
-        if (isAddressedQuestionDialog(d)) return false;
-        const op = app.dialogs.getOperation(nodeId, sessionId, d.requestId);
-        return op?.kind !== "accepted";
-      })
-    ) {
-      return true;
-    }
-    return app.session.dialogs.some((d) => {
-      if (!isAddressedQuestionDialog(d)) return false;
-      const op = app.dialogs.getOperation(nodeId, sessionId, d.requestId);
-      const dismissed = app.dialogs.isNoticeDismissed(nodeId, sessionId, d.requestId);
-      if (op?.kind === "network_uncertain") return true;
-      if ((d.state === "uncertain" || op?.kind === "owner_uncertain") && !dismissed) {
-        return true;
-      }
-      if (op?.kind === "closed" && !dismissed) return true;
-      if (
-        op?.kind === "submitting" ||
-        op?.kind === "dispatching" ||
-        op?.kind === "accepted"
-      ) {
-        return false;
-      }
-      return d.state === "pending" || d.state === "failed";
+    return hasVisibleDialogSurface({
+      dialogs: app.session.dialogs,
+      openDialogs: app.session.openDialogs,
+      hasVisibleOperations: app.dialogs.hasVisibleOperations(nodeId, sessionId),
+      getOperation: (requestId) =>
+        app.dialogs.getOperation(nodeId, sessionId, requestId),
+      isNoticeDismissed: (requestId) =>
+        app.dialogs.isNoticeDismissed(nodeId, sessionId, requestId),
     });
   });
   const composerAtBottom = $derived(
@@ -772,6 +662,7 @@
       node={activeNode}
       writeEnabled={sessionWritable}
       {hasActiveSession}
+      {isSessionRoute}
       onToggleLeft={() => togglePanel("left")}
       onToggleRight={() => togglePanel("right")}
       bind:leftToggleEl={leftOpenBtn}
@@ -801,7 +692,7 @@
               <span role="alert">{loadError}</span>
               {#if canRetrySubscription}
                 <Button variant="ghost" size="xs" onclick={() => app.session.resubscribe(true)}>
-                  Retry session
+                  Повторить
                 </Button>
               {/if}
             </div>
@@ -812,13 +703,15 @@
           <StatusBanners
             nodeName={activeNodeName ?? app.session.activeNodeId!}
             nodeOnline={!activeNodeOffline}
-            hasUncertain={app.session.hasUncertain}
+            hasUncertain={app.session.hasActiveUncertain}
             resyncing={app.session.resyncing}
             lastResyncReason={app.session.lastResyncReason}
             sandboxRestartRequired={app.session.sandboxRestartRequired}
             restarting={app.session.restarting}
-            restartError={app.session.restartError}
-            onRestart={sessionWritable ? () => void app.session.restart() : undefined}
+            restartError={null}
+            onRestart={sessionWritable && app.session.restartPhase !== "uncertain"
+              ? () => void app.session.restart()
+              : undefined}
             onResync={() => app.session.resubscribe(true)}
             onOpenWorkspace={() => openInspectorTab("workspace")}
           />
@@ -849,18 +742,25 @@
           {/if}
         {/key}
       {:else}
-        <div class="flex flex-1 flex-col items-center justify-center gap-2 text-xs text-text-muted">
+        <div
+          data-testid="session-open-state"
+          class="flex flex-1 flex-col items-center justify-center gap-2 px-4 text-center text-xs text-text-muted"
+        >
           {#if loadError}
             <span role="alert" class="text-status-danger">{loadError}</span>
             {#if canRetrySubscription}
               <Button variant="ghost" size="xs" onclick={() => app.session.resubscribe(true)}>
-                Retry session
+                Повторить
               </Button>
             {/if}
+          {:else if activeNodeOffline}
+            <span role="status">
+              Машина {activeNodeName} сейчас недоступна. Сессия откроется после восстановления связи.
+            </span>
           {:else if app.ws.status === "connecting" || app.session.loading}
-            <span role="status">Loading session snapshot...</span>
+            <span role="status">Загрузка снимка сессии…</span>
           {:else if app.ws.status !== "connected"}
-            <span role="status">Waiting for the WebSocket to reconnect.</span>
+            <span role="status">Ждём восстановления связи с сервером.</span>
           {/if}
         </div>
       {/if}
@@ -957,6 +857,14 @@
           onOpenPeers={(triggerEl) => openPeersModal("canvas", triggerEl)}
           onOpenWorkspace={() => openInspectorTab("workspace")}
           onRetryNodes={() => void app.shell.loadNodes()}
+          onDismissRestartRequired={() => {
+            if (app.session.activeNodeId && app.session.activeSessionId) {
+              app.queue.clearRestartRequired(
+                app.session.activeNodeId,
+                app.session.activeSessionId,
+              );
+            }
+          }}
         />
       </div>
     </div>

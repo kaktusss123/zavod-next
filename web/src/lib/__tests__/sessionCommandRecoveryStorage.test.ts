@@ -293,4 +293,72 @@ describe("sessionCommandRecoveryStorage & SessionCommandRecoveryLedger", () => {
     ledger.upsert({ ...rec, status: "uncertain" });
     expect(storage.setItemSpy).toHaveBeenCalledTimes(2);
   });
+
+  it("allowlists unkeyed session-control records without commandId or private data and deduplicates by address", () => {
+    const storage = createMemoryStorage();
+    const dirtyUnkeyed = [
+      {
+        version: 1,
+        kind: "session_stop",
+        nodeId: "node-1",
+        sessionId: "sess-1",
+        status: "pending",
+        commandId: "should-be-stripped",
+        text: "PRIVATE STOP NOTE",
+      },
+      {
+        version: 1,
+        kind: "session_restart",
+        nodeId: "node-1",
+        sessionId: "sess-1",
+        status: "uncertain",
+        error: "raw server body",
+      },
+      {
+        version: 1,
+        kind: "queue_resume",
+        nodeId: "node-2",
+        sessionId: "sess-9",
+        status: "pending",
+        draft: "SECRET",
+      },
+    ] as unknown as SessionCommandRecoveryRecord[];
+
+    expect(writeSessionCommandRecoveryRecords(storage, dirtyUnkeyed).ok).toBe(true);
+    const raw = storage.data.get(SESSION_COMMAND_RECOVERY_STORAGE_KEY)!;
+    expect(raw).not.toContain("should-be-stripped");
+    expect(raw).not.toContain("PRIVATE STOP NOTE");
+    expect(raw).not.toContain("raw server body");
+    expect(raw).not.toContain("SECRET");
+
+    expect(readSessionCommandRecoveryRecords(storage)).toEqual({
+      kind: "ok",
+      records: [
+        { version: 1, kind: "session_stop", nodeId: "node-1", sessionId: "sess-1", status: "pending" },
+        { version: 1, kind: "session_restart", nodeId: "node-1", sessionId: "sess-1", status: "uncertain" },
+        { version: 1, kind: "queue_resume", nodeId: "node-2", sessionId: "sess-9", status: "pending" },
+      ],
+    });
+
+    // Rejects invalid status for unkeyed record
+    expect(
+      parseSessionCommandRecoveryRecords(
+        JSON.stringify([
+          {
+            version: 1,
+            kind: "session_stop",
+            nodeId: "node-1",
+            sessionId: "sess-1",
+            status: "awaiting_sync",
+          },
+        ]),
+      ),
+    ).toBeNull();
+
+    const ledger = new SessionCommandRecoveryLedger(storage);
+    expect(ledger.getByKind("session_stop")).toHaveLength(1);
+    ledger.removeUnkeyed("session_stop", "node-1", "sess-1");
+    expect(ledger.getByKind("session_stop")).toHaveLength(0);
+    expect(ledger.getByKind("session_restart")).toHaveLength(1);
+  });
 });

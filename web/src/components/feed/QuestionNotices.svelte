@@ -155,8 +155,12 @@
           data-command-id={item.operation.commandId}
           class="space-y-1.5 rounded-xl border border-status-uncertain/40 bg-status-uncertain-soft px-3 py-2 text-xs text-status-uncertain"
         >
-          <div class="flex flex-wrap items-start justify-between gap-2">
-            <div class="flex min-w-0 flex-1 items-start gap-2">
+          <div
+            class="flex {isPhone
+              ? 'flex-col items-stretch'
+              : 'flex-wrap items-start justify-between'} gap-2"
+          >
+            <div class="flex min-w-0 flex-1 basis-52 items-start gap-2">
               <Icon name="triangle-alert" size={14} class="mt-0.5 shrink-0" />
               <div class="min-w-0 space-y-0.5">
                 <p class="font-medium break-words [overflow-wrap:anywhere]">
@@ -171,7 +175,7 @@
               </div>
             </div>
 
-            <div class="flex shrink-0 flex-wrap items-center gap-1.5">
+            <div class="flex {isPhone ? 'w-full' : 'shrink-0'} flex-wrap items-center gap-1.5">
               {#if onReconcileSession}
                 <Button
                   variant="warning"
@@ -246,8 +250,12 @@
             data-dialog-id={reqId}
             class="space-y-1.5 rounded-xl border border-status-uncertain/40 bg-status-uncertain-soft px-3 py-2 text-xs text-status-uncertain"
           >
-            <div class="flex flex-wrap items-start justify-between gap-2">
-              <div class="flex min-w-0 flex-1 items-start gap-2">
+            <div
+              class="flex {isPhone
+                ? 'flex-col items-stretch'
+                : 'flex-wrap items-start justify-between'} gap-2"
+            >
+              <div class="flex min-w-0 flex-1 basis-52 items-start gap-2">
                 <Icon name="triangle-alert" size={14} class="mt-0.5 shrink-0" />
                 <div class="min-w-0 space-y-0.5">
                   <p class="font-medium break-words [overflow-wrap:anywhere]">
@@ -256,10 +264,13 @@
                   <p class="text-[11px] text-text-primary break-words [overflow-wrap:anywhere]">
                     {op.serverStateNote ?? op.message}
                   </p>
+                  <p class="text-[11px] opacity-90">
+                    Повторная отправка с тем же ключом не создаст дубль, но если прошлый запрос не дошёл до узла, ответ будет передан впервые.
+                  </p>
                 </div>
               </div>
 
-              <div class="flex shrink-0 flex-wrap items-center gap-1.5">
+              <div class="flex {isPhone ? 'w-full' : 'shrink-0'} flex-wrap items-center gap-1.5">
                 <Button
                   variant="warning"
                   size="xs"
@@ -270,7 +281,7 @@
                     void dialogStore.retryDialogAnswer(nodeId, sessionId, reqId)}
                 >
                   <Icon name="rotate-ccw" size={12} />
-                  Сверить тем же ключом
+                  Повторить ответ тем же ключом
                 </Button>
                 {#if !isSecret && op.attempt.summaryText}
                   <Button
