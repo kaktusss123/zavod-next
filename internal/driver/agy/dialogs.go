@@ -64,7 +64,7 @@ type permissionOptionWire struct {
 
 type permissionParamsWire struct {
 	SessionID string                 `json:"sessionId"`
-	ToolCall  map[string]any         `json:"toolCall"`
+	ToolCall  json.RawMessage        `json:"toolCall"`
 	Options   []permissionOptionWire `json:"options"`
 }
 
@@ -204,17 +204,28 @@ func buildPermissionDialog(pending *pendingDialog, turnID string) (domain.Dialog
 		Option: domain.PermissionOptionMetadata{Kind: domain.PermissionOptionKindCancel},
 	})
 
-	toolCallID, _ := params.ToolCall["toolCallId"].(string)
-	meta := extractAgyPermissionMeta(params.ToolCall, turnID, toolCallID)
+	var toolCall map[string]any
+	if len(params.ToolCall) > 0 {
+		_ = json.Unmarshal(params.ToolCall, &toolCall)
+	}
+	toolCallID, _ := toolCall["toolCallId"].(string)
+	meta := extractAgyPermissionMeta(toolCall, turnID, toolCallID)
 	schemaJSON, availableDecisions, err := domain.BuildPermissionDialog(meta, options)
 	if err != nil {
 		return dialog, "", false
 	}
-	title, _ := params.ToolCall["title"].(string)
+	title, _ := toolCall["title"].(string)
+	if strings.TrimSpace(title) == "" {
+		title = "Antigravity permission"
+	}
+	var rawToolCall any
+	if len(params.ToolCall) > 0 {
+		rawToolCall = params.ToolCall
+	}
 	dialog.Kind = "confirm"
 	dialog.PayloadJSON, _ = json.Marshal(map[string]any{
-		"title":              firstText(title, "Antigravity permission"),
-		"toolCall":           params.ToolCall,
+		"title":              title,
+		"toolCall":           rawToolCall,
 		"availableDecisions": availableDecisions,
 	})
 	dialog.SchemaJSON = schemaJSON
@@ -241,13 +252,25 @@ func extractAgyPermissionMeta(toolCall map[string]any, turnID, toolCallID string
 		return meta
 	}
 	sources := []map[string]any{toolCall, rawMap, argsMap}
-	meta.Command = consistentStringField(sources, "CommandLine")
-	meta.Cwd = consistentStringField(sources, "Cwd", "cwd")
-	meta.Summary = consistentStringField(sources, "toolSummary")
+	command, ok := consistentStringField(sources, "CommandLine")
+	if !ok {
+		return meta
+	}
+	cwd, ok := consistentStringField(sources, "Cwd", "cwd")
+	if !ok {
+		return meta
+	}
+	summary, ok := consistentStringField(sources, "toolSummary")
+	if !ok {
+		return meta
+	}
+	meta.Command = command
+	meta.Cwd = cwd
+	meta.Summary = summary
 	return meta
 }
 
-func consistentStringField(sources []map[string]any, keys ...string) string {
+func consistentStringField(sources []map[string]any, keys ...string) (string, bool) {
 	var found string
 	for _, src := range sources {
 		if src == nil {
@@ -260,18 +283,18 @@ func consistentStringField(sources []map[string]any, keys ...string) string {
 			}
 			s, ok := val.(string)
 			if !ok {
-				return ""
+				return "", false
 			}
 			if s == "" {
 				continue
 			}
 			if found != "" && found != s {
-				return ""
+				return "", false
 			}
 			found = s
 		}
 	}
-	return found
+	return found, true
 }
 
 func buildElicitationDialog(pending *pendingDialog) (domain.Dialog, string, bool) {

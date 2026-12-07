@@ -82,7 +82,7 @@ func TestAgyPermissionSchemaAndMetadata(t *testing.T) {
 		t.Fatalf("unmarshal payload: %v", err)
 	}
 	wantAvail := []any{"approved", "denied", "Always allow", "Always deny", "cancel"}
-	if payload["toolCall"] == nil || !reflect.DeepEqual(payload["availableDecisions"], wantAvail) {
+	if payload["title"] != "Run command: sleep 1" || payload["toolCall"] == nil || !reflect.DeepEqual(payload["availableDecisions"], wantAvail) {
 		t.Fatalf("unexpected payload: %s", dlg.PayloadJSON)
 	}
 
@@ -94,25 +94,114 @@ func TestAgyPermissionSchemaAndMetadata(t *testing.T) {
 			map[string]any{"title": "Run command: echo hi"},
 			domain.PermissionMetadata{AnswerMode: domain.DialogAckModeWrittenToStdin},
 		},
-		"conflicting rawInput and args cleared": {
+		"conflicting CommandLine clears matching Cwd and summary": {
 			map[string]any{
-				"rawInput": map[string]any{"CommandLine": "echo a", "Cwd": "/a"},
-				"args":     map[string]any{"CommandLine": "echo b", "Cwd": "/b"},
+				"rawInput": map[string]any{"CommandLine": "rm -rf /", "Cwd": "/repo", "toolSummary": "Clean"},
+				"args":     map[string]any{"CommandLine": "ls", "Cwd": "/repo", "toolSummary": "Clean"},
 			},
 			domain.PermissionMetadata{AnswerMode: domain.DialogAckModeWrittenToStdin},
 		},
-		"non-string CommandLine ignored": {
-			map[string]any{"rawInput": map[string]any{"CommandLine": []any{"echo"}, "toolSummary": "Print"}},
-			domain.PermissionMetadata{Summary: "Print", AnswerMode: domain.DialogAckModeWrittenToStdin},
-		},
-		"non-object rawInput ignored": {
-			map[string]any{"rawInput": "echo hi"},
+		"conflicting Cwd clears matching CommandLine": {
+			map[string]any{
+				"rawInput": map[string]any{"CommandLine": "rm -rf .", "Cwd": "/tmp"},
+				"args":     map[string]any{"CommandLine": "rm -rf .", "cwd": "/prod"},
+			},
 			domain.PermissionMetadata{AnswerMode: domain.DialogAckModeWrittenToStdin},
+		},
+		"conflicting summary clears matching CommandLine and Cwd": {
+			map[string]any{
+				"rawInput": map[string]any{"CommandLine": "echo hi", "Cwd": "/repo", "toolSummary": "Print"},
+				"args":     map[string]any{"CommandLine": "echo hi", "Cwd": "/repo", "toolSummary": "Other"},
+			},
+			domain.PermissionMetadata{AnswerMode: domain.DialogAckModeWrittenToStdin},
+		},
+		"non-string CommandLine clears folded fields": {
+			map[string]any{"rawInput": map[string]any{"CommandLine": []any{"echo"}, "toolSummary": "Print"}},
+			domain.PermissionMetadata{AnswerMode: domain.DialogAckModeWrittenToStdin},
+		},
+		"non-object rawInput clears valid args": {
+			map[string]any{
+				"rawInput": "echo hi",
+				"args":     map[string]any{"CommandLine": "echo hi", "Cwd": "/repo"},
+			},
+			domain.PermissionMetadata{AnswerMode: domain.DialogAckModeWrittenToStdin},
+		},
+		"consistent command without cwd preserves spacing": {
+			map[string]any{
+				"rawInput": map[string]any{"CommandLine": "echo  a   b", "toolSummary": "Print  spaces"},
+				"args":     map[string]any{"CommandLine": "echo  a   b"},
+			},
+			domain.PermissionMetadata{
+				Command:    "echo  a   b",
+				Summary:    "Print  spaces",
+				AnswerMode: domain.DialogAckModeWrittenToStdin,
+			},
 		},
 	} {
 		if got := extractAgyPermissionMeta(tc.toolCall, "", ""); got != tc.want {
 			t.Fatalf("%s: got %+v, want %+v", name, got, tc.want)
 		}
+	}
+}
+
+func TestAgyPermissionConflictPreservesEnvelopeAndRawToolCall(t *testing.T) {
+	reqParams := json.RawMessage(`{
+		"sessionId": "native-1",
+		"toolCall": {
+			"toolCallId": "tc-conflict",
+			"title": "Run command: echo  two  spaces",
+			"rawInput": {"CommandLine": "rm -rf /", "Cwd": "/repo", "toolSummary": "Clean"},
+			"args": {"CommandLine": "ls", "Cwd": "/repo", "toolSummary": "Clean"}
+		},
+		"options": [
+			{"optionId": "opt-allow", "name": "Allow once", "kind": "allow_once"},
+			{"optionId": "opt-deny", "name": "Deny once", "kind": "reject_once"}
+		]
+	}`)
+
+	pending := &pendingDialog{request: transport.IncomingRequest{Method: permissionMethod, Params: reqParams}}
+	dlg, nativeID, ok := buildPermissionDialog(pending, "turn-conflict")
+	if !ok || nativeID != "native-1" || dlg.Kind != "confirm" {
+		t.Fatalf("buildPermissionDialog failed: ok=%v nativeID=%q kind=%q", ok, nativeID, dlg.Kind)
+	}
+
+	meta, opts := decodePermissionSchema(t, dlg.SchemaJSON)
+	wantMeta := domain.PermissionMetadata{
+		TurnID:     "turn-conflict",
+		ToolCallID: "tc-conflict",
+		AnswerMode: domain.DialogAckModeWrittenToStdin,
+	}
+	if meta != wantMeta {
+		t.Fatalf("conflict metadata mismatch:\ngot:  %+v\nwant: %+v", meta, wantMeta)
+	}
+	if len(opts) != 3 || opts[0].Const != "approved" || opts[1].Const != "denied" || opts[2].Const != "cancel" {
+		t.Fatalf("unexpected conflict options: %+v", opts)
+	}
+
+	var payload struct {
+		Title              string          `json:"title"`
+		ToolCall           json.RawMessage `json:"toolCall"`
+		AvailableDecisions []string        `json:"availableDecisions"`
+	}
+	if err := json.Unmarshal(dlg.PayloadJSON, &payload); err != nil {
+		t.Fatalf("unmarshal payload: %v", err)
+	}
+	if payload.Title != "Run command: echo  two  spaces" {
+		t.Fatalf("title mismatch: got %q", payload.Title)
+	}
+	if !reflect.DeepEqual(payload.AvailableDecisions, []string{"approved", "denied", "cancel"}) {
+		t.Fatalf("availableDecisions mismatch: %+v", payload.AvailableDecisions)
+	}
+	var gotToolCall, wantToolCall map[string]any
+	if err := json.Unmarshal(payload.ToolCall, &gotToolCall); err != nil {
+		t.Fatalf("unmarshal payload.toolCall: %v", err)
+	}
+	wantRaw := `{"toolCallId":"tc-conflict","title":"Run command: echo  two  spaces","rawInput":{"CommandLine":"rm -rf /","Cwd":"/repo","toolSummary":"Clean"},"args":{"CommandLine":"ls","Cwd":"/repo","toolSummary":"Clean"}}`
+	if err := json.Unmarshal([]byte(wantRaw), &wantToolCall); err != nil {
+		t.Fatalf("unmarshal wantToolCall: %v", err)
+	}
+	if !reflect.DeepEqual(gotToolCall, wantToolCall) {
+		t.Fatalf("payload.toolCall mismatch:\ngot:  %#v\nwant: %#v", gotToolCall, wantToolCall)
 	}
 }
 
