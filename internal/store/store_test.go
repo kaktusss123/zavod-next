@@ -676,9 +676,9 @@ func TestPatchRuntimeProjectsEventsAndMarkInflightUncertain(t *testing.T) {
 		t.Fatalf("expected ErrConflict(idempotency_key_conflict) from LookupInputReplay, got %v (reason=%q)", err, domain.ConflictReasonOf(err))
 	}
 
-	// FinishDelivery for direct input attempt writes turn StreamEvent.
-	if ev, err := s.FinishDelivery(ctx, directLease.Attempt.AttemptID, domain.DeliveryStateDelivered, ""); err != nil || ev.Kind != domain.StreamEventKindTurn {
-		t.Fatalf("FinishDelivery direct input: ev=%+v err=%v", ev, err)
+	// FinishDelivery for direct input attempt writes and returns a single turn StreamEvent.
+	if evs, err := s.FinishDelivery(ctx, directLease.Attempt.AttemptID, domain.DeliveryStateDelivered, ""); err != nil || len(evs) != 1 || evs[0].Kind != domain.StreamEventKindTurn {
+		t.Fatalf("FinishDelivery direct input: evs=%+v err=%v", evs, err)
 	}
 }
 

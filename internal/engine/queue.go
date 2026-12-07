@@ -220,7 +220,7 @@ func (e *Engine) dispatchOneQueued(rt *sessionRuntime) {
 		return
 	}
 
-	lease, stopGen, turnID, lastPublishedSeq := e.claimQueuedForDispatch(ctx, rt, sess)
+	lease, stopGen, turnID := e.claimQueuedForDispatch(ctx, rt, sess)
 	if lease == nil {
 		return
 	}
@@ -245,14 +245,14 @@ func (e *Engine) dispatchOneQueued(rt *sessionRuntime) {
 		default:
 			e.cfg.Logger.Warn("prepare queued input", "sessionId", rt.sessionID, "messageId", lease.Message.ID, "err", err)
 		}
-		e.finishAndPublishQueuedDelivery(finCtx, rt, lease.AttemptID, domain.DeliveryStateNotSent, code, lastPublishedSeq)
+		e.finishAndPublishQueuedDelivery(finCtx, rt, lease.AttemptID, domain.DeliveryStateNotSent, code)
 		return
 	}
 
 	ds, launchID, err := e.ensureDriverSession(ctx, rt, sess, stopGen, lease.AttemptID)
 	if err != nil {
 		finCtx, cancelFin := newFinalizationContext()
-		e.finishAndPublishQueuedDelivery(finCtx, rt, lease.AttemptID, domain.DeliveryStateNotSent, "launch_failed", lastPublishedSeq)
+		e.finishAndPublishQueuedDelivery(finCtx, rt, lease.AttemptID, domain.DeliveryStateNotSent, "launch_failed")
 		cancelFin()
 		return
 	}
@@ -296,7 +296,7 @@ func (e *Engine) dispatchOneQueued(rt *sessionRuntime) {
 		return
 	}
 
-	e.finishAndPublishQueuedDelivery(finCtx, rt, lease.AttemptID, state, outcome.ErrorCode, lastPublishedSeq)
+	e.finishAndPublishQueuedDelivery(finCtx, rt, lease.AttemptID, state, outcome.ErrorCode)
 }
 
 // claimQueuedForDispatch serializes queue claim checks, SQLite claim, turn
@@ -306,7 +306,7 @@ func (e *Engine) claimQueuedForDispatch(
 	ctx context.Context,
 	rt *sessionRuntime,
 	sess domain.Session,
-) (*domain.QueuedDispatchLease, uint64, string, int64) {
+) (*domain.QueuedDispatchLease, uint64, string) {
 	e.commitPublishMu.Lock()
 	defer e.commitPublishMu.Unlock()
 
@@ -319,14 +319,14 @@ func (e *Engine) claimQueuedForDispatch(
 		rt.status == domain.SessionStatusWaitingInput ||
 		e.isShuttingDown() {
 		rt.mu.Unlock()
-		return nil, 0, "", 0
+		return nil, 0, ""
 	}
 	stopGen := rt.stopGen
 	rt.mu.Unlock()
 
 	lease, err := e.store.ClaimNextQueuedForDispatch(ctx, rt.sessionID)
 	if err != nil || lease == nil {
-		return nil, 0, "", 0
+		return nil, 0, ""
 	}
 
 	turnID := lease.TurnID
@@ -345,11 +345,7 @@ func (e *Engine) claimQueuedForDispatch(
 
 	pubCtx, cancelPub := newFinalizationContext()
 	defer cancelPub()
-	lastPublishedSeq := lease.Event.Seq
 	if lease.MessageEvent != nil {
-		if lease.MessageEvent.Seq > lastPublishedSeq {
-			lastPublishedSeq = lease.MessageEvent.Seq
-		}
 		if lease.MessageEvent.Seq < lease.Event.Seq {
 			e.publishSessionAndShell(pubCtx, *lease.MessageEvent, nil)
 			e.publishSessionAndShell(pubCtx, lease.Event, nil)
@@ -360,7 +356,7 @@ func (e *Engine) claimQueuedForDispatch(
 	} else {
 		e.publishSessionAndShell(pubCtx, lease.Event, nil)
 	}
-	return lease, stopGen, turnID, lastPublishedSeq
+	return lease, stopGen, turnID
 }
 
 func (e *Engine) finishAndPublishQueuedDelivery(
@@ -369,13 +365,11 @@ func (e *Engine) finishAndPublishQueuedDelivery(
 	attemptID string,
 	state domain.DeliveryState,
 	errCode string,
-	lastPublishedSeq int64,
 ) {
 	e.commitPublishMu.Lock()
 	defer e.commitPublishMu.Unlock()
 
-	beforeSeq := e.latestSessionEventSeq(ctx, rt.sessionID, lastPublishedSeq)
-	finEv, err := e.store.FinishDelivery(ctx, attemptID, state, errCode)
+	finEvents, err := e.store.FinishDelivery(ctx, attemptID, state, errCode)
 	if err != nil {
 		return
 	}
@@ -386,30 +380,7 @@ func (e *Engine) finishAndPublishQueuedDelivery(
 		rt.queuePending = true
 		rt.mu.Unlock()
 	}
-	evs, _, readErr := e.store.ReadEventsAfter(ctx, rt.sessionID, beforeSeq, 16)
-	if readErr == nil && len(evs) > 0 {
-		for _, ev := range evs {
-			e.publishSessionAndShell(ctx, ev, nil)
-		}
-		return
-	}
-	e.publishSessionAndShell(ctx, finEv, nil)
-}
-
-func (e *Engine) latestSessionEventSeq(ctx context.Context, sessionID string, startSeq int64) int64 {
-	cur := startSeq
-	for {
-		evs, hasMore, err := e.store.ReadEventsAfter(ctx, sessionID, cur, 100)
-		if err != nil || len(evs) == 0 {
-			return cur
-		}
-		last := evs[len(evs)-1].Seq
-		if last <= cur {
-			return cur
-		}
-		cur = last
-		if !hasMore {
-			return cur
-		}
+	for _, ev := range finEvents {
+		e.publishSessionAndShell(ctx, ev, nil)
 	}
 }

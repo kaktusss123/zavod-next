@@ -35,7 +35,8 @@ type Store interface {
 	LookupInputReplay(ctx context.Context, cmd SubmitInputCmd, bodyHash string) (*SubmitInputResult, error)
 	LookupInputReceipt(ctx context.Context, sessionID, commandID string) (InputReceipt, error)
 	BeginDirectInput(ctx context.Context, req BeginDirectInputReq) (DirectInputLease, error) // 1 tx: receipt lookup/insert + attempt(dispatching) + event
-	FinishDelivery(ctx context.Context, attemptID string, state DeliveryState, errCode string) (StreamEvent, error)
+	// FinishDelivery updates delivery state and returns all committed events in seq order.
+	FinishDelivery(ctx context.Context, attemptID string, state DeliveryState, errCode string) ([]StreamEvent, error)
 	MarkInflightUncertain(ctx context.Context) (int64, error)
 	// CanReplaceMissingNativeSession requires affirmative evidence of empty delivery history.
 	CanReplaceMissingNativeSession(ctx context.Context, sessionID, preWriteAttemptID string) (bool, error)

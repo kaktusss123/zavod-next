@@ -218,14 +218,20 @@ func (e *Engine) executeSteerDelivery(ctx context.Context, p steerDeliveryParams
 	defer cancelFin()
 
 	e.commitPublishMu.Lock()
-	finEv, err := e.store.FinishDelivery(finCtx, lease.Attempt.AttemptID, state, outcome.ErrorCode)
+	finEvents, err := e.store.FinishDelivery(finCtx, lease.Attempt.AttemptID, state, outcome.ErrorCode)
 	if err != nil {
 		e.commitPublishMu.Unlock()
 		return domain.SubmitInputResult{}, err
 	}
-	e.publishSessionAndShell(finCtx, finEv, nil)
+	for _, ev := range finEvents {
+		e.publishSessionAndShell(finCtx, ev, nil)
+	}
 	e.commitPublishMu.Unlock()
 
+	var seq int64
+	if len(finEvents) > 0 {
+		seq = finEvents[len(finEvents)-1].Seq
+	}
 	return domain.SubmitInputResult{
 		CommandID:         p.commandID,
 		Mode:              domain.InputModeSteer,
@@ -233,7 +239,7 @@ func (e *Engine) executeSteerDelivery(ctx context.Context, p steerDeliveryParams
 		Replayed:          false,
 		DeliveryAttemptID: lease.Attempt.AttemptID,
 		DeliveryState:     state,
-		Seq:               finEv.Seq,
+		Seq:               seq,
 	}, nil
 }
 

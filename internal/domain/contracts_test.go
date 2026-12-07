@@ -72,8 +72,8 @@ func (*stubStore) LookupInputReceipt(context.Context, string, string) (domain.In
 func (*stubStore) BeginDirectInput(context.Context, domain.BeginDirectInputReq) (domain.DirectInputLease, error) {
 	return domain.DirectInputLease{}, nil
 }
-func (*stubStore) FinishDelivery(context.Context, string, domain.DeliveryState, string) (domain.StreamEvent, error) {
-	return domain.StreamEvent{}, nil
+func (*stubStore) FinishDelivery(context.Context, string, domain.DeliveryState, string) ([]domain.StreamEvent, error) {
+	return nil, nil
 }
 func (*stubStore) MarkInflightUncertain(context.Context) (int64, error) { return 0, nil }
 func (*stubStore) EnqueueMessage(context.Context, domain.EnqueueCmd) (domain.QueuedMessage, *domain.CommandReceipt, *domain.StreamEvent, error) {

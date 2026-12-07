@@ -325,10 +325,11 @@ func (s *Store) FinishDelivery(
 	attemptID string,
 	state domain.DeliveryState,
 	errCode string,
-) (domain.StreamEvent, error) {
-	var ev domain.StreamEvent
+) ([]domain.StreamEvent, error) {
+	var events []domain.StreamEvent
 
 	err := s.withWriterTx(ctx, func(q *db.Queries) error {
+		events = nil
 		attemptRow, err := q.GetDeliveryAttempt(ctx, attemptID)
 		if err != nil {
 			return mapSQLiteErr(err, "get delivery attempt")
@@ -345,15 +346,17 @@ func (s *Store) FinishDelivery(
 			return mapSQLiteErr(err, "update delivery attempt state")
 		}
 
-		ev, err = s.appendDeliveryEventTx(ctx, q, attemptRow, state, errCode, now)
+		turnEv, err := s.appendDeliveryEventTx(ctx, q, attemptRow, state, errCode, now)
 		if err != nil {
 			return err
 		}
+		events = append(events, turnEv)
 		if domain.DeliverySourceKind(attemptRow.SourceKind) == domain.DeliverySourceQueue {
-			ev, err = s.finalizeQueuedDeliveryTx(ctx, q, attemptRow.SessionID, attemptRow.SourceID, state, errCode, now)
+			queueEv, err := s.finalizeQueuedDeliveryTx(ctx, q, attemptRow.SessionID, attemptRow.SourceID, state, errCode, now)
 			if err != nil {
 				return err
 			}
+			events = append(events, queueEv)
 		}
 
 		return mapSQLiteErr(q.TouchSessionUpdatedAt(ctx, db.TouchSessionUpdatedAtParams{
@@ -361,7 +364,10 @@ func (s *Store) FinishDelivery(
 			ID:        attemptRow.SessionID,
 		}), "touch session updated_at")
 	})
-	return ev, err
+	if err != nil {
+		return nil, err
+	}
+	return events, nil
 }
 
 func (s *Store) appendDeliveryEventTx(

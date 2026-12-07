@@ -358,7 +358,12 @@ func TestFinishDeliveryForQueueEmitsTerminalTurnEvents(t *testing.T) {
 		t.Fatalf("EnqueueMessage #1: %v", err)
 	}
 
-	// Attempt 1: claim -> FinishDelivery(not_sent) -> must emit terminal turn(not_sent) + queue(updated) atomically.
+	// Failed FinishDelivery for unknown attempt returns no events.
+	if missingEvs, err := s.FinishDelivery(ctx, "missing-attempt", domain.DeliveryStateDelivered, ""); !errors.Is(err, domain.ErrNotFound) || len(missingEvs) != 0 {
+		t.Fatalf("FinishDelivery missing attempt: evs=%+v err=%v, want (nil, ErrNotFound)", missingEvs, err)
+	}
+
+	// Attempt 1: claim -> FinishDelivery(not_sent) -> must emit and return [turn(not_sent), queue(updated)] atomically.
 	lease1, err := s.ClaimNextQueuedForDispatch(ctx, "sess-q-turn-finish")
 	if err != nil || lease1 == nil {
 		t.Fatalf("Claim #1: lease=%+v err=%v", lease1, err)
@@ -367,11 +372,11 @@ func TestFinishDeliveryForQueueEmitsTerminalTurnEvents(t *testing.T) {
 	if err != nil {
 		t.Fatalf("FinishDelivery #1 (not_sent): %v", err)
 	}
-	if fin1.Kind != domain.StreamEventKindQueue {
-		t.Fatalf("expected FinishDelivery #1 to return queue event, got %+v", fin1)
+	if len(fin1) != 2 || fin1[0].Kind != domain.StreamEventKindTurn || fin1[1].Kind != domain.StreamEventKindQueue || fin1[1].Seq != fin1[0].Seq+1 {
+		t.Fatalf("expected FinishDelivery #1 to return [turn, queue] in seq order, got %+v", fin1)
 	}
 
-	// Attempt 2: claim -> FinishDelivery(delivered) -> must emit terminal turn(delivered) + queue(deleted) atomically.
+	// Attempt 2: claim -> FinishDelivery(delivered) -> must emit and return [turn(delivered), queue(deleted)] atomically.
 	lease2, err := s.ClaimNextQueuedForDispatch(ctx, "sess-q-turn-finish")
 	if err != nil || lease2 == nil {
 		t.Fatalf("Claim #2: lease=%+v err=%v", lease2, err)
@@ -383,11 +388,11 @@ func TestFinishDeliveryForQueueEmitsTerminalTurnEvents(t *testing.T) {
 	if err != nil {
 		t.Fatalf("FinishDelivery #2 (delivered): %v", err)
 	}
-	if fin2.Kind != domain.StreamEventKindQueue {
-		t.Fatalf("expected FinishDelivery #2 to return queue event, got %+v", fin2)
+	if len(fin2) != 2 || fin2[0].Kind != domain.StreamEventKindTurn || fin2[1].Kind != domain.StreamEventKindQueue || fin2[1].Seq != fin2[0].Seq+1 {
+		t.Fatalf("expected FinishDelivery #2 to return [turn, queue] in seq order, got %+v", fin2)
 	}
 
-	// Attempt 3: enqueue -> claim -> FinishDelivery(uncertain) -> must emit terminal turn(uncertain) + queue(uncertain).
+	// Attempt 3: enqueue -> claim -> FinishDelivery(uncertain) -> must emit and return [turn(uncertain), queue(uncertain)].
 	if _, _, _, err := s.EnqueueMessage(ctx, domain.EnqueueCmd{
 		CommandID: "cmd-q-turn-2",
 		BodyHash:  "hash-q-turn-2",
@@ -404,8 +409,8 @@ func TestFinishDeliveryForQueueEmitsTerminalTurnEvents(t *testing.T) {
 	if err != nil {
 		t.Fatalf("FinishDelivery #3 (uncertain): %v", err)
 	}
-	if fin3.Kind != domain.StreamEventKindQueue {
-		t.Fatalf("expected FinishDelivery #3 to return queue event, got %+v", fin3)
+	if len(fin3) != 2 || fin3[0].Kind != domain.StreamEventKindTurn || fin3[1].Kind != domain.StreamEventKindQueue || fin3[1].Seq != fin3[0].Seq+1 {
+		t.Fatalf("expected FinishDelivery #3 to return [turn, queue] in seq order, got %+v", fin3)
 	}
 
 	snap, err := s.ReadSessionSnapshot(ctx, "sess-q-turn-finish")
@@ -431,45 +436,68 @@ func TestFinishDeliveryForQueueEmitsTerminalTurnEvents(t *testing.T) {
 		}
 	}
 
-	// Verify attempt-1: not_sent, TurnStatusFailed, exact TurnID, seq == fin1.Seq-1.
+	// Verify attempt-1: not_sent, TurnStatusFailed, exact TurnID, seq == fin1[0].Seq == fin1[1].Seq-1.
 	t1, ok := byAttempt[lease1.AttemptID]
 	if !ok {
 		t.Fatalf("missing terminal turn event for attempt-1 (%s) in events: %+v", lease1.AttemptID, snap.Events)
 	}
 	if t1.ev.TurnID != lease1.TurnID ||
 		t1.ev.StreamID != "sess-q-turn-finish:root" ||
-		t1.ev.Seq != fin1.Seq-1 ||
+		t1.ev.Seq != fin1[0].Seq ||
+		t1.ev.Seq != fin1[1].Seq-1 ||
 		t1.payload.DeliveryState != domain.DeliveryStateNotSent ||
 		t1.payload.Status != domain.TurnStatusFailed ||
 		t1.payload.ErrorCode != "launch_failed" {
-		t.Fatalf("unexpected attempt-1 turn event: ev=%+v payload=%+v (want turnID=%s seq=%d)", t1.ev, t1.payload, lease1.TurnID, fin1.Seq-1)
+		t.Fatalf("unexpected attempt-1 turn event: ev=%+v payload=%+v (want turnID=%s seq=%d)", t1.ev, t1.payload, lease1.TurnID, fin1[0].Seq)
 	}
 
-	// Verify attempt-2: delivered, TurnStatusStarted, exact TurnID, seq == fin2.Seq-1.
+	// Verify attempt-2: delivered, TurnStatusStarted, exact TurnID, seq == fin2[0].Seq == fin2[1].Seq-1.
 	t2, ok := byAttempt[lease2.AttemptID]
 	if !ok {
 		t.Fatalf("missing terminal turn event for attempt-2 (%s) in events: %+v", lease2.AttemptID, snap.Events)
 	}
 	if t2.ev.TurnID != lease2.TurnID ||
 		t2.ev.StreamID != "sess-q-turn-finish:root" ||
-		t2.ev.Seq != fin2.Seq-1 ||
+		t2.ev.Seq != fin2[0].Seq ||
+		t2.ev.Seq != fin2[1].Seq-1 ||
 		t2.payload.DeliveryState != domain.DeliveryStateDelivered ||
 		t2.payload.Status != domain.TurnStatusStarted ||
 		t2.payload.ErrorCode != "" {
-		t.Fatalf("unexpected attempt-2 turn event: ev=%+v payload=%+v (want turnID=%s seq=%d)", t2.ev, t2.payload, lease2.TurnID, fin2.Seq-1)
+		t.Fatalf("unexpected attempt-2 turn event: ev=%+v payload=%+v (want turnID=%s seq=%d)", t2.ev, t2.payload, lease2.TurnID, fin2[0].Seq)
 	}
 
-	// Verify attempt-3: uncertain, TurnStatusUncertain, exact TurnID, seq == fin3.Seq-1.
+	// Verify attempt-3: uncertain, TurnStatusUncertain, exact TurnID, seq == fin3[0].Seq == fin3[1].Seq-1.
 	t3, ok := byAttempt[lease3.AttemptID]
 	if !ok {
 		t.Fatalf("missing terminal turn event for attempt-3 (%s) in events: %+v", lease3.AttemptID, snap.Events)
 	}
 	if t3.ev.TurnID != lease3.TurnID ||
 		t3.ev.StreamID != "sess-q-turn-finish:root" ||
-		t3.ev.Seq != fin3.Seq-1 ||
+		t3.ev.Seq != fin3[0].Seq ||
+		t3.ev.Seq != fin3[1].Seq-1 ||
 		t3.payload.DeliveryState != domain.DeliveryStateUncertain ||
 		t3.payload.Status != domain.TurnStatusUncertain ||
 		t3.payload.ErrorCode != "eof_after_write" {
-		t.Fatalf("unexpected attempt-3 turn event: ev=%+v payload=%+v (want turnID=%s seq=%d)", t3.ev, t3.payload, lease3.TurnID, fin3.Seq-1)
+		t.Fatalf("unexpected attempt-3 turn event: ev=%+v payload=%+v (want turnID=%s seq=%d)", t3.ev, t3.payload, lease3.TurnID, fin3[0].Seq)
+	}
+
+	// Mid-transaction failure after appending turn event must roll back and return nil events.
+	if _, _, _, err := s.EnqueueMessage(ctx, domain.EnqueueCmd{
+		CommandID: "cmd-q-turn-rollback", BodyHash: "hash-q-turn-rollback", SessionID: "sess-q-turn-finish", Text: "rollback prompt",
+	}); err != nil {
+		t.Fatalf("EnqueueMessage rollback: %v", err)
+	}
+	leaseRollback, err := s.ClaimNextQueuedForDispatch(ctx, "sess-q-turn-finish")
+	if err != nil || leaseRollback == nil {
+		t.Fatalf("Claim rollback: lease=%+v err=%v", leaseRollback, err)
+	}
+	if _, err := s.writer.ExecContext(ctx, `CREATE TRIGGER _trg_fail_finish BEFORE DELETE ON queued_messages BEGIN SELECT RAISE(ABORT, 'injected finish failure'); END;`); err != nil {
+		t.Fatalf("create rollback trigger: %v", err)
+	}
+	if failedEvs, err := s.FinishDelivery(ctx, leaseRollback.AttemptID, domain.DeliveryStateDelivered, ""); err == nil || failedEvs != nil {
+		t.Fatalf("FinishDelivery tx failure: evs=%+v err=%v, want (nil, non-nil err)", failedEvs, err)
+	}
+	if afterEvs, _, err := s.ReadEventsAfter(ctx, "sess-q-turn-finish", leaseRollback.MessageEvent.Seq, 10); err != nil || len(afterEvs) != 0 {
+		t.Fatalf("rolled back FinishDelivery leaked events: evs=%+v err=%v", afterEvs, err)
 	}
 }

@@ -31,6 +31,7 @@ type mockStore struct {
 	launchSeq                   int64
 	queuePosSeq                 int64
 	onReadEvents                func(sessionID string) // optional hook to inject concurrent publish during subscribe
+	readEventsAfterErr          error                  // optional: inject error from ReadEventsAfter
 	emitQueueMsgEvent           bool                   // optional: emit TurnID + MessageEvent from ClaimNextQueuedForDispatch
 	clearQueueTurnID            bool                   // optional: leave TurnID empty to test AttemptID fallback
 	emitQueueFinishTurnAndQueue bool                   // optional: emit both turn and queue events on FinishDelivery for queued items
@@ -617,15 +618,15 @@ func (s *mockStore) BeginDirectInput(_ context.Context, req domain.BeginDirectIn
 	return domain.DirectInputLease{Replayed: false, Receipt: rec, Attempt: att, Event: &ev, QueueEvent: queueEv}, nil
 }
 
-func (s *mockStore) FinishDelivery(ctx context.Context, attemptID string, state domain.DeliveryState, errCode string) (domain.StreamEvent, error) {
+func (s *mockStore) FinishDelivery(ctx context.Context, attemptID string, state domain.DeliveryState, errCode string) ([]domain.StreamEvent, error) {
 	if err := ctx.Err(); err != nil {
-		return domain.StreamEvent{}, err
+		return nil, err
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	att, ok := s.attempts[attemptID]
 	if !ok {
-		return domain.StreamEvent{}, domain.ErrNotFound
+		return nil, domain.ErrNotFound
 	}
 	now := time.Now().UTC()
 	att.State = state
@@ -677,20 +678,20 @@ func (s *mockStore) FinishDelivery(ctx context.Context, attemptID string, state 
 			case domain.DeliveryStateUncertain:
 				turnStatus = domain.TurnStatusUncertain
 			}
-			s.appendEventLocked(att.SessionID, "", "qturn-"+att.SourceID, domain.StreamEventKindTurn, domain.TurnEventPayload{
+			turnEv := s.appendEventLocked(att.SessionID, "", "qturn-"+att.SourceID, domain.StreamEventKindTurn, domain.TurnEventPayload{
 				Kind: domain.StreamEventKindTurn, Status: turnStatus, DeliveryAttemptID: attemptID, DeliveryState: state, ErrorCode: errCode,
 			})
-			ev := s.appendEventLocked(att.SessionID, "", "", domain.StreamEventKindQueue, domain.QueueEventPayload{
+			queueEv := s.appendEventLocked(att.SessionID, "", "", domain.StreamEventKindQueue, domain.QueueEventPayload{
 				Kind: domain.StreamEventKindQueue, Action: queueAction, QueuePaused: sess.QueuePaused, Message: updatedMsg, MessageID: att.SourceID,
 			})
-			return ev, nil
+			return []domain.StreamEvent{turnEv, queueEv}, nil
 		}
 	}
 
 	ev := s.appendEventLocked(att.SessionID, "", "", domain.StreamEventKindTurn, domain.TurnEventPayload{
 		Kind: domain.StreamEventKindTurn, DeliveryAttemptID: attemptID, DeliveryState: state, ErrorCode: errCode,
 	})
-	return ev, nil
+	return []domain.StreamEvent{ev}, nil
 }
 
 func (s *mockStore) MarkInflightUncertain(context.Context) (int64, error) {
@@ -1201,6 +1202,9 @@ func (s *mockStore) ReadEventsAfter(_ context.Context, sessionID string, afterSe
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.readEventsAfterErr != nil {
+		return nil, false, s.readEventsAfterErr
+	}
 	if _, ok := s.sessions[sessionID]; !ok {
 		return nil, false, domain.ErrNotFound
 	}
