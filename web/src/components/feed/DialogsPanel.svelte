@@ -28,6 +28,7 @@
     type PermissionsDecisionAction,
   } from "../../lib/dialogs.js";
   import { inspectMCPElicitation } from "../../lib/mcp-elicitation.js";
+  import { restoreFocusWithoutTooltip } from "../../lib/focus.js";
   import type { InputMode } from "../../lib/sessionSubmission.js";
   import { formatJsonSafe } from "../../lib/xray.js";
   import type { ComposerStore } from "../../stores/composer.svelte.js";
@@ -77,6 +78,7 @@
   let rawModeByKey = $state<Record<string, boolean>>({});
   let rawTextByKey = $state<Record<string, string>>({});
   let formErrorByKey = $state<Record<string, string | null>>({});
+  let noticesEl = $state<HTMLElement | null>(null);
 
   const touchBtnClass = $derived(
     isPhone
@@ -169,6 +171,16 @@
     return items;
   });
 
+  const noticeCount = $derived(
+    questionNotices.length + recoveredDialogNotices.length,
+  );
+
+  function revealNoticesStart(): void {
+    if (!noticesEl || !noticesEl.isConnected) return;
+    noticesEl.scrollIntoView?.({ block: "start" });
+    restoreFocusWithoutTooltip(noticesEl);
+  }
+
   async function submitPermissions(
     dialog: Dialog,
     requestedPermissions: Record<string, unknown>,
@@ -238,7 +250,20 @@
   }
 </script>
 
+<QuestionDock
+  {nodeId}
+  {sessionId}
+  {readyQuestions}
+  {dialogStore}
+  canWrite={nodeOnline}
+  {writeDisabledReason}
+  {isPhone}
+  {noticeCount}
+  onJumpToNotices={revealNoticesStart}
+/>
+
 <QuestionNotices
+  bind:noticesEl
   {nodeId}
   {sessionId}
   notices={questionNotices}
@@ -251,16 +276,6 @@
   {clarificationExpectedTurnId}
   {isPhone}
   {onReconcileSession}
-/>
-
-<QuestionDock
-  {nodeId}
-  {sessionId}
-  {readyQuestions}
-  {dialogStore}
-  canWrite={nodeOnline}
-  {writeDisabledReason}
-  {isPhone}
 />
 
 {#if otherDialogs.length > 0}

@@ -770,6 +770,7 @@
     {#if isSessionRoute && app.session.activeNodeId && app.session.session && hasDialogSurface}
       <div
         data-testid="dialogs-region"
+        data-dialogs-scroll-region
         class="shrink-0 max-h-[min(54%,calc(100%-176px),360px)] overflow-y-auto overscroll-contain {layout.scrollbarWidth > 0
           ? 'zavod-scroll-region'
           : ''}"

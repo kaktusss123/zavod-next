@@ -908,4 +908,244 @@ describe("QuestionDock forms, gesture guards, JSON mode, and secret blocking", (
       }
     }
   });
+
+  it("reveals next question start and restores safe dock focus on keyboard submit while keeping repeat guards", async () => {
+    const respondDialog = vi.fn<ZavodApi["respondDialog"]>().mockImplementation(
+      async (_n, _s, requestId, commandId) => ({
+        commandId, requestId, replayed: false, state: "answered", deliveryState: "delivered",
+      }),
+    );
+    let now = 90_000;
+    vi.spyOn(Date, "now").mockImplementation(() => now);
+
+    const stores = createTestStores({ respondDialog });
+    activateSession(stores, [], { status: "waiting_input" });
+    const specs = [
+      { id: "q-long-1", fields: [{ id: "f1", question: "Поле 1A", value: "1A" }, { id: "f2", question: "Поле 1B", value: "1B" }] },
+      { id: "q-long-2", fields: [{ id: "g1", question: "Поле 2A", value: "2A" }, { id: "g2", question: "Поле 2B", value: "2B" }] },
+      { id: "q-long-3", fields: [{ id: "h1", question: "Поле 3A", value: "3A" }] },
+    ];
+    stores.session.dialogs = specs.map(({ id, fields }) =>
+      makeQuestionDialog({ requestId: id, payloadJson: { questions: fields.map(({ id: qid, question }) => ({ id: qid, question })) } }),
+    );
+    for (const { id, fields } of specs) prefillTextForm(stores, id, fields);
+
+    const component = mount(App, {
+      target: host,
+      props: { stores, layout: new LayoutStore({ viewportWidth: 320, storage: null }), autoStart: false },
+    });
+    const dock = () => host.querySelector<HTMLElement>('[data-testid="question-dock"]')!;
+    try {
+      await flushAll();
+      const region = host.querySelector<HTMLElement>("[data-dialogs-scroll-region]")!;
+
+      // Editing inside a scrolled question keeps scroll and focus
+      region.scrollTop = 220;
+      const lastField = findTextareaByLabel(host, "Поле 1B");
+      lastField.focus();
+      await setTextareaValue(lastField, "1B-upd");
+      expect([region.scrollTop, document.activeElement]).toEqual([220, lastField]);
+
+      // Enter submits Q1, reveals Q2 start, restores safe dock focus, and blocks repeat/fresh Enter/Space
+      pressKey(lastField, "keydown", "Enter", { repeat: false });
+      await flushAll();
+      expect([respondDialog.mock.calls.length, dock().dataset.dialogId, region.scrollTop, document.activeElement, dock().getAttribute("tabindex")])
+        .toEqual([1, "q-long-2", 0, dock(), "-1"]);
+      expect(pressKey(dock(), "keydown", "Enter", { repeat: true }).defaultPrevented).toBe(true);
+      for (const [type, key] of [["keyup", "Enter"], ["keydown", "Enter"], ["keyup", "Enter"], ["keydown", " "], ["keyup", " "]] as const) {
+        pressKey(dock(), type, key, { repeat: false });
+      }
+      await flushAll();
+      expect(respondDialog).toHaveBeenCalledTimes(1);
+
+      // Keyboard submit on scrolled Q2 resets region scroll to start and restores safe dock focus
+      now += 600;
+      region.scrollTop = 260;
+      const submitBtn = host.querySelector<HTMLButtonElement>('[data-testid="question-submit-btn"]')!;
+      submitBtn.focus();
+      pressKey(submitBtn, "keydown", "Enter", { repeat: false });
+      clickAt(submitBtn, { detail: 0 });
+      await flushAll();
+      expect([respondDialog.mock.calls.length, dock().dataset.dialogId, region.scrollTop, document.activeElement])
+        .toEqual([2, "q-long-3", 0, dock()]);
+    } finally {
+      unmount(component);
+    }
+  });
+
+  it("handles arrival, navigation, and external close with QuestionNotices after dock across composer, peer dialog, and dock focus", async () => {
+    const stores = createTestStores();
+    activateSession(stores, [], { status: "waiting_input" });
+
+    const permDialog = makeQuestionDialog({
+      requestId: "perm-bg-1",
+      kind: "permissions",
+      schemaJson: {},
+      payloadJson: { reason: "Allow file write", permissions: { fs: true } },
+    });
+    const [q1, q2, q3, q4] = [1, 2, 3, 4].map((n) =>
+      makeQuestionDialog({
+        requestId: `q-nav-${n}`,
+        payloadJson: { questions: [{ id: `f${n}`, question: `Вопрос ${n}` }] },
+      }),
+    );
+    stores.session.dialogs = [permDialog];
+
+    const component = mount(App, {
+      target: host,
+      props: { stores, layout: new LayoutStore({ viewportWidth: 320, storage: null }), autoStart: false },
+    });
+    const dock = () => host.querySelector<HTMLElement>('[data-testid="question-dock"]')!;
+    const composer = () => host.querySelector<HTMLTextAreaElement>('textarea[aria-label="Message to agent"]')!;
+    try {
+      await flushAll();
+      const region = host.querySelector<HTMLElement>("[data-dialogs-scroll-region]")!;
+      const denyBtn = Array.from(host.querySelectorAll("button")).find((b) => b.textContent?.trim() === "Deny")!;
+
+      // Initial arrival while focused in peer dialog keeps scroll and focus
+      region.scrollTop = 160;
+      denyBtn.focus();
+      stores.session.dialogs = [permDialog, q1];
+      await flushAll();
+      expect([dock().dataset.dialogId, region.scrollTop, document.activeElement]).toEqual(["q-nav-1", 160, denyBtn]);
+
+      // Background arrival keeps scroll and focus inside Q1; Next reveals Q2 start and keeps button focus
+      const q1Field = findTextareaByLabel(host, "Вопрос 1");
+      q1Field.focus();
+      region.scrollTop = 175;
+      stores.session.dialogs = [permDialog, q1, q2];
+      await flushAll();
+      expect([dock().dataset.dialogId, region.scrollTop, document.activeElement]).toEqual(["q-nav-1", 175, q1Field]);
+
+      const nextBtn = host.querySelector<HTMLButtonElement>('button[aria-label="Следующий вопрос"]')!;
+      nextBtn.focus();
+      region.scrollTop = 180;
+      nextBtn.click();
+      await flushAll();
+      expect([dock().dataset.dialogId, region.scrollTop, document.activeElement]).toEqual(["q-nav-2", 0, nextBtn]);
+
+      // External answer on drafted Q2 renders QuestionNotices after dock; composer keeps focus/selection and dock starts at 0
+      stores.session.dialogs = [permDialog, q1, q2, q3, q4];
+      await flushAll();
+      prefillTextForm(stores, "q-nav-2", [{ id: "f2", question: "Вопрос 2", value: "Черновик Q2" }]);
+      composer().value = "draft message";
+      composer().focus();
+      composer().setSelectionRange(2, 7);
+      region.scrollTop = 215;
+      stores.session.dialogs = [permDialog, q1, { ...q2, state: "answered" }, q3, q4];
+      await flushAll();
+      const notices = host.querySelector<HTMLElement>('[data-testid="question-notices"]')!;
+      expect(host.querySelectorAll('[data-testid="question-closed-notice"]')).toHaveLength(1);
+      expect(dock().compareDocumentPosition(notices) & Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(0);
+      expect(host.querySelector('[data-testid="question-notices-jump-btn"]')?.textContent).toContain("(1)");
+      expect([dock().dataset.dialogId, region.scrollTop, document.activeElement, composer().selectionStart, composer().selectionEnd])
+        .toEqual(["q-nav-1", 0, composer(), 2, 7]);
+
+      // External close while focused in peer dialog keeps scroll and focus
+      denyBtn.focus();
+      region.scrollTop = 210;
+      stores.session.dialogs = [permDialog, { ...q1, state: "cancelled" }, { ...q2, state: "answered" }, q3, q4];
+      await flushAll();
+      expect([dock().dataset.dialogId, region.scrollTop, document.activeElement]).toEqual(["q-nav-3", 210, denyBtn]);
+
+      // External answer on drafted Q3 while focused inside dock keeps notices after dock, resets scroll to 0, and restores safe dock focus
+      const q3Field = findTextareaByLabel(host, "Вопрос 3");
+      q3Field.focus();
+      await setTextareaValue(q3Field, "Черновик Q3");
+      region.scrollTop = 195;
+      stores.session.dialogs = [permDialog, { ...q1, state: "cancelled" }, { ...q2, state: "answered" }, { ...q3, state: "answered" }, q4];
+      await flushAll();
+      expect(host.querySelectorAll('[data-testid="question-closed-notice"]')).toHaveLength(2);
+      expect(host.querySelector('[data-testid="question-notices-jump-btn"]')?.textContent).toContain("(2)");
+      expect([dock().dataset.dialogId, region.scrollTop, document.activeElement]).toEqual(["q-nav-4", 0, dock()]);
+    } finally {
+      unmount(component);
+    }
+  });
+
+  it("keeps second question draft and focus intact when late rejected notice arrives and jumps cleanly to non-activating notices start", async () => {
+    let rejectFirst!: (reason: unknown) => void;
+    const firstSubmit = new Promise<never>((_resolve, reject) => {
+      rejectFirst = reject;
+    });
+    const respondDialog = vi.fn<ZavodApi["respondDialog"]>().mockReturnValueOnce(firstSubmit);
+
+    const stores = createTestStores({ respondDialog });
+    activateSession(stores, [], { status: "waiting_input" });
+    const q1 = makeQuestionDialog({
+      requestId: "q-late-1",
+      payloadJson: { questions: [{ id: "f1", question: "Первый вопрос" }] },
+    });
+    const q2 = makeQuestionDialog({
+      requestId: "q-late-2",
+      payloadJson: { questions: [{ id: "f2", question: "Второй вопрос" }] },
+    });
+    stores.session.dialogs = [q1, q2];
+    prefillTextForm(stores, "q-late-1", [{ id: "f1", question: "Первый вопрос", value: "Отвергнутый черновик 1" }]);
+
+    const component = mount(App, {
+      target: host,
+      props: { stores, layout: new LayoutStore({ viewportWidth: 320, storage: null }), autoStart: false },
+    });
+    const dock = () => host.querySelector<HTMLElement>('[data-testid="question-dock"]')!;
+    try {
+      await flushAll();
+      const region = host.querySelector<HTMLElement>("[data-dialogs-scroll-region]")!;
+
+      // No jump button while there are no notices
+      expect(host.querySelector('[data-testid="question-notices-jump-btn"]')).toBeNull();
+
+      // Submit Q1 -> immediately advances to Q2 while Q1 request is still in flight
+      host.querySelector<HTMLButtonElement>('[data-testid="question-submit-btn"]')!.click();
+      await flushAll();
+      expect(dock().dataset.dialogId).toBe("q-late-2");
+
+      // User scrolls Q2 and types second draft
+      region.scrollTop = 180;
+      const q2Field = findTextareaByLabel(host, "Второй вопрос");
+      q2Field.focus();
+      await setTextareaValue(q2Field, "Второй черновик");
+
+      // Late 409 arrives for Q1 -> notice renders after dock without shifting scroll or stealing focus/draft
+      rejectFirst(new ApiError(409, "conflict", "Dialog already answered"));
+      await flushAll();
+
+      const notices = host.querySelector<HTMLElement>('[data-testid="question-notices"]')!;
+      const jumpBtn = host.querySelector<HTMLButtonElement>('[data-testid="question-notices-jump-btn"]')!;
+      expect(dock().compareDocumentPosition(notices) & Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(0);
+      expect(notices.querySelector('[data-testid="question-unaccepted-text"]')?.textContent).toContain("Отвергнутый черновик 1");
+      expect([dock().dataset.dialogId, region.scrollTop, document.activeElement, q2Field.value])
+        .toEqual(["q-late-2", 180, q2Field, "Второй черновик"]);
+      expect(jumpBtn.textContent).toContain("(1)");
+      expect(jumpBtn.className).toContain("min-h-[44px]");
+
+      // Jump button scrolls to notices start and moves focus to non-activating container without losing Q2 draft
+      const scrollIntoView = vi.fn();
+      notices.scrollIntoView = scrollIntoView;
+      jumpBtn.focus();
+      jumpBtn.click();
+      await flushAll();
+      expect(scrollIntoView).toHaveBeenCalledWith({ block: "start" });
+      expect([document.activeElement, notices.getAttribute("tabindex"), q2Field.value])
+        .toEqual([notices, "-1", "Второй черновик"]);
+      pressKey(notices, "keydown", "Enter", { repeat: false });
+      pressKey(notices, "keydown", " ", { repeat: false });
+      await flushAll();
+      expect(host.querySelectorAll('[data-testid="question-closed-notice"]')).toHaveLength(1);
+
+      // Deferring hides jump button (no open question); dismissing notice + restoring keeps jump button absent and Q2 draft intact
+      host.querySelector<HTMLButtonElement>('[data-testid="question-defer-btn"]')!.click();
+      await flushAll();
+      expect(host.querySelector('[data-testid="question-notices-jump-btn"]')).toBeNull();
+
+      host.querySelector<HTMLButtonElement>('[data-testid="question-dismiss-notice-btn"]')!.click();
+      await flushAll();
+      host.querySelector<HTMLButtonElement>('[data-testid="question-restore-btn"]')!.click();
+      await flushAll();
+      expect(host.querySelector('[data-testid="question-notices-jump-btn"]')).toBeNull();
+      expect(findTextareaByLabel(host, "Второй вопрос").value).toBe("Второй черновик");
+    } finally {
+      unmount(component);
+    }
+  });
 });

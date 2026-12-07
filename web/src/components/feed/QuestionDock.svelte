@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onDestroy } from "svelte";
+  import { onDestroy, untrack } from "svelte";
   import type { Dialog } from "../../gen/client.js";
   import {
     canSubmitSingleClickOption,
@@ -22,6 +22,10 @@
     type UserInputQuestion,
   } from "../../lib/dialogs.js";
   import {
+    isUsableFocusTarget,
+    restoreFocusWithoutTooltip,
+  } from "../../lib/focus.js";
+  import {
     QuestionGestureGuard,
     type ClickCoords,
   } from "../../lib/questionGestureGuard.js";
@@ -41,6 +45,8 @@
     canWrite: boolean;
     writeDisabledReason: string | null;
     isPhone?: boolean;
+    noticeCount?: number;
+    onJumpToNotices?: () => void;
   }
 
   let {
@@ -51,11 +57,15 @@
     canWrite,
     writeDisabledReason,
     isPhone = false,
+    noticeCount = 0,
+    onJumpToNotices,
   }: Props = $props();
 
   let formErrorByKey = $state<Record<string, string | null>>({});
   let dockEl = $state<HTMLElement | null>(null);
   const gestureGuard = new QuestionGestureGuard();
+  let lastAddressKey: string | null = null;
+  let pendingTransition: "scroll" | "dock" | null = null;
 
   $effect(() => {
     const el = dockEl;
@@ -112,8 +122,48 @@
       : null,
   );
 
+  $effect.pre(() => {
+    const nextAddress = activeAddressKey;
+    if (nextAddress === lastAddressKey) return;
+
+    const hadPrevious = lastAddressKey !== null;
+    lastAddressKey = nextAddress;
+    if (!hadPrevious || nextAddress === null) {
+      pendingTransition = null;
+      return;
+    }
+
+    const currentDock = untrack(() => dockEl);
+    const active = typeof document !== "undefined" ? document.activeElement : null;
+    pendingTransition =
+      currentDock && active && currentDock.contains(active) ? "dock" : "scroll";
+  });
+
   $effect(() => {
-    gestureGuard.syncAddress(activeAddressKey);
+    const nextAddress = activeAddressKey;
+    gestureGuard.syncAddress(nextAddress);
+
+    const transition = pendingTransition;
+    pendingTransition = null;
+    if (!transition || nextAddress === null) return;
+
+    const currentDock = untrack(() => dockEl);
+    if (!currentDock || !currentDock.isConnected) return;
+    const region = currentDock.closest<HTMLElement>("[data-dialogs-scroll-region]");
+    const active = typeof document !== "undefined" ? document.activeElement : null;
+    if (region && active && region.contains(active) && !currentDock.contains(active)) {
+      return;
+    }
+    if (region && region.scrollTop !== 0) {
+      region.scrollTop = 0;
+    }
+    if (
+      transition === "dock" &&
+      !currentDock.contains(active) &&
+      !isUsableFocusTarget(active)
+    ) {
+      restoreFocusWithoutTooltip(currentDock);
+    }
   });
 
   const touchBtnClass = $derived(
@@ -385,10 +435,11 @@
           Object.keys(activeDialog.payloadJson).length > 0}
         <section
           bind:this={dockEl}
+          tabindex="-1"
           aria-label="Вопрос исполнителя"
           data-testid="question-dock"
           data-dialog-id={activeDialog.requestId}
-          class="rounded-[16px] border border-focus-ring/45 bg-bg-surface shadow-sm"
+          class="rounded-[16px] border border-focus-ring/45 bg-bg-surface shadow-sm focus:outline-none focus-visible:outline-2 focus-visible:outline-focus-ring focus-visible:outline-offset-1"
         >
           <div
             class="flex flex-wrap items-center justify-between gap-x-2 gap-y-1 border-b border-border-subtle/80 px-3 {isPhone
@@ -427,7 +478,20 @@
               {/if}
             </div>
 
-            <div class="flex shrink-0 items-center gap-1">
+            <div class="flex flex-wrap items-center gap-1">
+              {#if noticeCount > 0 && onJumpToNotices}
+                <button
+                  type="button"
+                  data-testid="question-notices-jump-btn"
+                  aria-label={`Перейти к уведомлениям (${noticeCount})`}
+                  onclick={onJumpToNotices}
+                  class="inline-flex shrink-0 items-center gap-1 rounded-lg border border-status-uncertain/45 bg-status-uncertain-soft px-2 py-0.5 text-[11px] font-medium text-status-uncertain transition-opacity hover:opacity-90 focus-visible:outline-2 focus-visible:outline-focus-ring cursor-pointer {touchBtnClass}"
+                >
+                  <Icon name="triangle-alert" size={12} class="shrink-0" />
+                  <span>Уведомления</span>
+                  <span class="tabular-nums">({noticeCount})</span>
+                </button>
+              {/if}
               {#if !spec.secretBlocked && questions.length > 0}
                 <button
                   type="button"

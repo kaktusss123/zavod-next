@@ -46,6 +46,7 @@
     clarificationExpectedTurnId?: string;
     isPhone?: boolean;
     onReconcileSession?: () => void;
+    noticesEl?: HTMLElement | null;
   }
 
   let {
@@ -61,6 +62,7 @@
     clarificationExpectedTurnId,
     isPhone = false,
     onReconcileSession,
+    noticesEl = $bindable<HTMLElement | null>(null),
   }: Props = $props();
 
   let copiedByKey = $state<Record<string, "copied" | "error">>({});
@@ -145,7 +147,13 @@
 
 {#if notices.length > 0 || recoveredNotices.length > 0}
   <div class="zavod-column-track pt-1.5">
-    <div class="zavod-column-shell space-y-1.5">
+    <section
+      bind:this={noticesEl}
+      tabindex="-1"
+      aria-label="Уведомления по вопросам"
+      data-testid="question-notices"
+      class="zavod-column-shell scroll-mt-1.5 space-y-1.5 rounded-xl focus:outline-none focus-visible:outline-2 focus-visible:outline-focus-ring focus-visible:outline-offset-1"
+    >
       {#each recoveredNotices as item (makeDialogKey(nodeId, sessionId, item.requestId))}
         {@const prompt = item.dialog ? extractDialogPrompt(item.dialog) : item.requestId}
         <div
@@ -513,6 +521,6 @@
           </div>
         {/if}
       {/each}
-    </div>
+    </section>
   </div>
 {/if}
