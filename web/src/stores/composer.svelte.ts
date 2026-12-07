@@ -23,6 +23,7 @@ import {
   freezePendingSubmission,
   matchesPendingSubmission,
   matchesSubmissionContent,
+  type ClarificationResult,
   type InputMode,
   type PendingSubmission,
 } from "../lib/sessionSubmission.js";
@@ -65,6 +66,10 @@ export class ComposerStore {
       readonly ledger?: SessionCommandRecoveryLedger;
       readonly storage?: KeyValueStorage | null;
       readonly getRestartEpoch?: (nodeId: string, sessionId: string) => number;
+      readonly onClarificationSettled?: (
+        submission: PendingSubmission,
+        result: ClarificationResult,
+      ) => void;
     },
   ) {
     this.api = api;
@@ -84,6 +89,7 @@ export class ComposerStore {
       },
       getGeneration: (key) => this.getSessionGeneration(key),
       getRestartEpoch: options?.getRestartEpoch,
+      onClarificationSettled: options?.onClarificationSettled,
     };
   }
 
@@ -356,6 +362,7 @@ export class ComposerStore {
     const current = this.getDraft(nodeId, sessionId);
     if (
       current.submitting ||
+      current.pendingSubmission !== null ||
       current.outcomeUncertain ||
       hasIncompleteSessionUploads(current.uploads) ||
       this.hasBlockingRecoveredInputs(nodeId, sessionId)
@@ -414,6 +421,7 @@ export class ComposerStore {
       !current.pendingSubmission ||
       current.submitting ||
       current.ownerUncertain ||
+      current.awaitingSync ||
       current.reconcilingPending
     ) {
       return null;
@@ -509,22 +517,31 @@ export class ComposerStore {
     if (params.mode === "steer" && !expectedTurnId) return null;
 
     const pending = current.pendingSubmission;
-    if (pending && current.ownerUncertain) return null;
-    if (
-      pending &&
-      (params.dialogRequestId === undefined ||
-        pending.dialogRequestId === params.dialogRequestId) &&
-      matchesPendingSubmission(
-        pending,
-        params.mode,
-        params.text,
-        params.attachments,
-        expectedTurnId,
-      )
-    ) {
-      return this.retryInput(nodeId, sessionId);
+    if (pending) {
+      if (
+        current.ownerUncertain ||
+        current.awaitingSync ||
+        current.reconcilingPending
+      ) {
+        return null;
+      }
+      const isSameSource =
+        pending.fromDraft === params.fromDraft &&
+        (pending.dialogRequestId ?? undefined) === params.dialogRequestId;
+      if (!isSameSource) return null;
+      if (
+        matchesPendingSubmission(
+          pending,
+          params.mode,
+          params.text,
+          params.attachments,
+          expectedTurnId,
+        )
+      ) {
+        return this.retryInput(nodeId, sessionId);
+      }
+      if (current.outcomeUncertain) return null;
     }
-    if (pending && current.outcomeUncertain) return null;
 
     const submission = freezePendingSubmission({
       commandId: this.generateId(),

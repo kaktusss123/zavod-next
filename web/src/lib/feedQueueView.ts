@@ -137,8 +137,6 @@ export function buildFeedQueueView(
     visibleQueue.length > 0
       ? resolveSteerAvailability({
           session,
-          streams: input.streams,
-          events: input.events,
           node: input.node,
           capabilities: input.capabilities,
           restarting: input.restarting,

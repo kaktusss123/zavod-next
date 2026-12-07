@@ -203,6 +203,11 @@ export function buildSessionComposerView(
     baseSubmitBlocker = sessionDraft.ownerUncertain
       ? "Сначала проверьте или скройте предупреждение о прошлой отправке"
       : "Сначала повторите или скройте прошлую отправку";
+  } else if (
+    sessionDraft.pendingSubmission &&
+    !sessionDraft.pendingSubmission.fromDraft
+  ) {
+    baseSubmitBlocker = "Сначала повторите или скройте прошлую отправку";
   } else if (opts.hasBlockingRecoveredInputs) {
     baseSubmitBlocker =
       "Сначала сверьте или скройте предупреждение о прошлой команде";

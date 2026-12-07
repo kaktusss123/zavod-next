@@ -11,6 +11,7 @@ import {
 } from "../../lib/dialogAnswers.js";
 import { formatDialogSeriesSummary } from "../../lib/dialogHistory.js";
 import { buildRecoveryCopyText } from "../../lib/dialogRecoveryText.js";
+import { freezePendingSubmission } from "../../lib/sessionSubmission.js";
 import { projectStreamTurns } from "../../lib/xray.js";
 import { ComposerStore } from "../composer.svelte.js";
 import { DialogStore } from "../dialogs.svelte.js";
@@ -1706,52 +1707,40 @@ describe("DialogStore addressing, reconciliation, and eviction", () => {
 });
 
 describe("ComposerStore.submitClarification unified delivery", () => {
-  it("shares ComposerStore.sendInput pipeline, blocks concurrent sends, preserves main draft, and retries with exact key/body after 502", async () => {
-    let resolveMain!: (res: Schemas["SubmitInputResponse"]) => void;
-    const submitInput = vi.fn<ZavodApi["submitInput"]>().mockImplementationOnce(
-      () =>
-        new Promise((res) => {
-          resolveMain = res;
-        }),
-    );
+  function createClarificationStores(apiOverrides: Partial<ZavodApi> = {}) {
+    let seq = 0;
+    const api = createMockApi(apiOverrides);
+    const dialogs = new DialogStore(api);
+    const composer = new ComposerStore(api, () => `comp-${++seq}`, {
+      onClarificationSettled: (submission, result) => {
+        dialogs.recordClarificationResult(submission, result);
+      },
+    });
+    return { dialogs, composer };
+  }
+
+  it("replays exact frozen key/body after 502 while keeping newer clarification edits and main draft independent", async () => {
     const steerSession = vi
       .fn<ZavodApi["steerSession"]>()
       .mockRejectedValueOnce(new ApiError(502, "peer_outcome_uncertain", "Lost response"))
       .mockResolvedValueOnce({
-        commandId: "comp-2",
+        commandId: "comp-1",
         mode: "steer",
         accepted: true,
         replayed: true,
         deliveryState: "delivered",
       });
-
-    let seq = 0;
-    const api = createMockApi({ submitInput, steerSession });
-    const composer = new ComposerStore(api, () => `comp-${++seq}`);
-    const dialogs = new DialogStore(api);
-
-    // Active main submission in flight -> clarification MUST NOT fire concurrently
-    composer.setDraftText("node-1", "sess-1", "In-flight main message");
-    const mainPending = composer.submitInput("node-1", "sess-1", "send");
-    const blocked = await composer.submitClarification(
-      "node-1",
-      "sess-1",
-      "Уточнение: staging",
-      { mode: "steer", expectedTurnId: "turn-active", dialogRequestId: "req-1" },
-    );
-    expect(blocked).toBeNull();
-    expect(steerSession).not.toHaveBeenCalled();
-
-    resolveMain({
-      commandId: "comp-1",
-      mode: "send",
+    const submitInput = vi.fn<ZavodApi["submitInput"]>().mockResolvedValueOnce({
+      commandId: "comp-2",
+      mode: "queue",
       accepted: true,
       replayed: false,
-      deliveryState: "delivered",
     });
-    await mainPending;
+    const { dialogs, composer } = createClarificationStores({
+      steerSession,
+      submitInput,
+    });
 
-    // User types a new main draft -> clarification must leave it untouched and preserve exact whitespace
     const exactClarify = "  Уточнение: staging\n  ";
     composer.setDraftText("node-1", "sess-1", "My untouched main draft");
     dialogs.setClarificationText("node-1", "sess-1", "req-1", exactClarify);
@@ -1764,70 +1753,296 @@ describe("ComposerStore.submitClarification unified delivery", () => {
       }),
     ).toBeNull();
 
-    // Clarification drops with 502 -> frozen pendingSubmission kept with exact address/mode/turn/key/body
-    const first = await composer.submitClarification(
-      "node-1",
-      "sess-1",
-      exactClarify,
-      { mode: "steer", expectedTurnId: "turn-active", dialogRequestId: "req-1" },
-    );
-    expect(first).toBeNull();
+    // 502 freezes exact address, turn, key, and whitespace-preserved body without touching main draft
+    expect(
+      await composer.submitClarification("node-1", "sess-1", exactClarify, {
+        mode: "steer",
+        expectedTurnId: "turn-active",
+        dialogRequestId: "req-1",
+      }),
+    ).toBeNull();
+    expect(composer.getDraft("node-1", "sess-1")).toMatchObject({
+      text: "My untouched main draft",
+      outcomeUncertain: true,
+      pendingSubmission: {
+        commandId: "comp-1",
+        nodeId: "node-1",
+        sessionId: "sess-1",
+        mode: "steer",
+        expectedTurnId: "turn-active",
+        text: exactClarify,
+        fromDraft: false,
+        dialogRequestId: "req-1",
+      },
+    });
+
+    // Editing clarification while uncertain keeps newer text, blocks new attempt, and main identical text never replays it
+    dialogs.setClarificationText("node-1", "sess-1", "req-1", "Более новый текст уточнения");
+    expect(
+      await composer.submitClarification("node-1", "sess-1", "Более новый текст уточнения", {
+        mode: "steer",
+        expectedTurnId: "turn-active",
+        dialogRequestId: "req-1",
+      }),
+    ).toBeNull();
+    composer.setDraftText("node-1", "sess-1", exactClarify);
+    expect(
+      await composer.submitInput("node-1", "sess-1", "steer", {
+        expectedTurnId: "turn-active",
+      }),
+    ).toBeNull();
     expect(steerSession).toHaveBeenCalledTimes(1);
-    expect(steerSession).toHaveBeenLastCalledWith("node-1", "sess-1", "comp-2", {
+    composer.setDraftText("node-1", "sess-1", "My untouched main draft");
+
+    // Explicit same-key retry replays exact original key/body and keeps newer text unlocked
+    const retried = await composer.retryInput("node-1", "sess-1");
+    expect(retried?.accepted).toBe(true);
+    expect(steerSession).toHaveBeenLastCalledWith("node-1", "sess-1", "comp-1", {
       expectedTurnId: "turn-active",
       text: exactClarify,
     });
+    expect(composer.getDraft("node-1", "sess-1").text).toBe("My untouched main draft");
+    expect(dialogs.getClarification("node-1", "sess-1", "req-1")).toMatchObject({
+      text: "Более новый текст уточнения",
+      lastResult: { mode: "steer", kind: "accepted" },
+      resendLocked: false,
+    });
 
-    const draftAfterDrop = composer.getDraft("node-1", "sess-1");
-    expect(draftAfterDrop.text).toBe("My untouched main draft");
-    expect(draftAfterDrop.outcomeUncertain).toBe(true);
-    expect(draftAfterDrop.pendingSubmission).toMatchObject({
-      commandId: "comp-2",
-      nodeId: "node-1",
-      sessionId: "sess-1",
+    // Regular main send does not erase the recorded clarification outcome
+    await composer.submitInput("node-1", "sess-1", "queue");
+    expect(dialogs.getClarification("node-1", "sess-1", "req-1").lastResult).toEqual({
       mode: "steer",
-      expectedTurnId: "turn-active",
-      text: exactClarify,
-      fromDraft: false,
+      kind: "accepted",
+    });
+  });
+
+  it("blocks concurrent or foreign pending submissions and rejects 409 without silent queue fallback", async () => {
+    let resolveMain!: (res: Schemas["SubmitInputResponse"]) => void;
+    const submitInput = vi.fn<ZavodApi["submitInput"]>().mockImplementationOnce(
+      () =>
+        new Promise((res) => {
+          resolveMain = res;
+        }),
+    );
+    const steerSession = vi
+      .fn<ZavodApi["steerSession"]>()
+      .mockRejectedValueOnce(
+        new ApiError(409, "conflict", "Turn changed", { reason: "turn_mismatch" }),
+      )
+      .mockRejectedValueOnce(new ApiError(503, "node_offline", "Node offline"));
+    const { dialogs, composer } = createClarificationStores({
+      submitInput,
+      steerSession,
+    });
+
+    // Active main submission blocks concurrent clarification
+    composer.setDraftText("node-1", "sess-1", "In-flight main message");
+    const mainPending = composer.submitInput("node-1", "sess-1", "send");
+    expect(
+      await composer.submitClarification("node-1", "sess-1", "Уточнение", {
+        mode: "steer",
+        expectedTurnId: "turn-1",
+        dialogRequestId: "req-1",
+      }),
+    ).toBeNull();
+    expect(steerSession).not.toHaveBeenCalled();
+
+    resolveMain({
+      commandId: "comp-1",
+      mode: "send",
+      accepted: true,
+      replayed: false,
+      deliveryState: "delivered",
+    });
+    await mainPending;
+
+    // 409 conflict records rejected outcome, preserves text, and never silently falls back to queue
+    dialogs.setClarificationText("node-1", "sess-1", "req-1", "Уточнение в turn-1");
+    await composer.submitClarification("node-1", "sess-1", "Уточнение в turn-1", {
+      mode: "steer",
+      expectedTurnId: "turn-1",
+      dialogRequestId: "req-1",
+    });
+    expect(submitInput).toHaveBeenCalledTimes(1);
+    expect(dialogs.getClarification("node-1", "sess-1", "req-1")).toMatchObject({
+      text: "Уточнение в turn-1",
+      lastResult: { mode: "steer", kind: "rejected" },
+      resendLocked: false,
+    });
+
+    // Pending node_offline clarification cannot be overwritten by main input or another question
+    await composer.submitClarification("node-1", "sess-1", "Offline clarify", {
+      mode: "steer",
+      expectedTurnId: "turn-1",
+      dialogRequestId: "req-1",
+    });
+    composer.setDraftText("node-1", "sess-1", "New main message");
+    expect(await composer.submitInput("node-1", "sess-1", "send")).toBeNull();
+    expect(
+      await composer.submitClarification("node-1", "sess-1", "Other question", {
+        mode: "steer",
+        expectedTurnId: "turn-1",
+        dialogRequestId: "req-2",
+      }),
+    ).toBeNull();
+    expect(composer.getDraft("node-1", "sess-1").pendingSubmission?.dialogRequestId).toBe(
+      "req-1",
+    );
+  });
+
+  it("preserves text and duplicate-resend lock on history-first steer with late not_sent, unlocks explicitly, and surfaces early not_sent", async () => {
+    let resolveHistoryFirst!: (res: Schemas["SubmitInputResponse"]) => void;
+    const steerSession = vi
+      .fn<ZavodApi["steerSession"]>()
+      .mockImplementationOnce(
+        () =>
+          new Promise((res) => {
+            resolveHistoryFirst = res;
+          }),
+      )
+      .mockResolvedValueOnce({
+        commandId: "comp-2",
+        mode: "steer",
+        accepted: false,
+        replayed: false,
+        deliveryState: "not_sent",
+      });
+    const { dialogs, composer } = createClarificationStores({ steerSession });
+
+    dialogs.setClarificationText("node-1", "sess-1", "req-1", "Исходное уточнение");
+    const pending = composer.submitClarification("node-1", "sess-1", "Исходное уточнение", {
+      mode: "steer",
+      expectedTurnId: "turn-1",
       dialogRequestId: "req-1",
     });
 
-    // User edits clarification text to newer text while uncertain
-    dialogs.setClarificationText(
-      "node-1",
-      "sess-1",
-      "req-1",
-      "Более новый текст уточнения",
-    );
-
-    // Attempting to submit newer text while previous clarification is uncertain is blocked
-    const newAttemptBlocked = await composer.submitClarification(
-      "node-1",
-      "sess-1",
-      "Более новый текст уточнения",
-      { mode: "steer", expectedTurnId: "turn-active", dialogRequestId: "req-1" },
-    );
-    expect(newAttemptBlocked).toBeNull();
-    expect(steerSession).toHaveBeenCalledTimes(1);
-
-    // Explicit same-key retry replays the EXACT original commandId and original text
-    const retried = await composer.retryInput("node-1", "sess-1");
-    expect(retried?.accepted).toBe(true);
-    expect(steerSession).toHaveBeenCalledTimes(2);
-    expect(steerSession).toHaveBeenLastCalledWith("node-1", "sess-1", "comp-2", {
-      expectedTurnId: "turn-active",
-      text: exactClarify,
+    // History records commandId before HTTP resolves with late not_sent
+    composer.reconcileWithSession("node-1", "sess-1", [], [
+      {
+        seq: 1,
+        sessionId: "sess-1",
+        streamId: "stream-root",
+        turnId: "turn-1",
+        createdAt: "2026-12-07T00:00:01Z",
+        payload: {
+          kind: "message",
+          role: "user",
+          text: "Исходное уточнение",
+          inputMode: "steer",
+          commandId: "comp-1",
+        },
+      },
+    ]);
+    expect(dialogs.getClarification("node-1", "sess-1", "req-1")).toMatchObject({
+      text: "Исходное уточнение",
+      lastResult: { kind: "accepted", mode: "steer" },
+      resendLocked: true,
     });
 
-    // Neither main draft nor newer clarification text was overwritten; sentText compares exact strings
-    expect(composer.getDraft("node-1", "sess-1").text).toBe("My untouched main draft");
-    expect(dialogs.getClarification("node-1", "sess-1", "req-1").text).toBe(
-      "Более новый текст уточнения",
+    resolveHistoryFirst({
+      commandId: "comp-1",
+      mode: "steer",
+      accepted: false,
+      replayed: false,
+      deliveryState: "not_sent",
+    });
+    await pending;
+    expect(dialogs.getClarification("node-1", "sess-1", "req-1")).toMatchObject({
+      text: "Исходное уточнение",
+      lastResult: { kind: "accepted", mode: "steer" },
+      resendLocked: true,
+    });
+
+    // Same-text input is a no-op; explicit unlock clears resendLocked while keeping lastResult
+    dialogs.setClarificationText("node-1", "sess-1", "req-1", "Исходное уточнение");
+    expect(dialogs.getClarification("node-1", "sess-1", "req-1").resendLocked).toBe(true);
+    dialogs.unlockClarificationResend("node-1", "sess-1", "req-1");
+    expect(dialogs.getClarification("node-1", "sess-1", "req-1")).toMatchObject({
+      text: "Исходное уточнение",
+      lastResult: { kind: "accepted", mode: "steer" },
+      resendLocked: false,
+    });
+
+    // Early HTTP not_sent before history surfaces error and keeps text unlocked
+    await composer.submitClarification("node-1", "sess-1", "Исходное уточнение", {
+      mode: "steer",
+      expectedTurnId: "turn-1",
+      dialogRequestId: "req-1",
+    });
+    expect(dialogs.getClarification("node-1", "sess-1", "req-1")).toMatchObject({
+      text: "Исходное уточнение",
+      lastResult: { kind: "not_sent", mode: "steer" },
+      resendLocked: false,
+    });
+  });
+
+  it("isolates colliding requestId across addresses and ignores late settlement after session deletion", async () => {
+    let resolveLocal!: (res: Schemas["SubmitInputResponse"]) => void;
+    const steerSession = vi.fn<ZavodApi["steerSession"]>().mockImplementationOnce(
+      () =>
+        new Promise((res) => {
+          resolveLocal = res;
+        }),
     );
-    dialogs.markClarificationSent("node-1", "sess-1", "req-1", exactClarify);
-    dialogs.setClarificationText("node-1", "sess-1", "req-1", exactClarify);
-    expect(dialogs.getClarification("node-1", "sess-1", "req-1").sentText).toBe(exactClarify);
-    dialogs.setClarificationText("node-1", "sess-1", "req-1", "Уточнение: staging");
-    expect(dialogs.getClarification("node-1", "sess-1", "req-1").sentText).toBeNull();
+    const { dialogs, composer } = createClarificationStores({ steerSession });
+
+    dialogs.setClarificationText("node-1", "sess-1", "shared-req", "Local in-flight");
+    dialogs.setClarificationText("node-2", "sess-1", "shared-req", "Remote draft");
+    dialogs.setClarificationText("node-1", "sess-2", "shared-req", "Other session draft");
+
+    const pending = composer.submitClarification("node-1", "sess-1", "Local in-flight", {
+      mode: "steer",
+      expectedTurnId: "turn-1",
+      dialogRequestId: "shared-req",
+    });
+
+    resolveLocal({
+      commandId: "comp-1",
+      mode: "steer",
+      accepted: true,
+      replayed: false,
+      deliveryState: "delivered",
+    });
+    await pending;
+
+    expect(dialogs.getClarification("node-1", "sess-1", "shared-req")).toMatchObject({
+      text: "Local in-flight",
+      lastResult: { mode: "steer", kind: "accepted" },
+      resendLocked: true,
+    });
+    expect(dialogs.getClarification("node-2", "sess-1", "shared-req")).toMatchObject({
+      text: "Remote draft",
+      lastResult: null,
+      resendLocked: false,
+    });
+    expect(dialogs.getClarification("node-1", "sess-2", "shared-req")).toMatchObject({
+      text: "Other session draft",
+      lastResult: null,
+      resendLocked: false,
+    });
+
+    // Deleting a session prevents late settlement from resurrecting its clarification draft
+    dialogs.clearSessions("node-1", ["sess-1"]);
+    composer.clearSessions("node-1", ["sess-1"]);
+    dialogs.recordClarificationResult(
+      freezePendingSubmission({
+        commandId: "comp-late",
+        nodeId: "node-1",
+        sessionId: "sess-1",
+        mode: "steer",
+        expectedTurnId: "turn-1",
+        text: "Local in-flight",
+        attachments: [],
+        fromDraft: false,
+        dialogRequestId: "shared-req",
+        requestSeq: 99,
+      }),
+      { mode: "steer", kind: "accepted" },
+    );
+    expect(dialogs.getClarification("node-1", "sess-1", "shared-req")).toMatchObject({
+      text: "",
+      lastResult: null,
+      resendLocked: false,
+    });
   });
 });

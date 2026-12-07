@@ -3,6 +3,7 @@ import type { Stream, StreamEvent } from "../../gen/client.js";
 import {
   hasConfirmedStop,
   resolveActiveRootTurnId,
+  resolveClarificationTarget,
   resolveSteerAvailability,
   supportsGuardedDelivery,
 } from "../steerTarget.js";
@@ -168,51 +169,90 @@ describe("supportsGuardedDelivery and canonical root turnId resolution", () => {
     ).toBeNull();
   });
 
-  it("explains each guarded steer unavailability reason honestly", () => {
+  it("explains each guarded steer unavailability reason honestly and resolves clarification target consistently", () => {
     const events: StreamEvent[] = [
       ev(1, { turnId: "root-t1", payload: { kind: "turn", status: "started" } }),
     ];
     const running = { id: "sess-1", status: "running" as const };
+    const waiting = { id: "sess-1", status: "waiting_input" as const };
+    const confirmedTurnId = resolveActiveRootTurnId(running, [rootStream], events);
+    const waitingTurnId = resolveActiveRootTurnId(waiting, [rootStream], events);
 
     expect(
       resolveSteerAvailability({
         session: running,
-        streams: [rootStream],
-        events,
         node: { supportsGuardedDelivery: true },
         capabilities: { supportsSteer: true },
+        activeRootTurnId: confirmedTurnId,
       }),
     ).toEqual({ ok: true, expectedTurnId: "root-t1" });
 
     expect(
       resolveSteerAvailability({
         session: running,
-        streams: [rootStream],
-        events,
         node: { supportsGuardedDelivery: false },
         capabilities: { supportsSteer: true },
+        activeRootTurnId: confirmedTurnId,
       }),
     ).toMatchObject({ ok: false, reasonCode: "node_unsupported" });
 
     expect(
       resolveSteerAvailability({
         session: running,
-        streams: [rootStream],
-        events,
         node: { supportsGuardedDelivery: true },
         capabilities: { supportsSteer: false },
+        activeRootTurnId: confirmedTurnId,
       }),
     ).toMatchObject({ ok: false, reasonCode: "harness_unsupported" });
 
     expect(
       resolveSteerAvailability({
         session: running,
-        streams: [rootStream],
-        events: [],
         node: { supportsGuardedDelivery: true },
         capabilities: { supportsSteer: true },
+        activeRootTurnId: resolveActiveRootTurnId(running, [rootStream], []),
       }),
     ).toMatchObject({ ok: false, reasonCode: "turn_unconfirmed" });
+
+    // Clarification target uses the same single availability calculation for running & waiting_input
+    expect(
+      resolveClarificationTarget({
+        session: waiting,
+        node: { supportsGuardedDelivery: true },
+        capabilities: { supportsSteer: true },
+        activeRootTurnId: waitingTurnId,
+      }),
+    ).toEqual({ kind: "steer", expectedTurnId: "root-t1" });
+
+    expect(
+      resolveClarificationTarget({
+        session: running,
+        node: { supportsGuardedDelivery: false },
+        capabilities: { supportsSteer: true },
+        activeRootTurnId: confirmedTurnId,
+      }),
+    ).toMatchObject({
+      kind: "queue_only",
+      reason: "Эта версия узла не поддерживает безопасное уточнение во время хода",
+    });
+
+    expect(
+      resolveClarificationTarget({
+        session: { id: "sess-1", status: "stopping" },
+        node: { supportsGuardedDelivery: true },
+        capabilities: { supportsSteer: true },
+        activeRootTurnId: null,
+      }),
+    ).toMatchObject({ kind: "queue_only", reason: "Сейчас нет активного хода" });
+
+    expect(
+      resolveClarificationTarget({
+        session: { id: "sess-1", status: "idle" },
+        node: { supportsGuardedDelivery: true },
+        capabilities: { supportsSteer: true },
+        activeRootTurnId: null,
+      }),
+    ).toEqual({ kind: "send" });
   });
 
   it("ignores late output from an old turn while a new turn is active and never fabricates a turn from arbitrary actions", () => {

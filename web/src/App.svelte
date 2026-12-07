@@ -32,7 +32,7 @@
   import { computeSidebarSignals, sessionAddressKey } from "./lib/sessionList.js";
   import { SessionNavigationController } from "./lib/sessionNavigation.js";
   import { ShellFocusController } from "./lib/shellFocus.js";
-  import { resolveSteerAvailability } from "./lib/steerTarget.js";
+  import { resolveClarificationTarget } from "./lib/steerTarget.js";
   import { getSessionWriteDisabledReason } from "./lib/writeAccess.js";
   import { projectStreamTurns } from "./lib/xray.js";
   import { createAppStores, type AppStores } from "./stores/app.svelte.js";
@@ -483,29 +483,15 @@
     });
   });
 
-  const dialogClarificationTarget = $derived.by<{
-    readonly mode: "send" | "queue" | "steer";
-    readonly expectedTurnId?: string;
-  }>(() => {
-    const session = app.session.session;
-    if (!session) return { mode: "send" };
-    if (session.status === "running" || session.status === "stopping") {
-      const steer = resolveSteerAvailability({
-        session,
-        streams: app.session.streams,
-        events: app.session.events,
-        node: activeNode,
-        capabilities: activeCapabilities,
-        restarting: app.session.restarting,
-        activeRootTurnId: app.session.activeRootTurnId,
-      });
-      if (steer.ok) {
-        return { mode: "steer", expectedTurnId: steer.expectedTurnId };
-      }
-      return { mode: "queue" };
-    }
-    return { mode: "send" };
-  });
+  const dialogClarificationTarget = $derived(
+    resolveClarificationTarget({
+      session: app.session.session,
+      node: activeNode,
+      capabilities: activeCapabilities,
+      restarting: app.session.restarting,
+      activeRootTurnId: app.session.activeRootTurnId,
+    }),
+  );
   const isJustSubmitted = $derived(
     Boolean(
       justSubmittedSession &&
@@ -800,8 +786,7 @@
           nodeOnline={sessionWritable && !activeFirstSendLocked}
           writeDisabledReason={effectiveSessionWriteDisabledReason}
           resyncing={app.session.resyncing}
-          clarificationMode={dialogClarificationTarget.mode}
-          clarificationExpectedTurnId={dialogClarificationTarget.expectedTurnId}
+          clarificationTarget={dialogClarificationTarget}
           isPhone={layout.isPhone}
           onReconcileSession={() => {
             if (app.session.activeNodeId && app.session.activeSessionId) {

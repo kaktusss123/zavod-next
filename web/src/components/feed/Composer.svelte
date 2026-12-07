@@ -328,8 +328,6 @@
   const steerAvailability = $derived(
     resolveSteerAvailability({
       session: mode === "session" ? session : null,
-      streams: sessionStore.streams,
-      events: sessionStore.events,
       node: sessionNode,
       capabilities,
       restarting: sessionStore.restarting,

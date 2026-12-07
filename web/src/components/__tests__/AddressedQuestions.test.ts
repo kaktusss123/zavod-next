@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import App from "../../App.svelte";
 import type { Dialog, Schemas, StreamEvent } from "../../gen/client.js";
 import { ApiError, type ZavodApi } from "../../lib/api.js";
+import { sessionAddressKey } from "../../lib/sessionList.js";
 import { LayoutStore } from "../../stores/layout.svelte.js";
 import { installReadingGeometryMock } from "./readingGeometryMock.js";
 import {
@@ -343,10 +344,9 @@ describe("Addressed questions UI, series, keyboard/IME, recovery, secrets, and h
       )
       .mockResolvedValueOnce({
         commandId: "clarify-cmd",
-        mode: "send",
+        mode: "queue",
         accepted: true,
         replayed: true,
-        deliveryState: "delivered",
       });
 
     const stores = createTestStores({ respondDialog, submitInput });
@@ -490,29 +490,72 @@ describe("Addressed questions UI, series, keyboard/IME, recovery, secrets, and h
       clarifyInput.value = exactClarification;
       clarifyInput.dispatchEvent(new Event("input", { bubbles: true }));
       await flushAll();
+      // Unconfirmed turn in waiting_input explains why steer is unavailable and explicitly offers queue
+      expect(clarifySendBtn().textContent).toContain("Уточнение в очередь");
+      const queueReason = uncertainNotice.querySelector(
+        '[data-testid="question-clarification-target"]',
+      );
+      expect(queueReason?.textContent).not.toContain("Доступна явная постановка в очередь");
       clarifySendBtn().click();
       await flushAll();
       expect(submitInput).toHaveBeenCalledTimes(1);
       const clarifyKey = submitInput.mock.calls[0][2];
-      expect(submitInput.mock.calls[0][3]).toMatchObject({ text: exactClarification });
+      expect(submitInput.mock.calls[0][3]).toMatchObject({
+        mode: "queue",
+        text: exactClarification,
+      });
 
-      // On 502 drop, explicit same-key retry button replays exact key & body without touching main draft
+      // On 502 drop, retry button labels the previous text, blocks stale click if pending commandId changes, and replays exact key & body
       const clarifyRetryBtn = uncertainNotice.querySelector<HTMLButtonElement>(
         '[data-testid="question-clarification-retry-btn"]',
       )!;
       expect(clarifyRetryBtn).not.toBeNull();
+      expect(clarifyRetryBtn.textContent).toContain("прежний текст");
+      const draftKey = sessionAddressKey("node-local", "sess-1");
+      const origDraft = stores.composer.sessionDrafts[draftKey];
+      clarifyRetryBtn.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true, button: 0 }));
+      stores.composer.sessionDrafts[draftKey] = {
+        ...origDraft,
+        pendingSubmission: { ...origDraft.pendingSubmission!, commandId: "cmd-switched" },
+      };
+      await flushAll();
+      clarifyRetryBtn.dispatchEvent(new MouseEvent("click", { bubbles: true, detail: 1 }));
+      await flushAll();
+      expect(submitInput).toHaveBeenCalledTimes(1);
+
+      stores.composer.sessionDrafts[draftKey] = origDraft;
+      await flushAll();
       clarifyRetryBtn.click();
       await flushAll();
       expect(submitInput).toHaveBeenCalledTimes(2);
       expect(submitInput.mock.calls[1][2]).toBe(clarifyKey);
       expect(submitInput.mock.calls[1][3]).toEqual(submitInput.mock.calls[0][3]);
-      expect(uncertainNotice.textContent).toContain("Уточнение отправлено.");
+      const clarifyStatus = uncertainNotice.querySelector<HTMLElement>(
+        '[data-testid="question-clarification-status"]',
+      )!;
+      expect(clarifyStatus.dataset.outcome).toBe("queued");
+      expect(clarifyStatus.textContent).toContain(
+        "Предыдущее уточнение поставлено в очередь.",
+      );
+      expect(clarifyStatus.className).not.toContain("text-status-online");
+      expect(clarifyInput.value).toBe(exactClarification);
+      expect(clarifySendBtn().disabled).toBe(true);
+      expect(
+        uncertainNotice.querySelector('[data-testid="question-clarification-duplicate-guard"]'),
+      ).not.toBeNull();
 
-      // Editing only indentation clears the "sent" indicator
+      // Editing text clears duplicate guard, keeps the previous-outcome caption, and enables deliberate send
       clarifyInput.value = "Уточнение: staging";
       clarifyInput.dispatchEvent(new Event("input", { bubbles: true }));
       await flushAll();
-      expect(uncertainNotice.textContent).not.toContain("Уточнение отправлено.");
+      expect(
+        uncertainNotice.querySelector('[data-testid="question-clarification-status"]')
+          ?.textContent,
+      ).toContain("Предыдущее уточнение поставлено в очередь.");
+      expect(
+        uncertainNotice.querySelector('[data-testid="question-clarification-duplicate-guard"]'),
+      ).toBeNull();
+      expect(clarifySendBtn().disabled).toBe(false);
       expect(stores.composer.getDraft("node-local", "sess-1").text).toBe(
         "Untouched composer draft",
       );
@@ -933,6 +976,271 @@ describe("Addressed questions UI, series, keyboard/IME, recovery, secrets, and h
       expect(host.querySelector('textarea[aria-label="JSON-ответ"]')).toBeNull();
       expect(host.querySelector('[data-testid="question-submit-btn"]')).toBeNull();
       expect(respondDialog).not.toHaveBeenCalled();
+    } finally {
+      unmount(component);
+    }
+  });
+
+  it("wires waiting_input steer target, explicit unlock, shared owner_uncertain recovery, capability queue switch, idle send, and gesture guards through App", async () => {
+    const steerSession = vi
+      .fn<ZavodApi["steerSession"]>()
+      .mockResolvedValueOnce({
+        commandId: "steer-ok-1",
+        mode: "steer",
+        accepted: true,
+        replayed: false,
+        deliveryState: "delivered",
+      })
+      .mockResolvedValueOnce({
+        commandId: "steer-unc-2",
+        mode: "steer",
+        accepted: true,
+        replayed: false,
+        deliveryState: "uncertain",
+        deliveryAttemptId: "att-unc-2",
+      });
+    const submitInput = vi
+      .fn<ZavodApi["submitInput"]>()
+      .mockResolvedValueOnce({
+        commandId: "queue-old-node",
+        mode: "queue",
+        accepted: true,
+        replayed: false,
+      })
+      .mockResolvedValueOnce({
+        commandId: "send-idle-1",
+        mode: "send",
+        accepted: true,
+        replayed: false,
+        deliveryState: "delivered",
+      });
+
+    const stores = createTestStores({ steerSession, submitInput });
+    const qShared = makeQuestionDialog({ requestId: "shared-req", state: "uncertain" });
+    const qOther = makeQuestionDialog({ requestId: "other-req", state: "uncertain" });
+    const makeTurnStarted = (seq: number, turnId: string): StreamEvent => ({
+      seq,
+      sessionId: "sess-1",
+      streamId: "stream-root",
+      turnId,
+      createdAt: `2026-12-07T00:00:0${seq}Z`,
+      payload: { kind: "turn", status: "started" },
+    });
+    let eventSeq = 1;
+
+    const subLocal = stores.session.open("node-local", "sess-1");
+    stores.session.handleFrame({
+      type: "session.snapshot",
+      subId: subLocal,
+      nodeId: "node-local",
+      sessionId: "sess-1",
+      nodeEpoch: "epoch-a",
+      seq: 1,
+      state: {
+        session: makeSession({ id: "sess-1", status: "waiting_input" }),
+        streams: [makeRootStream({ sessionId: "sess-1" })],
+        events: [makeTurnStarted(1, "turn-1")],
+        queue: [],
+        dialogs: [qShared, qOther],
+        projects: [],
+        sandboxRestartRequired: false,
+      },
+    });
+    stores.composer.setDraftText("node-local", "sess-1", "Main draft preserved");
+
+    const layout = new LayoutStore({ viewportWidth: 1340, storage: null });
+    const component = mount(App, {
+      target: host,
+      props: { stores, layout, autoStart: false },
+    });
+
+    const noticeFor = (reqId = "shared-req") =>
+      host.querySelector<HTMLElement>(
+        `[data-testid="question-owner-uncertain"][data-dialog-id="${reqId}"]`,
+      )!;
+    const sendBtn = (reqId = "shared-req") =>
+      noticeFor(reqId).querySelector<HTMLButtonElement>(
+        '[data-testid="question-clarification-send-btn"]',
+      )!;
+    const statusEl = (reqId = "shared-req") =>
+      noticeFor(reqId).querySelector<HTMLElement>(
+        '[data-testid="question-clarification-status"]',
+      );
+    const toggleClarification = (reqId: string) =>
+      noticeFor(reqId)
+        .querySelector<HTMLButtonElement>('[data-testid="question-clarification-toggle-btn"]')!
+        .click();
+    const setClarifyText = (value: string, reqId = "shared-req") => {
+      const input = noticeFor(reqId).querySelector<HTMLTextAreaElement>(
+        '[data-testid="question-clarification-input"]',
+      )!;
+      input.value = value;
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    };
+    const pushTurn = (turnId: string) => {
+      stores.session.events = [
+        ...stores.session.events,
+        makeTurnStarted(++eventSeq, turnId),
+      ];
+    };
+
+    try {
+      await flushAll();
+
+      // 1. waiting_input with confirmed turn-1 routes through guarded steer, settles neutrally, and unlocks explicitly
+      toggleClarification("shared-req");
+      toggleClarification("other-req");
+      await flushAll();
+
+      setClarifyText("Уточнение в turn-1");
+      await flushAll();
+      expect(
+        noticeFor().querySelector('[data-testid="question-clarification-target"]'),
+      ).toBeNull();
+      expect(sendBtn().textContent).toContain("Уточнить текущий ход");
+      sendBtn().click();
+      await flushAll();
+
+      expect(steerSession).toHaveBeenCalledTimes(1);
+      expect(steerSession.mock.calls[0][3]).toEqual({
+        expectedTurnId: "turn-1",
+        text: "Уточнение в turn-1",
+      });
+      expect(submitInput).not.toHaveBeenCalled();
+      expect(stores.composer.getDraft("node-local", "sess-1").text).toBe(
+        "Main draft preserved",
+      );
+      expect(statusEl("other-req")).toBeNull();
+      expect(statusEl()?.getAttribute("role")).toBe("status");
+      expect(statusEl()?.dataset.outcome).toBe("accepted");
+      expect(statusEl()?.className).not.toContain("text-status-online");
+      expect(sendBtn().disabled).toBe(true);
+
+      noticeFor()
+        .querySelector<HTMLButtonElement>(
+          '[data-testid="question-clarification-prepare-new-btn"]',
+        )!
+        .click();
+      await flushAll();
+      expect(sendBtn().disabled).toBe(false);
+      expect(
+        noticeFor().querySelector('[data-testid="question-clarification-duplicate-guard"]'),
+      ).toBeNull();
+
+      // 2. Stale pointerdown / held Space across turn changes and repeat Enter are blocked
+      setClarifyText("Для проверки жестов");
+      await flushAll();
+
+      const btn = sendBtn();
+      btn.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true, button: 0 }));
+      pushTurn("turn-2");
+      await flushAll();
+      btn.dispatchEvent(new MouseEvent("click", { bubbles: true, detail: 1 }));
+      await flushAll();
+      expect(steerSession).toHaveBeenCalledTimes(1);
+
+      btn.dispatchEvent(
+        new KeyboardEvent("keydown", { key: " ", bubbles: true, cancelable: true }),
+      );
+      pushTurn("turn-3");
+      await flushAll();
+      window.dispatchEvent(new KeyboardEvent("keyup", { key: " ", bubbles: true }));
+      btn.dispatchEvent(new MouseEvent("click", { bubbles: true, detail: 0 }));
+      await flushAll();
+      expect(steerSession).toHaveBeenCalledTimes(1);
+
+      const repeatEv = new KeyboardEvent("keydown", {
+        key: "Enter",
+        repeat: true,
+        bubbles: true,
+        cancelable: true,
+      });
+      btn.dispatchEvent(repeatEv);
+      expect(repeatEv.defaultPrevented).toBe(true);
+
+      // 3. Fresh click sends to turn-3; owner_uncertain alerts inline and routes recovery only to shared composer alert
+      sendBtn().click();
+      await flushAll();
+      expect(steerSession).toHaveBeenCalledTimes(2);
+      expect(steerSession.mock.calls[1][3]).toEqual({
+        expectedTurnId: "turn-3",
+        text: "Для проверки жестов",
+      });
+      expect(statusEl()?.getAttribute("role")).toBe("alert");
+      expect(statusEl()?.dataset.outcome).toBe("owner_uncertain");
+      expect(
+        noticeFor().querySelector('[data-testid="question-clarification-retry-btn"]'),
+      ).toBeNull();
+      expect(
+        noticeFor().querySelector('[data-testid="question-clarification-reconcile-btn"]'),
+      ).toBeNull();
+      expect(
+        noticeFor().querySelector('[data-testid="question-clarification-discard-btn"]'),
+      ).toBeNull();
+
+      const sharedAlert = host.querySelector<HTMLElement>(
+        '[data-testid="session-submission-alert"]',
+      )!;
+      expect(
+        sharedAlert.querySelector('[data-testid="pending-input-reconcile-btn"]'),
+      ).not.toBeNull();
+      Array.from(sharedAlert.querySelectorAll("button"))
+        .find((b) => b.textContent?.trim() === "Скрыть")!
+        .click();
+      await flushAll();
+
+      // 4. Node without supportsGuardedDelivery switches target to explicit queue and still guards turn changes
+      stores.shell.nodes["node-local"] = {
+        ...stores.shell.nodes["node-local"],
+        supportsGuardedDelivery: false,
+      };
+      stores.session.session = makeSession({ id: "sess-1", status: "running" });
+      await flushAll();
+      expect(
+        noticeFor().querySelector<HTMLElement>(
+          '[data-testid="question-clarification-target"]',
+        )?.dataset.clarificationMode,
+      ).toBe("queue");
+      expect(sendBtn().textContent).toContain("Уточнение в очередь");
+
+      const queueBtn = sendBtn();
+      queueBtn.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true, button: 0 }));
+      pushTurn("turn-4");
+      await flushAll();
+      queueBtn.dispatchEvent(new MouseEvent("click", { bubbles: true, detail: 1 }));
+      await flushAll();
+      expect(submitInput).not.toHaveBeenCalled();
+
+      sendBtn().click();
+      await flushAll();
+      expect(submitInput).toHaveBeenNthCalledWith(
+        1,
+        "node-local",
+        "sess-1",
+        expect.any(String),
+        { mode: "queue", text: "Для проверки жестов" },
+      );
+
+      // 5. Transition to idle switches target to a normal new turn with honest label and send payload
+      stores.session.session = makeSession({ id: "sess-1", status: "idle" });
+      setClarifyText("Новый ход после idle");
+      await flushAll();
+      expect(
+        noticeFor().querySelector('[data-testid="question-clarification-target"]'),
+      ).toBeNull();
+      expect(sendBtn().textContent).toContain("Отправить новым ходом");
+      sendBtn().click();
+      await flushAll();
+      expect(submitInput).toHaveBeenNthCalledWith(
+        2,
+        "node-local",
+        "sess-1",
+        expect.any(String),
+        { mode: "send", text: "Новый ход после idle" },
+      );
+      expect(statusEl()?.getAttribute("role")).toBe("status");
+      expect(statusEl()?.dataset.outcome).toBe("accepted");
+      expect(statusEl()?.className).not.toContain("text-status-online");
     } finally {
       unmount(component);
     }

@@ -33,12 +33,17 @@ import type { KeyValueStorage } from "../lib/firstSendRecoveryStorage.js";
 import { SessionCommandRecoveryLedger } from "../lib/sessionCommandRecoveryLedger.svelte.js";
 import type { SessionCommandRecoveryStatus } from "../lib/sessionCommandRecoveryStorage.js";
 import { sessionAddressKey } from "../lib/sessionList.js";
+import type {
+  ClarificationResult,
+  PendingSubmission,
+} from "../lib/sessionSubmission.js";
 import { uuidv7 } from "../lib/uuidv7.js";
 
 export {
   isDialogOperationInFlightOrSettled,
   makeDialogKey,
   type ClarificationDraft,
+  type ClarificationResult,
   type DialogEditDraft,
   type DialogOperation,
   type FrozenDialogAttempt,
@@ -257,16 +262,27 @@ export class DialogStore {
     this.drafts.setClarificationText(makeDialogKey(nodeId, sessionId, requestId), text);
   }
 
-  markClarificationSent(
+  unlockClarificationResend(
     nodeId: string,
     sessionId: string,
     requestId: string,
-    sentText: string,
   ): void {
-    this.drafts.markClarificationSent(
+    this.drafts.unlockClarificationResend(
       makeDialogKey(nodeId, sessionId, requestId),
-      sentText,
     );
+  }
+
+  recordClarificationResult(
+    submission: PendingSubmission,
+    result: ClarificationResult,
+  ): void {
+    if (!submission.dialogRequestId) return;
+    const key = makeDialogKey(
+      submission.nodeId,
+      submission.sessionId,
+      submission.dialogRequestId,
+    );
+    this.drafts.recordClarificationResult(key, submission, result);
   }
 
   isDeferred(nodeId: string, sessionId: string): boolean {

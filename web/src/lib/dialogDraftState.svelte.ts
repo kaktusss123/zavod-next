@@ -13,11 +13,16 @@ import {
   type UserInputQuestion,
 } from "./dialogs.js";
 import { sessionAddressKey } from "./sessionList.js";
+import type {
+  ClarificationResult,
+  PendingSubmission,
+} from "./sessionSubmission.js";
 
 export interface ClarificationDraft {
   readonly open: boolean;
   readonly text: string;
-  readonly sentText: string | null;
+  readonly lastResult: ClarificationResult | null;
+  readonly resendLocked: boolean;
 }
 
 export interface SessionDialogUiState {
@@ -29,7 +34,8 @@ const EMPTY_EDIT: DialogEditDraft = Object.freeze({});
 const EMPTY_CLARIFICATION: ClarificationDraft = Object.freeze({
   open: false,
   text: "",
-  sentText: null,
+  lastResult: null,
+  resendLocked: false,
 });
 const EMPTY_SESSION_UI: SessionDialogUiState = Object.freeze({
   deferred: false,
@@ -135,32 +141,64 @@ export class DialogDraftState {
 
   setClarificationText(key: string, text: string): void {
     const current = this.clarifications[key] ?? EMPTY_CLARIFICATION;
+    if (text === current.text && Object.hasOwn(this.clarifications, key)) return;
+    const keepResult =
+      current.lastResult?.kind === "accepted" ||
+      current.lastResult?.kind === "queued";
     this.clarifications = {
       ...this.clarifications,
       [key]: {
         ...current,
         text,
-        sentText: current.sentText === text ? current.sentText : null,
+        lastResult: keepResult ? current.lastResult : null,
+        resendLocked: text === current.text ? current.resendLocked : false,
       },
     };
   }
 
-  markClarificationSent(key: string, sentText: string): void {
-    const current = this.clarifications[key] ?? EMPTY_CLARIFICATION;
-    // Never overwrite newer text the user typed while waiting.
-    this.clarifications = { ...this.clarifications, [key]: { ...current, sentText } };
+  unlockClarificationResend(key: string): void {
+    const current = this.clarifications[key];
+    if (!current || !current.resendLocked) return;
+    this.clarifications = {
+      ...this.clarifications,
+      [key]: {
+        ...current,
+        resendLocked: false,
+      },
+    };
+  }
+
+  recordClarificationResult(
+    key: string,
+    submission: PendingSubmission,
+    result: ClarificationResult,
+  ): void {
+    const current = this.clarifications[key];
+    // Never resurrect a deleted or unopened clarification draft on a late response.
+    if (!current) return;
+    const acceptedOrQueued =
+      result.kind === "accepted" || result.kind === "queued";
+    this.clarifications = {
+      ...this.clarifications,
+      [key]: {
+        ...current,
+        lastResult: result,
+        resendLocked: acceptedOrQueued && current.text === submission.text,
+      },
+    };
   }
 
   seedClarificationText(key: string, text: string | null): void {
     if (!text) return;
     const existing = this.clarifications[key];
-    if (existing?.text) return;
+    if (existing?.text || existing?.lastResult) return;
     this.clarifications = {
       ...this.clarifications,
       [key]: {
         open: existing?.open ?? false,
         text,
-        sentText: existing?.sentText ?? null,
+        lastResult: null,
+        resendLocked: false,
       },
     };
   }

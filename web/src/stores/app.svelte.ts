@@ -82,6 +82,9 @@ export function createAppStores(options?: {
   const composer = new ComposerStore(api, undefined, {
     ledger: commandRecovery,
     getRestartEpoch,
+    onClarificationSettled: (submission, result) => {
+      dialogs.recordClarificationResult(submission, result);
+    },
   });
   const inspector = new InspectorStore(session, api);
   const shell = new ShellStore(ws, api, (nodeId, removedIds) => {

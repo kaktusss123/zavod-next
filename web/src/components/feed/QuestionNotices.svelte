@@ -8,7 +8,7 @@
     extractDialogPrompt,
     isUserInputSecretBlocked,
   } from "../../lib/dialogs.js";
-  import type { InputMode } from "../../lib/sessionSubmission.js";
+  import type { ClarificationTarget } from "../../lib/steerTarget.js";
   import type { ComposerStore } from "../../stores/composer.svelte.js";
   import type {
     DialogOperation,
@@ -16,6 +16,7 @@
   } from "../../stores/dialogs.svelte.js";
   import Button from "../ui/Button.svelte";
   import Icon from "../ui/Icon.svelte";
+  import QuestionClarificationForm from "./QuestionClarificationForm.svelte";
 
   export interface QuestionNoticeItem {
     readonly dialog: Dialog;
@@ -42,8 +43,7 @@
     composer: ComposerStore;
     canWrite: boolean;
     resyncing?: boolean;
-    clarificationMode: InputMode;
-    clarificationExpectedTurnId?: string;
+    clarificationTarget?: ClarificationTarget;
     isPhone?: boolean;
     onReconcileSession?: () => void;
     noticesEl?: HTMLElement | null;
@@ -58,8 +58,7 @@
     composer,
     canWrite,
     resyncing = false,
-    clarificationMode,
-    clarificationExpectedTurnId,
+    clarificationTarget = { kind: "send" },
     isPhone = false,
     onReconcileSession,
     noticesEl = $bindable<HTMLElement | null>(null),
@@ -78,7 +77,6 @@
       ? "h-11 w-11 min-h-[44px] min-w-[44px]"
       : "[@media(pointer:coarse)]:h-11 [@media(pointer:coarse)]:w-11 [@media(pointer:coarse)]:min-h-[44px] [@media(pointer:coarse)]:min-w-[44px]",
   );
-  const sessionDraft = $derived(composer.getDraft(nodeId, sessionId));
 
   onDestroy(() => {
     for (const timer of Object.values(timers)) {
@@ -111,37 +109,6 @@
       copiedByKey = next;
       delete timers[key];
     }, 2000);
-  }
-
-  async function sendClarification(reqId: string, text: string): Promise<void> {
-    if (!text.trim()) return;
-    const res = await composer.submitClarification(nodeId, sessionId, text, {
-      mode: clarificationMode,
-      expectedTurnId: clarificationExpectedTurnId,
-      dialogRequestId: reqId,
-    });
-    if (
-      res &&
-      res.accepted &&
-      res.deliveryState !== "not_sent" &&
-      res.deliveryState !== "uncertain"
-    ) {
-      dialogStore.markClarificationSent(nodeId, sessionId, reqId, text);
-    }
-  }
-
-  async function retryClarification(reqId: string): Promise<void> {
-    const pending = composer.getDraft(nodeId, sessionId).pendingSubmission;
-    if (!pending || pending.dialogRequestId !== reqId) return;
-    const res = await composer.retryInput(nodeId, sessionId);
-    if (
-      res &&
-      res.accepted &&
-      res.deliveryState !== "not_sent" &&
-      res.deliveryState !== "uncertain"
-    ) {
-      dialogStore.markClarificationSent(nodeId, sessionId, reqId, pending.text);
-    }
   }
 </script>
 
@@ -320,24 +287,6 @@
           {@const clar = dialogStore.getClarification(nodeId, sessionId, reqId)}
           {@const preservedText =
             op?.kind === "owner_uncertain" ? op.preservedText : null}
-          {@const pendingForThis =
-            sessionDraft.pendingSubmission?.dialogRequestId === reqId
-              ? sessionDraft.pendingSubmission
-              : null}
-          {@const canRetryClarification =
-            Boolean(
-              pendingForThis &&
-                !sessionDraft.submitting &&
-                !sessionDraft.ownerUncertain &&
-                (sessionDraft.outcomeUncertain ||
-                  sessionDraft.errorCode === "node_offline"),
-            )}
-          {@const blockedByOtherSubmission = Boolean(
-            sessionDraft.submitting ||
-              (sessionDraft.pendingSubmission &&
-                !pendingForThis &&
-                (sessionDraft.outcomeUncertain || sessionDraft.ownerUncertain)),
-          )}
           <div
             role="alert"
             data-testid="question-owner-uncertain"
@@ -404,69 +353,19 @@
             </div>
 
             {#if !isSecret && clar.open}
-              <div class="space-y-1.5 border-t border-status-uncertain/25 pt-2 pl-5">
-                <label
-                  for={`q-clarify-${reqId}`}
-                  class="block text-[11px] font-medium text-text-primary"
-                >
-                  Отдельное уточнение (не меняет основной черновик и вложения)
-                </label>
-                <textarea
-                  id={`q-clarify-${reqId}`}
-                  rows="2"
-                  data-testid="question-clarification-input"
-                  aria-label="Уточнение по вопросу"
-                  value={clar.text}
-                  disabled={!canWrite || (sessionDraft.submitting && Boolean(pendingForThis))}
-                  oninput={(e) =>
-                    dialogStore.setClarificationText(
-                      nodeId,
-                      sessionId,
-                      reqId,
-                      e.currentTarget.value,
-                    )}
-                  placeholder="Напишите уточнение для исполнителя…"
-                  class="w-full resize-none rounded-lg border border-border-default bg-bg-field px-2.5 py-1.5 text-xs text-text-primary placeholder:text-text-secondary/80 focus:border-focus-ring focus:outline-none focus-visible:outline-2 focus-visible:outline-focus-ring"
-                ></textarea>
-                {#if pendingForThis && sessionDraft.error}
-                  <p class="text-[11px] text-status-danger">
-                    {sessionDraft.error}
-                  </p>
-                {/if}
-                {#if clar.sentText !== null && clar.sentText === clar.text}
-                  <p role="status" class="text-[11px] text-status-online">
-                    Уточнение отправлено.
-                  </p>
-                {/if}
-                <div class="flex flex-wrap items-center gap-1.5">
-                  {#if canRetryClarification}
-                    <Button
-                      variant="warning"
-                      size="xs"
-                      data-testid="question-clarification-retry-btn"
-                      class={touchBtnClass}
-                      disabled={!canWrite || sessionDraft.submitting}
-                      onclick={() => void retryClarification(reqId)}
-                    >
-                      <Icon name="rotate-ccw" size={12} />
-                      Повторить уточнение (тот же ключ)
-                    </Button>
-                  {/if}
-                  <Button
-                    variant="secondary"
-                    size="xs"
-                    data-testid="question-clarification-send-btn"
-                    class={touchBtnClass}
-                    disabled={!canWrite ||
-                      blockedByOtherSubmission ||
-                      canRetryClarification ||
-                      !clar.text.trim()}
-                    onclick={() => void sendClarification(reqId, clar.text)}
-                  >
-                    Отправить уточнение
-                  </Button>
-                </div>
-              </div>
+              <QuestionClarificationForm
+                {nodeId}
+                {sessionId}
+                requestId={reqId}
+                text={clar.text}
+                lastResult={clar.lastResult}
+                resendLocked={clar.resendLocked}
+                {dialogStore}
+                {composer}
+                {canWrite}
+                {clarificationTarget}
+                {touchBtnClass}
+              />
             {/if}
           </div>
         {:else if item.kind === "closed_unaccepted" && op?.kind === "closed"}

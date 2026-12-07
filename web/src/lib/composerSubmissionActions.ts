@@ -20,6 +20,7 @@ import {
   dispatchSessionSubmission,
   normalizeSubmissionError,
   shouldClearDraftAfterConfirm,
+  type ClarificationResult,
   type PendingSubmission,
 } from "./sessionSubmission.js";
 import {
@@ -77,6 +78,10 @@ export interface ComposerSubmissionHost {
   writeDraft(key: string, next: SessionDraft): void;
   getGeneration(key: string): number;
   getRestartEpoch?(nodeId: string, sessionId: string): number;
+  onClarificationSettled?(
+    submission: PendingSubmission,
+    result: ClarificationResult,
+  ): void;
 }
 
 function persistSubmission(
@@ -120,6 +125,15 @@ function readMatchingPending(
   return latest;
 }
 
+function notifyClarificationSettled(
+  host: ComposerSubmissionHost,
+  submission: PendingSubmission,
+  result: ClarificationResult,
+): void {
+  if (!submission.dialogRequestId) return;
+  host.onClarificationSettled?.(submission, result);
+}
+
 function clearConfirmedSubmission(
   host: ComposerSubmissionHost,
   key: string,
@@ -140,6 +154,13 @@ function clearConfirmedSubmission(
     text: shouldClearDraft ? "" : draft.text,
     uploads: shouldClearDraft ? [] : draft.uploads,
   });
+  notifyClarificationSettled(
+    host,
+    submission,
+    submission.mode === "queue"
+      ? { kind: "queued", mode: "queue" }
+      : { kind: "accepted", mode: submission.mode },
+  );
 }
 
 export function reconcilePendingDraftWithHistory(
@@ -202,6 +223,11 @@ export async function executeSessionSubmission(
         ...IDLE_SUBMISSION_FIELDS,
         error: outcome.message,
         notSent: true,
+      });
+      notifyClarificationSettled(host, submission, {
+        kind: "not_sent",
+        mode: submission.mode,
+        message: outcome.message,
       });
       return res;
     }
@@ -266,17 +292,24 @@ export async function executeSessionSubmission(
       });
       return null;
     }
+    const keepPending = outcomeUncertain || parsed.code === "node_offline";
     host.writeDraft(key, {
       ...latest,
       ...IDLE_SUBMISSION_FIELDS,
-      pendingSubmission:
-        outcomeUncertain || parsed.code === "node_offline" ? submission : null,
+      pendingSubmission: keepPending ? submission : null,
       deliveryAttemptId: latest.deliveryAttemptId,
       error: parsed.message,
       errorCode: parsed.code,
       outcomeUncertain,
       restartRequired: Boolean(parsed.restartRequired),
     });
+    if (!keepPending) {
+      notifyClarificationSettled(host, submission, {
+        kind: "rejected",
+        mode: submission.mode,
+        message: parsed.message,
+      });
+    }
     return null;
   }
 }
@@ -353,6 +386,11 @@ export async function reconcileLivePendingSubmission(
       ...IDLE_SUBMISSION_FIELDS,
       error: classified.message,
       notSent: true,
+    });
+    notifyClarificationSettled(host, pending, {
+      kind: "not_sent",
+      mode: pending.mode,
+      message: classified.message,
     });
     return;
   }

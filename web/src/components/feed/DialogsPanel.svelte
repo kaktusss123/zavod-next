@@ -29,7 +29,7 @@
   } from "../../lib/dialogs.js";
   import { inspectMCPElicitation } from "../../lib/mcp-elicitation.js";
   import { restoreFocusWithoutTooltip } from "../../lib/focus.js";
-  import type { InputMode } from "../../lib/sessionSubmission.js";
+  import type { ClarificationTarget } from "../../lib/steerTarget.js";
   import { formatJsonSafe } from "../../lib/xray.js";
   import type { ComposerStore } from "../../stores/composer.svelte.js";
   import type { DialogStore } from "../../stores/dialogs.svelte.js";
@@ -53,8 +53,7 @@
     nodeOnline: boolean;
     writeDisabledReason?: string | null;
     resyncing?: boolean;
-    clarificationMode?: InputMode;
-    clarificationExpectedTurnId?: string;
+    clarificationTarget?: ClarificationTarget;
     isPhone?: boolean;
     onReconcileSession?: () => void;
   }
@@ -69,8 +68,7 @@
     nodeOnline,
     writeDisabledReason = null,
     resyncing = false,
-    clarificationMode = "send",
-    clarificationExpectedTurnId,
+    clarificationTarget = { kind: "send" },
     isPhone = false,
     onReconcileSession,
   }: Props = $props();
@@ -272,8 +270,7 @@
   {composer}
   canWrite={nodeOnline}
   {resyncing}
-  {clarificationMode}
-  {clarificationExpectedTurnId}
+  {clarificationTarget}
   {isPhone}
   {onReconcileSession}
 />

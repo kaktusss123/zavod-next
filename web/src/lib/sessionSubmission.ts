@@ -12,6 +12,15 @@ import {
 
 export type InputMode = Schemas["InputMode"];
 
+export type ClarificationResult =
+  | { readonly kind: "queued"; readonly mode: "queue" }
+  | { readonly kind: "accepted"; readonly mode: "steer" | "send" }
+  | {
+      readonly kind: "not_sent" | "rejected";
+      readonly mode: InputMode;
+      readonly message: string;
+    };
+
 export const CONTINUE_MESSAGE_TEXT = "Продолжай";
 
 /**

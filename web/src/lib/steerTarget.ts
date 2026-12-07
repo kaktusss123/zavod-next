@@ -27,13 +27,20 @@ export type SteerAvailability =
 
 export interface ResolveSteerAvailabilityInput {
   readonly session: Pick<Session, "id" | "status"> | null;
-  readonly streams: readonly Stream[];
-  readonly events: readonly StreamEvent[];
   readonly node: Pick<NodeInfo, "supportsGuardedDelivery"> | null | undefined;
   readonly capabilities: Pick<Capabilities, "supportsSteer"> | undefined;
   readonly restarting?: boolean;
-  readonly activeRootTurnId?: string | null;
+  readonly activeRootTurnId: string | null;
 }
+
+export type ClarificationTarget =
+  | { readonly kind: "steer"; readonly expectedTurnId: string }
+  | {
+      readonly kind: "queue_only";
+      readonly reason: string;
+      readonly activeTurnId?: string | null;
+    }
+  | { readonly kind: "send" };
 
 const TERMINAL_TURN_STATUSES: ReadonlySet<string> = new Set([
   "completed",
@@ -228,7 +235,8 @@ export function hasConfirmedStop(
 }
 
 /**
- * Reusable guarded-steer availability resolver shared by Composer and Queue promotion.
+ * Reusable guarded-steer availability resolver shared by Composer, Queue
+ * promotion, and closed-question clarification delivery.
  */
 export function resolveSteerAvailability(
   input: ResolveSteerAvailabilityInput,
@@ -262,15 +270,7 @@ export function resolveSteerAvailability(
     };
   }
 
-  const expectedTurnId =
-    input.activeRootTurnId !== undefined
-      ? input.activeRootTurnId
-      : resolveActiveRootTurnId(
-          input.session,
-          input.streams,
-          input.events,
-          input.restarting,
-        );
+  const expectedTurnId = input.activeRootTurnId?.trim();
   if (!expectedTurnId) {
     return {
       ok: false,
@@ -280,4 +280,31 @@ export function resolveSteerAvailability(
   }
 
   return { ok: true, expectedTurnId };
+}
+
+/**
+ * Resolves the explicit delivery target for a separate clarification on an
+ * uncertain/closed question without silently substituting queue for steer.
+ */
+export function resolveClarificationTarget(
+  input: ResolveSteerAvailabilityInput,
+): ClarificationTarget {
+  const { session, restarting } = input;
+  const isBusy =
+    session !== null &&
+    (Boolean(restarting) ||
+      session.status === "running" ||
+      session.status === "stopping" ||
+      session.status === "waiting_input");
+  if (!isBusy) {
+    return { kind: "send" };
+  }
+  const steer = resolveSteerAvailability(input);
+  if (steer.ok) {
+    return { kind: "steer", expectedTurnId: steer.expectedTurnId };
+  }
+  const activeTurnId = input.activeRootTurnId?.trim() || null;
+  return activeTurnId
+    ? { kind: "queue_only", reason: steer.reason, activeTurnId }
+    : { kind: "queue_only", reason: steer.reason };
 }
