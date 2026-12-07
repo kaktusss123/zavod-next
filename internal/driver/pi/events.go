@@ -320,6 +320,8 @@ func (s *Session) finishTurn(turn *activeTurn, result turnResult) {
 	turn.settling = true
 	s.turn = nil
 	cancelWriters(turn)
+	turn.writes = nil
+	turn.steers = nil
 	dialogs := s.takeDialogsLocked()
 	s.mu.Unlock()
 
@@ -327,6 +329,9 @@ func (s *Session) finishTurn(turn *activeTurn, result turnResult) {
 }
 
 func (s *Session) emitTurnFinish(turn *activeTurn, result turnResult, dialogs []*pendingDialog) {
+	if s.rpc != nil {
+		s.rpc.onTurnEnded(turn)
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), eventTimeout)
 	defer cancel()
 	s.cancelDialogs(ctx, dialogs)
@@ -334,6 +339,11 @@ func (s *Session) emitTurnFinish(turn *activeTurn, result turnResult, dialogs []
 	s.endText(turn, "")
 	payload := result.payload()
 	payload.Usage = turn.usage
+	turn.usage = nil
+	turn.result = turnResult{}
+	turn.attempt = turnResult{}
+	turn.message = messageState{}
+	turn.tools = nil
 	s.emit(turn.id, domain.StreamEventKindTurn, payload)
 }
 

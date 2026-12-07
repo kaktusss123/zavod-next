@@ -385,7 +385,15 @@ func runFakeCodexDeliveryServer(scenario string) {
 					}
 					return
 
+				case "late_steer_active_ack":
+					if markerPath != "" {
+						_ = os.WriteFile(markerPath, []byte("received"), 0o600)
+					}
+					waitForRelease()
+					writeFrame(map[string]any{"id": req.ID, "result": map[string]any{"turnId": p.ExpectedTurnID}})
+
 				case "late_steer_never_responds":
+					writeFakeTurnNotification(writeFrame, "turn/completed", threadID, p.ExpectedTurnID, "completed")
 					if markerPath != "" {
 						_ = os.WriteFile(markerPath, []byte("received"), 0o600)
 					}

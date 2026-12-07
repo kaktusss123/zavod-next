@@ -373,10 +373,15 @@ func (p *PendingCall) Wait(ctx context.Context) CallResult {
 // WaitOrObserve receives the correlated response until ctx is done.
 // If ctx ends before a response arrives and onLate is non-nil with a positive
 // lateTimeout, WaitOrObserve hands the single pending observation to one background
-// goroutine bounded by lateTimeout (or transport exit), returns ctx.Err(), and
-// reports observing=true. On the normal path no goroutine is started and
-// observing is false.
-func (p *PendingCall) WaitOrObserve(ctx context.Context, lateTimeout time.Duration, onLate func(CallResult)) (CallResult, bool) {
+// goroutine that waits while afterDone is open (when non-nil) and then for up to
+// lateTimeout (or transport exit), returns ctx.Err(), and reports observing=true.
+// On the normal path no goroutine is started and observing is false.
+func (p *PendingCall) WaitOrObserve(
+	ctx context.Context,
+	afterDone <-chan struct{},
+	lateTimeout time.Duration,
+	onLate func(CallResult),
+) (CallResult, bool) {
 	if onLate == nil || lateTimeout <= 0 {
 		return p.Wait(ctx), false
 	}
@@ -390,11 +395,20 @@ func (p *PendingCall) WaitOrObserve(ctx context.Context, lateTimeout time.Durati
 		return resp.callResult(), false
 	default:
 	}
-	go p.observeLate(lateTimeout, onLate)
+	go p.observeLate(afterDone, lateTimeout, onLate)
 	return CallResult{Written: true, Err: ctx.Err()}, true
 }
 
-func (p *PendingCall) observeLate(timeout time.Duration, onLate func(CallResult)) {
+func (p *PendingCall) observeLate(afterDone <-chan struct{}, timeout time.Duration, onLate func(CallResult)) {
+	if afterDone != nil {
+		select {
+		case resp := <-p.response:
+			onLate(resp.callResult())
+			return
+		case <-afterDone:
+		}
+	}
+
 	timer := time.NewTimer(timeout)
 	defer timer.Stop()
 

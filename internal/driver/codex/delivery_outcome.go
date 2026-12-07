@@ -42,6 +42,7 @@ func (t *deliveryTracker) finish() {
 
 func (t *deliveryTracker) waitAndResolve(
 	ctx context.Context,
+	turnDone <-chan struct{},
 	pending *transport.PendingCall,
 	resolve func(res transport.CallResult, late bool) domain.DeliveryOutcome,
 ) domain.DeliveryOutcome {
@@ -49,7 +50,7 @@ func (t *deliveryTracker) waitAndResolve(
 		return resolve(pending.Wait(ctx), false)
 	}
 	sess := t.session
-	res, observing := pending.WaitOrObserve(ctx, sess.lateResponseTimeout(), func(late transport.CallResult) {
+	res, observing := pending.WaitOrObserve(ctx, turnDone, sess.lateResponseTimeout(), func(late transport.CallResult) {
 		defer sess.outcomeWG.Done()
 		_ = resolve(late, true)
 	})

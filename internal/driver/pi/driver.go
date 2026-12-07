@@ -88,6 +88,9 @@ func (d *Driver) Start(ctx context.Context, spec domain.LaunchSpec, onSpawned fu
 	initCtx, cancel := context.WithTimeout(ctx, d.cfg.InitTimeout)
 	defer cancel()
 	s.rpc, err = startRPC(initCtx, cfg, s.handleEvent)
+	if s.rpc != nil && d.cfg.LateResponseTimeout > 0 {
+		s.rpc.lateTimeout = d.cfg.LateResponseTimeout
+	}
 	close(s.ready)
 	if err != nil {
 		if s.rpc != nil {

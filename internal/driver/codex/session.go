@@ -39,6 +39,7 @@ type childTurnError struct {
 type turnBinding struct {
 	localTurnID string
 	nativeID    string
+	done        chan struct{}
 }
 
 // Session implements domain.DriverSession backed by a Codex app-server stdio process.
@@ -200,7 +201,7 @@ func (s *Session) SendInput(ctx context.Context, input domain.TurnInput, guard d
 		binding:   binding,
 		attemptID: guard.DeliveryAttemptID,
 	}
-	return tracker.waitAndResolve(ctx, pending, func(res transport.CallResult, late bool) domain.DeliveryOutcome {
+	return tracker.waitAndResolve(ctx, binding.done, pending, func(res transport.CallResult, late bool) domain.DeliveryOutcome {
 		return s.resolveStartCall(target, res, late)
 	})
 }
@@ -218,12 +219,14 @@ func (s *Session) Steer(ctx context.Context, input domain.TurnInput, guard domai
 
 	s.turnMu.Lock()
 	var expectedTurnID, canonicalTurnID string
+	var turnDone <-chan struct{}
 	if s.activeTurn != nil {
 		expectedTurnID = s.activeTurn.nativeID
 		canonicalTurnID = s.activeTurn.localTurnID
 		if canonicalTurnID == "" {
 			canonicalTurnID = expectedTurnID
 		}
+		turnDone = s.activeTurn.done
 	}
 	s.turnMu.Unlock()
 	if expectedTurnID == "" {
@@ -285,7 +288,7 @@ func (s *Session) Steer(ctx context.Context, input domain.TurnInput, guard domai
 		canonicalTurnID: canonicalTurnID,
 		attemptID:       guard.DeliveryAttemptID,
 	}
-	return tracker.waitAndResolve(ctx, pending, func(res transport.CallResult, _ bool) domain.DeliveryOutcome {
+	return tracker.waitAndResolve(ctx, turnDone, pending, func(res transport.CallResult, _ bool) domain.DeliveryOutcome {
 		return s.resolveSteerCall(target, res)
 	})
 }
@@ -472,7 +475,7 @@ func (s *Session) beginTurnLaunch(localTurnID string) (*turnBinding, deliveryTra
 	if s.activeTurn != nil {
 		return nil, deliveryTracker{}, domain.ErrConflict
 	}
-	binding := &turnBinding{localTurnID: localTurnID}
+	binding := &turnBinding{localTurnID: localTurnID, done: make(chan struct{})}
 	s.activeTurn = binding
 	s.activeTurnError = nil
 	s.interruptSent = false
@@ -556,6 +559,9 @@ func (s *Session) onRootTurnCompleted(turnID string) (*turnErrorWire, bool) {
 }
 
 func (s *Session) clearTurnLocked() {
+	if s.activeTurn != nil && s.activeTurn.done != nil {
+		close(s.activeTurn.done)
+	}
 	s.activeTurn = nil
 	s.activeTurnError = nil
 	s.interruptSent = false

@@ -133,6 +133,8 @@ func (s *Session) beginTurnFinish(turn *activeTurn, result turnResult) {
 	if !turn.hasPossibleSteerLocked() {
 		s.turn = nil
 		cancelWriters(turn)
+		turn.writes = nil
+		turn.steers = nil
 		dialogs := s.takeDialogsLocked()
 		s.mu.Unlock()
 		s.emitTurnFinish(turn, result, dialogs)
@@ -181,7 +183,7 @@ func (s *Session) settleTurn(turn *activeTurn, result turnResult) {
 	}
 
 	checkCtx, cancelCheck := context.WithTimeout(s.settleCtx, s.cfg.InterruptTimeout)
-	res := s.rpc.call(checkCtx, checkCtx, "get_state", nil, domain.DeliveryGuard{}, nil)
+	res := s.rpc.call(checkCtx, checkCtx, "get_state", nil, domain.DeliveryGuard{}, nil, nil)
 	cancelCheck()
 
 	pendingCount, err := 0, res.err

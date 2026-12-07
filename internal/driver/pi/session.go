@@ -29,6 +29,9 @@ type activeTurn struct {
 	writes     map[*turnWrite]struct{}
 	steers     []*steerAttempt
 
+	// obsEnded is owned exclusively by rpc.mu.
+	obsEnded bool
+
 	// Only the stdout reader updates observations until settling starts.
 	// onExit runs after the stdout reader drains.
 	usage   *domain.TokenUsage
@@ -234,7 +237,7 @@ func (s *Session) send(ctx context.Context, turn *activeTurn, command string, pa
 			s.handleSteerReply(steer, reply)
 		}
 	}
-	res := s.rpc.call(ctx, writeCtx, command, params, guard, onReply)
+	res := s.rpc.call(ctx, writeCtx, command, params, guard, turn, onReply)
 	outcome := deliveryOutcome(res.written, res.err)
 	if !res.written && rejection.Err != nil {
 		outcome = rejection
@@ -282,7 +285,7 @@ func (s *Session) StopTurn(ctx context.Context) error {
 		}
 		return nil
 	}}
-	res := s.rpc.call(ctx, ctx, "abort", nil, guard, nil)
+	res := s.rpc.call(ctx, ctx, "abort", nil, guard, nil, nil)
 	if errors.Is(res.err, errTurnSettled) {
 		return nil
 	}
@@ -369,6 +372,9 @@ func (s *Session) onExit(err error) {
 		ctx, cancel := context.WithTimeout(context.Background(), eventTimeout)
 		s.cancelDialogs(ctx, dialogs)
 		cancel()
+	}
+	if s.rpc != nil {
+		s.rpc.close()
 	}
 	s.closeCancel()
 	if s.sink != nil {

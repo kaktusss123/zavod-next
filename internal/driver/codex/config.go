@@ -51,7 +51,7 @@ type Config struct {
 	InterruptTimeout time.Duration
 
 	// LateResponseTimeout bounds background observation of a fully written turn/start
-	// or turn/steer RPC after the caller's context ends (defaults to 5m).
+	// or turn/steer RPC after its turn ends and the caller's context has ended (defaults to 5m).
 	LateResponseTimeout time.Duration
 
 	// ClientName, ClientTitle, and ClientVersion identify the client in initialize.

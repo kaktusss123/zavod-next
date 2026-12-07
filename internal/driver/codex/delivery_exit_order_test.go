@@ -362,15 +362,23 @@ func TestCodexSilentExitWithoutResponseCompletesPromptly(t *testing.T) {
 }
 
 func TestCodexOutcomeTrackingReleasedOnTimeoutAndWriteFailure(t *testing.T) {
-	t.Run("LateTimeoutReleasesBeforeExit", func(t *testing.T) {
-		ctx, sess, sink, markerPath, _ := startGatedDeliverySession(t, "late_steer_never_responds", "", 80*time.Millisecond)
-		done, cancelCall := startDeliveryCall(t, ctx, sess, "local-to-1", "att-timeout-1", true)
+	t.Run("ActiveTurnRetainsLateReplyBeyondWindow", func(t *testing.T) {
+		ctx, sess, sink, markerPath, releasePath := startGatedDeliverySession(t, "late_steer_active_ack", "", 60*time.Millisecond)
+		done, cancelCall := startDeliveryCall(t, ctx, sess, "local-active-1", "att-active-1", true)
 
 		waitForFile(t, markerPath, 2*time.Second)
 		cancelAndAwaitOutcome(t, cancelCall, done, domain.DeliveryStateUncertain)
 
-		// Allow LateResponseTimeout to expire while the CLI stays alive.
-		time.Sleep(150 * time.Millisecond)
+		// Hold longer than LateResponseTimeout while the turn stays active.
+		time.Sleep(120 * time.Millisecond)
+
+		if err := os.WriteFile(releasePath, []byte("go"), 0o600); err != nil {
+			t.Fatalf("write release: %v", err)
+		}
+		waitUntil(t, 2*time.Second, func() bool {
+			return len(evidenceForAttempt(t, sink.recordingSink, "att-active-1")) > 0
+		})
+		assertSingleEvidence(t, evidenceForAttempt(t, sink.recordingSink, "att-active-1"), "local-active-1", domain.DeliveryEvidenceAcknowledged, "", "")
 
 		if err := sess.Close(ctx); err != nil {
 			t.Fatalf("Close: %v", err)
@@ -378,7 +386,28 @@ func TestCodexOutcomeTrackingReleasedOnTimeoutAndWriteFailure(t *testing.T) {
 		select {
 		case <-sink.exitCh:
 		case <-time.After(2 * time.Second):
-			t.Fatal("OnProcessExit did not fire promptly after late observation timeout")
+			t.Fatal("OnProcessExit did not fire promptly after late active-turn ack")
+		}
+	})
+
+	t.Run("PostTurnTimeoutReleasesBeforeExit", func(t *testing.T) {
+		ctx, sess, sink, markerPath, _ := startGatedDeliverySession(t, "late_steer_never_responds", "", 60*time.Millisecond)
+		done, cancelCall := startDeliveryCall(t, ctx, sess, "local-to-1", "att-timeout-1", true)
+
+		waitForFile(t, markerPath, 2*time.Second)
+		waitForTurnStatus(t, sink.recordingSink, "local-to-1", domain.TurnStatusCompleted)
+		cancelAndAwaitOutcome(t, cancelCall, done, domain.DeliveryStateUncertain)
+
+		// Allow LateResponseTimeout to expire after turn completion while the CLI stays alive.
+		time.Sleep(120 * time.Millisecond)
+
+		if err := sess.Close(ctx); err != nil {
+			t.Fatalf("Close: %v", err)
+		}
+		select {
+		case <-sink.exitCh:
+		case <-time.After(2 * time.Second):
+			t.Fatal("OnProcessExit did not fire promptly after post-turn late observation timeout")
 		}
 		if got := evidenceForAttempt(t, sink.recordingSink, "att-timeout-1"); len(got) != 0 {
 			t.Fatalf("timed out late steer must not emit evidence, got %+v", got)

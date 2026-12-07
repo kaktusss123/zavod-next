@@ -114,7 +114,7 @@ func TestPendingCallWaitOrObserveNormalLateExpiryAndClose(t *testing.T) {
 			t.Fatalf("CallAsyncGuarded: written=%v err=%v", written, err)
 		}
 		var lateCalls atomic.Int32
-		res, observing := call.WaitOrObserve(t.Context(), time.Second, func(transport.CallResult) {
+		res, observing := call.WaitOrObserve(t.Context(), nil, time.Second, func(transport.CallResult) {
 			lateCalls.Add(1)
 		})
 		if observing {
@@ -152,7 +152,7 @@ func TestPendingCallWaitOrObserveNormalLateExpiryAndClose(t *testing.T) {
 		lateCh := make(chan transport.CallResult, 2)
 		var lateCalls atomic.Int32
 		cancel()
-		res, observing := call.WaitOrObserve(callCtx, 2*time.Second, func(late transport.CallResult) {
+		res, observing := call.WaitOrObserve(callCtx, nil, 2*time.Second, func(late transport.CallResult) {
 			lateCalls.Add(1)
 			lateCh <- late
 		})
@@ -199,7 +199,7 @@ func TestPendingCallWaitOrObserveNormalLateExpiryAndClose(t *testing.T) {
 		lateCh := make(chan transport.CallResult, 2)
 		var lateCalls atomic.Int32
 		cancel()
-		res, observing := call.WaitOrObserve(callCtx, 30*time.Millisecond, func(late transport.CallResult) {
+		res, observing := call.WaitOrObserve(callCtx, nil, 30*time.Millisecond, func(late transport.CallResult) {
 			lateCalls.Add(1)
 			lateCh <- late
 		})
@@ -249,7 +249,7 @@ func TestPendingCallWaitOrObserveNormalLateExpiryAndClose(t *testing.T) {
 		lateCh := make(chan transport.CallResult, 2)
 		var lateCalls atomic.Int32
 		cancel()
-		res, observing := call.WaitOrObserve(callCtx, 5*time.Second, func(late transport.CallResult) {
+		res, observing := call.WaitOrObserve(callCtx, nil, 5*time.Second, func(late transport.CallResult) {
 			lateCalls.Add(1)
 			lateCh <- late
 		})
@@ -330,7 +330,7 @@ func TestPendingCallWaitOrObserveNormalLateExpiryAndClose(t *testing.T) {
 		lateCh := make(chan transport.CallResult, 2)
 		var lateCalls atomic.Int32
 		cancel()
-		res, observing := call.WaitOrObserve(callCtx, 2*time.Second, func(late transport.CallResult) {
+		res, observing := call.WaitOrObserve(callCtx, nil, 2*time.Second, func(late transport.CallResult) {
 			lateCalls.Add(1)
 			lateCh <- late
 		})
@@ -350,6 +350,78 @@ func TestPendingCallWaitOrObserveNormalLateExpiryAndClose(t *testing.T) {
 		}
 		if got := lateCalls.Load(); got != 1 {
 			t.Fatalf("expected 1 late callback, got %d", got)
+		}
+	})
+
+	t.Run("AfterDoneDefersTimerUntilClosed", func(t *testing.T) {
+		for _, closeSignal := range []bool{false, true} {
+			name := "ReplyWhileOpen"
+			if closeSignal {
+				name = "ExpireAfterClosed"
+			}
+			t.Run(name, func(t *testing.T) {
+				dir := t.TempDir()
+				marker := filepath.Join(dir, "marker")
+				release := filepath.Join(dir, "release")
+				tr, err := transport.Start(t.Context(), helperConfig("delayed_rpc", map[string]string{
+					"ZAVOD_TEST_MARKER_FILE":  marker,
+					"ZAVOD_TEST_RELEASE_FILE": release,
+				}))
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer func() { _ = tr.Close(t.Context()) }()
+
+				callCtx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				call, written, err := tr.CallAsyncGuarded(callCtx, "delay", nil, domain.DeliveryGuard{})
+				if !written || err != nil {
+					t.Fatalf("CallAsyncGuarded: written=%v err=%v", written, err)
+				}
+				waitForTestFile(t, marker, 2*time.Second)
+
+				afterDone := make(chan struct{})
+				lateCh := make(chan transport.CallResult, 2)
+				cancel()
+				res, observing := call.WaitOrObserve(callCtx, afterDone, 30*time.Millisecond, func(late transport.CallResult) {
+					lateCh <- late
+				})
+				if !observing || !res.Written || !errors.Is(res.Err, context.Canceled) {
+					t.Fatalf("expected observing=true and context.Canceled, got observing=%v res=%+v", observing, res)
+				}
+
+				// Hold longer than lateTimeout while afterDone remains open.
+				select {
+				case late := <-lateCh:
+					t.Fatalf("observer expired while afterDone was open: %+v", late)
+				case <-time.After(70 * time.Millisecond):
+				}
+
+				if !closeSignal {
+					if err := os.WriteFile(release, []byte("go"), 0o600); err != nil {
+						t.Fatal(err)
+					}
+					select {
+					case late := <-lateCh:
+						if !late.Written || late.Err != nil || string(late.Result) != `{"echoMethod":"delay"}` {
+							t.Fatalf("unexpected late result while afterDone open: %+v", late)
+						}
+					case <-time.After(2 * time.Second):
+						t.Fatal("timed out waiting for late reply while afterDone open")
+					}
+					return
+				}
+
+				close(afterDone)
+				select {
+				case late := <-lateCh:
+					if !late.Written || !errors.Is(late.Err, context.DeadlineExceeded) {
+						t.Fatalf("expected DeadlineExceeded after afterDone closed, got %+v", late)
+					}
+				case <-time.After(2 * time.Second):
+					t.Fatal("timed out waiting for expiry after afterDone closed")
+				}
+			})
 		}
 	})
 }
