@@ -407,8 +407,9 @@ export interface components {
             message: string;
             /**
              * @description Optional structured error metadata. For `409 Conflict` (`code: conflict`), `details.reason` may carry a machine-readable refinement:
-             *     `session_busy` (direct input was reliably rejected before recording an intake receipt because the session is currently busy) or
-             *     `idempotency_key_conflict` (the `Idempotency-Key` was already accepted for a different request payload or mode).
+             *     `session_busy` (direct input was reliably rejected before recording an intake receipt because the session is currently busy),
+             *     `idempotency_key_conflict` (the `Idempotency-Key` was already accepted for a different request payload or mode), or
+             *     `restart_required` (the live session process must be restarted before accepting new input or resuming the queue).
              *     Older nodes or peer proxies may omit `details.reason` while preserving `code: conflict`.
              */
             details?: {
@@ -1705,6 +1706,7 @@ export interface operations {
             };
             401: components["responses"]["Unauthorized"];
             404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
             502: components["responses"]["PeerOutcomeUncertain"];
             503: components["responses"]["NodeOffline"];
         };

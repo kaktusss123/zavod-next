@@ -214,10 +214,17 @@ describe("queuePresentation deduplication and restart safety", () => {
     expect(
       isRestartRequiredError(
         new ApiError(409, "conflict", "restart needed", {
-          reason: "steer_left_pending_restart_required",
+          reason: "restart_required",
         }),
       ),
     ).toBe(true);
+    expect(
+      isRestartRequiredError(
+        new ApiError(409, "conflict", "legacy restart reason", {
+          reason: "steer_left_pending_restart_required",
+        }),
+      ),
+    ).toBe(false);
     expect(
       isRestartRequiredError(
         new ApiError(409, "conflict", "version mismatch", {

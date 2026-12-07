@@ -57,9 +57,18 @@ export function createAppStores(options?: {
         ? options.queuePromoteStorage
         : undefined;
   const commandRecovery = new SessionCommandRecoveryLedger(commandRecoveryStorage);
-  const session = new SessionStore(ws, api, undefined, (nodeId, sessionId) => {
-    clearRemovedSessions(nodeId, [sessionId], true);
-  });
+  const session = new SessionStore(
+    ws,
+    api,
+    undefined,
+    (nodeId, sessionId) => {
+      clearRemovedSessions(nodeId, [sessionId], true);
+    },
+    (nodeId, sessionId) => {
+      queue.clearRestartRequired(nodeId, sessionId);
+      composer.clearRestartRequired(nodeId, sessionId);
+    },
+  );
   const queue = new QueueStore(api, {
     ledger: commandRecovery,
   });

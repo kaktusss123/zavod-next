@@ -104,8 +104,29 @@ func TestEngineNeedsRestartPausesQueueBlocksActionsAndRecoversOnRestart(t *testi
 	turn1 := turns[0]
 	mu.Unlock()
 
-	// 3. Process marks itself unsafe to reuse before completing turn 1.
+	// 3. Process marks itself unsafe to reuse while turn 1 is still active.
 	ds1.needsRestart.Store(true)
+
+	// Guarded and legacy steer on a tainted live process must return structured restart_required conflict.
+	steerText := "must be blocked steer"
+	if _, err := eng.SteerSession(ctx, domain.SteerSessionCmd{
+		CommandID:      "cmd-steer-blocked",
+		SessionID:      sess.ID,
+		ExpectedTurnID: turn1,
+		Text:           &steerText,
+	}); !errors.Is(err, domain.ErrConflict) || domain.ConflictReasonOf(err) != domain.ConflictReasonRestartRequired {
+		t.Fatalf("SteerSession on tainted process err = %v (reason=%q), want ErrConflict(restart_required)", err, domain.ConflictReasonOf(err))
+	}
+	if _, err := eng.SubmitInput(ctx, domain.SubmitInputCmd{
+		CommandID: "cmd-legacy-steer-blocked",
+		SessionID: sess.ID,
+		Mode:      domain.InputModeSteer,
+		Text:      "must be blocked legacy steer",
+	}); !errors.Is(err, domain.ErrConflict) || domain.ConflictReasonOf(err) != domain.ConflictReasonRestartRequired {
+		t.Fatalf("SubmitInput(steer) on tainted process err = %v (reason=%q), want ErrConflict(restart_required)", err, domain.ConflictReasonOf(err))
+	}
+
+	// Complete turn 1 on the tainted process.
 	rawDone, err := json.Marshal(domain.TurnEventPayload{Kind: domain.StreamEventKindTurn, Status: domain.TurnStatusCompleted})
 	if err != nil {
 		t.Fatal(err)
@@ -135,17 +156,17 @@ func TestEngineNeedsRestartPausesQueueBlocksActionsAndRecoversOnRestart(t *testi
 		t.Fatalf("tainted process received %d writes, want 1", got)
 	}
 
-	// 5. Manual send and ResumeQueue must be rejected deterministically before touching driver/queue.
+	// 5. Manual send and ResumeQueue must be rejected deterministically with structured restart_required conflict before touching driver/queue.
 	if _, err := eng.SubmitInput(ctx, domain.SubmitInputCmd{
 		CommandID: "cmd-send-blocked",
 		SessionID: sess.ID,
 		Mode:      domain.InputModeSend,
 		Text:      "must be blocked",
-	}); !errors.Is(err, domain.ErrConflict) {
-		t.Fatalf("SubmitInput(send) on tainted process err = %v, want ErrConflict", err)
+	}); !errors.Is(err, domain.ErrConflict) || domain.ConflictReasonOf(err) != domain.ConflictReasonRestartRequired {
+		t.Fatalf("SubmitInput(send) on tainted process err = %v (reason=%q), want ErrConflict(restart_required)", err, domain.ConflictReasonOf(err))
 	}
-	if err := eng.ResumeQueue(ctx, sess.ID); !errors.Is(err, domain.ErrConflict) {
-		t.Fatalf("ResumeQueue on tainted process err = %v, want ErrConflict", err)
+	if err := eng.ResumeQueue(ctx, sess.ID); !errors.Is(err, domain.ErrConflict) || domain.ConflictReasonOf(err) != domain.ConflictReasonRestartRequired {
+		t.Fatalf("ResumeQueue on tainted process err = %v (reason=%q), want ErrConflict(restart_required)", err, domain.ConflictReasonOf(err))
 	}
 	stillPaused, err := st.GetSession(ctx, sess.ID)
 	if err != nil || !stillPaused.QueuePaused {
@@ -409,11 +430,11 @@ func TestEngineNeedsRestartPauseStoreFailureFailsClosedAndRecoversOnStop(t *test
 
 	if _, err := eng.SubmitInput(ctx, domain.SubmitInputCmd{
 		CommandID: "cmd-pfail-blocked", SessionID: sess.ID, Mode: domain.InputModeSend, Text: "blocked",
-	}); !errors.Is(err, domain.ErrConflict) {
-		t.Fatalf("SubmitInput(send) err = %v, want ErrConflict", err)
+	}); !errors.Is(err, domain.ErrConflict) || domain.ConflictReasonOf(err) != domain.ConflictReasonRestartRequired {
+		t.Fatalf("SubmitInput(send) err = %v (reason=%q), want ErrConflict(restart_required)", err, domain.ConflictReasonOf(err))
 	}
-	if err := eng.ResumeQueue(ctx, sess.ID); !errors.Is(err, domain.ErrConflict) {
-		t.Fatalf("ResumeQueue err = %v, want ErrConflict", err)
+	if err := eng.ResumeQueue(ctx, sess.ID); !errors.Is(err, domain.ErrConflict) || domain.ConflictReasonOf(err) != domain.ConflictReasonRestartRequired {
+		t.Fatalf("ResumeQueue err = %v (reason=%q), want ErrConflict(restart_required)", err, domain.ConflictReasonOf(err))
 	}
 
 	// StopSession must remain reactive and cleanly retire the tainted process.

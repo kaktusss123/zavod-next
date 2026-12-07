@@ -124,6 +124,19 @@ export class QueuePromoteStore {
     this.remove(key, commandId);
   }
 
+  clearRestartRequired(nodeId: string, sessionId: string): void {
+    const key = sessionAddressKey(nodeId, sessionId);
+    const list = this.bySession[key];
+    if (!list || list.length === 0) return;
+    const next = list.filter((p) => !(p.restartRequired && p.status === "rejected"));
+    if (next.length === list.length) return;
+    if (next.length === 0) {
+      delete this.bySession[key];
+    } else {
+      this.bySession[key] = next;
+    }
+  }
+
   async promote(
     nodeId: string,
     sessionId: string,

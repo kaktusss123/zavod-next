@@ -1075,8 +1075,9 @@ type ErrorResponse struct {
 	Code ErrorCode `json:"code"`
 
 	// Details Optional structured error metadata. For `409 Conflict` (`code: conflict`), `details.reason` may carry a machine-readable refinement:
-	// `session_busy` (direct input was reliably rejected before recording an intake receipt because the session is currently busy) or
-	// `idempotency_key_conflict` (the `Idempotency-Key` was already accepted for a different request payload or mode).
+	// `session_busy` (direct input was reliably rejected before recording an intake receipt because the session is currently busy),
+	// `idempotency_key_conflict` (the `Idempotency-Key` was already accepted for a different request payload or mode), or
+	// `restart_required` (the live session process must be restarted before accepting new input or resuming the queue).
 	// Older nodes or peer proxies may omit `details.reason` while preserving `code: conflict`.
 	Details map[string]any `json:"details,omitempty"`
 	Message string         `json:"message"`
@@ -5575,6 +5576,20 @@ func (response ResumeQueue404JSONResponse) VisitResumeQueueResponse(w http.Respo
 	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ResumeQueue409JSONResponse struct{ ConflictJSONResponse }
+
+func (response ResumeQueue409JSONResponse) VisitResumeQueueResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ConflictJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(409)
 	_, err := buf.WriteTo(w)
 	return err
 }

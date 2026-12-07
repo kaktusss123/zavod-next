@@ -52,36 +52,25 @@ export interface ProcessRestartAvailability {
   readonly reason?: string;
 }
 
-const RESTART_REQUIRED_REASONS: ReadonlySet<string> = new Set([
-  "steer_left_pending_restart_required",
-  "steer_state_uncertain_restart_required",
-  "restart_required",
-]);
+export const CONFLICT_REASON_RESTART_REQUIRED = "restart_required";
 
 export const RESTART_REQUIRED_ACTION_MESSAGE =
-  "В живом процессе остался неподтверждённый остаток после уточнения. Перезапустите процесс штатной операцией, а затем при необходимости явно возобновите очередь.";
+  "Процесс сессии нужно перезапустить перед новой отправкой или возобновлением очереди. Пауза очереди и текущий ввод сохранятся.";
 
 export const OLD_NODE_QUEUE_LIMITATION =
   "Эта версия узла не поддерживает версионную правку, удаление и перевод записи очереди в уточнение. Просмотр очереди, постановка новых сообщений и возобновление доступны.";
 
 /**
- * Checks whether a live owner rejection indicates that the current process
- * must be restarted due to a left-pending or uncertain steer remainder.
- * Never inferred from historical turn events or `sandboxRestartRequired`.
+ * Checks whether a live owner rejection is a structured 409 `conflict`
+ * carrying `details.reason === "restart_required"`.
+ * Never inferred from error text, historical turn events, or `sandboxRestartRequired`.
  */
 export function isRestartRequiredError(err: unknown): boolean {
-  if (!(err instanceof ApiError)) return false;
-  if (RESTART_REQUIRED_REASONS.has(err.code)) return true;
-  const reason =
-    err.details && typeof err.details.reason === "string"
-      ? err.details.reason.trim()
-      : "";
-  if (reason && RESTART_REQUIRED_REASONS.has(reason)) return true;
   return (
-    err.isConflict &&
-    /steer_left_pending_restart_required|steer_state_uncertain_restart_required/i.test(
-      err.message,
-    )
+    err instanceof ApiError &&
+    err.status === 409 &&
+    err.code === "conflict" &&
+    err.details?.reason === CONFLICT_REASON_RESTART_REQUIRED
   );
 }
 

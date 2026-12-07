@@ -546,3 +546,40 @@ func TestSteerSessionCmdValidateAndBodyHash(t *testing.T) {
 		t.Fatal("steer endpoint body hash must remain distinct from /input body hash")
 	}
 }
+
+func TestConflictReasonParsingAndError(t *testing.T) {
+	valid := []struct {
+		raw  string
+		want domain.ConflictReason
+	}{
+		{"session_busy", domain.ConflictReasonSessionBusy},
+		{"idempotency_key_conflict", domain.ConflictReasonIdempotencyKeyConflict},
+		{"restart_required", domain.ConflictReasonRestartRequired},
+	}
+	for _, tc := range valid {
+		got, ok := domain.ParseConflictReason(tc.raw)
+		if !ok || got != tc.want {
+			t.Fatalf("ParseConflictReason(%q) = (%q, %v), want (%q, true)", tc.raw, got, ok, tc.want)
+		}
+	}
+
+	for _, raw := range []string{"", "unknown_reason", "steer_left_pending_restart_required", " restart_required "} {
+		if got, ok := domain.ParseConflictReason(raw); ok || got != "" {
+			t.Fatalf("ParseConflictReason(%q) = (%q, %v), want (\"\", false)", raw, got, ok)
+		}
+	}
+
+	err := &domain.ConflictError{
+		Reason:  domain.ConflictReasonRestartRequired,
+		Message: "session process requires restart before accepting new input",
+	}
+	if !errors.Is(err, domain.ErrConflict) {
+		t.Fatalf("ConflictError must match domain.ErrConflict")
+	}
+	if got := domain.ConflictReasonOf(err); got != domain.ConflictReasonRestartRequired {
+		t.Fatalf("ConflictReasonOf = %q, want %q", got, domain.ConflictReasonRestartRequired)
+	}
+	if got := err.Error(); got != "conflict: session process requires restart before accepting new input" {
+		t.Fatalf("Error() = %q", got)
+	}
+}

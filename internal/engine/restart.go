@@ -2,7 +2,6 @@ package engine
 
 import (
 	"context"
-	"fmt"
 
 	"github.com/kaktusss123/zavod-next/internal/domain"
 )
@@ -23,7 +22,10 @@ func driverNeedsRestart(ds domain.DriverSession) bool {
 }
 
 func errProcessRestartRequired() error {
-	return fmt.Errorf("%w: session process requires restart before accepting new input", domain.ErrConflict)
+	return &domain.ConflictError{
+		Reason:  domain.ConflictReasonRestartRequired,
+		Message: "session process requires restart before accepting new input",
+	}
 }
 
 // RestartSession retires the current CLI before opening the same native

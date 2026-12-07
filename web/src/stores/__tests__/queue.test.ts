@@ -5,6 +5,12 @@ import {
 } from "../../components/__tests__/shellFixtures.js";
 import type { QueuedMessage, StreamEvent } from "../../gen/client.js";
 import { ApiError, type ZavodApi } from "../../lib/api.js";
+import {
+  formatQueueError,
+  isRestartRequiredError,
+  RESTART_REQUIRED_ACTION_MESSAGE,
+} from "../../lib/queuePresentation.js";
+import { normalizeSubmissionError } from "../../lib/sessionSubmission.js";
 import { QueueStore } from "../queue.svelte.js";
 
 function makeQueued(overrides: Partial<QueuedMessage> = {}): QueuedMessage {
@@ -401,5 +407,71 @@ describe("QueueStore event/HTTP ordering, independent edits, and promote deliver
       activeRootTurnId: "turn-1",
     });
     expect(steerSession).toHaveBeenCalledTimes(2);
+  });
+
+  it("recognizes restart_required exclusively from structured 409 conflict details.reason and scopes cleanup by address", async () => {
+    const validErr = new ApiError(
+      409,
+      "conflict",
+      "conflict: session process requires restart before accepting new input",
+      { reason: "restart_required" },
+    );
+    expect(isRestartRequiredError(validErr)).toBe(true);
+    expect(formatQueueError(validErr, "resume")).toMatchObject({
+      isConflict: true,
+      isRestartRequired: true,
+      message: RESTART_REQUIRED_ACTION_MESSAGE,
+    });
+    expect(normalizeSubmissionError(validErr)).toMatchObject({
+      code: "conflict",
+      isUncertain: false,
+      restartRequired: true,
+      message: RESTART_REQUIRED_ACTION_MESSAGE,
+    });
+
+    const nonRestartErrors: unknown[] = [
+      new ApiError(
+        409,
+        "conflict",
+        "conflict: session process requires restart before accepting new input",
+      ),
+      new ApiError(409, "conflict", "steer_left_pending_restart_required", {
+        reason: "steer_left_pending_restart_required",
+      }),
+      new ApiError(409, "conflict", "steer_state_uncertain_restart_required", {
+        reason: "steer_state_uncertain_restart_required",
+      }),
+      new ApiError(409, "conflict", "busy", { reason: "session_busy" }),
+      new ApiError(409, "conflict", "padded", { reason: " restart_required " }),
+      new ApiError(409, "launch_superseded", "superseded", {
+        reason: "restart_required",
+      }),
+      new ApiError(500, "conflict", "wrong status", {
+        reason: "restart_required",
+      }),
+      new Error("conflict: session process requires restart before accepting new input"),
+    ];
+    for (const err of nonRestartErrors) {
+      expect(isRestartRequiredError(err)).toBe(false);
+      expect(formatQueueError(err, "resume").isRestartRequired).toBe(false);
+      expect(Boolean(normalizeSubmissionError(err).restartRequired)).toBe(false);
+    }
+
+    // Address-scoped clearRestartRequired removes only restart_required state on the target address
+    const resumeQueue = vi
+      .fn<ZavodApi["resumeQueue"]>()
+      .mockRejectedValue(validErr);
+    const store = new QueueStore(createMockApi({ resumeQueue }), {
+      storage: createMemoryStorage(),
+    });
+    await store.resumeQueue("node-local", "sess-1");
+    await store.resumeQueue("node-remote", "sess-1");
+    expect(store.getState("node-local", "sess-1").resume.restartRequired).toBe(true);
+    expect(store.getState("node-remote", "sess-1").resume.restartRequired).toBe(true);
+
+    store.clearRestartRequired("node-local", "sess-1");
+    expect(store.getState("node-local", "sess-1").resume.restartRequired).toBe(false);
+    expect(store.getState("node-local", "sess-1").resume.error).toBeNull();
+    expect(store.getState("node-remote", "sess-1").resume.restartRequired).toBe(true);
   });
 });

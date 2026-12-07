@@ -76,6 +76,10 @@ const (
 	// ConflictReasonIdempotencyKeyConflict indicates the Idempotency-Key was
 	// already accepted for a different request payload or mode.
 	ConflictReasonIdempotencyKeyConflict ConflictReason = "idempotency_key_conflict"
+
+	// ConflictReasonRestartRequired indicates the live session process must be
+	// restarted before accepting new input or resuming the queue.
+	ConflictReasonRestartRequired ConflictReason = "restart_required"
 )
 
 // ConflictError wraps ErrConflict with an optional structured ConflictReason.
@@ -109,6 +113,8 @@ func ParseConflictReason(raw string) (ConflictReason, bool) {
 		return ConflictReasonSessionBusy, true
 	case ConflictReasonIdempotencyKeyConflict:
 		return ConflictReasonIdempotencyKeyConflict, true
+	case ConflictReasonRestartRequired:
+		return ConflictReasonRestartRequired, true
 	default:
 		return "", false
 	}

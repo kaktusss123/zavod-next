@@ -38,6 +38,11 @@ func TestPeerConflictReasonRoundTripAndLegacyCompat(t *testing.T) {
 			wantReason: domain.ConflictReasonIdempotencyKeyConflict,
 		},
 		{
+			name:       "restart_required",
+			err:        &domain.ConflictError{Reason: domain.ConflictReasonRestartRequired, Message: "session process requires restart before accepting new input"},
+			wantReason: domain.ConflictReasonRestartRequired,
+		},
+		{
 			name:       "plain_conflict",
 			err:        fmt.Errorf("%w: stale revision", domain.ErrConflict),
 			wantReason: "",
@@ -94,6 +99,10 @@ func TestPeerConflictReasonRoundTripAndLegacyCompat(t *testing.T) {
 			}
 			if got := domain.ConflictReasonOf(decoded); got != "" {
 				t.Fatalf("expected empty ConflictReason for %s, got %q", payload, got)
+			}
+			status, resp := convert.MapError(decoded)
+			if status != http.StatusConflict || resp.Code != api.ErrorCodeConflict || resp.Details != nil {
+				t.Fatalf("MapError(%s) = %d %+v, want 409 conflict with nil details", payload, status, resp)
 			}
 		}
 	})

@@ -123,6 +123,7 @@ export class SessionStore {
   private readonly api?: ZavodApi;
   private readonly generateSubId: () => string;
   private readonly onSessionNotFound?: (nodeId: string, sessionId: string) => void;
+  private readonly onSessionRestarted?: (nodeId: string, sessionId: string) => void;
   private history: SessionHistoryAssembly | null = null;
 
   constructor(
@@ -130,11 +131,13 @@ export class SessionStore {
     api?: ZavodApi,
     generateSubId: () => string = uuidv7,
     onSessionNotFound?: (nodeId: string, sessionId: string) => void,
+    onSessionRestarted?: (nodeId: string, sessionId: string) => void,
   ) {
     this.transport = transport;
     this.api = api;
     this.generateSubId = generateSubId;
     this.onSessionNotFound = onSessionNotFound;
+    this.onSessionRestarted = onSessionRestarted;
   }
 
   rootStream = $derived.by<Stream | null>(() => {
@@ -591,18 +594,27 @@ export class SessionStore {
   }
 
   async restart(): Promise<void> {
-    if (this.restarting || !this.activeNodeId || !this.activeSessionId) return;
+    if (this.restarting || !this.api || !this.activeNodeId || !this.activeSessionId) {
+      return;
+    }
     const generation = this.generation;
+    const nodeId = this.activeNodeId;
+    const sessionId = this.activeSessionId;
+    const isCurrent = () =>
+      generation === this.generation &&
+      nodeId === this.activeNodeId &&
+      sessionId === this.activeSessionId;
     this.restarting = true;
     this.restartError = null;
     try {
-      await this.runActiveRequest((api, nodeId, sessionId) => api.restartSession(nodeId, sessionId));
+      await this.api.restartSession(nodeId, sessionId);
+      this.onSessionRestarted?.(nodeId, sessionId);
     } catch (error) {
-      if (this.generation === generation) {
+      if (isCurrent()) {
         this.restartError = error instanceof Error ? error.message : "Request failed";
       }
     } finally {
-      if (this.generation === generation) this.restarting = false;
+      if (isCurrent()) this.restarting = false;
     }
   }
 

@@ -183,6 +183,29 @@ export class ComposerStore {
     this.sessionDrafts[key] = { ...current, ...IDLE_SUBMISSION_FIELDS };
   }
 
+  /**
+   * Clears a stale restart-required rejection for the restarted address while
+   * keeping the user's draft text, uploads, and any other session intact.
+   */
+  clearRestartRequired(nodeId: string, sessionId: string): void {
+    const key = sessionAddressKey(nodeId, sessionId);
+    const current = this.sessionDrafts[key];
+    if (
+      !current ||
+      !current.restartRequired ||
+      current.submitting ||
+      current.pendingSubmission !== null
+    ) {
+      return;
+    }
+    this.sessionDrafts[key] = {
+      ...current,
+      error: null,
+      errorCode: null,
+      restartRequired: false,
+    };
+  }
+
   dismissRecoveredInput(
     nodeId: string,
     sessionId: string,

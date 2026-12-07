@@ -67,6 +67,11 @@ func TestMapErrorConflictReasons(t *testing.T) {
 			err:        fmt.Errorf("wrapped: %w", &domain.ConflictError{Reason: domain.ConflictReasonIdempotencyKeyConflict, Message: "body hash mismatch"}),
 			wantReason: "idempotency_key_conflict",
 		},
+		{
+			name:       "restart_required",
+			err:        &domain.ConflictError{Reason: domain.ConflictReasonRestartRequired, Message: "session process requires restart before accepting new input"},
+			wantReason: "restart_required",
+		},
 	}
 
 	for _, tc := range cases {

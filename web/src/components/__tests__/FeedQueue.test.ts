@@ -787,13 +787,16 @@ describe("Feed-integrated queue, guarded versioned edits/deletes, atomic promote
     });
   });
 
-  it("offers safe process restart on live restart-required resume rejection, blocks restart during active turn, and ensures Stop menu contrast & aria-describedby + 320px touch targets", async () => {
+  it("offers safe process restart on live restart-required resume rejection, blocks restart during active turn, clears stale prompt on restart, and ensures Stop menu contrast & aria-describedby + 320px touch targets", async () => {
     const resumeQueue = vi
       .fn<ZavodApi["resumeQueue"]>()
       .mockRejectedValueOnce(
-        new ApiError(409, "conflict", "left pending", {
-          reason: "steer_left_pending_restart_required",
-        }),
+        new ApiError(
+          409,
+          "conflict",
+          "conflict: session process requires restart before accepting new input",
+          { reason: "restart_required" },
+        ),
       );
     const restartSession = vi.fn<ZavodApi["restartSession"]>(async () => ({ ok: true }));
     const stores = createTestStores({ resumeQueue, restartSession });
@@ -831,9 +834,6 @@ describe("Feed-integrated queue, guarded versioned edits/deletes, atomic promote
     )!;
     expect(restartBtn).not.toBeNull();
     expect(restartBtn.disabled).toBe(false);
-    restartBtn.click();
-    await flushAll();
-    expect(restartSession).toHaveBeenCalledWith("node-local", "sess-phone");
 
     // When session transitions to running, restart button is disabled so it never interrupts a new active turn
     stores.session.session = makeSession({
@@ -845,6 +845,32 @@ describe("Feed-integrated queue, guarded versioned edits/deletes, atomic promote
     expect(
       host.querySelector<HTMLButtonElement>('[data-testid="queue-resume-restart-btn"]')!.disabled,
     ).toBe(true);
+
+    // Once session is no longer running, explicit restart succeeds, preserves pause, and clears the stale prompt
+    stores.session.session = makeSession({
+      id: "sess-phone",
+      status: "interrupted",
+      queuePaused: true,
+    });
+    await flushAll();
+    const readyRestartBtn = host.querySelector<HTMLButtonElement>(
+      '[data-testid="queue-resume-restart-btn"]',
+    )!;
+    expect(readyRestartBtn.disabled).toBe(false);
+    readyRestartBtn.click();
+    await flushAll();
+    expect(restartSession).toHaveBeenCalledWith("node-local", "sess-phone");
+    expect(stores.session.session?.queuePaused).toBe(true);
+    expect(host.querySelector('[data-testid="queue-resume-restart-btn"]')).toBeNull();
+    expect(host.querySelector('[data-testid="queue-resume-error"]')).toBeNull();
+
+    // Transition back to running for ComposerActionControl Stop menu accessibility check
+    stores.session.session = makeSession({
+      id: "sess-phone",
+      status: "running",
+      queuePaused: true,
+    });
+    await flushAll();
 
     // ComposerActionControl Stop menu accessibility: high-contrast token + aria-describedby + Shift+F10 keyboard navigation
     const composerTa = host.querySelector<HTMLTextAreaElement>(
@@ -936,5 +962,94 @@ describe("Feed-integrated queue, guarded versioned edits/deletes, atomic promote
       phase: "conflict",
       text: "Alpha edited",
     });
+  });
+
+  it("offers restart on normal send 409 restart_required, ignores text-only/legacy 409, preserves draft & pause, and clears only the restarted address", async () => {
+    const submitInput = vi
+      .fn<ZavodApi["submitInput"]>()
+      .mockRejectedValueOnce(
+        new ApiError(
+          409,
+          "conflict",
+          "conflict: session process requires restart before accepting new input",
+        ),
+      )
+      .mockRejectedValueOnce(
+        new ApiError(
+          409,
+          "conflict",
+          "conflict: session process requires restart before accepting new input",
+          { reason: "restart_required" },
+        ),
+      )
+      .mockRejectedValueOnce(
+        new ApiError(
+          409,
+          "conflict",
+          "conflict: session process requires restart before accepting new input",
+          { reason: "restart_required" },
+        ),
+      );
+    const restartSession = vi.fn<ZavodApi["restartSession"]>(async () => ({ ok: true }));
+    const stores = createTestStores({ submitInput, restartSession });
+    vi.spyOn(stores.ws, "send").mockReturnValue(true);
+    await mountApp(stores);
+
+    await openWithSnapshot(stores, {
+      session: { id: "sess-A", status: "interrupted", queuePaused: true },
+      queue: [makeQueued({ id: "q-a", sessionId: "sess-A", state: "paused", text: "Queued A" })],
+    });
+
+    const composerTa = host.querySelector<HTMLTextAreaElement>(
+      'textarea[aria-label="Message to agent"]',
+    )!;
+    composerTa.value = "Draft for A";
+    composerTa.dispatchEvent(new Event("input", { bubbles: true }));
+    await flushAll();
+
+    // 1. Legacy 409 conflict without details.reason must NOT offer restart
+    host.querySelector<HTMLButtonElement>('[data-testid="composer-send"]')!.click();
+    await flushAll();
+    expect(host.querySelector('[data-testid="session-submission-alert"]')).not.toBeNull();
+    expect(host.querySelector('[data-testid="submission-restart-process-btn"]')).toBeNull();
+    expect(composerTa.value).toBe("Draft for A");
+
+    // 2. Structured 409 conflict with details.reason === "restart_required" offers restart and preserves draft & pause
+    host.querySelector<HTMLButtonElement>('[data-testid="composer-send"]')!.click();
+    await flushAll();
+    expect(host.querySelector('[data-testid="submission-restart-process-btn"]')).not.toBeNull();
+    expect(composerTa.value).toBe("Draft for A");
+    expect(stores.session.session?.queuePaused).toBe(true);
+    expect(stores.session.sandboxRestartRequired).toBe(false);
+
+    // 3. Another session (sess-B) also receives restart_required
+    await openWithSnapshot(stores, {
+      session: { id: "sess-B", status: "interrupted", queuePaused: true },
+      queue: [],
+    });
+    composerTa.value = "Draft for B";
+    composerTa.dispatchEvent(new Event("input", { bubbles: true }));
+    await flushAll();
+    host.querySelector<HTMLButtonElement>('[data-testid="composer-send"]')!.click();
+    await flushAll();
+    expect(host.querySelector('[data-testid="submission-restart-process-btn"]')).not.toBeNull();
+
+    // 4. Restarting sess-B clears ONLY sess-B's stale prompt, keeps draft & pause, and leaves sess-A intact
+    host.querySelector<HTMLButtonElement>('[data-testid="submission-restart-process-btn"]')!.click();
+    await flushAll();
+    expect(restartSession).toHaveBeenCalledWith("node-local", "sess-B");
+    expect(host.querySelector('[data-testid="submission-restart-process-btn"]')).toBeNull();
+    expect(host.querySelector('[data-testid="session-submission-alert"]')).toBeNull();
+    expect(composerTa.value).toBe("Draft for B");
+    expect(stores.session.session?.queuePaused).toBe(true);
+
+    // Returning to sess-A shows its restart prompt is still untouched
+    await openWithSnapshot(stores, {
+      session: { id: "sess-A", status: "interrupted", queuePaused: true },
+      queue: [makeQueued({ id: "q-a", sessionId: "sess-A", state: "paused", text: "Queued A" })],
+      seq: 2,
+    });
+    expect(host.querySelector('[data-testid="submission-restart-process-btn"]')).not.toBeNull();
+    expect(composerTa.value).toBe("Draft for A");
   });
 });

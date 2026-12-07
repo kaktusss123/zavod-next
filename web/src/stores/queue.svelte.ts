@@ -189,6 +189,20 @@ export class QueueStore {
     state.resume.restartRequired = false;
   }
 
+  /**
+   * Clears stale restart-required prompts for the restarted session address
+   * without touching queue pause state, edits, uncertain commands, or other addresses.
+   */
+  clearRestartRequired(nodeId: string, sessionId: string): void {
+    const state = this.bySession[sessionAddressKey(nodeId, sessionId)];
+    if (state && state.resume.restartRequired && !state.resume.busy) {
+      state.resume.error = null;
+      state.resume.uncertain = false;
+      state.resume.restartRequired = false;
+    }
+    this.promote.clearRestartRequired(nodeId, sessionId);
+  }
+
   async saveEdit(
     nodeId: string,
     sessionId: string,
