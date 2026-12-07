@@ -363,6 +363,81 @@ func (e NodeStatusFrameType) Valid() bool {
 	}
 }
 
+// Defines values for PermissionModeKind.
+const (
+	PermissionModeKindAutomatic          PermissionModeKind = "automatic"
+	PermissionModeKindManual             PermissionModeKind = "manual"
+	PermissionModeKindPlan               PermissionModeKind = "plan"
+	PermissionModeKindUnrestricted       PermissionModeKind = "unrestricted"
+	PermissionModeKindWorkspaceOnRequest PermissionModeKind = "workspace_on_request"
+	PermissionModeKindWorkspaceUntrusted PermissionModeKind = "workspace_untrusted"
+)
+
+// Valid indicates whether the value is a known member of the PermissionModeKind enum.
+func (e PermissionModeKind) Valid() bool {
+	switch e {
+	case PermissionModeKindAutomatic:
+		return true
+	case PermissionModeKindManual:
+		return true
+	case PermissionModeKindPlan:
+		return true
+	case PermissionModeKindUnrestricted:
+		return true
+	case PermissionModeKindWorkspaceOnRequest:
+		return true
+	case PermissionModeKindWorkspaceUntrusted:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for PermissionOptionKind.
+const (
+	PermissionOptionKindAllowOnce    PermissionOptionKind = "allow_once"
+	PermissionOptionKindAllowRule    PermissionOptionKind = "allow_rule"
+	PermissionOptionKindAllowSession PermissionOptionKind = "allow_session"
+	PermissionOptionKindCancel       PermissionOptionKind = "cancel"
+	PermissionOptionKindDenyOnce     PermissionOptionKind = "deny_once"
+	PermissionOptionKindUnknown      PermissionOptionKind = "unknown"
+)
+
+// Valid indicates whether the value is a known member of the PermissionOptionKind enum.
+func (e PermissionOptionKind) Valid() bool {
+	switch e {
+	case PermissionOptionKindAllowOnce:
+		return true
+	case PermissionOptionKindAllowRule:
+		return true
+	case PermissionOptionKindAllowSession:
+		return true
+	case PermissionOptionKindCancel:
+		return true
+	case PermissionOptionKindDenyOnce:
+		return true
+	case PermissionOptionKindUnknown:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for PermissionSchemaType.
+const (
+	PermissionSchemaTypeObject PermissionSchemaType = "object"
+)
+
+// Valid indicates whether the value is a known member of the PermissionSchemaType enum.
+func (e PermissionSchemaType) Valid() bool {
+	switch e {
+	case PermissionSchemaTypeObject:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for ProjectKind.
 const (
 	ProjectKindDir      ProjectKind = "dir"
@@ -480,6 +555,27 @@ func (e ResyncReason) Valid() bool {
 	case ResyncReasonNodeReconnected:
 		return true
 	case ResyncReasonSeqGap:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for RuntimeSettingsScope.
+const (
+	RuntimeSettingsScopeResponse RuntimeSettingsScope = "response"
+	RuntimeSettingsScopeSession  RuntimeSettingsScope = "session"
+	RuntimeSettingsScopeThread   RuntimeSettingsScope = "thread"
+)
+
+// Valid indicates whether the value is a known member of the RuntimeSettingsScope enum.
+func (e RuntimeSettingsScope) Valid() bool {
+	switch e {
+	case RuntimeSettingsScopeResponse:
+		return true
+	case RuntimeSettingsScopeSession:
+		return true
+	case RuntimeSettingsScopeThread:
 		return true
 	default:
 		return false
@@ -962,14 +1058,17 @@ type AttachmentRef struct {
 
 // Capabilities defines model for Capabilities.
 type Capabilities struct {
-	DialogAnswerMode     DialogAckMode `json:"dialogAnswerMode"`
-	Harness              string        `json:"harness"`
-	Models               []ModelInfo   `json:"models"`
-	PermissionModes      []string      `json:"permissionModes"`
-	SupportsNativeResume bool          `json:"supportsNativeResume"`
-	SupportsSteer        bool          `json:"supportsSteer"`
-	SupportsSubagents    bool          `json:"supportsSubagents"`
-	SupportsThinking     bool          `json:"supportsThinking"`
+	DialogAnswerMode DialogAckMode `json:"dialogAnswerMode"`
+	Harness          string        `json:"harness"`
+	Models           []ModelInfo   `json:"models"`
+
+	// PermissionModeKinds Optional mapping from exact mode names in `permissionModes` to known semantic kinds. `permissionModes` remains authoritative for availability; unknown modes are omitted.
+	PermissionModeKinds  map[string]PermissionModeKind `json:"permissionModeKinds,omitempty"`
+	PermissionModes      []string                      `json:"permissionModes"`
+	SupportsNativeResume bool                          `json:"supportsNativeResume"`
+	SupportsSteer        bool                          `json:"supportsSteer"`
+	SupportsSubagents    bool                          `json:"supportsSubagents"`
+	SupportsThinking     bool                          `json:"supportsThinking"`
 }
 
 // CreateSessionRequest defines model for CreateSessionRequest.
@@ -1021,10 +1120,12 @@ type Dialog struct {
 	PayloadJson map[string]any `json:"payloadJson"`
 	RequestId   string         `json:"requestId"`
 	ResolvedAt  *time.Time     `json:"resolvedAt,omitempty"`
-	SchemaJson  map[string]any `json:"schemaJson"`
-	SessionId   string         `json:"sessionId"`
-	State       DialogState    `json:"state"`
-	StreamId    string         `json:"streamId"`
+
+	// SchemaJson JSON Schema describing the expected answer payload. For verified `confirm` permission dialogs, drivers may emit the specialized `PermissionSchema` shape (an answer JSON Schema with root `x-zavod-permission` metadata and `properties.decision.anyOf` options carrying exact `const` values and `x-zavod-option` semantics). Non-permission and unknown dialog schemas remain valid arbitrary objects.
+	SchemaJson map[string]any `json:"schemaJson"`
+	SessionId  string         `json:"sessionId"`
+	State      DialogState    `json:"state"`
+	StreamId   string         `json:"streamId"`
 }
 
 // DialogAckMode defines model for DialogAckMode.
@@ -1081,6 +1182,15 @@ type ErrorResponse struct {
 	// Older nodes or peer proxies may omit `details.reason` while preserving `code: conflict`.
 	Details map[string]any `json:"details,omitempty"`
 	Message string         `json:"message"`
+}
+
+// ExecutionSettings Optional execution settings snapshot (saved at intake, selected at process launch, sent on the wire, or observed from the runtime).
+type ExecutionSettings struct {
+	Harness        *string `json:"harness,omitempty"`
+	ModelId        *string `json:"modelId,omitempty"`
+	PermissionMode *string `json:"permissionMode,omitempty"`
+	Provider       *string `json:"provider,omitempty"`
+	ThinkingLevel  *string `json:"thinkingLevel,omitempty"`
 }
 
 // FileContent defines model for FileContent.
@@ -1149,7 +1259,10 @@ type MessageEventPayload struct {
 	// RestoredFromArchive True only when this accepted action atomically restored the session from archive; omitted or false otherwise. Enables rendering the restore marker in open history and during replay without a new event kind.
 	RestoredFromArchive *bool                   `json:"restoredFromArchive,omitempty"`
 	Role                MessageEventPayloadRole `json:"role"`
-	Text                string                  `json:"text"`
+
+	// SavedSettings Optional execution settings snapshot (saved at intake, selected at process launch, sent on the wire, or observed from the runtime).
+	SavedSettings *ExecutionSettings `json:"savedSettings,omitempty"`
+	Text          string             `json:"text"`
 }
 
 // MessageEventPayloadKind defines model for MessageEventPayload.Kind.
@@ -1228,6 +1341,67 @@ type PatchSessionRequest struct {
 	ThinkingLevel  *string         `json:"thinkingLevel,omitempty"`
 	Title          *string         `json:"title,omitempty"`
 }
+
+// PermissionDecisionOption Single `anyOf` branch for `properties.decision` pairing an exact answer `const` with `x-zavod-option` semantics.
+type PermissionDecisionOption struct {
+	// Const Exact decision value (string or arbitrary JSON object) expected in `answer.decision`.
+	Const any `json:"const"`
+
+	// XZavodOption Semantic metadata attached alongside an exact decision `const` in `PermissionSchema`.
+	XZavodOption PermissionOptionMetadata `json:"x-zavod-option"`
+}
+
+// PermissionDecisionSchema JSON Schema for `answer.decision` using `anyOf` so identical option values remain valid.
+type PermissionDecisionSchema struct {
+	AnyOf []PermissionDecisionOption `json:"anyOf"`
+}
+
+// PermissionMetadata Descriptive metadata emitted by the driver at `PermissionSchema.x-zavod-permission`. Advisory only; the owning node validates the raw decision.
+type PermissionMetadata struct {
+	AnswerMode *DialogAckMode `json:"answerMode,omitempty"`
+	Command    *string        `json:"command,omitempty"`
+	Cwd        *string        `json:"cwd,omitempty"`
+	Reason     *string        `json:"reason,omitempty"`
+	Summary    *string        `json:"summary,omitempty"`
+	ToolCallId *string        `json:"toolCallId,omitempty"`
+
+	// TurnId Local turn identifier associated with the permission prompt.
+	TurnId *string `json:"turnId,omitempty"`
+}
+
+// PermissionModeKind Semantic classification of a harness permission mode. Only known modes are classified; unknown modes are omitted from `Capabilities.permissionModeKinds`.
+type PermissionModeKind string
+
+// PermissionOptionKind Semantic kind of a permission decision option in `PermissionSchema`.
+type PermissionOptionKind string
+
+// PermissionOptionMetadata Semantic metadata attached alongside an exact decision `const` in `PermissionSchema`.
+type PermissionOptionMetadata struct {
+	// Kind Semantic kind of a permission decision option in `PermissionSchema`.
+	Kind       PermissionOptionKind `json:"kind"`
+	Name       *string              `json:"name,omitempty"`
+	NativeKind *string              `json:"nativeKind,omitempty"`
+	OptionId   *string              `json:"optionId,omitempty"`
+
+	// Prefix Exact argument vector prefix for rule-scoped approvals; never space-joined.
+	Prefix []string `json:"prefix,omitempty"`
+}
+
+// PermissionSchema Specialized `Dialog.schemaJson` shape emitted by drivers for verified `confirm` permission dialogs. Valid answer JSON Schema with `type: "object"`, `required: ["decision"]`, `properties.decision.anyOf`, and root `x-zavod-permission`. Descriptive only; does not grant authority.
+type PermissionSchema struct {
+	Properties struct {
+		// Decision JSON Schema for `answer.decision` using `anyOf` so identical option values remain valid.
+		Decision PermissionDecisionSchema `json:"decision"`
+	} `json:"properties"`
+	Required []string             `json:"required"`
+	Type     PermissionSchemaType `json:"type"`
+
+	// XZavodPermission Descriptive metadata emitted by the driver at `PermissionSchema.x-zavod-permission`. Advisory only; the owning node validates the raw decision.
+	XZavodPermission PermissionMetadata `json:"x-zavod-permission"`
+}
+
+// PermissionSchemaType defines model for PermissionSchema.Type.
+type PermissionSchemaType string
 
 // ProjectKind defines model for ProjectKind.
 type ProjectKind string
@@ -1310,6 +1484,24 @@ type ResumeQueueGuardedRequest struct {
 
 // ResyncReason defines model for ResyncReason.
 type ResyncReason string
+
+// RuntimeSettings Optional per-turn execution settings across process launch, wire transmission, and runtime observation. `observed` and `scope` are emitted only as a pair when both a non-empty observation and a valid scope are present.
+type RuntimeSettings struct {
+	// Launch Optional execution settings snapshot (saved at intake, selected at process launch, sent on the wire, or observed from the runtime).
+	Launch *ExecutionSettings `json:"launch,omitempty"`
+
+	// Observed Optional execution settings snapshot (saved at intake, selected at process launch, sent on the wire, or observed from the runtime).
+	Observed *ExecutionSettings `json:"observed,omitempty"`
+
+	// Scope Observation scope for `RuntimeSettings.observed`.
+	Scope *RuntimeSettingsScope `json:"scope,omitempty"`
+
+	// Sent Optional execution settings snapshot (saved at intake, selected at process launch, sent on the wire, or observed from the runtime).
+	Sent *ExecutionSettings `json:"sent,omitempty"`
+}
+
+// RuntimeSettingsScope Observation scope for `RuntimeSettings.observed`.
+type RuntimeSettingsScope string
 
 // Session defines model for Session.
 type Session struct {
@@ -1677,8 +1869,11 @@ type TurnEventPayload struct {
 	ErrorCode        *string              `json:"errorCode,omitempty"`
 	ErrorMessage     *string              `json:"errorMessage,omitempty"`
 	Kind             TurnEventPayloadKind `json:"kind"`
-	Status           TurnStatus           `json:"status"`
-	Usage            *TokenUsage          `json:"usage,omitempty"`
+
+	// RuntimeSettings Optional per-turn execution settings across process launch, wire transmission, and runtime observation. `observed` and `scope` are emitted only as a pair when both a non-empty observation and a valid scope are present.
+	RuntimeSettings *RuntimeSettings `json:"runtimeSettings,omitempty"`
+	Status          TurnStatus       `json:"status"`
+	Usage           *TokenUsage      `json:"usage,omitempty"`
 }
 
 // TurnEventPayloadKind defines model for TurnEventPayload.Kind.

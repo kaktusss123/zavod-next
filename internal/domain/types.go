@@ -188,6 +188,17 @@ type ModelInfo struct {
 	IsDefault      bool
 }
 
+type PermissionModeKind string
+
+const (
+	PermissionModeKindWorkspaceOnRequest PermissionModeKind = "workspace_on_request"
+	PermissionModeKindWorkspaceUntrusted PermissionModeKind = "workspace_untrusted"
+	PermissionModeKindUnrestricted       PermissionModeKind = "unrestricted"
+	PermissionModeKindManual             PermissionModeKind = "manual"
+	PermissionModeKindAutomatic          PermissionModeKind = "automatic"
+	PermissionModeKindPlan               PermissionModeKind = "plan"
+)
+
 type Capabilities struct {
 	Harness              string
 	SupportsSteer        bool
@@ -197,6 +208,7 @@ type Capabilities struct {
 	DialogAnswerMode     DialogAckMode
 	Models               []ModelInfo
 	PermissionModes      []string
+	PermissionModeKinds  map[string]PermissionModeKind `json:",omitempty"`
 }
 
 // NodeActivity is the local node identity and a snapshot of restart-sensitive sessions.

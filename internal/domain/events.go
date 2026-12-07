@@ -40,6 +40,29 @@ type StreamEvent struct {
 	CreatedAt   time.Time
 }
 
+type ExecutionSettings struct {
+	Harness        string `json:"harness,omitempty"`
+	ModelID        string `json:"modelId,omitempty"`
+	ThinkingLevel  string `json:"thinkingLevel,omitempty"`
+	PermissionMode string `json:"permissionMode,omitempty"`
+	Provider       string `json:"provider,omitempty"`
+}
+
+type RuntimeSettingsScope string
+
+const (
+	RuntimeSettingsScopeThread   RuntimeSettingsScope = "thread"
+	RuntimeSettingsScopeSession  RuntimeSettingsScope = "session"
+	RuntimeSettingsScopeResponse RuntimeSettingsScope = "response"
+)
+
+type RuntimeSettings struct {
+	Launch   *ExecutionSettings   `json:"launch,omitempty"`
+	Sent     *ExecutionSettings   `json:"sent,omitempty"`
+	Observed *ExecutionSettings   `json:"observed,omitempty"`
+	Scope    RuntimeSettingsScope `json:"scope,omitempty"`
+}
+
 type TokenUsage struct {
 	InputTokens      int64   `json:"inputTokens"`
 	OutputTokens     int64   `json:"outputTokens"`
@@ -50,17 +73,18 @@ type TokenUsage struct {
 }
 
 type MessageEventPayload struct {
-	Kind                StreamEventKind `json:"kind"`
-	Role                string          `json:"role"`
-	Text                string          `json:"text"`
-	Delta               bool            `json:"delta,omitempty"`
-	Attachments         []AttachmentRef `json:"attachments,omitempty"`
-	DeliveryAttemptID   string          `json:"deliveryAttemptId,omitempty"`
-	DeliveryState       DeliveryState   `json:"deliveryState,omitempty"`
-	InputMode           InputMode       `json:"inputMode,omitempty"`
-	CommandID           string          `json:"commandId,omitempty"`
-	QueueMessageID      string          `json:"queueMessageId,omitempty"`
-	RestoredFromArchive bool            `json:"restoredFromArchive,omitempty"`
+	Kind                StreamEventKind    `json:"kind"`
+	Role                string             `json:"role"`
+	Text                string             `json:"text"`
+	Delta               bool               `json:"delta,omitempty"`
+	Attachments         []AttachmentRef    `json:"attachments,omitempty"`
+	DeliveryAttemptID   string             `json:"deliveryAttemptId,omitempty"`
+	DeliveryState       DeliveryState      `json:"deliveryState,omitempty"`
+	InputMode           InputMode          `json:"inputMode,omitempty"`
+	CommandID           string             `json:"commandId,omitempty"`
+	QueueMessageID      string             `json:"queueMessageId,omitempty"`
+	RestoredFromArchive bool               `json:"restoredFromArchive,omitempty"`
+	SavedSettings       *ExecutionSettings `json:"savedSettings,omitempty"`
 }
 
 type ThinkingEventPayload struct {
@@ -142,6 +166,7 @@ type TurnEventPayload struct {
 	ErrorCode         string           `json:"errorCode,omitempty"`
 	ErrorMessage      string           `json:"errorMessage,omitempty"`
 	Usage             *TokenUsage      `json:"usage,omitempty"`
+	RuntimeSettings   *RuntimeSettings `json:"runtimeSettings,omitempty"`
 }
 
 const maxDeliveryErrorCodeLen = 64

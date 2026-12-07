@@ -481,6 +481,11 @@ export interface components {
             displayName: string;
             thinkingLevels?: string[];
         };
+        /**
+         * @description Semantic classification of a harness permission mode. Only known modes are classified; unknown modes are omitted from `Capabilities.permissionModeKinds`.
+         * @enum {string}
+         */
+        PermissionModeKind: "workspace_on_request" | "workspace_untrusted" | "unrestricted" | "manual" | "automatic" | "plan";
         Capabilities: {
             harness: string;
             supportsSteer: boolean;
@@ -490,6 +495,10 @@ export interface components {
             dialogAnswerMode: components["schemas"]["DialogAckMode"];
             models: components["schemas"]["ModelInfo"][];
             permissionModes: string[];
+            /** @description Optional mapping from exact mode names in `permissionModes` to known semantic kinds. `permissionModes` remains authoritative for availability; unknown modes are omitted. */
+            permissionModeKinds?: {
+                [key: string]: components["schemas"]["PermissionModeKind"];
+            };
         };
         NodeInfo: {
             nodeId: string;
@@ -649,6 +658,7 @@ export interface components {
             sessionId: string;
             streamId: string;
             kind: string;
+            /** @description JSON Schema describing the expected answer payload. For verified `confirm` permission dialogs, drivers may emit the specialized `PermissionSchema` shape (an answer JSON Schema with root `x-zavod-permission` metadata and `properties.decision.anyOf` options carrying exact `const` values and `x-zavod-option` semantics). Non-permission and unknown dialog schemas remain valid arbitrary objects. */
             schemaJson: {
                 [key: string]: unknown;
             };
@@ -663,6 +673,51 @@ export interface components {
             createdAt: string;
             /** Format: date-time */
             resolvedAt?: string;
+        };
+        /**
+         * @description Semantic kind of a permission decision option in `PermissionSchema`.
+         * @enum {string}
+         */
+        PermissionOptionKind: "allow_once" | "deny_once" | "cancel" | "allow_session" | "allow_rule" | "unknown";
+        /** @description Semantic metadata attached alongside an exact decision `const` in `PermissionSchema`. */
+        PermissionOptionMetadata: {
+            kind: components["schemas"]["PermissionOptionKind"];
+            optionId?: string;
+            name?: string;
+            nativeKind?: string;
+            /** @description Exact argument vector prefix for rule-scoped approvals; never space-joined. */
+            prefix?: string[];
+        };
+        /** @description Single `anyOf` branch for `properties.decision` pairing an exact answer `const` with `x-zavod-option` semantics. */
+        PermissionDecisionOption: {
+            /** @description Exact decision value (string or arbitrary JSON object) expected in `answer.decision`. */
+            const: unknown;
+            "x-zavod-option": components["schemas"]["PermissionOptionMetadata"];
+        };
+        /** @description JSON Schema for `answer.decision` using `anyOf` so identical option values remain valid. */
+        PermissionDecisionSchema: {
+            anyOf: components["schemas"]["PermissionDecisionOption"][];
+        };
+        /** @description Descriptive metadata emitted by the driver at `PermissionSchema.x-zavod-permission`. Advisory only; the owning node validates the raw decision. */
+        PermissionMetadata: {
+            command?: string;
+            cwd?: string;
+            reason?: string;
+            summary?: string;
+            /** @description Local turn identifier associated with the permission prompt. */
+            turnId?: string;
+            toolCallId?: string;
+            answerMode?: components["schemas"]["DialogAckMode"];
+        };
+        /** @description Specialized `Dialog.schemaJson` shape emitted by drivers for verified `confirm` permission dialogs. Valid answer JSON Schema with `type: "object"`, `required: ["decision"]`, `properties.decision.anyOf`, and root `x-zavod-permission`. Descriptive only; does not grant authority. */
+        PermissionSchema: {
+            /** @enum {string} */
+            type: "object";
+            required: string[];
+            properties: {
+                decision: components["schemas"]["PermissionDecisionSchema"];
+            };
+            "x-zavod-permission": components["schemas"]["PermissionMetadata"];
         };
         ProjectRef: {
             name: string;
@@ -861,6 +916,30 @@ export interface components {
             truncated: boolean;
             content?: string;
         };
+        /** @description Optional execution settings snapshot (saved at intake, selected at process launch, sent on the wire, or observed from the runtime). */
+        ExecutionSettings: {
+            harness?: string;
+            modelId?: string;
+            thinkingLevel?: string;
+            permissionMode?: string;
+            provider?: string;
+        };
+        /**
+         * @description Observation scope for `RuntimeSettings.observed`.
+         * @enum {string}
+         */
+        RuntimeSettingsScope: "thread" | "session" | "response";
+        /** @description Optional per-turn execution settings across process launch, wire transmission, and runtime observation. `observed` and `scope` are emitted only as a pair when both a non-empty observation and a valid scope are present. */
+        RuntimeSettings: {
+            /** @description Settings chosen when launching the reusable harness process. */
+            launch?: components["schemas"]["ExecutionSettings"];
+            /** @description Actual parameters sent on the wire for this turn, including defaults and any divergence from `launch`. */
+            sent?: components["schemas"]["ExecutionSettings"];
+            /** @description Settings confirmed by the runtime within `scope`; emitted only together with `scope`. */
+            observed?: components["schemas"]["ExecutionSettings"];
+            /** @description Scope to which `observed` applies (`thread`, `session`, or `response`); emitted only together with `observed`. */
+            scope?: components["schemas"]["RuntimeSettingsScope"];
+        };
         TokenUsage: {
             /** Format: int64 */
             inputTokens: number;
@@ -903,6 +982,8 @@ export interface components {
             queueMessageId?: string;
             /** @description True only when this accepted action atomically restored the session from archive; omitted or false otherwise. Enables rendering the restore marker in open history and during replay without a new event kind. */
             restoredFromArchive?: boolean;
+            /** @description Optional snapshot of execution settings saved in the user message intake transaction (notably for queued or steer messages). */
+            savedSettings?: components["schemas"]["ExecutionSettings"];
         };
         ThinkingEventPayload: {
             /**
@@ -955,6 +1036,8 @@ export interface components {
             errorCode?: string;
             errorMessage?: string;
             usage?: components["schemas"]["TokenUsage"];
+            /** @description Optional launch, wire-sent, and runtime-observed execution settings for this turn. */
+            runtimeSettings?: components["schemas"]["RuntimeSettings"];
         };
         StreamLifecycleEventPayload: {
             /**

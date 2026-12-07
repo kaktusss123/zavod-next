@@ -36,6 +36,44 @@ func StreamEventToAPI(ev domain.StreamEvent) (api.StreamEvent, error) {
 	}, nil
 }
 
+func executionSettingsToAPI(s *domain.ExecutionSettings) *api.ExecutionSettings {
+	if s == nil || *s == (domain.ExecutionSettings{}) {
+		return nil
+	}
+	return &api.ExecutionSettings{
+		Harness:        strPtr(s.Harness),
+		ModelId:        strPtr(s.ModelID),
+		ThinkingLevel:  strPtr(s.ThinkingLevel),
+		PermissionMode: strPtr(s.PermissionMode),
+		Provider:       strPtr(s.Provider),
+	}
+}
+
+func runtimeSettingsToAPI(r *domain.RuntimeSettings) *api.RuntimeSettings {
+	if r == nil {
+		return nil
+	}
+	launch := executionSettingsToAPI(r.Launch)
+	sent := executionSettingsToAPI(r.Sent)
+	var observed *api.ExecutionSettings
+	var scope *api.RuntimeSettingsScope
+	if s := api.RuntimeSettingsScope(r.Scope); s.Valid() {
+		if obs := executionSettingsToAPI(r.Observed); obs != nil {
+			observed = obs
+			scope = &s
+		}
+	}
+	if launch == nil && sent == nil && observed == nil {
+		return nil
+	}
+	return &api.RuntimeSettings{
+		Launch:   launch,
+		Sent:     sent,
+		Observed: observed,
+		Scope:    scope,
+	}
+}
+
 func convertStreamEventPayload(kind domain.StreamEventKind, raw json.RawMessage) (api.StreamEventPayload, error) {
 	var out api.StreamEventPayload
 	switch kind {
@@ -68,6 +106,7 @@ func convertStreamEventPayload(kind domain.StreamEventKind, raw json.RawMessage)
 			CommandId:           strPtr(p.CommandID),
 			QueueMessageId:      strPtr(p.QueueMessageID),
 			RestoredFromArchive: boolPtr(p.RestoredFromArchive),
+			SavedSettings:       executionSettingsToAPI(p.SavedSettings),
 		})
 		if err != nil {
 			return out, err
@@ -156,6 +195,7 @@ func convertStreamEventPayload(kind domain.StreamEventKind, raw json.RawMessage)
 			ErrorCode:         strPtr(p.ErrorCode),
 			ErrorMessage:      strPtr(p.ErrorMessage),
 			Usage:             usage,
+			RuntimeSettings:   runtimeSettingsToAPI(p.RuntimeSettings),
 		})
 		return out, err
 

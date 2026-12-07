@@ -75,6 +75,18 @@ func CapabilitiesToAPI(c domain.Capabilities) api.Capabilities {
 	permModes := make([]string, len(c.PermissionModes))
 	copy(permModes, c.PermissionModes)
 
+	var permModeKinds map[string]api.PermissionModeKind
+	for mode, kind := range c.PermissionModeKinds {
+		apiKind := api.PermissionModeKind(kind)
+		if mode == "" || !apiKind.Valid() {
+			continue
+		}
+		if permModeKinds == nil {
+			permModeKinds = make(map[string]api.PermissionModeKind, len(c.PermissionModeKinds))
+		}
+		permModeKinds[mode] = apiKind
+	}
+
 	return api.Capabilities{
 		Harness:              c.Harness,
 		SupportsSteer:        c.SupportsSteer,
@@ -84,6 +96,7 @@ func CapabilitiesToAPI(c domain.Capabilities) api.Capabilities {
 		DialogAnswerMode:     api.DialogAckMode(c.DialogAnswerMode),
 		Models:               models,
 		PermissionModes:      permModes,
+		PermissionModeKinds:  permModeKinds,
 	}
 }
 
