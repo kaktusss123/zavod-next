@@ -8,10 +8,13 @@
   import { getExecutorAccentClass } from "../../lib/executors.js";
   import { getAllowedThinkingLevels } from "../../lib/firstSendState.js";
   import { restoreFocusWithoutTooltip } from "../../lib/focus.js";
+  import type { ProcessRestartAvailability } from "../../lib/queuePresentation.js";
+  import type { SessionLaunchComparison } from "../../lib/sessionRuntimeSettings.js";
   import ExecutorIcon from "../ui/ExecutorIcon.svelte";
   import Icon from "../ui/Icon.svelte";
   import Tooltip from "../ui/Tooltip.svelte";
   import type { ComposerParamsView } from "./composerViewModel.js";
+  import SessionRuntimeSettingsSection from "./SessionRuntimeSettingsSection.svelte";
 
   interface Props {
     open?: boolean;
@@ -21,7 +24,10 @@
     disabledReason?: string;
     modelState?: ParamFieldState;
     thinkingState?: ParamFieldState;
+    runtimeComparison?: SessionLaunchComparison | null;
+    restartAvailability?: ProcessRestartAvailability;
     isPhone?: boolean;
+    onRequestApplyRestart?: (triggerEl?: HTMLElement | null) => void;
     onSelectHarness?: (harness: string) => void;
     onChange: (
       field: "modelId" | "thinkingLevel",
@@ -37,12 +43,16 @@
     disabledReason,
     modelState = EMPTY_PARAM_FIELD_STATE,
     thinkingState = EMPTY_PARAM_FIELD_STATE,
+    runtimeComparison = null,
+    restartAvailability,
     isPhone = false,
+    onRequestApplyRestart,
     onSelectHarness,
     onChange,
   }: Props = $props();
 
   let triggerEl = $state<HTMLButtonElement | null>(null);
+  let skipCloseFocusRestore = false;
 
   const capabilitiesList = $derived(params.capabilitiesList);
   const activeCapability = $derived(params.activeCapability);
@@ -123,7 +133,8 @@
       harnessUnavailable,
   );
   const isDisabled = $derived(
-    disabled || (!hasAnyOptions && !activeCapability && capabilitiesList.length === 0),
+    disabled ||
+      (mode === "draft" && !hasAnyOptions && !activeCapability && capabilitiesList.length === 0),
   );
   const effectiveDisabledReason = $derived(
     disabledReason ??
@@ -158,6 +169,12 @@
   async function handleModelClick(
     targetModel: Capabilities["models"][number],
   ): Promise<void> {
+    if (targetModel.id === modelId && !modelIssue) {
+      if (getAllowedThinkingLevels(activeCapability, targetModel).length === 0) {
+        open = false;
+      }
+      return;
+    }
     const res = await onChange("modelId", targetModel.id);
     if (res === false) return;
     if (getAllowedThinkingLevels(activeCapability, targetModel).length === 0) {
@@ -166,6 +183,10 @@
   }
 
   async function handleThinkingClick(level: string): Promise<void> {
+    if (level === thinkingLevel && !thinkingIssue) {
+      open = false;
+      return;
+    }
     const res = await onChange("thinkingLevel", level);
     if (res !== false) {
       open = false;
@@ -253,6 +274,10 @@
           updatePositionStrategy="always"
           onCloseAutoFocus={(e) => {
             e.preventDefault();
+            if (skipCloseFocusRestore) {
+              skipCloseFocusRestore = false;
+              return;
+            }
             restoreFocusWithoutTooltip(triggerEl);
           }}
           data-testid="composer-model-menu"
@@ -395,7 +420,7 @@
                             : 'border border-status-danger/35 bg-status-danger-soft/40 text-text-primary'
                           : 'text-text-secondary hover:text-text-primary'}"
                     >
-                      <span class="truncate">{model.displayName}</span>
+                      <span class="min-w-0 break-words [overflow-wrap:anywhere]">{model.displayName}</span>
                       {#if active}
                         <Icon name="check" size={14} class="shrink-0 text-accent" />
                       {:else if attempted}
@@ -409,6 +434,15 @@
                       {/if}
                     </button>
                   {/each}
+                </div>
+              {/if}
+            </div>
+          {:else if mode === "session" && !activeCapability}
+            <div class="rounded-lg bg-bg-surface px-2.5 py-2 text-[11px] leading-snug text-text-secondary break-words [overflow-wrap:anywhere]">
+              Каталог моделей недоступен на этом узле.
+              {#if modelId}
+                <div class="mt-0.5 text-text-primary">
+                  Сохранено: {modelId}{thinkingLevel ? ` · ${thinkingLevel}` : ""}
                 </div>
               {/if}
             </div>
@@ -453,6 +487,19 @@
                 {/each}
               </div>
             </div>
+          {/if}
+
+          {#if mode === "session" && runtimeComparison && restartAvailability && onRequestApplyRestart}
+            <SessionRuntimeSettingsSection
+              comparison={runtimeComparison}
+              {restartAvailability}
+              {isPhone}
+              onRequestApplyRestart={() => {
+                skipCloseFocusRestore = true;
+                open = false;
+                onRequestApplyRestart(triggerEl);
+              }}
+            />
           {/if}
         </Popover.Content>
       </Popover.Portal>

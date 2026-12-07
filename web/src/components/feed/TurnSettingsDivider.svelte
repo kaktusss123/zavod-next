@@ -32,7 +32,7 @@
   role="separator"
   aria-label={accessibleLabel}
   data-testid="turn-settings-divider"
-  class="flex w-full min-w-0 items-center gap-3 py-2 text-[13px] leading-[1.35] text-text-muted"
+  class="flex w-full min-w-0 items-center gap-3 py-2 text-[13px] leading-[1.35] text-text-secondary"
 >
   <span aria-hidden="true" class="h-px min-w-4 flex-1 bg-border-subtle"></span>
 
@@ -53,7 +53,7 @@
       </span>
     </span>
 
-    <span aria-hidden="true" class="inline-flex shrink-0 items-center text-text-faint">
+    <span aria-hidden="true" class="inline-flex shrink-0 items-center text-text-muted">
       <Icon name="arrow-right" size={13} strokeWidth={1.5} />
     </span>
 

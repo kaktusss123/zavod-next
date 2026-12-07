@@ -34,6 +34,7 @@
   } from "./lib/focus.js";
   import { computeSidebarSignals, sessionAddressKey } from "./lib/sessionList.js";
   import { SessionNavigationController } from "./lib/sessionNavigation.js";
+  import { findLastTurnLaunchSettings } from "./lib/sessionRuntimeSettings.js";
   import { ShellFocusController } from "./lib/shellFocus.js";
   import { resolveClarificationTarget } from "./lib/steerTarget.js";
   import { getSessionWriteDisabledReason } from "./lib/writeAccess.js";
@@ -377,6 +378,23 @@
         })
       : [],
   );
+  const lastKnownTurnLaunchSettings = $derived.by(() => {
+    const nodeId = app.session.activeNodeId;
+    const sessionId = app.session.activeSessionId;
+    const rootStream = app.session.rootStream;
+    if (
+      !isSessionRoute ||
+      !nodeId ||
+      !sessionId ||
+      app.session.session?.id !== sessionId ||
+      rootStream?.role !== "root" ||
+      rootStream.sessionId !== sessionId ||
+      app.session.snapshotAddressKey !== sessionAddressKey(nodeId, sessionId)
+    ) {
+      return null;
+    }
+    return findLastTurnLaunchSettings(rootTurns);
+  });
   const hasHistory = $derived(rootTurns.length > 0);
   const hasPrimaryRestartAction = $derived(
     Boolean(
@@ -891,6 +909,7 @@
           nodesLoading={app.shell.loadingNodes}
           nodesError={app.shell.error}
           capabilities={activeCapabilities}
+          {lastKnownTurnLaunchSettings}
           writeDisabledReason={effectiveSessionWriteDisabledReason}
           stopDisabledReason={writeDisabledReason}
           wsConnected={app.ws.status === "connected"}

@@ -25,7 +25,14 @@
     ParamEditField,
     SessionParamTarget,
   } from "../../lib/composerSessionParams.svelte.js";
+  import type { ExecutionSettings } from "../../lib/executionSettings.js";
   import { sessionAddressKey } from "../../lib/sessionList.js";
+  import {
+    captureSavedSessionSettings,
+    compareSavedWithLaunch,
+    sameSavedSessionSettings,
+    type SavedSessionSettingsSnapshot,
+  } from "../../lib/sessionRuntimeSettings.js";
   import { ComposerTransitionController } from "../../lib/composerTransition.svelte.js";
   import {
     buildCommandPopupItems,
@@ -69,6 +76,7 @@
   import Icon from "../ui/Icon.svelte";
   import Tooltip from "../ui/Tooltip.svelte";
   import AttachmentPreviewModal from "./AttachmentPreviewModal.svelte";
+  import ApplySettingsRestartModal from "./ApplySettingsRestartModal.svelte";
   import ComposerAccessMenu from "./ComposerAccessMenu.svelte";
   import ComposerActionControl from "./ComposerActionControl.svelte";
   import ComposerModelMenu from "./ComposerModelMenu.svelte";
@@ -92,6 +100,7 @@
     nodesLoading?: boolean;
     nodesError?: string | null;
     capabilities?: Capabilities;
+    lastKnownTurnLaunchSettings?: ExecutionSettings | null;
     writeDisabledReason?: string | null;
     stopDisabledReason?: string | null;
     wsConnected: boolean;
@@ -124,6 +133,7 @@
     nodesLoading = false,
     nodesError = null,
     capabilities,
+    lastKnownTurnLaunchSettings = null,
     writeDisabledReason = null,
     stopDisabledReason,
     wsConnected,
@@ -152,6 +162,8 @@
   let activeMenu = $state<ComposerMenu | null>(null);
   let previewTarget = $state<AttachmentPreviewTarget | null>(null);
   let previewTriggerEl: HTMLElement | null = null;
+  let applyRestartSnapshot = $state<SavedSessionSettingsSnapshot | null>(null);
+  let applyRestartTriggerEl: HTMLElement | null = null;
 
   const popup = new ComposerPopupController(["@", "/"]);
   const fileDrop = new FileDropTracker();
@@ -458,6 +470,50 @@
   const activeParamEntry = $derived(
     composer.sessionParams.getEntry(activeParamTarget),
   );
+  const hasPendingParamSave = $derived(
+    mode === "session" &&
+      (activeParamEntry.modelId.pending !== null ||
+        activeParamEntry.thinkingLevel.pending !== null ||
+        activeParamEntry.permissionMode.pending !== null),
+  );
+  const applyRestartAvailability = $derived(
+    hasPendingParamSave
+      ? {
+          allowed: false,
+          reason: "Дождитесь завершения сохранения параметров сессии.",
+        }
+      : processRestartAvailability,
+  );
+  const runtimeComparison = $derived(
+    mode === "session" && session
+      ? compareSavedWithLaunch(
+          session,
+          lastKnownTurnLaunchSettings,
+          modeView.params.activeCapability,
+        )
+      : null,
+  );
+
+  function matchesApplyRestartSnapshot(
+    snap: SavedSessionSettingsSnapshot,
+  ): boolean {
+    if (mode !== "session" || !nodeId || !session) return false;
+    return (
+      nodeId === snap.nodeId &&
+      session.id === snap.sessionId &&
+      sessionStore.activeNodeId === snap.nodeId &&
+      sessionStore.activeSessionId === snap.sessionId &&
+      sameSavedSessionSettings(snap, captureSavedSessionSettings(nodeId, session))
+    );
+  }
+
+  $effect(() => {
+    const snap = applyRestartSnapshot;
+    if (!snap) return;
+    if (!matchesApplyRestartSnapshot(snap)) {
+      applyRestartSnapshot = null;
+    }
+  });
 
   $effect(() => {
     if (mode !== "session" || !nodeId || !session) return;
@@ -549,6 +605,24 @@
 
   export function openParameterMenu(menu: ComposerMenu): void {
     setMenuOpen(menu, true);
+  }
+
+  function openApplyRestartModal(triggerEl?: HTMLElement | null): void {
+    if (mode !== "session" || !nodeId || !session) return;
+    activeMenu = null;
+    applyRestartTriggerEl = triggerEl ?? null;
+    applyRestartSnapshot = captureSavedSessionSettings(nodeId, session);
+  }
+
+  function confirmApplyRestart(): void {
+    const snap = applyRestartSnapshot;
+    if (!snap || !matchesApplyRestartSnapshot(snap)) {
+      applyRestartSnapshot = null;
+      return;
+    }
+    if (!applyRestartAvailability.allowed || sessionStore.restarting) return;
+    applyRestartSnapshot = null;
+    void sessionStore.restart();
   }
 
   function restoreFocusAfterHiddenAccessTrigger(key: string): void {
@@ -1028,7 +1102,10 @@
             disabledReason={modeView.paramsDisabledReason}
             modelState={activeParamEntry.modelId}
             thinkingState={activeParamEntry.thinkingLevel}
+            runtimeComparison={runtimeComparison}
+            restartAvailability={applyRestartAvailability}
             {isPhone}
+            onRequestApplyRestart={openApplyRestartModal}
             onSelectHarness={(nextHarness) => {
               validationError = null;
               firstSend.setHarness(nextHarness);
@@ -1106,6 +1183,26 @@
       const targetEl = previewTriggerEl;
       previewTriggerEl = null;
       restoreFocusWithoutTooltip(targetEl ?? textareaEl);
+    }}
+  />
+
+  <ApplySettingsRestartModal
+    snapshot={applyRestartSnapshot}
+    capabilities={modeView.params.activeCapability}
+    openDialogsCount={mode === "session" ? sessionStore.openDialogs.length : 0}
+    queueCount={mode === "session" ? sessionStore.queue.length : 0}
+    queuePaused={mode === "session" && Boolean(session?.queuePaused)}
+    restartAvailability={applyRestartAvailability}
+    restarting={sessionStore.restarting}
+    {isPhone}
+    onConfirm={confirmApplyRestart}
+    onCancel={() => {
+      applyRestartSnapshot = null;
+    }}
+    onAfterClose={() => {
+      const targetEl = applyRestartTriggerEl;
+      applyRestartTriggerEl = null;
+      restoreFocusWithoutTooltip(targetEl?.isConnected ? targetEl : textareaEl);
     }}
   />
 </footer>
