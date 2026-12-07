@@ -4,6 +4,10 @@
   import type { Session, Stream, StreamEvent } from "../../gen/client.js";
   import type { DialogAckMode } from "../../lib/dialogAnswers.js";
   import {
+    computeTurnSettingsTransition,
+    type TurnSettingsTransition,
+  } from "../../lib/executionSettings.js";
+  import {
     FeedReadingController,
     type VirtualListHandle,
   } from "../../lib/feedReadingController.js";
@@ -23,6 +27,7 @@
     type FeedQueueView,
   } from "./FeedQueueSection.svelte";
   import TurnCard from "./TurnCard.svelte";
+  import TurnSettingsDivider from "./TurnSettingsDivider.svelte";
 
   type FeedRow =
     | {
@@ -30,6 +35,8 @@
         readonly id: string;
         readonly turn: XRayTurn;
         readonly turnIndex: number;
+        readonly settingsTransition?: TurnSettingsTransition;
+        readonly hasNextDivider: boolean;
       }
     | FeedQueueRowEntry;
 
@@ -82,6 +89,11 @@
     restoreNotice = notice;
   });
 
+  const isRootStream = $derived.by(() => {
+    if (nested || !streamId) return false;
+    return streams.find((s) => s.id === streamId)?.role === "root";
+  });
+
   let turns = $derived<XRayTurn[]>(
     projectedTurns ??
       (streamId
@@ -112,11 +124,23 @@
   });
 
   const feedRows = $derived.by<FeedRow[]>(() => {
+    const transitions: Array<TurnSettingsTransition | undefined> = isRootStream
+      ? turns.map((turn, index) =>
+          index > 0
+            ? computeTurnSettingsTransition(
+                turns[index - 1].runtimeSettings,
+                turn.runtimeSettings,
+              )
+            : undefined,
+        )
+      : [];
     const rows: FeedRow[] = turns.map((turn, turnIndex) => ({
       kind: "turn",
       id: turn.id,
       turn,
       turnIndex,
+      settingsTransition: transitions[turnIndex],
+      hasNextDivider: Boolean(transitions[turnIndex + 1]),
     }));
     if (!nested && queueFeed) {
       rows.push(...queueFeed.rows);
@@ -290,7 +314,10 @@
       >
         {#snippet row(entry)}
           {#if entry.kind === "turn"}
-            <div class="border-b border-border-subtle/60">
+            <div class={entry.hasNextDivider ? "" : "border-b border-border-subtle/60"}>
+              {#if entry.settingsTransition}
+                <TurnSettingsDivider transition={entry.settingsTransition} />
+              {/if}
               <TurnCard
                 turn={entry.turn}
                 {streams}

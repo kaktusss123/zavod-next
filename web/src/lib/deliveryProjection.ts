@@ -1,4 +1,9 @@
-import type { AttachmentRef, StreamEvent } from "../gen/client.js";
+import type {
+  AttachmentRef,
+  ExecutionSettings,
+  RuntimeSettings,
+  StreamEvent,
+} from "../gen/client.js";
 import {
   applyDeliveryReceiptPayload,
   createDeliveryAccumulator,
@@ -24,6 +29,11 @@ export type {
 };
 export { isDeliveryConfirmedForTurnStart, projectInlineMessageDelivery };
 
+export interface AttemptReceiptRuntimeSettings {
+  readonly seq: number;
+  readonly runtimeSettings: RuntimeSettings;
+}
+
 export interface ProjectedUserAttempt {
   readonly key: string;
   readonly id: string;
@@ -36,6 +46,8 @@ export interface ProjectedUserAttempt {
   readonly attachments: readonly AttachmentRef[];
   readonly streaming: boolean;
   readonly delivery: XRayDeliveryProjection;
+  readonly savedSettings?: ExecutionSettings;
+  readonly receiptRuntimeSettings?: AttemptReceiptRuntimeSettings;
 }
 
 export interface IndexStreamDeliveriesOptions {
@@ -70,6 +82,8 @@ interface AttemptCandidate {
   attachments: AttachmentRef[];
   streaming: boolean;
   readonly acc?: DeliveryAccumulator;
+  savedSettings?: ExecutionSettings;
+  receiptRuntimeSettings?: AttemptReceiptRuntimeSettings;
   pendingReceipts?: PendingTurnlessReceipt[];
 }
 
@@ -221,6 +235,9 @@ function indexAttemptUserMessage(
           : [],
       streaming: isOwnStream && includeContent ? Boolean(payload.delta) : false,
       ...(acc ? { acc } : {}),
+      ...(isOwnStream && payload.savedSettings
+        ? { savedSettings: payload.savedSettings }
+        : {}),
     };
     list.push(created);
     if (isOwnStream) {
@@ -239,6 +256,9 @@ function indexAttemptUserMessage(
   }
   if (!existing.acc) return;
 
+  if (!existing.savedSettings && payload.savedSettings) {
+    existing.savedSettings = payload.savedSettings;
+  }
   recordDeliveryMessageFrame(existing.acc, payload, ev.seq);
   if (!includeContent) return;
 
@@ -276,6 +296,26 @@ function findMatchingCandidate(
   return pool.length === 1 ? pool[0] : null;
 }
 
+function applyReceiptToAttempt(
+  draft: AttemptCandidate,
+  payload: TurnPayload,
+  seq: number,
+  evTurnId?: string,
+): void {
+  if (!draft.acc) return;
+  applyDeliveryReceiptPayload(draft.acc, payload, seq);
+  if (
+    evTurnId &&
+    payload.runtimeSettings &&
+    (!draft.receiptRuntimeSettings || seq >= draft.receiptRuntimeSettings.seq)
+  ) {
+    draft.receiptRuntimeSettings = {
+      seq,
+      runtimeSettings: payload.runtimeSettings,
+    };
+  }
+}
+
 function attachStreamReceipts(
   events: readonly StreamEvent[],
   streamId: string,
@@ -303,7 +343,7 @@ function attachStreamReceipts(
       continue;
     }
 
-    applyDeliveryReceiptPayload(match.acc, payload, ev.seq);
+    applyReceiptToAttempt(match, payload, ev.seq, evTurnId);
   }
 }
 
@@ -327,7 +367,7 @@ function resolvePendingTurnlessReceipts(draft: AttemptCandidate): void {
     draft.turnId = receiptTurnIds.values().next().value;
   }
   for (const entry of draft.pendingReceipts) {
-    applyDeliveryReceiptPayload(draft.acc, entry.payload, entry.seq);
+    applyReceiptToAttempt(draft, entry.payload, entry.seq, entry.evTurnId);
   }
 }
 
@@ -357,6 +397,10 @@ function buildProjectedAttempt(
     attachments: draft.attachments,
     streaming: draft.streaming,
     delivery,
+    ...(draft.savedSettings ? { savedSettings: draft.savedSettings } : {}),
+    ...(draft.receiptRuntimeSettings
+      ? { receiptRuntimeSettings: draft.receiptRuntimeSettings }
+      : {}),
   };
 }
 

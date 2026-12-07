@@ -6,23 +6,39 @@
     type DeliveryNoticeTone,
     type UserBubbleVariant,
   } from "../../lib/deliveryPresentation.js";
-  import type { TurnStatus, XRayMessage } from "../../lib/xray.js";
+  import type {
+    TurnRuntimeSettingsSnapshot,
+    TurnStatus,
+    XRayMessage,
+  } from "../../lib/xray.js";
   import Badge from "../ui/Badge.svelte";
   import Icon from "../ui/Icon.svelte";
+  import TurnSettingsPanel from "./TurnSettingsPanel.svelte";
 
   interface Props {
     segmentId: string;
     message: XRayMessage;
     turnStatus?: TurnStatus;
+    turnRuntimeSettings?: TurnRuntimeSettingsSnapshot;
+    isPrimaryTurnMessage?: boolean;
   }
 
-  let { segmentId, message, turnStatus }: Props = $props();
+  let {
+    segmentId,
+    message,
+    turnStatus,
+    turnRuntimeSettings,
+    isPrimaryTurnMessage = false,
+  }: Props = $props();
 
   let copyState = $state<"idle" | "copied" | "error">("idle");
   let copyTimer: ReturnType<typeof setTimeout> | null = null;
 
   const view = $derived(resolveUserMessageDeliveryView(message, turnStatus));
   const formattedTime = $derived(formatMessageTime(message.createdAt));
+  const effectiveTurnSettings = $derived(
+    isPrimaryTurnMessage ? turnRuntimeSettings : undefined,
+  );
 
   const bubbleClasses: Readonly<Record<UserBubbleVariant, string>> = {
     normal: "border border-border-subtle bg-user-bg",
@@ -109,16 +125,22 @@
   </div>
 
   <div
-    class="zavod-msg-meta flex items-center justify-end gap-1.5 px-1 text-[11px] text-text-muted transition-opacity {copyState !==
+    class="zavod-msg-meta flex w-full flex-wrap items-center justify-end gap-x-1.5 gap-y-1 px-1 text-[11px] text-text-muted transition-opacity {copyState !==
     'idle'
       ? 'opacity-100'
-      : '[@media(hover:hover)]:opacity-0 [@media(hover:hover)]:group-hover/user-msg:opacity-100 [@media(hover:hover)]:group-focus-within/user-msg:opacity-100'}"
+      : '[@media(hover:hover)]:opacity-0 [@media(hover:hover)]:group-hover/user-msg:opacity-100 [@media(hover:hover)]:group-focus-within/user-msg:opacity-100 [@media(hover:hover)]:has-[[aria-expanded=true]]:opacity-100'}"
   >
     {#if formattedTime}
       <time datetime={message.createdAt} class="tabular-nums text-text-faint">
         {formattedTime}
       </time>
     {/if}
+
+    <TurnSettingsPanel
+      runtimeSettings={effectiveTurnSettings}
+      savedSettings={message.savedSettings}
+      isSteerInput={!isPrimaryTurnMessage && message.inputMode === "steer"}
+    />
 
     <button
       type="button"

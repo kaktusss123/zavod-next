@@ -23,6 +23,13 @@ import {
   type XRayDialogEntry,
   type XRayDialogSeries,
 } from "./dialogHistory.js";
+import {
+  hasExecutionSettings,
+  hasRuntimeSettings,
+  selectTurnRuntimeSettings,
+  type ExecutionSettings,
+  type TurnRuntimeSettingsSnapshot,
+} from "./executionSettings.js";
 import { isPermissionDialog } from "./permissionDialogs.js";
 import {
   buildPermissionHistoryEntry,
@@ -39,9 +46,11 @@ import { nonEmptyString } from "./permissionProtocol.js";
 export type {
   DeliveryEvidence,
   DeliveryState,
+  ExecutionSettings,
   InputMode,
   PermissionDecisionSummary,
   PermissionToolExecution,
+  TurnRuntimeSettingsSnapshot,
   XRayDeliveryOutcome,
   XRayDeliveryProjection,
   XRayDialogEntry,
@@ -72,6 +81,7 @@ export interface XRayMessage {
   deliveryAttemptId?: string;
   deliveryState?: DeliveryState;
   delivery?: XRayDeliveryProjection;
+  savedSettings?: ExecutionSettings;
   streaming: boolean;
 }
 
@@ -143,6 +153,7 @@ export interface XRayTurn {
   errorCode?: string;
   errorMessage?: string;
   usage?: TokenUsage;
+  runtimeSettings?: TurnRuntimeSettingsSnapshot;
   segments: XRayTurnSegment[];
   userMessages: XRayMessage[];
   actions: XRayActionItem[];
@@ -450,6 +461,9 @@ export function projectStreamTurns(
 
   const createAttemptMessage = (attempt: ProjectedUserAttempt): XRayMessage => {
     const { delivery } = attempt;
+    const savedSettings = hasExecutionSettings(attempt.savedSettings)
+      ? attempt.savedSettings
+      : undefined;
     return {
       id: attempt.id,
       seq: attempt.initialSeq,
@@ -465,6 +479,7 @@ export function projectStreamTurns(
       deliveryAttemptId: attempt.attemptId,
       ...(delivery.receiptState ? { deliveryState: delivery.receiptState } : {}),
       delivery,
+      ...(savedSettings ? { savedSettings } : {}),
       streaming: attempt.streaming,
     };
   };
@@ -507,6 +522,19 @@ export function projectStreamTurns(
                 turn.deliveryState = attempt.delivery.receiptState;
               }
             }
+            if (
+              !isSteer &&
+              turn.turnId &&
+              turn.deliveryAttemptId === attempt.attemptId &&
+              attempt.receiptRuntimeSettings
+            ) {
+              turn.runtimeSettings = selectTurnRuntimeSettings(
+                turn.runtimeSettings,
+                attempt.receiptRuntimeSettings.runtimeSettings,
+                false,
+                attempt.receiptRuntimeSettings.seq,
+              );
+            }
             const entry = { turn, msg, emitted: false };
             attemptEntries.set(attempt.key, entry);
 
@@ -534,6 +562,9 @@ export function projectStreamTurns(
             if (targetMsg) {
               targetMsg.text += payload.text;
               targetMsg.streaming = true;
+              if (!targetMsg.savedSettings && hasExecutionSettings(payload.savedSettings)) {
+                targetMsg.savedSettings = payload.savedSettings;
+              }
             }
             break;
           }
@@ -548,6 +579,9 @@ export function projectStreamTurns(
             legacyDelivery?.queueMessageId ?? payload.queueMessageId;
           const deliveryState =
             legacyDelivery?.receiptState ?? payload.deliveryState;
+          const savedSettings = hasExecutionSettings(payload.savedSettings)
+            ? payload.savedSettings
+            : undefined;
           const msg: XRayMessage = {
             id: `msg-${ev.seq}`,
             seq: ev.seq,
@@ -560,6 +594,7 @@ export function projectStreamTurns(
             ...(queueMessageId ? { queueMessageId } : {}),
             ...(deliveryState ? { deliveryState } : {}),
             ...(legacyDelivery ? { delivery: legacyDelivery } : {}),
+            ...(savedSettings ? { savedSettings } : {}),
             streaming: Boolean(payload.delta),
           };
           inlineMessagesByInitialSeq.set(ev.seq, msg);
@@ -794,6 +829,15 @@ export function projectStreamTurns(
         if (payload.usage !== undefined) {
           turn.usage = payload.usage;
         }
+        const evTurnId = nonEmptyString(ev.turnId);
+        if (payload.runtimeSettings && evTurnId !== null && turn.turnId === evTurnId) {
+          turn.runtimeSettings = selectTurnRuntimeSettings(
+            turn.runtimeSettings,
+            payload.runtimeSettings,
+            isTerminalTurnStatus(payload.status),
+            ev.seq,
+          );
+        }
         if (payload.status !== "started") {
           for (const msg of turn.assistantMessages) {
             msg.streaming = false;
@@ -902,6 +946,10 @@ export function projectStreamTurns(
           message: msg,
         });
       }
+    }
+
+    if (turn.runtimeSettings && !hasRuntimeSettings(turn.runtimeSettings.settings)) {
+      delete turn.runtimeSettings;
     }
 
     Object.assign(turn, summarizeActions(turn.actions));

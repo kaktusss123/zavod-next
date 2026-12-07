@@ -21,6 +21,9 @@ export type FileContent = Schemas["FileContent"];
 
 export type StreamEvent = Schemas["StreamEvent"];
 export type StreamEventPayload = Schemas["StreamEventPayload"];
+export type ExecutionSettings = Schemas["ExecutionSettings"];
+export type RuntimeSettings = Schemas["RuntimeSettings"];
+export type RuntimeSettingsScope = Schemas["RuntimeSettingsScope"];
 export type MessageEventPayload = Schemas["MessageEventPayload"];
 export type ThinkingEventPayload = Schemas["ThinkingEventPayload"];
 export type ToolCallEventPayload = Schemas["ToolCallEventPayload"];

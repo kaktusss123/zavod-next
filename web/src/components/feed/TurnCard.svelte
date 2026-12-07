@@ -19,6 +19,7 @@
   import PermissionHistoryCard from "./PermissionHistoryCard.svelte";
   import StreamFeed from "./StreamFeed.svelte";
   import ToolCallRow from "./ToolCallRow.svelte";
+  import TurnSettingsPanel from "./TurnSettingsPanel.svelte";
   import UserMessageBubble from "./UserMessageBubble.svelte";
 
   interface Props {
@@ -45,6 +46,10 @@
 
   // Collapsed by default per Inline X-Ray specification.
   let localExpandedGroups = $state<Record<string, boolean>>({});
+
+  const primaryUserMessageId = $derived(
+    turn.userMessages.find((msg) => msg.inputMode !== "steer")?.id ?? null,
+  );
 
   let hasAgentActivity = $derived(
     turn.segments.some(
@@ -77,12 +82,23 @@
 </script>
 
 <article class="space-y-3 py-3" data-turn-id={turn.id}>
+  {#if primaryUserMessageId === null && turn.runtimeSettings}
+    <div class="flex w-full flex-wrap items-center justify-end gap-y-1">
+      <TurnSettingsPanel
+        runtimeSettings={turn.runtimeSettings}
+        showLabel={true}
+      />
+    </div>
+  {/if}
+
   {#each turn.segments as segment (segment.id)}
     {#if segment.kind === "user_message"}
       <UserMessageBubble
         segmentId={segment.id}
         message={segment.message}
         turnStatus={turn.status}
+        turnRuntimeSettings={turn.runtimeSettings}
+        isPrimaryTurnMessage={segment.message.id === primaryUserMessageId}
       />
     {:else if segment.kind === "action_group"}
       {@const expanded = isGroupExpanded(segment.id)}
