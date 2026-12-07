@@ -578,8 +578,8 @@ describe("Guarded /steer delivery, old-node fallback, hung request + Stop, Conti
         deliveryState: "delivered",
       }),
     );
-    const resumeQueue = vi.fn<ZavodApi["resumeQueue"]>();
-    const stores = createTestStores({ stopSession, submitInput, resumeQueue });
+    const resumeQueueGuarded = vi.fn<ZavodApi["resumeQueueGuarded"]>();
+    const stores = createTestStores({ stopSession, submitInput, resumeQueueGuarded });
     const sendSpy = vi.spyOn(stores.ws, "send").mockReturnValue(true);
     let now = 10_000;
     const nowSpy = vi.spyOn(Date, "now").mockImplementation(() => now);
@@ -777,7 +777,7 @@ describe("Guarded /steer delivery, old-node fallback, hung request + Stop, Conti
         mode: "send",
         text: "Продолжай",
       });
-      expect(resumeQueue).not.toHaveBeenCalled();
+      expect(resumeQueueGuarded).not.toHaveBeenCalled();
       expect(stores.session.session?.queuePaused).toBe(true);
     } finally {
       nowSpy.mockRestore();

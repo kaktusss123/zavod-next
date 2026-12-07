@@ -37,6 +37,7 @@ export function createMockApi(overrides: Partial<ZavodApi> = {}): ZavodApi {
           nodeEpoch: "epoch-1",
           supportsFirstSendRecovery: true,
           supportsGuardedDelivery: true,
+          supportsGuardedResume: true,
           capabilities: [
             {
               harness: "codex",
@@ -77,7 +78,7 @@ export function createMockApi(overrides: Partial<ZavodApi> = {}): ZavodApi {
     steerSession: unimplemented,
     updateQueuedMessageVersion: unimplemented,
     deleteQueuedMessageVersion: unimplemented,
-    resumeQueue: unimplemented,
+    resumeQueueGuarded: unimplemented,
     stopSession: unimplemented,
     restartSession: unimplemented,
     respondDialog: unimplemented,
@@ -154,6 +155,7 @@ export function createTestStores(
       nodeEpoch: "epoch-1",
       supportsFirstSendRecovery: true,
       supportsGuardedDelivery: true,
+      supportsGuardedResume: true,
       capabilities: [
         {
           harness: "codex",

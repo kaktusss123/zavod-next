@@ -81,7 +81,11 @@
   />
 {:else if row.kind === "queue_resume"}
   <QueuePanel
+    addressKey={feed.addressKey}
     showPausedQueueChrome={feed.showPausedQueueChrome}
+    showOldNodeResumeLimitation={feed.showOldNodeResumeLimitation}
+    supportsGuardedResume={feed.supportsGuardedResume}
+    resumeCursor={feed.resumeCursor}
     resume={feed.queueState.resume}
     canWrite={feed.canWrite}
     writeDisabledReason={feed.writeDisabledReason}
@@ -90,7 +94,11 @@
     suppressRestartButton={Boolean(feed.suppressRestartButton)}
     resyncing={feed.resyncing}
     isPhone={feed.isPhone}
-    onResume={() => void feed.queueStore.resumeQueue(feed.nodeId, feed.sessionId)}
+    onResume={(cursor) =>
+      void feed.queueStore.resumeQueue(feed.nodeId, feed.sessionId, cursor, {
+        node: feed.node,
+        onRequestResync: feed.onResync,
+      })}
     onDismissResumeError={() =>
       feed.queueStore.dismissResumeError(feed.nodeId, feed.sessionId)}
     onRestart={feed.onRestart}

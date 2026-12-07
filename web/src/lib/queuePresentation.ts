@@ -1,4 +1,4 @@
-import type { QueuedMessage, Session } from "../gen/client.js";
+import type { NodeCursor, QueuedMessage, Session } from "../gen/client.js";
 import { ApiError, type ApiErrorCode } from "./api.js";
 import type { XRayMessage, XRayTurn } from "./xray.js";
 
@@ -58,7 +58,42 @@ export const RESTART_REQUIRED_ACTION_MESSAGE =
   "Процесс сессии нужно перезапустить перед новой отправкой или возобновлением очереди. Пауза очереди и текущий ввод сохранятся.";
 
 export const OLD_NODE_QUEUE_LIMITATION =
-  "Эта версия узла не поддерживает версионную правку, удаление и перевод записи очереди в уточнение. Просмотр очереди, постановка новых сообщений и возобновление доступны.";
+  "Эта версия узла не поддерживает версионную правку, удаление и перевод записи очереди в уточнение. Просмотр очереди и постановка новых сообщений доступны.";
+
+export const OLD_NODE_GUARDED_RESUME_LIMITATION =
+  "Эта версия узла не поддерживает безопасное возобновление очереди. Обновите узел, чтобы снимать паузу.";
+
+export const RESUME_UNCERTAIN_ERROR =
+  "Ответ на возобновление очереди потерян. Если с тех пор состояние сессии и очереди не менялось, задержавшаяся команда ещё может снять прежнюю паузу. Более новую остановку она не отменит. Автоматический повтор не выполняется.";
+
+export const RESUME_RECOVERED_UNCERTAIN_ERROR =
+  "После перезагрузки осталась неподтверждённая команда возобновления очереди. Если с тех пор состояние сессии и очереди не менялось, она ещё может снять прежнюю паузу. Более новую остановку она не отменит. Автоматический повтор не выполняется.";
+
+export const RESUME_STILL_PAUSED_RECONCILED_ERROR =
+  "После сверки очередь всё ещё на прежней паузе. Задержавшаяся команда возобновления ещё может снять её, если состояние не изменится.";
+
+export const RESUME_LEGACY_RECOVERED_UNCERTAIN_ERROR =
+  "После перезагрузки осталась неподтверждённая старая команда возобновления очереди без привязки к состоянию. При позднем получении она всё ещё может снять паузу очереди. Автоматический повтор не выполняется.";
+
+export const RESUME_LEGACY_STILL_PAUSED_RECONCILED_ERROR =
+  "После сверки очередь всё ещё на паузе. Задержавшаяся старая команда возобновления без привязки к состоянию всё ещё может снять паузу при получении.";
+
+/**
+ * Validates that a session subscription cursor satisfies the `ResumeQueueGuardedRequest`
+ * contract (`nodeEpoch.length >= 1` and `seq >= 1`).
+ */
+export function isValidResumeCursor(
+  cursor: NodeCursor | null | undefined,
+): cursor is NodeCursor {
+  return Boolean(
+    cursor &&
+      typeof cursor.nodeEpoch === "string" &&
+      cursor.nodeEpoch.trim().length > 0 &&
+      typeof cursor.seq === "number" &&
+      Number.isSafeInteger(cursor.seq) &&
+      cursor.seq >= 1,
+  );
+}
 
 /**
  * Checks whether a live owner rejection is a structured 409 `conflict`
@@ -342,7 +377,8 @@ const CONFLICT_BY_OP: Record<QueueOperationKind, string> = {
   edit: "Запись уже изменилась или начала передаваться. Правка не применена; ваш текст сохранён.",
   delete: "Версия записи изменилась или она уже передаётся. Удаление не выполнено.",
   promote: "Ход завершился, сменился или версия записи изменилась. Уточнение не отправлено.",
-  resume: "Не удалось возобновить очередь: состояние сессии изменилось.",
+  resume:
+    "Состояние сессии или очереди изменилось — возобновление отменено. Обновляем состояние; если пауза актуальна, нажмите «Возобновить очередь» ещё раз.",
 };
 
 const NOT_FOUND_BY_OP: Record<QueueOperationKind, string> = {

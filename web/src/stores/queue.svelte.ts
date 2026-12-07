@@ -1,7 +1,19 @@
-import type { NodeInfo, QueuedMessage, StreamEvent } from "../gen/client.js";
-import { supportsGuardedDelivery, type ZavodApi } from "../lib/api.js";
+import type { NodeCursor, NodeInfo, QueuedMessage, StreamEvent } from "../gen/client.js";
+import {
+  supportsGuardedDelivery,
+  supportsGuardedResume,
+  type ZavodApi,
+} from "../lib/api.js";
 import type { KeyValueStorage } from "../lib/firstSendRecoveryStorage.js";
-import { formatQueueError } from "../lib/queuePresentation.js";
+import {
+  formatQueueError,
+  isValidResumeCursor,
+  RESUME_LEGACY_RECOVERED_UNCERTAIN_ERROR,
+  RESUME_LEGACY_STILL_PAUSED_RECONCILED_ERROR,
+  RESUME_RECOVERED_UNCERTAIN_ERROR,
+  RESUME_STILL_PAUSED_RECONCILED_ERROR,
+  RESUME_UNCERTAIN_ERROR,
+} from "../lib/queuePresentation.js";
 import type { SessionCommandRecoveryLedger } from "../lib/sessionCommandRecoveryLedger.svelte.js";
 import { sessionAddressKey } from "../lib/sessionList.js";
 import { QueuePromoteStore, type PendingQueuePromote } from "./queuePromote.svelte.js";
@@ -38,6 +50,7 @@ export interface QueueResumeState {
   uncertain: boolean;
   fromStorage: boolean;
   restartRequired: boolean;
+  guardedCursor: NodeCursor | null;
   attemptId: number;
 }
 
@@ -47,15 +60,6 @@ export interface SessionQueueState {
   resume: QueueResumeState;
 }
 
-export const RESUME_UNCERTAIN_ERROR =
-  "Ответ на возобновление очереди потерян. Команда могла задержаться и всё ещё способна возобновить текущую очередь при получении владельцем, даже после новой паузы. Автоматический повтор не выполняется.";
-
-export const RESUME_RECOVERED_UNCERTAIN_ERROR =
-  "После перезагрузки осталась неподтверждённая команда возобновления очереди. Она могла задержаться и всё ещё способна возобновить текущую очередь при получении владельцем, даже после новой паузы. Автоматический повтор не выполняется.";
-
-export const RESUME_STILL_PAUSED_RECONCILED_ERROR =
-  "После сверки очередь всё ещё на паузе. Задержавшаяся команда возобновления всё ещё может дойти до владельца и запустить очередь при получении.";
-
 function createEmptyResumeState(): QueueResumeState {
   return {
     busy: false,
@@ -63,8 +67,18 @@ function createEmptyResumeState(): QueueResumeState {
     uncertain: false,
     fromStorage: false,
     restartRequired: false,
+    guardedCursor: null,
     attemptId: 0,
   };
+}
+
+function resetResumeState(resume: QueueResumeState): void {
+  resume.busy = false;
+  resume.error = null;
+  resume.uncertain = false;
+  resume.fromStorage = false;
+  resume.restartRequired = false;
+  resume.guardedCursor = null;
 }
 
 export function emptySessionQueueState(): SessionQueueState {
@@ -172,11 +186,7 @@ export class QueueStore {
   dismissResumeError(nodeId: string, sessionId: string): void {
     const state = this.bySession[sessionAddressKey(nodeId, sessionId)];
     if (!state || state.resume.busy) return;
-    this.promote.ledger.removeUnkeyed("queue_resume", nodeId, sessionId);
-    state.resume.error = null;
-    state.resume.uncertain = false;
-    state.resume.fromStorage = false;
-    state.resume.restartRequired = false;
+    this.clearResumeState(nodeId, sessionId, state);
   }
 
   /**
@@ -186,10 +196,7 @@ export class QueueStore {
   clearRestartRequired(nodeId: string, sessionId: string): void {
     const state = this.bySession[sessionAddressKey(nodeId, sessionId)];
     if (state && state.resume.restartRequired && !state.resume.busy) {
-      state.resume.error = null;
-      state.resume.uncertain = false;
-      state.resume.fromStorage = false;
-      state.resume.restartRequired = false;
+      this.clearResumeState(nodeId, sessionId, state, false);
     }
     this.promote.clearRestartRequired(nodeId, sessionId);
   }
@@ -312,28 +319,41 @@ export class QueueStore {
     }
   }
 
-  async resumeQueue(nodeId: string, sessionId: string): Promise<void> {
+  async resumeQueue(
+    nodeId: string,
+    sessionId: string,
+    cursor: NodeCursor | null | undefined,
+    opts: {
+      readonly node: Pick<NodeInfo, "supportsGuardedResume"> | null | undefined;
+      readonly onRequestResync?: () => void;
+    },
+  ): Promise<void> {
+    if (!supportsGuardedResume(opts.node) || !isValidResumeCursor(cursor)) return;
     const key = sessionAddressKey(nodeId, sessionId);
     const state = this.ensureSession(key);
     if (state.resume.busy || state.resume.uncertain) return;
 
+    const frozenCursor: NodeCursor = {
+      nodeEpoch: cursor.nodeEpoch,
+      seq: cursor.seq,
+    };
     const gen = this.sessionGenerations[key] ?? 0;
     const startRestartEpoch = this.getRestartEpoch(nodeId, sessionId);
     const attemptId = ++this.nextAttemptId;
+    resetResumeState(state.resume);
     state.resume.attemptId = attemptId;
     state.resume.busy = true;
-    state.resume.error = null;
-    state.resume.uncertain = false;
-    state.resume.fromStorage = false;
-    state.resume.restartRequired = false;
+    state.resume.guardedCursor = frozenCursor;
 
-    // Persist minimal unkeyed ambiguity marker BEFORE sending the HTTP request.
+    // Persist minimal unkeyed ambiguity marker with technical cursor BEFORE sending HTTP.
     this.promote.ledger.upsert({
       version: 1,
       kind: "queue_resume",
       nodeId,
       sessionId,
       status: "pending",
+      nodeEpoch: frozenCursor.nodeEpoch,
+      seq: frozenCursor.seq,
     });
 
     const isCurrent = (): boolean => {
@@ -343,15 +363,9 @@ export class QueueStore {
     };
 
     try {
-      await this.api.resumeQueue(nodeId, sessionId);
+      await this.api.resumeQueueGuarded(nodeId, sessionId, frozenCursor);
       if (!isCurrent()) return;
-      const live = this.bySession[key].resume;
-      this.promote.ledger.removeUnkeyed("queue_resume", nodeId, sessionId);
-      live.busy = false;
-      live.error = null;
-      live.uncertain = false;
-      live.fromStorage = false;
-      live.restartRequired = false;
+      this.clearResumeState(nodeId, sessionId, this.bySession[key]);
     } catch (err) {
       if (!isCurrent()) return;
       const live = this.bySession[key].resume;
@@ -367,23 +381,27 @@ export class QueueStore {
           nodeId,
           sessionId,
           status: "uncertain",
+          nodeEpoch: frozenCursor.nodeEpoch,
+          seq: frozenCursor.seq,
         });
         return;
       }
       this.promote.ledger.removeUnkeyed("queue_resume", nodeId, sessionId);
+      live.guardedCursor = null;
       // Ignore a late 409 restart_required from a request sent before a successful restart.
       if (
         normalized.isRestartRequired &&
         this.getRestartEpoch(nodeId, sessionId) !== startRestartEpoch
       ) {
-        live.error = null;
-        live.uncertain = false;
-        live.restartRequired = false;
+        resetResumeState(live);
         return;
       }
       live.error = normalized.message;
       live.uncertain = false;
       live.restartRequired = normalized.isRestartRequired;
+      if (normalized.isConflict && !normalized.isRestartRequired) {
+        opts.onRequestResync?.();
+      }
     }
   }
 
@@ -401,6 +419,7 @@ export class QueueStore {
     streamId: string,
     queuePaused: boolean,
     isFreshSnapshot = false,
+    cursor?: NodeCursor,
   ): void {
     const key = sessionAddressKey(nodeId, sessionId);
 
@@ -464,23 +483,57 @@ export class QueueStore {
       }
     }
 
-    // 3. Reconcile resume state with authoritative queue pause status.
-    if (
-      !queuePaused &&
-      (state.resume.busy ||
-        state.resume.error !== null ||
-        state.resume.uncertain ||
-        state.resume.restartRequired)
-    ) {
-      this.promote.ledger.removeUnkeyed("queue_resume", nodeId, sessionId);
-      state.resume.busy = false;
-      state.resume.error = null;
-      state.resume.uncertain = false;
-      state.resume.fromStorage = false;
-      state.resume.restartRequired = false;
-    } else if (queuePaused && state.resume.uncertain && isFreshSnapshot) {
-      state.resume.error = RESUME_STILL_PAUSED_RECONCILED_ERROR;
+    // 3. Reconcile resume state with authoritative queue pause status and cursor/events.
+    // Never resolve an in-flight HTTP request from WS alone (do not attribute another
+    // client's activity as our own command's success).
+    // Legacy uncertain markers without a guarded cursor keep their late-arrival risk
+    // across unpause until explicitly dismissed, because an unguarded request can still
+    // clear a subsequent pause.
+    if (!state.resume.busy) {
+      const guarded = state.resume.guardedCursor;
+      const isLegacyUncertain = state.resume.uncertain && guarded === null;
+      const supersededByEpoch = Boolean(
+        guarded && cursor && cursor.nodeEpoch !== guarded.nodeEpoch,
+      );
+      const supersededByEvent = Boolean(
+        guarded &&
+          events.some(
+            (ev) =>
+              ev.sessionId === sessionId &&
+              ev.seq > guarded.seq &&
+              (ev.payload.kind === "session" || ev.payload.kind === "queue"),
+          ),
+      );
+      if (
+        !queuePaused &&
+        !isLegacyUncertain &&
+        (state.resume.error !== null ||
+          state.resume.uncertain ||
+          state.resume.restartRequired)
+      ) {
+        this.clearResumeState(nodeId, sessionId, state);
+      } else if (queuePaused && state.resume.uncertain) {
+        if (supersededByEpoch || supersededByEvent) {
+          this.clearResumeState(nodeId, sessionId, state);
+        } else if (isFreshSnapshot) {
+          state.resume.error = guarded
+            ? RESUME_STILL_PAUSED_RECONCILED_ERROR
+            : RESUME_LEGACY_STILL_PAUSED_RECONCILED_ERROR;
+        }
+      }
     }
+  }
+
+  private clearResumeState(
+    nodeId: string,
+    sessionId: string,
+    state: SessionQueueState,
+    removeFromLedger = true,
+  ): void {
+    if (removeFromLedger) {
+      this.promote.ledger.removeUnkeyed("queue_resume", nodeId, sessionId);
+    }
+    resetResumeState(state.resume);
   }
 
   private hydrateResumeFromLedger(): void {
@@ -488,12 +541,19 @@ export class QueueStore {
       const state = this.ensureSession(
         sessionAddressKey(rec.nodeId, rec.sessionId),
       );
+      const guardedCursor =
+        rec.nodeEpoch !== undefined && rec.seq !== undefined
+          ? { nodeEpoch: rec.nodeEpoch, seq: rec.seq }
+          : null;
       state.resume = {
         busy: false,
-        error: RESUME_RECOVERED_UNCERTAIN_ERROR,
+        error: guardedCursor
+          ? RESUME_RECOVERED_UNCERTAIN_ERROR
+          : RESUME_LEGACY_RECOVERED_UNCERTAIN_ERROR,
         uncertain: true,
         fromStorage: true,
         restartRequired: false,
+        guardedCursor,
         attemptId: ++this.nextAttemptId,
       };
     }

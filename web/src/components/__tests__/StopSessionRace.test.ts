@@ -98,8 +98,8 @@ describe("Session-wide Stop semantics, turn-change races, late HTTP ordering, an
         deliveryState: "delivered",
       }),
     );
-    const resumeQueue = vi.fn<ZavodApi["resumeQueue"]>();
-    const stores = createTestStores({ stopSession, submitInput, resumeQueue });
+    const resumeQueueGuarded = vi.fn<ZavodApi["resumeQueueGuarded"]>();
+    const stores = createTestStores({ stopSession, submitInput, resumeQueueGuarded });
     vi.spyOn(stores.ws, "send").mockReturnValue(true);
 
     let now = 50_000;
@@ -264,7 +264,7 @@ describe("Session-wide Stop semantics, turn-change races, late HTTP ordering, an
         mode: "send",
         text: "Продолжай",
       });
-      expect(resumeQueue).not.toHaveBeenCalled();
+      expect(resumeQueueGuarded).not.toHaveBeenCalled();
       expect(stores.session.session?.queuePaused).toBe(true);
     } finally {
       nowSpy.mockRestore();

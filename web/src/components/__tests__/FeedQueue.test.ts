@@ -1,7 +1,11 @@
 import { mount, unmount } from "svelte";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import App from "../../App.svelte";
-import type { QueuedMessage, Session, StreamEvent } from "../../gen/client.js";
+import type {
+  QueuedMessage,
+  Session,
+  StreamEvent,
+} from "../../gen/client.js";
 import { ApiError, type ZavodApi } from "../../lib/api.js";
 import { SESSION_COMMAND_RECOVERY_STORAGE_KEY } from "../../lib/sessionCommandRecoveryStorage.js";
 import type { AppStores } from "../../stores/app.svelte.js";
@@ -193,7 +197,10 @@ describe("Feed-integrated queue, guarded versioned edits/deletes, atomic promote
           ],
           showPausedQueueChrome: false,
           showOldNodeLimitation: false,
+          showOldNodeResumeLimitation: false,
           supportsGuarded: true,
+          supportsGuardedResume: true,
+          resumeCursor: { nodeEpoch: "epoch-1", seq: 1 },
           canWrite: true,
           writeDisabledReason: null,
           canPromote: false,
@@ -327,12 +334,12 @@ describe("Feed-integrated queue, guarded versioned edits/deletes, atomic promote
     const deleteQueuedMessageVersion = vi.fn<ZavodApi["deleteQueuedMessageVersion"]>(
       async () => ({ ok: true }),
     );
-    const resumeQueue = vi.fn<ZavodApi["resumeQueue"]>(async () => ({ ok: true }));
+    const resumeQueueGuarded = vi.fn<ZavodApi["resumeQueueGuarded"]>(async () => ({ ok: true }));
 
     const stores = createTestStores({
       updateQueuedMessageVersion,
       deleteQueuedMessageVersion,
-      resumeQueue,
+      resumeQueueGuarded,
     });
     vi.spyOn(stores.ws, "send").mockReturnValue(true);
     await mountApp(stores);
@@ -428,16 +435,20 @@ describe("Feed-integrated queue, guarded versioned edits/deletes, atomic promote
     await flushAll();
     expect(stores.session.queue).toHaveLength(0);
 
-    // Old node (supportsGuardedDelivery: false): explains limitation, hides edit/delete, keeps resume
+    // Old delivery capability (supportsGuardedDelivery: false) while supportsGuardedResume: true:
+    // hides edit/delete/promote, keeps guarded resume working independently
     stores.shell.nodes["node-local"] = {
       ...stores.shell.nodes["node-local"],
       supportsGuardedDelivery: false,
+      supportsGuardedResume: true,
     };
     await openWithSnapshot(stores, {
       session: { id: "sess-old", status: "interrupted", queuePaused: true },
       queue: [makeQueued({ id: "q-old", sessionId: "sess-old", state: "paused", text: "Readable item" })],
+      seq: 7,
     });
     expect(host.querySelector('[data-testid="queue-old-node-notice"]')).not.toBeNull();
+    expect(host.querySelector('[data-testid="queue-resume-old-node-notice"]')).toBeNull();
     expect(host.querySelector('[data-testid="queue-edit-btn"]')).toBeNull();
     expect(host.querySelector('[data-testid="queue-delete-btn"]')).toBeNull();
     expect(host.querySelector('[data-testid="queue-promote-btn"]')).toBeNull();
@@ -445,7 +456,10 @@ describe("Feed-integrated queue, guarded versioned edits/deletes, atomic promote
     expect(resumeBtn.disabled).toBe(false);
     resumeBtn.click();
     await flushAll();
-    expect(resumeQueue).toHaveBeenCalledWith("node-local", "sess-old");
+    expect(resumeQueueGuarded).toHaveBeenCalledWith("node-local", "sess-old", {
+      nodeEpoch: "epoch-1",
+      seq: 7,
+    });
   });
 
   it("preserves unaccepted edit text on competing PATCH 409 across session switches and allows explicit apply to the actual version", async () => {
@@ -788,8 +802,8 @@ describe("Feed-integrated queue, guarded versioned edits/deletes, atomic promote
   });
 
   it("offers safe process restart on live restart-required resume rejection, blocks restart during active turn, clears stale prompt on restart, and ensures Stop menu contrast & aria-describedby + 320px touch targets", async () => {
-    const resumeQueue = vi
-      .fn<ZavodApi["resumeQueue"]>()
+    const resumeQueueGuarded = vi
+      .fn<ZavodApi["resumeQueueGuarded"]>()
       .mockRejectedValueOnce(
         new ApiError(
           409,
@@ -799,7 +813,7 @@ describe("Feed-integrated queue, guarded versioned edits/deletes, atomic promote
         ),
       );
     const restartSession = vi.fn<ZavodApi["restartSession"]>(async () => ({ ok: true }));
-    const stores = createTestStores({ resumeQueue, restartSession });
+    const stores = createTestStores({ resumeQueueGuarded, restartSession });
     vi.spyOn(stores.ws, "send").mockReturnValue(true);
     await mountApp(stores, 320);
 

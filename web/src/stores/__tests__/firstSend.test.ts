@@ -163,7 +163,7 @@ function makeMockApi(overrides: Partial<ZavodApi> = {}): ZavodApi {
     steerSession: unexpected,
     updateQueuedMessageVersion: unexpected,
     deleteQueuedMessageVersion: unexpected,
-    resumeQueue: unexpected,
+    resumeQueueGuarded: unexpected,
     stopSession: unexpected,
     restartSession: unexpected,
     respondDialog: unexpected,

@@ -591,10 +591,6 @@ export class SessionStore {
     await this.controlOps.restart(this.activeNodeId, this.activeSessionId);
   }
 
-  async resumeQueue(): Promise<void> {
-    await this.runActiveRequest((api, nodeId, sessionId) => api.resumeQueue(nodeId, sessionId));
-  }
-
   patchSession(patch: Schemas["PatchSessionRequest"]): Promise<Session | null> {
     // Session metadata updates are committed and published in monotonic seq order
     // over the session subscription (with snapshot/history recovery on reconnect),

@@ -361,4 +361,63 @@ describe("sessionCommandRecoveryStorage & SessionCommandRecoveryLedger", () => {
     expect(ledger.getByKind("session_stop")).toHaveLength(0);
     expect(ledger.getByKind("session_restart")).toHaveLength(1);
   });
+
+  it("allowlists guarded queue_resume cursor identifiers, preserves legacy queue_resume records, and rejects malformed cursor fields", () => {
+    const storage = createMemoryStorage();
+    const records = [
+      {
+        version: 1,
+        kind: "queue_resume",
+        nodeId: "node-1",
+        sessionId: "sess-guarded",
+        status: "uncertain",
+        nodeEpoch: "epoch-7",
+        seq: 42,
+        text: "PRIVATE RESUME NOTE",
+      },
+      {
+        version: 1,
+        kind: "queue_resume",
+        nodeId: "node-1",
+        sessionId: "sess-legacy",
+        status: "uncertain",
+      },
+    ] as unknown as SessionCommandRecoveryRecord[];
+
+    expect(writeSessionCommandRecoveryRecords(storage, records).ok).toBe(true);
+    const raw = storage.data.get(SESSION_COMMAND_RECOVERY_STORAGE_KEY)!;
+    expect(raw).not.toContain("PRIVATE RESUME NOTE");
+
+    expect(readSessionCommandRecoveryRecords(storage)).toEqual({
+      kind: "ok",
+      records: [
+        {
+          version: 1,
+          kind: "queue_resume",
+          nodeId: "node-1",
+          sessionId: "sess-guarded",
+          status: "uncertain",
+          nodeEpoch: "epoch-7",
+          seq: 42,
+        },
+        {
+          version: 1,
+          kind: "queue_resume",
+          nodeId: "node-1",
+          sessionId: "sess-legacy",
+          status: "uncertain",
+        },
+      ],
+    });
+
+    // Rejects partial cursor, seq < 1, or unsafe nodeEpoch
+    for (const bad of [
+      { version: 1, kind: "queue_resume", nodeId: "node-1", sessionId: "s", status: "pending", nodeEpoch: "e1" },
+      { version: 1, kind: "queue_resume", nodeId: "node-1", sessionId: "s", status: "pending", seq: 5 },
+      { version: 1, kind: "queue_resume", nodeId: "node-1", sessionId: "s", status: "pending", nodeEpoch: "e1", seq: 0 },
+      { version: 1, kind: "queue_resume", nodeId: "node-1", sessionId: "s", status: "pending", nodeEpoch: "https://evil", seq: 3 },
+    ]) {
+      expect(parseSessionCommandRecoveryRecords(JSON.stringify([bad]))).toBeNull();
+    }
+  });
 });

@@ -5,7 +5,9 @@ import {
   type ErrorCode,
   type ErrorResponse,
   type FileContent,
+  type NodeInfo,
   type QueuedMessage,
+  type ResumeQueueGuardedRequest,
   type Schemas,
   type Session,
   type WorkspaceDiff,
@@ -25,6 +27,16 @@ import {
 } from "./firstSendApi.js";
 
 import { supportsGuardedDelivery } from "./steerTarget.js";
+
+/**
+ * Capability check for guarded queue resume (`POST /queue/resume-guarded`).
+ * Never inferred from harness name, network state, or error responses.
+ */
+export function supportsGuardedResume(
+  node: Pick<NodeInfo, "supportsGuardedResume"> | null | undefined,
+): boolean {
+  return node?.supportsGuardedResume === true;
+}
 
 export {
   supportsFirstSendRecovery,
@@ -184,7 +196,11 @@ export interface ZavodApi {
     msgId: string,
     version: number,
   ): Promise<Schemas["AckResponse"]>;
-  resumeQueue(nodeId: string, sessionId: string): Promise<Schemas["AckResponse"]>;
+  resumeQueueGuarded(
+    nodeId: string,
+    sessionId: string,
+    body: ResumeQueueGuardedRequest,
+  ): Promise<Schemas["AckResponse"]>;
   stopSession(nodeId: string, sessionId: string): Promise<Schemas["AckResponse"]>;
   restartSession(nodeId: string, sessionId: string): Promise<Schemas["AckResponse"]>;
   respondDialog(
@@ -490,12 +506,16 @@ export function createZavodApi(
       }
     },
 
-    async resumeQueue(nodeId, sessionId) {
+    async resumeQueueGuarded(nodeId, sessionId, body) {
       try {
         return unwrap(
-          await client.POST("/api/nodes/{nodeId}/sessions/{id}/queue/resume", {
-            params: { path: { nodeId, id: sessionId } },
-          }),
+          await client.POST(
+            "/api/nodes/{nodeId}/sessions/{id}/queue/resume-guarded",
+            {
+              params: { path: { nodeId, id: sessionId } },
+              body,
+            },
+          ),
         );
       } catch (err) {
         throw wrapNetworkError(err);

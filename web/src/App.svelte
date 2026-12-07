@@ -267,13 +267,16 @@
   );
 
   let activeNodeName = $derived(activeNode?.name ?? app.session.activeNodeId);
-  let activeNodeEpoch = $derived(
-    app.session.activeNodeId && app.session.activeSessionId
-      ? (app.session.getCursor(app.session.activeNodeId, app.session.activeSessionId)
-          ?.nodeEpoch ??
-          activeNode?.nodeEpoch ??
-          null)
+  let activeSessionCursor = $derived(
+    app.session.activeNodeId &&
+      app.session.activeSessionId &&
+      app.session.session?.id === app.session.activeSessionId &&
+      !app.session.loading
+      ? (app.session.getCursor(app.session.activeNodeId, app.session.activeSessionId) ?? null)
       : null,
+  );
+  let activeNodeEpoch = $derived(
+    activeSessionCursor?.nodeEpoch ?? (isSessionRoute ? (activeNode?.nodeEpoch ?? null) : null),
   );
   let subscriptionError = $derived(app.session.subscriptionError);
   let activeNodeOffline = $derived(
@@ -389,6 +392,7 @@
       nodeId,
       session,
       node: activeNode,
+      cursor: activeSessionCursor,
       capabilities: activeCapabilities,
       streams: app.session.streams,
       events: app.session.events,
@@ -437,6 +441,10 @@
     const evs = app.session.events;
     const streamId = app.session.rootStream?.id ?? "";
     const paused = Boolean(session.queuePaused);
+    const cursor = activeSessionCursor ?? undefined;
+    // Re-reconcile the active session when an in-flight resume settles so already-applied
+    // WS transitions (e.g. unpause -> new pause before a late HTTP drop) clear stale uncertainty.
+    const resumeBusy = app.queue.bySession[key]?.resume.busy ?? false;
     const snapRev = app.session.snapshotRevision;
     const isFreshSnapshot =
       app.session.snapshotAddressKey === key &&
@@ -446,16 +454,9 @@
     if (isFreshSnapshot) {
       lastReconciledSnapshot = { key, rev: snapRev };
     }
+    void resumeBusy;
     untrack(() => {
-      app.queue.reconcileWithSession(
-        nodeId,
-        sessionId,
-        q,
-        evs,
-        streamId,
-        paused,
-        isFreshSnapshot,
-      );
+      app.queue.reconcileWithSession(nodeId, sessionId, q, evs, streamId, paused, isFreshSnapshot, cursor);
       app.composer.reconcileWithSession(nodeId, sessionId, q, evs);
       app.dialogs.reconcileWithSession(
         nodeId,

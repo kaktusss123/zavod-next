@@ -72,6 +72,8 @@ export interface UnkeyedCommandRecoveryRecord {
   readonly nodeId: string;
   readonly sessionId: string;
   readonly status: UnkeyedCommandRecoveryStatus;
+  readonly nodeEpoch?: string;
+  readonly seq?: number;
 }
 
 /**
@@ -160,6 +162,28 @@ export function sanitizeSessionCommandRecoveryRecord(
   ) {
     if (status !== "pending" && status !== "uncertain") {
       return null;
+    }
+    if (kind === "queue_resume") {
+      const { nodeEpoch, seq } = value;
+      if (nodeEpoch !== undefined || seq !== undefined) {
+        if (
+          !isSafeEntityId(nodeEpoch) ||
+          typeof seq !== "number" ||
+          !Number.isSafeInteger(seq) ||
+          seq < 1
+        ) {
+          return null;
+        }
+        return {
+          version: 1,
+          kind,
+          nodeId,
+          sessionId,
+          status,
+          nodeEpoch,
+          seq,
+        };
+      }
     }
     return {
       version: 1,

@@ -1,15 +1,17 @@
 import type {
   Capabilities,
+  NodeCursor,
   NodeInfo,
   QueuedMessage,
   Session,
   Stream,
   StreamEvent,
 } from "../gen/client.js";
-import { supportsGuardedDelivery } from "./api.js";
+import { supportsGuardedDelivery, supportsGuardedResume } from "./api.js";
 import {
   canOfferProcessRestart,
   deduplicateVisibleQueue,
+  isValidResumeCursor,
   type ProcessRestartAvailability,
   type VisibleQueueItem,
 } from "./queuePresentation.js";
@@ -45,7 +47,10 @@ export interface FeedQueueView {
   readonly rows: readonly FeedQueueRowEntry[];
   readonly showPausedQueueChrome: boolean;
   readonly showOldNodeLimitation: boolean;
+  readonly showOldNodeResumeLimitation: boolean;
   readonly supportsGuarded: boolean;
+  readonly supportsGuardedResume: boolean;
+  readonly resumeCursor: NodeCursor | null;
   readonly canWrite: boolean;
   readonly writeDisabledReason: string | null;
   readonly canPromote: boolean;
@@ -65,6 +70,7 @@ export interface BuildFeedQueueViewInput {
   readonly nodeId: string | null;
   readonly session: Session | null;
   readonly node: NodeInfo | undefined;
+  readonly cursor?: NodeCursor | null;
   readonly capabilities: Capabilities | undefined;
   readonly streams: readonly Stream[];
   readonly events: readonly StreamEvent[];
@@ -110,6 +116,8 @@ export function buildFeedQueueView(
 
   const canWrite = input.writeDisabledReason === null;
   const supportsGuarded = supportsGuardedDelivery(input.node);
+  const supportsGuardedResumeFlag = supportsGuardedResume(input.node);
+  const resumeCursor = isValidResumeCursor(input.cursor) ? input.cursor : null;
   const steerAvailability =
     visibleQueue.length > 0
       ? resolveSteerAvailability({
@@ -138,6 +146,8 @@ export function buildFeedQueueView(
   const showOldNodeLimitation = visibleQueue.length > 0 && !supportsGuarded;
   const showPausedQueueChrome =
     Boolean(session.queuePaused) && visibleQueue.length > 0;
+  const showOldNodeResumeLimitation =
+    showPausedQueueChrome && input.node !== undefined && !supportsGuardedResumeFlag;
   const suppressResumeRestartAlert =
     input.hasPrimaryRestartAction &&
     queueState.resume.restartRequired &&
@@ -186,7 +196,10 @@ export function buildFeedQueueView(
     rows,
     showPausedQueueChrome,
     showOldNodeLimitation,
+    showOldNodeResumeLimitation,
     supportsGuarded,
+    supportsGuardedResume: supportsGuardedResumeFlag,
+    resumeCursor,
     canWrite,
     writeDisabledReason: input.writeDisabledReason,
     canPromote,

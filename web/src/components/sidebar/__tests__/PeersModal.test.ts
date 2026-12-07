@@ -58,7 +58,7 @@ function createMockApi(overrides: Partial<ZavodApi> = {}): ZavodApi {
     steerSession: unimplemented,
     updateQueuedMessageVersion: unimplemented,
     deleteQueuedMessageVersion: unimplemented,
-    resumeQueue: unimplemented,
+    resumeQueueGuarded: unimplemented,
     stopSession: unimplemented,
     restartSession: unimplemented,
     respondDialog: unimplemented,

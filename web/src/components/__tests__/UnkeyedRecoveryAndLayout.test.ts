@@ -396,7 +396,9 @@ describe("Pi uncertain banner, Mac<->Linux unreachable draft/selection, retry wo
     const restartErr = new ApiError(409, "conflict", "restart required", {
       reason: "restart_required",
     });
-    const resumeQueue = vi.fn<ZavodApi["resumeQueue"]>().mockRejectedValueOnce(restartErr);
+    const resumeQueueGuarded = vi
+      .fn<ZavodApi["resumeQueueGuarded"]>()
+      .mockRejectedValueOnce(restartErr);
     const submitInput = vi.fn<ZavodApi["submitInput"]>().mockRejectedValueOnce(restartErr);
     let resolveRestart!: (res: { ok: boolean }) => void;
     const restartSession = vi.fn<ZavodApi["restartSession"]>(
@@ -407,7 +409,7 @@ describe("Pi uncertain banner, Mac<->Linux unreachable draft/selection, retry wo
     );
 
     const stores = createTestStores(
-      { resumeQueue, submitInput, restartSession },
+      { resumeQueueGuarded, submitInput, restartSession },
       undefined,
       createMemoryStorage(),
     );
@@ -495,8 +497,8 @@ describe("Pi uncertain banner, Mac<->Linux unreachable draft/selection, retry wo
     const restartErr = new ApiError(409, "conflict", "restart required", {
       reason: "restart_required",
     });
-    const resumeQueue = vi
-      .fn<ZavodApi["resumeQueue"]>()
+    const resumeQueueGuarded = vi
+      .fn<ZavodApi["resumeQueueGuarded"]>()
       .mockRejectedValueOnce(restartErr)
       .mockRejectedValueOnce(new ApiError(403, "forbidden", "Denied"));
     const submitInput = vi
@@ -505,7 +507,7 @@ describe("Pi uncertain banner, Mac<->Linux unreachable draft/selection, retry wo
       .mockRejectedValueOnce(restartErr);
 
     const stores = createTestStores(
-      { resumeQueue, submitInput },
+      { resumeQueueGuarded, submitInput },
       undefined,
       createMemoryStorage(),
     );

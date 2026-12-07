@@ -4,10 +4,11 @@ import {
   createMockApi,
 } from "../../components/__tests__/shellFixtures.js";
 import type { QueuedMessage, StreamEvent } from "../../gen/client.js";
-import { ApiError, type ZavodApi } from "../../lib/api.js";
+import { ApiError, supportsGuardedResume, type ZavodApi } from "../../lib/api.js";
 import {
   formatQueueError,
   isRestartRequiredError,
+  isValidResumeCursor,
   RESTART_REQUIRED_ACTION_MESSAGE,
 } from "../../lib/queuePresentation.js";
 import { normalizeSubmissionError } from "../../lib/sessionSubmission.js";
@@ -40,6 +41,7 @@ function deferred<T>() {
 
 const GUARDED_NODE = {
   supportsGuardedDelivery: true,
+  supportsGuardedResume: true,
   supportsFirstSendRecovery: true,
 };
 
@@ -458,14 +460,15 @@ describe("QueueStore event/HTTP ordering, independent edits, and promote deliver
     }
 
     // Address-scoped clearRestartRequired removes only restart_required state on the target address
-    const resumeQueue = vi
-      .fn<ZavodApi["resumeQueue"]>()
+    const resumeQueueGuarded = vi
+      .fn<ZavodApi["resumeQueueGuarded"]>()
       .mockRejectedValue(validErr);
-    const store = new QueueStore(createMockApi({ resumeQueue }), {
+    const store = new QueueStore(createMockApi({ resumeQueueGuarded }), {
       storage: createMemoryStorage(),
     });
-    await store.resumeQueue("node-local", "sess-1");
-    await store.resumeQueue("node-remote", "sess-1");
+    const cursor = { nodeEpoch: "epoch-1", seq: 5 };
+    await store.resumeQueue("node-local", "sess-1", cursor, { node: GUARDED_NODE });
+    await store.resumeQueue("node-remote", "sess-1", cursor, { node: GUARDED_NODE });
     expect(store.getState("node-local", "sess-1").resume.restartRequired).toBe(true);
     expect(store.getState("node-remote", "sess-1").resume.restartRequired).toBe(true);
 
@@ -473,5 +476,85 @@ describe("QueueStore event/HTTP ordering, independent edits, and promote deliver
     expect(store.getState("node-local", "sess-1").resume.restartRequired).toBe(false);
     expect(store.getState("node-local", "sess-1").resume.error).toBeNull();
     expect(store.getState("node-remote", "sess-1").resume.restartRequired).toBe(true);
+  });
+
+  it("enforces supportsGuardedResume and valid cursor, handles 409 state-changed resync, and never attributes foreign WS unpause as in-flight HTTP success", async () => {
+    expect(supportsGuardedResume({ supportsGuardedResume: true })).toBe(true);
+    expect(supportsGuardedResume({ supportsGuardedResume: false })).toBe(false);
+    expect(supportsGuardedResume({})).toBe(false);
+    expect(supportsGuardedResume(null)).toBe(false);
+    expect(supportsGuardedResume(undefined)).toBe(false);
+
+    expect(isValidResumeCursor({ nodeEpoch: "epoch-1", seq: 1 })).toBe(true);
+    expect(isValidResumeCursor({ nodeEpoch: "", seq: 1 })).toBe(false);
+    expect(isValidResumeCursor({ nodeEpoch: "epoch-1", seq: 0 })).toBe(false);
+    expect(isValidResumeCursor(null)).toBe(false);
+
+    const inflight = deferred<{ ok: boolean }>();
+    const resumeQueueGuarded = vi
+      .fn<ZavodApi["resumeQueueGuarded"]>()
+      .mockRejectedValueOnce(new ApiError(409, "conflict", "stale cursor"))
+      .mockReturnValueOnce(inflight.promise);
+    const onRequestResync = vi.fn();
+    const store = new QueueStore(createMockApi({ resumeQueueGuarded }), {
+      storage: createMemoryStorage(),
+    });
+
+    // Old node or missing/invalid cursor -> never calls API
+    await store.resumeQueue("node-local", "sess-1", { nodeEpoch: "epoch-1", seq: 3 }, {
+      node: { supportsGuardedResume: false },
+      onRequestResync,
+    });
+    await store.resumeQueue("node-local", "sess-1", null, {
+      node: GUARDED_NODE,
+      onRequestResync,
+    });
+    await store.resumeQueue("node-local", "sess-1", { nodeEpoch: "epoch-1", seq: 0 }, {
+      node: GUARDED_NODE,
+      onRequestResync,
+    });
+    expect(resumeQueueGuarded).not.toHaveBeenCalled();
+
+    // Non-restart 409 conflict -> explains state change and triggers targeted resync
+    await store.resumeQueue("node-local", "sess-1", { nodeEpoch: "epoch-1", seq: 3 }, {
+      node: GUARDED_NODE,
+      onRequestResync,
+    });
+    expect(resumeQueueGuarded).toHaveBeenCalledWith("node-local", "sess-1", {
+      nodeEpoch: "epoch-1",
+      seq: 3,
+    });
+    expect(onRequestResync).toHaveBeenCalledTimes(1);
+    expect(store.getState("node-local", "sess-1").resume).toMatchObject({
+      busy: false,
+      uncertain: false,
+      restartRequired: false,
+    });
+    expect(store.getState("node-local", "sess-1").resume.error).toContain("изменилось");
+
+    // In-flight guarded resume: foreign WS !queuePaused must NOT prematurely clear busy
+    const req = store.resumeQueue("node-local", "sess-1", { nodeEpoch: "epoch-1", seq: 4 }, {
+      node: GUARDED_NODE,
+      onRequestResync,
+    });
+    expect(store.getState("node-local", "sess-1").resume.busy).toBe(true);
+    store.reconcileWithSession(
+      "node-local",
+      "sess-1",
+      [],
+      [],
+      "stream-root",
+      false,
+      false,
+      { nodeEpoch: "epoch-1", seq: 5 },
+    );
+    expect(store.getState("node-local", "sess-1").resume.busy).toBe(true);
+
+    // Late 409 from our request is honestly reported instead of swallowed as success
+    inflight.reject(new ApiError(409, "conflict", "queue already resumed"));
+    await req;
+    expect(store.getState("node-local", "sess-1").resume.busy).toBe(false);
+    expect(store.getState("node-local", "sess-1").resume.error).toContain("изменилось");
+    expect(onRequestResync).toHaveBeenCalledTimes(2);
   });
 });
