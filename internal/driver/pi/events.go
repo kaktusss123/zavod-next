@@ -80,10 +80,9 @@ func (u *usageWire) accumulate(usage **domain.TokenUsage) {
 }
 
 type turnResult struct {
-	aborted         bool
-	fromPromptReply bool
-	stopReason      string
-	message         string
+	aborted    bool
+	stopReason string
+	message    string
 }
 
 func (r turnResult) update(stopReason, message string) turnResult {
@@ -137,13 +136,13 @@ func (s *Session) handleEvent(kind string, raw json.RawMessage) error {
 
 	s.mu.Lock()
 	turn := s.turn
-	if turn == nil || turn.settling || (!turn.started && kind != "agent_start") {
+	if turn == nil || turn.settling || (!turn.ref.started && kind != "agent_start") {
 		s.mu.Unlock()
 		return nil
 	}
-	first := kind == "agent_start" && !turn.started
+	first := kind == "agent_start" && !turn.ref.started
 	if first {
-		turn.started = true
+		turn.ref.started = true
 	}
 	s.mu.Unlock()
 
@@ -285,12 +284,13 @@ func (s *Session) endMessage(turn *activeTurn, message assistantMessage) {
 	turn.attempt = turnResult{stopReason: message.StopReason, message: message.ErrorMessage}
 }
 
-func (s *Session) handlePromptReply(turn *activeTurn, reply rpcReply, detached bool) {
+func (s *Session) handlePromptReply(turnRef *rpcTurn, turnID, attemptID string, reply rpcReply, detached bool) {
 	if reply.Command != "prompt" || reply.Success == nil {
 		return
 	}
-	result := turnResult{fromPromptReply: true}
+	var result turnResult
 	if *reply.Success {
+		s.emitDeliveryEvidence(turnID, attemptID, domain.DeliveryEvidenceAcknowledged, "")
 		var data struct {
 			Disposition string `json:"disposition"`
 		}
@@ -298,6 +298,12 @@ func (s *Session) handlePromptReply(turn *activeTurn, reply rpcReply, detached b
 			return
 		}
 	} else {
+		s.mu.Lock()
+		started := turnRef.started
+		s.mu.Unlock()
+		if !started {
+			s.emitDeliveryEvidence(turnID, attemptID, domain.DeliveryEvidenceRejected, "pi_command_rejected")
+		}
 		if !detached {
 			// The caller receives the rejection and reports the input as not sent.
 			return
@@ -305,24 +311,35 @@ func (s *Session) handlePromptReply(turn *activeTurn, reply rpcReply, detached b
 		result.stopReason = "error"
 		result.message = "Pi rejected prompt"
 	}
-	s.finishTurn(turn, result)
+
+	s.mu.Lock()
+	turn := s.turn
+	if turn == nil || turn.ref != turnRef || turn.ref.started || turn.settling {
+		s.mu.Unlock()
+		return
+	}
+	if turn.stopping || s.closed {
+		result.aborted = true
+	}
+	dialogs := s.detachTurnLocked(turn)
+	s.mu.Unlock()
+	s.emitTurnFinish(turn, result, dialogs)
+}
+
+func (s *Session) detachTurnLocked(turn *activeTurn) []*pendingDialog {
+	turn.settling = true
+	s.turn = nil
+	cancelWriters(turn)
+	return s.takeDialogsLocked()
 }
 
 func (s *Session) finishTurn(turn *activeTurn, result turnResult) {
 	s.mu.Lock()
-	if s.turn != turn || (result.fromPromptReply && (turn.started || turn.settling)) {
+	if s.turn != turn {
 		s.mu.Unlock()
 		return
 	}
-	if result.fromPromptReply && (turn.stopping || s.closed) {
-		result.aborted = true
-	}
-	turn.settling = true
-	s.turn = nil
-	cancelWriters(turn)
-	turn.writes = nil
-	turn.steers = nil
-	dialogs := s.takeDialogsLocked()
+	dialogs := s.detachTurnLocked(turn)
 	s.mu.Unlock()
 
 	s.emitTurnFinish(turn, result, dialogs)
@@ -330,7 +347,7 @@ func (s *Session) finishTurn(turn *activeTurn, result turnResult) {
 
 func (s *Session) emitTurnFinish(turn *activeTurn, result turnResult, dialogs []*pendingDialog) {
 	if s.rpc != nil {
-		s.rpc.onTurnEnded(turn)
+		s.rpc.onTurnEnded(turn.ref)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), eventTimeout)
 	defer cancel()
@@ -339,11 +356,6 @@ func (s *Session) emitTurnFinish(turn *activeTurn, result turnResult, dialogs []
 	s.endText(turn, "")
 	payload := result.payload()
 	payload.Usage = turn.usage
-	turn.usage = nil
-	turn.result = turnResult{}
-	turn.attempt = turnResult{}
-	turn.message = messageState{}
-	turn.tools = nil
 	s.emit(turn.id, domain.StreamEventKindTurn, payload)
 }
 

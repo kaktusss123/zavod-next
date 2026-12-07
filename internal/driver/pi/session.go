@@ -22,15 +22,12 @@ type turnWrite struct {
 
 type activeTurn struct {
 	id         string
-	started    bool
+	ref        *rpcTurn
 	stopping   bool
 	settling   bool
 	settleDone chan struct{}
 	writes     map[*turnWrite]struct{}
 	steers     []*steerAttempt
-
-	// obsEnded is owned exclusively by rpc.mu.
-	obsEnded bool
 
 	// Only the stdout reader updates observations until settling starts.
 	// onExit runs after the stdout reader drains.
@@ -109,7 +106,7 @@ func (s *Session) SendInput(ctx context.Context, input domain.TurnInput, guard d
 		return conflict("turn_in_flight")
 	}
 	turn := &activeTurn{
-		id: input.TurnID, writes: make(map[*turnWrite]struct{}),
+		id: input.TurnID, ref: &rpcTurn{}, writes: make(map[*turnWrite]struct{}),
 		tools: make(map[string]domain.ToolCallEventPayload),
 	}
 	s.turn = turn
@@ -141,7 +138,7 @@ func (s *Session) steerRejection(turn *activeTurn, id string) domain.DeliveryOut
 		return conflict("process_restart_required")
 	case s.turn == nil:
 		return conflict("no_active_turn")
-	case turn != s.turn || !turn.started || (id != "" && turn.id != id):
+	case turn != s.turn || !turn.ref.started || (id != "" && turn.id != id):
 		return conflict("turn_not_steerable")
 	case turn.stopping:
 		return conflict("turn_stopping")
@@ -214,30 +211,24 @@ func (s *Session) send(ctx context.Context, turn *activeTurn, command string, pa
 		return withWriteAttempt(withAttempt, write)
 	}
 
-	var onReply func(rpcReply, bool)
+	var obs *replyObserver
 	if primary {
-		attemptID := guard.DeliveryAttemptID
-		onReply = func(reply rpcReply, detached bool) {
-			if reply.Command == "prompt" && reply.Success != nil {
-				if *reply.Success {
-					s.emitDeliveryEvidence(turn.id, attemptID, domain.DeliveryEvidenceAcknowledged, "")
-				} else {
-					s.mu.Lock()
-					started := turn.started
-					s.mu.Unlock()
-					if !started {
-						s.emitDeliveryEvidence(turn.id, attemptID, domain.DeliveryEvidenceRejected, "pi_command_rejected")
-					}
-				}
-			}
-			s.handlePromptReply(turn, reply, detached)
+		turnID, attemptID, turnRef := turn.id, guard.DeliveryAttemptID, turn.ref
+		obs = &replyObserver{
+			turn: turnRef,
+			fn: func(reply rpcReply, detached bool) {
+				s.handlePromptReply(turnRef, turnID, attemptID, reply, detached)
+			},
 		}
 	} else {
-		onReply = func(reply rpcReply, _ bool) {
-			s.handleSteerReply(steer, reply)
+		obs = &replyObserver{
+			turn: turn.ref,
+			fn: func(reply rpcReply, _ bool) {
+				s.handleSteerReply(steer, reply)
+			},
 		}
 	}
-	res := s.rpc.call(ctx, writeCtx, command, params, guard, turn, onReply)
+	res := s.rpc.call(ctx, writeCtx, command, params, guard, obs)
 	outcome := deliveryOutcome(res.written, res.err)
 	if !res.written && rejection.Err != nil {
 		outcome = rejection
@@ -248,7 +239,7 @@ func (s *Session) send(ctx context.Context, turn *activeTurn, command string, pa
 		s.recordSteerCallLocked(steer, res)
 	}
 	if primary && outcome.State == domain.DeliveryStateNotSent && s.turn == turn {
-		if !turn.started {
+		if !turn.ref.started {
 			s.turn = nil
 		} else {
 			// A started Pi turn contradicts a rejection. Its events still
@@ -285,7 +276,7 @@ func (s *Session) StopTurn(ctx context.Context) error {
 		}
 		return nil
 	}}
-	res := s.rpc.call(ctx, ctx, "abort", nil, guard, nil, nil)
+	res := s.rpc.call(ctx, ctx, "abort", nil, guard, nil)
 	if errors.Is(res.err, errTurnSettled) {
 		return nil
 	}

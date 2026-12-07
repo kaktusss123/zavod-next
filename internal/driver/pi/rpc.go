@@ -15,11 +15,23 @@ import (
 	"github.com/kaktusss123/zavod-next/internal/driver/transport"
 )
 
-type rpcObserver struct {
-	turn  *activeTurn
-	ended bool
-	fn    func(rpcReply, bool)
-	timer *time.Timer
+// rpcTurn tracks per-turn lifecycle facts shared between Session and rpcClient.
+// started is owned exclusively by Session.mu; ended is owned exclusively by rpcClient.mu.
+type rpcTurn struct {
+	started bool
+	ended   bool
+}
+
+type replyObserver struct {
+	turn *rpcTurn
+	fn   func(rpcReply, bool)
+}
+
+type rpcCall struct {
+	reply   chan rpcReply
+	onReply func(rpcReply, bool)
+	turn    *rpcTurn
+	timer   *time.Timer
 }
 
 type rpcClient struct {
@@ -28,10 +40,9 @@ type rpcClient struct {
 	onEvent     func(string, json.RawMessage) error
 	lateTimeout time.Duration
 
-	mu        sync.Mutex
-	closed    bool
-	pending   map[string]chan rpcReply
-	observers map[string]*rpcObserver
+	mu     sync.Mutex
+	closed bool
+	calls  map[string]*rpcCall
 }
 
 type rpcReply struct {
@@ -52,8 +63,7 @@ func (e *commandError) Error() string {
 
 func startRPC(ctx context.Context, cfg transport.Config, onEvent func(string, json.RawMessage) error) (*rpcClient, error) {
 	c := &rpcClient{
-		pending:     make(map[string]chan rpcReply),
-		observers:   make(map[string]*rpcObserver),
+		calls:       make(map[string]*rpcCall),
 		onEvent:     onEvent,
 		lateTimeout: defaultLateResponseTimeout,
 	}
@@ -98,15 +108,16 @@ func (c *rpcClient) receive(frame []byte) error {
 		return fmt.Errorf("decode pi response: %w", err)
 	}
 	c.mu.Lock()
-	pending := c.pending[header.ID]
-	if pending != nil {
-		pending <- reply
-		delete(c.pending, header.ID)
+	call := c.deleteCallLocked(header.ID)
+	detached := true
+	if call != nil && call.reply != nil {
+		call.reply <- reply
+		call.reply = nil
+		detached = false
 	}
-	obs := c.takeObserverLocked(header.ID)
 	c.mu.Unlock()
-	if obs != nil && obs.fn != nil {
-		obs.fn(reply, pending == nil)
+	if call != nil && call.onReply != nil {
+		call.onReply(reply, detached)
 	}
 	return nil
 }
@@ -120,29 +131,26 @@ type rpcCallResult struct {
 
 // call separates the stdin write lifetime from the reply lifetime so abort can
 // revoke a parked writer without waiting for any pending prompt response.
-func (c *rpcClient) call(ctx, writeCtx context.Context, command string, params map[string]any, guard domain.DeliveryGuard, turn *activeTurn, onReply func(rpcReply, bool)) rpcCallResult {
+func (c *rpcClient) call(ctx, writeCtx context.Context, command string, params map[string]any, guard domain.DeliveryGuard, obs *replyObserver) rpcCallResult {
 	id := strconv.FormatUint(c.seq.Add(1), 10)
 	frame, err := encodeFrame(id, command, params)
 	if err != nil {
 		return rpcCallResult{err: err}
 	}
 	reply := make(chan rpcReply, 1)
+	entry := &rpcCall{reply: reply}
+	if obs != nil && obs.fn != nil {
+		// Observe replies independently of the caller's wait lifetime so late
+		// acknowledgements and handled extensions are still recorded.
+		entry.turn = obs.turn
+		entry.onReply = obs.fn
+	}
 	c.mu.Lock()
 	if c.closed {
 		c.mu.Unlock()
 		return rpcCallResult{err: transport.ErrTransportClosed}
 	}
-	c.pending[id] = reply
-	if onReply != nil {
-		// Observe replies independently of the caller's wait lifetime so late
-		// acknowledgements and handled extensions are still recorded.
-		obs := &rpcObserver{turn: turn, fn: onReply}
-		if turn != nil && turn.obsEnded {
-			obs.turn = nil
-			obs.ended = true
-		}
-		c.observers[id] = obs
-	}
+	c.calls[id] = entry
 	c.mu.Unlock()
 	written, err := c.stdio.WriteFrameGuarded(writeCtx, frame, guard)
 	if err != nil {
@@ -193,45 +201,44 @@ func (c *rpcClient) waitReply(ctx context.Context, id string, replies <-chan rpc
 }
 
 func (c *rpcClient) detachWaiterLocked(id string, dropObserver bool) {
-	delete(c.pending, id)
-	if dropObserver || c.closed {
-		c.takeObserverLocked(id)
+	call := c.calls[id]
+	if call == nil {
 		return
 	}
-	c.armObserverExpiryLocked(id, c.observers[id])
+	call.reply = nil
+	if dropObserver || c.closed || call.onReply == nil {
+		c.deleteCallLocked(id)
+		return
+	}
+	c.armExpiryLocked(id, call)
 }
 
-func (c *rpcClient) takeObserverLocked(id string) *rpcObserver {
-	obs := c.observers[id]
-	if obs == nil {
+func (c *rpcClient) deleteCallLocked(id string) *rpcCall {
+	call := c.calls[id]
+	if call == nil {
 		return nil
 	}
-	if obs.timer != nil {
-		obs.timer.Stop()
-		obs.timer = nil
+	if call.timer != nil {
+		call.timer.Stop()
+		call.timer = nil
 	}
-	delete(c.observers, id)
-	return obs
+	delete(c.calls, id)
+	return call
 }
 
-func (c *rpcClient) onTurnEnded(turn *activeTurn) {
+func (c *rpcClient) onTurnEnded(turn *rpcTurn) {
 	if turn == nil {
 		return
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	turn.obsEnded = true
+	turn.ended = true
 	if c.closed {
 		return
 	}
-	for id, obs := range c.observers {
-		if obs.turn != turn {
-			continue
-		}
-		obs.turn = nil
-		obs.ended = true
-		if c.pending[id] == nil {
-			c.armObserverExpiryLocked(id, obs)
+	for id, call := range c.calls {
+		if call.turn == turn {
+			c.armExpiryLocked(id, call)
 		}
 	}
 }
@@ -240,28 +247,26 @@ func (c *rpcClient) close() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.closed = true
-	for id, obs := range c.observers {
-		if obs.timer != nil {
-			obs.timer.Stop()
-			obs.timer = nil
-		}
-		delete(c.observers, id)
+	for id := range c.calls {
+		c.deleteCallLocked(id)
 	}
 }
 
-func (c *rpcClient) armObserverExpiryLocked(id string, obs *rpcObserver) {
-	if obs == nil || obs.timer != nil || !obs.ended {
+func (c *rpcClient) armExpiryLocked(id string, call *rpcCall) {
+	if call == nil || call.reply != nil || call.timer != nil || call.turn == nil || !call.turn.ended {
 		return
 	}
-	obs.timer = time.AfterFunc(c.lateTimeout, func() {
+	call.timer = time.AfterFunc(c.lateTimeout, func() {
 		c.mu.Lock()
-		delete(c.observers, id)
+		if c.calls[id] == call {
+			c.deleteCallLocked(id)
+		}
 		c.mu.Unlock()
 	})
 }
 
 func (c *rpcClient) request(ctx context.Context, command string, params map[string]any, dst any) error {
-	res := c.call(ctx, ctx, command, params, domain.DeliveryGuard{}, nil, nil)
+	res := c.call(ctx, ctx, command, params, domain.DeliveryGuard{}, nil)
 	if res.err != nil {
 		return res.err
 	}

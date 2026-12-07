@@ -352,15 +352,15 @@ func TestRPCEnvelopeKeepsCorrelationFields(t *testing.T) {
 }
 
 func TestOrphanedObserverLifecycle(t *testing.T) {
-	observerState := func(s *Session) (count, armed int) {
+	callState := func(s *Session) (count, armed int) {
 		s.rpc.mu.Lock()
 		defer s.rpc.mu.Unlock()
-		for _, obs := range s.rpc.observers {
-			if obs.timer != nil {
+		for _, call := range s.rpc.calls {
+			if call.timer != nil {
 				armed++
 			}
 		}
-		return len(s.rpc.observers), armed
+		return len(s.rpc.calls), armed
 	}
 
 	t.Run("ActiveTurnPreservesLatePromptReplyBeyondWindow", func(t *testing.T) {
@@ -385,7 +385,7 @@ func TestOrphanedObserverLifecycle(t *testing.T) {
 
 		// Hold longer than LateResponseTimeout while the turn is still waiting on the dialog.
 		time.Sleep(90 * time.Millisecond)
-		if count, armed := observerState(s); count != 1 || armed != 0 {
+		if count, armed := callState(s); count != 1 || armed != 0 {
 			t.Fatalf("active turn observer state = (count=%d, armed=%d), want (1, 0)", count, armed)
 		}
 
@@ -399,7 +399,7 @@ func TestOrphanedObserverLifecycle(t *testing.T) {
 		if len(evidences) != 1 || evidences[0].DeliveryAttemptID != "att-ext-long" || evidences[0].DeliveryEvidence != domain.DeliveryEvidenceAcknowledged {
 			t.Fatalf("expected late acknowledged evidence, got %+v", evidences)
 		}
-		if count, armed := observerState(s); count != 0 || armed != 0 {
+		if count, armed := callState(s); count != 0 || armed != 0 {
 			t.Fatalf("post-reply observer state = (count=%d, armed=%d), want (0, 0)", count, armed)
 		}
 	})
@@ -439,7 +439,7 @@ func TestOrphanedObserverLifecycle(t *testing.T) {
 				t.Fatalf("terminal: %+v", terminal)
 			}
 			if !cancelBeforeEnd {
-				if count, armed := observerState(s); count != 1 || armed != 0 {
+				if count, armed := callState(s); count != 1 || armed != 0 {
 					t.Fatalf("live waiter observer state = (count=%d, armed=%d), want (1, 0)", count, armed)
 				}
 				cancel()
@@ -450,12 +450,12 @@ func TestOrphanedObserverLifecycle(t *testing.T) {
 
 			deadline := time.Now().Add(2 * time.Second)
 			for time.Now().Before(deadline) {
-				if count, armed := observerState(s); count == 0 && armed == 0 {
+				if count, armed := callState(s); count == 0 && armed == 0 {
 					break
 				}
 				time.Sleep(10 * time.Millisecond)
 			}
-			if count, armed := observerState(s); count != 0 || armed != 0 {
+			if count, armed := callState(s); count != 0 || armed != 0 {
 				t.Fatalf("expired observer leaked: count=%d armed=%d", count, armed)
 			}
 
@@ -489,7 +489,7 @@ func TestOrphanedObserverLifecycle(t *testing.T) {
 
 		closeSession(t, s)
 		_ = receive(t, sink.exits)
-		if count, armed := observerState(s); count != 0 || armed != 0 {
+		if count, armed := callState(s); count != 0 || armed != 0 {
 			t.Fatalf("post-exit observer state = (count=%d, armed=%d), want (0, 0)", count, armed)
 		}
 	})
