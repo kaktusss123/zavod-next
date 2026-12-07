@@ -35,7 +35,6 @@
   interface KeyGesture {
     readonly key: "Enter" | " ";
     readonly snapshot: ActionSnapshot;
-    phase: "down" | "released";
     used: boolean;
     cancelled: boolean;
   }
@@ -267,7 +266,6 @@
       keyGesture = {
         key: event.key,
         snapshot: currentSnapshot(),
-        phase: "down",
         used: false,
         cancelled: false,
       };
@@ -284,10 +282,13 @@
 
   function handleButtonKeyup(event: KeyboardEvent): void {
     if (!keyGesture || event.key !== keyGesture.key) return;
-    if (keyGesture.key === " ") {
-      keyGesture.phase = "released";
-    } else {
-      keyGesture = null;
+    const kg = keyGesture;
+    keyGesture = null;
+    if (
+      kg.key === " " &&
+      (kg.cancelled || kg.used || !matchesCurrent(kg.snapshot))
+    ) {
+      event.preventDefault();
     }
   }
 
@@ -318,17 +319,15 @@
         pointerGesture = null;
       }
       if (keyGesture) {
-        const kg = keyGesture;
-        if (kg.phase === "released") {
-          keyGesture = null;
-        }
-        if (kg.cancelled || kg.used || !matchesCurrent(kg.snapshot)) {
+        if (
+          keyGesture.cancelled ||
+          keyGesture.used ||
+          !matchesCurrent(keyGesture.snapshot)
+        ) {
           event.preventDefault();
           return;
         }
-        if (kg.phase === "down") {
-          kg.used = true;
-        }
+        keyGesture.used = true;
       }
     } else {
       keyGesture = null;

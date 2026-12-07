@@ -215,3 +215,17 @@ export async function flushAll(): Promise<void> {
   await new Promise((resolve) => setTimeout(resolve, 0));
   flushSync();
 }
+
+export function findTextareaByLabel(
+  root: ParentNode,
+  labelText: string,
+): HTMLTextAreaElement {
+  const label = Array.from(root.querySelectorAll<HTMLLabelElement>("label[for]")).find(
+    (el) => el.textContent?.trim() === labelText,
+  );
+  const control = label?.control;
+  if (!(control instanceof HTMLTextAreaElement)) {
+    throw new Error(`Expected textarea for label "${labelText}"`);
+  }
+  return control;
+}

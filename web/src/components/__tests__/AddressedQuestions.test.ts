@@ -8,6 +8,7 @@ import { installReadingGeometryMock } from "./readingGeometryMock.js";
 import {
   activateSession,
   createTestStores,
+  findTextareaByLabel,
   flushAll,
   makeRootStream,
   makeSession,
@@ -159,7 +160,7 @@ describe("Addressed questions UI, series, keyboard/IME, recovery, secrets, and h
         host.querySelector<HTMLElement>('[data-testid="question-dock"]')?.dataset.dialogId,
       ).toBe("q-2");
       // Q2 has isOther: false -> no free-text input rendered
-      expect(host.querySelector('textarea[aria-label="Свой ответ"]')).toBeNull();
+      expect(host.querySelector('textarea[aria-label^="Свой ответ"]')).toBeNull();
 
       // Immediate accidental second click at the same coordinates on Q2 is BLOCKED
       now += 100;
@@ -250,14 +251,8 @@ describe("Addressed questions UI, series, keyboard/IME, recovery, secrets, and h
     try {
       await flushAll();
 
-      const field1 = host.querySelector<HTMLTextAreaElement>(
-        'textarea[aria-label="Какие сценарии важны?"]',
-      )!;
-      const field2 = host.querySelector<HTMLTextAreaElement>(
-        'textarea[aria-label="Где проверить?"]',
-      )!;
-      expect(field1).not.toBeNull();
-      expect(field2).not.toBeNull();
+      const field1 = findTextareaByLabel(host, "Какие сценарии важны?");
+      const field2 = findTextareaByLabel(host, "Где проверить?");
 
       // Dialogs live in their own bounded scroll region separate from composer-region
       const dialogsRegion = host.querySelector<HTMLElement>(

@@ -132,21 +132,27 @@ describe("dialogAnswers and dialogHistory helpers", () => {
 
   it("guards newly revealed next question against rapid repeat click at the same point", () => {
     const advance = { at: 1000, fromRequestId: "req-1", x: 120, y: 400 };
-    expect(
-      shouldGuardQuestionClick(advance, "req-2", { x: 125, y: 405 }, 1150, 1),
-    ).toBe(true);
-    expect(
-      shouldGuardQuestionClick(advance, "req-2", { x: 300, y: 500 }, 1150, 2),
-    ).toBe(true);
-    expect(
-      shouldGuardQuestionClick(advance, "req-2", { x: 300, y: 500 }, 1150, 1),
-    ).toBe(false);
-    expect(
-      shouldGuardQuestionClick(advance, "req-2", { x: 120, y: 400 }, 1500, 1),
-    ).toBe(false);
-    expect(
-      shouldGuardQuestionClick(advance, "req-1", { x: 120, y: 400 }, 1050, 1),
-    ).toBe(false);
+    const samePoint = { x: 120, y: 400 };
+    const farPoint = { x: 300, y: 500 };
+
+    const cases: Array<
+      [string, { x: number | null; y: number | null }, number, number, boolean]
+    > = [
+      ["req-2", { x: 125, y: 405 }, 1150, 1, true],
+      ["req-2", { x: 148, y: 400 }, 1400, 1, true],
+      ["req-2", { x: 149, y: 400 }, 1150, 1, false],
+      ["req-2", farPoint, 1150, 1, false],
+      ["req-2", samePoint, 1401, 1, false],
+      ["req-2", farPoint, 1150, 2, true],
+      ["req-2", samePoint, 1484, 2, true],
+      ["req-2", { x: null, y: null }, 5000, 3, true],
+      ["req-2", samePoint, 1050, 0, false],
+      ["req-1", samePoint, 1050, 1, false],
+      ["req-1", samePoint, 1484, 2, false],
+    ];
+    for (const [reqId, coords, now, detail, expected] of cases) {
+      expect(shouldGuardQuestionClick(advance, reqId, coords, now, detail)).toBe(expected);
+    }
   });
 
   it("enables single-click option only for single non-secret question with options", () => {

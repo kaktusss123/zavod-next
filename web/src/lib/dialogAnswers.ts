@@ -428,8 +428,11 @@ export function classifyDialogSubmitError(err: unknown): NormalizedDialogError {
 }
 
 /**
- * Guards the newly revealed question in a series against an accidental second
- * click or double-tap at the same screen location immediately after advancing.
+ * Guards a newly revealed question in a series against accidental carry-over:
+ * browser-recognized multi-click continuations (`detail >= 2`) are blocked
+ * regardless of elapsed time or coordinates, while `detail === 1` repeat taps
+ * are blocked within the short time/radius window. Accessible activations
+ * (`detail <= 0`) are not blocked.
  */
 export function shouldGuardQuestionClick(
   lastAdvance: QuestionAdvanceGuard | null,
@@ -441,12 +444,15 @@ export function shouldGuardQuestionClick(
   if (!lastAdvance || lastAdvance.fromRequestId === currentRequestId) {
     return false;
   }
+  if (detail >= 2) {
+    return true;
+  }
+  if (detail <= 0) {
+    return false;
+  }
   const elapsed = now - lastAdvance.at;
   if (elapsed < 0 || elapsed > QUESTION_ADVANCE_GUARD_MS) {
     return false;
-  }
-  if (detail >= 2) {
-    return true;
   }
   if (
     lastAdvance.x !== null &&

@@ -74,6 +74,14 @@
       event.preventDefault();
     }
   }
+
+  function otherFieldAriaLabel(question: UserInputQuestion): string {
+    const header = question.header?.trim();
+    if (header && header !== question.question) {
+      return `Свой ответ — ${header}: ${question.question}`;
+    }
+    return `Свой ответ: ${question.question}`;
+  }
 </script>
 
 {#if isSingleQuickChoice}
@@ -124,7 +132,7 @@
         <textarea
           id={`q-other-${dialog.requestId}-${q.id}`}
           rows="1"
-          aria-label="Свой ответ"
+          aria-label={otherFieldAriaLabel(q)}
           placeholder="Введите свой ответ…"
           value={qDraft.otherText ?? ""}
           disabled={!canWrite}
@@ -261,7 +269,7 @@
                 <textarea
                   id={`q-field-${dialog.requestId}-${q.id}`}
                   rows="1"
-                  aria-label={`Свой ответ: ${q.header ?? q.question}`}
+                  aria-label={otherFieldAriaLabel(q)}
                   placeholder="Свой ответ…"
                   value={qDraft.otherText ?? ""}
                   disabled={!canWrite}
@@ -299,7 +307,6 @@
           <textarea
             id={`q-field-${dialog.requestId}-${q.id}`}
             rows="1"
-            aria-label={q.header ?? q.question}
             placeholder="Введите ответ…"
             value={qDraft.otherText ?? qDraft.selected ?? ""}
             disabled={!canWrite}

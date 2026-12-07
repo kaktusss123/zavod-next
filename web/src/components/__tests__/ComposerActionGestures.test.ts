@@ -103,6 +103,15 @@ function clickWithDetail(el: EventTarget, detail: number): void {
   el.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, detail }));
 }
 
+async function releaseSpace(el: EventTarget, expectPrevented: boolean): Promise<void> {
+  const ev = pressKey(el, "keyup", " ");
+  expect(ev.defaultPrevented).toBe(expectPrevented);
+  if (!expectPrevented) {
+    clickWithDetail(el, 0);
+  }
+  await flushAll();
+}
+
 function setDesktopPointer(): void {
   window.matchMedia = ((query: string) => ({
     matches: query.includes("fine") || query.includes("hover: hover"),
@@ -302,37 +311,41 @@ describe("ComposerActionControl gesture guards", () => {
       await flushAll();
       await setDraft(getTextarea(), "Steer text");
 
-      // 1. Space hold + turn change + repeat + modifier + keyup-before-click -> blocked
+      // 1. Space hold + turn change + repeat + modifier + keyup -> keyup prevents native click
       getPrimaryBtn().focus();
       pressKey(getPrimaryBtn(), "keydown", " ", { repeat: false });
       advanceTurn(stores, "turn-1", "turn-2");
       await flushAll();
       pressKey(getPrimaryBtn(), "keydown", " ", { repeat: true });
       pressKey(getPrimaryBtn(), "keydown", "Shift", { repeat: false });
-      pressKey(getPrimaryBtn(), "keyup", " ");
-      clickWithDetail(getPrimaryBtn(), 0);
-      await flushAll();
+      await releaseSpace(getPrimaryBtn(), true);
       expect(steerSession).not.toHaveBeenCalled();
 
+      // 1b. After stale Space keyup with no native click and no blur, independent accessible click(detail=0) succeeds
+      clickWithDetail(getPrimaryBtn(), 0);
+      await flushAll();
+      expect(steerSession).toHaveBeenCalledTimes(1);
+      expect(steerSession.mock.calls[0][3]).toEqual({
+        expectedTurnId: "turn-2",
+        text: "Steer text",
+      });
+
       // 2. Address return (turn-2 -> turn-3 -> turn-2) while Space is held stays cancelled
+      await setDraft(getTextarea(), "Steer return");
       pressKey(getPrimaryBtn(), "keydown", " ", { repeat: false });
       const beforeSwitch = stores.session.events;
       advanceTurn(stores, "turn-2", "turn-3");
       await flushAll();
       stores.session.events = beforeSwitch;
       await flushAll();
-      pressKey(getPrimaryBtn(), "keyup", " ");
-      clickWithDetail(getPrimaryBtn(), 0);
-      await flushAll();
-      expect(steerSession).not.toHaveBeenCalled();
+      await releaseSpace(getPrimaryBtn(), true);
+      expect(steerSession).toHaveBeenCalledTimes(1);
 
       // 3. Action change without address change (steer -> stop) cancels held Space and pointerdown
       pressKey(getPrimaryBtn(), "keydown", " ", { repeat: false });
       await setDraft(getTextarea(), "");
       expect(getPrimaryBtn().dataset.action).toBe("stop");
-      pressKey(getPrimaryBtn(), "keyup", " ");
-      clickWithDetail(getPrimaryBtn(), 0);
-      await flushAll();
+      await releaseSpace(getPrimaryBtn(), true);
       expect(stopSession).not.toHaveBeenCalled();
 
       await setDraft(getTextarea(), "Back to steer");
@@ -343,12 +356,32 @@ describe("ComposerActionControl gesture guards", () => {
       await flushAll();
       expect(stopSession).not.toHaveBeenCalled();
 
-      // 4. Independent accessible click (detail: 0 without pointerdown/keydown) succeeds after cancellations
+      // 4. Normal Space press/release on unchanged turn does NOT prevent keyup and executes via native click
+      await setDraft(getTextarea(), "Normal space steer");
+      pressKey(getPrimaryBtn(), "keydown", " ", { repeat: false });
+      await releaseSpace(getPrimaryBtn(), false);
+      expect(steerSession).toHaveBeenCalledTimes(2);
+      expect(steerSession.mock.calls[1][3]).toEqual({
+        expectedTurnId: "turn-2",
+        text: "Normal space steer",
+      });
+
+      // 5. Used Space gesture (click fired before keyup) prevents duplicate native click on keyup
+      await setDraft(getTextarea(), "Used space steer");
+      pressKey(getPrimaryBtn(), "keydown", " ", { repeat: false });
+      clickWithDetail(getPrimaryBtn(), 0);
+      await flushAll();
+      expect(steerSession).toHaveBeenCalledTimes(3);
+      await releaseSpace(getPrimaryBtn(), true);
+      expect(steerSession).toHaveBeenCalledTimes(3);
+      expect(stopSession).not.toHaveBeenCalled();
+
+      // 6. Independent accessible click (detail: 0 without pointerdown/keydown) succeeds after cancellations
       await setDraft(getTextarea(), "Accessible steer");
       clickWithDetail(getPrimaryBtn(), 0);
       await flushAll();
-      expect(steerSession).toHaveBeenCalledTimes(1);
-      expect(steerSession.mock.calls[0][3]).toEqual({
+      expect(steerSession).toHaveBeenCalledTimes(4);
+      expect(steerSession.mock.calls[3][3]).toEqual({
         expectedTurnId: "turn-2",
         text: "Accessible steer",
       });

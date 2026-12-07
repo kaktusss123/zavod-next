@@ -6,7 +6,12 @@ import { ApiError, type ZavodApi } from "../../lib/api.js";
 import type { UserInputQuestion } from "../../lib/dialogs.js";
 import type { AppStores } from "../../stores/app.svelte.js";
 import { LayoutStore } from "../../stores/layout.svelte.js";
-import { activateSession, createTestStores, flushAll } from "./shellFixtures.js";
+import {
+  activateSession,
+  createTestStores,
+  findTextareaByLabel,
+  flushAll,
+} from "./shellFixtures.js";
 
 function makeQuestionDialog(overrides: Partial<Dialog> = {}): Dialog {
   return {
@@ -183,10 +188,14 @@ describe("QuestionDock forms, gesture guards, JSON mode, and secret blocking", (
       clickAt(submitBtn(), { detail: 2, clientX: 120, clientY: 420 });
       now += 80;
       clickAt(submitBtn(), { detail: 1, clientX: 122, clientY: 421 });
+      // Late browser detail=2 continuation (484ms after advance) is still blocked on Q2
+      now += 324;
+      clickAt(submitBtn(), { detail: 2, clientX: 120, clientY: 420 });
       await flushAll();
       expect(respondDialog).toHaveBeenCalledTimes(1);
+      expect(activeId()).toBe("q-comp-2");
 
-      // 2. Held Enter submits Q2; repeat Enter + trailing click do NOT submit Q3
+      // 2. Held Enter submits Q2; repeat Enter + trailing click and late detail=2 do NOT submit Q3
       now += 500;
       submitBtn().focus();
       pressKey(submitBtn(), "keydown", "Enter", { repeat: false });
@@ -194,6 +203,9 @@ describe("QuestionDock forms, gesture guards, JSON mode, and secret blocking", (
       await flushAll();
       expect(respondDialog).toHaveBeenCalledTimes(2);
       expect(activeId()).toBe("q-quick-3");
+      expect(
+        host.querySelector('textarea[aria-label="Свой ответ: Выберите окружение"]'),
+      ).not.toBeNull();
 
       const q3Opt = host.querySelector<HTMLButtonElement>('button[data-question-option="dev"]')!;
       q3Opt.focus();
@@ -202,6 +214,12 @@ describe("QuestionDock forms, gesture guards, JSON mode, and secret blocking", (
       await flushAll();
       expect(respondDialog).toHaveBeenCalledTimes(2);
       pressKey(q3Opt, "keyup", "Enter");
+
+      now += 484;
+      clickAt(q3Opt, { detail: 2, clientX: 120, clientY: 420 });
+      await flushAll();
+      expect(respondDialog).toHaveBeenCalledTimes(2);
+      expect(activeId()).toBe("q-quick-3");
 
       // 3. Space held across question switch -> keyup + click do NOT submit Q4
       pressKey(q3Opt, "keydown", " ", { repeat: false });
@@ -326,7 +344,7 @@ describe("QuestionDock forms, gesture guards, JSON mode, and secret blocking", (
 
       // Focusing Other textarea does NOT switch selection; typing switches and preserves text
       const otherTextarea = host.querySelector<HTMLTextAreaElement>(
-        'textarea[aria-label="Свой ответ: Стенд"]',
+        'textarea[aria-label="Свой ответ — Стенд: Куда выкатить?"]',
       )!;
       otherTextarea.focus();
       otherTextarea.dispatchEvent(new FocusEvent("focus", { bubbles: true }));
@@ -416,8 +434,15 @@ describe("QuestionDock forms, gesture guards, JSON mode, and secret blocking", (
       requestId: "q-json-2",
       payloadJson: {
         questions: [
-          { id: "note", question: "Комментарий" },
+          { id: "note", header: "Релиз", question: "Комментарий" },
           { id: "owner", question: "Владелец" },
+          { id: "ticket", header: "Номер задачи", question: "Номер задачи" },
+          {
+            id: "channel",
+            question: "Какой канал?",
+            options: [{ label: "beta" }],
+            isOther: true,
+          },
         ],
       },
     });
@@ -426,7 +451,7 @@ describe("QuestionDock forms, gesture guards, JSON mode, and secret blocking", (
       payloadJson: {
         prompt: "Top secret token prompt",
         secretMarker: "MUST_NOT_LEAK_TO_DOM",
-        questions: { id: "tok", isSecret: true } as unknown,
+        questions: { id: "tok", header: "Стенд", isSecret: true } as unknown,
       },
     });
     const qMixedSecret = makeQuestionDialog({
@@ -434,8 +459,8 @@ describe("QuestionDock forms, gesture guards, JSON mode, and secret blocking", (
       payloadJson: {
         secretMarker: "MIXED_SECRET_PAYLOAD",
         questions: [
-          { id: "pub", question: "Public field" },
-          { id: "priv", question: "Secret field", is_secret: true },
+          { id: "pub", header: "Стенд", question: "Public field" },
+          { id: "priv", header: "Токен", question: "Secret field", is_secret: true },
         ],
       },
     });
@@ -464,10 +489,13 @@ describe("QuestionDock forms, gesture guards, JSON mode, and secret blocking", (
       expect(details.querySelector("summary")!.className).toContain("min-h-[44px]");
 
       // 2. Form and JSON drafts stay independent across toggles and question switches
-      await setTextareaValue(
-        host.querySelector<HTMLTextAreaElement>('textarea[aria-label="Свой ответ"]')!,
-        "from-form",
-      );
+      const quickOtherWithHeader = host.querySelector<HTMLTextAreaElement>(
+        'textarea[aria-label="Свой ответ — Стенд: Куда выкатить?"]',
+      )!;
+      expect(
+        host.querySelector(`label[for="${quickOtherWithHeader.id}"]`)?.textContent?.trim(),
+      ).toBe("Свой ответ");
+      await setTextareaValue(quickOtherWithHeader, "from-form");
       toggleBtn().click();
       await flushAll();
       expect(jsonArea().value).toContain("from-form");
@@ -476,16 +504,29 @@ describe("QuestionDock forms, gesture guards, JSON mode, and secret blocking", (
       toggleBtn().click();
       await flushAll();
       expect(
-        host.querySelector<HTMLTextAreaElement>('textarea[aria-label="Свой ответ"]')?.value,
+        host.querySelector<HTMLTextAreaElement>(
+          'textarea[aria-label="Свой ответ — Стенд: Куда выкатить?"]',
+        )?.value,
       ).toBe("from-form");
 
-      // Fill both form and JSON on Q2, then externally cancel Q2 -> both preserved for copy
+      // Fill both form and JSON on Q2, verify accessible names, then externally cancel Q2 -> both preserved for copy
       host.querySelector<HTMLButtonElement>('button[aria-label="Следующий вопрос"]')!.click();
       await flushAll();
-      await setTextareaValue(
-        host.querySelector<HTMLTextAreaElement>('textarea[aria-label="Комментарий"]')!,
-        "form-note-q2",
+      const noteField = findTextareaByLabel(host, "Комментарий");
+      expect(noteField.getAttribute("aria-label")).toBeNull();
+      expect(noteField.closest("fieldset")?.querySelector("legend")?.textContent?.trim()).toBe(
+        "Релиз",
       );
+      const ownerField = findTextareaByLabel(host, "Владелец");
+      expect(ownerField.getAttribute("aria-label")).toBeNull();
+      expect(ownerField.closest("fieldset")?.querySelector("legend")).toBeNull();
+      const ticketField = findTextareaByLabel(host, "Номер задачи");
+      expect(ticketField.getAttribute("aria-label")).toBeNull();
+      expect(ticketField.closest("fieldset")?.querySelector("legend")).toBeNull();
+      expect(
+        host.querySelector('textarea[aria-label="Свой ответ: Какой канал?"]'),
+      ).not.toBeNull();
+      await setTextareaValue(noteField, "form-note-q2");
       toggleBtn().click();
       await flushAll();
       expect(jsonArea().value).toContain("form-note-q2");
@@ -534,18 +575,20 @@ describe("QuestionDock forms, gesture guards, JSON mode, and secret blocking", (
         answers: { target: { answers: ["from-json"] } },
       });
 
-      // 3. Secret dialogs (isSecret / is_secret) never leak payloadJson or render inputs
+      // 3. Secret dialogs (isSecret / is_secret) never leak payloadJson or render inputs inside dock
       for (const [dialog, marker] of [
         [qMalformedSecret, "MUST_NOT_LEAK_TO_DOM"],
         [qMixedSecret, "MIXED_SECRET_PAYLOAD"],
       ] as const) {
         stores.session.dialogs = [dialog];
         await flushAll();
-        expect(host.querySelector('[data-secret-blocked="true"]')).not.toBeNull();
-        expect(host.querySelector('[data-testid="question-payload-details"]')).toBeNull();
-        expect(host.querySelector('[data-testid="question-mode-toggle-btn"]')).toBeNull();
-        expect(host.querySelector('textarea[aria-label="JSON-ответ"]')).toBeNull();
-        expect(host.querySelector('[data-testid="question-submit-btn"]')).toBeNull();
+        const dock = host.querySelector<HTMLElement>('[data-testid="question-dock"]')!;
+        expect(dock.querySelector('[data-secret-blocked="true"]')).not.toBeNull();
+        expect(dock.querySelector('[data-testid="question-payload-details"]')).toBeNull();
+        expect(dock.querySelector('[data-testid="question-mode-toggle-btn"]')).toBeNull();
+        expect(dock.querySelector("textarea")).toBeNull();
+        expect(dock.querySelector("input")).toBeNull();
+        expect(dock.querySelector('[data-testid="question-submit-btn"]')).toBeNull();
         expect(host.innerHTML).not.toContain(marker);
       }
     } finally {
@@ -604,11 +647,11 @@ describe("QuestionDock forms, gesture guards, JSON mode, and secret blocking", (
 
       // 2. Fill form AND different JSON, submit JSON -> 409 preserves BOTH in question-unaccepted-text
       await setTextareaValue(
-        host.querySelector<HTMLTextAreaElement>('textarea[aria-label="Какие сценарии важны?"]')!,
+        findTextareaByLabel(host, "Какие сценарии важны?"),
         "Оплата и возврат",
       );
       await setTextareaValue(
-        host.querySelector<HTMLTextAreaElement>('textarea[aria-label="Где проверить?"]')!,
+        findTextareaByLabel(host, "Где проверить?"),
         "Chromium 320",
       );
       host.querySelector<HTMLButtonElement>('[data-testid="question-mode-toggle-btn"]')!.click();
@@ -636,7 +679,9 @@ describe("QuestionDock forms, gesture guards, JSON mode, and secret blocking", (
 
       // 3. On quick-choice question, type custom text then click option -> sends ONLY option, preserves BOTH on 409
       await setTextareaValue(
-        host.querySelector<HTMLTextAreaElement>('textarea[aria-label="Свой ответ"]')!,
+        host.querySelector<HTMLTextAreaElement>(
+          'textarea[aria-label="Свой ответ — Стенд: Куда выкатить?"]',
+        )!,
         "typed-custom-not-sent",
       );
       host.querySelector<HTMLButtonElement>('button[data-question-option="staging"]')!.click();
