@@ -698,6 +698,45 @@ describe("supportsGuardedDelivery and canonical root turnId resolution", () => {
     expect(
       resolveActiveRootTurnId(running, [rootStream, subagentStream], foreignNegative),
     ).toBe("turn-valid");
+
+    // 6. Rejected or uncertain deliveries (either order, with or without written) never authorize steering.
+    const blockedCases: ReadonlyArray<{
+      withWritten?: boolean;
+      evidence: Extract<StreamEvent["payload"], { kind: "turn" }>;
+      receipt: Extract<StreamEvent["payload"], { kind: "turn" }>;
+    }> = [
+      {
+        evidence: { kind: "turn", status: "failed", deliveryAttemptId: "att-b", deliveryEvidence: "rejected", errorCode: "rpc_error_-32600" },
+        receipt: { kind: "turn", status: "failed", deliveryAttemptId: "att-b", deliveryState: "not_sent" },
+      },
+      {
+        withWritten: true,
+        evidence: { kind: "turn", status: "failed", deliveryAttemptId: "att-b", deliveryEvidence: "rejected", errorCode: "rpc_error_-32600" },
+        receipt: { kind: "turn", status: "failed", deliveryAttemptId: "att-b", deliveryState: "not_sent" },
+      },
+      {
+        evidence: { kind: "turn", status: "started", deliveryAttemptId: "att-b", deliveryEvidence: "acknowledged" },
+        receipt: { kind: "turn", status: "uncertain", deliveryAttemptId: "att-b", deliveryState: "uncertain" },
+      },
+      {
+        evidence: { kind: "turn", status: "failed", deliveryAttemptId: "att-b", deliveryEvidence: "rejected" },
+        receipt: { kind: "turn", status: "uncertain", deliveryAttemptId: "att-b", deliveryState: "uncertain" },
+      },
+    ];
+    for (const tc of blockedCases) {
+      for (const evidenceFirst of [false, true]) {
+        const tail: StreamEvent[] = [
+          ...(tc.withWritten ? [ev(2, { turnId: "turn-b", payload: { kind: "turn", status: "started", deliveryAttemptId: "att-b", deliveryEvidence: "written" } })] : []),
+          ev(evidenceFirst ? 3 : 4, { turnId: "turn-b", payload: tc.evidence }),
+          ev(evidenceFirst ? 4 : 3, { streamId: "", turnId: "turn-b", payload: tc.receipt }),
+        ];
+        const events: StreamEvent[] = [
+          ev(1, { turnId: "turn-b", payload: { kind: "message", role: "user", text: "Blocked send", inputMode: "send", deliveryAttemptId: "att-b", deliveryState: "dispatching" } }),
+          ...tail,
+        ];
+        expect(resolveActiveRootTurnId(running, [rootStream], events)).toBeNull();
+      }
+    }
   });
 
   it("derives confirmed Stop strictly from authoritative stopping+queuePaused -> interrupted history", () => {

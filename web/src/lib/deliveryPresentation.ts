@@ -7,6 +7,12 @@ import type { TurnStatus, XRayMessage } from "./xray.js";
 export const RESTART_PROCESS_HINT =
   "Если процесс с тех пор не перезапускали, перезапустите его перед новой отправкой.";
 export const NO_AUTO_RETRY_NOTE = "Автоматический повтор не выполняется.";
+const UNCERTAIN_RECEIPT_NOTE = "Квитанция отправки была неопределённой.";
+const ACK_NOT_APPLIED_NOTE = "Применение сообщения этим не доказано.";
+const CHECK_LOG_BEFORE_RETRY_NOTE =
+  "Проверьте журнал перед повторной отправкой.";
+const CONFLICTING_DELIVERY_NOTE =
+  "Сведения о доставке противоречат друг другу.";
 
 export type DeliveryNoticeTone =
   | "neutral"
@@ -91,6 +97,13 @@ export function formatSafeDeliveryReason(errorCode: string): string | null {
   return SAFE_REASON_TEXT.get(errorCode.trim()) ?? null;
 }
 
+const SAFE_RPC_ERROR_CODE_RE = /^rpc_error_-?\d{1,6}$/;
+
+function formatSafeRpcRejectCode(errorCode: string): string | null {
+  const trimmed = errorCode.trim();
+  return SAFE_RPC_ERROR_CODE_RE.test(trimmed) ? `Код отказа: ${trimmed}` : null;
+}
+
 function collectSafeReasons(errorCodes: readonly string[]): string[] {
   const lines: string[] = [];
   for (const code of errorCodes) {
@@ -115,28 +128,34 @@ function resolveProblemView(
   if (delivery.restartRequired) {
     pushUnique(details, RESTART_PROCESS_HINT);
   }
-  for (const reason of collectSafeReasons(delivery.errorCodes)) {
+  const safeReasons = collectSafeReasons(delivery.errorCodes);
+  for (const reason of safeReasons) {
     pushUnique(details, reason);
   }
-  if (delivery.lateEvidence.length > 0) {
-    pushUnique(
-      details,
-      delivery.lateEvidence.includes("registered")
-        ? "Позже в журнале отмечена регистрация в ходе."
-        : "Позже пришли новые отметки о доставке.",
-    );
+  if (delivery.outcome === "rejected" && safeReasons.length === 0) {
+    for (const code of delivery.rejectedErrorCodes ?? []) {
+      const rpcCode = formatSafeRpcRejectCode(code);
+      if (rpcCode) {
+        pushUnique(details, rpcCode);
+        break;
+      }
+    }
   }
-  if (delivery.hasConflict) {
-    pushUnique(details, "Сведения о доставке противоречат друг другу.");
-  }
+
+  const hasCompleted = delivery.evidence.includes("completed");
+  const hasRegistered = delivery.evidence.includes("registered");
+  const hasAcknowledged = delivery.evidence.includes("acknowledged");
+  const hasLeftPending = delivery.evidence.includes("left_pending");
+  const hasWritten = delivery.evidence.includes("written");
 
   let headline: string;
   let tone: DeliveryNoticeTone = "danger";
   let bubbleVariant: UserBubbleVariant = "danger";
+  let uncertainHeadlineOnly = false;
 
   switch (delivery.outcome) {
     case "not_sent":
-      headline = "Сообщение не отправлено";
+      headline = "Сообщение не принято";
       break;
     case "rejected":
       headline = "Исполнитель отклонил сообщение";
@@ -150,19 +169,62 @@ function resolveProblemView(
       bubbleVariant = "warning";
       break;
     case "uncertain":
-      headline = delivery.ownerUncertain
-        ? "Неизвестно, дошло ли сообщение"
-        : "Неизвестно, обработано ли сообщение";
       tone = "uncertain";
       bubbleVariant = "uncertain";
-      pushUnique(details, "Проверьте журнал перед повторной отправкой.");
+      if (hasCompleted) {
+        headline = delivery.lateEvidence.includes("completed")
+          ? "Позже в журнале отмечено завершение обработки"
+          : "В журнале отмечено завершение обработки";
+      } else if (hasRegistered) {
+        headline = delivery.lateEvidence.includes("registered")
+          ? "Позже в журнале отмечена регистрация в ходе"
+          : "В журнале отмечена регистрация в ходе";
+      } else if (hasAcknowledged) {
+        headline = delivery.lateEvidence.includes("acknowledged")
+          ? "Позже исполнитель подтвердил получение сообщения"
+          : "Исполнитель подтвердил получение сообщения";
+        pushUnique(details, ACK_NOT_APPLIED_NOTE);
+      } else {
+        uncertainHeadlineOnly = true;
+        headline = delivery.ownerUncertain
+          ? "Неизвестно, дошло ли сообщение"
+          : "Неизвестно, обработано ли сообщение";
+      }
+      pushUnique(details, CHECK_LOG_BEFORE_RETRY_NOTE);
       break;
     default:
       headline = "Противоречивые сведения о доставке";
       tone = "uncertain";
       bubbleVariant = "uncertain";
-      pushUnique(details, "Проверьте журнал перед повторной отправкой.");
+      pushUnique(details, CHECK_LOG_BEFORE_RETRY_NOTE);
       break;
+  }
+
+  if (delivery.ownerUncertain && !uncertainHeadlineOnly) {
+    pushUnique(details, UNCERTAIN_RECEIPT_NOTE);
+  }
+
+  if (delivery.hasConflict) {
+    if (delivery.outcome !== "uncertain") {
+      if (hasCompleted) {
+        pushUnique(details, "При этом в журнале отмечено завершение обработки.");
+      } else if (hasRegistered) {
+        pushUnique(details, "При этом в журнале отмечена регистрация в ходе.");
+      } else if (hasAcknowledged) {
+        pushUnique(details, "При этом исполнитель подтвердил получение сообщения.");
+        pushUnique(details, ACK_NOT_APPLIED_NOTE);
+      }
+      if (delivery.outcome !== "left_pending" && hasLeftPending) {
+        pushUnique(
+          details,
+          "При этом уточнение отмечено как оставшееся во внутренней очереди исполнителя.",
+        );
+      }
+      if (delivery.outcome === "not_sent" && hasWritten) {
+        pushUnique(details, "При этом отмечена запись сообщения в процесс.");
+      }
+    }
+    pushUnique(details, CONFLICTING_DELIVERY_NOTE);
   }
 
   pushUnique(details, NO_AUTO_RETRY_NOTE);

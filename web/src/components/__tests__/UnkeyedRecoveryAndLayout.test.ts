@@ -167,7 +167,9 @@ describe("Pi uncertain banner, Mac<->Linux unreachable draft/selection, retry wo
       '[data-testid="active-uncertain-banner"]',
     )!;
     expect(banner).not.toBeNull();
-    expect(banner.textContent).toContain("неподтверждённая доставка");
+    expect(banner.textContent).toContain(
+      "При отправке возникла неопределённость. Сверьте последние отметки в ленте и очереди. Автоматического повтора нет.",
+    );
     expect(banner.textContent).not.toContain("Uncertain delivery detected");
     expect(
       banner.querySelector('[data-testid="active-uncertain-resync-btn"]')?.textContent,

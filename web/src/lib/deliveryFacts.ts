@@ -24,6 +24,7 @@ export interface XRayDeliveryProjection {
   readonly queueMessageId?: string;
   readonly receiptState?: DeliveryState;
   readonly ownerUncertain: boolean;
+  readonly evidence: readonly DeliveryEvidence[];
   readonly lateEvidence: readonly DeliveryEvidence[];
   readonly firstRegisteredSeq?: number;
   readonly outcome: XRayDeliveryOutcome;
@@ -31,6 +32,7 @@ export interface XRayDeliveryProjection {
   readonly hasConflict: boolean;
   readonly restartRequired: boolean;
   readonly errorCodes: readonly string[];
+  readonly rejectedErrorCodes?: readonly string[];
 }
 
 export interface DeliveryAccumulator {
@@ -42,6 +44,7 @@ export interface DeliveryAccumulator {
   readonly evidenceSet: Set<DeliveryEvidence>;
   readonly evidenceEntries: Array<{ evidence: DeliveryEvidence; seq: number }>;
   readonly errorCodes: string[];
+  readonly rejectedErrorCodes: string[];
   firstRegisteredSeq?: number;
   firstOwnerUncertainSeq?: number;
   hasExplicitConflict: boolean;
@@ -62,8 +65,7 @@ const RESTART_REQUIRED_CODES: ReadonlySet<string> = new Set([
   "steer_state_uncertain_restart_required",
 ]);
 
-const POST_WRITE_EVIDENCE: readonly DeliveryEvidence[] = [
-  "written",
+const NON_WRITE_POST_EVIDENCE: readonly DeliveryEvidence[] = [
   "acknowledged",
   "registered",
   "completed",
@@ -77,15 +79,20 @@ export function createDeliveryAccumulator(attemptId?: string): DeliveryAccumulat
     evidenceSet: new Set<DeliveryEvidence>(),
     evidenceEntries: [],
     errorCodes: [],
+    rejectedErrorCodes: [],
     hasExplicitConflict: false,
   };
 }
 
-function addErrorCode(acc: DeliveryAccumulator, errorCode?: string): void {
+function pushUniqueCode(target: string[], errorCode?: string): void {
   const trimmed = errorCode?.trim();
-  if (trimmed && !acc.errorCodes.includes(trimmed)) {
-    acc.errorCodes.push(trimmed);
+  if (trimmed && !target.includes(trimmed)) {
+    target.push(trimmed);
   }
+}
+
+function addErrorCode(acc: DeliveryAccumulator, errorCode?: string): void {
+  pushUniqueCode(acc.errorCodes, errorCode);
 }
 
 export function recordDeliveryMeta(
@@ -128,6 +135,9 @@ export function recordDeliveryEvidence(
     (acc.firstRegisteredSeq === undefined || seq < acc.firstRegisteredSeq)
   ) {
     acc.firstRegisteredSeq = seq;
+  }
+  if (evidence === "rejected") {
+    pushUniqueCode(acc.rejectedErrorCodes, errorCode);
   }
   addErrorCode(acc, errorCode);
 }
@@ -176,14 +186,18 @@ export function hasDeliveryConflict(
       receiptStates.has("delivered") ||
       receiptStates.has("uncertain") ||
       evidenceSet.has("uncertain") ||
-      POST_WRITE_EVIDENCE.some((ev) => evidenceSet.has(ev))
+      NON_WRITE_POST_EVIDENCE.some((ev) => evidenceSet.has(ev)) ||
+      (evidenceSet.has("written") && !evidenceSet.has("rejected"))
     ) {
       return true;
     }
   }
   if (
     evidenceSet.has("rejected") &&
-    (evidenceSet.has("registered") || evidenceSet.has("completed"))
+    (evidenceSet.has("acknowledged") ||
+      evidenceSet.has("registered") ||
+      evidenceSet.has("completed") ||
+      evidenceSet.has("left_pending"))
   ) {
     return true;
   }
@@ -233,8 +247,8 @@ function resolveDeliveryOutcome(
   evidenceSet: ReadonlySet<DeliveryEvidence>,
   errorCodes: readonly string[],
 ): XRayDeliveryOutcome {
-  if (receiptStates.has("not_sent")) return "not_sent";
   if (evidenceSet.has("rejected")) return "rejected";
+  if (receiptStates.has("not_sent")) return "not_sent";
   if (evidenceSet.has("failed")) return "failed";
   if (
     evidenceSet.has("left_pending") ||
@@ -277,6 +291,7 @@ export function finalizeDeliveryProjection(
     outcome === "failed" ||
     outcome === "left_pending" ||
     outcome === "uncertain" ||
+    ownerUncertain ||
     hasConflict ||
     restartRequired;
 
@@ -287,6 +302,7 @@ export function finalizeDeliveryProjection(
     ...(acc.queueMessageId ? { queueMessageId: acc.queueMessageId } : {}),
     ...(receiptState ? { receiptState } : {}),
     ownerUncertain,
+    evidence: Array.from(evidenceSet),
     lateEvidence,
     ...(acc.firstRegisteredSeq !== undefined
       ? { firstRegisteredSeq: acc.firstRegisteredSeq }
@@ -296,6 +312,9 @@ export function finalizeDeliveryProjection(
     hasConflict,
     restartRequired,
     errorCodes: [...errorCodes],
+    ...(acc.rejectedErrorCodes.length > 0
+      ? { rejectedErrorCodes: [...acc.rejectedErrorCodes] }
+      : {}),
   };
 }
 

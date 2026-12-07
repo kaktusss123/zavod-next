@@ -472,7 +472,7 @@ describe("Guarded /steer delivery, old-node fallback, hung request + Stop, Conti
       expect(textarea.value).toBe("First attempt");
       expect(
         host.querySelector('[data-testid="session-submission-alert"]')?.textContent,
-      ).toContain("Сообщение не отправлено");
+      ).toContain("Сообщение не принято");
 
       // 2. HTTP 200 with deliveryState: "uncertain" keeps text, shows owner-uncertain without blind retry
       textarea.value = "Second attempt";

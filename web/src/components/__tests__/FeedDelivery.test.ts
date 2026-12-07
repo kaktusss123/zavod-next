@@ -210,7 +210,7 @@ describe("Feed delivery rendering and steer placement", () => {
 
       const notice = userSeg.querySelector<HTMLElement>('[data-delivery-notice="true"]')!;
       expect(notice.getAttribute("role")).toBe("alert");
-      expect(notice.textContent).toContain("Сообщение не отправлено");
+      expect(notice.textContent).toContain("Сообщение не принято");
       expect(notice.textContent).toContain("Запуск отменили новой командой.");
       expect(notice.textContent).not.toContain("launch_superseded");
       expect(notice.textContent).toContain(NO_AUTO_RETRY_NOTE);
@@ -391,10 +391,9 @@ describe("Feed delivery rendering and steer placement", () => {
       expect(rejSeg.textContent).toContain(NO_AUTO_RETRY_NOTE);
 
       const uncSeg = host.querySelector<HTMLElement>('[data-message-id="attempt-att-unc"]')!;
-      expect(uncSeg.textContent).toContain("Неизвестно, дошло ли сообщение");
-      expect(uncSeg.textContent).toContain(
-        "Позже в журнале отмечена регистрация в ходе.",
-      );
+      expect(uncSeg.textContent).toContain("Позже в журнале отмечена регистрация в ходе");
+      expect(uncSeg.textContent).toContain("Квитанция отправки была неопределённой.");
+      expect(uncSeg.textContent).not.toContain("Неизвестно, дошло ли сообщение");
       expect(uncSeg.textContent).not.toContain(RESTART_PROCESS_HINT);
       expect(uncSeg.textContent).not.toContain("владельцем");
     } finally {
@@ -858,7 +857,7 @@ describe("Feed delivery rendering and steer placement", () => {
         '[data-message-id="attempt-att-rpc"]',
       )!;
       expect(rpcEl.textContent).toContain("Исполнитель отклонил сообщение");
-      expect(rpcEl.textContent).not.toContain("rpc_error_-32600");
+      expect(rpcEl.textContent).toContain("Код отказа: rpc_error_-32600");
       expect(rpcEl.textContent).not.toContain("raw jsonrpc stack trace");
 
       const dialogEl = host.querySelector<HTMLElement>(
@@ -1128,11 +1127,57 @@ describe("Feed delivery rendering and steer placement", () => {
         expect(notice.textContent).toContain(NO_AUTO_RETRY_NOTE);
         expect(notice.textContent).not.toContain("Отправляется...");
         expect(notice.textContent).not.toContain("Сообщение не отправлено");
+        expect(notice.textContent).not.toContain("Сообщение не принято");
         expect(notice.textContent).not.toContain("Неизвестно, дошло ли сообщение");
         expect(host.textContent).not.toContain("Выполняется...");
       } finally {
         unmount(component);
       }
+    }
+  });
+
+  it("renders executor rejection with safe rpc code and uncertain ack end-to-end while keeping original text copyable", () => {
+    const mk = (seq: number, payload: StreamEvent["payload"], streamId = "stream-root"): StreamEvent => ({
+      seq,
+      sessionId: "sess-1",
+      streamId,
+      turnId: "t-rej",
+      createdAt: "2026-06-01T10:15:00Z",
+      payload,
+    });
+    const events: StreamEvent[] = [
+      mk(1, { kind: "message", role: "user", text: "Send rejected by RPC", inputMode: "send", deliveryAttemptId: "att-send-rej", deliveryState: "dispatching" }),
+      mk(2, { kind: "turn", status: "started", deliveryAttemptId: "att-send-rej", deliveryEvidence: "written" }),
+      mk(3, { kind: "turn", status: "failed", deliveryAttemptId: "att-send-rej", deliveryEvidence: "rejected", errorCode: "rpc_error_-32600" }),
+      mk(4, { kind: "turn", status: "failed", deliveryAttemptId: "att-send-rej", deliveryState: "not_sent" }, ""),
+      mk(5, { kind: "message", role: "user", text: "Uncertain then acked", inputMode: "steer", deliveryAttemptId: "att-unc-ack", deliveryState: "dispatching" }),
+      mk(6, { kind: "turn", status: "started", deliveryAttemptId: "att-unc-ack", deliveryEvidence: "acknowledged" }),
+      mk(7, { kind: "turn", status: "uncertain", deliveryAttemptId: "att-unc-ack", deliveryState: "uncertain" }, ""),
+    ];
+
+    const component = mount(StreamFeed, {
+      target: host,
+      props: { nodeId: "node-local", sessionId: "sess-1", streamId: "stream-root", events, streams: [makeStream()], sessionStatus: "running", nested: true },
+    });
+
+    try {
+      flushSync();
+      const sendRejEl = host.querySelector<HTMLElement>('[data-message-id="attempt-att-send-rej"]')!;
+      expect(sendRejEl.textContent).toContain("Send rejected by RPC");
+      expect(sendRejEl.querySelector('[data-copy-message="true"]')).not.toBeNull();
+      expect(sendRejEl.textContent).toContain("Исполнитель отклонил сообщение");
+      expect(sendRejEl.textContent).toContain("Код отказа: rpc_error_-32600");
+      expect(sendRejEl.textContent).toContain(NO_AUTO_RETRY_NOTE);
+      expect(sendRejEl.textContent).not.toContain("противоречат");
+      expect(host.textContent).not.toContain("Выполняется...");
+
+      const uncAckEl = host.querySelector<HTMLElement>('[data-message-id="attempt-att-unc-ack"]')!;
+      expect(uncAckEl.textContent).toContain("Исполнитель подтвердил получение сообщения");
+      expect(uncAckEl.textContent).toContain("Применение сообщения этим не доказано.");
+      expect(uncAckEl.textContent).toContain("Квитанция отправки была неопределённой.");
+      expect(uncAckEl.textContent).not.toMatch(/Неизвестно, дошло ли|;/);
+    } finally {
+      unmount(component);
     }
   });
 });

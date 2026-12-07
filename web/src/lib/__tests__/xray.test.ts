@@ -1481,8 +1481,8 @@ describe("projectStreamTurns (Inline X-Ray)", () => {
     expect(ownerUnc.delivery?.outcome).toBe("uncertain");
     expect(ownerUnc.delivery?.lateEvidence).toEqual(["registered"]);
     const view = resolveUserMessageDeliveryView(ownerUnc, "completed");
-    expect(view.headline).toBe("Неизвестно, дошло ли сообщение");
-    expect(view.details).toContain("Позже в журнале отмечена регистрация в ходе.");
+    expect(view.headline).toBe("Позже в журнале отмечена регистрация в ходе");
+    expect(view.details).toContain("Квитанция отправки была неопределённой.");
     expect(view.details).not.toContain(RESTART_PROCESS_HINT);
   });
 
@@ -2287,6 +2287,133 @@ describe("projectStreamTurns (Inline X-Ray)", () => {
       expect(view.details).toContain("Сведения о доставке противоречат друг другу.");
       expect(view.details).toContain("Проверьте журнал перед повторной отправкой.");
       expect(view.details).toContain(NO_AUTO_RETRY_NOTE);
+    }
+  });
+
+  it("projects not_sent + rejected, conflicts, unknown/foreign codes, and uncertain + evidence orders accurately", () => {
+    type TurnPayload = Extract<StreamEvent["payload"], { kind: "turn" }>;
+    const mk = (
+      mode: "send" | "steer",
+      tail: ReadonlyArray<{ streamId?: string; payload: TurnPayload }>,
+    ): StreamEvent[] => [
+      {
+        seq: 1,
+        sessionId: "s1",
+        streamId: "root",
+        turnId: "t1",
+        createdAt: "2026-01-01T00:00:01Z",
+        payload: {
+          kind: "message",
+          role: "user",
+          text: "Prompt",
+          inputMode: mode,
+          deliveryAttemptId: "att-1",
+          deliveryState: "dispatching",
+        },
+      },
+      ...tail.map((item, idx): StreamEvent => ({
+        seq: idx + 2,
+        sessionId: "s1",
+        streamId: item.streamId ?? "root",
+        turnId: "t1",
+        createdAt: "2026-01-01T00:00:02Z",
+        payload: item.payload,
+      })),
+    ];
+
+    const evOf = (deliveryEvidence: "written" | "acknowledged" | "registered" | "completed") => ({
+      payload: { kind: "turn", status: "started", deliveryAttemptId: "att-1", deliveryEvidence } as TurnPayload,
+    });
+    const rejEv = (errorCode?: string) => ({
+      payload: { kind: "turn", status: "failed", deliveryAttemptId: "att-1", deliveryEvidence: "rejected", errorCode } as TurnPayload,
+    });
+    const receiptEv = (deliveryState: "not_sent" | "uncertain", errorCode?: string) => ({
+      streamId: "",
+      payload: {
+        kind: "turn",
+        status: deliveryState === "not_sent" ? "failed" : "uncertain",
+        deliveryAttemptId: "att-1",
+        deliveryState,
+        errorCode,
+      } as TurnPayload,
+    });
+
+    for (const mode of ["send", "steer"] as const) {
+      for (const withWritten of [false, true]) {
+        for (const rejectedFirst of [false, true]) {
+          const pair = rejectedFirst
+            ? [rejEv("rpc_error_-32600"), receiptEv("not_sent")]
+            : [receiptEv("not_sent"), rejEv("rpc_error_-32600")];
+          const [turn] = projectStreamTurns(mk(mode, withWritten ? [evOf("written"), ...pair] : pair), "root", { sessionId: "s1" });
+          const msg = turn.userMessages[0];
+          expect(msg.delivery).toMatchObject({ outcome: "rejected", receiptState: "not_sent", ownerUncertain: false, hasConflict: false, isProblem: true });
+          expect(isDeliveryConfirmedForTurnStart(msg.delivery!)).toBe(false);
+          if (mode === "send") expect(isTurnActiveInFeed(turn, true, "running")).toBe(false);
+          const view = resolveUserMessageDeliveryView(msg, turn.status);
+          expect(view).toMatchObject({ boxed: true, role: "alert", tone: "danger", bubbleVariant: "danger", headline: "Исполнитель отклонил сообщение" });
+          expect(view.details).toContain("Код отказа: rpc_error_-32600");
+          expect(view.details).toContain(NO_AUTO_RETRY_NOTE);
+          expect(view.details.join(" ")).not.toMatch(/противоречат|неопределённой|;/);
+        }
+      }
+    }
+
+    const assertCase = (
+      mode: "send" | "steer",
+      tail: ReadonlyArray<{ streamId?: string; payload: TurnPayload }>,
+      expected: { outcome: string; conflict?: boolean; headline: string; need?: readonly string[]; ban?: readonly string[] },
+    ) => {
+      const [turn] = projectStreamTurns(mk(mode, tail), "root", { sessionId: "s1" });
+      const msg = turn.userMessages[0];
+      expect(msg.delivery).toMatchObject({ outcome: expected.outcome, hasConflict: expected.conflict ?? false, isProblem: true });
+      expect(isDeliveryConfirmedForTurnStart(msg.delivery!)).toBe(false);
+      const view = resolveUserMessageDeliveryView(msg, turn.status);
+      expect(view.headline).toBe(expected.headline);
+      expect(view.details).toContain(NO_AUTO_RETRY_NOTE);
+      const fullText = [view.headline ?? "", ...view.details].join(" ");
+      expect(fullText).not.toContain(";");
+      for (const line of expected.need ?? []) expect(view.details).toContain(line);
+      for (const line of expected.ban ?? []) expect(fullText).not.toContain(line);
+    };
+
+    assertCase("steer", [rejEv(), receiptEv("not_sent"), evOf("registered")], {
+      outcome: "rejected",
+      conflict: true,
+      headline: "Исполнитель отклонил сообщение",
+      need: ["При этом в журнале отмечена регистрация в ходе.", "Сведения о доставке противоречат друг другу."],
+    });
+    assertCase("send", [receiptEv("not_sent", "untrusted_payload_code")], {
+      outcome: "not_sent",
+      headline: "Сообщение не принято",
+      ban: ["untrusted_payload_code"],
+    });
+    assertCase("send", [rejEv("pi_command_rejected"), receiptEv("uncertain", "rpc_error_-32600")], {
+      outcome: "rejected",
+      headline: "Исполнитель отклонил сообщение",
+      need: ["Квитанция отправки была неопределённой."],
+      ban: ["pi_command_rejected", "rpc_error_-32600"],
+    });
+
+    for (const evidenceFirst of [false, true]) {
+      const order = <T, U>(ev: T, rec: U) => (evidenceFirst ? [ev, rec] : [rec, ev]);
+      assertCase("send", order(rejEv("rpc_error_-32600"), receiptEv("uncertain", "arbitrary_code")), {
+        outcome: "rejected",
+        headline: "Исполнитель отклонил сообщение",
+        need: ["Код отказа: rpc_error_-32600", "Квитанция отправки была неопределённой."],
+        ban: ["arbitrary_code", "Неизвестно, дошло ли"],
+      });
+      for (const row of [
+        { ev: "acknowledged" as const, mode: "send" as const, early: "Исполнитель подтвердил получение сообщения", late: "Позже исполнитель подтвердил получение сообщения", extra: ["Применение сообщения этим не доказано."] },
+        { ev: "registered" as const, mode: "steer" as const, early: "В журнале отмечена регистрация в ходе", late: "Позже в журнале отмечена регистрация в ходе", extra: [] },
+        { ev: "completed" as const, mode: "send" as const, early: "В журнале отмечено завершение обработки", late: "Позже в журнале отмечено завершение обработки", extra: [] },
+      ]) {
+        assertCase(row.mode, order(evOf(row.ev), receiptEv("uncertain")), {
+          outcome: "uncertain",
+          headline: evidenceFirst ? row.early : row.late,
+          need: ["Квитанция отправки была неопределённой.", ...row.extra],
+          ban: evidenceFirst ? ["Позже", "Неизвестно, дошло ли"] : ["Неизвестно, дошло ли"],
+        });
+      }
     }
   });
 });

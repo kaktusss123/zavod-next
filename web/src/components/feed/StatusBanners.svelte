@@ -59,7 +59,7 @@
       <div class="flex min-w-0 flex-1 basis-52 items-start gap-2">
         <AlertTriangle class="mt-0.5 h-3.5 w-3.5 shrink-0" />
         <span class="min-w-0 break-words [overflow-wrap:anywhere]">
-          Обнаружена неподтверждённая доставка в активной операции. Автоматический повтор отключён — сверьте состояние сессии перед новым действием.
+          При отправке возникла неопределённость. Сверьте последние отметки в ленте и очереди. Автоматического повтора нет.
         </span>
       </div>
       {#if onResync && nodeOnline}

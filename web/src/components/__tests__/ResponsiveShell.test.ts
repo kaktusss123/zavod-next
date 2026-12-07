@@ -504,7 +504,7 @@ describe("Responsive shell, breakpoints, focus restoration, gestures, and compos
       )!;
       expect(notice).not.toBeNull();
       expect(notice.getAttribute("role")).toBe("alert");
-      expect(notice.textContent).toContain("Сообщение не отправлено");
+      expect(notice.textContent).toContain("Сообщение не принято");
     } finally {
       unmount(component);
       geometry.restore();

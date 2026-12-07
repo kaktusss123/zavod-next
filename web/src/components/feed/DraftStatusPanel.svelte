@@ -149,10 +149,10 @@
     if (!attempt) return null;
     if (attempt.input.kind === "accepted") {
       if (attempt.input.deliveryState === "not_sent") {
-        return "Сообщение принято, но не передано исполнителю";
+        return "Сообщение не принято";
       }
       if (attempt.input.deliveryState === "uncertain") {
-        return "Сообщение принято, доставка исполнителю не подтверждена";
+        return "Исход отправки по квитанции неизвестен";
       }
       return "Сообщение принято машиной";
     }
