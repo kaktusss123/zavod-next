@@ -24,9 +24,12 @@ export type UnkeyedSessionCommandKind =
   | "session_restart"
   | "queue_resume";
 
+export type QueueMutationCommandKind = "queue_edit" | "queue_delete";
+
 export type SessionCommandKind =
   | KeyedSessionCommandKind
-  | UnkeyedSessionCommandKind;
+  | UnkeyedSessionCommandKind
+  | QueueMutationCommandKind;
 
 export type SessionCommandRecoveryStatus =
   | "pending"
@@ -76,11 +79,25 @@ export interface UnkeyedCommandRecoveryRecord {
   readonly seq?: number;
 }
 
+export interface QueueMutationTarget {
+  readonly kind: QueueMutationCommandKind;
+  readonly nodeId: string;
+  readonly sessionId: string;
+  readonly msgId: string;
+  readonly msgVersion: number;
+}
+
+export interface QueueMutationCommandRecoveryRecord extends QueueMutationTarget {
+  readonly version: 1;
+  readonly status: UnkeyedCommandRecoveryStatus;
+}
+
 /**
  * Minimal recovery record stored in tab sessionStorage for addressed session
  * commands. Keyed commands store opaque idempotency identifiers; unkeyed
  * session-control commands (`session_stop`, `session_restart`, `queue_resume`)
- * store ONLY the target address, kind, and temporary ambiguity status without
+ * and versioned queue mutations (`queue_edit`, `queue_delete`) store ONLY the
+ * target address/version, kind, and temporary ambiguity status without
  * inventing a command key. Never persists user text, answers, file names/paths,
  * attachment contents, session settings, error bodies, or other private data.
  */
@@ -88,7 +105,8 @@ export type SessionCommandRecoveryRecord =
   | InputCommandRecoveryRecord
   | QueuePromoteCommandRecoveryRecord
   | DialogRespondCommandRecoveryRecord
-  | UnkeyedCommandRecoveryRecord;
+  | UnkeyedCommandRecoveryRecord
+  | QueueMutationCommandRecoveryRecord;
 
 export type SessionCommandRecoveryRecordByKind<K extends SessionCommandKind> =
   K extends "send" | "queue" | "steer"
@@ -99,7 +117,9 @@ export type SessionCommandRecoveryRecordByKind<K extends SessionCommandKind> =
         ? DialogRespondCommandRecoveryRecord
         : K extends UnkeyedSessionCommandKind
           ? UnkeyedCommandRecoveryRecord & { readonly kind: K }
-          : never;
+          : K extends QueueMutationCommandKind
+            ? QueueMutationCommandRecoveryRecord & { readonly kind: K }
+            : never;
 
 export function makeUnkeyedRecoveryKey(
   kind: UnkeyedSessionCommandKind,
@@ -109,11 +129,20 @@ export function makeUnkeyedRecoveryKey(
   return `unkeyed\u0000${kind}\u0000${nodeId}\u0000${sessionId}`;
 }
 
+export function makeQueueMutationRecoveryKey(
+  target: QueueMutationTarget,
+): string {
+  return `queue_mut\u0000${target.kind}\u0000${target.nodeId}\u0000${target.sessionId}\u0000${target.msgId}\u0000${target.msgVersion}`;
+}
+
 export function getSessionCommandRecoveryRecordKey(
   record: SessionCommandRecoveryRecord,
 ): string {
   if ("commandId" in record) {
     return record.commandId;
+  }
+  if (record.kind === "queue_edit" || record.kind === "queue_delete") {
+    return makeQueueMutationRecoveryKey(record);
   }
   return makeUnkeyedRecoveryKey(record.kind, record.nodeId, record.sessionId);
 }
@@ -194,6 +223,27 @@ export function sanitizeSessionCommandRecoveryRecord(
     };
   }
 
+  if (kind === "queue_edit" || kind === "queue_delete") {
+    const { msgId, msgVersion } = value;
+    if (
+      (status !== "pending" && status !== "uncertain") ||
+      !isSafeEntityId(msgId) ||
+      !isValidQueuePromoteVersion(msgVersion) ||
+      !Number.isSafeInteger(msgVersion)
+    ) {
+      return null;
+    }
+    return {
+      version: 1,
+      kind,
+      nodeId,
+      sessionId,
+      msgId,
+      msgVersion,
+      status,
+    };
+  }
+
   const { commandId, deliveryAttemptId } = value;
   if (!isSafeEntityId(commandId) || !isRecoveryStatus(status)) {
     return null;
@@ -258,6 +308,30 @@ export function sanitizeSessionCommandRecoveryRecord(
   return null;
 }
 
+function selectRecordsWithinLimit(
+  records: readonly SessionCommandRecoveryRecord[],
+): {
+  readonly records: SessionCommandRecoveryRecord[];
+  readonly truncated: boolean;
+} {
+  if (records.length <= MAX_RECORDS) {
+    return { records: [...records], truncated: false };
+  }
+  const existingKinds: SessionCommandRecoveryRecord[] = [];
+  const queueMutations: SessionCommandRecoveryRecord[] = [];
+  for (const record of records) {
+    if (record.kind === "queue_edit" || record.kind === "queue_delete") {
+      queueMutations.push(record);
+    } else {
+      existingKinds.push(record);
+    }
+  }
+  return {
+    records: [...existingKinds, ...queueMutations].slice(0, MAX_RECORDS),
+    truncated: true,
+  };
+}
+
 export function parseSessionCommandRecoveryRecords(
   raw: string,
 ): SessionCommandRecoveryRecord[] | null {
@@ -278,14 +352,13 @@ export function parseSessionCommandRecoveryRecords(
     if (seenKeys.has(key)) continue;
     seenKeys.add(key);
     out.push(valid);
-    if (out.length >= MAX_RECORDS) break;
   }
-  return out;
+  return selectRecordsWithinLimit(out).records;
 }
 
-export function serializeSessionCommandRecoveryRecords(
+export function prepareSessionCommandRecoveryRecords(
   records: readonly SessionCommandRecoveryRecord[],
-): string {
+): { readonly serialized: string; readonly truncated: boolean } {
   const clean: SessionCommandRecoveryRecord[] = [];
   const seen = new Set<string>();
   for (const record of records) {
@@ -295,9 +368,18 @@ export function serializeSessionCommandRecoveryRecords(
     if (seen.has(key)) continue;
     seen.add(key);
     clean.push(valid);
-    if (clean.length >= MAX_RECORDS) break;
   }
-  return JSON.stringify(clean);
+  const selected = selectRecordsWithinLimit(clean);
+  return {
+    serialized: JSON.stringify(selected.records),
+    truncated: selected.truncated,
+  };
+}
+
+export function serializeSessionCommandRecoveryRecords(
+  records: readonly SessionCommandRecoveryRecord[],
+): string {
+  return prepareSessionCommandRecoveryRecords(records).serialized;
 }
 
 export function resolveSessionCommandStorage(
@@ -344,20 +426,28 @@ export function readSessionCommandRecoveryRecords(
   return { kind: "ok", records };
 }
 
-export function writeSessionCommandRecoveryRecords(
+export function writePreparedSessionCommandRecoveryRecords(
   storage: KeyValueStorage | null,
-  records: readonly SessionCommandRecoveryRecord[],
-): { readonly ok: boolean; readonly serialized: string } {
-  const serialized = serializeSessionCommandRecoveryRecords(records);
-  if (!storage) return { ok: false, serialized };
+  serialized: string,
+): boolean {
+  if (!storage) return false;
   try {
     if (serialized === "[]") {
       storage.removeItem(SESSION_COMMAND_RECOVERY_STORAGE_KEY);
     } else {
       storage.setItem(SESSION_COMMAND_RECOVERY_STORAGE_KEY, serialized);
     }
-    return { ok: true, serialized };
+    return true;
   } catch {
-    return { ok: false, serialized };
+    return false;
   }
+}
+
+export function writeSessionCommandRecoveryRecords(
+  storage: KeyValueStorage | null,
+  records: readonly SessionCommandRecoveryRecord[],
+): { readonly ok: boolean; readonly serialized: string; readonly truncated: boolean } {
+  const { serialized, truncated } = prepareSessionCommandRecoveryRecords(records);
+  const ok = writePreparedSessionCommandRecoveryRecords(storage, serialized);
+  return { ok, serialized, truncated };
 }

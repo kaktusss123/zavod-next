@@ -1,10 +1,12 @@
 <script lang="ts">
   import { onDestroy } from "svelte";
+  import type { QueueMutationRisk } from "../../lib/queueMutationRecovery.svelte.js";
   import {
     describeEditConflict,
     OLD_NODE_QUEUE_LIMITATION,
     type ProcessRestartAvailability,
   } from "../../lib/queuePresentation.js";
+  import type { QueueMutationTarget } from "../../lib/sessionCommandRecoveryStorage.js";
   import type {
     PendingQueuePromote,
     QueueDeleteEntry,
@@ -13,9 +15,11 @@
   import Button from "../ui/Button.svelte";
   import Icon from "../ui/Icon.svelte";
   import Tooltip from "../ui/Tooltip.svelte";
+  import QueueMutationRecoveryNotice from "./QueueMutationRecoveryNotice.svelte";
 
   interface Props {
     orphanedEdits: readonly QueueEditEntry[];
+    orphanedMutationRisks?: readonly QueueMutationRisk[];
     promotes: readonly PendingQueuePromote[];
     deleting: Record<string, QueueDeleteEntry>;
     activeRootTurnId: string | null;
@@ -33,11 +37,13 @@
     onReplayPromote: (commandId: string) => void;
     onDismissPromote: (commandId: string) => void;
     onDismissDeleteError: (msgId: string) => void;
+    onDismissMutationRisk?: (target: QueueMutationTarget) => void;
     onRestartProcess?: () => void;
   }
 
   let {
     orphanedEdits,
+    orphanedMutationRisks = [],
     promotes,
     deleting,
     activeRootTurnId,
@@ -55,6 +61,7 @@
     onReplayPromote,
     onDismissPromote,
     onDismissDeleteError,
+    onDismissMutationRisk,
     onRestartProcess,
   }: Props = $props();
 
@@ -63,9 +70,7 @@
   let copyTimer: ReturnType<typeof setTimeout> | null = null;
 
   const deleteAlerts = $derived(
-    Object.values(deleting).filter(
-      (d) => d.phase === "uncertain" || d.phase === "error",
-    ),
+    Object.values(deleting).filter((d) => d.phase === "error"),
   );
   const touchActionClass = $derived(
     isPhone ? "min-h-[44px] min-w-[44px] px-3" : "",
@@ -119,6 +124,20 @@
     </div>
   {/if}
 
+  {#each orphanedMutationRisks as risk (`${risk.msgId}:${risk.kind}:${risk.msgVersion}`)}
+    <QueueMutationRecoveryNotice
+      {risk}
+      hasInMemoryDraft={risk.kind === "queue_edit" &&
+        orphanedEdits.some(
+          (edit) => edit.msgId === risk.msgId && edit.baseVersion === risk.msgVersion,
+        )}
+      {resyncing}
+      {isPhone}
+      onReconcile={onReconcileSession}
+      onDismiss={onDismissMutationRisk}
+    />
+  {/each}
+
   {#each deleteAlerts as del (del.msgId)}
     <div
       role="alert"
@@ -163,6 +182,14 @@
   {#each orphanedEdits as edit (edit.msgId)}
     {@const info = describeEditConflict(edit, null)}
     {@const isUncertain = edit.phase === "uncertain"}
+    {@const hasMatchingRisk =
+      isUncertain &&
+      orphanedMutationRisks.some(
+        (risk) =>
+          risk.kind === "queue_edit" &&
+          risk.msgId === edit.msgId &&
+          risk.msgVersion === edit.baseVersion,
+      )}
     <div
       role="alert"
       data-testid="queue-orphaned-edit"
@@ -172,12 +199,14 @@
         ? 'border-status-uncertain/40 bg-status-uncertain-soft text-status-uncertain'
         : 'border-status-warning/35 bg-status-warning-soft text-status-warning'}"
     >
-      <div class="flex items-start gap-2">
-        <Icon name="triangle-alert" size={14} class="mt-0.5 shrink-0" />
-        <p class="min-w-0 flex-1 break-words [overflow-wrap:anywhere]">
-          {info?.message ?? "Запись исчезла из очереди. Ваш текст сохранён для копирования."}
-        </p>
-      </div>
+      {#if !hasMatchingRisk}
+        <div class="flex items-start gap-2">
+          <Icon name="triangle-alert" size={14} class="mt-0.5 shrink-0" />
+          <p class="min-w-0 flex-1 break-words [overflow-wrap:anywhere]">
+            {info?.message ?? "Запись исчезла из очереди. Ваш текст сохранён для копирования."}
+          </p>
+        </div>
+      {/if}
 
       <div
         data-testid="queue-orphaned-unsaved"
@@ -207,7 +236,7 @@
               : "Скопировать"}
         </Button>
 
-        {#if isUncertain}
+        {#if isUncertain && !hasMatchingRisk}
           <Button
             variant="warning"
             size="xs"

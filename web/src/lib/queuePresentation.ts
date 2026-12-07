@@ -313,7 +313,7 @@ export function describeEditConflict(
       kind: "version_changed",
       message:
         edit.error ??
-        `Запись обновилась до v${liveMsg.version} в другом окне. Проверьте фактический текст перед повторным сохранением.`,
+        `Запись обновилась до v${liveMsg.version}. Проверьте фактический текст перед повторным сохранением.`,
       canRebase: editable,
     };
   }

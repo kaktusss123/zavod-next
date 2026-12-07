@@ -38,6 +38,7 @@
     suppressDuplicateText={row.item.suppressDuplicateText}
     editDraft={feed.queueState.edits[msg.id]}
     deleteState={feed.queueState.deleting[msg.id]}
+    mutationRisks={feed.mutationRisksByMessage[msg.id] ?? []}
     promoteBusy={feed.queueStore.promote.isSubmittingForMessage(
       feed.nodeId,
       feed.sessionId,
@@ -78,6 +79,7 @@
         onRequestResync: feed.onResync,
       })}
     onReconcile={feed.onResync}
+    onDismissMutationRisk={(target) => feed.queueStore.dismissMutationRisk(target)}
   />
 {:else if row.kind === "queue_resume"}
   <QueuePanel
@@ -107,6 +109,7 @@
 {:else if row.kind === "queue_notices"}
   <FeedQueueNotices
     orphanedEdits={feed.orphanedEdits}
+    orphanedMutationRisks={feed.orphanedMutationRisks}
     promotes={feed.promotes}
     deleting={feed.queueState.deleting}
     activeRootTurnId={feed.activeRootTurnId}
@@ -134,6 +137,7 @@
       feed.queueStore.promote.dismiss(feed.nodeId, feed.sessionId, commandId)}
     onDismissDeleteError={(msgId) =>
       feed.queueStore.dismissDeleteError(feed.nodeId, feed.sessionId, msgId)}
+    onDismissMutationRisk={(target) => feed.queueStore.dismissMutationRisk(target)}
     onRestartProcess={feed.onRestart}
   />
 {/if}

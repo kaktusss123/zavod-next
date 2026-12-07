@@ -442,21 +442,36 @@
     const streamId = app.session.rootStream?.id ?? "";
     const paused = Boolean(session.queuePaused);
     const cursor = activeSessionCursor ?? undefined;
-    // Re-reconcile the active session when an in-flight resume settles so already-applied
-    // WS transitions (e.g. unpause -> new pause before a late HTTP drop) clear stale uncertainty.
+    // Re-reconcile the active session when an in-flight resume settles.
     const resumeBusy = app.queue.bySession[key]?.resume.busy ?? false;
     const snapRev = app.session.snapshotRevision;
+    const hasSnapshotForAddress =
+      app.session.snapshotAddressKey === key && snapRev > 0;
     const isFreshSnapshot =
-      app.session.snapshotAddressKey === key &&
-      snapRev > 0 &&
+      hasSnapshotForAddress &&
       (lastReconciledSnapshot.key !== key ||
         lastReconciledSnapshot.rev !== snapRev);
+    const hasAuthoritativeQueue =
+      hasSnapshotForAddress &&
+      !app.session.loading &&
+      !app.session.resyncing &&
+      app.session.subscriptionError === null;
     if (isFreshSnapshot) {
       lastReconciledSnapshot = { key, rev: snapRev };
     }
     void resumeBusy;
     untrack(() => {
-      app.queue.reconcileWithSession(nodeId, sessionId, q, evs, streamId, paused, isFreshSnapshot, cursor);
+      app.queue.reconcileWithSession(
+        nodeId,
+        sessionId,
+        q,
+        evs,
+        streamId,
+        paused,
+        isFreshSnapshot,
+        cursor,
+        hasAuthoritativeQueue,
+      );
       app.composer.reconcileWithSession(nodeId, sessionId, q, evs);
       app.dialogs.reconcileWithSession(
         nodeId,

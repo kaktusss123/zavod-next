@@ -14,11 +14,23 @@ import {
   RESUME_STILL_PAUSED_RECONCILED_ERROR,
   RESUME_UNCERTAIN_ERROR,
 } from "../lib/queuePresentation.js";
+import {
+  beginQueueMutationAttempt,
+  getSessionQueueMutations,
+  markQueueMutationUncertain,
+  reconcileQueueMutations,
+  removeQueueMutationIfStatus,
+  type QueueMutationRisk,
+} from "../lib/queueMutationRecovery.svelte.js";
 import type { SessionCommandRecoveryLedger } from "../lib/sessionCommandRecoveryLedger.svelte.js";
+import {
+  makeQueueMutationRecoveryKey,
+  type QueueMutationTarget,
+} from "../lib/sessionCommandRecoveryStorage.js";
 import { sessionAddressKey } from "../lib/sessionList.js";
 import { QueuePromoteStore, type PendingQueuePromote } from "./queuePromote.svelte.js";
 
-export type { PendingQueuePromote };
+export type { PendingQueuePromote, QueueMutationRisk };
 
 export type QueueEditPhase =
   | "editing"
@@ -124,6 +136,31 @@ export class QueueStore {
     return this.bySession[sessionAddressKey(nodeId, sessionId)] ?? emptySessionQueueState();
   }
 
+  getMutationRisks(nodeId: string, sessionId: string): QueueMutationRisk[] {
+    return getSessionQueueMutations(this.promote.ledger, nodeId, sessionId).filter(
+      (rec) => rec.status === "uncertain",
+    );
+  }
+
+  dismissMutationRisk(target: QueueMutationTarget): boolean {
+    const dismissed = removeQueueMutationIfStatus(
+      this.promote.ledger,
+      target,
+      "uncertain",
+    );
+    if (dismissed && target.kind === "queue_edit") {
+      const edit =
+        this.bySession[sessionAddressKey(target.nodeId, target.sessionId)]?.edits[
+          target.msgId
+        ];
+      if (edit?.phase === "uncertain" && edit.baseVersion === target.msgVersion) {
+        edit.phase = "editing";
+        edit.error = null;
+      }
+    }
+    return dismissed;
+  }
+
   clearSessions(nodeId: string, removedIds: readonly string[]): void {
     if (removedIds.length === 0) return;
     this.promote.clearSessions(nodeId, removedIds);
@@ -139,6 +176,20 @@ export class QueueStore {
     const state = this.ensureSession(sessionAddressKey(nodeId, sessionId));
     const existing = state.edits[msg.id];
     if (existing?.phase === "submitting") return;
+    if (
+      !existing &&
+      this.promote.ledger.get(
+        makeQueueMutationRecoveryKey({
+          kind: "queue_edit",
+          nodeId,
+          sessionId,
+          msgId: msg.id,
+          msgVersion: msg.version,
+        }),
+      ) !== undefined
+    ) {
+      return;
+    }
     state.edits[msg.id] = {
       msgId: msg.id,
       baseVersion: msg.version,
@@ -219,6 +270,15 @@ export class QueueStore {
 
     const frozenVersion = edit.baseVersion;
     const frozenText = edit.text;
+    const target: QueueMutationTarget = {
+      kind: "queue_edit",
+      nodeId,
+      sessionId,
+      msgId,
+      msgVersion: frozenVersion,
+    };
+    if (!beginQueueMutationAttempt(this.promote.ledger, target)) return;
+
     const attemptId = ++this.nextAttemptId;
 
     edit.attemptId = attemptId;
@@ -253,15 +313,19 @@ export class QueueStore {
       }
       const normalized = formatQueueError(err, "edit");
       if (normalized.isUncertain) {
+        markQueueMutationUncertain(this.promote.ledger, target);
         latest.phase = "uncertain";
-        latest.error = normalized.message;
-      } else if (normalized.isConflict || normalized.isNotFound) {
-        latest.phase = "conflict";
-        latest.error = normalized.message;
-        opts.onRequestResync?.();
+        latest.error = null;
       } else {
-        latest.phase = "editing";
-        latest.error = normalized.message;
+        removeQueueMutationIfStatus(this.promote.ledger, target, "pending");
+        if (normalized.isConflict || normalized.isNotFound) {
+          latest.phase = "conflict";
+          latest.error = normalized.message;
+          opts.onRequestResync?.();
+        } else {
+          latest.phase = "editing";
+          latest.error = normalized.message;
+        }
       }
     }
   }
@@ -280,6 +344,15 @@ export class QueueStore {
     const state = this.ensureSession(key);
     const existing = state.deleting[msg.id];
     if (existing?.phase === "submitting") return;
+
+    const target: QueueMutationTarget = {
+      kind: "queue_delete",
+      nodeId,
+      sessionId,
+      msgId: msg.id,
+      msgVersion: msg.version,
+    };
+    if (!beginQueueMutationAttempt(this.promote.ledger, target)) return;
 
     const attemptId = ++this.nextAttemptId;
     state.deleting[msg.id] = {
@@ -305,13 +378,20 @@ export class QueueStore {
       latest.phase = "awaiting_sync";
       latest.error = null;
     } catch (err) {
-      const latest = this.bySession[key]?.deleting[msg.id];
-      // Early disappearance or a newer delete attempt supersedes this late failure.
-      if (!latest || latest.attemptId !== attemptId || latest.phase !== "submitting") {
+      const liveState = this.bySession[key];
+      const latest = liveState?.deleting[msg.id];
+      // Early disappearance, version change, or a newer delete attempt supersedes this late failure.
+      if (!liveState || !latest || latest.attemptId !== attemptId || latest.phase !== "submitting") {
         return;
       }
       const normalized = formatQueueError(err, "delete");
-      latest.phase = normalized.isUncertain ? "uncertain" : "error";
+      if (normalized.isUncertain) {
+        markQueueMutationUncertain(this.promote.ledger, target);
+        delete liveState.deleting[msg.id];
+        return;
+      }
+      removeQueueMutationIfStatus(this.promote.ledger, target, "pending");
+      latest.phase = "error";
       latest.error = normalized.message;
       if (normalized.isConflict || normalized.isNotFound) {
         opts.onRequestResync?.();
@@ -420,66 +500,97 @@ export class QueueStore {
     queuePaused: boolean,
     isFreshSnapshot = false,
     cursor?: NodeCursor,
+    isAuthoritativeQueue = true,
   ): void {
     const key = sessionAddressKey(nodeId, sessionId);
 
     this.promote.reconcileWithHistory(nodeId, sessionId, events, streamId);
 
     const state = this.bySession[key];
-    if (!state) return;
+    const mutationRecords = isAuthoritativeQueue
+      ? getSessionQueueMutations(this.promote.ledger, nodeId, sessionId)
+      : [];
+    if (!state && mutationRecords.length === 0) return;
 
     const byId: Record<string, QueuedMessage> = Object.create(null);
     for (const item of queue) {
       byId[item.id] = item;
     }
 
-    // 1. Reconcile local edits.
-    for (const [msgId, edit] of Object.entries(state.edits)) {
-      const live = byId[msgId];
-      if (
-        edit.phase === "submitting" ||
-        edit.phase === "awaiting_sync" ||
-        edit.phase === "uncertain"
-      ) {
-        if (live && live.version > edit.baseVersion && live.text === edit.text) {
-          delete state.edits[msgId];
-          continue;
-        }
-      }
-
-      if (edit.phase === "submitting" || edit.phase === "awaiting_sync") {
-        if (!live) {
-          edit.phase = "conflict";
-          edit.error =
-            "Запись исчезла из очереди во время сохранения. Ваш текст сохранён для копирования.";
-        } else if (live.version > edit.baseVersion && live.text !== edit.text) {
-          edit.phase = "conflict";
-          edit.error = "Другой клиент изменил запись раньше. Ваш текст сохранён.";
-        } else if (edit.phase === "awaiting_sync" && isFreshSnapshot) {
-          edit.phase = "conflict";
-          edit.error = `После сверки в очереди осталась версия v${live.version}. Можно скопировать текст или сохранить заново.`;
-        }
-      } else if (edit.phase === "uncertain" && isFreshSnapshot) {
-        edit.phase = "conflict";
-        edit.error = !live
-          ? "После сверки запись отсутствует в очереди. Ваш текст сохранён для копирования."
-          : live.version > edit.baseVersion
-            ? `После сверки в очереди другая версия (v${live.version}). Ваш текст сохранён.`
-            : `После сверки в очереди осталась прежняя версия (v${live.version}). Можно скопировать текст или применить заново.`;
-      }
+    if (mutationRecords.length > 0) {
+      reconcileQueueMutations(this.promote.ledger, mutationRecords, byId);
     }
+    if (!state) return;
 
-    // 2. Reconcile pending deletes.
-    for (const [msgId, del] of Object.entries(state.deleting)) {
-      const live = byId[msgId];
-      if (!live) {
-        delete state.deleting[msgId];
-      } else if (
-        (del.phase === "uncertain" || del.phase === "awaiting_sync") &&
-        isFreshSnapshot
-      ) {
-        del.phase = "error";
-        del.error = `После сверки запись осталась в очереди (v${live.version}).`;
+    // 1. Reconcile local edits.
+    if (isAuthoritativeQueue) {
+      for (const [msgId, edit] of Object.entries(state.edits)) {
+        const live = byId[msgId];
+        if (
+          edit.phase === "submitting" ||
+          edit.phase === "awaiting_sync" ||
+          edit.phase === "uncertain"
+        ) {
+          if (live && live.version > edit.baseVersion && live.text === edit.text) {
+            delete state.edits[msgId];
+            continue;
+          }
+        }
+
+        if (edit.phase === "submitting" || edit.phase === "awaiting_sync") {
+          if (!live) {
+            edit.phase = "conflict";
+            edit.error =
+              "Запись исчезла из очереди во время сохранения. Ваш текст сохранён для копирования.";
+          } else if (live.version > edit.baseVersion && live.text !== edit.text) {
+            edit.phase = "conflict";
+            edit.error = `Запись обновилась до v${live.version} с другим текстом. Ваш текст сохранён.`;
+          } else if (edit.phase === "awaiting_sync" && isFreshSnapshot) {
+            removeQueueMutationIfStatus(
+              this.promote.ledger,
+              {
+                kind: "queue_edit",
+                nodeId,
+                sessionId,
+                msgId,
+                msgVersion: edit.baseVersion,
+              },
+              "pending",
+            );
+            edit.phase = "conflict";
+            edit.error = `После сверки в очереди осталась версия v${live.version}. Можно скопировать текст или сохранить заново.`;
+          }
+        } else if (edit.phase === "uncertain") {
+          if (!live) {
+            edit.phase = "conflict";
+            edit.error = `Запись исчезла из очереди — прежняя правка v${edit.baseVersion} больше не сработает. Ваш текст сохранён для копирования.`;
+          } else if (live.version > edit.baseVersion) {
+            edit.phase = "conflict";
+            edit.error = `Запись обновилась до v${live.version} — прежняя правка v${edit.baseVersion} больше не сработает. Ваш текст сохранён для копирования.`;
+          }
+        }
+      }
+
+      // 2. Reconcile pending deletes.
+      for (const [msgId, del] of Object.entries(state.deleting)) {
+        const live = byId[msgId];
+        if (!live || live.version > del.version) {
+          delete state.deleting[msgId];
+        } else if (del.phase === "awaiting_sync" && isFreshSnapshot) {
+          removeQueueMutationIfStatus(
+            this.promote.ledger,
+            {
+              kind: "queue_delete",
+              nodeId,
+              sessionId,
+              msgId,
+              msgVersion: del.version,
+            },
+            "pending",
+          );
+          del.phase = "error";
+          del.error = `После сверки запись осталась в очереди (v${live.version}).`;
+        }
       }
     }
 

@@ -59,8 +59,9 @@ function dispatchPointerDown(el: Element): void {
   el.dispatchEvent(ev);
 }
 
-async function openWithSnapshot(
+async function deliverSnapshot(
   stores: AppStores,
+  subId: string,
   opts: {
     nodeId?: string;
     session?: Partial<Session>;
@@ -68,10 +69,9 @@ async function openWithSnapshot(
     queue?: QueuedMessage[];
     seq?: number;
   } = {},
-): Promise<string> {
+): Promise<void> {
   const nodeId = opts.nodeId ?? "node-local";
   const session = makeSession(opts.session);
-  const subId = stores.session.open(nodeId, session.id);
   stores.session.handleFrame({
     type: "session.snapshot",
     subId,
@@ -90,7 +90,61 @@ async function openWithSnapshot(
     },
   });
   await flushAll();
+}
+
+async function openWithSnapshot(
+  stores: AppStores,
+  opts: {
+    nodeId?: string;
+    session?: Partial<Session>;
+    events?: StreamEvent[];
+    queue?: QueuedMessage[];
+    seq?: number;
+  } = {},
+): Promise<string> {
+  const nodeId = opts.nodeId ?? "node-local";
+  const session = makeSession(opts.session);
+  const subId = stores.session.open(nodeId, session.id);
+  await deliverSnapshot(stores, subId, { ...opts, nodeId, session });
   return subId;
+}
+
+async function deliverQueueEvent(
+  stores: AppStores,
+  opts: {
+    subId: string;
+    nodeId?: string;
+    sessionId: string;
+    seq: number;
+    payload: Extract<StreamEvent["payload"], { kind: "queue" }>;
+  },
+): Promise<void> {
+  stores.session.handleFrame({
+    type: "session.events",
+    subId: opts.subId,
+    nodeId: opts.nodeId ?? "node-local",
+    sessionId: opts.sessionId,
+    nodeEpoch: "epoch-1",
+    events: [
+      {
+        seq: opts.seq,
+        sessionId: opts.sessionId,
+        streamId: "stream-root",
+        createdAt: `2026-12-06T00:00:0${opts.seq}Z`,
+        payload: opts.payload,
+      },
+    ],
+  });
+  await flushAll();
+}
+
+function addRemoteNode(stores: AppStores): void {
+  stores.shell.nodes["node-remote"] = {
+    ...stores.shell.nodes["node-local"],
+    nodeId: "node-remote",
+    name: "remote-box",
+    role: "node",
+  };
 }
 
 describe("Feed-integrated queue, guarded versioned edits/deletes, atomic promote, and Stop menu accessibility", () => {
@@ -188,6 +242,8 @@ describe("Feed-integrated queue, guarded versioned edits/deletes, atomic promote
           queueState: stores.queue.getState("node-local", "sess-no-turns"),
           promotes: [],
           orphanedEdits: [],
+          mutationRisksByMessage: {},
+          orphanedMutationRisks: [],
           rows: [
             {
               kind: "queue_item",
@@ -1065,5 +1121,156 @@ describe("Feed-integrated queue, guarded versioned edits/deletes, atomic promote
     });
     expect(host.querySelector('[data-testid="submission-restart-process-btn"]')).not.toBeNull();
     expect(composerTa.value).toBe("Draft for A");
+  });
+
+  it("recovers simultaneous PATCH/DELETE across two nodes after reload, disables same-kind/version repeat until dismiss, and clears on authoritative change or deletion", async () => {
+    const recoveryStorage = createMemoryStorage();
+    const updateQueuedMessageVersion = vi
+      .fn<ZavodApi["updateQueuedMessageVersion"]>()
+      .mockRejectedValueOnce(new ApiError(502, "peer_outcome_uncertain", "Lost PATCH on node-local"));
+    const deleteQueuedMessageVersion = vi
+      .fn<ZavodApi["deleteQueuedMessageVersion"]>()
+      .mockRejectedValueOnce(new ApiError(502, "peer_outcome_uncertain", "Lost DELETE on node-remote"));
+
+    const stores = createTestStores(
+      { updateQueuedMessageVersion, deleteQueuedMessageVersion },
+      undefined,
+      recoveryStorage,
+    );
+    addRemoteNode(stores);
+    vi.spyOn(stores.ws, "send").mockReturnValue(true);
+    await mountApp(stores);
+
+    const localItem = makeQueued({ id: "q-dual", sessionId: "sess-dual", version: 1, text: "Local secret text" });
+    const remoteItem = makeQueued({ id: "q-dual", sessionId: "sess-dual", version: 1, text: "Remote secret text" });
+
+    // 1. Uncertain PATCH on node-local: single recovery notice, preserved draft, save disabled
+    await openWithSnapshot(stores, { nodeId: "node-local", session: { id: "sess-dual", status: "running" }, queue: [localItem] });
+    host.querySelector<HTMLButtonElement>('[data-testid="queue-edit-btn"]')!.click();
+    await flushAll();
+    const ta = host.querySelector<HTMLTextAreaElement>('[data-testid="queue-edit-textarea"]')!;
+    ta.value = "Local updated secret";
+    ta.dispatchEvent(new Event("input", { bubbles: true }));
+    await flushAll();
+    host.querySelector<HTMLButtonElement>('[data-testid="queue-edit-save"]')!.click();
+    await flushAll();
+
+    const inMemoryEditNotice = host.querySelector<HTMLElement>(
+      '[data-testid="queue-mutation-recovery-notice"]',
+    )!;
+    expect(host.querySelectorAll('[data-testid="queue-mutation-recovery-notice"]')).toHaveLength(1);
+    expect(inMemoryEditNotice.textContent).toContain("Ваш текст сохранён для копирования.");
+    expect(host.querySelector<HTMLTextAreaElement>('[data-testid="queue-edit-textarea"]')!.value).toBe("Local updated secret");
+    expect(host.querySelector<HTMLButtonElement>('[data-testid="queue-edit-save"]')!.disabled).toBe(true);
+    expect(host.querySelector<HTMLElement>('[data-testid="queue-edit-conflict"]')!.textContent).not.toContain("не подтверждена");
+
+    // 2. Uncertain DELETE on node-remote for the same sessionId/msgId
+    await openWithSnapshot(stores, { nodeId: "node-remote", session: { id: "sess-dual", status: "running" }, queue: [remoteItem] });
+    host.querySelector<HTMLButtonElement>('[data-testid="queue-delete-btn"]')!.click();
+    await flushAll();
+
+    const rawStored = recoveryStorage.data.get(SESSION_COMMAND_RECOVERY_STORAGE_KEY)!;
+    expect(rawStored).toContain('"kind":"queue_edit"');
+    expect(rawStored).toContain('"kind":"queue_delete"');
+    for (const secret of ["Local updated secret", "Local secret text", "Remote secret text"]) {
+      expect(rawStored).not.toContain(secret);
+    }
+
+    // 3. Reload the app with the same tab storage
+    unmount(mounted.pop()!);
+    const reloadedPatch = vi.fn<ZavodApi["updateQueuedMessageVersion"]>();
+    const reloadedDelete = vi.fn<ZavodApi["deleteQueuedMessageVersion"]>();
+    const reloadedStores = createTestStores(
+      { updateQueuedMessageVersion: reloadedPatch, deleteQueuedMessageVersion: reloadedDelete },
+      undefined,
+      recoveryStorage,
+    );
+    addRemoteNode(reloadedStores);
+    const sendSpy = vi.spyOn(reloadedStores.ws, "send").mockReturnValue(true);
+    await mountApp(reloadedStores);
+    expect(reloadedPatch).not.toHaveBeenCalled();
+    expect(reloadedDelete).not.toHaveBeenCalled();
+
+    // 4. Open node-local::sess-dual at v1: no fake draft, Edit disabled, independent Delete enabled
+    const subLocal = await openWithSnapshot(reloadedStores, {
+      nodeId: "node-local",
+      session: { id: "sess-dual", status: "running" },
+      queue: [localItem],
+    });
+    expect(host.querySelector('[data-testid="queue-edit-textarea"]')).toBeNull();
+    expect(host.querySelector('[data-testid="queue-item-text"]')?.textContent).toContain("Local secret text");
+    expect(host.querySelector<HTMLButtonElement>('[data-testid="queue-edit-btn"]')!.disabled).toBe(true);
+    expect(host.querySelector<HTMLButtonElement>('[data-testid="queue-delete-btn"]')!.disabled).toBe(false);
+
+    const localNotice = host.querySelector<HTMLElement>(
+      '[data-testid="feed-queue-row"][data-queue-id="q-dual"] [data-testid="queue-mutation-recovery-notice"][data-mutation-kind="queue_edit"]',
+    )!;
+    expect(localNotice).not.toBeNull();
+    expect(localNotice.textContent).toContain("Правка v1 не подтверждена.");
+    expect(localNotice.textContent).toContain("Отказ от проверки не отменит команду. Автоповтора нет.");
+    expect(localNotice.textContent).not.toContain("Ваш текст сохранён для копирования");
+
+    // Manual reconcile + fresh snapshot still at v1 keeps the warning
+    sendSpy.mockClear();
+    localNotice.querySelector<HTMLButtonElement>('[data-testid="queue-mutation-reconcile-btn"]')!.click();
+    await flushAll();
+    expect(sendSpy).toHaveBeenCalled();
+    // Non-authoritative queue while resyncing must NOT clear recovery risk
+    reloadedStores.session.queue = [];
+    await flushAll();
+    expect(reloadedStores.queue.getMutationRisks("node-local", "sess-dual")).toHaveLength(1);
+    await deliverSnapshot(reloadedStores, reloadedStores.session.activeSubId!, {
+      nodeId: "node-local",
+      session: { id: "sess-dual", status: "running" },
+      queue: [localItem],
+      seq: 2,
+    });
+    expect(host.querySelector('[data-testid="queue-mutation-recovery-notice"][data-mutation-kind="queue_edit"]')).not.toBeNull();
+
+    // Delayed PATCH advances node-local to v2 -> clears node-local warning only
+    await deliverQueueEvent(reloadedStores, {
+      subId: reloadedStores.session.activeSubId ?? subLocal,
+      nodeId: "node-local",
+      sessionId: "sess-dual",
+      seq: 3,
+      payload: {
+        kind: "queue",
+        action: "updated",
+        queuePaused: false,
+        message: makeQueued({ id: "q-dual", sessionId: "sess-dual", version: 2, text: "Delayed PATCH applied" }),
+      },
+    });
+    expect(host.querySelector('[data-testid="queue-mutation-recovery-notice"][data-mutation-kind="queue_edit"]')).toBeNull();
+
+    // 5. Open node-remote::sess-dual: loading state does NOT erase marker; snapshot shows Delete disabled & Edit enabled
+    const pendingRemoteSub = reloadedStores.session.open("node-remote", "sess-dual");
+    await flushAll();
+    expect(reloadedStores.queue.getMutationRisks("node-remote", "sess-dual")).toHaveLength(1);
+
+    await deliverSnapshot(reloadedStores, pendingRemoteSub, {
+      nodeId: "node-remote",
+      session: { id: "sess-dual", status: "running" },
+      queue: [remoteItem],
+    });
+    const remoteRow = host.querySelector<HTMLElement>('[data-testid="feed-queue-row"][data-queue-id="q-dual"]')!;
+    const remoteNotice = remoteRow.querySelector<HTMLElement>(
+      '[data-testid="queue-mutation-recovery-notice"][data-mutation-kind="queue_delete"]',
+    )!;
+    expect(remoteNotice).not.toBeNull();
+    expect(remoteNotice.textContent).toContain("Удаление v1 не подтверждено.");
+    expect(remoteNotice.textContent).toContain("Отказ от проверки не отменит команду. Автоповтора нет.");
+    expect(remoteRow.querySelector<HTMLButtonElement>('[data-testid="queue-delete-btn"]')!.disabled).toBe(true);
+    expect(remoteRow.querySelector<HTMLButtonElement>('[data-testid="queue-edit-btn"]')!.disabled).toBe(false);
+
+    // Delayed DELETE removes node-remote q-dual -> clears warning and storage
+    await deliverQueueEvent(reloadedStores, {
+      subId: pendingRemoteSub,
+      nodeId: "node-remote",
+      sessionId: "sess-dual",
+      seq: 2,
+      payload: { kind: "queue", action: "deleted", queuePaused: false, messageId: "q-dual" },
+    });
+    expect(host.querySelector('[data-testid="queue-mutation-recovery-notice"]')).toBeNull();
+    expect(recoveryStorage.data.has(SESSION_COMMAND_RECOVERY_STORAGE_KEY)).toBe(false);
   });
 });

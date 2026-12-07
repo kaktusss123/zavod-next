@@ -12,6 +12,7 @@ import {
   RESTART_REQUIRED_ACTION_MESSAGE,
 } from "../../lib/queuePresentation.js";
 import { normalizeSubmissionError } from "../../lib/sessionSubmission.js";
+import { SESSION_COMMAND_RECOVERY_STORAGE_KEY } from "../../lib/sessionCommandRecoveryStorage.js";
 import { QueueStore } from "../queue.svelte.js";
 
 function makeQueued(overrides: Partial<QueuedMessage> = {}): QueuedMessage {
@@ -44,6 +45,29 @@ const GUARDED_NODE = {
   supportsGuardedResume: true,
   supportsFirstSendRecovery: true,
 };
+
+function reconcile(
+  store: QueueStore,
+  queue: readonly QueuedMessage[],
+  opts: {
+    nodeId?: string;
+    sessionId?: string;
+    isFreshSnapshot?: boolean;
+    isAuthoritativeQueue?: boolean;
+  } = {},
+): void {
+  store.reconcileWithSession(
+    opts.nodeId ?? "node-local",
+    opts.sessionId ?? "sess-1",
+    queue,
+    [],
+    "stream-root",
+    false,
+    opts.isFreshSnapshot ?? false,
+    undefined,
+    opts.isAuthoritativeQueue ?? true,
+  );
+}
 
 describe("QueueStore event/HTTP ordering, independent edits, and promote deliveryProjection reconciliation", () => {
   it("settles edit when WS event arrives before HTTP 200 without hanging in awaiting_sync", async () => {
@@ -278,8 +302,24 @@ describe("QueueStore event/HTTP ordering, independent edits, and promote deliver
     store.reconcileWithSession("node-local", "sess-2", [], [], "stream-root", false, true);
     expect(store.getState("node-local", "sess-1").edits["q-1"]?.phase).toBe("uncertain");
 
-    // Explicit fresh snapshot for sess-1 reconciles uncertain -> conflict while preserving text and q-2
+    // Explicit fresh snapshot for sess-1 still showing v1 keeps uncertain risk (delayed PATCH can still land)
+    // while preserving unsaved text and q-2
     store.reconcileWithSession("node-local", "sess-1", [q1, q2], [], "stream-root", false, true);
+    expect(store.getState("node-local", "sess-1").edits["q-1"]).toMatchObject({
+      phase: "uncertain",
+      text: "One edited",
+    });
+    expect(store.getMutationRisks("node-local", "sess-1")).toMatchObject([
+      { kind: "queue_edit", msgId: "q-1", msgVersion: 1, status: "uncertain" },
+    ]);
+    expect(store.getState("node-local", "sess-1").edits["q-2"]).toMatchObject({
+      phase: "editing",
+      text: "Two edited",
+    });
+
+    // Once authoritative version advances to v2 with different text, uncertain risk clears -> conflict with preserved text
+    reconcile(store, [makeQueued({ id: "q-1", version: 2, text: "Changed v2" }), q2]);
+    expect(store.getMutationRisks("node-local", "sess-1")).toEqual([]);
     expect(store.getState("node-local", "sess-1").edits["q-1"]).toMatchObject({
       phase: "conflict",
       text: "One edited",
@@ -556,5 +596,200 @@ describe("QueueStore event/HTTP ordering, independent edits, and promote deliver
     expect(store.getState("node-local", "sess-1").resume.busy).toBe(false);
     expect(store.getState("node-local", "sess-1").resume.error).toContain("изменилось");
     expect(onRequestResync).toHaveBeenCalledTimes(2);
+  });
+
+  it("releases in-flight v1 delete on authoritative v2 update, allows immediate v2 delete, and ignores late v1 network drop", async () => {
+    const storage = createMemoryStorage();
+    const deleteV1 = deferred<{ ok: boolean }>();
+    const deleteV2 = deferred<{ ok: boolean }>();
+    const deleteQueuedMessageVersion = vi
+      .fn<ZavodApi["deleteQueuedMessageVersion"]>()
+      .mockReturnValueOnce(deleteV1.promise)
+      .mockReturnValueOnce(deleteV2.promise);
+    const onResyncV1 = vi.fn();
+    const store = new QueueStore(createMockApi({ deleteQueuedMessageVersion }), { storage });
+
+    const v1 = makeQueued({ id: "q-1", version: 1, text: "Original v1" });
+    const v2 = makeQueued({ id: "q-1", version: 2, text: "Updated v2" });
+    const req1 = store.deleteItem("node-local", "sess-1", v1, {
+      node: GUARDED_NODE,
+      onRequestResync: onResyncV1,
+    });
+    expect(store.getState("node-local", "sess-1").deleting["q-1"]).toMatchObject({
+      version: 1,
+      phase: "submitting",
+    });
+
+    // Non-authoritative partial state must NOT release the in-flight v1 delete or its marker
+    reconcile(store, [v2], { isAuthoritativeQueue: false });
+    expect(store.getState("node-local", "sess-1").deleting["q-1"]?.version).toBe(1);
+    expect(storage.data.get(SESSION_COMMAND_RECOVERY_STORAGE_KEY)).toContain('"msgVersion":1');
+
+    // Authoritative update to v2 clears both the v1 ledger marker and the local submitting delete
+    reconcile(store, [v2]);
+    expect(store.getState("node-local", "sess-1").deleting["q-1"]).toBeUndefined();
+    expect(storage.data.has(SESSION_COMMAND_RECOVERY_STORAGE_KEY)).toBe(false);
+
+    // Immediate DELETE on v2 is allowed BEFORE v1 HTTP settles
+    const req2 = store.deleteItem("node-local", "sess-1", v2, { node: GUARDED_NODE });
+    expect(deleteQueuedMessageVersion).toHaveBeenLastCalledWith("node-local", "sess-1", "q-1", 2);
+    expect(store.getState("node-local", "sess-1").deleting["q-1"]).toMatchObject({
+      version: 2,
+      phase: "submitting",
+      error: null,
+    });
+
+    // Late v1 network drop must NOT touch v2 state or re-record a v1 uncertain marker
+    deleteV1.reject(new ApiError(502, "peer_outcome_uncertain", "Late drop for v1"));
+    await req1;
+    expect(onResyncV1).not.toHaveBeenCalled();
+    expect(store.getState("node-local", "sess-1").deleting["q-1"]).toMatchObject({
+      version: 2,
+      phase: "submitting",
+      error: null,
+    });
+    expect(store.getMutationRisks("node-local", "sess-1")).toEqual([]);
+    expect(storage.data.get(SESSION_COMMAND_RECOVERY_STORAGE_KEY)).not.toContain('"msgVersion":1');
+    expect(storage.data.get(SESSION_COMMAND_RECOVERY_STORAGE_KEY)).toContain('"msgVersion":2');
+
+    deleteV2.resolve({ ok: true });
+    await req2;
+    expect(store.getState("node-local", "sess-1").deleting["q-1"]?.phase).toBe("awaiting_sync");
+    reconcile(store, []);
+    expect(store.getState("node-local", "sess-1").deleting["q-1"]).toBeUndefined();
+    expect(storage.data.has(SESSION_COMMAND_RECOVERY_STORAGE_KEY)).toBe(false);
+  });
+
+  it("persists PATCH/DELETE markers before HTTP, recovers across reload without fake drafts, preserves risk on same-version snapshots and non-authoritative empty state, and clears on version change or deletion", async () => {
+    const storage = createMemoryStorage();
+    const updateQueuedMessageVersion = vi
+      .fn<ZavodApi["updateQueuedMessageVersion"]>()
+      .mockReturnValueOnce(deferred<QueuedMessage>().promise);
+    const deleteQueuedMessageVersion = vi
+      .fn<ZavodApi["deleteQueuedMessageVersion"]>()
+      .mockReturnValueOnce(deferred<{ ok: boolean }>().promise);
+    const store = new QueueStore(
+      createMockApi({ updateQueuedMessageVersion, deleteQueuedMessageVersion }),
+      { storage },
+    );
+
+    const msgA = makeQueued({ id: "q-1", version: 2, text: "Secret draft A" });
+    const msgB = makeQueued({ id: "q-1", version: 3, text: "Secret delete B" });
+    store.startEdit("node-a", "sess-1", msgA);
+    store.setEditText("node-a", "sess-1", "q-1", "Updated private text");
+    void store.saveEdit("node-a", "sess-1", "q-1", { node: GUARDED_NODE });
+    void store.deleteItem("node-b", "sess-1", msgB, { node: GUARDED_NODE });
+
+    // Both markers are persisted BEFORE HTTP responses arrive, without private text
+    const rawBeforeReload = storage.data.get(SESSION_COMMAND_RECOVERY_STORAGE_KEY)!;
+    expect(rawBeforeReload).toContain('"kind":"queue_edit"');
+    expect(rawBeforeReload).toContain('"kind":"queue_delete"');
+    for (const secret of ["Updated private text", "Secret draft A", "Secret delete B"]) {
+      expect(rawBeforeReload).not.toContain(secret);
+    }
+
+    // Simulate reload while both HTTP requests are still pending
+    const reloaded = new QueueStore(createMockApi(), { storage });
+    expect(reloaded.getState("node-a", "sess-1").edits["q-1"]).toBeUndefined();
+    expect(reloaded.getState("node-b", "sess-1").deleting["q-1"]).toBeUndefined();
+    expect(reloaded.getMutationRisks("node-a", "sess-1")).toMatchObject([
+      { kind: "queue_edit", msgId: "q-1", msgVersion: 2, status: "uncertain" },
+    ]);
+    expect(reloaded.getMutationRisks("node-b", "sess-1")).toMatchObject([
+      { kind: "queue_delete", msgId: "q-1", msgVersion: 3, status: "uncertain" },
+    ]);
+
+    // Non-authoritative empty state MUST NOT erase markers
+    reconcile(reloaded, [], { nodeId: "node-a", isAuthoritativeQueue: false });
+    reconcile(reloaded, [], { nodeId: "node-b", isFreshSnapshot: true, isAuthoritativeQueue: false });
+    expect(reloaded.getMutationRisks("node-a", "sess-1")).toHaveLength(1);
+    expect(reloaded.getMutationRisks("node-b", "sess-1")).toHaveLength(1);
+
+    // Fresh snapshot still showing old versions or stale lower-version replay does NOT clear risk
+    reconcile(reloaded, [msgA], { nodeId: "node-a", isFreshSnapshot: true });
+    reconcile(reloaded, [msgB], { nodeId: "node-b", isFreshSnapshot: true });
+    reconcile(reloaded, [makeQueued({ id: "q-1", version: 1, text: "Stale v1" })], { nodeId: "node-a" });
+    expect(reloaded.getMutationRisks("node-a", "sess-1")).toMatchObject([{ kind: "queue_edit", msgVersion: 2 }]);
+    expect(reloaded.getMutationRisks("node-b", "sess-1")).toMatchObject([{ kind: "queue_delete", msgVersion: 3 }]);
+
+    // Authoritative version change on node-a clears node-a risk only; disappearance on node-b clears node-b & storage
+    reconcile(reloaded, [makeQueued({ id: "q-1", version: 3, text: "Changed on server" })], { nodeId: "node-a" });
+    expect(reloaded.getMutationRisks("node-a", "sess-1")).toEqual([]);
+    expect(reloaded.getMutationRisks("node-b", "sess-1")).toHaveLength(1);
+
+    reconcile(reloaded, [], { nodeId: "node-b" });
+    expect(reloaded.getMutationRisks("node-b", "sess-1")).toEqual([]);
+    expect(storage.data.has(SESSION_COMMAND_RECOVERY_STORAGE_KEY)).toBe(false);
+  });
+
+  it("blocks same-kind/version repeat until explicit versioned dismiss, allows independent ops, and ignores stale dismiss while a new request is in flight", async () => {
+    const storage = createMemoryStorage();
+    const delayedEdit = deferred<QueuedMessage>();
+    const delayedDelete = deferred<{ ok: boolean }>();
+    const updateQueuedMessageVersion = vi
+      .fn<ZavodApi["updateQueuedMessageVersion"]>()
+      .mockRejectedValueOnce(new ApiError(403, "forbidden", "Denied fresh"))
+      .mockRejectedValueOnce(new ApiError(502, "peer_outcome_uncertain", "Lost edit ack"))
+      .mockReturnValueOnce(delayedEdit.promise);
+    const deleteQueuedMessageVersion = vi
+      .fn<ZavodApi["deleteQueuedMessageVersion"]>()
+      .mockRejectedValueOnce(new ApiError(403, "forbidden", "Denied fresh delete"))
+      .mockRejectedValueOnce(new ApiError(502, "peer_outcome_uncertain", "Lost delete ack"))
+      .mockReturnValueOnce(delayedDelete.promise);
+
+    const store = new QueueStore(
+      createMockApi({ updateQueuedMessageVersion, deleteQueuedMessageVersion }),
+      { storage },
+    );
+    const msg = makeQueued({ id: "q-1", version: 1, text: "Original" });
+    const targetFor = (kind: "queue_edit" | "queue_delete", msgVersion = 1) => ({
+      kind,
+      nodeId: "node-local",
+      sessionId: "sess-1",
+      msgId: "q-1",
+      msgVersion,
+    });
+
+    // 1. Definite refusal on fresh PATCH/DELETE clears own pending marker
+    store.startEdit("node-local", "sess-1", msg);
+    store.setEditText("node-local", "sess-1", "q-1", "Exact draft");
+    await store.saveEdit("node-local", "sess-1", "q-1", { node: GUARDED_NODE });
+    await store.deleteItem("node-local", "sess-1", msg, { node: GUARDED_NODE });
+    expect(storage.data.has(SESSION_COMMAND_RECOVERY_STORAGE_KEY)).toBe(false);
+
+    // 2. Uncertain PATCH blocks repeat PATCH on v1, preserves draft, allows independent DELETE on v1
+    await store.saveEdit("node-local", "sess-1", "q-1", { node: GUARDED_NODE });
+    expect(store.getState("node-local", "sess-1").edits["q-1"]).toMatchObject({ phase: "uncertain", text: "Exact draft" });
+    await store.saveEdit("node-local", "sess-1", "q-1", { node: GUARDED_NODE });
+    expect(updateQueuedMessageVersion).toHaveBeenCalledTimes(2);
+
+    await store.deleteItem("node-local", "sess-1", msg, { node: GUARDED_NODE });
+    await store.deleteItem("node-local", "sess-1", msg, { node: GUARDED_NODE });
+    expect(deleteQueuedMessageVersion).toHaveBeenCalledTimes(2);
+    expect(store.getMutationRisks("node-local", "sess-1")).toHaveLength(2);
+
+    // 3. Dismiss is version- and kind-scoped, and ignores stale dismiss while a new request is in flight
+    expect(store.dismissMutationRisk(targetFor("queue_delete", 99))).toBe(false);
+    expect(store.getMutationRisks("node-local", "sess-1")).toHaveLength(2);
+
+    expect(store.dismissMutationRisk(targetFor("queue_delete"))).toBe(true);
+    const secondDeleteReq = store.deleteItem("node-local", "sess-1", msg, { node: GUARDED_NODE });
+    expect(deleteQueuedMessageVersion).toHaveBeenCalledTimes(3);
+    expect(store.dismissMutationRisk(targetFor("queue_delete"))).toBe(false);
+    expect(storage.data.get(SESSION_COMMAND_RECOVERY_STORAGE_KEY)).toContain('"kind":"queue_delete"');
+
+    expect(store.dismissMutationRisk(targetFor("queue_edit"))).toBe(true);
+    expect(store.getState("node-local", "sess-1").edits["q-1"]).toMatchObject({ phase: "editing", text: "Exact draft" });
+    const secondEditReq = store.saveEdit("node-local", "sess-1", "q-1", { node: GUARDED_NODE });
+    expect(updateQueuedMessageVersion).toHaveBeenCalledTimes(3);
+    expect(store.dismissMutationRisk(targetFor("queue_edit"))).toBe(false);
+    expect(storage.data.get(SESSION_COMMAND_RECOVERY_STORAGE_KEY)).toContain('"kind":"queue_edit"');
+
+    // Cleanly settle delayed promises via authoritative disappearance
+    reconcile(store, []);
+    delayedDelete.resolve({ ok: true });
+    delayedEdit.resolve(makeQueued({ id: "q-1", version: 2, text: "Exact draft" }));
+    await Promise.all([secondDeleteReq, secondEditReq]);
+    expect(storage.data.has(SESSION_COMMAND_RECOVERY_STORAGE_KEY)).toBe(false);
   });
 });

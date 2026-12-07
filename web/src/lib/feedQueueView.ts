@@ -21,6 +21,7 @@ import type { XRayTurn } from "./xray.js";
 import type {
   PendingQueuePromote,
   QueueEditEntry,
+  QueueMutationRisk,
   QueueStore,
   SessionQueueState,
 } from "../stores/queue.svelte.js";
@@ -44,6 +45,10 @@ export interface FeedQueueView {
   readonly queueState: SessionQueueState;
   readonly promotes: readonly PendingQueuePromote[];
   readonly orphanedEdits: readonly QueueEditEntry[];
+  readonly mutationRisksByMessage: Readonly<
+    Record<string, readonly QueueMutationRisk[]>
+  >;
+  readonly orphanedMutationRisks: readonly QueueMutationRisk[];
   readonly rows: readonly FeedQueueRowEntry[];
   readonly showPausedQueueChrome: boolean;
   readonly showOldNodeLimitation: boolean;
@@ -113,6 +118,16 @@ export function buildFeedQueueView(
   const orphanedEdits = Object.values(queueState.edits).filter(
     (edit) => !(edit.msgId in visibleIds),
   );
+  const mutationRisksByMessage: Record<string, QueueMutationRisk[]> =
+    Object.create(null);
+  const orphanedMutationRisks: QueueMutationRisk[] = [];
+  for (const risk of input.queueStore.getMutationRisks(nodeId, sessionId)) {
+    if (risk.msgId in visibleIds) {
+      (mutationRisksByMessage[risk.msgId] ??= []).push(risk);
+    } else {
+      orphanedMutationRisks.push(risk);
+    }
+  }
 
   const canWrite = input.writeDisabledReason === null;
   const supportsGuarded = supportsGuardedDelivery(input.node);
@@ -158,11 +173,12 @@ export function buildFeedQueueView(
       queueState.resume.uncertain ||
       queueState.resume.restartRequired);
   const hasDeleteAlerts = Object.values(queueState.deleting).some(
-    (d) => d.phase === "uncertain" || d.phase === "error",
+    (d) => d.phase === "error",
   );
   const hasNotices =
     showOldNodeLimitation ||
     orphanedEdits.length > 0 ||
+    orphanedMutationRisks.length > 0 ||
     promotes.length > 0 ||
     hasDeleteAlerts;
 
@@ -193,6 +209,8 @@ export function buildFeedQueueView(
     queueState,
     promotes,
     orphanedEdits,
+    mutationRisksByMessage,
+    orphanedMutationRisks,
     rows,
     showPausedQueueChrome,
     showOldNodeLimitation,
