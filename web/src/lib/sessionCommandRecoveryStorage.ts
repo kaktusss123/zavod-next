@@ -1,0 +1,271 @@
+import {
+  isSafeEntityId,
+  resolveStorage,
+  type KeyValueStorage,
+  type StorageAccessResult,
+} from "./firstSendRecoveryStorage.js";
+import {
+  isValidQueuePromoteVersion,
+  validateQueuePromoteFields,
+} from "./queuePromoteStorage.js";
+
+export const SESSION_COMMAND_RECOVERY_STORAGE_KEY =
+  "zavod.sessionCommandRecovery.v1";
+
+export type SessionCommandKind =
+  | "send"
+  | "queue"
+  | "steer"
+  | "queue_promote"
+  | "dialog_respond";
+
+export type SessionCommandRecoveryStatus =
+  | "pending"
+  | "uncertain"
+  | "awaiting_sync"
+  | "owner_uncertain";
+
+interface BaseSessionCommandRecoveryRecord {
+  readonly version: 1;
+  readonly nodeId: string;
+  readonly sessionId: string;
+  readonly commandId: string;
+  readonly status: SessionCommandRecoveryStatus;
+  readonly deliveryAttemptId?: string;
+}
+
+export interface InputCommandRecoveryRecord
+  extends BaseSessionCommandRecoveryRecord {
+  readonly kind: "send" | "queue" | "steer";
+  readonly expectedTurnId?: string;
+  readonly dialogRequestId?: string;
+}
+
+export interface QueuePromoteCommandRecoveryRecord
+  extends BaseSessionCommandRecoveryRecord {
+  readonly kind: "queue_promote";
+  readonly expectedTurnId: string;
+  readonly msgId: string;
+  readonly msgVersion: number;
+}
+
+export interface DialogRespondCommandRecoveryRecord
+  extends BaseSessionCommandRecoveryRecord {
+  readonly kind: "dialog_respond";
+  readonly requestId: string;
+}
+
+/**
+ * Minimal recovery record stored in tab sessionStorage for addressed session
+ * commands with idempotency keys. Contains ONLY opaque technical identifiers,
+ * version integers, operation kind, and recovery status. Never persists user
+ * text, answers, file names/paths, attachment contents, session settings,
+ * error bodies, or other private data.
+ */
+export type SessionCommandRecoveryRecord =
+  | InputCommandRecoveryRecord
+  | QueuePromoteCommandRecoveryRecord
+  | DialogRespondCommandRecoveryRecord;
+
+export type ReadSessionCommandRecoveryResult =
+  | { readonly kind: "empty" }
+  | { readonly kind: "corrupted"; readonly cleared: boolean }
+  | { readonly kind: "unreadable" }
+  | {
+      readonly kind: "ok";
+      readonly records: readonly SessionCommandRecoveryRecord[];
+    };
+
+const MAX_RECORDS = 128;
+
+const VALID_STATUSES: ReadonlySet<string> =
+  new Set<SessionCommandRecoveryStatus>([
+    "pending",
+    "uncertain",
+    "awaiting_sync",
+    "owner_uncertain",
+  ]);
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function isRecoveryStatus(value: unknown): value is SessionCommandRecoveryStatus {
+  return typeof value === "string" && VALID_STATUSES.has(value);
+}
+
+export function sanitizeSessionCommandRecoveryRecord(
+  value: unknown,
+): SessionCommandRecoveryRecord | null {
+  if (!isRecord(value) || value.version !== 1) return null;
+  const { nodeId, sessionId, commandId, kind, status, deliveryAttemptId } =
+    value;
+
+  if (
+    !isSafeEntityId(nodeId) ||
+    !isSafeEntityId(sessionId) ||
+    !isSafeEntityId(commandId) ||
+    !isRecoveryStatus(status)
+  ) {
+    return null;
+  }
+  if (deliveryAttemptId !== undefined && !isSafeEntityId(deliveryAttemptId)) {
+    return null;
+  }
+
+  const base: BaseSessionCommandRecoveryRecord = {
+    version: 1,
+    nodeId,
+    sessionId,
+    commandId,
+    status,
+    ...(deliveryAttemptId !== undefined ? { deliveryAttemptId } : {}),
+  };
+
+  if (kind === "send" || kind === "queue" || kind === "steer") {
+    const { expectedTurnId, dialogRequestId } = value;
+    if (kind === "steer") {
+      if (!isSafeEntityId(expectedTurnId)) return null;
+    } else if (expectedTurnId !== undefined) {
+      return null;
+    }
+    if (dialogRequestId !== undefined && !isSafeEntityId(dialogRequestId)) {
+      return null;
+    }
+    return {
+      ...base,
+      kind,
+      ...(kind === "steer" && typeof expectedTurnId === "string"
+        ? { expectedTurnId }
+        : {}),
+      ...(dialogRequestId !== undefined ? { dialogRequestId } : {}),
+    };
+  }
+
+  if (kind === "queue_promote") {
+    const promoteFields = validateQueuePromoteFields(value);
+    if (!promoteFields || !isValidQueuePromoteVersion(promoteFields.msgVersion)) {
+      return null;
+    }
+    return {
+      ...base,
+      kind: "queue_promote",
+      expectedTurnId: promoteFields.expectedTurnId,
+      msgId: promoteFields.msgId,
+      msgVersion: promoteFields.msgVersion,
+    };
+  }
+
+  if (kind === "dialog_respond") {
+    const { requestId } = value;
+    if (!isSafeEntityId(requestId)) return null;
+    return {
+      ...base,
+      kind: "dialog_respond",
+      requestId,
+    };
+  }
+
+  return null;
+}
+
+export function parseSessionCommandRecoveryRecords(
+  raw: string,
+): SessionCommandRecoveryRecord[] | null {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return null;
+  }
+  if (!Array.isArray(parsed)) return null;
+
+  const seenCommands = new Set<string>();
+  const out: SessionCommandRecoveryRecord[] = [];
+  for (const entry of parsed) {
+    const valid = sanitizeSessionCommandRecoveryRecord(entry);
+    if (!valid) return null;
+    if (seenCommands.has(valid.commandId)) continue;
+    seenCommands.add(valid.commandId);
+    out.push(valid);
+    if (out.length >= MAX_RECORDS) break;
+  }
+  return out;
+}
+
+export function serializeSessionCommandRecoveryRecords(
+  records: readonly SessionCommandRecoveryRecord[],
+): string {
+  const clean: SessionCommandRecoveryRecord[] = [];
+  const seen = new Set<string>();
+  for (const record of records) {
+    const valid = sanitizeSessionCommandRecoveryRecord(record);
+    if (!valid || seen.has(valid.commandId)) continue;
+    seen.add(valid.commandId);
+    clean.push(valid);
+    if (clean.length >= MAX_RECORDS) break;
+  }
+  return JSON.stringify(clean);
+}
+
+export function resolveSessionCommandStorage(
+  customStorage?: KeyValueStorage | null,
+): StorageAccessResult {
+  return resolveStorage(customStorage);
+}
+
+export function clearSessionCommandRecoveryRecords(
+  storage: KeyValueStorage | null,
+): boolean {
+  if (!storage) return false;
+  try {
+    storage.removeItem(SESSION_COMMAND_RECOVERY_STORAGE_KEY);
+    return true;
+  } catch {
+    try {
+      storage.setItem(SESSION_COMMAND_RECOVERY_STORAGE_KEY, "");
+      return true;
+    } catch {
+      return false;
+    }
+  }
+}
+
+export function readSessionCommandRecoveryRecords(
+  storage: KeyValueStorage | null,
+): ReadSessionCommandRecoveryResult {
+  if (!storage) return { kind: "unreadable" };
+  let raw: string | null;
+  try {
+    raw = storage.getItem(SESSION_COMMAND_RECOVERY_STORAGE_KEY);
+  } catch {
+    return { kind: "unreadable" };
+  }
+  if (raw === null || raw.trim() === "") return { kind: "empty" };
+  const records = parseSessionCommandRecoveryRecords(raw);
+  if (!records) {
+    return {
+      kind: "corrupted",
+      cleared: clearSessionCommandRecoveryRecords(storage),
+    };
+  }
+  return { kind: "ok", records };
+}
+
+export function writeSessionCommandRecoveryRecords(
+  storage: KeyValueStorage | null,
+  records: readonly SessionCommandRecoveryRecord[],
+): { readonly ok: boolean; readonly serialized: string } {
+  const serialized = serializeSessionCommandRecoveryRecords(records);
+  if (!storage) return { ok: false, serialized };
+  try {
+    if (serialized === "[]") {
+      storage.removeItem(SESSION_COMMAND_RECOVERY_STORAGE_KEY);
+    } else {
+      storage.setItem(SESSION_COMMAND_RECOVERY_STORAGE_KEY, serialized);
+    }
+    return { ok: true, serialized };
+  } catch {
+    return { ok: false, serialized };
+  }
+}

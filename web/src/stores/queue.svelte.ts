@@ -2,6 +2,7 @@ import type { NodeInfo, QueuedMessage, StreamEvent } from "../gen/client.js";
 import { supportsGuardedDelivery, type ZavodApi } from "../lib/api.js";
 import type { KeyValueStorage } from "../lib/firstSendRecoveryStorage.js";
 import { formatQueueError } from "../lib/queuePresentation.js";
+import type { SessionCommandRecoveryLedger } from "../lib/sessionCommandRecoveryLedger.svelte.js";
 import { sessionAddressKey } from "../lib/sessionList.js";
 import { QueuePromoteStore, type PendingQueuePromote } from "./queuePromote.svelte.js";
 
@@ -81,6 +82,7 @@ export class QueueStore {
     api: ZavodApi,
     options?: {
       readonly generateId?: () => string;
+      readonly ledger?: SessionCommandRecoveryLedger;
       readonly storage?: KeyValueStorage | null;
     },
   ) {

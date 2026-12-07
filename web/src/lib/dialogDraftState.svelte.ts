@@ -1,0 +1,246 @@
+import type { Dialog } from "../gen/client.js";
+import { isAddressedQuestionDialog } from "./dialogAnswers.js";
+import {
+  isDialogOperationInFlightOrSettled,
+  makeDialogKey,
+  type DialogEditDraft,
+  type DialogOperation,
+} from "./dialogReconciliation.js";
+import {
+  buildUserInputAnswer,
+  hasSecretUserInputQuestion,
+  type UserInputDraftValue,
+  type UserInputQuestion,
+} from "./dialogs.js";
+import { sessionAddressKey } from "./sessionList.js";
+
+export interface ClarificationDraft {
+  readonly open: boolean;
+  readonly text: string;
+  readonly sentText: string | null;
+}
+
+export interface SessionDialogUiState {
+  readonly deferred: boolean;
+  readonly activeRequestId: string | null;
+}
+
+const EMPTY_EDIT: DialogEditDraft = Object.freeze({});
+const EMPTY_CLARIFICATION: ClarificationDraft = Object.freeze({
+  open: false,
+  text: "",
+  sentText: null,
+});
+const EMPTY_SESSION_UI: SessionDialogUiState = Object.freeze({
+  deferred: false,
+  activeRequestId: null,
+});
+
+export function omitRecordKey<T>(
+  record: Record<string, T>,
+  key: string,
+): Record<string, T> | null {
+  if (!(key in record)) return null;
+  const next = { ...record };
+  delete next[key];
+  return next;
+}
+
+export function deleteEntriesByPrefix<T>(
+  record: Record<string, T>,
+  prefixes: readonly string[],
+): { readonly next: Record<string, T>; readonly changed: boolean } {
+  let changed = false;
+  const next = { ...record };
+  for (const key of Object.keys(next)) {
+    if (prefixes.some((prefix) => key.startsWith(prefix))) {
+      delete next[key];
+      changed = true;
+    }
+  }
+  return { next, changed };
+}
+
+export function hasKeyWithPrefix(
+  record: Record<string, unknown>,
+  prefix: string,
+): boolean {
+  for (const key of Object.keys(record)) {
+    if (key.startsWith(prefix)) return true;
+  }
+  return false;
+}
+
+/**
+ * Cohesive in-memory owner of dialog editable drafts, clarification text,
+ * dismissed notices, and active question selection/deferral UI state.
+ * Owned directly by `DialogStore` with zero parallel draft copies.
+ */
+export class DialogDraftState {
+  edits = $state<Record<string, DialogEditDraft>>({});
+  clarifications = $state<Record<string, ClarificationDraft>>({});
+  dismissedNotices = $state<Record<string, true>>({});
+  sessionUi = $state<Record<string, SessionDialogUiState>>({});
+
+  getEdit(key: string): DialogEditDraft {
+    return this.edits[key] ?? EMPTY_EDIT;
+  }
+
+  patchEdit(key: string, patch: Partial<DialogEditDraft>): void {
+    const current = this.edits[key] ?? EMPTY_EDIT;
+    this.edits = { ...this.edits, [key]: { ...current, ...patch } };
+  }
+
+  setUserInputDraft(
+    key: string,
+    questions: readonly UserInputQuestion[],
+    questionId: string,
+    patch: Partial<UserInputDraftValue>,
+  ): boolean {
+    if (hasSecretUserInputQuestion(questions)) return false;
+    const current = this.edits[key] ?? EMPTY_EDIT;
+    const nextMap: Record<string, UserInputDraftValue> = {
+      ...(current.userInputDraft ?? {}),
+      [questionId]: {
+        ...(current.userInputDraft?.[questionId] ?? {}),
+        ...patch,
+      },
+    };
+    const built = buildUserInputAnswer(questions, nextMap);
+    this.edits = {
+      ...this.edits,
+      [key]: {
+        ...current,
+        userInputDraft: nextMap,
+        answer: built as unknown as Record<string, unknown>,
+      },
+    };
+    return true;
+  }
+
+  clearEdit(key: string): void {
+    const next = omitRecordKey(this.edits, key);
+    if (next) this.edits = next;
+  }
+
+  getClarification(key: string): ClarificationDraft {
+    return this.clarifications[key] ?? EMPTY_CLARIFICATION;
+  }
+
+  setClarificationOpen(key: string, open: boolean): void {
+    const current = this.clarifications[key] ?? EMPTY_CLARIFICATION;
+    this.clarifications = { ...this.clarifications, [key]: { ...current, open } };
+  }
+
+  setClarificationText(key: string, text: string): void {
+    const current = this.clarifications[key] ?? EMPTY_CLARIFICATION;
+    this.clarifications = {
+      ...this.clarifications,
+      [key]: {
+        ...current,
+        text,
+        sentText: current.sentText === text.trim() ? current.sentText : null,
+      },
+    };
+  }
+
+  markClarificationSent(key: string, sentText: string): void {
+    const current = this.clarifications[key] ?? EMPTY_CLARIFICATION;
+    // Never overwrite newer text the user typed while waiting.
+    this.clarifications = { ...this.clarifications, [key]: { ...current, sentText } };
+  }
+
+  seedClarificationText(key: string, text: string | null): void {
+    if (!text) return;
+    const existing = this.clarifications[key];
+    if (existing?.text) return;
+    this.clarifications = {
+      ...this.clarifications,
+      [key]: {
+        open: existing?.open ?? false,
+        text,
+        sentText: existing?.sentText ?? null,
+      },
+    };
+  }
+
+  isNoticeDismissed(key: string): boolean {
+    return Boolean(this.dismissedNotices[key]);
+  }
+
+  dismissNotice(key: string): void {
+    if (this.dismissedNotices[key]) return;
+    this.dismissedNotices = { ...this.dismissedNotices, [key]: true };
+  }
+
+  clearDismissed(key: string): void {
+    const next = omitRecordKey(this.dismissedNotices, key);
+    if (next) this.dismissedNotices = next;
+  }
+
+  isDeferred(sessionKey: string): boolean {
+    return this.sessionUi[sessionKey]?.deferred ?? false;
+  }
+
+  setDeferred(sessionKey: string, deferred: boolean): void {
+    const current = this.sessionUi[sessionKey] ?? EMPTY_SESSION_UI;
+    this.sessionUi = { ...this.sessionUi, [sessionKey]: { ...current, deferred } };
+  }
+
+  getActiveQuestionId(sessionKey: string): string | null {
+    return this.sessionUi[sessionKey]?.activeRequestId ?? null;
+  }
+
+  selectQuestion(sessionKey: string, requestId: string | null): void {
+    const current = this.sessionUi[sessionKey] ?? EMPTY_SESSION_UI;
+    this.sessionUi = {
+      ...this.sessionUi,
+      [sessionKey]: {
+        activeRequestId: requestId,
+        deferred: requestId !== null ? false : current.deferred,
+      },
+    };
+  }
+
+  reconcileSessionUi(
+    nodeId: string,
+    sessionId: string,
+    dialogs: readonly Dialog[],
+    operations: Record<string, DialogOperation>,
+  ): void {
+    const sessionKey = sessionAddressKey(nodeId, sessionId);
+    const ui = this.sessionUi[sessionKey];
+    if (!ui) return;
+    const hasOpenQuestion = dialogs.some((d) => {
+      if (!isAddressedQuestionDialog(d)) return false;
+      if (d.state !== "pending" && d.state !== "failed") return false;
+      const op = operations[makeDialogKey(nodeId, sessionId, d.requestId)];
+      return !isDialogOperationInFlightOrSettled(op);
+    });
+    if (!hasOpenQuestion && (ui.deferred || ui.activeRequestId !== null)) {
+      this.sessionUi = { ...this.sessionUi, [sessionKey]: EMPTY_SESSION_UI };
+    }
+  }
+
+  clearSessions(
+    sessionKeys: readonly string[],
+    prefixes: readonly string[],
+  ): void {
+    let uiChanged = false;
+    const nextUi = { ...this.sessionUi };
+    for (const sessionKey of sessionKeys) {
+      if (sessionKey in nextUi) {
+        delete nextUi[sessionKey];
+        uiChanged = true;
+      }
+    }
+    const editsRes = deleteEntriesByPrefix(this.edits, prefixes);
+    const clarRes = deleteEntriesByPrefix(this.clarifications, prefixes);
+    const dismissedRes = deleteEntriesByPrefix(this.dismissedNotices, prefixes);
+
+    if (editsRes.changed) this.edits = editsRes.next;
+    if (clarRes.changed) this.clarifications = clarRes.next;
+    if (dismissedRes.changed) this.dismissedNotices = dismissedRes.next;
+    if (uiChanged) this.sessionUi = nextUi;
+  }
+}

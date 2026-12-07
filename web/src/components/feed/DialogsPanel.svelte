@@ -39,6 +39,7 @@
   import QuestionDock from "./QuestionDock.svelte";
   import QuestionNotices, {
     type QuestionNoticeItem,
+    type RecoveredDialogNoticeItem,
   } from "./QuestionNotices.svelte";
 
   interface Props {
@@ -50,9 +51,11 @@
     dialogStore: DialogStore;
     nodeOnline: boolean;
     writeDisabledReason?: string | null;
+    resyncing?: boolean;
     clarificationMode?: InputMode;
     clarificationExpectedTurnId?: string;
     isPhone?: boolean;
+    onReconcileSession?: () => void;
   }
 
   let {
@@ -64,9 +67,11 @@
     dialogStore,
     nodeOnline,
     writeDisabledReason = null,
+    resyncing = false,
     clarificationMode = "send",
     clarificationExpectedTurnId,
     isPhone = false,
+    onReconcileSession,
   }: Props = $props();
 
   let rawModeByKey = $state<Record<string, boolean>>({});
@@ -88,9 +93,24 @@
     dialogs.filter((d) => {
       if (isAddressedQuestionDialog(d)) return false;
       const op = dialogStore.getOperation(nodeId, sessionId, d.requestId);
-      return op?.kind !== "accepted";
+      return op?.kind !== "accepted" && op?.kind !== "recovered_uncertain";
     }),
   );
+
+  const recoveredDialogNotices = $derived.by<RecoveredDialogNoticeItem[]>(() => {
+    const items: RecoveredDialogNoticeItem[] = [];
+    for (const entry of dialogStore.getSessionOperations(nodeId, sessionId)) {
+      if (entry.operation.kind !== "recovered_uncertain") continue;
+      const dialog =
+        allSessionDialogs.find((d) => d.requestId === entry.requestId) ?? null;
+      items.push({
+        requestId: entry.requestId,
+        dialog,
+        operation: entry.operation,
+      });
+    }
+    return items;
+  });
 
   const readyQuestions = $derived(
     userInputDialogs.filter((d) => {
@@ -227,12 +247,15 @@
   {nodeId}
   {sessionId}
   notices={questionNotices}
+  recoveredNotices={recoveredDialogNotices}
   {dialogStore}
   {composer}
   canWrite={nodeOnline}
+  {resyncing}
   {clarificationMode}
   {clarificationExpectedTurnId}
   {isPhone}
+  {onReconcileSession}
 />
 
 <QuestionDock

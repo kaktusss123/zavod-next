@@ -1,11 +1,16 @@
 import type { Dialog, Schemas, StreamEvent } from "../gen/client.js";
 import type { ZavodApi } from "../lib/api.js";
+import { indexDialogEvents, type DialogState } from "../lib/dialogAnswers.js";
 import {
-  indexDialogEvents,
-  isAddressedQuestionDialog,
-  type DialogState,
-} from "../lib/dialogAnswers.js";
+  deleteEntriesByPrefix,
+  DialogDraftState,
+  hasKeyWithPrefix,
+  omitRecordKey,
+  type ClarificationDraft,
+  type SessionDialogUiState,
+} from "../lib/dialogDraftState.svelte.js";
 import {
+  buildRecoveredDialogMessage,
   isDialogOperationInFlightOrSettled,
   makeDialogKey,
   reconcileDialogWithServer,
@@ -17,46 +22,27 @@ import {
   type DialogTransition,
   type FrozenDialogAttempt,
 } from "../lib/dialogReconciliation.js";
-import {
-  buildUserInputAnswer,
-  hasSecretUserInputQuestion,
-  type UserInputDraftValue,
-  type UserInputQuestion,
-} from "../lib/dialogs.js";
+import type { UserInputDraftValue, UserInputQuestion } from "../lib/dialogs.js";
+import type { KeyValueStorage } from "../lib/firstSendRecoveryStorage.js";
+import { SessionCommandRecoveryLedger } from "../lib/sessionCommandRecoveryLedger.svelte.js";
+import type { SessionCommandRecoveryStatus } from "../lib/sessionCommandRecoveryStorage.js";
 import { sessionAddressKey } from "../lib/sessionList.js";
 import { uuidv7 } from "../lib/uuidv7.js";
 
 export {
   isDialogOperationInFlightOrSettled,
   makeDialogKey,
+  type ClarificationDraft,
   type DialogEditDraft,
   type DialogOperation,
   type FrozenDialogAttempt,
 };
-
-export interface ClarificationDraft {
-  readonly open: boolean;
-  readonly text: string;
-  readonly sentText: string | null;
-}
 
 export interface DialogSubmitOptions {
   readonly streamId?: string;
   readonly summaryText?: string;
   readonly isSecret?: boolean;
 }
-
-interface SessionDialogUiState {
-  readonly deferred: boolean;
-  readonly activeRequestId: string | null;
-}
-
-const EMPTY_EDIT: DialogEditDraft = Object.freeze({});
-const EMPTY_CLARIFICATION: ClarificationDraft = Object.freeze({
-  open: false,
-  text: "",
-  sentText: null,
-});
 
 function cloneRecord(value: Record<string, unknown>): Record<string, unknown> {
   try {
@@ -66,106 +52,69 @@ function cloneRecord(value: Record<string, unknown>): Record<string, unknown> {
   }
 }
 
-function deleteEntriesByPrefix<T>(
-  record: Record<string, T>,
-  prefixes: readonly string[],
-): { readonly next: Record<string, T>; readonly changed: boolean } {
-  let changed = false;
-  const next = { ...record };
-  for (const key of Object.keys(next)) {
-    if (prefixes.some((prefix) => key.startsWith(prefix))) {
-      delete next[key];
-      changed = true;
-    }
-  }
-  return { next, changed };
+function extractOperationCommandId(
+  op: DialogOperation | null | undefined,
+): string | null {
+  if (!op) return null;
+  if ("attempt" in op) return op.attempt.commandId;
+  if (op.kind === "recovered_uncertain") return op.commandId;
+  return null;
 }
 
 /**
  * Single in-memory owner of dialog editable drafts, active/unsettled dialog
  * operations, clarification drafts, and reconciliation with server state.
- * Resolved dialogs are evicted rather than retained forever. Never writes to
- * browser storage.
+ * Resolved dialogs are evicted rather than retained forever. Only opaque
+ * command recovery keys are persisted via the shared tab recovery ledger;
+ * dialog answers and secrets are never written to browser storage.
  */
 export class DialogStore {
-  edits = $state<Record<string, DialogEditDraft>>({});
   operations = $state<Record<string, DialogOperation>>({});
-  clarifications = $state<Record<string, ClarificationDraft>>({});
-  dismissedNotices = $state<Record<string, true>>({});
-  sessionUi = $state<Record<string, SessionDialogUiState>>({});
+  readonly ledger: SessionCommandRecoveryLedger | null;
 
+  private readonly drafts = new DialogDraftState();
   private readonly api: ZavodApi;
   private readonly generateId: () => string;
   private readonly sessionGenerations: Record<string, number> = Object.create(null);
   private readonly lastKnownServerState: Record<string, DialogState> =
     Object.create(null);
 
-  constructor(api: ZavodApi, generateId: () => string = uuidv7) {
+  constructor(
+    api: ZavodApi,
+    generateId: () => string = uuidv7,
+    options?: {
+      readonly ledger?: SessionCommandRecoveryLedger;
+      readonly storage?: KeyValueStorage | null;
+    },
+  ) {
     this.api = api;
     this.generateId = generateId;
+    this.ledger =
+      options?.ledger ??
+      (options && "storage" in options
+        ? new SessionCommandRecoveryLedger(options.storage)
+        : null);
+    this.hydrateFromLedger();
   }
 
-  private getSessionGeneration(sessionKey: string): number {
-    return this.sessionGenerations[sessionKey] ?? 0;
+  get edits(): Record<string, DialogEditDraft> {
+    return this.drafts.edits;
   }
 
-  private bumpSessionGeneration(sessionKey: string): void {
-    this.sessionGenerations[sessionKey] = this.getSessionGeneration(sessionKey) + 1;
+  get clarifications(): Record<string, ClarificationDraft> {
+    return this.drafts.clarifications;
   }
 
-  private setOperation(key: string, op: DialogOperation | null): void {
-    if (op === null) {
-      if (!(key in this.operations)) return;
-      const next = { ...this.operations };
-      delete next[key];
-      this.operations = next;
-      return;
-    }
-    this.operations = { ...this.operations, [key]: op };
+  get dismissedNotices(): Record<string, true> {
+    return this.drafts.dismissedNotices;
   }
 
-  private clearEdit(key: string): void {
-    if (!(key in this.edits)) return;
-    const next = { ...this.edits };
-    delete next[key];
-    this.edits = next;
-  }
-
-  private clearDismissed(key: string): void {
-    if (!(key in this.dismissedNotices)) return;
-    const next = { ...this.dismissedNotices };
-    delete next[key];
-    this.dismissedNotices = next;
-  }
-
-  private seedClarificationText(key: string, text: string | null): void {
-    if (!text) return;
-    const existing = this.clarifications[key];
-    if (existing?.text) return;
-    this.clarifications = {
-      ...this.clarifications,
-      [key]: {
-        open: existing?.open ?? false,
-        text,
-        sentText: existing?.sentText ?? null,
-      },
-    };
-  }
-
-  private applyTransition(key: string, transition: DialogTransition): void {
-    if (transition.operation !== undefined) {
-      this.setOperation(key, transition.operation);
-    }
-    if (transition.clearEdit) {
-      this.clearEdit(key);
-    }
-    if (transition.seedClarification) {
-      this.seedClarificationText(key, transition.seedClarification);
-    }
+  get sessionUi(): Record<string, SessionDialogUiState> {
+    return this.drafts.sessionUi;
   }
 
   getEdit(nodeId: string, sessionId: string, requestId: string): DialogEditDraft {
-    return this.edits[makeDialogKey(nodeId, sessionId, requestId)] ?? EMPTY_EDIT;
+    return this.drafts.getEdit(makeDialogKey(nodeId, sessionId, requestId));
   }
 
   getOperation(
@@ -176,25 +125,71 @@ export class DialogStore {
     return this.operations[makeDialogKey(nodeId, sessionId, requestId)] ?? null;
   }
 
+  /**
+   * Lists addressed dialog operations currently tracked for `(nodeId, sessionId)`.
+   */
+  getSessionOperations(
+    nodeId: string,
+    sessionId: string,
+  ): readonly { readonly requestId: string; readonly operation: DialogOperation }[] {
+    const prefix = `${nodeId}\u0000${sessionId}\u0000`;
+    const out: Array<{ readonly requestId: string; readonly operation: DialogOperation }> =
+      [];
+    for (const [key, operation] of Object.entries(this.operations)) {
+      if (key.startsWith(prefix)) {
+        out.push({ requestId: key.slice(prefix.length), operation });
+      }
+    }
+    return out;
+  }
+
+  hasVisibleOperations(nodeId: string, sessionId: string): boolean {
+    const prefix = `${nodeId}\u0000${sessionId}\u0000`;
+    for (const [key, op] of Object.entries(this.operations)) {
+      if (!key.startsWith(prefix)) continue;
+      if (op.kind === "recovered_uncertain" || op.kind === "network_uncertain") {
+        return true;
+      }
+      if (
+        (op.kind === "owner_uncertain" || op.kind === "closed") &&
+        !this.drafts.isNoticeDismissed(key)
+      ) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /**
+   * Removes temporary post-reload protection for an addressed dialog operation
+   * after reconciliation or explicit user dismissal with duplicate-risk notice.
+   */
+  dismissRecoveredOperation(
+    nodeId: string,
+    sessionId: string,
+    requestId: string,
+  ): void {
+    const key = makeDialogKey(nodeId, sessionId, requestId);
+    const op = this.operations[key];
+    if (!op || op.kind !== "recovered_uncertain") return;
+    this.ledger?.remove(op.commandId);
+    this.setOperation(key, null);
+  }
+
   getClarification(
     nodeId: string,
     sessionId: string,
     requestId: string,
   ): ClarificationDraft {
-    return (
-      this.clarifications[makeDialogKey(nodeId, sessionId, requestId)] ??
-      EMPTY_CLARIFICATION
-    );
+    return this.drafts.getClarification(makeDialogKey(nodeId, sessionId, requestId));
   }
 
   isNoticeDismissed(nodeId: string, sessionId: string, requestId: string): boolean {
-    return Boolean(this.dismissedNotices[makeDialogKey(nodeId, sessionId, requestId)]);
+    return this.drafts.isNoticeDismissed(makeDialogKey(nodeId, sessionId, requestId));
   }
 
   dismissNotice(nodeId: string, sessionId: string, requestId: string): void {
-    const key = makeDialogKey(nodeId, sessionId, requestId);
-    if (this.dismissedNotices[key]) return;
-    this.dismissedNotices = { ...this.dismissedNotices, [key]: true };
+    this.drafts.dismissNotice(makeDialogKey(nodeId, sessionId, requestId));
   }
 
   setDialogAnswer(
@@ -204,11 +199,8 @@ export class DialogStore {
     answer: Record<string, unknown>,
   ): void {
     const key = makeDialogKey(nodeId, sessionId, requestId);
-    const current = this.edits[key] ?? EMPTY_EDIT;
-    this.edits = { ...this.edits, [key]: { ...current, answer } };
-    if (this.operations[key]?.kind === "failed") {
-      this.setOperation(key, null);
-    }
+    this.drafts.patchEdit(key, { answer });
+    this.clearFailedOperation(key);
   }
 
   setRawDraft(
@@ -220,11 +212,8 @@ export class DialogStore {
   ): void {
     if (isSecret) return;
     const key = makeDialogKey(nodeId, sessionId, requestId);
-    const current = this.edits[key] ?? EMPTY_EDIT;
-    this.edits = { ...this.edits, [key]: { ...current, rawText } };
-    if (this.operations[key]?.kind === "failed") {
-      this.setOperation(key, null);
-    }
+    this.drafts.patchEdit(key, { rawText });
+    this.clearFailedOperation(key);
   }
 
   setUserInputDraft(
@@ -235,27 +224,9 @@ export class DialogStore {
     questionId: string,
     patch: Partial<UserInputDraftValue>,
   ): void {
-    if (hasSecretUserInputQuestion(questions)) return;
     const key = makeDialogKey(nodeId, sessionId, requestId);
-    const current = this.edits[key] ?? EMPTY_EDIT;
-    const nextMap: Record<string, UserInputDraftValue> = {
-      ...(current.userInputDraft ?? {}),
-      [questionId]: {
-        ...(current.userInputDraft?.[questionId] ?? {}),
-        ...patch,
-      },
-    };
-    const built = buildUserInputAnswer(questions, nextMap);
-    this.edits = {
-      ...this.edits,
-      [key]: {
-        ...current,
-        userInputDraft: nextMap,
-        answer: built as unknown as Record<string, unknown>,
-      },
-    };
-    if (this.operations[key]?.kind === "failed") {
-      this.setOperation(key, null);
+    if (this.drafts.setUserInputDraft(key, questions, questionId, patch)) {
+      this.clearFailedOperation(key);
     }
   }
 
@@ -265,12 +236,7 @@ export class DialogStore {
     requestId: string,
     open: boolean,
   ): void {
-    const key = makeDialogKey(nodeId, sessionId, requestId);
-    const current = this.clarifications[key] ?? EMPTY_CLARIFICATION;
-    this.clarifications = {
-      ...this.clarifications,
-      [key]: { ...current, open },
-    };
+    this.drafts.setClarificationOpen(makeDialogKey(nodeId, sessionId, requestId), open);
   }
 
   setClarificationText(
@@ -279,16 +245,7 @@ export class DialogStore {
     requestId: string,
     text: string,
   ): void {
-    const key = makeDialogKey(nodeId, sessionId, requestId);
-    const current = this.clarifications[key] ?? EMPTY_CLARIFICATION;
-    this.clarifications = {
-      ...this.clarifications,
-      [key]: {
-        ...current,
-        text,
-        sentText: current.sentText === text.trim() ? current.sentText : null,
-      },
-    };
+    this.drafts.setClarificationText(makeDialogKey(nodeId, sessionId, requestId), text);
   }
 
   markClarificationSent(
@@ -297,29 +254,22 @@ export class DialogStore {
     requestId: string,
     sentText: string,
   ): void {
-    const key = makeDialogKey(nodeId, sessionId, requestId);
-    const current = this.clarifications[key] ?? EMPTY_CLARIFICATION;
-    // Never overwrite newer text the user typed while waiting.
-    this.clarifications = {
-      ...this.clarifications,
-      [key]: { ...current, sentText },
-    };
+    this.drafts.markClarificationSent(
+      makeDialogKey(nodeId, sessionId, requestId),
+      sentText,
+    );
   }
 
   isDeferred(nodeId: string, sessionId: string): boolean {
-    return this.sessionUi[sessionAddressKey(nodeId, sessionId)]?.deferred ?? false;
+    return this.drafts.isDeferred(sessionAddressKey(nodeId, sessionId));
   }
 
   setDeferred(nodeId: string, sessionId: string, deferred: boolean): void {
-    const key = sessionAddressKey(nodeId, sessionId);
-    const current = this.sessionUi[key] ?? { deferred: false, activeRequestId: null };
-    this.sessionUi = { ...this.sessionUi, [key]: { ...current, deferred } };
+    this.drafts.setDeferred(sessionAddressKey(nodeId, sessionId), deferred);
   }
 
   getActiveQuestionId(nodeId: string, sessionId: string): string | null {
-    return (
-      this.sessionUi[sessionAddressKey(nodeId, sessionId)]?.activeRequestId ?? null
-    );
+    return this.drafts.getActiveQuestionId(sessionAddressKey(nodeId, sessionId));
   }
 
   selectQuestion(
@@ -327,15 +277,7 @@ export class DialogStore {
     sessionId: string,
     requestId: string | null,
   ): void {
-    const key = sessionAddressKey(nodeId, sessionId);
-    const current = this.sessionUi[key] ?? { deferred: false, activeRequestId: null };
-    this.sessionUi = {
-      ...this.sessionUi,
-      [key]: {
-        activeRequestId: requestId,
-        deferred: requestId !== null ? false : current.deferred,
-      },
-    };
+    this.drafts.selectQuestion(sessionAddressKey(nodeId, sessionId), requestId);
   }
 
   async submitDialogAnswer(
@@ -351,7 +293,7 @@ export class DialogStore {
     }
 
     const answer = Object.freeze(
-      cloneRecord(answerOverride ?? this.edits[key]?.answer ?? {}),
+      cloneRecord(answerOverride ?? this.drafts.edits[key]?.answer ?? {}),
     );
     const isSecret = Boolean(options?.isSecret);
     const summaryText = isSecret ? null : (options?.summaryText?.trim() || null);
@@ -366,9 +308,7 @@ export class DialogStore {
       isSecret,
     });
 
-    this.clearDismissed(key);
-    this.setOperation(key, { kind: "submitting", attempt, wasUncertain: false });
-    return this.executeRespondRequest(attempt, false);
+    return this.beginRespondAttempt(key, attempt, false);
   }
 
   async retryDialogAnswer(
@@ -381,51 +321,7 @@ export class DialogStore {
     if (current?.kind !== "network_uncertain") {
       return null;
     }
-    this.clearDismissed(key);
-    this.setOperation(key, {
-      kind: "submitting",
-      attempt: current.attempt,
-      wasUncertain: true,
-    });
-    return this.executeRespondRequest(current.attempt, true);
-  }
-
-  private async executeRespondRequest(
-    attempt: FrozenDialogAttempt,
-    wasUncertain: boolean,
-  ): Promise<Schemas["RespondDialogResponse"] | null> {
-    const sessionKey = sessionAddressKey(attempt.nodeId, attempt.sessionId);
-    const gen = this.getSessionGeneration(sessionKey);
-    const key = makeDialogKey(attempt.nodeId, attempt.sessionId, attempt.requestId);
-
-    const isStillActiveAttempt = (): boolean => {
-      if (this.getSessionGeneration(sessionKey) !== gen) return false;
-      const op = this.operations[key];
-      return op?.kind === "submitting" && op.attempt.commandId === attempt.commandId;
-    };
-
-    try {
-      const res = await this.api.respondDialog(
-        attempt.nodeId,
-        attempt.sessionId,
-        attempt.requestId,
-        attempt.commandId,
-        cloneRecord({ ...attempt.answer }),
-      );
-      if (!isStillActiveAttempt()) return res;
-      this.applyTransition(
-        key,
-        resolveHttpReceiptTransition(attempt, res, this.lastKnownServerState[key]),
-      );
-      return res;
-    } catch (err) {
-      if (!isStillActiveAttempt()) return null;
-      this.applyTransition(
-        key,
-        resolveHttpErrorTransition(attempt, err, wasUncertain),
-      );
-      return null;
-    }
+    return this.beginRespondAttempt(key, current.attempt, true);
   }
 
   /**
@@ -439,7 +335,17 @@ export class DialogStore {
     events: readonly StreamEvent[],
     isFreshSnapshot = false,
   ): void {
-    const eventIndex = indexDialogEvents(events, sessionId);
+    const prefix = `${nodeId}\u0000${sessionId}\u0000`;
+    const sessionKey = sessionAddressKey(nodeId, sessionId);
+    const hasTrackedState =
+      hasKeyWithPrefix(this.operations, prefix) ||
+      hasKeyWithPrefix(this.drafts.edits, prefix) ||
+      hasKeyWithPrefix(this.lastKnownServerState, prefix) ||
+      sessionKey in this.drafts.sessionUi;
+    if (dialogs.length === 0 && !hasTrackedState) return;
+
+    const eventIndex =
+      events.length > 0 ? indexDialogEvents(events, sessionId) : {};
     const presentKeys: Record<string, true> = Object.create(null);
 
     for (const dialog of dialogs) {
@@ -451,15 +357,14 @@ export class DialogStore {
       const transition = reconcileDialogWithServer(
         dialog,
         this.operations[key],
-        this.edits[key],
+        this.drafts.edits[key],
         eventIndex[dialog.requestId],
         isFreshSnapshot,
       );
-      this.applyTransition(key, transition);
+      this.applyTransition(key, transition, { fromServer: true });
     }
 
     if (isFreshSnapshot) {
-      const prefix = `${nodeId}\u0000${sessionId}\u0000`;
       for (const key of Object.keys(this.lastKnownServerState)) {
         if (key.startsWith(prefix) && !presentKeys[key]) {
           delete this.lastKnownServerState[key];
@@ -469,42 +374,27 @@ export class DialogStore {
         if (!key.startsWith(prefix) || presentKeys[key]) continue;
         const op = this.operations[key];
         if (op) {
-          this.applyTransition(key, reconcileMissingDialog(op, true));
+          this.applyTransition(key, reconcileMissingDialog(op, true), {
+            fromServer: true,
+          });
         }
       }
     }
 
-    const sessionKey = sessionAddressKey(nodeId, sessionId);
-    const ui = this.sessionUi[sessionKey];
-    if (ui) {
-      const hasOpenQuestion = dialogs.some((d) => {
-        if (!isAddressedQuestionDialog(d)) return false;
-        if (d.state !== "pending" && d.state !== "failed") return false;
-        const op = this.operations[makeDialogKey(nodeId, sessionId, d.requestId)];
-        return !isDialogOperationInFlightOrSettled(op);
-      });
-      if (!hasOpenQuestion && (ui.deferred || ui.activeRequestId !== null)) {
-        this.sessionUi = {
-          ...this.sessionUi,
-          [sessionKey]: { deferred: false, activeRequestId: null },
-        };
-      }
-    }
+    this.drafts.reconcileSessionUi(nodeId, sessionId, dialogs, this.operations);
   }
 
   clearSessions(nodeId: string, removedIds: readonly string[]): void {
     if (removedIds.length === 0) return;
+    this.ledger?.clearSessions(nodeId, removedIds);
     const prefixes: string[] = [];
-    const nextUi = { ...this.sessionUi };
-    let uiChanged = false;
+    const sessionKeys: string[] = [];
 
     for (const sessionId of removedIds) {
       const sessionKey = sessionAddressKey(nodeId, sessionId);
-      this.bumpSessionGeneration(sessionKey);
-      if (sessionKey in nextUi) {
-        delete nextUi[sessionKey];
-        uiChanged = true;
-      }
+      this.sessionGenerations[sessionKey] =
+        (this.sessionGenerations[sessionKey] ?? 0) + 1;
+      sessionKeys.push(sessionKey);
       prefixes.push(`${nodeId}\u0000${sessionId}\u0000`);
     }
 
@@ -514,15 +404,159 @@ export class DialogStore {
       }
     }
 
-    const editsRes = deleteEntriesByPrefix(this.edits, prefixes);
     const opsRes = deleteEntriesByPrefix(this.operations, prefixes);
-    const clarRes = deleteEntriesByPrefix(this.clarifications, prefixes);
-    const dismissedRes = deleteEntriesByPrefix(this.dismissedNotices, prefixes);
-
-    if (editsRes.changed) this.edits = editsRes.next;
     if (opsRes.changed) this.operations = opsRes.next;
-    if (clarRes.changed) this.clarifications = clarRes.next;
-    if (dismissedRes.changed) this.dismissedNotices = dismissedRes.next;
-    if (uiChanged) this.sessionUi = nextUi;
+    this.drafts.clearSessions(sessionKeys, prefixes);
+  }
+
+  private clearFailedOperation(key: string): void {
+    if (this.operations[key]?.kind === "failed") {
+      this.setOperation(key, null);
+    }
+  }
+
+  private setOperation(key: string, op: DialogOperation | null): void {
+    if (op === null) {
+      const next = omitRecordKey(this.operations, key);
+      if (next) this.operations = next;
+      return;
+    }
+    this.operations = { ...this.operations, [key]: op };
+  }
+
+  private hydrateFromLedger(): void {
+    if (!this.ledger) return;
+    const nextOps: Record<string, DialogOperation> = {};
+    for (const rec of this.ledger.getByKind("dialog_respond")) {
+      const key = makeDialogKey(rec.nodeId, rec.sessionId, rec.requestId);
+      nextOps[key] = {
+        kind: "recovered_uncertain",
+        commandId: rec.commandId,
+        nodeId: rec.nodeId,
+        sessionId: rec.sessionId,
+        requestId: rec.requestId,
+        ...(rec.deliveryAttemptId
+          ? { deliveryAttemptId: rec.deliveryAttemptId }
+          : {}),
+        persistedStatus: rec.status,
+        message: buildRecoveredDialogMessage(rec.status),
+      };
+    }
+    if (Object.keys(nextOps).length > 0) {
+      this.operations = nextOps;
+    }
+  }
+
+  private persistAttempt(
+    attempt: Pick<
+      FrozenDialogAttempt,
+      "nodeId" | "sessionId" | "requestId" | "commandId"
+    >,
+    status: SessionCommandRecoveryStatus,
+    deliveryAttemptId?: string,
+  ): void {
+    this.ledger?.upsert({
+      version: 1,
+      kind: "dialog_respond",
+      nodeId: attempt.nodeId,
+      sessionId: attempt.sessionId,
+      requestId: attempt.requestId,
+      commandId: attempt.commandId,
+      status,
+      ...(deliveryAttemptId ? { deliveryAttemptId } : {}),
+    });
+  }
+
+  private applyTransition(
+    key: string,
+    transition: DialogTransition,
+    opts?: { readonly fromServer?: boolean; readonly deliveryAttemptId?: string },
+  ): void {
+    const prevOp = this.operations[key];
+    const prevCommandId = extractOperationCommandId(prevOp);
+
+    if (transition.operation !== undefined) {
+      this.setOperation(key, transition.operation);
+      const nextOp = transition.operation;
+      if (
+        nextOp === null ||
+        nextOp.kind === "failed" ||
+        nextOp.kind === "closed"
+      ) {
+        if (prevCommandId) this.ledger?.remove(prevCommandId);
+      } else if (nextOp.kind === "owner_uncertain") {
+        if (opts?.fromServer) {
+          if (prevCommandId) this.ledger?.remove(prevCommandId);
+        } else if (prevOp && "attempt" in prevOp) {
+          this.persistAttempt(
+            prevOp.attempt,
+            "owner_uncertain",
+            opts?.deliveryAttemptId,
+          );
+        }
+      } else if (nextOp.kind === "accepted" || nextOp.kind === "dispatching") {
+        this.persistAttempt(
+          nextOp.attempt,
+          "awaiting_sync",
+          opts?.deliveryAttemptId,
+        );
+      } else if (nextOp.kind === "network_uncertain") {
+        this.persistAttempt(nextOp.attempt, "uncertain");
+      }
+    }
+    if (transition.clearEdit) {
+      this.drafts.clearEdit(key);
+    }
+    if (transition.seedClarification) {
+      this.drafts.seedClarificationText(key, transition.seedClarification);
+    }
+  }
+
+  private async beginRespondAttempt(
+    key: string,
+    attempt: FrozenDialogAttempt,
+    wasUncertain: boolean,
+  ): Promise<Schemas["RespondDialogResponse"] | null> {
+    const sessionKey = sessionAddressKey(attempt.nodeId, attempt.sessionId);
+    const gen = this.sessionGenerations[sessionKey] ?? 0;
+
+    this.drafts.clearDismissed(key);
+    // Persist minimal recovery address and key BEFORE sending the HTTP request.
+    this.persistAttempt(attempt, "pending");
+    this.setOperation(key, { kind: "submitting", attempt, wasUncertain });
+
+    const isStillActiveAttempt = (): boolean => {
+      if ((this.sessionGenerations[sessionKey] ?? 0) !== gen) return false;
+      const op = this.operations[key];
+      return op?.kind === "submitting" && op.attempt.commandId === attempt.commandId;
+    };
+
+    try {
+      const res = await this.api.respondDialog(
+        attempt.nodeId,
+        attempt.sessionId,
+        attempt.requestId,
+        attempt.commandId,
+        cloneRecord({ ...attempt.answer }),
+      );
+      if (!isStillActiveAttempt()) return res;
+      const deliveryAttemptId =
+        "deliveryAttemptId" in res && typeof res.deliveryAttemptId === "string"
+          ? res.deliveryAttemptId
+          : undefined;
+      this.applyTransition(
+        key,
+        resolveHttpReceiptTransition(attempt, res, this.lastKnownServerState[key]),
+        { deliveryAttemptId },
+      );
+      return res;
+    } catch (err) {
+      if (!isStillActiveAttempt()) return null;
+      this.applyTransition(
+        key,
+        resolveHttpErrorTransition(attempt, err, wasUncertain),
+      );
+      return null;
+    }
   }
 }

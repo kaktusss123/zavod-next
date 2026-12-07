@@ -1,10 +1,5 @@
 import type { NodeInfo, QueuedMessage, StreamEvent } from "../gen/client.js";
-import {
-  ApiError,
-  supportsFirstSendRecovery,
-  supportsGuardedDelivery,
-  type ZavodApi,
-} from "../lib/api.js";
+import { supportsGuardedDelivery, type ZavodApi } from "../lib/api.js";
 import {
   indexStreamDeliveries,
   normalizeScopedEvents,
@@ -12,11 +7,11 @@ import {
 import type { KeyValueStorage } from "../lib/firstSendRecoveryStorage.js";
 import { formatQueueError } from "../lib/queuePresentation.js";
 import {
-  readQueuePromoteRecoveryRecords,
-  resolveQueuePromoteStorage,
-  writeQueuePromoteRecoveryRecords,
-  type QueuePromoteRecoveryRecord,
-} from "../lib/queuePromoteStorage.js";
+  fetchInputReceiptOutcome,
+  INPUT_RECEIPT_AWAITING_SYNC_NOTE,
+} from "../lib/sessionCommandReconciliation.js";
+import { SessionCommandRecoveryLedger } from "../lib/sessionCommandRecoveryLedger.svelte.js";
+import type { SessionCommandRecoveryStatus } from "../lib/sessionCommandRecoveryStorage.js";
 import { sessionAddressKey } from "../lib/sessionList.js";
 import { classifySubmissionResponse } from "../lib/sessionSubmission.js";
 import { uuidv7 } from "../lib/uuidv7.js";
@@ -55,23 +50,25 @@ const EMPTY_PROMOTES: readonly PendingQueuePromote[] = [];
  */
 export class QueuePromoteStore {
   bySession = $state<Record<string, PendingQueuePromote[]>>({});
+  readonly ledger: SessionCommandRecoveryLedger;
 
   private readonly api: ZavodApi;
   private readonly generateId: () => string;
-  private readonly storage: KeyValueStorage | null;
   private nextAttemptSeq = 0;
 
   constructor(
     api: ZavodApi,
     options?: {
       readonly generateId?: () => string;
+      readonly ledger?: SessionCommandRecoveryLedger;
       readonly storage?: KeyValueStorage | null;
     },
   ) {
     this.api = api;
     this.generateId = options?.generateId ?? uuidv7;
-    this.storage = resolveQueuePromoteStorage(options?.storage);
-    this.hydrateFromStorage();
+    this.ledger =
+      options?.ledger ?? new SessionCommandRecoveryLedger(options?.storage);
+    this.hydrateFromLedger();
   }
 
   getPromotes(nodeId: string, sessionId: string): readonly PendingQueuePromote[] {
@@ -114,7 +111,7 @@ export class QueuePromoteStore {
       }
     }
     if (changed) {
-      this.persistUncertain();
+      this.ledger.clearSessions(nodeId, removedIds);
     }
   }
 
@@ -165,6 +162,8 @@ export class QueuePromoteStore {
     } else {
       this.bySession[key] = [entry];
     }
+    // Persist address and idempotency key BEFORE sending the HTTP request.
+    this.persistEntry(entry);
     await this.dispatch(key, commandId, entry.attemptSeq, opts.onRequestResync);
   }
 
@@ -199,6 +198,8 @@ export class QueuePromoteStore {
     target.status = "submitting";
     target.error = null;
     target.restartRequired = false;
+    // Keep the persisted record intact during explicit replay until a proven outcome.
+    this.persistEntry(target);
     await this.dispatch(key, commandId, target.attemptSeq, opts?.onRequestResync);
   }
 
@@ -219,47 +220,35 @@ export class QueuePromoteStore {
     target.reconciling = true;
     opts.onRequestResync?.();
 
-    if (!supportsFirstSendRecovery(opts.node)) {
-      target.reconciling = false;
+    const outcome = await fetchInputReceiptOutcome(
+      this.api,
+      nodeId,
+      sessionId,
+      commandId,
+      opts.node,
+    );
+    const live = this.find(key, commandId);
+    // If history already confirmed the attempt, ignore late HTTP receipt so it
+    // never overrides authoritative written/left_pending/rejected/uncertain facts.
+    if (!live || live.attemptSeq !== attemptSeq) return;
+
+    live.reconciling = false;
+    if (outcome.kind === "receipt") {
+      const { classified } = outcome;
+      live.deliveryAttemptId = classified.deliveryAttemptId;
+      live.status = classified.status;
+      live.error = classified.message;
+      if (classified.persistedStatus) {
+        this.persistEntry(live);
+      } else {
+        this.ledger.remove(commandId);
+      }
+      if (classified.status === "awaiting_sync") {
+        opts.onRequestResync?.();
+      }
       return;
     }
-
-    try {
-      const receipt = await this.api.getInputReceipt(nodeId, sessionId, commandId);
-      const live = this.find(key, commandId);
-      // If history already confirmed the attempt, ignore late HTTP receipt so it
-      // never overrides authoritative written/left_pending/rejected/uncertain facts.
-      if (!live || live.attemptSeq !== attemptSeq) return;
-
-      live.reconciling = false;
-      live.deliveryAttemptId = receipt.deliveryAttemptId;
-      if (receipt.deliveryState === "delivered") {
-        this.remove(key, commandId);
-        return;
-      }
-      if (receipt.deliveryState === "dispatching") {
-        live.status = "awaiting_sync";
-        live.error = null;
-      } else if (receipt.deliveryState === "uncertain") {
-        live.status = "owner_uncertain";
-        live.error =
-          "Владелец сообщил о неизвестном исходе уточнения. Автоматический повтор не выполняется — сверьте журнал.";
-      } else {
-        live.status = "not_sent";
-        live.error = "Уточнение не было отправлено исполнителю.";
-      }
-      this.persistUncertain();
-    } catch (err) {
-      const live = this.find(key, commandId);
-      if (!live || live.attemptSeq !== attemptSeq) return;
-      live.reconciling = false;
-      if (err instanceof ApiError && err.isNotFound) {
-        live.error =
-          "Квитанция уточнения не найдена. Сверьте историю или явно повторите тем же ключом.";
-        return;
-      }
-      live.error = formatQueueError(err, "promote").message;
-    }
+    live.error = outcome.message;
   }
 
   /**
@@ -277,12 +266,23 @@ export class QueuePromoteStore {
     const list = this.bySession[key];
     if (!list || list.length === 0 || events.length === 0 || !streamId) return;
 
-    const index = indexStreamDeliveries(
-      normalizeScopedEvents(events, sessionId),
-      streamId,
-    );
+    const scopedEvents = normalizeScopedEvents(events, sessionId);
+    const index = indexStreamDeliveries(scopedEvents, streamId);
     const attempts = Array.from(index.byInitialSeq.values());
-    if (attempts.length === 0) return;
+    const directMessageCommands: Record<string, true> = Object.create(null);
+    let hasDirectCommands = false;
+    for (const ev of scopedEvents) {
+      if (
+        ev.payload.kind === "message" &&
+        ev.payload.role === "user" &&
+        ev.payload.commandId &&
+        !ev.payload.deliveryAttemptId
+      ) {
+        directMessageCommands[ev.payload.commandId] = true;
+        hasDirectCommands = true;
+      }
+    }
+    if (attempts.length === 0 && !hasDirectCommands) return;
 
     let removedAny = false;
     const remaining: PendingQueuePromote[] = [];
@@ -297,7 +297,11 @@ export class QueuePromoteStore {
           matchCount += 1;
         }
       }
-      if (matchCount === 1) {
+      if (
+        matchCount === 1 ||
+        (matchCount === 0 && promote.commandId in directMessageCommands)
+      ) {
+        this.ledger.remove(promote.commandId);
         removedAny = true;
         continue;
       }
@@ -310,7 +314,6 @@ export class QueuePromoteStore {
       } else {
         this.bySession[key] = remaining;
       }
-      this.persistUncertain();
     }
   }
 
@@ -338,14 +341,16 @@ export class QueuePromoteStore {
       if (outcome.kind === "accepted") {
         live.status = "awaiting_sync";
         live.error = null;
+        this.persistEntry(live);
       } else if (outcome.kind === "owner_uncertain") {
         live.status = "owner_uncertain";
         live.error = outcome.message;
+        this.persistEntry(live);
       } else {
         live.status = "not_sent";
         live.error = outcome.message;
+        this.ledger.remove(commandId);
       }
-      this.persistUncertain();
     } catch (err) {
       const live = this.find(key, commandId);
       if (!live || live.attemptSeq !== attemptSeq) return;
@@ -353,7 +358,11 @@ export class QueuePromoteStore {
       live.status = normalized.isUncertain ? "uncertain" : "rejected";
       live.error = normalized.message;
       live.restartRequired = normalized.isRestartRequired;
-      this.persistUncertain();
+      if (normalized.isUncertain) {
+        this.persistEntry(live);
+      } else {
+        this.ledger.remove(commandId);
+      }
       if (normalized.isConflict || normalized.isNotFound) {
         onRequestResync?.();
       }
@@ -373,13 +382,25 @@ export class QueuePromoteStore {
     } else {
       this.bySession[key] = next;
     }
-    this.persistUncertain();
+    this.ledger.remove(commandId);
   }
 
-  private hydrateFromStorage(): void {
-    const records = readQueuePromoteRecoveryRecords(this.storage);
+  private hydrateFromLedger(): void {
+    const records = this.ledger.getByKind("queue_promote");
     for (const rec of records) {
       const key = sessionAddressKey(rec.nodeId, rec.sessionId);
+      const status: QueuePromoteStatus =
+        rec.status === "owner_uncertain"
+          ? "owner_uncertain"
+          : rec.status === "awaiting_sync"
+            ? "awaiting_sync"
+            : "uncertain";
+      const error =
+        status === "owner_uncertain"
+          ? "После перезагрузки остался неизвестный исход перевода очереди на стороне владельца. Автоматический повтор не выполняется — сверьте журнал."
+          : status === "awaiting_sync"
+            ? INPUT_RECEIPT_AWAITING_SYNC_NOTE
+            : "После перезагрузки остался неподтверждённый перевод записи очереди в уточнение. Сверьте историю или повторите тем же ключом.";
       const entry: PendingQueuePromote = {
         commandId: rec.commandId,
         nodeId: rec.nodeId,
@@ -388,10 +409,9 @@ export class QueuePromoteStore {
         msgId: rec.msgId,
         version: rec.msgVersion,
         text: null,
-        status: "uncertain",
-        error:
-          "После перезагрузки остался неподтверждённый перевод записи очереди в уточнение. Сверьте историю или повторите тем же ключом.",
-        deliveryAttemptId: null,
+        status,
+        error,
+        deliveryAttemptId: rec.deliveryAttemptId ?? null,
         fromStorage: true,
         reconciling: false,
         restartRequired: false,
@@ -406,23 +426,28 @@ export class QueuePromoteStore {
     }
   }
 
-  private persistUncertain(): void {
-    const records: QueuePromoteRecoveryRecord[] = [];
-    for (const list of Object.values(this.bySession)) {
-      for (const p of list) {
-        if (p.status === "uncertain") {
-          records.push({
-            version: 1,
-            nodeId: p.nodeId,
-            sessionId: p.sessionId,
-            commandId: p.commandId,
-            expectedTurnId: p.expectedTurnId,
-            msgId: p.msgId,
-            msgVersion: p.version,
-          });
-        }
-      }
-    }
-    writeQueuePromoteRecoveryRecords(this.storage, records);
+  private persistEntry(entry: PendingQueuePromote): void {
+    const status: SessionCommandRecoveryStatus =
+      entry.status === "submitting"
+        ? "pending"
+        : entry.status === "awaiting_sync"
+          ? "awaiting_sync"
+          : entry.status === "owner_uncertain"
+            ? "owner_uncertain"
+            : "uncertain";
+    this.ledger.upsert({
+      version: 1,
+      kind: "queue_promote",
+      nodeId: entry.nodeId,
+      sessionId: entry.sessionId,
+      commandId: entry.commandId,
+      expectedTurnId: entry.expectedTurnId,
+      msgId: entry.msgId,
+      msgVersion: entry.version,
+      status,
+      ...(entry.deliveryAttemptId
+        ? { deliveryAttemptId: entry.deliveryAttemptId }
+        : {}),
+    });
   }
 }

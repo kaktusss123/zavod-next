@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import App from "../../App.svelte";
 import type { QueuedMessage, Session, StreamEvent } from "../../gen/client.js";
 import { ApiError, type ZavodApi } from "../../lib/api.js";
-import { QUEUE_PROMOTE_RECOVERY_STORAGE_KEY } from "../../lib/queuePromoteStorage.js";
+import { SESSION_COMMAND_RECOVERY_STORAGE_KEY } from "../../lib/sessionCommandRecoveryStorage.js";
 import type { AppStores } from "../../stores/app.svelte.js";
 import { LayoutStore } from "../../stores/layout.svelte.js";
 import StreamFeed from "../feed/StreamFeed.svelte";
@@ -703,7 +703,7 @@ describe("Feed-integrated queue, guarded versioned edits/deletes, atomic promote
     });
 
     // Storage contains ONLY non-private identifiers, NEVER user text
-    const rawStored = promoteStorage.data.get(QUEUE_PROMOTE_RECOVERY_STORAGE_KEY)!;
+    const rawStored = promoteStorage.data.get(SESSION_COMMAND_RECOVERY_STORAGE_KEY)!;
     expect(rawStored).toContain(firstKey);
     expect(rawStored).not.toContain("Secret promote prompt");
 

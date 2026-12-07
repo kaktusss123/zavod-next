@@ -26,28 +26,40 @@
       | "closed_unaccepted";
   }
 
+  export interface RecoveredDialogNoticeItem {
+    readonly requestId: string;
+    readonly dialog: Dialog | null;
+    readonly operation: Extract<DialogOperation, { readonly kind: "recovered_uncertain" }>;
+  }
+
   interface Props {
     nodeId: string;
     sessionId: string;
     notices: readonly QuestionNoticeItem[];
+    recoveredNotices?: readonly RecoveredDialogNoticeItem[];
     dialogStore: DialogStore;
     composer: ComposerStore;
     canWrite: boolean;
+    resyncing?: boolean;
     clarificationMode: InputMode;
     clarificationExpectedTurnId?: string;
     isPhone?: boolean;
+    onReconcileSession?: () => void;
   }
 
   let {
     nodeId,
     sessionId,
     notices,
+    recoveredNotices = [],
     dialogStore,
     composer,
     canWrite,
+    resyncing = false,
     clarificationMode,
     clarificationExpectedTurnId,
     isPhone = false,
+    onReconcileSession,
   }: Props = $props();
 
   let copiedByKey = $state<Record<string, "copied" | "error">>({});
@@ -131,9 +143,67 @@
   }
 </script>
 
-{#if notices.length > 0}
+{#if notices.length > 0 || recoveredNotices.length > 0}
   <div class="zavod-column-track pt-1.5">
     <div class="zavod-column-shell space-y-1.5">
+      {#each recoveredNotices as item (makeDialogKey(nodeId, sessionId, item.requestId))}
+        {@const prompt = item.dialog ? extractDialogPrompt(item.dialog) : item.requestId}
+        <div
+          role="alert"
+          data-testid="question-recovered-uncertain"
+          data-dialog-id={item.requestId}
+          data-command-id={item.operation.commandId}
+          class="space-y-1.5 rounded-xl border border-status-uncertain/40 bg-status-uncertain-soft px-3 py-2 text-xs text-status-uncertain"
+        >
+          <div class="flex flex-wrap items-start justify-between gap-2">
+            <div class="flex min-w-0 flex-1 items-start gap-2">
+              <Icon name="triangle-alert" size={14} class="mt-0.5 shrink-0" />
+              <div class="min-w-0 space-y-0.5">
+                <p class="font-medium break-words [overflow-wrap:anywhere]">
+                  Ответ на «{prompt}» требует сверки после перезагрузки
+                </p>
+                <p class="text-[11px] text-text-primary break-words [overflow-wrap:anywhere]">
+                  {item.operation.serverStateNote ?? item.operation.message}
+                </p>
+                <p class="text-[11px] opacity-90">
+                  Автоматический повтор не выполняется. Отказ от проверки снимет защиту — повторный ответ может создать дубль.
+                </p>
+              </div>
+            </div>
+
+            <div class="flex shrink-0 flex-wrap items-center gap-1.5">
+              {#if onReconcileSession}
+                <Button
+                  variant="warning"
+                  size="xs"
+                  data-testid="question-recovered-reconcile-btn"
+                  class={touchBtnClass}
+                  disabled={resyncing}
+                  onclick={onReconcileSession}
+                >
+                  <Icon name="refresh-cw" size={12} class={resyncing ? "motion-safe:animate-spin" : ""} />
+                  Сверить
+                </Button>
+              {/if}
+              <Button
+                variant="ghost"
+                size="xs"
+                data-testid="question-recovered-dismiss-btn"
+                class={touchBtnClass}
+                onclick={() =>
+                  dialogStore.dismissRecoveredOperation(
+                    nodeId,
+                    sessionId,
+                    item.requestId,
+                  )}
+              >
+                Отказаться от проверки
+              </Button>
+            </div>
+          </div>
+        </div>
+      {/each}
+
       {#each notices as item (makeDialogKey(nodeId, sessionId, item.dialog.requestId))}
         {@const reqId = item.dialog.requestId}
         {@const itemKey = makeDialogKey(nodeId, sessionId, reqId)}

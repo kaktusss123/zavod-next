@@ -265,6 +265,19 @@
       ? composer.getDraft(nodeId, session.id)
       : defaultSessionDraft(),
   );
+  const recoveredInputs = $derived(
+    mode === "session" && nodeId && session
+      ? composer.getRecoveredInputs(nodeId, session.id)
+      : [],
+  );
+  const hasBlockingRecoveredInputs = $derived(
+    mode === "session" && nodeId && session
+      ? composer.hasBlockingRecoveredInputs(nodeId, session.id)
+      : false,
+  );
+  const recoveryStorageWarning = $derived(
+    composer.ledger?.activeWarning ?? null,
+  );
   const acceptedAttachments = $derived(
     mode === "session" ? getAcceptedAttachments(sessionDraft.uploads) : [],
   );
@@ -331,6 +344,7 @@
           hasInput: hasSessionInput,
           nodeSupportsDedup: sessionNodeSupportsDedup,
           hasWorkspaceHandler: Boolean(onOpenWorkspace),
+          hasBlockingRecoveredInputs,
         }),
   );
 
@@ -751,6 +765,8 @@
       <SessionSubmissionAlerts
         {sessionDraft}
         {pending}
+        {recoveredInputs}
+        storageWarning={recoveryStorageWarning}
         {draftDiffersFromPending}
         {canWriteSession}
         {sessionWriteDisabledReason}
@@ -772,7 +788,21 @@
         activeParams={modeView.params}
         onDismissStopError={() => sessionStore.dismissStopError()}
         onReconcileStop={() => sessionStore.reconcileStop()}
-        onReconcileSession={() => sessionStore.resubscribe(true)}
+        onReconcileSession={() =>
+          void composer.reconcilePendingSubmission(nodeId, session.id, {
+            node: sessionNode,
+            onRequestResync: () =>
+              sessionStore.resubscribeAddress(nodeId, session.id, true),
+          })}
+        onReconcileRecovered={(commandId) =>
+          void composer.reconcileRecoveredInput(nodeId, session.id, commandId, {
+            node: sessionNode,
+            onRequestResync: () =>
+              sessionStore.resubscribeAddress(nodeId, session.id, true),
+          })}
+        onDismissRecovered={(commandId) =>
+          composer.dismissRecoveredInput(nodeId, session.id, commandId)}
+        onDismissStorageWarning={() => composer.ledger?.dismissWarnings()}
         onRestartProcess={() => void sessionStore.restart()}
         onStop={() => void actionRunner.stop(getActionContext())}
         onQueueOnce={() => void actionRunner.execute("queue", getActionContext())}

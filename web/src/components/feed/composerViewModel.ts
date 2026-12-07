@@ -166,6 +166,7 @@ export function buildSessionComposerView(
     readonly hasInput: boolean;
     readonly nodeSupportsDedup: boolean;
     readonly hasWorkspaceHandler: boolean;
+    readonly hasBlockingRecoveredInputs?: boolean;
   },
 ): ComposerModeView {
   const effectiveWriteDisabledReason = session
@@ -195,6 +196,9 @@ export function buildSessionComposerView(
     baseSubmitBlocker = sessionDraft.ownerUncertain
       ? "Сначала проверьте или скройте предупреждение о прошлой отправке"
       : "Сначала повторите или скройте прошлую отправку";
+  } else if (opts.hasBlockingRecoveredInputs) {
+    baseSubmitBlocker =
+      "Сначала сверьте или скройте предупреждение о прошлой команде";
   } else {
     const uploadBlocker = getIncompleteUploadsBlocker(
       sessionDraft.uploads,

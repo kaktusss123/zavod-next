@@ -14,6 +14,7 @@ import {
   isUserInputSecretBlocked,
   type UserInputDraftValue,
 } from "./dialogs.js";
+import type { SessionCommandRecoveryStatus } from "./sessionCommandRecoveryStorage.js";
 
 export interface DialogEditDraft {
   readonly answer?: Record<string, unknown>;
@@ -51,6 +52,17 @@ export type DialogOperation =
       readonly attempt: FrozenDialogAttempt;
       readonly message: string;
       readonly code: ApiErrorCode;
+      readonly serverStateNote?: string;
+    }
+  | {
+      readonly kind: "recovered_uncertain";
+      readonly commandId: string;
+      readonly nodeId: string;
+      readonly sessionId: string;
+      readonly requestId: string;
+      readonly deliveryAttemptId?: string;
+      readonly persistedStatus: SessionCommandRecoveryStatus;
+      readonly message: string;
       readonly serverStateNote?: string;
     }
   | {
@@ -92,6 +104,24 @@ const NETWORK_UNCERTAIN_CLOSED_NOTE =
   "На сервере вопрос уже закрыт. Сверьте тем же ключом, чтобы проверить, принят ли ваш ответ.";
 const NETWORK_UNCERTAIN_MISSING_NOTE =
   "Вопрос больше не найден в сессии. Сверьте тем же ключом, чтобы проверить, принят ли ваш ответ.";
+const RECOVERED_DIALOG_MISSING_NOTE =
+  "Вопрос больше не найден в сессии. Сверьте историю перед новым действием.";
+const RECOVERED_DIALOG_ANSWERING_NOTE =
+  "Ответ передаётся исполнителю — ждём подтверждения в истории.";
+const RECOVERED_DIALOG_LEGACY_FAILED_NOTE =
+  "Доставка ответа завершилась сбоем, но идентификатор команды не подтверждён — сверьте историю перед повтором.";
+
+export function buildRecoveredDialogMessage(
+  status: SessionCommandRecoveryStatus,
+): string {
+  if (status === "awaiting_sync") {
+    return "После перезагрузки ждём подтверждения ответа на вопрос в истории сессии. Текст ответа не сохранялся на диск.";
+  }
+  if (status === "owner_uncertain") {
+    return "После перезагрузки остался неизвестный исход ответа на вопрос на стороне владельца. Автоматический повтор не выполняется — сверьте историю.";
+  }
+  return "После перезагрузки остался неподтверждённый ответ на вопрос. Текст ответа не сохранялся на диск — сверьте историю перед повторным ответом.";
+}
 
 export function makeDialogKey(
   nodeId: string,
@@ -110,6 +140,7 @@ export function isDialogOperationInFlightOrSettled(
     op.kind === "dispatching" ||
     op.kind === "accepted" ||
     op.kind === "network_uncertain" ||
+    op.kind === "recovered_uncertain" ||
     op.kind === "owner_uncertain"
   );
 }
@@ -339,6 +370,27 @@ export function reconcileDialogWithServer(
       return NO_CHANGE;
     }
 
+    if (op?.kind === "recovered_uncertain") {
+      if (answeredCommandId && answeredCommandId !== op.commandId) {
+        return makeClosedTransition(OTHER_CLIENT_ANSWERED_REASON, null, isSecret);
+      }
+      const matchedOurs =
+        answeredCommandId === op.commandId ||
+        Boolean(
+          !answeredCommandId &&
+            op.deliveryAttemptId &&
+            evInfo?.latestState === "answered" &&
+            evInfo.latestDeliveryAttemptId === op.deliveryAttemptId,
+        );
+      if (matchedOurs) {
+        return { operation: null, clearEdit: true };
+      }
+      if (op.persistedStatus === "awaiting_sync") {
+        return { operation: null, clearEdit: true };
+      }
+      return makeClosedTransition(LEGACY_DISPATCH_ANSWERED_REASON, null, isSecret);
+    }
+
     if (op?.kind === "failed" || edit) {
       const unsent = isSecret ? null : extractUnsentText(dialog, edit);
       if (unsent) {
@@ -361,6 +413,10 @@ export function reconcileDialogWithServer(
       if (op.serverStateNote === reason) return NO_CHANGE;
       return { operation: { ...op, serverStateNote: reason } };
     }
+    if (op?.kind === "recovered_uncertain") {
+      if (op.serverStateNote === reason) return NO_CHANGE;
+      return { operation: { ...op, serverStateNote: reason } };
+    }
     if (op && op.kind !== "closed") {
       const { secret, text } = preservedFromAttemptOrEdit(
         dialog,
@@ -380,16 +436,59 @@ export function reconcileDialogWithServer(
     return NO_CHANGE;
   }
 
+  if (dialog.state === "answering" && op?.kind === "recovered_uncertain") {
+    const matchesOurs =
+      evInfo?.latestState === "answering" &&
+      evInfo.latestCommandId === op.commandId;
+    if (matchesOurs && op.serverStateNote !== RECOVERED_DIALOG_ANSWERING_NOTE) {
+      return {
+        operation: { ...op, serverStateNote: RECOVERED_DIALOG_ANSWERING_NOTE },
+      };
+    }
+    return NO_CHANGE;
+  }
+
+  if (dialog.state === "failed" && op?.kind === "recovered_uncertain") {
+    const matchesOurFailure =
+      evInfo?.latestState === "failed" &&
+      evInfo.latestCommandId === op.commandId;
+    if (matchesOurFailure) {
+      return {
+        operation: {
+          kind: "failed",
+          message: DELIVERY_FAILED_MESSAGE,
+          code: null,
+        },
+      };
+    }
+    // Never let a historical failure of an older command hide or alter a newer attempt.
+    if (evInfo?.latestCommandId && evInfo.latestCommandId !== op.commandId) {
+      return NO_CHANGE;
+    }
+    if (op.serverStateNote !== RECOVERED_DIALOG_LEGACY_FAILED_NOTE) {
+      return {
+        operation: {
+          ...op,
+          serverStateNote: RECOVERED_DIALOG_LEGACY_FAILED_NOTE,
+        },
+      };
+    }
+    return NO_CHANGE;
+  }
+
   if (dialog.state === "failed" && op && "attempt" in op) {
+    const matchesOtherCommand =
+      evInfo?.latestCommandId !== undefined &&
+      evInfo.latestCommandId !== op.attempt.commandId;
     const matchesOurFailure =
       evInfo?.latestState === "failed" &&
       evInfo.latestCommandId === op.attempt.commandId;
     const matchesLegacyDispatchFailure =
-      op.kind === "dispatching" &&
-      (evInfo?.latestCommandId === undefined ||
-        evInfo.latestCommandId === op.attempt.commandId);
+      op.kind === "dispatching" && !matchesOtherCommand;
     const failedInFreshSnapshot =
-      isFreshSnapshot && (op.kind === "accepted" || op.kind === "dispatching");
+      isFreshSnapshot &&
+      (op.kind === "accepted" || op.kind === "dispatching") &&
+      !matchesOtherCommand;
 
     if (
       matchesOurFailure ||
@@ -430,6 +529,13 @@ export function reconcileMissingDialog(
       }
       return {
         operation: { ...op, serverStateNote: NETWORK_UNCERTAIN_MISSING_NOTE },
+      };
+    case "recovered_uncertain":
+      if (op.serverStateNote === RECOVERED_DIALOG_MISSING_NOTE) {
+        return NO_CHANGE;
+      }
+      return {
+        operation: { ...op, serverStateNote: RECOVERED_DIALOG_MISSING_NOTE },
       };
     default:
       return NO_CHANGE;

@@ -7,12 +7,17 @@ import {
   isRestartRequiredError,
 } from "../queuePresentation.js";
 import {
-  parseQueuePromoteRecoveryRecords,
-  QUEUE_PROMOTE_RECOVERY_STORAGE_KEY,
-  readQueuePromoteRecoveryRecords,
-  writeQueuePromoteRecoveryRecords,
-  type QueuePromoteRecoveryRecord,
+  isQueuePromoteRecoveryRecord,
+  isValidQueuePromoteVersion,
+  validateQueuePromoteFields,
 } from "../queuePromoteStorage.js";
+import {
+  parseSessionCommandRecoveryRecords,
+  readSessionCommandRecoveryRecords,
+  SESSION_COMMAND_RECOVERY_STORAGE_KEY,
+  writeSessionCommandRecoveryRecords,
+  type QueuePromoteCommandRecoveryRecord,
+} from "../sessionCommandRecoveryStorage.js";
 import type { XRayTurn } from "../xray.js";
 
 function makeMemoryStorage() {
@@ -49,43 +54,68 @@ describe("queuePromoteStorage non-private persistence", () => {
     const storage = makeMemoryStorage();
     const recordWithSecret = {
       version: 1 as const,
+      kind: "queue_promote" as const,
       nodeId: "node-local",
       sessionId: "sess-1",
       commandId: "cmd-steer-1",
+      status: "uncertain" as const,
       expectedTurnId: "turn-7",
       msgId: "q-1",
       msgVersion: 3,
       text: "PRIVATE USER PROMPT",
       attachments: [{ name: "secret.pdf" }],
-    } as unknown as QueuePromoteRecoveryRecord;
+    } as unknown as QueuePromoteCommandRecoveryRecord;
 
-    expect(writeQueuePromoteRecoveryRecords(storage, [recordWithSecret])).toBe(true);
-    const raw = storage.data.get(QUEUE_PROMOTE_RECOVERY_STORAGE_KEY)!;
+    expect(
+      writeSessionCommandRecoveryRecords(storage, [recordWithSecret]).ok,
+    ).toBe(true);
+    const raw = storage.data.get(SESSION_COMMAND_RECOVERY_STORAGE_KEY)!;
     expect(raw).not.toContain("PRIVATE USER PROMPT");
     expect(raw).not.toContain("secret.pdf");
 
-    expect(readQueuePromoteRecoveryRecords(storage)).toEqual([
-      {
-        version: 1,
-        nodeId: "node-local",
-        sessionId: "sess-1",
-        commandId: "cmd-steer-1",
-        expectedTurnId: "turn-7",
-        msgId: "q-1",
-        msgVersion: 3,
-      },
-    ]);
+    const read = readSessionCommandRecoveryRecords(storage);
+    expect(read.kind).toBe("ok");
+    if (read.kind === "ok") {
+      expect(read.records).toHaveLength(1);
+      expect(isQueuePromoteRecoveryRecord(read.records[0])).toBe(true);
+      expect(read.records).toEqual([
+        {
+          version: 1,
+          kind: "queue_promote",
+          nodeId: "node-local",
+          sessionId: "sess-1",
+          commandId: "cmd-steer-1",
+          status: "uncertain",
+          expectedTurnId: "turn-7",
+          msgId: "q-1",
+          msgVersion: 3,
+        },
+      ]);
+    }
   });
 
   it("rejects unsafe entity IDs, invalid versions, and clears corrupted storage", () => {
+    expect(isValidQueuePromoteVersion(0)).toBe(false);
+    expect(isValidQueuePromoteVersion(1.5)).toBe(false);
+    expect(isValidQueuePromoteVersion(2)).toBe(true);
     expect(
-      parseQueuePromoteRecoveryRecords(
+      validateQueuePromoteFields({
+        expectedTurnId: "../evil",
+        msgId: "q-1",
+        msgVersion: 1,
+      }),
+    ).toBeNull();
+
+    expect(
+      parseSessionCommandRecoveryRecords(
         JSON.stringify([
           {
             version: 1,
+            kind: "queue_promote",
             nodeId: "../evil",
             sessionId: "sess-1",
             commandId: "cmd-1",
+            status: "uncertain",
             expectedTurnId: "turn-1",
             msgId: "q-1",
             msgVersion: 1,
@@ -95,13 +125,15 @@ describe("queuePromoteStorage non-private persistence", () => {
     ).toBeNull();
 
     expect(
-      parseQueuePromoteRecoveryRecords(
+      parseSessionCommandRecoveryRecords(
         JSON.stringify([
           {
             version: 1,
+            kind: "queue_promote",
             nodeId: "node-1",
             sessionId: "sess-1",
             commandId: "cmd-1",
+            status: "uncertain",
             expectedTurnId: "turn-1",
             msgId: "q-1",
             msgVersion: 0,
@@ -111,9 +143,12 @@ describe("queuePromoteStorage non-private persistence", () => {
     ).toBeNull();
 
     const storage = makeMemoryStorage();
-    storage.setItem(QUEUE_PROMOTE_RECOVERY_STORAGE_KEY, "{not-valid-json");
-    expect(readQueuePromoteRecoveryRecords(storage)).toEqual([]);
-    expect(storage.data.has(QUEUE_PROMOTE_RECOVERY_STORAGE_KEY)).toBe(false);
+    storage.setItem(SESSION_COMMAND_RECOVERY_STORAGE_KEY, "{not-valid-json");
+    expect(readSessionCommandRecoveryRecords(storage)).toEqual({
+      kind: "corrupted",
+      cleared: true,
+    });
+    expect(storage.data.has(SESSION_COMMAND_RECOVERY_STORAGE_KEY)).toBe(false);
   });
 });
 

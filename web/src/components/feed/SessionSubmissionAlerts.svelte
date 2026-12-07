@@ -6,7 +6,11 @@
     type ParamEditIssue,
     type SessionParamEntry,
   } from "../../lib/composerSessionParams.svelte.js";
-  import type { PendingSubmission, SessionDraft } from "../../stores/composer.svelte.js";
+  import type {
+    PendingSubmission,
+    RecoveredInputCommand,
+    SessionDraft,
+  } from "../../stores/composer.svelte.js";
   import type { StopPhase } from "../../stores/session.svelte.js";
   import Button from "../ui/Button.svelte";
   import Icon from "../ui/Icon.svelte";
@@ -16,6 +20,8 @@
   interface Props {
     sessionDraft: SessionDraft;
     pending: PendingSubmission | null;
+    recoveredInputs?: readonly RecoveredInputCommand[];
+    storageWarning?: string | null;
     draftDiffersFromPending: boolean;
     canWriteSession: boolean;
     sessionWriteDisabledReason: string | null;
@@ -41,6 +47,9 @@
     onDismissStopError?: () => void;
     onReconcileStop?: () => void;
     onReconcileSession?: () => void;
+    onReconcileRecovered?: (commandId: string) => void;
+    onDismissRecovered?: (commandId: string) => void;
+    onDismissStorageWarning?: () => void;
     onRestartProcess?: () => void;
     onStop?: () => void;
     onQueueOnce?: () => void;
@@ -53,6 +62,8 @@
   let {
     sessionDraft,
     pending,
+    recoveredInputs = [],
+    storageWarning = null,
     draftDiffersFromPending,
     canWriteSession,
     sessionWriteDisabledReason,
@@ -75,6 +86,9 @@
     onDismissStopError,
     onReconcileStop,
     onReconcileSession,
+    onReconcileRecovered,
+    onDismissRecovered,
+    onDismissStorageWarning,
     onRestartProcess,
     onStop,
     onQueueOnce,
@@ -272,6 +286,91 @@
   </div>
 {/if}
 
+{#if storageWarning}
+  <div
+    role="alert"
+    data-testid="command-recovery-storage-warning"
+    class="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-status-warning/35 bg-status-warning-soft px-3 py-2 text-xs text-status-warning"
+  >
+    <div class="flex min-w-0 flex-1 items-start gap-2">
+      <Icon name="triangle-alert" size={14} class="mt-0.5 shrink-0" />
+      <span class="min-w-0 break-words [overflow-wrap:anywhere]">{storageWarning}</span>
+    </div>
+    {#if onDismissStorageWarning}
+      <Button
+        variant="ghost"
+        size="xs"
+        data-testid="command-recovery-storage-warning-dismiss"
+        class={touchActionClass}
+        onclick={onDismissStorageWarning}
+      >
+        Скрыть
+      </Button>
+    {/if}
+  </div>
+{/if}
+
+{#each recoveredInputs as rec (rec.commandId)}
+  <div
+    role={rec.status === "awaiting_sync" ? "status" : "alert"}
+    data-testid="recovered-input-alert"
+    data-command-id={rec.commandId}
+    data-recovery-status={rec.status}
+    data-recovery-mode={rec.mode}
+    class="flex flex-wrap items-start justify-between gap-2 rounded-xl border px-3 py-2 text-xs {rec.status ===
+    'not_sent'
+      ? 'border-status-danger/35 bg-status-danger-soft text-status-danger'
+      : rec.status === 'awaiting_sync'
+        ? 'border-border-default bg-bg-surface text-text-secondary'
+        : 'border-status-uncertain/40 bg-status-uncertain-soft text-status-uncertain'}"
+  >
+    <div class="min-w-0 flex-1 space-y-1">
+      <div class="flex items-start gap-2">
+        {#if rec.status === "awaiting_sync" || rec.reconciling}
+          <Icon name="loader-circle" size={14} class="mt-0.5 shrink-0 motion-safe:animate-spin" />
+        {:else}
+          <Icon name="triangle-alert" size={14} class="mt-0.5 shrink-0" />
+        {/if}
+        <span class="min-w-0 break-words [overflow-wrap:anywhere]">
+          <strong class="font-medium">{MODE_LABELS[rec.mode]}:</strong> {rec.message}
+        </span>
+      </div>
+      {#if rec.status !== "not_sent"}
+        <p class="pl-5 text-[11px] opacity-90">
+          Автоматический повтор не выполняется. Отказ от проверки не отменяет прошлую команду — новая отправка может создать дубль.
+        </p>
+      {/if}
+    </div>
+    <div class="flex shrink-0 flex-wrap items-center gap-1.5">
+      {#if rec.status !== "not_sent" && onReconcileRecovered}
+        <Button
+          variant="warning"
+          size="xs"
+          data-testid="recovered-input-reconcile-btn"
+          class={touchActionClass}
+          disabled={rec.reconciling || resyncing}
+          onclick={() => onReconcileRecovered(rec.commandId)}
+        >
+          <Icon name="refresh-cw" size={12} class={rec.reconciling || resyncing ? "motion-safe:animate-spin" : ""} />
+          Сверить
+        </Button>
+      {/if}
+      {#if onDismissRecovered}
+        <Button
+          variant="ghost"
+          size="xs"
+          data-testid="recovered-input-dismiss-btn"
+          class={touchActionClass}
+          disabled={rec.reconciling}
+          onclick={() => onDismissRecovered(rec.commandId)}
+        >
+          {rec.status === "not_sent" ? "Скрыть" : "Отказаться от проверки"}
+        </Button>
+      {/if}
+    </div>
+  </div>
+{/each}
+
 {#if sessionDraft.error || (pending && sessionDraft.outcomeUncertain)}
   <div
     role="alert"
@@ -305,14 +404,14 @@
 
       {#if sessionDraft.ownerUncertain && pending}
         <p class="pl-5 text-[11px] opacity-90">
-          Автоматический повтор не выполняется. Сверьте журнал перед новой отправкой.
+          Автоматический повтор не выполняется. Сверьте журнал перед новой отправкой — скрытие предупреждения не исключает риск дубля.
         </p>
       {:else if sessionDraft.outcomeUncertain && pending}
         <p class="pl-5 text-[11px] opacity-90">
           {#if draftDiffersFromPending}
-            Повторите прошлую отправку с тем же ключом или скройте её. Ваш новый черновик сохранится.
+            Сверьте историю, повторите прошлую отправку с тем же ключом или скройте её (риск дубля при новой отправке). Ваш новый черновик сохранится.
           {:else}
-            Повторите с тем же ключом, чтобы избежать дубля, или скройте предупреждение.
+            Сверьте историю или повторите с тем же ключом, чтобы избежать дубля. Скрытие не отменяет прошлую команду.
           {/if}
         </p>
       {/if}
@@ -347,38 +446,54 @@
           <Button
             variant="warning"
             size="xs"
+            data-testid="pending-input-reconcile-btn"
             class={touchActionClass}
-            disabled={resyncing}
+            disabled={resyncing || sessionDraft.reconcilingPending}
             onclick={onReconcileSession}
           >
-            <Icon name="refresh-cw" size={12} class={resyncing ? "motion-safe:animate-spin" : ""} />
+            <Icon name="refresh-cw" size={12} class={resyncing || sessionDraft.reconcilingPending ? "motion-safe:animate-spin" : ""} />
             Сверить
           </Button>
         {/if}
       {:else if pending}
-        <Tooltip
-          disabled={canWriteSession && !sessionDraft.submitting}
-          text={sessionWriteDisabledReason ?? "Выполняется отправка…"}
-          placement="top"
-        >
+        {#if sessionDraft.outcomeUncertain && onReconcileSession}
           <Button
             variant="warning"
             size="xs"
-            data-testid="retry-same-id-btn"
+            data-testid="pending-input-reconcile-btn"
             class={touchActionClass}
-            disabled={!canWriteSession || sessionDraft.submitting}
-            onclick={onRetryInput}
+            disabled={resyncing || sessionDraft.reconcilingPending || sessionDraft.submitting}
+            onclick={onReconcileSession}
           >
-            <Icon name="rotate-ccw" size={12} />
-            Повторить (тот же ключ)
+            <Icon name="refresh-cw" size={12} class={resyncing || sessionDraft.reconcilingPending ? "motion-safe:animate-spin" : ""} />
+            Сверить
           </Button>
-        </Tooltip>
+        {/if}
+        {#if !sessionDraft.awaitingSync}
+          <Tooltip
+            disabled={canWriteSession && !sessionDraft.submitting && !sessionDraft.reconcilingPending}
+            text={sessionWriteDisabledReason ?? "Выполняется отправка…"}
+            placement="top"
+          >
+            <Button
+              variant="warning"
+              size="xs"
+              data-testid="retry-same-id-btn"
+              class={touchActionClass}
+              disabled={!canWriteSession || sessionDraft.submitting || sessionDraft.reconcilingPending}
+              onclick={onRetryInput}
+            >
+              <Icon name="rotate-ccw" size={12} />
+              Повторить (тот же ключ)
+            </Button>
+          </Tooltip>
+        {/if}
       {/if}
       <Button
         variant="ghost"
         size="xs"
         class={touchActionClass}
-        disabled={sessionDraft.submitting}
+        disabled={sessionDraft.submitting || sessionDraft.reconcilingPending}
         onclick={onDiscardPending}
       >
         Скрыть

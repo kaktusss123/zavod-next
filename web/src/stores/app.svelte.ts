@@ -1,5 +1,6 @@
 import { createZavodApi, type ZavodApi } from "../lib/api.js";
 import type { KeyValueStorage } from "../lib/firstSendRecoveryStorage.js";
+import { SessionCommandRecoveryLedger } from "../lib/sessionCommandRecoveryLedger.svelte.js";
 import { ArchiveStore } from "./archive.svelte.js";
 import { ComposerStore } from "./composer.svelte.js";
 import { DialogStore } from "./dialogs.svelte.js";
@@ -23,6 +24,7 @@ export interface AppStores {
   queue: QueueStore;
   dialogs: DialogStore;
   composer: ComposerStore;
+  commandRecovery: SessionCommandRecoveryLedger;
   firstSend: FirstSendStore;
   inspector: InspectorStore;
   archive: ArchiveStore;
@@ -36,6 +38,7 @@ export function createAppStores(options?: {
   api?: ZavodApi;
   wsOptions?: WSStoreOptions;
   firstSendStorage?: KeyValueStorage | null;
+  commandRecoveryStorage?: KeyValueStorage | null;
   queuePromoteStorage?: KeyValueStorage | null;
   preferencesStorage?: PreferencesStorage | null;
 }): AppStores {
@@ -47,14 +50,25 @@ export function createAppStores(options?: {
       ? { storage: options.preferencesStorage }
       : undefined,
   );
+  const commandRecoveryStorage =
+    options && "commandRecoveryStorage" in options
+      ? options.commandRecoveryStorage
+      : options && "queuePromoteStorage" in options
+        ? options.queuePromoteStorage
+        : undefined;
+  const commandRecovery = new SessionCommandRecoveryLedger(commandRecoveryStorage);
   const session = new SessionStore(ws, api, undefined, (nodeId, sessionId) => {
     clearRemovedSessions(nodeId, [sessionId], true);
   });
   const queue = new QueueStore(api, {
-    storage: options?.queuePromoteStorage,
+    ledger: commandRecovery,
   });
-  const dialogs = new DialogStore(api);
-  const composer = new ComposerStore(api);
+  const dialogs = new DialogStore(api, undefined, {
+    ledger: commandRecovery,
+  });
+  const composer = new ComposerStore(api, undefined, {
+    ledger: commandRecovery,
+  });
   const inspector = new InspectorStore(session, api);
   const shell = new ShellStore(ws, api, (nodeId, removedIds) => {
     clearRemovedSessions(nodeId, removedIds, false);
@@ -107,6 +121,7 @@ export function createAppStores(options?: {
     queue,
     dialogs,
     composer,
+    commandRecovery,
     firstSend,
     inspector,
     archive,

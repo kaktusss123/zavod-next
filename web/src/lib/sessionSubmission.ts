@@ -30,6 +30,8 @@ export interface PendingSubmission {
   readonly fromDraft: boolean;
   readonly dialogRequestId?: string;
   readonly requestSeq: number;
+  readonly draftEditSeq?: number;
+  readonly stopEpoch?: number;
 }
 
 export type SubmissionResponseOutcome =
@@ -55,6 +57,8 @@ export function freezePendingSubmission(params: {
   readonly fromDraft: boolean;
   readonly dialogRequestId?: string;
   readonly requestSeq: number;
+  readonly draftEditSeq?: number;
+  readonly stopEpoch?: number;
 }): PendingSubmission {
   const frozenAttachments = Object.freeze(
     params.attachments.map((att) => Object.freeze({ ...att })),
@@ -70,6 +74,10 @@ export function freezePendingSubmission(params: {
     fromDraft: params.fromDraft,
     ...(params.dialogRequestId ? { dialogRequestId: params.dialogRequestId } : {}),
     requestSeq: params.requestSeq,
+    ...(params.draftEditSeq !== undefined
+      ? { draftEditSeq: params.draftEditSeq }
+      : {}),
+    ...(params.stopEpoch !== undefined ? { stopEpoch: params.stopEpoch } : {}),
   });
 }
 
@@ -83,6 +91,37 @@ export function matchesSubmissionContent(
     pending.attachments.length === attachments.length &&
     pending.attachments.every((att, idx) => att.id === attachments[idx]?.id)
   );
+}
+
+/**
+ * Determines whether the draft can be safely cleared after a submission is
+ * confirmed. Any user edit after submit (even if it results in identical text)
+ * or a Stop request during submit preserves the draft.
+ */
+export function shouldClearDraftAfterConfirm(
+  submission: PendingSubmission,
+  latest: {
+    readonly text: string;
+    readonly draftEditSeq: number;
+    readonly stopEpoch: number;
+  },
+  acceptedAttachments: readonly AttachmentRef[],
+  hasIncompleteUploads: boolean,
+): boolean {
+  if (!submission.fromDraft || hasIncompleteUploads) return false;
+  if (
+    submission.stopEpoch !== undefined &&
+    latest.stopEpoch !== submission.stopEpoch
+  ) {
+    return false;
+  }
+  if (
+    submission.draftEditSeq !== undefined &&
+    latest.draftEditSeq !== submission.draftEditSeq
+  ) {
+    return false;
+  }
+  return matchesSubmissionContent(submission, latest.text, acceptedAttachments);
 }
 
 export function matchesPendingSubmission(

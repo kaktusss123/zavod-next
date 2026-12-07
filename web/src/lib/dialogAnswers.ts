@@ -40,6 +40,8 @@ export interface DialogEventEvidence {
   readonly latestState: DialogState;
   readonly latestCommandId?: string;
   readonly latestDeliveryAttemptId?: string;
+  readonly seenCommandIds: ReadonlySet<string>;
+  readonly seenDeliveryAttemptIds: ReadonlySet<string>;
   readonly latestSeq: number;
 }
 
@@ -174,7 +176,17 @@ export function indexDialogEvents(
   events: readonly StreamEvent[],
   sessionId: string,
 ): Record<string, DialogEventEvidence> {
-  const index: Record<string, DialogEventEvidence> = Object.create(null);
+  const index: Record<
+    string,
+    {
+      latestState: DialogState;
+      latestCommandId?: string;
+      latestDeliveryAttemptId?: string;
+      seenCommandIds: Set<string>;
+      seenDeliveryAttemptIds: Set<string>;
+      latestSeq: number;
+    }
+  > = Object.create(null);
   for (const ev of events) {
     if (ev.sessionId !== sessionId || ev.payload.kind !== "dialog") {
       continue;
@@ -183,12 +195,28 @@ export function indexDialogEvents(
     if (dialog.sessionId !== sessionId) {
       continue;
     }
+    const prev = index[dialog.requestId];
+    const seenCommandIds = prev ? prev.seenCommandIds : new Set<string>();
+    const seenDeliveryAttemptIds = prev
+      ? prev.seenDeliveryAttemptIds
+      : new Set<string>();
+    if (ev.payload.commandId) {
+      seenCommandIds.add(ev.payload.commandId);
+    }
+    if (ev.payload.deliveryAttemptId) {
+      seenDeliveryAttemptIds.add(ev.payload.deliveryAttemptId);
+    }
+    if (prev && ev.seq < prev.latestSeq) {
+      continue;
+    }
     index[dialog.requestId] = {
       latestState: dialog.state,
       ...(ev.payload.commandId ? { latestCommandId: ev.payload.commandId } : {}),
       ...(ev.payload.deliveryAttemptId
         ? { latestDeliveryAttemptId: ev.payload.deliveryAttemptId }
         : {}),
+      seenCommandIds,
+      seenDeliveryAttemptIds,
       latestSeq: ev.seq,
     };
   }

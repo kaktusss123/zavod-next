@@ -524,6 +524,7 @@
         paused,
         isFreshSnapshot,
       );
+      app.composer.reconcileWithSession(nodeId, sessionId, q, evs);
     });
   });
 
@@ -589,6 +590,9 @@
     const nodeId = app.session.activeNodeId;
     const sessionId = app.session.session?.id;
     if (!isSessionRoute || !nodeId || !sessionId) return false;
+    if (app.dialogs.hasVisibleOperations(nodeId, sessionId)) {
+      return true;
+    }
     if (
       app.session.openDialogs.some((d) => {
         if (isAddressedQuestionDialog(d)) return false;
@@ -878,9 +882,15 @@
           dialogStore={app.dialogs}
           nodeOnline={sessionWritable && !activeFirstSendLocked}
           writeDisabledReason={effectiveSessionWriteDisabledReason}
+          resyncing={app.session.resyncing}
           clarificationMode={dialogClarificationTarget.mode}
           clarificationExpectedTurnId={dialogClarificationTarget.expectedTurnId}
           isPhone={layout.isPhone}
+          onReconcileSession={() => {
+            if (app.session.activeNodeId && app.session.activeSessionId) {
+              app.session.resubscribe(true);
+            }
+          }}
         />
       </div>
     {/if}

@@ -257,11 +257,16 @@
             {#if p.status === "submitting"}
               Переводим запись очереди (v{p.version}) в уточнение активного хода…
             {:else if p.status === "awaiting_sync"}
-              Уточнение принято, ждём подтверждения в ленте…
+              {p.error ?? "Уточнение принято, ждём подтверждения в ленте…"}
             {:else}
               {p.error ?? "Не удалось перевести запись очереди в уточнение."}
             {/if}
           </p>
+          {#if p.status === "uncertain" || p.status === "owner_uncertain"}
+            <p class="text-[11px] opacity-90">
+              Скрытие не отменяет прошлую команду — новая попытка без сверки может создать дубль.
+            </p>
+          {/if}
           {#if p.text}
             <p
               data-testid="queue-promote-text"

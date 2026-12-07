@@ -1,17 +1,28 @@
-import {
-  type ApiErrorCode,
-  type ValidatedSubmitInputResponse,
-  type ZavodApi,
-} from "../lib/api.js";
+import type { NodeInfo, QueuedMessage, StreamEvent } from "../gen/client.js";
+import type { ValidatedSubmitInputResponse, ZavodApi } from "../lib/api.js";
+import { RecoveredInputController } from "../lib/composerCommandRecovery.svelte.js";
 import { SessionParamController } from "../lib/composerSessionParams.svelte.js";
 import {
-  classifySubmissionResponse,
+  defaultSessionDraft,
+  executeSessionSubmission,
+  IDLE_SUBMISSION_FIELDS,
+  reconcileLivePendingSubmission,
+  reconcilePendingDraftWithHistory,
+  type ComposerSubmissionHost,
+  type SessionDraft,
+} from "../lib/composerSubmissionActions.js";
+import type { KeyValueStorage } from "../lib/firstSendRecoveryStorage.js";
+import {
+  indexSessionHistoryCommands,
+  type RecoveredInputCommand,
+} from "../lib/sessionCommandReconciliation.js";
+import { SessionCommandRecoveryLedger } from "../lib/sessionCommandRecoveryLedger.svelte.js";
+import { sessionAddressKey } from "../lib/sessionList.js";
+import {
   CONTINUE_MESSAGE_TEXT,
-  dispatchSessionSubmission,
   freezePendingSubmission,
   matchesPendingSubmission,
   matchesSubmissionContent,
-  normalizeSubmissionError,
   type InputMode,
   type PendingSubmission,
 } from "../lib/sessionSubmission.js";
@@ -25,55 +36,53 @@ import {
 } from "../lib/sessionUploads.js";
 import { uuidv7 } from "../lib/uuidv7.js";
 
-export { matchesSubmissionContent, type InputMode, type PendingSubmission };
+export {
+  defaultSessionDraft,
+  matchesSubmissionContent,
+  type InputMode,
+  type PendingSubmission,
+  type SessionDraft,
+};
+export type { RecoveredInputCommand };
 export type { SessionUploadItem, SessionUploadStatus } from "../lib/sessionUploads.js";
-
-export interface SessionDraft {
-  text: string;
-  uploads: SessionUploadItem[];
-  pendingSubmission: PendingSubmission | null;
-  submitting: boolean;
-  error: string | null;
-  errorCode: ApiErrorCode | null;
-  outcomeUncertain: boolean;
-  ownerUncertain: boolean;
-  notSent: boolean;
-  restartRequired: boolean;
-  stopEpoch: number;
-}
-
-function makeSessionKey(nodeId: string, sessionId: string): string {
-  return `${nodeId}\u0000${sessionId}`;
-}
-
-export function defaultSessionDraft(): SessionDraft {
-  return {
-    text: "",
-    uploads: [],
-    pendingSubmission: null,
-    submitting: false,
-    error: null,
-    errorCode: null,
-    outcomeUncertain: false,
-    ownerUncertain: false,
-    notSent: false,
-    restartRequired: false,
-    stopEpoch: 0,
-  };
-}
 
 export class ComposerStore {
   sessionDrafts = $state<Record<string, SessionDraft>>({});
   readonly sessionParams = new SessionParamController();
+  readonly ledger: SessionCommandRecoveryLedger | null;
 
+  private readonly recovered: RecoveredInputController;
   private readonly api: ZavodApi;
   private readonly generateId: () => string;
   private readonly sessionGenerations: Record<string, number> = Object.create(null);
+  private readonly submissionHost: ComposerSubmissionHost;
   private requestSeq = 0;
 
-  constructor(api: ZavodApi, generateId: () => string = uuidv7) {
+  constructor(
+    api: ZavodApi,
+    generateId: () => string = uuidv7,
+    options?: {
+      readonly ledger?: SessionCommandRecoveryLedger;
+      readonly storage?: KeyValueStorage | null;
+    },
+  ) {
     this.api = api;
     this.generateId = generateId;
+    this.ledger =
+      options?.ledger ??
+      (options && "storage" in options
+        ? new SessionCommandRecoveryLedger(options.storage)
+        : null);
+    this.recovered = new RecoveredInputController(api, this.ledger);
+    this.submissionHost = {
+      api: this.api,
+      ledger: this.ledger,
+      readDraft: (key) => this.sessionDrafts[key],
+      writeDraft: (key, next) => {
+        this.sessionDrafts[key] = next;
+      },
+      getGeneration: (key) => this.getSessionGeneration(key),
+    };
   }
 
   private getSessionGeneration(key: string): number {
@@ -85,16 +94,27 @@ export class ComposerStore {
   }
 
   getDraft(nodeId: string, sessionId: string): SessionDraft {
-    const key = makeSessionKey(nodeId, sessionId);
-    return this.sessionDrafts[key] ?? defaultSessionDraft();
+    return this.sessionDrafts[sessionAddressKey(nodeId, sessionId)] ?? defaultSessionDraft();
+  }
+
+  getRecoveredInputs(
+    nodeId: string,
+    sessionId: string,
+  ): readonly RecoveredInputCommand[] {
+    return this.recovered.getList(nodeId, sessionId);
+  }
+
+  hasBlockingRecoveredInputs(nodeId: string, sessionId: string): boolean {
+    return this.recovered.hasBlocking(nodeId, sessionId);
   }
 
   setDraftText(nodeId: string, sessionId: string, text: string): void {
-    const key = makeSessionKey(nodeId, sessionId);
+    const key = sessionAddressKey(nodeId, sessionId);
     const current = this.sessionDrafts[key] ?? defaultSessionDraft();
     this.sessionDrafts[key] = {
       ...current,
       text,
+      draftEditSeq: current.draftEditSeq + 1,
       error: current.pendingSubmission ? current.error : null,
       errorCode: current.pendingSubmission ? current.errorCode : null,
       notSent: current.pendingSubmission ? current.notSent : false,
@@ -107,7 +127,7 @@ export class ComposerStore {
    * submission response arriving afterwards never clears the current draft.
    */
   markStopRequested(nodeId: string, sessionId: string): void {
-    const key = makeSessionKey(nodeId, sessionId);
+    const key = sessionAddressKey(nodeId, sessionId);
     const current = this.sessionDrafts[key];
     if (!current) return;
     this.sessionDrafts[key] = {
@@ -117,29 +137,31 @@ export class ComposerStore {
   }
 
   removeUpload(nodeId: string, sessionId: string, localId: string): void {
-    const key = makeSessionKey(nodeId, sessionId);
+    const key = sessionAddressKey(nodeId, sessionId);
     const current = this.sessionDrafts[key];
     if (!current) return;
     const target = current.uploads.find(
       (u) => u.localId === localId || u.ref?.id === localId,
     );
     if (!target || target.status === "uploading" || target.reconciling) return;
-    const uploads = current.uploads.filter(
-      (u) => u.localId !== localId && u.ref?.id !== localId,
-    );
     this.sessionDrafts[key] = {
       ...current,
-      uploads,
+      uploads: current.uploads.filter(
+        (u) => u.localId !== localId && u.ref?.id !== localId,
+      ),
+      draftEditSeq: current.draftEditSeq + 1,
     };
   }
 
   clearSessions(nodeId: string, removedIds: readonly string[]): void {
     if (removedIds.length === 0) return;
     this.sessionParams.clearSessions(nodeId, removedIds);
+    this.recovered.clearSessions(nodeId, removedIds);
+    this.ledger?.clearSessions(nodeId, removedIds);
     let draftsChanged = false;
     const nextDrafts = { ...this.sessionDrafts };
     for (const sessionId of removedIds) {
-      const key = makeSessionKey(nodeId, sessionId);
+      const key = sessionAddressKey(nodeId, sessionId);
       this.bumpSessionGeneration(key);
       if (key in nextDrafts) {
         delete nextDrafts[key];
@@ -152,19 +174,21 @@ export class ComposerStore {
   }
 
   discardPendingSubmission(nodeId: string, sessionId: string): void {
-    const key = makeSessionKey(nodeId, sessionId);
+    const key = sessionAddressKey(nodeId, sessionId);
     const current = this.sessionDrafts[key];
-    if (!current || current.submitting) return;
-    this.sessionDrafts[key] = {
-      ...current,
-      pendingSubmission: null,
-      error: null,
-      errorCode: null,
-      outcomeUncertain: false,
-      ownerUncertain: false,
-      notSent: false,
-      restartRequired: false,
-    };
+    if (!current || current.submitting || current.reconcilingPending) return;
+    if (current.pendingSubmission) {
+      this.ledger?.remove(current.pendingSubmission.commandId);
+    }
+    this.sessionDrafts[key] = { ...current, ...IDLE_SUBMISSION_FIELDS };
+  }
+
+  dismissRecoveredInput(
+    nodeId: string,
+    sessionId: string,
+    commandId: string,
+  ): void {
+    this.recovered.dismiss(nodeId, sessionId, commandId);
   }
 
   async uploadFiles(
@@ -174,7 +198,7 @@ export class ComposerStore {
     options: { readonly supportsDedup: boolean },
   ): Promise<void> {
     if (files.length === 0) return;
-    const key = makeSessionKey(nodeId, sessionId);
+    const key = sessionAddressKey(nodeId, sessionId);
     const gen = this.getSessionGeneration(key);
     const created = files.map((file) =>
       createUploadingItem(this.generateId(), file, options.supportsDedup),
@@ -183,6 +207,7 @@ export class ComposerStore {
     this.sessionDrafts[key] = {
       ...current,
       uploads: [...current.uploads, ...created],
+      draftEditSeq: current.draftEditSeq + 1,
     };
 
     for (const item of created) {
@@ -205,10 +230,16 @@ export class ComposerStore {
     localId: string,
     nodeSupportsDedup: boolean,
   ): Promise<void> {
-    const key = makeSessionKey(nodeId, sessionId);
+    const key = sessionAddressKey(nodeId, sessionId);
     const gen = this.getSessionGeneration(key);
     const item = this.findUpload(key, localId);
-    if (!item || !item.supportsDedup || !nodeSupportsDedup || item.status !== "uncertain" || item.reconciling) {
+    if (
+      !item ||
+      !item.supportsDedup ||
+      !nodeSupportsDedup ||
+      item.status !== "uncertain" ||
+      item.reconciling
+    ) {
       return;
     }
     this.patchUpload(key, localId, (u) => ({
@@ -218,23 +249,11 @@ export class ComposerStore {
     }));
     const res = await executeSessionUploadReconcile(this.api, nodeId, sessionId, localId);
     if (this.getSessionGeneration(key) !== gen) return;
-    this.patchUpload(key, localId, (u) => {
-      if (res.kind === "accepted") {
-        return {
-          ...u,
-          status: "accepted",
-          ref: res.ref,
-          error: null,
-          reconciling: false,
-        };
-      }
-      return {
-        ...u,
-        status: res.kind,
-        error: res.error,
-        reconciling: false,
-      };
-    });
+    this.patchUpload(key, localId, (u) =>
+      res.kind === "accepted"
+        ? { ...u, status: "accepted", ref: res.ref, error: null, reconciling: false }
+        : { ...u, status: res.kind, error: res.error, reconciling: false },
+    );
   }
 
   async retryUpload(
@@ -243,26 +262,25 @@ export class ComposerStore {
     localId: string,
     nodeSupportsDedup: boolean,
   ): Promise<void> {
-    const key = makeSessionKey(nodeId, sessionId);
+    const key = sessionAddressKey(nodeId, sessionId);
     const gen = this.getSessionGeneration(key);
     const item = this.findUpload(key, localId);
-    if (!item || !item.file || item.status === "uploading" || item.status === "accepted" || item.reconciling) {
-      return;
-    }
-    if (item.status === "legacy_uncertain" || item.status === "integrity_conflict") {
+    if (
+      !item ||
+      !item.file ||
+      item.status === "uploading" ||
+      item.status === "accepted" ||
+      item.reconciling ||
+      item.status === "legacy_uncertain" ||
+      item.status === "integrity_conflict"
+    ) {
       return;
     }
     const usePut = item.supportsDedup && nodeSupportsDedup;
     // Never retry an uncertain upload without idempotent PUT support on the target node.
-    if (item.status === "uncertain" && !usePut) {
-      return;
-    }
+    if (item.status === "uncertain" && !usePut) return;
     const prevStatus = item.status;
-    this.patchUpload(key, localId, (u) => ({
-      ...u,
-      status: "uploading",
-      error: null,
-    }));
+    this.patchUpload(key, localId, (u) => ({ ...u, status: "uploading", error: null }));
     await this.runSingleUpload(key, gen, nodeId, sessionId, localId, usePut, prevStatus);
   }
 
@@ -272,12 +290,237 @@ export class ComposerStore {
     localId: string,
     nodeSupportsDedup: boolean,
   ): Promise<void> {
-    const key = makeSessionKey(nodeId, sessionId);
+    const key = sessionAddressKey(nodeId, sessionId);
     const item = this.findUpload(key, localId);
     if (!item || !item.file || item.status === "uploading" || item.reconciling) return;
     const file = item.file;
     this.removeUpload(nodeId, sessionId, localId);
     await this.uploadFiles(nodeId, sessionId, [file], { supportsDedup: nodeSupportsDedup });
+  }
+
+  async submitInput(
+    nodeId: string,
+    sessionId: string,
+    mode: InputMode = "send",
+    options?: { readonly expectedTurnId?: string },
+  ): Promise<ValidatedSubmitInputResponse | null> {
+    const current = this.getDraft(nodeId, sessionId);
+    if (hasIncompleteSessionUploads(current.uploads)) return null;
+    const attachments = getAcceptedAttachments(current.uploads).map((att) => ({ ...att }));
+    if (!current.text.trim() && attachments.length === 0) return null;
+
+    return this.submitOrReplay(nodeId, sessionId, {
+      mode,
+      expectedTurnId: options?.expectedTurnId,
+      text: current.text,
+      attachments,
+      fromDraft: true,
+      draftEditSeq: current.draftEditSeq,
+      stopEpoch: current.stopEpoch,
+    });
+  }
+
+  /**
+   * Sends exactly one visible "Продолжай" message via `/input` without touching
+   * or overwriting whatever the user may type while waiting.
+   */
+  async submitContinue(
+    nodeId: string,
+    sessionId: string,
+  ): Promise<ValidatedSubmitInputResponse | null> {
+    const current = this.getDraft(nodeId, sessionId);
+    if (
+      current.submitting ||
+      current.outcomeUncertain ||
+      hasIncompleteSessionUploads(current.uploads) ||
+      this.hasBlockingRecoveredInputs(nodeId, sessionId)
+    ) {
+      return null;
+    }
+    const submission = freezePendingSubmission({
+      commandId: this.generateId(),
+      nodeId,
+      sessionId,
+      mode: "send",
+      text: CONTINUE_MESSAGE_TEXT,
+      attachments: [],
+      fromDraft: false,
+      requestSeq: ++this.requestSeq,
+    });
+    return executeSessionSubmission(
+      this.submissionHost,
+      sessionAddressKey(nodeId, sessionId),
+      submission,
+    );
+  }
+
+  /**
+   * Sends a separate editable clarification for an uncertain dialog through the
+   * standard submission pipeline (`fromDraft: false`) so main draft text and
+   * attachments stay untouched while preserving full same-key retry on drop.
+   */
+  async submitClarification(
+    nodeId: string,
+    sessionId: string,
+    text: string,
+    options: {
+      readonly mode: InputMode;
+      readonly expectedTurnId?: string;
+      readonly dialogRequestId: string;
+    },
+  ): Promise<ValidatedSubmitInputResponse | null> {
+    const trimmed = text.trim();
+    if (!trimmed) return null;
+    return this.submitOrReplay(nodeId, sessionId, {
+      mode: options.mode,
+      expectedTurnId: options.expectedTurnId,
+      text: trimmed,
+      attachments: [],
+      fromDraft: false,
+      dialogRequestId: options.dialogRequestId,
+    });
+  }
+
+  async retryInput(
+    nodeId: string,
+    sessionId: string,
+  ): Promise<ValidatedSubmitInputResponse | null> {
+    const current = this.getDraft(nodeId, sessionId);
+    if (
+      !current.pendingSubmission ||
+      current.submitting ||
+      current.ownerUncertain ||
+      current.reconcilingPending
+    ) {
+      return null;
+    }
+    const pending = current.pendingSubmission;
+    return executeSessionSubmission(
+      this.submissionHost,
+      sessionAddressKey(pending.nodeId, pending.sessionId),
+      pending,
+    );
+  }
+
+  /**
+   * Reconciles pending and post-reload recovered input commands against
+   * authoritative session queue and stream events. Returns immediately in O(1)
+   * when no commands await reconciliation for this address.
+   */
+  reconcileWithSession(
+    nodeId: string,
+    sessionId: string,
+    queue: readonly QueuedMessage[],
+    events: readonly StreamEvent[],
+  ): void {
+    const key = sessionAddressKey(nodeId, sessionId);
+    const hasPending = Boolean(this.sessionDrafts[key]?.pendingSubmission);
+    const hasRecovered = this.recovered.hasAny(nodeId, sessionId);
+    if (!hasPending && !hasRecovered) return;
+
+    const index = indexSessionHistoryCommands(sessionId, queue, events);
+    if (hasPending) {
+      reconcilePendingDraftWithHistory(this.submissionHost, key, index);
+    }
+    if (hasRecovered) {
+      this.recovered.reconcileWithHistoryIndex(nodeId, sessionId, index);
+    }
+  }
+
+  async reconcilePendingSubmission(
+    nodeId: string,
+    sessionId: string,
+    opts: {
+      readonly node: Pick<NodeInfo, "supportsFirstSendRecovery"> | null | undefined;
+      readonly onRequestResync?: () => void;
+    },
+  ): Promise<void> {
+    await reconcileLivePendingSubmission(
+      this.submissionHost,
+      sessionAddressKey(nodeId, sessionId),
+      nodeId,
+      sessionId,
+      opts,
+    );
+  }
+
+  async reconcileRecoveredInput(
+    nodeId: string,
+    sessionId: string,
+    commandId: string,
+    opts: {
+      readonly node: Pick<NodeInfo, "supportsFirstSendRecovery"> | null | undefined;
+      readonly onRequestResync?: () => void;
+    },
+  ): Promise<void> {
+    const key = sessionAddressKey(nodeId, sessionId);
+    const gen = this.getSessionGeneration(key);
+    await this.recovered.reconcile(nodeId, sessionId, commandId, {
+      node: opts.node,
+      isGenerationCurrent: () => this.getSessionGeneration(key) === gen,
+      onRequestResync: opts.onRequestResync,
+    });
+  }
+
+  private async submitOrReplay(
+    nodeId: string,
+    sessionId: string,
+    params: {
+      readonly mode: InputMode;
+      readonly expectedTurnId?: string;
+      readonly text: string;
+      readonly attachments: readonly PendingSubmission["attachments"][number][];
+      readonly fromDraft: boolean;
+      readonly dialogRequestId?: string;
+      readonly draftEditSeq?: number;
+      readonly stopEpoch?: number;
+    },
+  ): Promise<ValidatedSubmitInputResponse | null> {
+    const current = this.getDraft(nodeId, sessionId);
+    if (current.submitting || this.hasBlockingRecoveredInputs(nodeId, sessionId)) {
+      return null;
+    }
+    const expectedTurnId =
+      params.mode === "steer" ? params.expectedTurnId?.trim() || undefined : undefined;
+    if (params.mode === "steer" && !expectedTurnId) return null;
+
+    const pending = current.pendingSubmission;
+    if (pending && current.ownerUncertain) return null;
+    if (
+      pending &&
+      (params.dialogRequestId === undefined ||
+        pending.dialogRequestId === params.dialogRequestId) &&
+      matchesPendingSubmission(
+        pending,
+        params.mode,
+        params.text,
+        params.attachments,
+        expectedTurnId,
+      )
+    ) {
+      return this.retryInput(nodeId, sessionId);
+    }
+    if (pending && current.outcomeUncertain) return null;
+
+    const submission = freezePendingSubmission({
+      commandId: this.generateId(),
+      nodeId,
+      sessionId,
+      mode: params.mode,
+      expectedTurnId,
+      text: params.text,
+      attachments: params.attachments,
+      fromDraft: params.fromDraft,
+      dialogRequestId: params.dialogRequestId,
+      requestSeq: ++this.requestSeq,
+      draftEditSeq: params.draftEditSeq,
+      stopEpoch: params.stopEpoch,
+    });
+    return executeSessionSubmission(
+      this.submissionHost,
+      sessionAddressKey(nodeId, sessionId),
+      submission,
+    );
   }
 
   private findUpload(key: string, localId: string): SessionUploadItem | undefined {
@@ -323,265 +566,5 @@ export class ComposerStore {
         ? { ...u, status: "accepted", ref: outcome.ref, error: null }
         : { ...u, status: outcome.status, error: outcome.error },
     );
-  }
-
-  async submitInput(
-    nodeId: string,
-    sessionId: string,
-    mode: InputMode = "send",
-    options?: { readonly expectedTurnId?: string },
-  ): Promise<ValidatedSubmitInputResponse | null> {
-    const key = makeSessionKey(nodeId, sessionId);
-    const current = this.sessionDrafts[key] ?? defaultSessionDraft();
-    if (current.submitting || hasIncompleteSessionUploads(current.uploads)) {
-      return null;
-    }
-
-    const expectedTurnId =
-      mode === "steer" ? options?.expectedTurnId?.trim() || undefined : undefined;
-    if (mode === "steer" && !expectedTurnId) {
-      return null;
-    }
-
-    const text = current.text;
-    const attachments = getAcceptedAttachments(current.uploads).map((att) => ({ ...att }));
-
-    if (!text.trim() && attachments.length === 0) {
-      return null;
-    }
-
-    const pending = current.pendingSubmission;
-    if (pending && current.ownerUncertain) {
-      return null;
-    }
-    if (
-      pending &&
-      matchesPendingSubmission(pending, mode, text, attachments, expectedTurnId)
-    ) {
-      return this.retryInput(nodeId, sessionId);
-    }
-    if (pending && current.outcomeUncertain) {
-      return null;
-    }
-
-    const submission = freezePendingSubmission({
-      commandId: this.generateId(),
-      nodeId,
-      sessionId,
-      mode,
-      expectedTurnId,
-      text,
-      attachments,
-      fromDraft: true,
-      requestSeq: ++this.requestSeq,
-    });
-    return this.sendInput(nodeId, sessionId, submission);
-  }
-
-  /**
-   * Sends exactly one visible "Продолжай" message via `/input` without touching
-   * or overwriting whatever the user may type while waiting.
-   */
-  async submitContinue(
-    nodeId: string,
-    sessionId: string,
-  ): Promise<ValidatedSubmitInputResponse | null> {
-    const key = makeSessionKey(nodeId, sessionId);
-    const current = this.sessionDrafts[key] ?? defaultSessionDraft();
-    if (
-      current.submitting ||
-      current.outcomeUncertain ||
-      hasIncompleteSessionUploads(current.uploads)
-    ) {
-      return null;
-    }
-
-    const submission = freezePendingSubmission({
-      commandId: this.generateId(),
-      nodeId,
-      sessionId,
-      mode: "send",
-      text: CONTINUE_MESSAGE_TEXT,
-      attachments: [],
-      fromDraft: false,
-      requestSeq: ++this.requestSeq,
-    });
-    return this.sendInput(nodeId, sessionId, submission);
-  }
-
-  /**
-   * Sends a separate editable clarification for an uncertain dialog through the
-   * standard `sendInput` pipeline (`fromDraft: false`) so main draft text and
-   * attachments stay untouched while preserving full same-key retry on drop.
-   */
-  async submitClarification(
-    nodeId: string,
-    sessionId: string,
-    text: string,
-    options: {
-      readonly mode: InputMode;
-      readonly expectedTurnId?: string;
-      readonly dialogRequestId: string;
-    },
-  ): Promise<ValidatedSubmitInputResponse | null> {
-    const key = makeSessionKey(nodeId, sessionId);
-    const current = this.sessionDrafts[key] ?? defaultSessionDraft();
-    const trimmed = text.trim();
-    if (current.submitting || !trimmed) {
-      return null;
-    }
-
-    const expectedTurnId =
-      options.mode === "steer"
-        ? options.expectedTurnId?.trim() || undefined
-        : undefined;
-    if (options.mode === "steer" && !expectedTurnId) {
-      return null;
-    }
-
-    const pending = current.pendingSubmission;
-    if (pending && current.ownerUncertain) {
-      return null;
-    }
-    if (
-      pending &&
-      pending.dialogRequestId === options.dialogRequestId &&
-      matchesPendingSubmission(pending, options.mode, trimmed, [], expectedTurnId)
-    ) {
-      return this.retryInput(nodeId, sessionId);
-    }
-    if (pending && current.outcomeUncertain) {
-      return null;
-    }
-
-    const submission = freezePendingSubmission({
-      commandId: this.generateId(),
-      nodeId,
-      sessionId,
-      mode: options.mode,
-      expectedTurnId,
-      text: trimmed,
-      attachments: [],
-      fromDraft: false,
-      dialogRequestId: options.dialogRequestId,
-      requestSeq: ++this.requestSeq,
-    });
-    return this.sendInput(nodeId, sessionId, submission);
-  }
-
-  async retryInput(
-    nodeId: string,
-    sessionId: string,
-  ): Promise<ValidatedSubmitInputResponse | null> {
-    const current = this.getDraft(nodeId, sessionId);
-    if (!current.pendingSubmission || current.submitting || current.ownerUncertain) {
-      return null;
-    }
-
-    return this.sendInput(
-      current.pendingSubmission.nodeId,
-      current.pendingSubmission.sessionId,
-      current.pendingSubmission,
-    );
-  }
-
-  private async sendInput(
-    nodeId: string,
-    sessionId: string,
-    submission: PendingSubmission,
-  ): Promise<ValidatedSubmitInputResponse | null> {
-    const key = makeSessionKey(nodeId, sessionId);
-    const gen = this.getSessionGeneration(key);
-    const current = this.sessionDrafts[key] ?? defaultSessionDraft();
-    const wasUncertain = current.outcomeUncertain;
-    const stopEpochBefore = current.stopEpoch;
-    this.sessionDrafts[key] = {
-      ...current,
-      pendingSubmission: submission,
-      submitting: true,
-      error: null,
-      errorCode: null,
-      ownerUncertain: false,
-      notSent: false,
-      restartRequired: false,
-    };
-
-    try {
-      const res = await dispatchSessionSubmission(this.api, submission);
-
-      if (this.getSessionGeneration(key) !== gen || !(key in this.sessionDrafts)) {
-        return res;
-      }
-      const latest = this.sessionDrafts[key];
-      const outcome = classifySubmissionResponse(res);
-
-      if (outcome.kind === "not_sent") {
-        this.sessionDrafts[key] = {
-          ...latest,
-          pendingSubmission: null,
-          submitting: false,
-          error: outcome.message,
-          errorCode: null,
-          outcomeUncertain: false,
-          ownerUncertain: false,
-          notSent: true,
-        };
-        return res;
-      }
-
-      if (outcome.kind === "owner_uncertain") {
-        this.sessionDrafts[key] = {
-          ...latest,
-          pendingSubmission: submission,
-          submitting: false,
-          error: outcome.message,
-          errorCode: null,
-          outcomeUncertain: true,
-          ownerUncertain: true,
-          notSent: false,
-        };
-        return res;
-      }
-
-      const latestAttachments = getAcceptedAttachments(latest.uploads);
-      const stopRequestedDuringSubmit = latest.stopEpoch !== stopEpochBefore;
-      const shouldClearDraft =
-        submission.fromDraft &&
-        !stopRequestedDuringSubmit &&
-        !hasIncompleteSessionUploads(latest.uploads) &&
-        matchesSubmissionContent(submission, latest.text, latestAttachments);
-      this.sessionDrafts[key] = {
-        ...latest,
-        text: shouldClearDraft ? "" : latest.text,
-        uploads: shouldClearDraft ? [] : latest.uploads,
-        pendingSubmission: null,
-        submitting: false,
-        error: null,
-        errorCode: null,
-        outcomeUncertain: false,
-        ownerUncertain: false,
-        notSent: false,
-      };
-      return res;
-    } catch (err) {
-      if (this.getSessionGeneration(key) !== gen || !(key in this.sessionDrafts)) {
-        return null;
-      }
-      const parsed = normalizeSubmissionError(err);
-      const outcomeUncertain = wasUncertain || parsed.isUncertain;
-      this.sessionDrafts[key] = {
-        ...this.sessionDrafts[key],
-        pendingSubmission:
-          outcomeUncertain || parsed.code === "node_offline" ? submission : null,
-        submitting: false,
-        error: parsed.message,
-        errorCode: parsed.code,
-        outcomeUncertain,
-        ownerUncertain: false,
-        notSent: false,
-        restartRequired: Boolean(parsed.restartRequired),
-      };
-      return null;
-    }
   }
 }
