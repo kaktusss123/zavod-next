@@ -15,6 +15,7 @@ const (
 	defaultClientVersion            = "0.1.0"
 	defaultInitTimeout              = 15 * time.Second
 	defaultInterruptTimeout         = 5 * time.Second
+	defaultLateResponseTimeout      = 5 * time.Minute
 	defaultCloseGrace               = 500 * time.Millisecond
 	defaultModelListTimeout         = 5 * time.Second
 	defaultModelListCacheTTL        = 5 * time.Minute
@@ -48,6 +49,10 @@ type Config struct {
 	// InterruptTimeout bounds how long StopTurn waits for a pending turnId before
 	// escalating to closing the process (defaults to 5s).
 	InterruptTimeout time.Duration
+
+	// LateResponseTimeout bounds background observation of a fully written turn/start
+	// or turn/steer RPC after the caller's context ends (defaults to 5m).
+	LateResponseTimeout time.Duration
 
 	// ClientName, ClientTitle, and ClientVersion identify the client in initialize.
 	ClientName    string
@@ -83,6 +88,9 @@ func (c Config) withDefaults() Config {
 	}
 	if c.InterruptTimeout <= 0 {
 		c.InterruptTimeout = defaultInterruptTimeout
+	}
+	if c.LateResponseTimeout <= 0 {
+		c.LateResponseTimeout = defaultLateResponseTimeout
 	}
 	if c.ModelListTimeout <= 0 {
 		c.ModelListTimeout = defaultModelListTimeout

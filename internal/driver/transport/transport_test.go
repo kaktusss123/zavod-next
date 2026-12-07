@@ -79,6 +79,10 @@ func TestHelperTransportProcess(t *testing.T) {
 		runEchoRPCHelper()
 		os.Exit(0)
 
+	case "delayed_rpc":
+		runDelayedRPCHelper()
+		os.Exit(0)
+
 	case "oversized_stdout":
 		// Emit a >4 MiB line followed by a valid JSON-RPC response to prove recovery without OOM.
 		big := bytes.Repeat([]byte("a"), transport.DefaultMaxFrameBytes+1024)
@@ -151,6 +155,47 @@ func runEchoRPCHelper() {
 					"result": map[string]any{"echoMethod": req.Method},
 				})
 				_, _ = os.Stdout.Write(append(resp, '\n'))
+			}
+		}
+		if err != nil {
+			return
+		}
+	}
+}
+
+func runDelayedRPCHelper() {
+	markerPath := os.Getenv("ZAVOD_TEST_MARKER_FILE")
+	releasePath := os.Getenv("ZAVOD_TEST_RELEASE_FILE")
+	reader := bufio.NewReaderSize(os.Stdin, 64*1024)
+	for {
+		line, err := reader.ReadBytes('\n')
+		if len(line) > 0 {
+			var req struct {
+				ID     json.RawMessage `json:"id"`
+				Method string          `json:"method"`
+			}
+			if json.Unmarshal(line, &req) == nil && len(req.ID) > 0 {
+				if req.Method == "delay" {
+					if markerPath != "" {
+						_ = os.WriteFile(markerPath, []byte("seen"), 0o600)
+					}
+					if releasePath != "" {
+						for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); {
+							if _, statErr := os.Stat(releasePath); statErr == nil {
+								break
+							}
+							time.Sleep(5 * time.Millisecond)
+						}
+					}
+				}
+				resp, _ := json.Marshal(map[string]any{
+					"id":     req.ID,
+					"result": map[string]any{"echoMethod": req.Method},
+				})
+				_, _ = os.Stdout.Write(append(resp, '\n'))
+				if req.Method == "delay" && os.Getenv("ZAVOD_TEST_EXIT_AFTER_REPLY") == "1" {
+					return
+				}
 			}
 		}
 		if err != nil {

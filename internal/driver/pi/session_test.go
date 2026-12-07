@@ -122,7 +122,7 @@ func TestRejectedPromptSettlesWithoutAgentEvents(t *testing.T) {
 			outcomes := make(chan domain.DeliveryOutcome, 1)
 			go func() {
 				input := domain.TurnInput{TurnID: "rejected", Text: "/extension-reject"}
-				outcomes <- s.SendInput(ctx, input, domain.DeliveryGuard{})
+				outcomes <- s.SendInput(ctx, input, domain.DeliveryGuard{DeliveryAttemptID: "att-rejected"})
 			}()
 			dialog := receive(t, sink.dialogs)
 			if tc.late {
@@ -141,18 +141,33 @@ func TestRejectedPromptSettlesWithoutAgentEvents(t *testing.T) {
 					t.Fatalf("extension dialog answer: %+v", got)
 				}
 			}
+			const leakedSecret = "fake-secret-pi-prompt-9f3a"
 			if !tc.late {
 				if got := receive(t, outcomes); got.State != domain.DeliveryStateNotSent || got.ErrorCode != "pi_command_rejected" {
 					t.Fatalf("synchronous prompt rejection: %+v", got)
 				}
-			} else {
+			}
+			rejEv := receive(t, sink.events)
+			rej := decode[domain.TurnEventPayload](t, rejEv.PayloadJSON)
+			if rejEv.TurnID != "rejected" ||
+				rej.DeliveryAttemptID != "att-rejected" ||
+				rej.DeliveryEvidence != domain.DeliveryEvidenceRejected ||
+				rej.ErrorCode != "pi_command_rejected" ||
+				rej.ErrorMessage != "" ||
+				strings.Contains(string(rejEv.PayloadJSON), leakedSecret) {
+				t.Fatalf("unexpected rejected delivery evidence: %q %s", rejEv.TurnID, rejEv.PayloadJSON)
+			}
+			if tc.late {
 				event := receive(t, sink.events)
 				got := decode[domain.TurnEventPayload](t, event.PayloadJSON)
 				if event.TurnID != "rejected" || got.Status != tc.status {
 					t.Fatalf("late rejection did not settle turn: %q %+v", event.TurnID, got)
 				}
-				if !tc.stop && got.ErrorMessage != "extension rejected the prompt" {
-					t.Fatalf("late rejection lost error message: %+v", got)
+				if strings.Contains(string(event.PayloadJSON), leakedSecret) {
+					t.Fatalf("late rejection leaked raw RPC error: %s", event.PayloadJSON)
+				}
+				if !tc.stop && (got.ErrorCode != "pi_turn_failed" || got.ErrorMessage != "Pi rejected prompt") {
+					t.Fatalf("late rejection unexpected error fields: %+v", got)
 				}
 			}
 			input := domain.TurnInput{TurnID: "next", Text: "ordinary prompt"}

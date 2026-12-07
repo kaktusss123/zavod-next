@@ -303,7 +303,7 @@ func (s *Session) handlePromptReply(turn *activeTurn, reply rpcReply, detached b
 			return
 		}
 		result.stopReason = "error"
-		result.message = reply.Error
+		result.message = "Pi rejected prompt"
 	}
 	s.finishTurn(turn, result)
 }

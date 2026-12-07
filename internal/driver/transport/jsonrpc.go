@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/kaktusss123/zavod-next/internal/domain"
 )
@@ -248,10 +249,14 @@ func (t *JsonRpcStdioTransport) registerPending(idKey string, ch chan rpcRespons
 	return true
 }
 
-func (t *JsonRpcStdioTransport) removePending(idKey string) {
+func (t *JsonRpcStdioTransport) removePending(idKey string) bool {
 	t.pendingMu.Lock()
 	defer t.pendingMu.Unlock()
-	delete(t.pending, idKey)
+	_, ok := t.pending[idKey]
+	if ok {
+		delete(t.pending, idKey)
+	}
+	return ok
 }
 
 func (t *JsonRpcStdioTransport) deliverResponse(idKey string, resp rpcResponse) {
@@ -259,11 +264,10 @@ func (t *JsonRpcStdioTransport) deliverResponse(idKey string, resp rpcResponse) 
 	ch, ok := t.pending[idKey]
 	if ok {
 		delete(t.pending, idKey)
-	}
-	t.pendingMu.Unlock()
-	if ok {
+		// Channel has capacity 1 and each pending entry is deleted on first delivery.
 		ch <- resp
 	}
+	t.pendingMu.Unlock()
 }
 
 func (t *JsonRpcStdioTransport) failAllPending(err error) {
@@ -308,8 +312,18 @@ func (t *JsonRpcStdioTransport) CallGuarded(ctx context.Context, method string, 
 	return pending.Wait(ctx)
 }
 
+func (resp rpcResponse) callResult() CallResult {
+	if resp.transportErr != nil {
+		return CallResult{Written: true, Err: resp.transportErr}
+	}
+	if resp.rpcErr != nil {
+		return CallResult{Written: true, RPCError: resp.rpcErr, Err: resp.rpcErr}
+	}
+	return CallResult{Written: true, Result: resp.result}
+}
+
 // PendingCall is a fully written JSON-RPC request awaiting its response.
-// Wait must be called once to collect the response or release its pending slot.
+// Wait or WaitOrObserve must be called once to collect the response or release its pending slot.
 type PendingCall struct {
 	transport *JsonRpcStdioTransport
 	idKey     string
@@ -347,17 +361,57 @@ func (t *JsonRpcStdioTransport) CallAsyncGuarded(ctx context.Context, method str
 func (p *PendingCall) Wait(ctx context.Context) CallResult {
 	select {
 	case resp := <-p.response:
-		if resp.transportErr != nil {
-			return CallResult{Written: true, Err: resp.transportErr}
-		}
-		if resp.rpcErr != nil {
-			return CallResult{Written: true, RPCError: resp.rpcErr, Err: resp.rpcErr}
-		}
-		return CallResult{Written: true, Result: resp.result}
+		return resp.callResult()
 	case <-ctx.Done():
-		p.transport.removePending(p.idKey)
+		if !p.transport.removePending(p.idKey) {
+			return (<-p.response).callResult()
+		}
 		return CallResult{Written: true, Err: ctx.Err()}
 	}
+}
+
+// WaitOrObserve receives the correlated response until ctx is done.
+// If ctx ends before a response arrives and onLate is non-nil with a positive
+// lateTimeout, WaitOrObserve hands the single pending observation to one background
+// goroutine bounded by lateTimeout (or transport exit), returns ctx.Err(), and
+// reports observing=true. On the normal path no goroutine is started and
+// observing is false.
+func (p *PendingCall) WaitOrObserve(ctx context.Context, lateTimeout time.Duration, onLate func(CallResult)) (CallResult, bool) {
+	if onLate == nil || lateTimeout <= 0 {
+		return p.Wait(ctx), false
+	}
+	select {
+	case resp := <-p.response:
+		return resp.callResult(), false
+	case <-ctx.Done():
+	}
+	select {
+	case resp := <-p.response:
+		return resp.callResult(), false
+	default:
+	}
+	go p.observeLate(lateTimeout, onLate)
+	return CallResult{Written: true, Err: ctx.Err()}, true
+}
+
+func (p *PendingCall) observeLate(timeout time.Duration, onLate func(CallResult)) {
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+
+	select {
+	case resp := <-p.response:
+		onLate(resp.callResult())
+		return
+	case <-timer.C:
+	}
+
+	if p.transport.removePending(p.idKey) {
+		onLate(CallResult{Written: true, Err: context.DeadlineExceeded})
+		return
+	}
+	// Another path removed the slot under pendingMu and buffered the response.
+	resp := <-p.response
+	onLate(resp.callResult())
 }
 
 // Notify sends a JSON-RPC 2.0 notification without expecting a response.

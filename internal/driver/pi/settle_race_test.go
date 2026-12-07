@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -272,4 +273,94 @@ func TestSettlingIgnoresLateEventsAndCancelsDialogNatively(t *testing.T) {
 		return row.Request.Type == "extension_ui_response" && row.Request.ID == "settling-dlg" && row.Request.Cancelled
 	})
 	assertNeedsRestart(t, s, false)
+}
+
+func TestSynchronousCommandRejectionEmitsRejectedEvidence(t *testing.T) {
+	t.Run("prompt", func(t *testing.T) {
+		cfg, _ := fakeConfig(t, "")
+		sink := newTestSink()
+		s := startSession(t, New(cfg), launchSpec(t), sink)
+
+		got := s.SendInput(t.Context(), domain.TurnInput{TurnID: "t-prompt-rej", Text: "reject"}, domain.DeliveryGuard{
+			DeliveryAttemptID: "att-p-rej",
+		})
+		if got.State != domain.DeliveryStateNotSent || got.ErrorCode != "pi_command_rejected" {
+			t.Fatalf("expected NotSent pi_command_rejected, got %+v", got)
+		}
+
+		// Issue a follow-up prompt so stdout drains past the rejected reply deterministically.
+		next := s.SendInput(t.Context(), domain.TurnInput{TurnID: "t-after-rej", Text: "ordinary"}, domain.DeliveryGuard{})
+		if next.State != domain.DeliveryStateDelivered {
+			t.Fatalf("follow-up prompt: %+v", next)
+		}
+
+		var rejected []domain.TurnEventPayload
+		for {
+			ev := receive(t, sink.events)
+			if ev.Kind != domain.StreamEventKindTurn {
+				continue
+			}
+			p := decode[domain.TurnEventPayload](t, ev.PayloadJSON)
+			if ev.TurnID == "t-prompt-rej" && p.DeliveryEvidence != "" {
+				if strings.Contains(string(ev.PayloadJSON), "prompt rejected") {
+					t.Fatalf("rejected evidence leaked RPC text: %s", ev.PayloadJSON)
+				}
+				rejected = append(rejected, p)
+				continue
+			}
+			if ev.TurnID == "t-after-rej" && p.DeliveryEvidence == "" && p.Status == domain.TurnStatusCompleted {
+				break
+			}
+		}
+		if len(rejected) != 1 ||
+			rejected[0].DeliveryAttemptID != "att-p-rej" ||
+			rejected[0].DeliveryEvidence != domain.DeliveryEvidenceRejected ||
+			rejected[0].ErrorCode != "pi_command_rejected" ||
+			rejected[0].ErrorMessage != "" {
+			t.Fatalf("expected single rejected evidence for att-p-rej, got %+v", rejected)
+		}
+		assertNeedsRestart(t, s, false)
+	})
+
+	t.Run("steer", func(t *testing.T) {
+		cfg, _ := fakeConfig(t, "")
+		sink := newTestSink()
+		s := startSession(t, New(cfg), launchSpec(t), sink)
+
+		if got := s.SendInput(t.Context(), domain.TurnInput{TurnID: "t-steer-rej", Text: "hold"}, domain.DeliveryGuard{
+			DeliveryAttemptID: "att-p",
+		}); got.State != domain.DeliveryStateDelivered {
+			t.Fatalf("send: %+v", got)
+		}
+		_ = waitTurnStarted(t, sink, "t-steer-rej")
+
+		got := s.Steer(t.Context(), domain.TurnInput{TurnID: "t-steer-rej", Text: "reject-steer-and-finish"}, domain.DeliveryGuard{
+			DeliveryAttemptID: "att-s-rej",
+		})
+		if got.State != domain.DeliveryStateNotSent || got.ErrorCode != "pi_command_rejected" {
+			t.Fatalf("expected NotSent pi_command_rejected, got %+v", got)
+		}
+
+		evidences, terminal := collectTurnUntilTerminal(t, sink, "t-steer-rej")
+		if terminal.Status != domain.TurnStatusCompleted {
+			t.Fatalf("terminal: %+v", terminal)
+		}
+		var rejected []domain.TurnEventPayload
+		for _, ev := range evidences {
+			if ev.DeliveryAttemptID != "att-s-rej" {
+				continue
+			}
+			if strings.Contains(ev.ErrorMessage, "steer rejected") {
+				t.Fatalf("rejected evidence leaked RPC text: %+v", ev)
+			}
+			rejected = append(rejected, ev)
+		}
+		if len(rejected) != 1 ||
+			rejected[0].DeliveryEvidence != domain.DeliveryEvidenceRejected ||
+			rejected[0].ErrorCode != "pi_command_rejected" ||
+			rejected[0].ErrorMessage != "" {
+			t.Fatalf("expected single rejected evidence for att-s-rej, got %+v (all=%+v)", rejected, evidences)
+		}
+		assertNeedsRestart(t, s, false)
+	})
 }

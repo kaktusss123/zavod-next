@@ -223,10 +223,20 @@ func hasSecretUserInputQuestion(rawParams json.RawMessage) bool {
 }
 
 func (s *Session) handleProcessExit(err error) {
+	// Close closeCh under turnMu so no new outcomeWG.Add can race with Wait,
+	// then release turnMu before waiting for in-flight turn/start or turn/steer
+	// resolution (including its sink calls) to finish before OnProcessExit.
+	s.turnMu.Lock()
 	s.signalClosing()
+	s.turnMu.Unlock()
+	s.outcomeWG.Wait()
+
 	s.turnMu.Lock()
 	turnErr := s.activeTurnError
-	turnID := s.nativeTurnToCanonical[s.activeTurnID]
+	var turnID string
+	if s.activeTurn != nil && s.activeTurn.nativeID != "" {
+		turnID = s.activeTurn.localTurnID
+	}
 	s.clearTurnLocked()
 	s.turnMu.Unlock()
 
@@ -272,7 +282,7 @@ func (s *Session) onTurnStarted(ctx context.Context, params json.RawMessage) {
 		return
 	}
 	streamID := s.streamIDForThread(n.ThreadID)
-	if streamID == "root" && (n.ThreadID != s.NativeSessionID() || !s.observeTurnID(n.Turn.ID, 0)) {
+	if streamID == "root" && (n.ThreadID != s.NativeSessionID() || !s.observeTurnID(n.Turn.ID, nil)) {
 		return
 	}
 	s.emitTurn(ctx, streamID, n.Turn.ID, domain.TurnEventPayload{
@@ -447,7 +457,7 @@ func (s *Session) onErrorNotification(params json.RawMessage) {
 			return
 		}
 		s.turnMu.Lock()
-		if s.activeTurnID == n.TurnID {
+		if s.activeTurn != nil && s.activeTurn.nativeID == n.TurnID {
 			s.activeTurnError = &n.Error
 		}
 		s.turnMu.Unlock()

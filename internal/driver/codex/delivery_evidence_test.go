@@ -90,6 +90,8 @@ func runFakeCodexDeliveryServer(scenario string) {
 	reader := bufio.NewReaderSize(os.Stdin, 256*1024)
 	threadID := "thread-delivery-1"
 	turnCount := 0
+	var deferredStartReqID json.RawMessage
+	var deferredTurnID string
 	var lateSteerClientID string
 	var steerClientIDs []string
 
@@ -128,6 +130,80 @@ func runFakeCodexDeliveryServer(scenario string) {
 				_ = json.Unmarshal(req.Params, &p)
 				turnID := fmt.Sprintf("native-turn-%d", turnCount)
 
+				if scenario == "reject_turn_start" && turnCount == 1 {
+					writeFrame(map[string]any{
+						"id":    req.ID,
+						"error": map[string]any{"code": -32602, "message": "turn start rejected"},
+					})
+					continue
+				}
+				switch scenario {
+				case "start_ack_then_exit":
+					writeFakeTurnStartResult(writeFrame, req.ID, turnID)
+					return
+				case "start_reject_then_exit":
+					writeFrame(map[string]any{
+						"id":    req.ID,
+						"error": map[string]any{"code": -32602, "message": "start rejected before exit"},
+					})
+					return
+				case "late_start_ack_then_exit", "late_start_reject_then_exit", "start_silent_exit":
+					if markerPath != "" {
+						_ = os.WriteFile(markerPath, []byte("received"), 0o600)
+					}
+					waitForRelease()
+					switch scenario {
+					case "late_start_ack_then_exit":
+						writeFakeTurnStartResult(writeFrame, req.ID, turnID)
+					case "late_start_reject_then_exit":
+						writeFrame(map[string]any{
+							"id":    req.ID,
+							"error": map[string]any{"code": -32602, "message": "late start rejected before exit"},
+						})
+					}
+					return
+				}
+				if (scenario == "late_start_after_next_turn_ack" ||
+					scenario == "late_start_after_next_turn_conflict" ||
+					scenario == "late_start_after_next_turn_bad_frame") && turnCount == 1 {
+					deferredStartReqID = append(json.RawMessage(nil), req.ID...)
+					deferredTurnID = turnID
+					writeFakeTurnNotification(writeFrame, "turn/started", threadID, turnID, "inProgress")
+					writeFakeTurnNotification(writeFrame, "turn/completed", threadID, turnID, "completed")
+					if markerPath != "" {
+						_ = os.WriteFile(markerPath, []byte("received"), 0o600)
+					}
+					continue
+				}
+				if (scenario == "late_turn_start_reject" ||
+					scenario == "late_turn_start_ack" ||
+					scenario == "late_turn_start_reject_after_started" ||
+					scenario == "late_turn_start_mismatched_ack") && turnCount == 1 {
+					if scenario == "late_turn_start_ack" || scenario == "late_turn_start_mismatched_ack" {
+						writeFakeTurnNotification(writeFrame, "turn/started", threadID, turnID, "inProgress")
+						writeFakeTurnNotification(writeFrame, "turn/completed", threadID, turnID, "completed")
+					}
+					if scenario == "late_turn_start_reject_after_started" {
+						writeFakeTurnNotification(writeFrame, "turn/started", threadID, turnID, "inProgress")
+					}
+					if markerPath != "" {
+						_ = os.WriteFile(markerPath, []byte("received"), 0o600)
+					}
+					waitForRelease()
+					switch scenario {
+					case "late_turn_start_reject", "late_turn_start_reject_after_started":
+						writeFrame(map[string]any{
+							"id":    req.ID,
+							"error": map[string]any{"code": -32602, "message": "late start rejected: fake-secret-codex-start-7b2c"},
+						})
+					case "late_turn_start_mismatched_ack":
+						writeFakeTurnStartResult(writeFrame, req.ID, "native-wrong")
+					default:
+						writeFakeTurnStartResult(writeFrame, req.ID, turnID)
+					}
+					continue
+				}
+
 				if scenario == "send_early_registration_gated" {
 					turnID = "native-send-1"
 					// Emit both a bogus unknown native turn and an early real turn item
@@ -146,6 +222,17 @@ func runFakeCodexDeliveryServer(scenario string) {
 
 				writeFakeTurnStartResult(writeFrame, req.ID, turnID)
 				writeFakeTurnNotification(writeFrame, "turn/started", threadID, turnID, "inProgress")
+				if turnCount == 2 && len(deferredStartReqID) > 0 {
+					switch scenario {
+					case "late_start_after_next_turn_ack":
+						writeFakeTurnStartResult(writeFrame, deferredStartReqID, deferredTurnID)
+					case "late_start_after_next_turn_conflict":
+						writeFakeTurnStartResult(writeFrame, deferredStartReqID, "native-conflict")
+					case "late_start_after_next_turn_bad_frame":
+						writeFrame(map[string]any{"id": deferredStartReqID, "result": map[string]any{"turn": map[string]any{"id": ""}}})
+					}
+					deferredStartReqID = nil
+				}
 				if scenario == "bogus_addresses" && turnCount == 1 {
 					writeFrame(map[string]any{
 						"method": "thread/started",
@@ -263,8 +350,45 @@ func runFakeCodexDeliveryServer(scenario string) {
 						"params": map[string]any{"threadId": threadID, "turnId": p.ExpectedTurnID, "itemId": "m2", "delta": "after-reject"},
 					})
 
+				case "late_steer_reject", "late_steer_ack", "late_steer_mismatched_ack":
+					writeFakeTurnNotification(writeFrame, "turn/completed", threadID, p.ExpectedTurnID, "completed")
+					if markerPath != "" {
+						_ = os.WriteFile(markerPath, []byte("received"), 0o600)
+					}
+					waitForRelease()
+					switch scenario {
+					case "late_steer_reject":
+						writeFrame(map[string]any{
+							"id":    req.ID,
+							"error": map[string]any{"code": -32602, "message": "late steer rejected"},
+						})
+					case "late_steer_mismatched_ack":
+						writeFrame(map[string]any{"id": req.ID, "result": map[string]any{"turnId": "unrelated-turn"}})
+					default:
+						writeFrame(map[string]any{"id": req.ID, "result": map[string]any{"turnId": p.ExpectedTurnID}})
+					}
+
 				case "mismatched_steer_ack":
 					writeFrame(map[string]any{"id": req.ID, "result": map[string]any{"turnId": "unrelated-turn"}})
+
+				case "steer_ack_then_exit":
+					writeFrame(map[string]any{"id": req.ID, "result": map[string]any{"turnId": p.ExpectedTurnID}})
+					return
+
+				case "late_steer_ack_then_exit", "steer_silent_exit":
+					if markerPath != "" {
+						_ = os.WriteFile(markerPath, []byte("received"), 0o600)
+					}
+					waitForRelease()
+					if scenario == "late_steer_ack_then_exit" {
+						writeFrame(map[string]any{"id": req.ID, "result": map[string]any{"turnId": p.ExpectedTurnID}})
+					}
+					return
+
+				case "late_steer_never_responds":
+					if markerPath != "" {
+						_ = os.WriteFile(markerPath, []byte("received"), 0o600)
+					}
 
 				default:
 					writeFrame(map[string]any{"id": req.ID, "result": map[string]any{"turnId": p.ExpectedTurnID}})
@@ -297,11 +421,14 @@ func deliveryFakeDriver(scenario string, extraEnv map[string]string, maxFrameByt
 }
 
 type recordedEvidence struct {
-	seq       int64
-	streamID  string
-	turnID    string
-	attemptID string
-	evidence  domain.DeliveryEvidence
+	seq          int64
+	streamID     string
+	turnID       string
+	attemptID    string
+	evidence     domain.DeliveryEvidence
+	errorCode    string
+	errorMessage string
+	rawPayload   string
 }
 
 func collectDeliveryEvidence(t *testing.T, sink *recordingSink) []recordedEvidence {
@@ -323,10 +450,13 @@ func collectDeliveryEvidence(t *testing.T, sink *recordingSink) []recordedEviden
 			continue
 		}
 		out = append(out, recordedEvidence{
-			streamID:  ev.StreamID,
-			turnID:    ev.TurnID,
-			attemptID: p.DeliveryAttemptID,
-			evidence:  p.DeliveryEvidence,
+			streamID:     ev.StreamID,
+			turnID:       ev.TurnID,
+			attemptID:    p.DeliveryAttemptID,
+			evidence:     p.DeliveryEvidence,
+			errorCode:    p.ErrorCode,
+			errorMessage: p.ErrorMessage,
+			rawPayload:   string(ev.PayloadJSON),
 		})
 	}
 	return out
@@ -351,11 +481,14 @@ func collectStoredEvidence(t *testing.T, st *store.Store, sessionID string) []re
 			continue
 		}
 		out = append(out, recordedEvidence{
-			seq:       ev.Seq,
-			streamID:  ev.StreamID,
-			turnID:    ev.TurnID,
-			attemptID: p.DeliveryAttemptID,
-			evidence:  p.DeliveryEvidence,
+			seq:          ev.Seq,
+			streamID:     ev.StreamID,
+			turnID:       ev.TurnID,
+			attemptID:    p.DeliveryAttemptID,
+			evidence:     p.DeliveryEvidence,
+			errorCode:    p.ErrorCode,
+			errorMessage: p.ErrorMessage,
+			rawPayload:   string(ev.PayloadJSON),
 		})
 	}
 	return out
@@ -762,10 +895,18 @@ func TestDeliveryEvidenceNotPromotedOnRejectionOrUncertain(t *testing.T) {
 			}
 			return false
 		})
+		var steerEvs []recordedEvidence
 		for _, ev := range collectStoredEvidence(t, st, sessionID) {
 			if ev.attemptID == steerRes.DeliveryAttemptID {
-				t.Fatalf("rejected steer must not record delivery evidence, got %+v", ev)
+				steerEvs = append(steerEvs, ev)
 			}
+		}
+		if len(steerEvs) != 1 ||
+			steerEvs[0].evidence != domain.DeliveryEvidenceRejected ||
+			steerEvs[0].errorCode != "rpc_error_-32602" ||
+			steerEvs[0].errorMessage != "" ||
+			strings.Contains(steerEvs[0].rawPayload, "steer rejected") {
+			t.Fatalf("rejected steer must record only rejected evidence without RPC text, got %+v", steerEvs)
 		}
 	})
 

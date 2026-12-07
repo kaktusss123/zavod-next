@@ -36,6 +36,11 @@ type childTurnError struct {
 	err    turnErrorWire
 }
 
+type turnBinding struct {
+	localTurnID string
+	nativeID    string
+}
+
 // Session implements domain.DriverSession backed by a Codex app-server stdio process.
 type Session struct {
 	cfg  Config
@@ -51,16 +56,14 @@ type Session struct {
 
 	// turnMu protects turn/stop coordination and turn ID mapping; NEVER held across stdio I/O.
 	turnMu                sync.Mutex
-	turnSeq               uint64
-	turnInFlight          bool
-	activeTurnID          string
+	activeTurn            *turnBinding
 	activeTurnError       *turnErrorWire
-	pendingLocalTurnID    string
 	nativeTurnToCanonical map[string]string
 	turnStateCh           chan struct{}
 	interruptSent         bool
 	interruptDone         chan struct{}
 	interruptErr          error
+	outcomeWG             sync.WaitGroup
 
 	// eventMu protects stream routing, dialogs, tool calls, usage, and child turn errors.
 	eventMu         sync.Mutex
@@ -170,7 +173,7 @@ func (s *Session) SendInput(ctx context.Context, input domain.TurnInput, guard d
 		}
 	}
 
-	seq, err := s.beginTurnLaunch(input.TurnID)
+	binding, tracker, err := s.beginTurnLaunch(input.TurnID)
 	if err != nil {
 		code := "turn_in_flight"
 		if errors.Is(err, transport.ErrTransportClosed) {
@@ -182,28 +185,24 @@ func (s *Session) SendInput(ctx context.Context, input domain.TurnInput, guard d
 			Err:       err,
 		}
 	}
-	res := tr.CallGuarded(ctx, "turn/start", params, guard)
-	if res.Err != nil {
-		outcome := classifyCallFailure(res)
+	defer tracker.finish()
+
+	pending, written, err := tr.CallAsyncGuarded(ctx, "turn/start", params, guard)
+	if err != nil {
+		outcome := classifyCallFailure(transport.CallResult{Written: written, Err: err})
 		if outcome.State == domain.DeliveryStateNotSent {
-			s.abortTurnLaunch(seq)
+			s.abortTurnLaunch(binding)
 		}
 		return outcome
 	}
 
-	var resp turnStartResponse
-	if err := json.Unmarshal(res.Result, &resp); err != nil || resp.Turn.ID == "" {
-		// The request was written, so a missing turn ID cannot prove it was rejected.
-		err := errors.New("invalid turn/start response: expected a nonempty string turn.id")
-		s.triggerBackgroundClose(err)
-		return domain.DeliveryOutcome{State: domain.DeliveryStateUncertain, ErrorCode: "invalid_response", Err: err}
+	target := startCallTarget{
+		binding:   binding,
+		attemptID: guard.DeliveryAttemptID,
 	}
-	s.observeTurnID(resp.Turn.ID, seq)
-	if guard.DeliveryAttemptID != "" {
-		s.emitDeliveryEvidence(ctx, s.canonicalTurnID(resp.Turn.ID), guard.DeliveryAttemptID, domain.DeliveryEvidenceAcknowledged, "")
-	}
-
-	return domain.DeliveryOutcome{State: domain.DeliveryStateDelivered}
+	return tracker.waitAndResolve(ctx, pending, func(res transport.CallResult, late bool) domain.DeliveryOutcome {
+		return s.resolveStartCall(target, res, late)
+	})
 }
 
 // Steer injects additional user input into the currently active Codex turn via turn/steer.
@@ -218,10 +217,13 @@ func (s *Session) Steer(ctx context.Context, input domain.TurnInput, guard domai
 	}
 
 	s.turnMu.Lock()
-	expectedTurnID := s.activeTurnID
-	canonicalTurnID := expectedTurnID
-	if localID := s.nativeTurnToCanonical[expectedTurnID]; localID != "" {
-		canonicalTurnID = localID
+	var expectedTurnID, canonicalTurnID string
+	if s.activeTurn != nil {
+		expectedTurnID = s.activeTurn.nativeID
+		canonicalTurnID = s.activeTurn.localTurnID
+		if canonicalTurnID == "" {
+			canonicalTurnID = expectedTurnID
+		}
 	}
 	s.turnMu.Unlock()
 	if expectedTurnID == "" {
@@ -259,21 +261,33 @@ func (s *Session) Steer(ctx context.Context, input domain.TurnInput, guard domai
 		}
 	}
 
-	res := tr.CallGuarded(ctx, "turn/steer", params, guard)
-	if res.Err != nil {
-		return classifyCallFailure(res)
-	}
-	var resp struct {
-		TurnID string `json:"turnId"`
-	}
-	if err := json.Unmarshal(res.Result, &resp); err != nil || resp.TurnID != expectedTurnID {
-		err := errors.New("invalid turn/steer response: expected matching turnId")
-		return domain.DeliveryOutcome{State: domain.DeliveryStateUncertain, ErrorCode: "invalid_response", Err: err}
-	}
+	var tracker deliveryTracker
 	if guard.DeliveryAttemptID != "" {
-		s.emitDeliveryEvidence(ctx, canonicalTurnID, guard.DeliveryAttemptID, domain.DeliveryEvidenceAcknowledged, "")
+		var ok bool
+		tracker, ok = s.beginDeliveryOutcome()
+		if !ok {
+			return domain.DeliveryOutcome{
+				State:     domain.DeliveryStateNotSent,
+				ErrorCode: "transport_closed",
+				Err:       transport.ErrTransportClosed,
+			}
+		}
+		defer tracker.finish()
 	}
-	return domain.DeliveryOutcome{State: domain.DeliveryStateDelivered}
+
+	pending, written, err := tr.CallAsyncGuarded(ctx, "turn/steer", params, guard)
+	if err != nil {
+		return classifyCallFailure(transport.CallResult{Written: written, Err: err})
+	}
+
+	target := steerCallTarget{
+		expectedTurnID:  expectedTurnID,
+		canonicalTurnID: canonicalTurnID,
+		attemptID:       guard.DeliveryAttemptID,
+	}
+	return tracker.waitAndResolve(ctx, pending, func(res transport.CallResult, _ bool) domain.DeliveryOutcome {
+		return s.resolveSteerCall(target, res)
+	})
 }
 
 // RespondDialog writes the JSON-RPC response for a server-initiated approval/input request.
@@ -369,8 +383,11 @@ func (s *Session) StopTurn(ctx context.Context) error {
 
 	for {
 		s.turnMu.Lock()
-		turnID := s.activeTurnID
-		inFlight := s.turnInFlight
+		var turnID string
+		inFlight := s.activeTurn != nil
+		if inFlight {
+			turnID = s.activeTurn.nativeID
+		}
 		alreadySent := s.interruptSent
 		doneCh := s.interruptDone
 
@@ -444,59 +461,57 @@ func (s *Session) signalClosing() {
 	s.closeOnce.Do(func() { close(s.closeCh) })
 }
 
-func (s *Session) beginTurnLaunch(localTurnID string) (uint64, error) {
+func (s *Session) beginTurnLaunch(localTurnID string) (*turnBinding, deliveryTracker, error) {
 	s.turnMu.Lock()
 	defer s.turnMu.Unlock()
 	select {
 	case <-s.closeCh:
-		return 0, transport.ErrTransportClosed
+		return nil, deliveryTracker{}, transport.ErrTransportClosed
 	default:
 	}
-	if s.turnInFlight {
-		return 0, domain.ErrConflict
+	if s.activeTurn != nil {
+		return nil, deliveryTracker{}, domain.ErrConflict
 	}
-	s.turnSeq++
-	s.turnInFlight = true
-	s.activeTurnID = ""
-	s.pendingLocalTurnID = localTurnID
+	binding := &turnBinding{localTurnID: localTurnID}
+	s.activeTurn = binding
+	s.activeTurnError = nil
 	s.interruptSent = false
 	s.interruptDone = nil
 	s.interruptErr = nil
 	s.notifyTurnStateLocked()
-	return s.turnSeq, nil
+	return binding, s.trackDeliveryOutcomeLocked(), nil
 }
 
-func (s *Session) abortTurnLaunch(seq uint64) {
+func (s *Session) abortTurnLaunch(binding *turnBinding) {
 	s.turnMu.Lock()
 	defer s.turnMu.Unlock()
-	if s.turnSeq != seq || s.activeTurnID != "" {
+	if s.activeTurn != binding || binding.nativeID != "" {
 		return
 	}
 	s.clearTurnLocked()
 }
 
-// A nonzero generation binds a response to the turn/start call that produced it.
-// A notification can establish the ID for the one pending start, but cannot reuse
-// an ID that was already bound to another turn.
-func (s *Session) observeTurnID(turnID string, generation uint64) bool {
+// A non-nil expected binding restricts establishment to the turn/start call that created it.
+// A notification (expected == nil) can establish the ID for the one pending start, but cannot
+// reuse an ID that was already bound to another turn.
+func (s *Session) observeTurnID(turnID string, expected *turnBinding) bool {
 	s.turnMu.Lock()
 	defer s.turnMu.Unlock()
-	return s.observeTurnIDLocked(turnID, generation)
+	return s.observeTurnIDLocked(turnID, expected)
 }
 
-func (s *Session) observeTurnIDLocked(turnID string, generation uint64) bool {
-	if turnID == "" || !s.turnInFlight || (generation != 0 && generation != s.turnSeq) {
+func (s *Session) observeTurnIDLocked(turnID string, expected *turnBinding) bool {
+	if turnID == "" || s.activeTurn == nil || (expected != nil && s.activeTurn != expected) {
 		return false
 	}
-	if s.activeTurnID != "" {
-		return s.activeTurnID == turnID
+	if s.activeTurn.nativeID != "" {
+		return s.activeTurn.nativeID == turnID
 	}
 	if _, seen := s.nativeTurnToCanonical[turnID]; seen {
 		return false
 	}
-	s.activeTurnID = turnID
-	s.nativeTurnToCanonical[turnID] = s.pendingLocalTurnID
-	s.pendingLocalTurnID = ""
+	s.activeTurn.nativeID = turnID
+	s.nativeTurnToCanonical[turnID] = s.activeTurn.localTurnID
 	s.notifyTurnStateLocked()
 	return true
 }
@@ -532,7 +547,7 @@ func (s *Session) canonicalTurnID(nativeTurnID string) string {
 func (s *Session) onRootTurnCompleted(turnID string) (*turnErrorWire, bool) {
 	s.turnMu.Lock()
 	defer s.turnMu.Unlock()
-	if !s.observeTurnIDLocked(turnID, 0) {
+	if !s.observeTurnIDLocked(turnID, nil) {
 		return nil, false
 	}
 	turnErr := s.activeTurnError
@@ -541,10 +556,8 @@ func (s *Session) onRootTurnCompleted(turnID string) (*turnErrorWire, bool) {
 }
 
 func (s *Session) clearTurnLocked() {
-	s.turnInFlight = false
-	s.activeTurnID = ""
+	s.activeTurn = nil
 	s.activeTurnError = nil
-	s.pendingLocalTurnID = ""
 	s.interruptSent = false
 	s.interruptDone = nil
 	s.interruptErr = nil

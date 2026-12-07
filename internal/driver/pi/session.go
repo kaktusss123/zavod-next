@@ -218,15 +218,20 @@ func (s *Session) send(ctx context.Context, turn *activeTurn, command string, pa
 			if reply.Command == "prompt" && reply.Success != nil {
 				if *reply.Success {
 					s.emitDeliveryEvidence(turn.id, attemptID, domain.DeliveryEvidenceAcknowledged, "")
-				} else if detached {
-					s.emitDeliveryEvidence(turn.id, attemptID, domain.DeliveryEvidenceRejected, "pi_command_rejected")
+				} else {
+					s.mu.Lock()
+					started := turn.started
+					s.mu.Unlock()
+					if !started {
+						s.emitDeliveryEvidence(turn.id, attemptID, domain.DeliveryEvidenceRejected, "pi_command_rejected")
+					}
 				}
 			}
 			s.handlePromptReply(turn, reply, detached)
 		}
 	} else {
-		onReply = func(reply rpcReply, detached bool) {
-			s.handleSteerReply(steer, reply, detached)
+		onReply = func(reply rpcReply, _ bool) {
+			s.handleSteerReply(steer, reply)
 		}
 	}
 	res := s.rpc.call(ctx, writeCtx, command, params, guard, onReply)

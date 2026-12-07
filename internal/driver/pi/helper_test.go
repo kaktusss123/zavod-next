@@ -284,7 +284,7 @@ func fakePi() int {
 			switch req.ID {
 			case "extension":
 				if handledPrompt.Message == "/extension-reject" {
-					respond(handledPrompt, nil, "extension rejected the prompt")
+					respond(handledPrompt, nil, "extension rejected the prompt: fake-secret-pi-prompt-9f3a")
 				} else {
 					respond(handledPrompt, map[string]string{"disposition": "handled"}, "")
 				}

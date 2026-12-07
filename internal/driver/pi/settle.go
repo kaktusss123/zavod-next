@@ -77,7 +77,7 @@ func (t *activeTurn) hasPossibleSteerLocked() bool {
 	return false
 }
 
-func (s *Session) handleSteerReply(attempt *steerAttempt, reply rpcReply, detached bool) {
+func (s *Session) handleSteerReply(attempt *steerAttempt, reply rpcReply) {
 	if reply.Command == "steer" && reply.Success != nil && *reply.Success {
 		// Emit acknowledgement before releasing settlement waiters so evidence
 		// stays ordered ahead of any left_pending/uncertain observation and turn end.
@@ -90,10 +90,8 @@ func (s *Session) handleSteerReply(attempt *steerAttempt, reply rpcReply, detach
 	outcome := steerUncertain
 	if reply.Command == "steer" && reply.Success != nil && !*reply.Success {
 		outcome = steerRejected
-		if detached {
-			// Preserve proven RPC rejection for a caller that already returned uncertain.
-			s.emitDeliveryEvidence(attempt.turnID, attempt.attemptID, domain.DeliveryEvidenceRejected, "pi_command_rejected")
-		}
+		// Emit proven RPC rejection for both synchronous and detached callers.
+		s.emitDeliveryEvidence(attempt.turnID, attempt.attemptID, domain.DeliveryEvidenceRejected, "pi_command_rejected")
 	}
 	s.mu.Lock()
 	attempt.recordOutcomeLocked(outcome)
