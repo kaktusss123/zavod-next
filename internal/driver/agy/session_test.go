@@ -681,7 +681,12 @@ func TestStopTurnReleasesPromptWriterOnStalledStdin(t *testing.T) {
 		t.Fatalf("cancel waited on a stalled prompt: %v", err)
 	}
 	res := receive(t, outcome)
-	if res.State != domain.DeliveryStateUncertain || !errors.Is(res.Err, context.Canceled) {
+	// StopTurn sets stopping and cancels the write context under s.mu: before
+	// the context check or while polling stdin the writer sees context.Canceled;
+	// between the context check and acquiring s.mu in the guard it sees
+	// ErrLaunchSuperseded.
+	if res.State != domain.DeliveryStateUncertain || res.ErrorCode != "write_interrupted" ||
+		(!errors.Is(res.Err, context.Canceled) && !errors.Is(res.Err, domain.ErrLaunchSuperseded)) {
 		t.Fatalf("unexpected interrupted write %+v", res)
 	}
 	failed, _ := terminal(t, sink, "blocked-on-pipe")
