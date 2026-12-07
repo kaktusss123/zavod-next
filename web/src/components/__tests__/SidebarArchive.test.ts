@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import App from "../../App.svelte";
 import type { SessionSummary } from "../../gen/client.js";
 import { ApiError, type ZavodApi } from "../../lib/api.js";
+import type { AppStores } from "../../stores/app.svelte.js";
 import { LayoutStore } from "../../stores/layout.svelte.js";
 import {
   activateSession,
@@ -63,6 +64,67 @@ function setScrollGeometry(
     configurable: true,
     value: scrollHeight,
   });
+}
+
+interface MountedScrolledArchive {
+  stores: AppStores;
+  cleanup: () => void;
+}
+
+async function mountScrolledArchive(
+  target: HTMLDivElement,
+): Promise<MountedScrolledArchive> {
+  const stores = createTestStores();
+  stores.shell.sessionsByNode = {
+    "node-local": [
+      makeSummary({ id: "active-1", title: "Active work" }),
+      ...makeArchivedBatch(95),
+    ],
+  };
+
+  const layout = new LayoutStore({ viewportWidth: 1365, storage: null });
+  const component = mount(App, {
+    target,
+    props: { stores, layout, autoStart: false },
+  });
+
+  try {
+    await flushAll();
+    target.querySelector<HTMLButtonElement>('[data-testid="archive-group-toggle"]')!.click();
+    await flushAll();
+
+    target.querySelector<HTMLButtonElement>('[data-testid="archive-load-more-btn"]')!.click();
+    await flushAll();
+    expect(stores.archive.archiveVisibleLimit).toBe(80);
+
+    const scrollList = target.querySelector<HTMLDivElement>(
+      '[data-testid="archive-scroll-list"]',
+    )!;
+    setScrollGeometry(scrollList, 300, 2400);
+    scrollList.scrollTop = 650;
+    scrollList.dispatchEvent(new Event("scroll"));
+    await flushAll();
+  } catch (error) {
+    unmount(component);
+    throw error;
+  }
+
+  return {
+    stores,
+    cleanup: () => {
+      unmount(component);
+    },
+  };
+}
+
+function expectRestoredArchiveState(
+  target: HTMLDivElement,
+  stores: AppStores,
+): void {
+  expect(stores.archive.archiveVisibleLimit).toBe(80);
+  expect(
+    target.querySelector<HTMLDivElement>('[data-testid="archive-scroll-list"]')?.scrollTop,
+  ).toBe(650);
 }
 
 describe("Sidebar list, closed signals, archive grouping, and focus recovery", () => {
@@ -289,39 +351,11 @@ describe("Sidebar list, closed signals, archive grouping, and focus recovery", (
     }
   });
 
-  it("preserves archive scroll position and loaded depth across local archive search and global sidebar search", async () => {
-    const stores = createTestStores();
-    stores.shell.sessionsByNode = {
-      "node-local": [
-        makeSummary({ id: "active-1", title: "Active work" }),
-        ...makeArchivedBatch(95),
-      ],
-    };
-
-    const layout = new LayoutStore({ viewportWidth: 1365, storage: null });
-    const component = mount(App, {
-      target: host,
-      props: { stores, layout, autoStart: false },
-    });
+  it("preserves archive scroll position and loaded depth across local archive search", async () => {
+    const { stores, cleanup } = await mountScrolledArchive(host);
 
     try {
-      await flushAll();
-      host.querySelector<HTMLButtonElement>('[data-testid="archive-group-toggle"]')!.click();
-      await flushAll();
-
-      host.querySelector<HTMLButtonElement>('[data-testid="archive-load-more-btn"]')!.click();
-      await flushAll();
-      expect(stores.archive.archiveVisibleLimit).toBe(80);
-
-      const scrollList = host.querySelector<HTMLDivElement>(
-        '[data-testid="archive-scroll-list"]',
-      )!;
-      setScrollGeometry(scrollList, 300, 2400);
-      scrollList.scrollTop = 650;
-      scrollList.dispatchEvent(new Event("scroll"));
-      await flushAll();
-
-      // Local archive search finds item #95, then clearing restores depth (80) and scrollTop (650)
+      // Local archive search finds item #95, shows empty state on miss, then restores depth (80) and scrollTop (650)
       const filterInput = host.querySelector<HTMLInputElement>(
         '[data-testid="archive-filter-input"]',
       )!;
@@ -339,12 +373,17 @@ describe("Sidebar list, closed signals, archive grouping, and focus recovery", (
 
       host.querySelector<HTMLButtonElement>('[data-testid="archive-filter-clear"]')!.click();
       await flushAll();
-      expect(stores.archive.archiveVisibleLimit).toBe(80);
-      expect(
-        host.querySelector<HTMLDivElement>('[data-testid="archive-scroll-list"]')?.scrollTop,
-      ).toBe(650);
+      expectRestoredArchiveState(host, stores);
+    } finally {
+      cleanup();
+    }
+  });
 
-      // Global search & clear also restores archive depth (80) and scrollTop (650)
+  it("preserves archive scroll position and loaded depth across global sidebar search", async () => {
+    const { stores, cleanup } = await mountScrolledArchive(host);
+
+    try {
+      // Global search hides archive section, then clearing restores archive depth (80) and scrollTop (650)
       host.querySelector<HTMLButtonElement>('[data-testid="sidebar-search-btn"]')!.click();
       await flushAll();
       const globalInput = host.querySelector<HTMLInputElement>(
@@ -357,12 +396,9 @@ describe("Sidebar list, closed signals, archive grouping, and focus recovery", (
 
       host.querySelector<HTMLButtonElement>('[data-testid="sidebar-filter-clear"]')!.click();
       await flushAll();
-      expect(stores.archive.archiveVisibleLimit).toBe(80);
-      expect(
-        host.querySelector<HTMLDivElement>('[data-testid="archive-scroll-list"]')?.scrollTop,
-      ).toBe(650);
+      expectRestoredArchiveState(host, stores);
     } finally {
-      unmount(component);
+      cleanup();
     }
   });
 
