@@ -169,7 +169,7 @@
         data-testid="permission-cwd"
         class="text-[14px] leading-snug text-text-primary break-words [overflow-wrap:anywhere]"
       >
-        Каталог · <span class="font-mono">{spec.cwd}</span>
+        Каталог · <span class="font-mono whitespace-pre-wrap">{spec.cwd}</span>
       </p>
     {/if}
 
@@ -285,10 +285,8 @@
                   <span
                     id={metaId}
                     data-testid="permission-option-meta"
-                    class="min-w-0 font-mono text-xs text-text-secondary break-words [overflow-wrap:anywhere]"
-                  >
-                    {metaText}
-                  </span>
+                    class="min-w-0 font-mono text-xs text-text-secondary whitespace-pre-wrap break-words [overflow-wrap:anywhere]"
+                  >{metaText}</span>
                 {/if}
               </div>
             {:else}
@@ -319,10 +317,8 @@
                 <span
                   id={detailId}
                   data-testid="permission-option-meta"
-                  class="min-w-0 font-mono text-xs text-text-secondary break-words [overflow-wrap:anywhere]"
-                >
-                  {detailText}
-                </span>
+                  class="min-w-0 font-mono text-xs text-text-secondary whitespace-pre-wrap break-words [overflow-wrap:anywhere]"
+                >{detailText}</span>
               {/if}
             </div>
           {/each}

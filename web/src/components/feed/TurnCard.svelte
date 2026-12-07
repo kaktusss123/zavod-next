@@ -16,6 +16,7 @@
   import Badge from "../ui/Badge.svelte";
   import MarkdownBody from "../ui/MarkdownBody.svelte";
   import DialogHistoryCard from "./DialogHistoryCard.svelte";
+  import PermissionHistoryCard from "./PermissionHistoryCard.svelte";
   import StreamFeed from "./StreamFeed.svelte";
   import ToolCallRow from "./ToolCallRow.svelte";
   import UserMessageBubble from "./UserMessageBubble.svelte";
@@ -158,6 +159,8 @@
       </div>
     {:else if segment.kind === "dialog_series"}
       <DialogHistoryCard series={segment} {dialogAnswerMode} />
+    {:else if segment.kind === "permission_history"}
+      <PermissionHistoryCard {segment} />
     {:else}
       {@const msg = segment.message}
       <div

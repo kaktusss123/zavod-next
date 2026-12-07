@@ -126,7 +126,15 @@
       class="zavod-column-shell scroll-mt-1.5 space-y-1.5 rounded-xl focus:outline-none focus-visible:outline-2 focus-visible:outline-focus-ring focus-visible:outline-offset-1"
     >
       {#each recoveredNotices as item (makeDialogKey(nodeId, sessionId, item.requestId))}
-        {@const prompt = item.dialog ? extractDialogPrompt(item.dialog) : item.requestId}
+        {@const itemSecret =
+          item.dialog !== null &&
+          (isUserInputSecretBlocked(item.dialog) ||
+            isPermissionSecretBlocked(item.dialog))}
+        {@const prompt = itemSecret
+          ? "Запрос со скрытыми полями"
+          : item.dialog
+            ? extractDialogPrompt(item.dialog)
+            : item.requestId}
         <div
           role="alert"
           data-testid="question-recovered-uncertain"
@@ -191,7 +199,6 @@
         {@const reqId = item.dialog.requestId}
         {@const itemKey = makeDialogKey(nodeId, sessionId, reqId)}
         {@const op = item.operation}
-        {@const prompt = extractDialogPrompt(item.dialog)}
         {@const isPermission = isPermissionDialog(item.dialog)}
         {@const isSecret =
           isUserInputSecretBlocked(item.dialog) ||
@@ -199,6 +206,9 @@
           (op !== null &&
             (("isSecret" in op && op.isSecret) ||
               ("attempt" in op && op.attempt.isSecret)))}
+        {@const prompt = isSecret
+          ? "Запрос со скрытыми полями"
+          : extractDialogPrompt(item.dialog)}
         {@const copyStatus = copiedByKey[itemKey]}
 
         {#if item.kind === "failed_background" && op?.kind === "failed"}

@@ -747,4 +747,125 @@ describe("PermissionDock sequencing, confirmation, gestures, and recovery", () =
       }
     }
   });
+
+  it("wires permission history to feed without Dock duplication, preserves conflict notice, redacts secrets, and keeps exact spaces", async () => {
+    vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(600);
+    vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(320);
+
+    const respondDialog = vi.fn<ZavodApi["respondDialog"]>().mockImplementation(
+      () => new Promise(() => {}),
+    );
+    const stores = createTestStores({ respondDialog });
+    vi.spyOn(stores.ws, "send").mockReturnValue(true);
+    const component = mount(App, {
+      target: host,
+      props: { stores, layout: new LayoutStore({ viewportWidth: 320, storage: null }), autoStart: false },
+    });
+
+    try {
+      const rulePrefix = ["path with space", "arg 1", "arg  2"];
+      const ruleDecision = {
+        acceptWithExecpolicyAmendment: { execpolicy_amendment: rulePrefix },
+      };
+      const basePerm = makeVerifiedPermission({
+        requestId: "perm-hist-1",
+        schemaJson: {
+          type: "object",
+          required: ["decision"],
+          properties: {
+            decision: {
+              anyOf: [
+                { const: "decline", "x-zavod-option": { kind: "deny_once" } },
+                {
+                  const: ruleDecision,
+                  "x-zavod-option": { kind: "allow_rule", optionId: "rule-space", prefix: rulePrefix },
+                },
+              ],
+            },
+          },
+          "x-zavod-permission": {
+            command: "git  status",
+            cwd: "/repo/my  app",
+            reason: "Inspect working tree",
+            turnId: "t-hist",
+            toolCallId: "tc-hist",
+            answerMode: "protocol_acked",
+          },
+        },
+        payloadJson: { availableDecisions: ["decline", ruleDecision] },
+      });
+      const secretPerm = makeVerifiedPermission({
+        requestId: "perm-hist-secret",
+        payloadJson: { isSecret: true, command: "export TOKEN=super-secret-value", availableDecisions: ["accept"] },
+        state: "answered",
+        answerJson: { decision: "accept" },
+      });
+      const ev = (seq: number, payload: StreamEvent["payload"]): StreamEvent => ({
+        seq,
+        sessionId: "sess-1",
+        streamId: "stream-root",
+        turnId: "t-hist",
+        createdAt: `2026-12-07T00:00:0${seq}Z`,
+        payload,
+      });
+
+      const subId = await openSnapshot(stores, {
+        dialogs: [basePerm],
+        events: [
+          ev(1, { kind: "message", role: "user", text: "Check repo" }),
+          ev(2, { kind: "dialog", dialog: basePerm }),
+        ],
+        seq: 2,
+      });
+
+      expect(host.querySelector('[data-testid="permission-dock"]')).not.toBeNull();
+      expect(host.querySelector('[data-testid="permission-history-card"]')).toBeNull();
+      expect(host.querySelector('[data-testid="permission-cwd"] span')?.className).toContain("whitespace-pre-wrap");
+      const preMeta = host.querySelector('[data-testid="permission-option-meta"]');
+      expect(preMeta?.className).toContain("whitespace-pre-wrap");
+      expect(preMeta?.textContent).toContain('["path with space","arg 1","arg  2"]');
+
+      // Local tab starts submitting "deny_once", then another client resolves with allow_rule
+      host.querySelector<HTMLButtonElement>('[data-testid="permission-option-deny_once"]')!.click();
+      await flushAll();
+      expect(host.querySelector('[data-testid="permission-inflight-status"]')).not.toBeNull();
+
+      stores.session.handleFrame({
+        type: "session.events",
+        subId,
+        nodeId: "node-local",
+        sessionId: "sess-1",
+        nodeEpoch: "epoch-1",
+        events: [
+          ev(3, {
+            kind: "dialog",
+            dialog: { ...basePerm, state: "answered", answerJson: { decision: ruleDecision } },
+            commandId: "other-client-cmd",
+          }),
+          ev(4, { kind: "tool_call", toolCallId: "tc-hist", name: "bash", status: "completed", exitCode: 0 }),
+          ev(5, { kind: "dialog", dialog: secretPerm }),
+        ],
+      });
+      await flushAll();
+
+      expect(host.querySelector('[data-testid="permission-dock"]')).toBeNull();
+      expect(host.querySelector('[data-testid="permission-inflight-status"]')).toBeNull();
+      expect(host.querySelector('[data-testid="question-closed-notice"]')?.textContent).toContain("в другом окне");
+
+      const cards = host.querySelectorAll<HTMLElement>('[data-testid="permission-history-card"]');
+      expect(cards).toHaveLength(2);
+
+      const ruleCode = cards[0].querySelector('[data-testid="permission-history-rule-prefix"] code');
+      expect(ruleCode?.className).toContain("whitespace-pre-wrap");
+      expect(ruleCode?.textContent).toBe('["path with space","arg 1","arg  2"]');
+      expect(cards[0].querySelector('[data-testid="permission-history-cwd"] span')?.className).toContain("whitespace-pre-wrap");
+      expect(cards[0].querySelector('[data-testid="permission-history-option-meta"]')?.className).toContain("whitespace-pre-wrap");
+      expect(cards[0].querySelector('[data-testid="permission-history-execution"]')?.getAttribute("data-tool-status")).toBe("completed");
+
+      expect(cards[1].querySelector('[data-secret-redacted="true"]')).not.toBeNull();
+      expect(cards[1].textContent).not.toContain("super-secret-value");
+    } finally {
+      unmount(component);
+    }
+  });
 });

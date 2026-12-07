@@ -23,15 +23,31 @@ import {
   type XRayDialogEntry,
   type XRayDialogSeries,
 } from "./dialogHistory.js";
+import { isPermissionDialog } from "./permissionDialogs.js";
+import {
+  buildPermissionHistoryEntry,
+  buildPermissionToolExecution,
+  createPermissionHistorySegment,
+  type BuiltPermissionHistory,
+  type PermissionDecisionSummary,
+  type PermissionToolExecution,
+  type XRayPermissionHistory,
+  type XRayPermissionHistoryEntry,
+} from "./permissionHistory.js";
+import { nonEmptyString } from "./permissionProtocol.js";
 
 export type {
   DeliveryEvidence,
   DeliveryState,
   InputMode,
+  PermissionDecisionSummary,
+  PermissionToolExecution,
   XRayDeliveryOutcome,
   XRayDeliveryProjection,
   XRayDialogEntry,
   XRayDialogSeries,
+  XRayPermissionHistory,
+  XRayPermissionHistoryEntry,
 };
 
 export type ToolCallCategory = Schemas["ToolCallCategory"];
@@ -110,6 +126,7 @@ export type XRayTurnSegment =
     }
   | XRayActionGroup
   | XRayDialogSeries
+  | XRayPermissionHistory
   | {
       kind: "assistant_message";
       id: string;
@@ -289,23 +306,51 @@ export function projectStreamTurns(
   >();
   const inlineMessagesByInitialSeq = new Map<number, XRayMessage>();
   const pendingSteersByTurn = new WeakMap<XRayTurn, XRayMessage[]>();
-  const toolByIdByTurn = new WeakMap<XRayTurn, Map<string, XRayToolCall>>();
+  const toolByIdByTurn = new WeakMap<
+    XRayTurn,
+    Map<
+      string,
+      {
+        readonly tool: XRayToolCall;
+        provenSessionId: string | null;
+      }
+    >
+  >();
   const dialogFirstSeq = new Map<string, number>();
   const dialogEntryById = new Map<
     string,
     { series: XRayDialogSeries; index: number }
   >();
+  const permissionRecordById = new Map<
+    string,
+    {
+      segment: XRayPermissionHistory;
+      sessionId: string;
+      provenAddress?: BuiltPermissionHistory["provenAddress"];
+    }
+  >();
   let currentTurn: XRayTurn | null = null;
   let syntheticCounter = 0;
 
-  const getTurnTools = (turn: XRayTurn): Map<string, XRayToolCall> => {
+  const getTurnTools = (turn: XRayTurn) => {
     let map = toolByIdByTurn.get(turn);
     if (!map) {
-      map = new Map<string, XRayToolCall>();
+      map = new Map();
       toolByIdByTurn.set(turn, map);
     }
     return map;
   };
+
+  const isProvenToolEvent = (
+    ev: StreamEvent,
+    turn: XRayTurn,
+    toolCallId: string,
+  ): boolean =>
+    nonEmptyString(turn.turnId) !== null &&
+    ev.turnId === turn.turnId &&
+    ev.streamId === streamId &&
+    nonEmptyString(ev.sessionId) !== null &&
+    nonEmptyString(toolCallId) !== null;
 
   const createTurn = (
     turnId: string | undefined,
@@ -353,6 +398,26 @@ export function projectStreamTurns(
       return createTurn(undefined, ev.createdAt, fallbackTurnId);
     }
     return currentTurn;
+  };
+
+  const resolvePermissionTurn = (
+    ev: StreamEvent,
+    provenTurnId?: string,
+  ): XRayTurn => {
+    const targetTurnId = nonEmptyString(ev.turnId) ?? provenTurnId;
+    if (targetTurnId) {
+      const existing = turnById.get(targetTurnId);
+      if (existing) {
+        return existing;
+      }
+      const prevCurrentTurn = currentTurn;
+      const created = createTurn(targetTurnId, ev.createdAt);
+      if (prevCurrentTurn) {
+        currentTurn = prevCurrentTurn;
+      }
+      return created;
+    }
+    return resolveTurn(ev);
   };
 
   const hasTurnContent = (): boolean =>
@@ -628,27 +693,35 @@ export function projectStreamTurns(
         const category = payload.category ?? inferToolCategory(payload.name);
 
         if (existing) {
-          existing.name = payload.name || existing.name;
-          existing.category = payload.category ?? existing.category;
-          existing.status = payload.status;
-          if (payload.cwd !== undefined) existing.cwd = payload.cwd;
-          if (payload.exitCode !== undefined) existing.exitCode = payload.exitCode;
-          if (payload.lineCount !== undefined) existing.lineCount = payload.lineCount;
-          if (payload.summary !== undefined) existing.summary = payload.summary;
-          if (payload.rawArguments !== undefined) existing.rawArguments = payload.rawArguments;
-          if (payload.output !== undefined) existing.output = payload.output;
+          const tool = existing.tool;
+          tool.name = payload.name || tool.name;
+          tool.category = payload.category ?? tool.category;
+          tool.status = payload.status;
+          if (payload.cwd !== undefined) tool.cwd = payload.cwd;
+          if (payload.exitCode !== undefined) tool.exitCode = payload.exitCode;
+          if (payload.lineCount !== undefined) tool.lineCount = payload.lineCount;
+          if (payload.summary !== undefined) tool.summary = payload.summary;
+          if (payload.rawArguments !== undefined) tool.rawArguments = payload.rawArguments;
+          if (payload.output !== undefined) tool.output = payload.output;
           if (payload.outputTruncated !== undefined) {
-            existing.outputTruncated = payload.outputTruncated;
+            tool.outputTruncated = payload.outputTruncated;
           }
-          if (payload.error !== undefined) existing.error = payload.error;
+          if (payload.error !== undefined) tool.error = payload.error;
           if (payload.childStreamId !== undefined) {
-            existing.childStreamId = payload.childStreamId;
+            tool.childStreamId = payload.childStreamId;
           }
-          existing.canonical = {
-            ...existing.canonical,
+          tool.canonical = {
+            ...tool.canonical,
             ...payload,
-            category: existing.category,
+            category: tool.category,
           };
+          if (
+            existing.provenSessionId !== null &&
+            (!isProvenToolEvent(ev, turn, payload.toolCallId) ||
+              existing.provenSessionId !== ev.sessionId)
+          ) {
+            existing.provenSessionId = null;
+          }
         } else {
           closeOpenAssistant(turn);
           const toolItem: XRayToolCall = {
@@ -670,7 +743,11 @@ export function projectStreamTurns(
             createdAt: ev.createdAt,
             canonical: { ...payload, category },
           };
-          turnTools.set(payload.toolCallId, toolItem);
+          const evProven = isProvenToolEvent(ev, turn, payload.toolCallId);
+          turnTools.set(payload.toolCallId, {
+            tool: toolItem,
+            provenSessionId: evProven ? ev.sessionId : null,
+          });
           turn.actions.push(toolItem);
           const lastSeg = turn.segments[turn.segments.length - 1];
           if (lastSeg && lastSeg.kind === "action_group") {
@@ -732,9 +809,50 @@ export function projectStreamTurns(
 
       case "dialog": {
         const dialog = payload.dialog;
-        if (!isAddressedQuestionDialog(dialog)) {
+        if (isAddressedQuestionDialog(dialog)) {
+          const firstSeq = dialogFirstSeq.get(dialog.requestId) ?? ev.seq;
+          if (!dialogFirstSeq.has(dialog.requestId)) {
+            dialogFirstSeq.set(dialog.requestId, ev.seq);
+          }
+          if (dialog.state === "pending") {
+            break;
+          }
+          const entry = buildDialogHistoryEntry(dialog, ev.seq, {
+            commandId: payload.commandId,
+            deliveryAttemptId: payload.deliveryAttemptId,
+            firstSeq,
+          });
+          const existing = dialogEntryById.get(dialog.requestId);
+          if (existing) {
+            existing.series.entries[existing.index] = entry;
+            break;
+          }
+          const turn = resolveTurn(ev);
+          closeOpenAssistant(turn);
+          const lastSeg = turn.segments[turn.segments.length - 1];
+          if (lastSeg && lastSeg.kind === "dialog_series") {
+            const nextIndex = lastSeg.entries.length;
+            lastSeg.entries.push(entry);
+            dialogEntryById.set(dialog.requestId, {
+              series: lastSeg,
+              index: nextIndex,
+            });
+          } else {
+            const series = createDialogSeriesSegment(`dlg-${ev.seq}`, entry);
+            turn.segments.push(series);
+            dialogEntryById.set(dialog.requestId, { series, index: 0 });
+          }
           break;
         }
+
+        if (
+          !isPermissionDialog(dialog) ||
+          dialog.sessionId !== ev.sessionId ||
+          dialog.streamId !== streamId
+        ) {
+          break;
+        }
+
         const firstSeq = dialogFirstSeq.get(dialog.requestId) ?? ev.seq;
         if (!dialogFirstSeq.has(dialog.requestId)) {
           dialogFirstSeq.set(dialog.requestId, ev.seq);
@@ -742,31 +860,27 @@ export function projectStreamTurns(
         if (dialog.state === "pending") {
           break;
         }
-        const entry = buildDialogHistoryEntry(dialog, ev.seq, {
-          commandId: payload.commandId,
-          deliveryAttemptId: payload.deliveryAttemptId,
+
+        const built = buildPermissionHistoryEntry(dialog, ev.seq, {
           firstSeq,
+          eventTurnId: ev.turnId,
         });
-        const existing = dialogEntryById.get(dialog.requestId);
-        if (existing) {
-          existing.series.entries[existing.index] = entry;
+        const existingPerm = permissionRecordById.get(dialog.requestId);
+        if (existingPerm) {
+          existingPerm.segment.entry = built.entry;
+          existingPerm.provenAddress = built.provenAddress;
           break;
         }
-        const turn = resolveTurn(ev);
+
+        const turn = resolvePermissionTurn(ev, built.provenAddress?.turnId);
         closeOpenAssistant(turn);
-        const lastSeg = turn.segments[turn.segments.length - 1];
-        if (lastSeg && lastSeg.kind === "dialog_series") {
-          const nextIndex = lastSeg.entries.length;
-          lastSeg.entries.push(entry);
-          dialogEntryById.set(dialog.requestId, {
-            series: lastSeg,
-            index: nextIndex,
-          });
-        } else {
-          const series = createDialogSeriesSegment(`dlg-${ev.seq}`, entry);
-          turn.segments.push(series);
-          dialogEntryById.set(dialog.requestId, { series, index: 0 });
-        }
+        const seg = createPermissionHistorySegment(built.entry);
+        turn.segments.push(seg);
+        permissionRecordById.set(dialog.requestId, {
+          segment: seg,
+          sessionId: dialog.sessionId,
+          provenAddress: built.provenAddress,
+        });
         break;
       }
 
@@ -791,9 +905,25 @@ export function projectStreamTurns(
     }
 
     Object.assign(turn, summarizeActions(turn.actions));
+    const turnTools = turn.turnId ? toolByIdByTurn.get(turn) : undefined;
     for (const segment of turn.segments) {
       if (segment.kind === "action_group") {
         Object.assign(segment, summarizeActions(segment.actions));
+      } else if (segment.kind === "permission_history") {
+        const permRecord = permissionRecordById.get(segment.entry.requestId);
+        const addr = permRecord?.provenAddress;
+        if (turn.turnId && addr && addr.turnId === turn.turnId && turnTools) {
+          const toolRecord = turnTools.get(addr.toolCallId);
+          if (toolRecord && toolRecord.provenSessionId === permRecord.sessionId) {
+            segment.entry = {
+              ...segment.entry,
+              toolExecution: buildPermissionToolExecution(
+                toolRecord.tool,
+                segment.entry.seq,
+              ),
+            };
+          }
+        }
       }
     }
   }

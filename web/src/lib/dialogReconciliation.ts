@@ -159,6 +159,14 @@ export function isDialogInFlight(
   dialog: Dialog,
   op: DialogOperation | null | undefined,
 ): boolean {
+  if (
+    dialog.state === "answered" ||
+    dialog.state === "cancelled" ||
+    dialog.state === "expired" ||
+    dialog.state === "uncertain"
+  ) {
+    return false;
+  }
   if (op?.kind === "submitting" || op?.kind === "dispatching") return true;
   return dialog.state === "answering" && op?.kind !== "recovered_uncertain";
 }

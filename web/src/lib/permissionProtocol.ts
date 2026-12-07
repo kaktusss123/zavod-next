@@ -119,7 +119,11 @@ function indexUniqueByJson<T>(
 }
 
 export function isPermissionSecretBlocked(dialog: Dialog): boolean {
-  return containsSecretFlag(dialog.payloadJson) || containsSecretFlag(dialog.schemaJson);
+  return (
+    containsSecretFlag(dialog.payloadJson) ||
+    containsSecretFlag(dialog.schemaJson) ||
+    containsSecretFlag(dialog.answerJson)
+  );
 }
 
 export function computeDialogProposalFingerprint(dialog: Dialog): string | null {

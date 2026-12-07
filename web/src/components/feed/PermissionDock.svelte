@@ -483,9 +483,7 @@
                   data-dialog-id={dialog.requestId}
                   class="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border-subtle bg-bg-surface/60 px-2.5 py-1.5"
                 >
-                  <span class="min-w-0 flex-1 font-mono text-xs text-text-primary break-words [overflow-wrap:anywhere]">
-                    {preview}
-                  </span>
+                  <span class="min-w-0 flex-1 font-mono text-xs text-text-primary whitespace-pre-wrap break-words [overflow-wrap:anywhere]">{preview}</span>
                   <Button
                     variant="secondary"
                     size="sm"

@@ -85,10 +85,8 @@
   {#if metaText}
     <p
       data-testid="permission-confirm-meta"
-      class="font-mono text-xs text-text-secondary break-words [overflow-wrap:anywhere]"
-    >
-      {metaText}
-    </p>
+      class="font-mono text-xs text-text-secondary whitespace-pre-wrap break-words [overflow-wrap:anywhere]"
+    >{metaText}</p>
   {/if}
 
   <ul class="space-y-1 text-xs text-text-secondary">
@@ -99,7 +97,7 @@
       Область · <span class="text-text-primary">{disclosure.scope}</span>
     </li>
     <li class="break-words [overflow-wrap:anywhere]">
-      Условие совпадения · <span class="text-text-primary">{disclosure.matchCondition}</span>
+      Условие совпадения · <span class="text-text-primary whitespace-pre-wrap">{disclosure.matchCondition}</span>
     </li>
     {#if disclosure.unknownParts}
       <li class="break-words [overflow-wrap:anywhere]">

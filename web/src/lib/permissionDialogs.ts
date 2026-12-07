@@ -17,6 +17,7 @@ import {
   parsePermissionSchema,
   reconcileActionContext,
   reconcileVerifiedDecisions,
+  type PermissionMetadata,
   type PermissionOptionKind,
   type PermissionOptionMetadata,
 } from "./permissionProtocol.js";
@@ -73,6 +74,7 @@ export interface PermissionDialogSpec {
   readonly args: readonly string[] | null;
   readonly cwd: string | null;
   readonly permissionsPayload: Record<string, unknown> | null;
+  readonly permissionMeta: PermissionMetadata | null;
   readonly options: readonly PermissionActionOption[];
   readonly emptyDecisionList: boolean;
   readonly hasDiscrepancy: boolean;
@@ -335,6 +337,7 @@ function buildSpec(
     args: null,
     cwd: null,
     permissionsPayload: null,
+    permissionMeta: null,
     options: [],
     emptyDecisionList: false,
     hasDiscrepancy: false,
@@ -404,6 +407,7 @@ export function inspectPermissionDialog(dialog: Dialog): PermissionDialogSpec {
         command: ctx.command,
         args: ctx.command ? null : extractPayloadArgs(payload),
         cwd: ctx.cwd,
+        permissionMeta: meta,
         options,
         emptyDecisionList: reconciled.emptyDecisionList,
         hasDiscrepancy,
