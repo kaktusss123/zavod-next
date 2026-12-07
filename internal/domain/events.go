@@ -63,6 +63,19 @@ type RuntimeSettings struct {
 	Scope    RuntimeSettingsScope `json:"scope,omitempty"`
 }
 
+// NewLaunchRuntimeSettings builds a RuntimeSettings value containing only the
+// Launch snapshot from spec, without guessing Sent, Observed, or Scope.
+func NewLaunchRuntimeSettings(spec LaunchSpec) *RuntimeSettings {
+	return &RuntimeSettings{
+		Launch: &ExecutionSettings{
+			Harness:        spec.Harness,
+			ModelID:        spec.ModelID,
+			ThinkingLevel:  spec.ThinkingLevel,
+			PermissionMode: spec.PermissionMode,
+		},
+	}
+}
+
 type TokenUsage struct {
 	InputTokens      int64   `json:"inputTokens"`
 	OutputTokens     int64   `json:"outputTokens"`

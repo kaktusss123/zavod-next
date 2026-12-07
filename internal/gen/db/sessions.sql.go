@@ -186,6 +186,38 @@ func (q *Queries) GetSessionByID(ctx context.Context, id string) (GetSessionByID
 	return i, err
 }
 
+const getSessionInputSettings = `-- name: GetSessionInputSettings :one
+SELECT
+    harness,
+    model_id,
+    thinking_level,
+    permission_mode,
+    queue_paused
+FROM sessions
+WHERE id = ? AND deleted_at IS NULL
+`
+
+type GetSessionInputSettingsRow struct {
+	Harness        string
+	ModelID        string
+	ThinkingLevel  string
+	PermissionMode string
+	QueuePaused    int64
+}
+
+func (q *Queries) GetSessionInputSettings(ctx context.Context, id string) (GetSessionInputSettingsRow, error) {
+	row := q.db.QueryRowContext(ctx, getSessionInputSettings, id)
+	var i GetSessionInputSettingsRow
+	err := row.Scan(
+		&i.Harness,
+		&i.ModelID,
+		&i.ThinkingLevel,
+		&i.PermissionMode,
+		&i.QueuePaused,
+	)
+	return i, err
+}
+
 const getSessionQueuePaused = `-- name: GetSessionQueuePaused :one
 SELECT queue_paused
 FROM sessions

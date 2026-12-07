@@ -122,6 +122,16 @@ SELECT queue_paused
 FROM sessions
 WHERE id = ? AND deleted_at IS NULL;
 
+-- name: GetSessionInputSettings :one
+SELECT
+    harness,
+    model_id,
+    thinking_level,
+    permission_mode,
+    queue_paused
+FROM sessions
+WHERE id = ? AND deleted_at IS NULL;
+
 -- name: GetRuntimeLeaseLaunchBySession :one
 SELECT launch_attempt_id
 FROM runtime_leases

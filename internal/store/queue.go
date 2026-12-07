@@ -468,11 +468,11 @@ func (s *Store) ClaimNextQueuedForDispatch(
 	var lease *domain.QueuedDispatchLease
 
 	err := s.withWriterTx(ctx, func(q *db.Queries) error {
-		queuePausedInt, err := q.GetSessionQueuePaused(ctx, sessionID)
+		savedSettings, queuePaused, err := getSessionInputSettingsTx(ctx, q, sessionID)
 		if err != nil {
-			return mapSQLiteErr(err, "claim queued check session")
+			return err
 		}
-		if queuePausedInt != 0 {
+		if queuePaused {
 			return nil
 		}
 
@@ -546,6 +546,7 @@ func (s *Store) ClaimNextQueuedForDispatch(
 			InputMode:         domain.InputModeQueue,
 			CommandID:         msg.IntakeCommandID,
 			QueueMessageID:    msg.ID,
+			SavedSettings:     savedSettings,
 		}, now)
 		if err != nil {
 			return err

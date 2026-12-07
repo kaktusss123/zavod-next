@@ -533,6 +533,23 @@ func getSessionTx(ctx context.Context, q *db.Queries, sessionID string) (domain.
 	return sessionFromRow(row)
 }
 
+func getSessionInputSettingsTx(
+	ctx context.Context,
+	q *db.Queries,
+	sessionID string,
+) (*domain.ExecutionSettings, bool, error) {
+	row, err := q.GetSessionInputSettings(ctx, sessionID)
+	if err != nil {
+		return nil, false, mapSQLiteErr(err, "get session input settings")
+	}
+	return &domain.ExecutionSettings{
+		Harness:        row.Harness,
+		ModelID:        row.ModelID,
+		ThinkingLevel:  row.ThinkingLevel,
+		PermissionMode: row.PermissionMode,
+	}, row.QueuePaused != 0, nil
+}
+
 func sessionFromRow(r db.GetSessionByIDRow) (domain.Session, error) {
 	createdAt, err := parseTime(r.CreatedAt)
 	if err != nil {

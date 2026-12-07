@@ -170,8 +170,9 @@ func (s *Store) BeginDirectInput(
 	var lease domain.DirectInputLease
 
 	err := s.withWriterTx(ctx, func(q *db.Queries) error {
-		if _, err := q.GetSessionActiveLaunch(ctx, req.SessionID); err != nil {
-			return mapSQLiteErr(err, "begin direct input session lookup")
+		savedSettings, _, err := getSessionInputSettingsTx(ctx, q, req.SessionID)
+		if err != nil {
+			return err
 		}
 
 		if req.CommandID != "" {
@@ -266,6 +267,7 @@ func (s *Store) BeginDirectInput(
 			CommandID:           req.CommandID,
 			QueueMessageID:      queueMessageID,
 			RestoredFromArchive: restored,
+			SavedSettings:       savedSettings,
 		}, now)
 		if err != nil {
 			return err
