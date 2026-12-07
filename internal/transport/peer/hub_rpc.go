@@ -159,9 +159,9 @@ func (h *Hub) SteerSession(ctx context.Context, nodeID string, cmd domain.SteerS
 	if err := cmd.Validate(); err != nil {
 		return domain.SubmitInputResult{}, err
 	}
-	pc, ok := h.getPeer(nodeID)
-	if !ok {
-		return domain.SubmitInputResult{}, domain.ErrNodeOffline
+	pc, err := h.getGuardedDeliveryPeer(nodeID)
+	if err != nil {
+		return domain.SubmitInputResult{}, err
 	}
 	var res domain.SubmitInputResult
 	if err := h.callStrictRPCOnPeer(ctx, pc, MethodSteerSession, cmd, nil, &res); err != nil {
@@ -191,13 +191,17 @@ func (h *Hub) UpdateQueuedMessageVersion(ctx context.Context, nodeID, sessionID,
 	if expectedVersion < 1 {
 		return domain.QueuedMessage{}, fmt.Errorf("%w: expected version must be >= 1", domain.ErrBadRequest)
 	}
+	pc, err := h.getGuardedDeliveryPeer(nodeID)
+	if err != nil {
+		return domain.QueuedMessage{}, err
+	}
 	var res domain.QueuedMessage
-	err := h.callRPC(ctx, nodeID, MethodUpdateQueuedMessageVersion, updateQueuedVersionReq{
+	err = h.callRPCOnPeer(ctx, pc, MethodUpdateQueuedMessageVersion, updateQueuedVersionReq{
 		SessionID:       sessionID,
 		MsgID:           msgID,
 		ExpectedVersion: expectedVersion,
 		Text:            text,
-	}, &res)
+	}, nil, &res)
 	if err != nil {
 		return domain.QueuedMessage{}, err
 	}
@@ -221,11 +225,15 @@ func (h *Hub) DeleteQueuedMessageVersion(ctx context.Context, nodeID, sessionID,
 	if expectedVersion < 1 {
 		return fmt.Errorf("%w: expected version must be >= 1", domain.ErrBadRequest)
 	}
-	return h.callRPC(ctx, nodeID, MethodDeleteQueuedMessageVersion, deleteQueuedVersionReq{
+	pc, err := h.getGuardedDeliveryPeer(nodeID)
+	if err != nil {
+		return err
+	}
+	return h.callRPCOnPeer(ctx, pc, MethodDeleteQueuedMessageVersion, deleteQueuedVersionReq{
 		SessionID:       sessionID,
 		MsgID:           msgID,
 		ExpectedVersion: expectedVersion,
-	}, nil)
+	}, nil, nil)
 }
 
 func (h *Hub) ResumeQueue(ctx context.Context, nodeID, sessionID string) error {
@@ -370,6 +378,17 @@ func (h *Hub) getPeer(nodeID string) (*peerConn, bool) {
 		return pc, true
 	}
 	return nil, false
+}
+
+func (h *Hub) getGuardedDeliveryPeer(nodeID string) (*peerConn, error) {
+	pc, ok := h.getPeer(nodeID)
+	if !ok {
+		return nil, domain.ErrNodeOffline
+	}
+	if !pc.supportsGuardedDelivery() {
+		return nil, fmt.Errorf("%w: peer %q does not support guarded delivery", domain.ErrBadRequest, nodeID)
+	}
+	return pc, nil
 }
 
 func (h *Hub) callRPC(ctx context.Context, nodeID, method string, reqPayload any, respOut any) error {

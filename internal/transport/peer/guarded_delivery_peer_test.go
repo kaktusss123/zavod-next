@@ -14,15 +14,14 @@ func TestSteerSessionPeerCompatibilityAndNoUnsafeFallback(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 	defer cancel()
 
-	hub, conn := dialRawTestPeer(t, ctx, "old-steer-node")
-
-	// Old peer does not advertise SupportsGuardedDelivery.
-	peers, err := hub.ListPeerNodes(ctx)
+	// 1. Old peer does not advertise SupportsGuardedDelivery: hub rejects SteerSession
+	// locally with ErrBadRequest without sending any RPC or falling back to MethodSubmitInput.
+	oldHub, oldConn := dialRawTestPeer(t, ctx, "old-steer-node")
+	peers, err := oldHub.ListPeerNodes(ctx)
 	if err != nil || len(peers) != 1 || peers[0].SupportsGuardedDelivery {
 		t.Fatalf("old peer ListPeerNodes = %+v (%v), want SupportsGuardedDelivery=false", peers, err)
 	}
 
-	// 1. Invalid SteerSessionCmd is rejected locally before sending any RPC.
 	txt := "adjust"
 	for _, bad := range []domain.SteerSessionCmd{
 		{CommandID: "c1", SessionID: "s1", ExpectedTurnID: "", Text: &txt},
@@ -30,15 +29,69 @@ func TestSteerSessionPeerCompatibilityAndNoUnsafeFallback(t *testing.T) {
 		{CommandID: "c1", SessionID: "s1", ExpectedTurnID: "t1", Text: &txt, QueuedMessage: &domain.SteerQueuedMessageRef{ID: "m1", Version: 1}},
 		{CommandID: "c1", SessionID: "s1", ExpectedTurnID: "t1", QueuedMessage: &domain.SteerQueuedMessageRef{ID: "m1", Version: 0}},
 	} {
-		if _, err := hub.SteerSession(ctx, "old-steer-node", bad); !errors.Is(err, domain.ErrBadRequest) {
+		if _, err := oldHub.SteerSession(ctx, "old-steer-node", bad); !errors.Is(err, domain.ErrBadRequest) {
 			t.Fatalf("SteerSession(%+v) err = %v, want ErrBadRequest", bad, err)
 		}
 	}
 
-	// 2. SteerSession ALWAYS uses MethodSteerSession; old peer rejection never falls back to MethodSubmitInput.
+	if _, err := oldHub.SteerSession(ctx, "old-steer-node", domain.SteerSessionCmd{
+		CommandID:      "cmd-steer-old-1",
+		SessionID:      "s-1",
+		ExpectedTurnID: "turn-1",
+		QueuedMessage:  &domain.SteerQueuedMessageRef{ID: "m-1", Version: 2},
+	}); !errors.Is(err, domain.ErrBadRequest) {
+		t.Fatalf("old peer SteerSession(queued) err = %v, want ErrBadRequest", err)
+	}
+	if _, err := oldHub.SteerSession(ctx, "old-steer-node", domain.SteerSessionCmd{
+		CommandID:      "cmd-steer-old-2",
+		SessionID:      "s-1",
+		ExpectedTurnID: "turn-1",
+		Text:           &txt,
+	}); !errors.Is(err, domain.ErrBadRequest) {
+		t.Fatalf("old peer SteerSession(text) err = %v, want ErrBadRequest", err)
+	}
+
+	// Legacy SubmitInput still works on old peer and must be the very first RPC frame on oldConn,
+	// proving that rejected SteerSession calls emitted no RPC at all.
 	done := make(chan error, 1)
 	go func() {
-		_, err := hub.SteerSession(ctx, "old-steer-node", domain.SteerSessionCmd{
+		res, err := oldHub.SubmitInput(ctx, "old-steer-node", domain.SubmitInputCmd{
+			CommandID: "cmd-legacy-1",
+			SessionID: "s-1",
+			Mode:      domain.InputModeSend,
+			Text:      "legacy input",
+		})
+		if err == nil && (!res.Accepted || res.CommandID != "cmd-legacy-1") {
+			err = errors.New("unexpected legacy submit_input response")
+		}
+		done <- err
+	}()
+	req := readTextEnvelope(t, ctx, oldConn)
+	if req.Type != FrameRPCRequest || req.Method != MethodSubmitInput {
+		t.Fatalf("expected legacy RPC %q as first frame on old peer, got type=%v method=%q", MethodSubmitInput, req.Type, req.Method)
+	}
+	writeTextEnvelope(t, ctx, oldConn, Envelope{Type: FrameRPCResponse, ID: req.ID}, domain.SubmitInputResult{
+		CommandID: "cmd-legacy-1", Mode: domain.InputModeSend, Accepted: true,
+	})
+	if err := <-done; err != nil {
+		t.Fatalf("legacy SubmitInput over old peer: %v", err)
+	}
+
+	// 2. Capable peer advertises SupportsGuardedDelivery: SteerSession always uses MethodSteerSession,
+	// never falls back to MethodSubmitInput on peer error, validates responses strictly, and
+	// classifies dropped tunnels after forwarding as ErrPeerUncertain.
+	hub, conn := dialRawPeerWithOpts(t, ctx, "new-steer-node", rawPeerOpts{
+		nodeInfo:     domain.NodeInfo{SupportsGuardedDelivery: true},
+		binaryFrames: true,
+	})
+	peers, err = hub.ListPeerNodes(ctx)
+	if err != nil || len(peers) != 1 || !peers[0].SupportsGuardedDelivery {
+		t.Fatalf("capable peer ListPeerNodes = %+v (%v), want SupportsGuardedDelivery=true", peers, err)
+	}
+
+	done = make(chan error, 1)
+	go func() {
+		_, err := hub.SteerSession(ctx, "new-steer-node", domain.SteerSessionCmd{
 			CommandID:      "cmd-steer-1",
 			SessionID:      "s-1",
 			ExpectedTurnID: "turn-1",
@@ -46,7 +99,7 @@ func TestSteerSessionPeerCompatibilityAndNoUnsafeFallback(t *testing.T) {
 		})
 		done <- err
 	}()
-	req := readTextEnvelope(t, ctx, conn)
+	req = readTextEnvelope(t, ctx, conn)
 	if req.Type != FrameRPCRequest || req.Method != MethodSteerSession {
 		t.Fatalf("expected RPC %q, got type=%v method=%q", MethodSteerSession, req.Type, req.Method)
 	}
@@ -61,16 +114,16 @@ func TestSteerSessionPeerCompatibilityAndNoUnsafeFallback(t *testing.T) {
 	writeTextEnvelope(t, ctx, conn, Envelope{
 		Type:  FrameRPCResponse,
 		ID:    req.ID,
-		Error: encodeRPCError(errors.Join(domain.ErrBadRequest, errors.New("unknown peer method"))),
+		Error: encodeRPCError(errors.Join(domain.ErrBadRequest, errors.New("rejected steer"))),
 	}, nil)
 	if err := <-done; !errors.Is(err, domain.ErrBadRequest) {
-		t.Fatalf("old peer steer err = %v, want ErrBadRequest", err)
+		t.Fatalf("capable peer steer err = %v, want ErrBadRequest", err)
 	}
 
 	// 3. Invalid/unconfirmed peer response is classified as ErrPeerUncertain.
 	done = make(chan error, 1)
 	go func() {
-		_, err := hub.SteerSession(ctx, "old-steer-node", domain.SteerSessionCmd{
+		_, err := hub.SteerSession(ctx, "new-steer-node", domain.SteerSessionCmd{
 			CommandID:      "cmd-steer-2",
 			SessionID:      "s-1",
 			ExpectedTurnID: "turn-1",
@@ -79,6 +132,9 @@ func TestSteerSessionPeerCompatibilityAndNoUnsafeFallback(t *testing.T) {
 		done <- err
 	}()
 	req = readTextEnvelope(t, ctx, conn)
+	if req.Type != FrameRPCRequest || req.Method != MethodSteerSession {
+		t.Fatalf("expected RPC %q (no fallback), got type=%v method=%q", MethodSteerSession, req.Type, req.Method)
+	}
 	writeTextEnvelope(t, ctx, conn, Envelope{Type: FrameRPCResponse, ID: req.ID}, domain.SubmitInputResult{
 		CommandID: "cmd-steer-2", Mode: domain.InputModeSend, Accepted: true,
 	})
@@ -89,7 +145,7 @@ func TestSteerSessionPeerCompatibilityAndNoUnsafeFallback(t *testing.T) {
 	// 4. Dropped tunnel after forwarding returns ErrPeerUncertain (502).
 	done = make(chan error, 1)
 	go func() {
-		_, err := hub.SteerSession(ctx, "old-steer-node", domain.SteerSessionCmd{
+		_, err := hub.SteerSession(ctx, "new-steer-node", domain.SteerSessionCmd{
 			CommandID:      "cmd-steer-3",
 			SessionID:      "s-1",
 			ExpectedTurnID: "turn-1",
@@ -97,7 +153,10 @@ func TestSteerSessionPeerCompatibilityAndNoUnsafeFallback(t *testing.T) {
 		})
 		done <- err
 	}()
-	_ = readTextEnvelope(t, ctx, conn)
+	req = readTextEnvelope(t, ctx, conn)
+	if req.Type != FrameRPCRequest || req.Method != MethodSteerSession {
+		t.Fatalf("expected RPC %q before drop, got type=%v method=%q", MethodSteerSession, req.Type, req.Method)
+	}
 	_ = conn.CloseNow()
 	if err := <-done; !errors.Is(err, domain.ErrPeerUncertain) {
 		t.Fatalf("dropped tunnel steer err = %v, want ErrPeerUncertain", err)

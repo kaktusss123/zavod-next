@@ -5,8 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"net/http"
-	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
@@ -18,52 +16,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/kaktusss123/zavod-next/internal/domain"
-	"github.com/kaktusss123/zavod-next/internal/store"
-	"github.com/kaktusss123/zavod-next/internal/transport/auth"
 )
-
-func dialRawRecoveryPeer(t *testing.T, ctx context.Context, nodeID string, supportsRecovery bool, maxUpload int64) (*Hub, *websocket.Conn) {
-	t.Helper()
-	st, err := store.Open(ctx, filepath.Join(t.TempDir(), "hub.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = st.Close() })
-	authSvc := auth.NewService(auth.Config{Store: st})
-	_, token, err := authSvc.CreatePeerInvite(ctx, nodeID, 5*time.Minute)
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, cred, err := authSvc.JoinPeer(ctx, token, nodeID, nodeID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	hub := NewHub(HubConfig{Auth: authSvc, RPCTimeout: 2 * time.Second, MaxUploadBytes: maxUpload})
-	t.Cleanup(func() { _ = hub.Close() })
-	srv := httptest.NewServer(http.HandlerFunc(hub.HandlePeerConnect))
-	t.Cleanup(srv.Close)
-
-	conn, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(srv.URL, "http"), &websocket.DialOptions{
-		HTTPHeader: http.Header{"Authorization": {"Bearer " + cred}},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = conn.CloseNow() })
-	conn.SetReadLimit(defaultTunnelReadLimit)
-
-	writeTextEnvelope(t, ctx, conn, Envelope{Type: FrameHello}, helloPayload{
-		NodeInfo:     domain.NodeInfo{NodeEpoch: "ep-1", SupportsFirstSendRecovery: supportsRecovery},
-		BinaryFrames: true,
-	})
-	if ack := readTextEnvelope(t, ctx, conn); ack.Type != FrameHelloAck {
-		t.Fatalf("expected hello.ack, got %v", ack.Type)
-	}
-	if start := readTextEnvelope(t, ctx, conn); start.Type != FrameSubShellStart {
-		t.Fatalf("expected sub.shell.start, got %v", start.Type)
-	}
-	return hub, conn
-}
 
 func TestBidirectionalFirstSendRecoveryBothDirections(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
@@ -190,7 +143,7 @@ func TestFirstSendRecoveryMixedVersionsAndValidation(t *testing.T) {
 	defer cancel()
 
 	t.Run("legacy peer gated locally and preserves SaveUpload wire format", func(t *testing.T) {
-		hub, conn := dialRawRecoveryPeer(t, ctx, "old-peer", false, 0)
+		hub, conn := dialRawPeerWithOpts(t, ctx, "old-peer", rawPeerOpts{binaryFrames: true})
 		attID := uuid.NewString()
 		for _, call := range []func() error{
 			func() error { _, err := hub.ListProjectPaths(ctx, "old-peer"); return err },
@@ -227,7 +180,11 @@ func TestFirstSendRecoveryMixedVersionsAndValidation(t *testing.T) {
 	})
 
 	t.Run("rejects oversize, empty, unparseable, and invalid peer responses", func(t *testing.T) {
-		hub, conn := dialRawRecoveryPeer(t, ctx, "bad-peer", true, 64)
+		hub, conn := dialRawPeerWithOpts(t, ctx, "bad-peer", rawPeerOpts{
+			nodeInfo:       domain.NodeInfo{SupportsFirstSendRecovery: true},
+			binaryFrames:   true,
+			maxUploadBytes: 64,
+		})
 		attID := uuid.NewString()
 		nowJSON := time.Now().UTC().Format(time.RFC3339Nano)
 

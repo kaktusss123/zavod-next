@@ -4,69 +4,18 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"net/http"
-	"net/http/httptest"
-	"path/filepath"
-	"strings"
 	"testing"
 	"time"
 
-	"github.com/coder/websocket"
-
 	"github.com/kaktusss123/zavod-next/internal/domain"
-	"github.com/kaktusss123/zavod-next/internal/store"
-	"github.com/kaktusss123/zavod-next/internal/transport/auth"
 )
-
-func dialRawGuardedResumePeer(t *testing.T, ctx context.Context, nodeID string, supportsGuardedResume bool) (*Hub, *websocket.Conn) {
-	t.Helper()
-	st, err := store.Open(ctx, filepath.Join(t.TempDir(), "hub.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = st.Close() })
-	authSvc := auth.NewService(auth.Config{Store: st})
-	_, token, err := authSvc.CreatePeerInvite(ctx, nodeID, 5*time.Minute)
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, cred, err := authSvc.JoinPeer(ctx, token, nodeID, nodeID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	hub := NewHub(HubConfig{Auth: authSvc, RPCTimeout: 2 * time.Second})
-	t.Cleanup(func() { _ = hub.Close() })
-	srv := httptest.NewServer(http.HandlerFunc(hub.HandlePeerConnect))
-	t.Cleanup(srv.Close)
-
-	conn, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(srv.URL, "http"), &websocket.DialOptions{
-		HTTPHeader: http.Header{"Authorization": {"Bearer " + cred}},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = conn.CloseNow() })
-	conn.SetReadLimit(defaultTunnelReadLimit)
-
-	writeTextEnvelope(t, ctx, conn, Envelope{Type: FrameHello}, helloPayload{
-		NodeInfo:     domain.NodeInfo{NodeEpoch: "ep-1", SupportsGuardedResume: supportsGuardedResume},
-		BinaryFrames: true,
-	})
-	if ack := readTextEnvelope(t, ctx, conn); ack.Type != FrameHelloAck {
-		t.Fatalf("expected hello.ack, got %v", ack.Type)
-	}
-	if start := readTextEnvelope(t, ctx, conn); start.Type != FrameSubShellStart {
-		t.Fatalf("expected sub.shell.start, got %v", start.Type)
-	}
-	return hub, conn
-}
 
 func TestGuardedResumePeerCompatibilityNoFallbackAndErrors(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 	defer cancel()
 
 	// 1. Old peer does not advertise SupportsGuardedResume: hub rejects locally without falling back to MethodResumeQueue.
-	oldHub, oldConn := dialRawGuardedResumePeer(t, ctx, "old-resume-node", false)
+	oldHub, oldConn := dialRawPeerWithOpts(t, ctx, "old-resume-node", rawPeerOpts{binaryFrames: true})
 	peers, err := oldHub.ListPeerNodes(ctx)
 	if err != nil || len(peers) != 1 || peers[0].SupportsGuardedResume {
 		t.Fatalf("old peer ListPeerNodes = %+v (%v), want SupportsGuardedResume=false", peers, err)
@@ -107,7 +56,10 @@ func TestGuardedResumePeerCompatibilityNoFallbackAndErrors(t *testing.T) {
 
 	// 2. Capable peer receives MethodResumeQueueGuarded (never MethodResumeQueue),
 	// propagates restart_required conflict reason, and classifies dropped tunnel as ErrPeerUncertain.
-	newHub, newConn := dialRawGuardedResumePeer(t, ctx, "new-resume-node", true)
+	newHub, newConn := dialRawPeerWithOpts(t, ctx, "new-resume-node", rawPeerOpts{
+		nodeInfo:     domain.NodeInfo{SupportsGuardedResume: true},
+		binaryFrames: true,
+	})
 	peers, err = newHub.ListPeerNodes(ctx)
 	if err != nil || len(peers) != 1 || !peers[0].SupportsGuardedResume {
 		t.Fatalf("new peer ListPeerNodes = %+v (%v), want SupportsGuardedResume=true", peers, err)

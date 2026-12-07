@@ -143,6 +143,10 @@ func (pc *peerConn) supportsFirstSendRecovery() bool {
 	return pc.nodeInfoSnapshot().SupportsFirstSendRecovery
 }
 
+func (pc *peerConn) supportsGuardedDelivery() bool {
+	return pc.nodeInfoSnapshot().SupportsGuardedDelivery
+}
+
 func (pc *peerConn) supportsGuardedResume() bool {
 	return pc.nodeInfoSnapshot().SupportsGuardedResume
 }

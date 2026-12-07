@@ -48,6 +48,59 @@ func writeTextEnvelope(t *testing.T, ctx context.Context, conn *websocket.Conn, 
 	}
 }
 
+type rawPeerOpts struct {
+	nodeInfo       domain.NodeInfo
+	binaryFrames   bool
+	maxUploadBytes int64
+}
+
+func dialRawPeerWithOpts(t *testing.T, ctx context.Context, nodeID string, opts rawPeerOpts) (*Hub, *websocket.Conn) {
+	t.Helper()
+	st, err := store.Open(ctx, filepath.Join(t.TempDir(), "hub.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	authSvc := auth.NewService(auth.Config{Store: st})
+	_, token, err := authSvc.CreatePeerInvite(ctx, nodeID, 5*time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, cred, err := authSvc.JoinPeer(ctx, token, nodeID, nodeID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hub := NewHub(HubConfig{Auth: authSvc, RPCTimeout: 2 * time.Second, MaxUploadBytes: opts.maxUploadBytes})
+	t.Cleanup(func() { _ = hub.Close() })
+	srv := httptest.NewServer(http.HandlerFunc(hub.HandlePeerConnect))
+	t.Cleanup(srv.Close)
+
+	conn, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(srv.URL, "http"), &websocket.DialOptions{
+		HTTPHeader: http.Header{"Authorization": {"Bearer " + cred}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = conn.CloseNow() })
+	conn.SetReadLimit(defaultTunnelReadLimit)
+
+	info := opts.nodeInfo
+	if info.NodeEpoch == "" {
+		info.NodeEpoch = "ep-1"
+	}
+	writeTextEnvelope(t, ctx, conn, Envelope{Type: FrameHello}, helloPayload{
+		NodeInfo:     info,
+		BinaryFrames: opts.binaryFrames,
+	})
+	if ack := readTextEnvelope(t, ctx, conn); ack.Type != FrameHelloAck {
+		t.Fatalf("expected hello.ack, got %v", ack.Type)
+	}
+	if start := readTextEnvelope(t, ctx, conn); start.Type != FrameSubShellStart {
+		t.Fatalf("expected sub.shell.start, got %v", start.Type)
+	}
+	return hub, conn
+}
+
 func TestLegacyNodeKeepsJSONRPCAndOversizeUploadStaysLocal(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 	defer cancel()

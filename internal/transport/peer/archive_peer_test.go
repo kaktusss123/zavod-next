@@ -4,58 +4,17 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"net/http"
-	"net/http/httptest"
-	"path/filepath"
-	"strings"
 	"testing"
 	"time"
 
 	"github.com/coder/websocket"
 
 	"github.com/kaktusss123/zavod-next/internal/domain"
-	"github.com/kaktusss123/zavod-next/internal/store"
-	"github.com/kaktusss123/zavod-next/internal/transport/auth"
 )
 
 func dialRawTestPeer(t *testing.T, ctx context.Context, nodeID string) (*Hub, *websocket.Conn) {
 	t.Helper()
-	st, err := store.Open(ctx, filepath.Join(t.TempDir(), "hub.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = st.Close() })
-	authSvc := auth.NewService(auth.Config{Store: st})
-	_, token, err := authSvc.CreatePeerInvite(ctx, nodeID, 5*time.Minute)
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, credential, err := authSvc.JoinPeer(ctx, token, nodeID, nodeID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	hub := NewHub(HubConfig{Auth: authSvc, RPCTimeout: 2 * time.Second})
-	t.Cleanup(func() { _ = hub.Close() })
-	srv := httptest.NewServer(http.HandlerFunc(hub.HandlePeerConnect))
-	t.Cleanup(srv.Close)
-
-	conn, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(srv.URL, "http"), &websocket.DialOptions{
-		HTTPHeader: http.Header{"Authorization": {"Bearer " + credential}},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = conn.CloseNow() })
-	conn.SetReadLimit(defaultTunnelReadLimit)
-
-	writeTextEnvelope(t, ctx, conn, Envelope{Type: FrameHello}, helloPayload{NodeInfo: domain.NodeInfo{NodeEpoch: "ep-1"}})
-	if ack := readTextEnvelope(t, ctx, conn); ack.Type != FrameHelloAck {
-		t.Fatalf("expected hello.ack, got %v", ack.Type)
-	}
-	if start := readTextEnvelope(t, ctx, conn); start.Type != FrameSubShellStart {
-		t.Fatalf("expected sub.shell.start, got %v", start.Type)
-	}
-	return hub, conn
+	return dialRawPeerWithOpts(t, ctx, nodeID, rawPeerOpts{})
 }
 
 func TestGuardedArchivePeerCompatibilityAndResponseValidation(t *testing.T) {
