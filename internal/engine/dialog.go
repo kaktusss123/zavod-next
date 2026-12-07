@@ -61,7 +61,7 @@ func (e *Engine) RespondDialog(ctx context.Context, cmd domain.RespondDialogCmd)
 		defer cancelFin()
 
 		e.commitPublishMu.Lock()
-		finEv, finErr := e.store.FinishDialogAnswer(finCtx, cmd.RequestID, lease.Attempt.AttemptID, domain.DialogStateFailed, "no_active_process")
+		finEv, finErr := e.store.FinishDialogAnswer(finCtx, lease, domain.DialogStateFailed, "no_active_process")
 		if finErr != nil {
 			e.commitPublishMu.Unlock()
 			return domain.RespondDialogResult{}, finErr
@@ -98,7 +98,7 @@ func (e *Engine) RespondDialog(ctx context.Context, cmd domain.RespondDialogCmd)
 	defer cancelFin()
 
 	e.commitPublishMu.Lock()
-	finEv, err := e.store.FinishDialogAnswer(finCtx, cmd.RequestID, lease.Attempt.AttemptID, dialogState, outcome.ErrorCode)
+	finEv, err := e.store.FinishDialogAnswer(finCtx, lease, dialogState, outcome.ErrorCode)
 	if err != nil {
 		e.commitPublishMu.Unlock()
 		return domain.RespondDialogResult{}, err

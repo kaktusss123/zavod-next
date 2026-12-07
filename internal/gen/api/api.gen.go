@@ -1032,10 +1032,10 @@ type DialogAckMode string
 
 // DialogEventPayload defines model for DialogEventPayload.
 type DialogEventPayload struct {
-	// CommandId Optional intake command ID recorded on the dialog answer start event for correlation across reloads.
+	// CommandId Optional intake command ID linking the start and completion of a dialog answer across reloads. Older events may omit it.
 	CommandId *string `json:"commandId,omitempty"`
 
-	// DeliveryAttemptId Optional delivery attempt ID recorded on the dialog answer start event for correlation across reloads.
+	// DeliveryAttemptId Optional delivery attempt ID linking the start and completion of a dialog answer across reloads. Older events may omit it.
 	DeliveryAttemptId *string                `json:"deliveryAttemptId,omitempty"`
 	Dialog            Dialog                 `json:"dialog"`
 	Kind              DialogEventPayloadKind `json:"kind"`

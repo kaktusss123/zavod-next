@@ -61,7 +61,7 @@ func TestBeginDialogAnswerIdempotencyConflictAndCancel(t *testing.T) {
 	}
 
 	// Finish req-A -> answered.
-	if _, err := s.FinishDialogAnswer(ctx, "req-A", lease1.Attempt.AttemptID, domain.DialogStateAnswered, ""); err != nil {
+	if _, err := s.FinishDialogAnswer(ctx, lease1, domain.DialogStateAnswered, ""); err != nil {
 		t.Fatalf("FinishDialogAnswer: %v", err)
 	}
 

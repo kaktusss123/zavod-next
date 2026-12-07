@@ -275,16 +275,37 @@ func (s *Store) BeginDialogAnswer(
 
 func (s *Store) FinishDialogAnswer(
 	ctx context.Context,
-	requestID, attemptID string,
+	lease domain.DialogAnswerLease,
 	state domain.DialogState,
 	errCode string,
 ) (domain.StreamEvent, error) {
+	requestID := lease.Dialog.RequestID
+	sessionID := lease.Dialog.SessionID
+	attemptID := lease.Attempt.AttemptID
+	commandID := lease.Receipt.CommandID
+	if lease.Replayed || requestID == "" || sessionID == "" || attemptID == "" {
+		return domain.StreamEvent{}, fmt.Errorf("%w: active dialog answer lease is required", domain.ErrBadRequest)
+	}
+	if lease.Attempt.SessionID != sessionID ||
+		lease.Attempt.SourceKind != domain.DeliverySourceDialog ||
+		lease.Attempt.SourceID != requestID {
+		return domain.StreamEvent{}, fmt.Errorf("%w: dialog answer attempt does not match lease", domain.ErrBadRequest)
+	}
+	if commandID != "" && (lease.Receipt.SessionID != sessionID ||
+		lease.Receipt.TargetID != requestID ||
+		lease.Receipt.Operation != opRespondDialog) {
+		return domain.StreamEvent{}, fmt.Errorf("%w: dialog answer receipt does not match lease", domain.ErrBadRequest)
+	}
+
 	var ev domain.StreamEvent
 
 	err := s.withWriterTx(ctx, func(q *db.Queries) error {
 		dlgRow, err := q.GetDialogByRequestID(ctx, requestID)
 		if err != nil {
 			return mapSQLiteErr(err, "get dialog for finish")
+		}
+		if dlgRow.SessionID != sessionID {
+			return fmt.Errorf("%w: dialog answer lease session mismatch", domain.ErrBadRequest)
 		}
 
 		now := s.now()
@@ -299,15 +320,13 @@ func (s *Store) FinishDialogAnswer(
 			return mapSQLiteErr(err, "update dialog resolved")
 		}
 
-		if attemptID != "" {
-			if _, err := q.UpdateDeliveryAttemptState(ctx, db.UpdateDeliveryAttemptStateParams{
-				State:      string(deliveryStateForDialog(state)),
-				ErrorCode:  errCode,
-				FinishedAt: nowNull,
-				AttemptID:  attemptID,
-			}); err != nil {
-				return mapSQLiteErr(err, "update dialog delivery attempt")
-			}
+		if _, err := q.UpdateDeliveryAttemptState(ctx, db.UpdateDeliveryAttemptStateParams{
+			State:      string(deliveryStateForDialog(state)),
+			ErrorCode:  errCode,
+			FinishedAt: nowNull,
+			AttemptID:  attemptID,
+		}); err != nil {
+			return mapSQLiteErr(err, "update dialog delivery attempt")
 		}
 
 		updatedRow, err := q.GetDialogByRequestID(ctx, requestID)
@@ -320,8 +339,10 @@ func (s *Store) FinishDialogAnswer(
 		}
 
 		ev, err = s.appendEventTx(ctx, q, dlgRow.SessionID, dlg.StreamID, "", domain.StreamEventKindDialog, domain.DialogEventPayload{
-			Kind:   domain.StreamEventKindDialog,
-			Dialog: dlg,
+			Kind:              domain.StreamEventKindDialog,
+			Dialog:            dlg,
+			CommandID:         commandID,
+			DeliveryAttemptID: attemptID,
 		}, now)
 		if err != nil {
 			return err

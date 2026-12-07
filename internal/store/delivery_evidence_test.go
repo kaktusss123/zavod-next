@@ -102,36 +102,108 @@ func TestDeliveryCorrelationFieldsOnDirectQueueAndDialog(t *testing.T) {
 		t.Fatalf("unexpected queued dispatch message payload: %+v", qPayload)
 	}
 
-	// 4. Dialog answer start event carries commandId and deliveryAttemptId.
+	// 4. Dialog answer start and finish events carry commandId and deliveryAttemptId,
+	// while independent cancel does not.
+	assertDialogEvent := func(ev domain.StreamEvent, reqID string, state domain.DialogState, cmdID, attID string) {
+		t.Helper()
+		var p domain.DialogEventPayload
+		if err := json.Unmarshal(ev.PayloadJSON, &p); err != nil {
+			t.Fatalf("unmarshal dialog event %s: %v", reqID, err)
+		}
+		if p.Dialog.RequestID != reqID || p.Dialog.State != state || p.CommandID != cmdID || p.DeliveryAttemptID != attID {
+			t.Fatalf("dialog event mismatch: got %+v, want req=%q state=%q cmd=%q att=%q", p, reqID, state, cmdID, attID)
+		}
+	}
+
+	assertInvalidDialogLeases := func(lease domain.DialogAnswerLease, state domain.DialogState, errCode string) {
+		t.Helper()
+		replayed := lease
+		replayed.Replayed = true
+		emptyAttempt := lease
+		emptyAttempt.Attempt = domain.DeliveryAttempt{}
+		foreignReceipt := lease
+		foreignReceipt.Receipt.TargetID = "dlg-other"
+		foreignAttempt := lease
+		foreignAttempt.Attempt.SourceID = "dlg-other"
+		wrongSession := lease
+		wrongSession.Dialog.SessionID = "sess-other"
+		wrongSession.Attempt.SessionID = "sess-other"
+		wrongSession.Receipt.SessionID = "sess-other"
+
+		cases := []struct {
+			name  string
+			lease domain.DialogAnswerLease
+		}{
+			{"replayed", replayed},
+			{"empty_attempt", emptyAttempt},
+			{"foreign_receipt", foreignReceipt},
+			{"foreign_attempt", foreignAttempt},
+			{"wrong_session", wrongSession},
+		}
+		for _, bc := range cases {
+			if _, err := st.FinishDialogAnswer(ctx, bc.lease, state, errCode); !errors.Is(err, domain.ErrBadRequest) {
+				t.Fatalf("FinishDialogAnswer(%s): got err=%v, want ErrBadRequest", bc.name, err)
+			}
+		}
+	}
+
+	dialogOutcomes := []struct {
+		reqID, cmdID, attID string
+		state               domain.DialogState
+		errCode             string
+	}{
+		{"dlg-corr-1", "cmd-dlg-corr-1", "att-dlg-corr-1", domain.DialogStateAnswered, ""},
+		{"dlg-corr-fail", "cmd-dlg-fail", "att-dlg-fail", domain.DialogStateFailed, "no_active_process"},
+		{"dlg-corr-uncertain", "cmd-dlg-uncertain", "att-dlg-uncertain", domain.DialogStateUncertain, "write_timeout"},
+	}
+	for _, tc := range dialogOutcomes {
+		if _, err := st.OpenDialog(ctx, domain.Dialog{
+			RequestID:   tc.reqID,
+			SessionID:   "sess-corr",
+			StreamID:    "root",
+			Kind:        "confirm",
+			SchemaJSON:  json.RawMessage(`{"type":"object","properties":{"decision":{"type":"string","enum":["accept","decline"]}}}`),
+			PayloadJSON: json.RawMessage(`{"message":"Proceed?"}`),
+		}); err != nil {
+			t.Fatalf("OpenDialog(%s): %v", tc.reqID, err)
+		}
+		lease, err := st.BeginDialogAnswer(ctx, domain.BeginDialogAnswerReq{
+			CommandID:  tc.cmdID,
+			BodyHash:   "hash-" + tc.reqID,
+			SessionID:  "sess-corr",
+			RequestID:  tc.reqID,
+			AttemptID:  tc.attID,
+			AnswerJSON: json.RawMessage(`{"decision":"accept"}`),
+		})
+		if err != nil || lease.Event == nil {
+			t.Fatalf("BeginDialogAnswer(%s): lease=%+v err=%v", tc.reqID, lease, err)
+		}
+		assertDialogEvent(*lease.Event, tc.reqID, domain.DialogStateAnswering, tc.cmdID, tc.attID)
+		if tc.state == domain.DialogStateAnswered {
+			assertInvalidDialogLeases(lease, tc.state, tc.errCode)
+		}
+		finEv, err := st.FinishDialogAnswer(ctx, lease, tc.state, tc.errCode)
+		if err != nil {
+			t.Fatalf("FinishDialogAnswer(%s): %v", tc.reqID, err)
+		}
+		assertDialogEvent(finEv, tc.reqID, tc.state, tc.cmdID, tc.attID)
+	}
+
 	if _, err := st.OpenDialog(ctx, domain.Dialog{
-		RequestID:   "dlg-corr-1",
+		RequestID:   "dlg-corr-cancel",
 		SessionID:   "sess-corr",
 		StreamID:    "root",
 		Kind:        "confirm",
-		SchemaJSON:  json.RawMessage(`{"type":"object","properties":{"decision":{"type":"string","enum":["accept","decline"]}}}`),
-		PayloadJSON: json.RawMessage(`{"message":"Proceed?"}`),
+		SchemaJSON:  json.RawMessage(`{}`),
+		PayloadJSON: json.RawMessage(`{}`),
 	}); err != nil {
-		t.Fatalf("OpenDialog: %v", err)
+		t.Fatalf("OpenDialog(cancel): %v", err)
 	}
-	dlgLease, err := st.BeginDialogAnswer(ctx, domain.BeginDialogAnswerReq{
-		CommandID:  "cmd-dlg-corr-1",
-		BodyHash:   "hash-dlg-corr-1",
-		SessionID:  "sess-corr",
-		RequestID:  "dlg-corr-1",
-		AttemptID:  "att-dlg-corr-1",
-		AnswerJSON: json.RawMessage(`{"decision":"accept"}`),
-	})
-	if err != nil || dlgLease.Event == nil {
-		t.Fatalf("BeginDialogAnswer: lease=%+v err=%v", dlgLease, err)
+	cancelEv, err := st.CancelDialog(ctx, "dlg-corr-cancel")
+	if err != nil {
+		t.Fatalf("CancelDialog: %v", err)
 	}
-	var dlgStartPayload domain.DialogEventPayload
-	if err := json.Unmarshal(dlgLease.Event.PayloadJSON, &dlgStartPayload); err != nil {
-		t.Fatalf("unmarshal dialog start payload: %v", err)
-	}
-	if dlgStartPayload.CommandID != "cmd-dlg-corr-1" || dlgStartPayload.DeliveryAttemptID != "att-dlg-corr-1" ||
-		dlgStartPayload.Dialog.State != domain.DialogStateAnswering {
-		t.Fatalf("unexpected dialog start payload: %+v", dlgStartPayload)
-	}
+	assertDialogEvent(cancelEv, "dlg-corr-cancel", domain.DialogStateCancelled, "", "")
 
 	// 5. Reopen SQLite and verify snapshot & history preserve all correlation fields.
 	if err := st.Close(); err != nil {
@@ -147,7 +219,18 @@ func TestDeliveryCorrelationFieldsOnDirectQueueAndDialog(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ReadSessionSnapshot: %v", err)
 	}
-	var foundSend, foundQueue, foundDlgStart bool
+	type dialogKey struct {
+		reqID string
+		state domain.DialogState
+	}
+	wantDialogs := map[dialogKey][2]string{
+		{"dlg-corr-1", domain.DialogStateAnswering}:         {"cmd-dlg-corr-1", "att-dlg-corr-1"},
+		{"dlg-corr-1", domain.DialogStateAnswered}:          {"cmd-dlg-corr-1", "att-dlg-corr-1"},
+		{"dlg-corr-fail", domain.DialogStateFailed}:         {"cmd-dlg-fail", "att-dlg-fail"},
+		{"dlg-corr-uncertain", domain.DialogStateUncertain}: {"cmd-dlg-uncertain", "att-dlg-uncertain"},
+		{"dlg-corr-cancel", domain.DialogStateCancelled}:    {"", ""},
+	}
+	var foundSend, foundQueue bool
 	for _, ev := range snap.Events {
 		switch ev.Kind {
 		case domain.StreamEventKindMessage:
@@ -167,14 +250,17 @@ func TestDeliveryCorrelationFieldsOnDirectQueueAndDialog(t *testing.T) {
 			if err := json.Unmarshal(ev.PayloadJSON, &p); err != nil {
 				t.Fatal(err)
 			}
-			if p.Dialog.RequestID == "dlg-corr-1" && p.Dialog.State == domain.DialogStateAnswering &&
-				p.CommandID == "cmd-dlg-corr-1" && p.DeliveryAttemptID == "att-dlg-corr-1" {
-				foundDlgStart = true
+			key := dialogKey{p.Dialog.RequestID, p.Dialog.State}
+			if want, ok := wantDialogs[key]; ok {
+				if p.CommandID != want[0] || p.DeliveryAttemptID != want[1] {
+					t.Fatalf("dialog %+v after reopen: got (%q, %q), want (%q, %q)", key, p.CommandID, p.DeliveryAttemptID, want[0], want[1])
+				}
+				delete(wantDialogs, key)
 			}
 		}
 	}
-	if !foundSend || !foundQueue || !foundDlgStart {
-		t.Fatalf("missing correlation fields after reopen: send=%v queue=%v dlgStart=%v", foundSend, foundQueue, foundDlgStart)
+	if !foundSend || !foundQueue || len(wantDialogs) > 0 {
+		t.Fatalf("missing correlation fields after reopen: send=%v queue=%v missingDialogs=%+v", foundSend, foundQueue, wantDialogs)
 	}
 }
 
@@ -215,7 +301,7 @@ func TestBeginDialogAnswerCrossSessionReplayIsolation(t *testing.T) {
 	if err != nil || lease1.Replayed {
 		t.Fatalf("BeginDialogAnswer alpha: lease=%+v err=%v", lease1, err)
 	}
-	if _, err := st.FinishDialogAnswer(ctx, "req-shared-id", lease1.Attempt.AttemptID, domain.DialogStateAnswered, ""); err != nil {
+	if _, err := st.FinishDialogAnswer(ctx, lease1, domain.DialogStateAnswered, ""); err != nil {
 		t.Fatalf("FinishDialogAnswer: %v", err)
 	}
 

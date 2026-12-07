@@ -109,7 +109,7 @@ func (*stubStore) OpenDialog(context.Context, domain.Dialog) (domain.StreamEvent
 func (*stubStore) BeginDialogAnswer(context.Context, domain.BeginDialogAnswerReq) (domain.DialogAnswerLease, error) {
 	return domain.DialogAnswerLease{}, nil
 }
-func (*stubStore) FinishDialogAnswer(context.Context, string, string, domain.DialogState, string) (domain.StreamEvent, error) {
+func (*stubStore) FinishDialogAnswer(context.Context, domain.DialogAnswerLease, domain.DialogState, string) (domain.StreamEvent, error) {
 	return domain.StreamEvent{}, nil
 }
 func (*stubStore) CancelDialog(context.Context, string) (domain.StreamEvent, error) {

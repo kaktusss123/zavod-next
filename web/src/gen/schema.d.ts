@@ -971,9 +971,9 @@ export interface components {
              */
             kind: "dialog";
             dialog: components["schemas"]["Dialog"];
-            /** @description Optional intake command ID recorded on the dialog answer start event for correlation across reloads. */
+            /** @description Optional intake command ID linking the start and completion of a dialog answer across reloads. Older events may omit it. */
             commandId?: string;
-            /** @description Optional delivery attempt ID recorded on the dialog answer start event for correlation across reloads. */
+            /** @description Optional delivery attempt ID linking the start and completion of a dialog answer across reloads. Older events may omit it. */
             deliveryAttemptId?: string;
             /** @description True only when this accepted action atomically restored the session from archive; omitted or false otherwise. Enables rendering the restore marker in open history and during replay without a new event kind. */
             restoredFromArchive?: boolean;

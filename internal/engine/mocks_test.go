@@ -1024,17 +1024,23 @@ func (s *mockStore) BeginDialogAnswer(_ context.Context, req domain.BeginDialogA
 	}
 	s.receipts[req.CommandID] = rec
 	ev := s.appendEventLocked(req.SessionID, d.StreamID, "", domain.StreamEventKindDialog, domain.DialogEventPayload{
-		Kind: domain.StreamEventKindDialog, Dialog: d,
+		Kind:              domain.StreamEventKindDialog,
+		Dialog:            d,
+		CommandID:         req.CommandID,
+		DeliveryAttemptID: att.AttemptID,
 	})
 	return domain.DialogAnswerLease{Replayed: false, Receipt: rec, Dialog: d, Attempt: att, Event: &ev}, nil
 }
 
-func (s *mockStore) FinishDialogAnswer(ctx context.Context, requestID, attemptID string, state domain.DialogState, errCode string) (domain.StreamEvent, error) {
+func (s *mockStore) FinishDialogAnswer(ctx context.Context, lease domain.DialogAnswerLease, state domain.DialogState, errCode string) (domain.StreamEvent, error) {
 	if err := ctx.Err(); err != nil {
 		return domain.StreamEvent{}, err
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	requestID := lease.Dialog.RequestID
+	attemptID := lease.Attempt.AttemptID
+	commandID := lease.Receipt.CommandID
 	d, ok := s.dialogs[requestID]
 	if !ok {
 		return domain.StreamEvent{}, domain.ErrNotFound
@@ -1057,7 +1063,10 @@ func (s *mockStore) FinishDialogAnswer(ctx context.Context, requestID, attemptID
 		s.attempts[attemptID] = att
 	}
 	ev := s.appendEventLocked(d.SessionID, d.StreamID, "", domain.StreamEventKindDialog, domain.DialogEventPayload{
-		Kind: domain.StreamEventKindDialog, Dialog: d,
+		Kind:              domain.StreamEventKindDialog,
+		Dialog:            d,
+		CommandID:         commandID,
+		DeliveryAttemptID: attemptID,
 	})
 	return ev, nil
 }
