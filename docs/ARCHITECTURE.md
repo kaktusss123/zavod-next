@@ -53,17 +53,21 @@ zavod-next/
 
 | Операция | Метод и путь | Ключевые статусы и семантика |
 |---|---|---|
-| Список нод | `GET /api/nodes` | `200` (локальная нода + подключённые peer-ноды, `online\|offline`, `nodeEpoch`, `capabilities`, `supportsFirstSendRecovery` — см. ниже «Восстановление первой отправки и старые узлы») |
+| Список нод | `GET /api/nodes` | `200` (локальная нода и подключённые peer-ноды, `online\|offline`, `nodeEpoch`, `capabilities`, флаги `supportsFirstSendRecovery`, `supportsGuardedDelivery`, `supportsGuardedResume`) |
 | Известные проекты | `GET /api/nodes/{nodeId}/known-projects` | Пути из сохранённых записей узла без обхода диска, включая обычные папки без Git |
 | Сверка создания | `GET /api/nodes/{nodeId}/creation-receipts/{commandId}` | Поиск квитанции создания сессии по `commandId`. Ответ `404` означает лишь отсутствие записи на момент запроса |
-| Создать сессию | `POST /api/nodes/{nodeId}/sessions` | `Idempotency-Key`; `201`/`200` (повтор), `409` (другой `body_hash`), `503 node_offline`, `502 peer_outcome_uncertain` |
-| Изменить сессию / архив | `PATCH /api/nodes/{nodeId}/sessions/{id}` | Переименование, модель, thinking, permissionMode, условный переход архива `guardedArchive` с `action: hide\|restore`, `expectedRevision` и `confirm` только для `hide`, либо устаревшее `archived`. `guardedArchive` несовместим с метаданными и `archived` → `400`. На обновлённом узле устаревшее `archived` проходит ту же политику; `archived: true` при блокировке или предупреждении → `409`. Пишет событие в `stream_events`, продвигает `seq`, при смене архива возвращает `archiveRevision`. Конфликт версии, блокировка или неподтверждённое предупреждение → `409` |
-| Удалить сессию | `DELETE /api/nodes/{nodeId}/sessions/{id}` | `200` (необратимое удаление: 1 tx `ON DELETE CASCADE`, отзывает `active_launch_id`; для обратимого закрытия задачи в архив не используется) |
-| Отправить ввод | `POST /api/nodes/{nodeId}/sessions/{id}/input` | `Idempotency-Key`; `mode: send \| queue \| steer`; `409`, `503 node_offline`, `502 peer_outcome_uncertain` |
-| Сверка прямого ввода | `GET /api/nodes/{nodeId}/sessions/{id}/input-receipts/{commandId}` | Поиск квитанции прямого ввода и его `deliveryState`. Подтверждает приём сервером, а не передачу исполнителю |
-| Правка / удаление очереди | `PATCH\|DELETE /api/nodes/{nodeId}/sessions/{id}/queue/{msgId}` | `PATCH` инкрементит `version` (не трогает `intake_command_id`) и пишет событие в `stream_events` |
-| Снять очередь с паузы | `POST /api/nodes/{nodeId}/sessions/{id}/queue/resume` | `queue_paused = false`, пишет событие в `stream_events` и запускает диспетчер |
-| Остановить ход | `POST /api/nodes/{nodeId}/sessions/{id}/stop` | Немедленно ставит `queue_paused = true`, отзывает `active_launch_id`, прерывает CLI вне лока |
+| Создать сессию | `POST /api/nodes/{nodeId}/sessions` | `Idempotency-Key`, статусы `201`/`200` (повтор), `409` (другой `body_hash`), `503 node_offline`, `502 peer_outcome_uncertain` |
+| Изменить сессию / архив | `PATCH /api/nodes/{nodeId}/sessions/{id}` | Переименование, модель, thinking, permissionMode, условный переход архива `guardedArchive` с `action: hide\|restore`, `expectedRevision` и `confirm` только для `hide`, либо устаревшее `archived`. `guardedArchive` несовместим с метаданными и `archived` → `400`. На обновлённом узле устаревшее `archived` проходит ту же политику, `archived: true` при блокировке или предупреждении → `409`. Пишет событие в `stream_events`, продвигает `seq`, при смене архива возвращает `archiveRevision`. Конфликт версии, блокировка или неподтверждённое предупреждение → `409` |
+| Удалить сессию | `DELETE /api/nodes/{nodeId}/sessions/{id}` | `200` (необратимое удаление в 1 tx через `ON DELETE CASCADE`, отзывает `active_launch_id`, для обратимого закрытия задачи в архив не используется) |
+| Отправить ввод | `POST /api/nodes/{nodeId}/sessions/{id}/input` | `Idempotency-Key`, режимы `send`, `queue` и устаревший `steer` без сверки `expectedTurnId` клиента для прежних клиентов (возможность уточнения проверяется на владельце). Поля `expectedTurnId` и `queuedMessage` отклоняются с `400`. Возможны `409`, `413`, `503 node_offline`, `502 peer_outcome_uncertain` |
+| Адресное уточнение | `POST /api/nodes/{nodeId}/sessions/{id}/steer` | `Idempotency-Key`, требует `expectedTurnId` и либо `text`/`attachments`, либо `queuedMessage` (`id`, `version`) для атомарного переноса из очереди. Отказ `409` не запускает новый ход, не переводит в очередь и не снимает паузу. При отсутствии `supportsGuardedDelivery` Hub отвечает `400` |
+| Сверка прямого ввода | `GET /api/nodes/{nodeId}/sessions/{id}/input-receipts/{commandId}` | Поиск квитанции прямого ввода (`send`, `steer`, перенос из очереди) и его `deliveryState`. Подтверждает приём сервером, для постановки в очередь (`queue`) неприменим |
+| Правка / удаление очереди (старый маршрут) | `PATCH\|DELETE /api/nodes/{nodeId}/sessions/{id}/queue/{msgId}` | Остаётся для прежних клиентов без проверки версии. `PATCH` увеличивает `version`, сохраняет `intake_command_id` и пишет событие в `stream_events` |
+| Версионная правка / удаление очереди | `PATCH\|DELETE /api/nodes/{nodeId}/sessions/{id}/queue/{msgId}/versions/{version}` | Проверяет точное совпадение `version` на владельце, при гонке или захвате возвращает `409`. При отсутствии `supportsGuardedDelivery` Hub отвечает `400` |
+| Снять очередь с паузы (старый маршрут) | `POST /api/nodes/{nodeId}/sessions/{id}/queue/resume` | Снятие паузы без привязки к курсору для прежних клиентов. Владелец проверяет `NeedsRestart()` живого процесса до вызова хранилища, но задержанный запрос может снять более новую паузу |
+| Защищённое снятие паузы | `POST /api/nodes/{nodeId}/sessions/{id}/queue/resume-guarded` | Движок под `commitPublishMu` до вызова хранилища проверяет `NeedsRestart()` живого процесса. Далее хранилище в одной транзакции записи проверяет `nodeEpoch`, диапазон `1 <= seq <= last_seq`, активную паузу, отсутствие более новых событий `session`/`queue` этой сессии и снимает паузу. Новый UI использует только этот маршрут |
+| Остановить процесс | `POST /api/nodes/{nodeId}/sessions/{id}/stop` | Немедленная команда процессу сессии при получении владельцем. Ставит `queue_paused = true`, отзывает `active_launch_id`, прерывает CLI вне лока, открытые диалоги могут отмениться |
+| Перезапустить процесс | `POST /api/nodes/{nodeId}/sessions/{id}/restart` | Немедленная замена CLI на текущие корни проектов при получении владельцем. Сохраняет паузу очереди, не создаёт пользовательский ход |
 | Ответить на диалог | `POST /api/nodes/{nodeId}/sessions/{id}/dialogs/{requestId}` | `Idempotency-Key`; сначала проверка квитанции, затем `pending → answering` в 1 tx; `409`, `502 peer_outcome_uncertain` |
 | Прикрепить / открепить проект | `POST\|DELETE /api/nodes/{nodeId}/sessions/{id}/projects` | Обновляет `session_projects`, переписывает `workspace.json` в одну сторону, пишет событие в `stream_events` |
 | Просмотр воркспейса | `GET /api/nodes/{nodeId}/sessions/{id}/workspace` | Проекты, ветки, статус `agent-kit`, флаг `sandbox_restart_required` |
@@ -73,7 +77,7 @@ zavod-next/
 | Realtime стрим | `GET /api/ws` | Один мультиплексированный WS (`shell` + `session`) |
 | Peer туннель | `GET /api/peer/connect` | Исходящий WSS от удалённой ноды к Hub (авторизация peer-ключом) |
 
-HTTP принимает до 32 МиБ сырого JSON в `POST .../input` и `PATCH .../queue/{msgId}`. Превышение возвращает `413` с JSON-кодом `payload_too_large` до передачи команды движку или удалённой ноде. Бюджет кадра Codex и лимиты multipart-загрузки проверяются отдельно.
+HTTP принимает до 32 МиБ сырого JSON в `POST .../input`, `POST .../steer`, `PATCH .../queue/{msgId}` и `PATCH .../queue/{msgId}/versions/{version}`. Превышение возвращает `413` с JSON-кодом `payload_too_large` до передачи команды движку или удалённой ноде. Бюджет кадра Codex и лимиты multipart-загрузки проверяются отдельно.
 
 **Различение ошибок на границе Hub → Peer (критично для идемпотентности):**
 - **`503 node_offline`:** Hub отказал **до** пересылки команды в туннель (операция гарантированно не отправлена).
@@ -92,6 +96,14 @@ HTTP принимает до 32 МиБ сырого JSON в `POST .../input` и 
 - Загрузки через старый `POST .../uploads` не принимают клиентский `attachmentId` и не дедуплицируются. Если ответ потерян при обрыве или узел старый, клиент не знает идентификатор и не может сверить загрузку через `GET .../uploads/{attachmentId}`, поэтому её статус остаётся неопределённым без автоматического повтора.
 - Для `409` клиент учитывает причину `details.reason` только при одновременном статусе `409` и коде `conflict`. При первой попытке ввода `session_busy` переводит ввод в отклонённое состояние с сохранением сессии и редактируемого черновика. После уже возникшей неопределённости любой `409` сохраняет ключ и неопределённый статус. Старый посредник может вернуть `409` без поля `details.reason`, поэтому клиент трактует такой ответ как непрозрачный конфликт, сохраняет локальный текст и запрещает считать его подтверждённым приёмом или отказом.
 - Квитанции `creation-receipts` и `input-receipts` подтверждают существование записи по `commandId` на узле без проверки совпадения тела запроса. После любого наблюдаемого `409` при создании сессии клиент блокирует привязку по квитанции в памяти и после перезагрузки, чтобы исключить отправку файлов и текста в чужую сессию. При подтверждённом `idempotency_key_conflict` повтор с тем же ключом также заблокирован, при непрозрачном `409` в памяти остаётся доступен идентичный повтор `POST .../sessions` с прежним ключом и телом. При подтверждённом `idempotency_key_conflict` или непрозрачном `409` на вводе сверка квитанции сохраняет локальный текст черновика.
+
+**Адресная доставка, Stop, перезапуск и защищённое возобновление очереди**
+- Поддержку `POST .../steer` и версионных `PATCH|DELETE .../queue/{msgId}/versions/{version}` объявляет флаг `NodeInfo.supportsGuardedDelivery`, а поддержку `POST .../queue/resume-guarded` — флаг `NodeInfo.supportsGuardedResume`. Если флаг отсутствует или равен `false`, Hub отклоняет проксируемый вызов с `400`, а новый клиент отключает соответствующую операцию без тихого отката на прежние маршруты без проверки версии, ожидаемого хода или курсора.
+- В модели доставки различаются намерение (`Idempotency-Key`, `commandId`, `intakeCommandId`), запись в канал (`written`, `written_to_stdin`), явное подтверждение протокола (`acknowledged`), прежнее обобщённое состояние квитанции (`delivered`), отказ до записи (`not_sent`), отказ исполнителя после записи (`rejected`), ошибка (`failed`), наблюдаемая регистрация в ходе (`registered`), остаток во внутренней очереди (`left_pending`) и неопределённость (`uncertain`). Запись `written_to_stdin` и прежнее `delivered` не равны явному `acknowledged`, не доказывают применения и не отменяют более поздний отрицательный факт. При смешанных версиях историческую попытку связывают только по сохранённым адресам (`deliveryAttemptId`, `turnId`, `streamId`, `commandId`).
+- Явное предложение перезапуска процесса после отказа отправки, уточнения или возобновления очереди опирается только на ответ `409` с `code: conflict` и `details.reason=restart_required`. Старые узлы могут не передавать `details.reason`. Историческое событие само по себе не доказывает текущей блокировки живого процесса.
+- Повтор изменяющего запроса с исходным `Idempotency-Key` и телом отличается от безопасной проверки чтения. Если владелец ещё не получил исходный запрос, повтор может впервые донести операцию до него без гарантии успеха. Безопасное чтение `GET .../input-receipts/{commandId}` применимо только к прямому вводу (`send`, `steer` и атомарному переносу из очереди). Для постановки в очередь (`queue`) этот маршрут неприменим. В самой очереди хранится `intakeCommandId`, и часть событий `queue` передаёт его внутри вложенного объекта `message`, тогда как на пользовательском `MessageEventPayload` при обычном извлечении из очереди это значение записано в `commandId` вместе со ссылкой `queueMessageId`. Атомарный перенос из очереди выполняется отдельной командой со своим `commandId` и ссылкой `queueMessageId`. Клиент сверяет постановку в очередь через переподписку по доступным `intakeCommandId` и `commandId` без расчёта на обязательное наличие `intakeCommandId` в истории.
+- `POST .../stop` и `POST .../restart` относятся к текущему процессу сессии в момент получения владельцем. Задержанный `Stop` способен прервать уже следующий ход этой же сессии, поставить очередь на паузу и отменить открытые запросы. Задержанный `restart` способен перезапустить другой текущий процесс. Автоматический повтор `Stop` или `restart` после неопределённости запрещён.
+- Для `POST .../queue/resume-guarded` движок сначала проверяет `NeedsRestart()` живого процесса под `commitPublishMu` до обращения к хранилищу. Затем хранилище в одной транзакции SQLite проверяет совпадение `nodeEpoch`, диапазон `1 <= seq <= last_seq`, активную паузу `queue_paused == 1`, отсутствие более новых событий `session` или `queue` этой сессии после `seq` и снимает паузу. Повторный `Stop` на паузе создаёт событие `session` и делает старый запрос возобновления непригодным, в том числе после перезапуска. После смены статуса сессии или состава очереди может понадобиться новое нажатие. Старый маршрут `POST .../queue/resume` остаётся для прежних клиентов без привязки к курсору, тоже проверяет `NeedsRestart()` на движке, но не защищён от снятия более новой паузы. Новый UI к нему не откатывается.
 
 ---
 
@@ -125,8 +137,11 @@ type Store interface {
     // Очередь (атомарное взятие конкретной версии + проверка паузы в 1 tx)
     EnqueueMessage(ctx context.Context, cmd EnqueueCmd) (QueuedMessage, *CommandReceipt, *StreamEvent, error)
     UpdateQueuedMessage(ctx context.Context, sessionID, msgID, text string) (QueuedMessage, StreamEvent, error)
+    UpdateQueuedMessageVersion(ctx context.Context, sessionID, msgID string, expectedVersion int64, text string) (QueuedMessage, StreamEvent, error)
     DeleteQueuedMessage(ctx context.Context, sessionID, msgID string) (StreamEvent, error)
+    DeleteQueuedMessageVersion(ctx context.Context, sessionID, msgID string, expectedVersion int64) (StreamEvent, error)
     SetQueuePaused(ctx context.Context, sessionID string, paused bool) (StreamEvent, error)
+    ResumeQueueGuarded(ctx context.Context, cmd ResumeQueueGuardedCmd) (StreamEvent, error)
     ClaimNextQueuedForDispatch(ctx context.Context, sessionID string) (*QueuedDispatchLease, error) // 1 tx: check !paused + lock(id,version,text) + attempt(dispatching)
 
     // Диалоги (1 tx: вернуть квитанцию ИЛИ вставить квитанцию + попытку + pending -> answering)
@@ -187,10 +202,15 @@ type EngineService interface {
     PatchSession(ctx context.Context, cmd PatchSessionCmd) (Session, error)
     DeleteSession(ctx context.Context, sessionID string) error
     SubmitInput(ctx context.Context, cmd SubmitInputCmd) (SubmitInputResult, error)
+    SteerSession(ctx context.Context, cmd SteerSessionCmd) (SubmitInputResult, error)
     UpdateQueuedMessage(ctx context.Context, sessionID, msgID, text string) (QueuedMessage, error)
+    UpdateQueuedMessageVersion(ctx context.Context, sessionID, msgID string, expectedVersion int64, text string) (QueuedMessage, error)
     DeleteQueuedMessage(ctx context.Context, sessionID, msgID string) error
+    DeleteQueuedMessageVersion(ctx context.Context, sessionID, msgID string, expectedVersion int64) error
     ResumeQueue(ctx context.Context, sessionID string) error
+    ResumeQueueGuarded(ctx context.Context, cmd ResumeQueueGuardedCmd) error
     StopSession(ctx context.Context, sessionID string) error
+    RestartSession(ctx context.Context, sessionID string) error
     RespondDialog(ctx context.Context, cmd RespondDialogCmd) (RespondDialogResult, error)
     AttachProject(ctx context.Context, sessionID, rawPath string) (ProjectRef, error)
     DetachProject(ctx context.Context, sessionID, projectName string) error
@@ -225,7 +245,9 @@ type Capabilities struct {
 type DeliveryGuard struct {
     LaunchAttemptID   int64
     DeliveryAttemptID string
-    BeforeWrite       func() error // вызывается синхронно прямо перед stdin.Write под write-локом
+    BeforeWrite       func() error               // предварительная проверка под write-локом stdin
+    WithWriteAttempt  func(write func()) error   // удержание права записи на время неблокирующей попытки
+    OnWriteStart      func()                     // фиксация первого принятого stdin байта под той же защитой
 }
 
 type DriverSession interface {

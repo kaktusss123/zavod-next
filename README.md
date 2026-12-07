@@ -5,10 +5,11 @@
 ## Документация
 
 - [docs/DEPLOY.md](docs/DEPLOY.md) — релизы, установка на homelab и ручное обновление на macOS.
-- [docs/SPEC.md](docs/SPEC.md) — полная спецификация (принципы разработки, топология, инварианты, стек, модель данных, план Gate 0 → Gate 1 пилота → Gate 2, критерии приёмки).
-- [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — матрица операций, слои Clean Architecture, граф зависимостей, Go-порты (`Store`, `AuthPeerStore`, `EngineService`, `HarnessDriver`, `WorkspaceInspector`) и WS-контракт.
-- [docs/specs/README.md](docs/specs/README.md) — 7 самодостаточных мини-спек (`00`..`06`) с чётким владением файлами и волнами для параллельного запуска в Swarm.
+- [docs/SPEC.md](docs/SPEC.md) — архитектурная спецификация (принципы разработки, топология, инварианты, стек, модель данных, критерии приёмки и границы MVP).
+- [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — матрица операций REST, слои Clean Architecture, граф зависимостей, Go-порты (`Store`, `AuthPeerStore`, `EngineService`, `HarnessDriver`, `WorkspaceInspector`), адресная доставка и WS-контракт.
+- [docs/DESIGN.md](docs/DESIGN.md) — правила интерфейса, доставки, чтения, списков, границ пилота и сценарии приёмки.
+- [docs/specs/README.md](docs/specs/README.md) — мини-спеки модулей (`00`..`06`) с границами пакетов и тестами.
 
 ## Статус
 
-Спецификация, контракты модулей и мини-спеки готовы к старту **Gate 0** ([docs/specs/00-gate0-codegen.md](docs/specs/00-gate0-codegen.md)) на Go 1.27.4 + Node 24.
+В репозитории реализованы Go-сервер, хранилище SQLite WAL, движок сессий с адресной доставкой и защищённым возобновлением очереди, драйверы `pi`, `codex` и `agy`, HTTP/WS/Peer транспорт и Svelte 5 UI. Границы пилота и задачи последующих этапов зафиксированы в [docs/SPEC.md](docs/SPEC.md) и [docs/design/support.md](docs/design/support.md).
