@@ -76,6 +76,7 @@
   import DraftLaunchBar from "./DraftLaunchBar.svelte";
   import DraftStatusPanel from "./DraftStatusPanel.svelte";
   import SessionAttachmentsList from "./SessionAttachmentsList.svelte";
+  import SessionParamErrorAlerts from "./SessionParamErrorAlerts.svelte";
   import SessionSubmissionAlerts from "./SessionSubmissionAlerts.svelte";
 
   interface Props {
@@ -807,8 +808,6 @@
         {showSteerFallbackOffer}
         steerUnavailableReason={steerAvailability.ok ? null : steerAvailability.reason}
         {isPhone}
-        paramEntry={activeParamEntry}
-        activeParams={modeView.params}
         onDismissCommandNotice={() => (commandNotice = null)}
         onDismissStopError={() => sessionStore.dismissStopError()}
         onReconcileStop={() => sessionStore.reconcileStop()}
@@ -840,23 +839,30 @@
             onDismissRestartRequired?.();
           }
         }}
-        onRetryParamEdit={(field) =>
-          void composer.sessionParams.retryFailed(
-            sessionStore,
-            { nodeId, sessionId: activeSessionId },
-            field,
-            {
-              canWrite: canWriteSession,
-              capabilities: modeView.params.activeCapability,
-              currentModelId: modeView.params.modelId,
-            },
-          )}
-        onDismissParamEdit={(field) =>
-          composer.sessionParams.dismissFailedEdit(
-            { nodeId, sessionId: activeSessionId },
-            field,
-          )}
-      />
+      >
+        <SessionParamErrorAlerts
+          paramEntry={activeParamEntry}
+          activeParams={modeView.params}
+          {canWriteSession}
+          {isPhone}
+          onRetryParamEdit={(field) =>
+            void composer.sessionParams.retryFailed(
+              sessionStore,
+              { nodeId, sessionId: activeSessionId },
+              field,
+              {
+                canWrite: canWriteSession,
+                capabilities: modeView.params.activeCapability,
+                currentModelId: modeView.params.modelId,
+              },
+            )}
+          onDismissParamEdit={(field) =>
+            composer.sessionParams.dismissFailedEdit(
+              { nodeId, sessionId: activeSessionId },
+              field,
+            )}
+        />
+      </SessionSubmissionAlerts>
 
       <SessionAttachmentsList
         uploads={sessionDraft.uploads}

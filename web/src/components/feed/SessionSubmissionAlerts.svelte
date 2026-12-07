@@ -1,11 +1,5 @@
 <script lang="ts">
-  import {
-    getFailedEditRetryUnavailableReason,
-    PARAM_EDIT_FIELDS,
-    type ParamEditField,
-    type ParamEditIssue,
-    type SessionParamEntry,
-  } from "../../lib/composerSessionParams.svelte.js";
+  import type { Snippet } from "svelte";
   import type {
     PendingSubmission,
     RecoveredInputCommand,
@@ -18,7 +12,7 @@
   import Button from "../ui/Button.svelte";
   import Icon from "../ui/Icon.svelte";
   import Tooltip from "../ui/Tooltip.svelte";
-  import type { ComposerParamsView } from "./composerViewModel.js";
+  import SessionProcessAlert from "./SessionProcessAlert.svelte";
 
   interface Props {
     commandNotice?: string | null;
@@ -45,11 +39,7 @@
     showSteerFallbackOffer?: boolean;
     steerUnavailableReason?: string | null;
     isPhone?: boolean;
-    paramEntry: SessionParamEntry;
-    activeParams: Pick<
-      ComposerParamsView,
-      "activeCapability" | "modelId" | "thinkingLevel" | "permissionMode"
-    >;
+    children?: Snippet;
     onDismissCommandNotice?: () => void;
     onDismissStopError?: () => void;
     onReconcileStop?: () => void;
@@ -64,8 +54,6 @@
     onQueueOnce?: () => void;
     onRetryInput: () => void;
     onDiscardPending: () => void;
-    onRetryParamEdit: (field: ParamEditField) => void;
-    onDismissParamEdit: (field: ParamEditField) => void;
   }
 
   let {
@@ -93,8 +81,7 @@
     showSteerFallbackOffer = false,
     steerUnavailableReason = null,
     isPhone = false,
-    paramEntry,
-    activeParams,
+    children,
     onDismissCommandNotice,
     onDismissStopError,
     onReconcileStop,
@@ -109,27 +96,13 @@
     onQueueOnce,
     onRetryInput,
     onDiscardPending,
-    onRetryParamEdit,
-    onDismissParamEdit,
   }: Props = $props();
-
-  const PARAM_FIELD_LABELS: Readonly<Record<ParamEditField, string>> = {
-    permissionMode: "Режим доступа",
-    modelId: "Модель",
-    thinkingLevel: "Глубина рассуждения",
-  };
 
   const MODE_LABELS: Readonly<Record<PendingSubmission["mode"], string>> = {
     send: "Отправка",
     queue: "Очередь",
     steer: "Уточнение",
   };
-
-  const failedParamEdits = $derived<readonly ParamEditIssue[]>(
-    PARAM_EDIT_FIELDS
-      .map((field) => paramEntry[field].issue)
-      .filter((issue): issue is ParamEditIssue => issue !== null),
-  );
 
   function summarizePendingText(text: string): string {
     const collapsed = text.replace(/\s+/g, " ").trim();
@@ -194,180 +167,25 @@
     </div>
   {/if}
 
-  {#if stopPhase === "requesting" || stopPhase === "requested"}
-    <div
-      role="status"
-      data-testid="session-stop-status"
-      data-stop-phase={stopPhase}
-      class="flex items-center gap-2 rounded-xl border border-status-warning/35 bg-status-warning-soft px-3 py-2 text-xs text-status-warning"
-    >
-      <Icon name="loader-circle" size={14} class="shrink-0 motion-safe:animate-spin" />
-      <span>
-        {stopPhase === "requesting"
-          ? "Отправляем остановку процесса сессии. Остановится работа на момент получения команды, даже если начнётся следующий ход, очередь встанет на паузу, открытые запросы могут отмениться."
-          : "Остановка процесса сессии получена. Ждём завершения работы, очередь на паузе, открытые запросы могут отмениться."}
-      </span>
-    </div>
-  {:else if stopPhase === "uncertain"}
-    <div
-      role="alert"
-      data-testid="session-stop-error"
-      data-stop-phase="uncertain"
-      class="{alertLayoutClass} rounded-xl border border-status-uncertain/40 bg-status-uncertain-soft px-3 py-2 text-xs text-status-uncertain"
-    >
-      <div class="{alertBodyClass} space-y-1">
-        <div class="flex items-start gap-2">
-          <Icon name="triangle-alert" size={14} class="mt-0.5 shrink-0" />
-          <span class="min-w-0 break-words [overflow-wrap:anywhere]">
-            {resyncing
-              ? "Сверяем состояние сессии…"
-              : (stopError ??
-                "Нет подтверждения остановки — задержавшаяся команда всё ещё может остановить работу сессии.")}
-          </span>
-        </div>
-        <p class="pl-5 text-[11px] opacity-90">
-          Отказ от проверки не отменяет команду.
-        </p>
-      </div>
-      <div class={actionsRowClass}>
-        {#if onReconcileStop}
-          <Button
-            variant="warning"
-            size="xs"
-            class={touchActionClass}
-            data-testid="stop-reconcile-btn"
-            disabled={resyncing}
-            onclick={onReconcileStop}
-          >
-            <Icon name="refresh-cw" size={12} class={resyncing ? "motion-safe:animate-spin" : ""} />
-            Сверить
-          </Button>
-        {/if}
-        {#if onDismissStopError}
-          <Button
-            variant="ghost"
-            size="xs"
-            data-testid="stop-dismiss-btn"
-            class={touchActionClass}
-            onclick={onDismissStopError}
-          >
-            Отказаться от проверки
-          </Button>
-        {/if}
-      </div>
-    </div>
-  {:else if stopPhase === "failed" && stopError}
-    <div
-      role="alert"
-      data-testid="session-stop-error"
-      data-stop-phase="failed"
-      class="flex items-start justify-between gap-2 rounded-xl border border-status-danger/35 bg-status-danger-soft px-3 py-2 text-xs text-status-danger"
-    >
-      <div class="flex min-w-0 flex-1 items-start gap-2">
-        <Icon name="triangle-alert" size={14} class="mt-0.5 shrink-0" />
-        <span class="min-w-0 break-words [overflow-wrap:anywhere]">{stopError}</span>
-      </div>
-      {#if onDismissStopError}
-        <button
-          type="button"
-          aria-label="Скрыть ошибку остановки"
-          onclick={onDismissStopError}
-          class="inline-flex shrink-0 items-center justify-center rounded p-1 hover:bg-bg-hover cursor-pointer {isPhone
-            ? 'h-11 w-11'
-            : ''}"
-        >
-          <Icon name="x" size={12} />
-        </button>
-      {/if}
-    </div>
-  {/if}
+  <SessionProcessAlert
+    kind="stop"
+    phase={stopPhase}
+    error={stopError}
+    {resyncing}
+    {isPhone}
+    onReconcile={onReconcileStop}
+    onDismiss={onDismissStopError}
+  />
 
-  {#if restartPhase === "requesting"}
-    <div
-      role="status"
-      data-testid="session-restart-status"
-      data-restart-phase="requesting"
-      class="flex items-center gap-2 rounded-xl border border-status-warning/35 bg-status-warning-soft px-3 py-2 text-xs text-status-warning"
-    >
-      <Icon name="loader-circle" size={14} class="shrink-0 motion-safe:animate-spin" />
-      <span class="min-w-0 break-words [overflow-wrap:anywhere]">
-        Перезапускаем процесс сессии. Пауза очереди и текущий черновик сохранятся.
-      </span>
-    </div>
-  {:else if restartPhase === "uncertain"}
-    <div
-      role="alert"
-      data-testid="session-restart-error"
-      data-restart-phase="uncertain"
-      class="{alertLayoutClass} rounded-xl border border-status-uncertain/40 bg-status-uncertain-soft px-3 py-2 text-xs text-status-uncertain"
-    >
-      <div class="{alertBodyClass} space-y-1">
-        <div class="flex items-start gap-2">
-          <Icon name="triangle-alert" size={14} class="mt-0.5 shrink-0" />
-          <span class="min-w-0 break-words [overflow-wrap:anywhere]">
-            {resyncing
-              ? "Сверяем состояние сессии…"
-              : (restartError ??
-                "Связь оборвалась до подтверждения перезапуска процесса сессии. Команда могла задержаться и всё ещё способна перезапустить текущий процесс.")}
-          </span>
-        </div>
-        <p class="pl-5 text-[11px] opacity-90">
-          Автоматический повтор не выполняется. Отказ от проверки не отменяет ранее отправленный перезапуск.
-        </p>
-      </div>
-      <div class={actionsRowClass}>
-        {#if onReconcileRestart}
-          <Button
-            variant="warning"
-            size="xs"
-            data-testid="restart-reconcile-btn"
-            class={touchActionClass}
-            disabled={resyncing}
-            onclick={onReconcileRestart}
-          >
-            <Icon name="refresh-cw" size={12} class={resyncing ? "motion-safe:animate-spin" : ""} />
-            Сверить
-          </Button>
-        {/if}
-        {#if onDismissRestartError}
-          <Button
-            variant="ghost"
-            size="xs"
-            data-testid="restart-dismiss-btn"
-            class={touchActionClass}
-            onclick={onDismissRestartError}
-          >
-            Отказаться от проверки
-          </Button>
-        {/if}
-      </div>
-    </div>
-  {:else if restartPhase === "failed" && restartError}
-    <div
-      role="alert"
-      data-testid="session-restart-error"
-      data-restart-phase="failed"
-      class="{alertLayoutClass} rounded-xl border border-status-danger/35 bg-status-danger-soft px-3 py-2 text-xs text-status-danger"
-    >
-      <div class="flex {alertBodyClass} items-start gap-2">
-        <Icon name="triangle-alert" size={14} class="mt-0.5 shrink-0" />
-        <span class="min-w-0 break-words [overflow-wrap:anywhere]">{restartError}</span>
-      </div>
-      {#if onDismissRestartError}
-        <div class={actionsRowClass}>
-          <Button
-            variant="ghost"
-            size="xs"
-            data-testid="restart-dismiss-btn"
-            class={touchActionClass}
-            onclick={onDismissRestartError}
-          >
-            Скрыть
-          </Button>
-        </div>
-      {/if}
-    </div>
-  {/if}
+  <SessionProcessAlert
+    kind="restart"
+    phase={restartPhase}
+    error={restartError}
+    {resyncing}
+    {isPhone}
+    onReconcile={onReconcileRestart}
+    onDismiss={onDismissRestartError}
+  />
 
   {#if showSteerFallbackOffer && steerUnavailableReason && onQueueOnce}
     <div
@@ -577,53 +395,39 @@
             </Button>
           </Tooltip>
         {/if}
-        {#if pending && sessionDraft.ownerUncertain}
-          {#if onReconcileSession}
+        {#if pending && (sessionDraft.ownerUncertain || sessionDraft.outcomeUncertain) && onReconcileSession}
+          <Button
+            variant="warning"
+            size="xs"
+            data-testid="pending-input-reconcile-btn"
+            class={touchActionClass}
+            disabled={resyncing ||
+              sessionDraft.reconcilingPending ||
+              (!sessionDraft.ownerUncertain && sessionDraft.submitting)}
+            onclick={onReconcileSession}
+          >
+            <Icon name="refresh-cw" size={12} class={resyncing || sessionDraft.reconcilingPending ? "motion-safe:animate-spin" : ""} />
+            Сверить
+          </Button>
+        {/if}
+        {#if pending && !sessionDraft.ownerUncertain && !sessionDraft.awaitingSync}
+          <Tooltip
+            disabled={canWriteSession && !sessionDraft.submitting && !sessionDraft.reconcilingPending}
+            text={sessionWriteDisabledReason ?? "Выполняется отправка…"}
+            placement="top"
+          >
             <Button
               variant="warning"
               size="xs"
-              data-testid="pending-input-reconcile-btn"
+              data-testid="retry-same-id-btn"
               class={touchActionClass}
-              disabled={resyncing || sessionDraft.reconcilingPending}
-              onclick={onReconcileSession}
+              disabled={!canWriteSession || sessionDraft.submitting || sessionDraft.reconcilingPending}
+              onclick={onRetryInput}
             >
-              <Icon name="refresh-cw" size={12} class={resyncing || sessionDraft.reconcilingPending ? "motion-safe:animate-spin" : ""} />
-              Сверить
+              <Icon name="rotate-ccw" size={12} />
+              Повторить (тот же ключ)
             </Button>
-          {/if}
-        {:else if pending}
-          {#if sessionDraft.outcomeUncertain && onReconcileSession}
-            <Button
-              variant="warning"
-              size="xs"
-              data-testid="pending-input-reconcile-btn"
-              class={touchActionClass}
-              disabled={resyncing || sessionDraft.reconcilingPending || sessionDraft.submitting}
-              onclick={onReconcileSession}
-            >
-              <Icon name="refresh-cw" size={12} class={resyncing || sessionDraft.reconcilingPending ? "motion-safe:animate-spin" : ""} />
-              Сверить
-            </Button>
-          {/if}
-          {#if !sessionDraft.awaitingSync}
-            <Tooltip
-              disabled={canWriteSession && !sessionDraft.submitting && !sessionDraft.reconcilingPending}
-              text={sessionWriteDisabledReason ?? "Выполняется отправка…"}
-              placement="top"
-            >
-              <Button
-                variant="warning"
-                size="xs"
-                data-testid="retry-same-id-btn"
-                class={touchActionClass}
-                disabled={!canWriteSession || sessionDraft.submitting || sessionDraft.reconcilingPending}
-                onclick={onRetryInput}
-              >
-                <Icon name="rotate-ccw" size={12} />
-                Повторить (тот же ключ)
-              </Button>
-            </Tooltip>
-          {/if}
+          </Tooltip>
         {/if}
         <Button
           variant="ghost"
@@ -638,72 +442,7 @@
     </div>
   {/if}
 
-  {#each failedParamEdits as issue (issue.field)}
-    {@const currentParamValue = activeParams[issue.field] ?? "не задано"}
-    {@const retryDisabledReason = getFailedEditRetryUnavailableReason(
-      issue,
-      activeParams.activeCapability,
-      activeParams.modelId,
-    )}
-    {@const fieldSaving = paramEntry[issue.field].pending !== null}
-    {@const retryDisabled =
-      !canWriteSession || fieldSaving || retryDisabledReason !== null}
-    <div
-      role="alert"
-      data-testid="session-param-error"
-      data-param-field={issue.field}
-      data-uncertain={issue.uncertain ? "true" : "false"}
-      class="{alertLayoutClass} min-w-0 max-w-full rounded-xl border px-3 py-2 text-xs {issue.uncertain
-        ? 'border-status-uncertain/40 bg-status-uncertain-soft text-status-uncertain'
-        : 'border-status-danger/35 bg-status-danger-soft text-status-danger'}"
-    >
-      <div class="{isPhone ? 'min-w-0 w-full' : 'min-w-0 flex-1 basis-48'} space-y-0.5 break-words [overflow-wrap:anywhere]">
-        <div>{PARAM_FIELD_LABELS[issue.field]}: {issue.message}</div>
-        <div class="text-[11px] text-text-secondary">
-          В настройках: {currentParamValue} · Выбрано: {issue.attemptedValue} ({issue.uncertain
-            ? "исход неизвестен"
-            : "отклонено"})
-        </div>
-        {#if retryDisabledReason}
-          <div
-            data-testid="session-param-retry-reason"
-            class="text-[11px] text-text-secondary"
-          >
-            Повтор недоступен: {retryDisabledReason}
-          </div>
-        {/if}
-      </div>
-      <div
-        data-testid="session-param-error-actions"
-        class="zavod-param-alert-actions flex min-w-0 max-w-full flex-wrap items-center gap-1.5"
-      >
-        <Tooltip
-          disabled={!retryDisabledReason}
-          text={retryDisabledReason ?? ""}
-          placement="top"
-          class="max-w-full"
-        >
-          <Button
-            variant="secondary"
-            size="xs"
-            class="zavod-param-alert-action max-w-full"
-            disabled={retryDisabled}
-            onclick={() => onRetryParamEdit(issue.field)}
-          >
-            Повторить
-          </Button>
-        </Tooltip>
-        <Button
-          variant="ghost"
-          size="xs"
-          class="zavod-param-alert-action max-w-full"
-          onclick={() => onDismissParamEdit(issue.field)}
-        >
-          Скрыть
-        </Button>
-      </div>
-    </div>
-  {/each}
+  {@render children?.()}
 </div>
 
 {#if confirmedStop && (stopPhase === "completed" || canPromiseContinue)}
@@ -735,16 +474,5 @@
   /* Hide the persistent scroll container when Svelte leaves only comment/whitespace nodes. */
   .zavod-composer-alerts-scroll:not(:has(> *)) {
     display: none;
-  }
-
-  @media (pointer: coarse), (max-width: 960px) {
-    .zavod-param-alert-actions :global(.zavod-param-alert-action) {
-      height: auto;
-      min-height: 44px;
-      min-width: 44px;
-      padding: 0.5rem 0.75rem;
-      font-size: 0.75rem;
-      white-space: normal;
-    }
   }
 </style>
