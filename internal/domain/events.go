@@ -210,6 +210,17 @@ func IsSafeDeliveryErrorCode(code string) bool {
 // independent driver delivery observation for attemptID on turnID.
 // StreamID is left empty so sink.OnEvent targets the root stream by default.
 func NewDeliveryEvidenceEvent(turnID, attemptID string, evidence DeliveryEvidence, errorCode string) (NewStreamEvent, error) {
+	return NewDeliveryEvidenceEventWithRuntimeSettings(turnID, attemptID, evidence, errorCode, nil)
+}
+
+// NewDeliveryEvidenceEventWithRuntimeSettings builds a delivery evidence turn
+// event and attaches runtimeSettings in a single JSON marshal pass.
+func NewDeliveryEvidenceEventWithRuntimeSettings(
+	turnID, attemptID string,
+	evidence DeliveryEvidence,
+	errorCode string,
+	runtimeSettings *RuntimeSettings,
+) (NewStreamEvent, error) {
 	if turnID == "" || strings.TrimSpace(turnID) != turnID {
 		return NewStreamEvent{}, fmt.Errorf("%w: turnId is required for delivery evidence", ErrBadRequest)
 	}
@@ -228,6 +239,7 @@ func NewDeliveryEvidenceEvent(turnID, attemptID string, evidence DeliveryEvidenc
 		DeliveryAttemptID: attemptID,
 		DeliveryEvidence:  evidence,
 		ErrorCode:         errorCode,
+		RuntimeSettings:   runtimeSettings,
 	})
 	if err != nil {
 		return NewStreamEvent{}, fmt.Errorf("marshal delivery evidence payload: %w", err)

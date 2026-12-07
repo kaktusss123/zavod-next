@@ -25,6 +25,8 @@ type Session struct {
 	mu          sync.Mutex
 	eventMu     sync.Mutex // orders ACP updates with delivery evidence and terminal events
 	nativeID    string
+	observed    *domain.ExecutionSettings // immutable once stored; replaced wholesale
+	observedSeq uint64
 	closed      bool
 	closeErr    error
 	turn        *activeTurn

@@ -218,7 +218,7 @@ func (s *Session) sendPrompt(tr *transport.JsonRpcStdioTransport, turn *activeTu
 		go s.finishPrompt(turn, nil, primary, "", transport.CallResult{Written: true, Err: err})
 	default:
 		go func() {
-			s.emitPromptWritten(turn.id, attemptID)
+			s.emitPromptWritten(turn.id, attemptID, primary)
 			// The caller's context ends at delivery. ACP responses belong to
 			// the turn until it settles or the transport is retired.
 			s.finishPrompt(turn, nil, primary, attemptID, pending.Wait(turn.waitCtx))
@@ -261,7 +261,7 @@ func (s *Session) finishPrompt(turn *activeTurn, unwritten *promptWrite, primary
 	s.mu.Unlock()
 
 	if attemptID != "" && outcome.evidence != "" {
-		s.emitDeliveryEvidence(turn.id, attemptID, outcome.evidence, outcome.evidenceErrorCode)
+		s.emitDeliveryEvidence(turn.id, attemptID, outcome.evidence, outcome.evidenceErrorCode, nil)
 	}
 	if terminal {
 		s.emitTerminal(turn, payload, dialogs)
@@ -390,6 +390,7 @@ func (s *Session) detachTurnLocked(turn *activeTurn) (domain.TurnEventPayload, [
 	}
 	payload.Kind = domain.StreamEventKindTurn
 	payload.Usage = turn.usage
+	payload.RuntimeSettings = s.runtimeSettingsLocked()
 	return payload, s.removeTurnDialogsLocked(turn)
 }
 
@@ -403,20 +404,26 @@ func (s *Session) emitTerminal(turn *activeTurn, payload domain.TurnEventPayload
 	s.emit(ctx, "root", turn.id, domain.StreamEventKindTurn, payload)
 }
 
-func (s *Session) emitPromptWritten(turnID, attemptID string) {
+func (s *Session) emitPromptWritten(turnID, attemptID string, primary bool) {
 	if attemptID == "" {
 		return
 	}
 	s.eventMu.Lock()
 	defer s.eventMu.Unlock()
-	s.emitDeliveryEvidence(turnID, attemptID, domain.DeliveryEvidenceWritten, "")
+	var rs *domain.RuntimeSettings
+	if primary {
+		s.mu.Lock()
+		rs = s.runtimeSettingsLocked()
+		s.mu.Unlock()
+	}
+	s.emitDeliveryEvidence(turnID, attemptID, domain.DeliveryEvidenceWritten, "", rs)
 }
 
-func (s *Session) emitDeliveryEvidence(turnID, attemptID string, evidence domain.DeliveryEvidence, errorCode string) {
+func (s *Session) emitDeliveryEvidence(turnID, attemptID string, evidence domain.DeliveryEvidence, errorCode string, runtimeSettings *domain.RuntimeSettings) {
 	if s.sink == nil || attemptID == "" {
 		return
 	}
-	event, err := domain.NewDeliveryEvidenceEvent(turnID, attemptID, evidence, errorCode)
+	event, err := domain.NewDeliveryEvidenceEventWithRuntimeSettings(turnID, attemptID, evidence, errorCode, runtimeSettings)
 	if err != nil {
 		return
 	}

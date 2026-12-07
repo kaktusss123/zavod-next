@@ -52,8 +52,12 @@ type sessionOptions struct {
 }
 
 func (m sessionMetadata) options() sessionOptions {
+	return parseConfigOptions(m.ConfigOptions)
+}
+
+func parseConfigOptions(rawOptions []json.RawMessage) sessionOptions {
 	var options sessionOptions
-	for _, raw := range m.ConfigOptions {
+	for _, raw := range rawOptions {
 		var option configOption
 		if err := json.Unmarshal(raw, &option); err != nil {
 			// Other ACP config options can have non-string values.

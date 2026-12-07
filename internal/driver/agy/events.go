@@ -49,9 +49,11 @@ func (u usageWire) apply(dst **domain.TokenUsage) {
 }
 
 type sessionUpdate struct {
-	Type    string          `json:"sessionUpdate"`
-	Content json.RawMessage `json:"content"`
-	Usage   usageWire       `json:"usage"`
+	Type          string            `json:"sessionUpdate"`
+	Content       json.RawMessage   `json:"content"`
+	ConfigOptions []json.RawMessage `json:"configOptions"`
+	CurrentModeID string            `json:"currentModeId"`
+	Usage         usageWire         `json:"usage"`
 	usageWire
 	toolUpdate
 }
@@ -92,6 +94,11 @@ func (s *Session) handleNotification(method string, raw json.RawMessage) {
 	s.eventMu.Lock()
 	defer s.eventMu.Unlock()
 	update := params.Update
+	switch update.Type {
+	case "config_option_update", "current_mode_update":
+		s.applyObservedUpdate(params.SessionID, update)
+		return
+	}
 	s.mu.Lock()
 	turn := s.turn
 	if turn == nil || params.SessionID != s.nativeID {

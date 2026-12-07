@@ -95,6 +95,7 @@ func runACPHelper(t *testing.T, mode string) int {
 	var outstanding json.RawMessage
 	var steers []json.RawMessage
 	var reuseSecondPending bool
+	curModel, curThought, curMode := "flash", "low", "default"
 	sc := bufio.NewScanner(os.Stdin)
 	sc.Buffer(make([]byte, 4096), transport.DefaultMaxFrameBytes)
 	for sc.Scan() {
@@ -129,10 +130,37 @@ func runACPHelper(t *testing.T, mode string) int {
 				fail(inbound.ID, -32002, "Session not found: "+params.SessionID)
 			} else {
 				chunk("agent_message_chunk", "replayed text")
+				update(map[string]any{
+					"sessionUpdate": "config_option_update",
+					"configOptions": []map[string]string{{"id": "model", "currentValue": "replayed-model"}},
+				})
 				reply(inbound.ID, struct{}{})
 			}
 		case "session/set_config_option":
-			reply(inbound.ID, struct{}{})
+			if mode == "confirmed-options" {
+				var params struct {
+					ConfigID string `json:"configId"`
+					Value    string `json:"value"`
+				}
+				if err := json.Unmarshal(inbound.Params, &params); err != nil {
+					t.Fatal(err)
+				}
+				switch params.ConfigID {
+				case "model":
+					curModel, curThought = params.Value, "low"
+				case "thought_level":
+					curThought = params.Value
+				case "mode":
+					curMode = params.Value
+				}
+				reply(inbound.ID, map[string]any{"configOptions": []map[string]string{
+					{"id": "model", "currentValue": curModel},
+					{"id": "thought_level", "currentValue": curThought},
+					{"id": "mode", "currentValue": curMode},
+				}})
+			} else {
+				reply(inbound.ID, struct{}{})
+			}
 		case "session/set_mode", "session/close":
 			reply(inbound.ID, struct{}{})
 		case "session/prompt":
@@ -284,6 +312,8 @@ func runACPHelper(t *testing.T, mode string) int {
 					{"optionId": "option-B", "name": "Deny once", "kind": "reject_once"},
 				},
 			}})
+		case "test/config-update":
+			write(map[string]any{"method": "session/update", "params": inbound.Params})
 		case "test/exit":
 			return 11
 		case "test/settle":
