@@ -1,4 +1,3 @@
-import type { Schemas } from "../gen/client.js";
 import {
   type ApiErrorCode,
   type ValidatedSubmitInputResponse,
@@ -43,28 +42,8 @@ export interface SessionDraft {
   stopEpoch: number;
 }
 
-export interface DialogDraft {
-  answer: Record<string, unknown>;
-  pendingCommandId: string | null;
-  pendingBodySignature: string | null;
-  pendingAnswer: Record<string, unknown> | null;
-  submitting: boolean;
-  error: string | null;
-  errorCode: ApiErrorCode | null;
-  outcomeUncertain: boolean;
-  resolved: boolean;
-}
-
 function makeSessionKey(nodeId: string, sessionId: string): string {
   return `${nodeId}\u0000${sessionId}`;
-}
-
-function makeDialogKey(
-  nodeId: string,
-  sessionId: string,
-  requestId: string,
-): string {
-  return `${nodeId}\u0000${sessionId}\u0000${requestId}`;
 }
 
 export function defaultSessionDraft(): SessionDraft {
@@ -83,36 +62,8 @@ export function defaultSessionDraft(): SessionDraft {
   };
 }
 
-function defaultDialogDraft(): DialogDraft {
-  return {
-    answer: {},
-    pendingCommandId: null,
-    pendingBodySignature: null,
-    pendingAnswer: null,
-    submitting: false,
-    error: null,
-    errorCode: null,
-    outcomeUncertain: false,
-    resolved: false,
-  };
-}
-
-function cloneRecord(value: Record<string, unknown>): Record<string, unknown> {
-  try {
-    return JSON.parse(JSON.stringify(value)) as Record<string, unknown>;
-  } catch {
-    return { ...value };
-  }
-}
-
-/**
- * Manages idempotent composer drafts (preserving an immutable `pendingSubmission`
- * across retries on `502 peer_outcome_uncertain` and network failures) and strictly
- * addressed per-`(nodeId, sessionId, requestId)` dialog drafts.
- */
 export class ComposerStore {
   sessionDrafts = $state<Record<string, SessionDraft>>({});
-  dialogDrafts = $state<Record<string, DialogDraft>>({});
   readonly sessionParams = new SessionParamController();
 
   private readonly api: ZavodApi;
@@ -187,8 +138,6 @@ export class ComposerStore {
     this.sessionParams.clearSessions(nodeId, removedIds);
     let draftsChanged = false;
     const nextDrafts = { ...this.sessionDrafts };
-    let dialogsChanged = false;
-    const nextDialogs = { ...this.dialogDrafts };
     for (const sessionId of removedIds) {
       const key = makeSessionKey(nodeId, sessionId);
       this.bumpSessionGeneration(key);
@@ -196,19 +145,9 @@ export class ComposerStore {
         delete nextDrafts[key];
         draftsChanged = true;
       }
-      const dialogPrefix = `${key}\u0000`;
-      for (const dialogKey of Object.keys(nextDialogs)) {
-        if (dialogKey.startsWith(dialogPrefix)) {
-          delete nextDialogs[dialogKey];
-          dialogsChanged = true;
-        }
-      }
     }
     if (draftsChanged) {
       this.sessionDrafts = nextDrafts;
-    }
-    if (dialogsChanged) {
-      this.dialogDrafts = nextDialogs;
     }
   }
 
@@ -470,6 +409,66 @@ export class ComposerStore {
     return this.sendInput(nodeId, sessionId, submission);
   }
 
+  /**
+   * Sends a separate editable clarification for an uncertain dialog through the
+   * standard `sendInput` pipeline (`fromDraft: false`) so main draft text and
+   * attachments stay untouched while preserving full same-key retry on drop.
+   */
+  async submitClarification(
+    nodeId: string,
+    sessionId: string,
+    text: string,
+    options: {
+      readonly mode: InputMode;
+      readonly expectedTurnId?: string;
+      readonly dialogRequestId: string;
+    },
+  ): Promise<ValidatedSubmitInputResponse | null> {
+    const key = makeSessionKey(nodeId, sessionId);
+    const current = this.sessionDrafts[key] ?? defaultSessionDraft();
+    const trimmed = text.trim();
+    if (current.submitting || !trimmed) {
+      return null;
+    }
+
+    const expectedTurnId =
+      options.mode === "steer"
+        ? options.expectedTurnId?.trim() || undefined
+        : undefined;
+    if (options.mode === "steer" && !expectedTurnId) {
+      return null;
+    }
+
+    const pending = current.pendingSubmission;
+    if (pending && current.ownerUncertain) {
+      return null;
+    }
+    if (
+      pending &&
+      pending.dialogRequestId === options.dialogRequestId &&
+      matchesPendingSubmission(pending, options.mode, trimmed, [], expectedTurnId)
+    ) {
+      return this.retryInput(nodeId, sessionId);
+    }
+    if (pending && current.outcomeUncertain) {
+      return null;
+    }
+
+    const submission = freezePendingSubmission({
+      commandId: this.generateId(),
+      nodeId,
+      sessionId,
+      mode: options.mode,
+      expectedTurnId,
+      text: trimmed,
+      attachments: [],
+      fromDraft: false,
+      dialogRequestId: options.dialogRequestId,
+      requestSeq: ++this.requestSeq,
+    });
+    return this.sendInput(nodeId, sessionId, submission);
+  }
+
   async retryInput(
     nodeId: string,
     sessionId: string,
@@ -581,166 +580,6 @@ export class ComposerStore {
         ownerUncertain: false,
         notSent: false,
         restartRequired: Boolean(parsed.restartRequired),
-      };
-      return null;
-    }
-  }
-
-  getDialogDraft(
-    nodeId: string,
-    sessionId: string,
-    requestId: string,
-  ): DialogDraft {
-    const key = makeDialogKey(nodeId, sessionId, requestId);
-    return this.dialogDrafts[key] ?? defaultDialogDraft();
-  }
-
-  setDialogAnswer(
-    nodeId: string,
-    sessionId: string,
-    requestId: string,
-    answer: Record<string, unknown>,
-  ): void {
-    const key = makeDialogKey(nodeId, sessionId, requestId);
-    const current = this.dialogDrafts[key] ?? defaultDialogDraft();
-    this.dialogDrafts[key] = {
-      ...current,
-      answer,
-      error: current.outcomeUncertain ? current.error : null,
-      errorCode: current.outcomeUncertain ? current.errorCode : null,
-    };
-  }
-
-  async submitDialogAnswer(
-    nodeId: string,
-    sessionId: string,
-    requestId: string,
-    answerOverride?: Record<string, unknown>,
-  ): Promise<Schemas["RespondDialogResponse"] | null> {
-    const sessionKey = makeSessionKey(nodeId, sessionId);
-    const gen = this.getSessionGeneration(sessionKey);
-    const key = makeDialogKey(nodeId, sessionId, requestId);
-    const current = this.dialogDrafts[key] ?? defaultDialogDraft();
-    if (current.submitting) {
-      return null;
-    }
-
-    const answer = cloneRecord(answerOverride ?? current.answer);
-    const signature = JSON.stringify(answer);
-    const commandId =
-      current.pendingCommandId && current.pendingBodySignature === signature
-        ? current.pendingCommandId
-        : this.generateId();
-
-    this.dialogDrafts[key] = {
-      ...current,
-      answer,
-      pendingCommandId: commandId,
-      pendingBodySignature: signature,
-      pendingAnswer: answer,
-      submitting: true,
-      error: null,
-      errorCode: null,
-    };
-
-    try {
-      const res = await this.api.respondDialog(
-        nodeId,
-        sessionId,
-        requestId,
-        commandId,
-        answer,
-      );
-      if (this.getSessionGeneration(sessionKey) !== gen) return res;
-      this.dialogDrafts[key] = {
-        ...this.dialogDrafts[key],
-        pendingCommandId: null,
-        pendingBodySignature: null,
-        pendingAnswer: null,
-        submitting: false,
-        error: null,
-        errorCode: null,
-        outcomeUncertain: false,
-        resolved: true,
-      };
-      return res;
-    } catch (err) {
-      if (this.getSessionGeneration(sessionKey) !== gen) return null;
-      const parsed = normalizeSubmissionError(err);
-      const latest = this.dialogDrafts[key] ?? current;
-      this.dialogDrafts[key] = {
-        ...latest,
-        pendingCommandId: commandId,
-        pendingBodySignature: signature,
-        pendingAnswer: answer,
-        submitting: false,
-        error: parsed.message,
-        errorCode: parsed.code,
-        outcomeUncertain: parsed.isUncertain,
-      };
-      return null;
-    }
-  }
-
-  async retryDialogAnswer(
-    nodeId: string,
-    sessionId: string,
-    requestId: string,
-  ): Promise<Schemas["RespondDialogResponse"] | null> {
-    const sessionKey = makeSessionKey(nodeId, sessionId);
-    const gen = this.getSessionGeneration(sessionKey);
-    const key = makeDialogKey(nodeId, sessionId, requestId);
-    const current = this.dialogDrafts[key] ?? defaultDialogDraft();
-    if (!current.pendingCommandId || !current.pendingAnswer || current.submitting) {
-      return null;
-    }
-
-    const commandId = current.pendingCommandId;
-    const pendingAnswer = cloneRecord(current.pendingAnswer);
-    const signature = current.pendingBodySignature ?? JSON.stringify(pendingAnswer);
-    const wasUncertain = current.outcomeUncertain;
-
-    this.dialogDrafts[key] = {
-      ...current,
-      submitting: true,
-      error: null,
-      errorCode: null,
-    };
-
-    try {
-      const res = await this.api.respondDialog(
-        nodeId,
-        sessionId,
-        requestId,
-        commandId,
-        pendingAnswer,
-      );
-      if (this.getSessionGeneration(sessionKey) !== gen) return res;
-      this.dialogDrafts[key] = {
-        ...this.dialogDrafts[key],
-        pendingCommandId: null,
-        pendingBodySignature: null,
-        pendingAnswer: null,
-        submitting: false,
-        error: null,
-        errorCode: null,
-        outcomeUncertain: false,
-        resolved: true,
-      };
-      return res;
-    } catch (err) {
-      if (this.getSessionGeneration(sessionKey) !== gen) return null;
-      const parsed = normalizeSubmissionError(err);
-      const latest = this.dialogDrafts[key] ?? current;
-      this.dialogDrafts[key] = {
-        ...latest,
-        pendingCommandId: commandId,
-        pendingBodySignature: signature,
-        pendingAnswer,
-        submitting: false,
-        error: parsed.message,
-        errorCode: parsed.code,
-        outcomeUncertain: wasUncertain || parsed.isUncertain,
       };
       return null;
     }

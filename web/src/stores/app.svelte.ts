@@ -2,6 +2,7 @@ import { createZavodApi, type ZavodApi } from "../lib/api.js";
 import type { KeyValueStorage } from "../lib/firstSendRecoveryStorage.js";
 import { ArchiveStore } from "./archive.svelte.js";
 import { ComposerStore } from "./composer.svelte.js";
+import { DialogStore } from "./dialogs.svelte.js";
 import { FirstSendStore } from "./firstSend.svelte.js";
 import { InspectorStore } from "./inspector.svelte.js";
 import {
@@ -20,6 +21,7 @@ export interface AppStores {
   shell: ShellStore;
   session: SessionStore;
   queue: QueueStore;
+  dialogs: DialogStore;
   composer: ComposerStore;
   firstSend: FirstSendStore;
   inspector: InspectorStore;
@@ -51,6 +53,7 @@ export function createAppStores(options?: {
   const queue = new QueueStore(api, {
     storage: options?.queuePromoteStorage,
   });
+  const dialogs = new DialogStore(api);
   const composer = new ComposerStore(api);
   const inspector = new InspectorStore(session, api);
   const shell = new ShellStore(ws, api, (nodeId, removedIds) => {
@@ -72,6 +75,7 @@ export function createAppStores(options?: {
     inspector.clearSessions(nodeId, removedIds);
     if (confirmedDeleted) {
       composer.clearSessions(nodeId, removedIds);
+      dialogs.clearSessions(nodeId, removedIds);
       queue.clearSessions(nodeId, removedIds);
       firstSend.clearSessions(nodeId, removedIds);
     } else {
@@ -101,6 +105,7 @@ export function createAppStores(options?: {
     shell,
     session,
     queue,
+    dialogs,
     composer,
     firstSend,
     inspector,

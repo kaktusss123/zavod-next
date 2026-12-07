@@ -7,6 +7,7 @@
     Sparkles,
   } from "lucide-svelte";
   import type { Stream, StreamEvent } from "../../gen/client.js";
+  import type { DialogAckMode } from "../../lib/dialogAnswers.js";
   import type { XRayTurn } from "../../lib/xray.js";
   import type {
     ReadingStateStore,
@@ -14,6 +15,7 @@
   } from "../../stores/readingState.svelte.js";
   import Badge from "../ui/Badge.svelte";
   import MarkdownBody from "../ui/MarkdownBody.svelte";
+  import DialogHistoryCard from "./DialogHistoryCard.svelte";
   import StreamFeed from "./StreamFeed.svelte";
   import ToolCallRow from "./ToolCallRow.svelte";
   import UserMessageBubble from "./UserMessageBubble.svelte";
@@ -23,6 +25,7 @@
     streams: readonly Stream[];
     allEvents: readonly StreamEvent[];
     isActiveTurn?: boolean;
+    dialogAnswerMode?: DialogAckMode;
     readingState?: ReadingStateStore;
     streamAddress?: ReadingStreamAddress | null;
     onInspectSubagent?: (streamId: string) => void;
@@ -33,6 +36,7 @@
     streams,
     allEvents,
     isActiveTurn = false,
+    dialogAnswerMode,
     readingState,
     streamAddress = null,
     onInspectSubagent,
@@ -138,6 +142,7 @@
                       nodeId={streamAddress?.nodeId}
                       sessionId={streamAddress?.sessionId}
                       streamId={childId}
+                      {dialogAnswerMode}
                       {readingState}
                       events={allEvents}
                       {streams}
@@ -151,6 +156,8 @@
           </div>
         {/if}
       </div>
+    {:else if segment.kind === "dialog_series"}
+      <DialogHistoryCard series={segment} {dialogAnswerMode} />
     {:else}
       {@const msg = segment.message}
       <div

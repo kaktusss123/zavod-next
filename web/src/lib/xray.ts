@@ -17,12 +17,22 @@ import {
   type XRayDeliveryProjection,
 } from "./deliveryProjection.js";
 
+import { isAddressedQuestionDialog } from "./dialogAnswers.js";
+import {
+  buildDialogHistoryEntry,
+  createDialogSeriesSegment,
+  type XRayDialogEntry,
+  type XRayDialogSeries,
+} from "./dialogHistory.js";
+
 export type {
   DeliveryEvidence,
   DeliveryState,
   InputMode,
   XRayDeliveryOutcome,
   XRayDeliveryProjection,
+  XRayDialogEntry,
+  XRayDialogSeries,
 };
 
 export type ToolCallCategory = Schemas["ToolCallCategory"];
@@ -100,6 +110,7 @@ export type XRayTurnSegment =
       message: XRayMessage;
     }
   | XRayActionGroup
+  | XRayDialogSeries
   | {
       kind: "assistant_message";
       id: string;
@@ -279,6 +290,11 @@ export function projectStreamTurns(
   >();
   const pendingSteersByTurn = new WeakMap<XRayTurn, XRayMessage[]>();
   const toolByIdByTurn = new WeakMap<XRayTurn, Map<string, XRayToolCall>>();
+  const dialogFirstSeq = new Map<string, number>();
+  const dialogEntryById = new Map<
+    string,
+    { series: XRayDialogSeries; index: number }
+  >();
   let currentTurn: XRayTurn | null = null;
   let syntheticCounter = 0;
 
@@ -716,8 +732,47 @@ export function projectStreamTurns(
         break;
       }
 
+      case "dialog": {
+        const dialog = payload.dialog;
+        if (!isAddressedQuestionDialog(dialog)) {
+          break;
+        }
+        const firstSeq = dialogFirstSeq.get(dialog.requestId) ?? ev.seq;
+        if (!dialogFirstSeq.has(dialog.requestId)) {
+          dialogFirstSeq.set(dialog.requestId, ev.seq);
+        }
+        if (dialog.state === "pending") {
+          break;
+        }
+        const entry = buildDialogHistoryEntry(dialog, ev.seq, {
+          commandId: payload.commandId,
+          deliveryAttemptId: payload.deliveryAttemptId,
+          firstSeq,
+        });
+        const existing = dialogEntryById.get(dialog.requestId);
+        if (existing) {
+          existing.series.entries[existing.index] = entry;
+          break;
+        }
+        const turn = resolveTurn(ev);
+        closeOpenAssistant(turn);
+        const lastSeg = turn.segments[turn.segments.length - 1];
+        if (lastSeg && lastSeg.kind === "dialog_series") {
+          const nextIndex = lastSeg.entries.length;
+          lastSeg.entries.push(entry);
+          dialogEntryById.set(dialog.requestId, {
+            series: lastSeg,
+            index: nextIndex,
+          });
+        } else {
+          const series = createDialogSeriesSegment(`dlg-${ev.seq}`, entry);
+          turn.segments.push(series);
+          dialogEntryById.set(dialog.requestId, { series, index: 0 });
+        }
+        break;
+      }
+
       case "stream":
-      case "dialog":
       case "queue":
       case "session":
         // Non-timeline state events are folded directly by SessionStore.

@@ -1,0 +1,437 @@
+import type { Dialog, Schemas } from "../gen/client.js";
+import type { ApiErrorCode } from "./api.js";
+import {
+  classifyDialogSubmitError,
+  classifyDialogSubmitResponse,
+  formatUserInputAnswerSummary,
+  formatUserInputDraftSummary,
+  isAddressedQuestionDialog,
+  type DialogEventEvidence,
+  type DialogState,
+} from "./dialogAnswers.js";
+import {
+  extractUserInputQuestions,
+  isUserInputSecretBlocked,
+  type UserInputDraftValue,
+} from "./dialogs.js";
+
+export interface DialogEditDraft {
+  readonly answer?: Record<string, unknown>;
+  readonly userInputDraft?: Record<string, UserInputDraftValue>;
+  readonly rawText?: string;
+}
+
+export interface FrozenDialogAttempt {
+  readonly commandId: string;
+  readonly nodeId: string;
+  readonly sessionId: string;
+  readonly requestId: string;
+  readonly streamId: string | null;
+  readonly answer: Readonly<Record<string, unknown>>;
+  readonly summaryText: string | null;
+  readonly isSecret: boolean;
+}
+
+export type DialogOperation =
+  | {
+      readonly kind: "submitting";
+      readonly attempt: FrozenDialogAttempt;
+      readonly wasUncertain: boolean;
+    }
+  | {
+      readonly kind: "dispatching";
+      readonly attempt: FrozenDialogAttempt;
+    }
+  | {
+      readonly kind: "accepted";
+      readonly attempt: FrozenDialogAttempt;
+    }
+  | {
+      readonly kind: "network_uncertain";
+      readonly attempt: FrozenDialogAttempt;
+      readonly message: string;
+      readonly code: ApiErrorCode;
+      readonly serverStateNote?: string;
+    }
+  | {
+      readonly kind: "owner_uncertain";
+      readonly message: string;
+      readonly preservedText: string | null;
+      readonly isSecret: boolean;
+    }
+  | {
+      readonly kind: "failed";
+      readonly message: string;
+      readonly code: ApiErrorCode | null;
+    }
+  | {
+      readonly kind: "closed";
+      readonly reason: string;
+      readonly preservedText: string | null;
+      readonly isSecret: boolean;
+    };
+
+export interface DialogTransition {
+  /** `undefined` leaves the existing operation unchanged; `null` evicts it. */
+  readonly operation?: DialogOperation | null;
+  readonly clearEdit?: boolean;
+  readonly seedClarification?: string | null;
+}
+
+const NO_CHANGE: DialogTransition = Object.freeze({});
+
+const OWNER_UNCERTAIN_MESSAGE =
+  "Неизвестно, получил ли исполнитель ответ. Автоматический повтор не выполняется.";
+const OTHER_CLIENT_ANSWERED_REASON = "На вопрос уже ответили в другом окне.";
+const LEGACY_DISPATCH_ANSWERED_REASON =
+  "Вопрос отмечен как отвеченный, но узел не вернул идентификатор команды — проверьте ответ в истории.";
+const DELIVERY_FAILED_MESSAGE =
+  "Ответ не доставлен исполнителю. Можно исправить и отправить снова.";
+const DIALOG_NOT_FOUND_REASON = "Вопрос больше не найден в сессии.";
+const NETWORK_UNCERTAIN_CLOSED_NOTE =
+  "На сервере вопрос уже закрыт. Сверьте тем же ключом, чтобы проверить, принят ли ваш ответ.";
+const NETWORK_UNCERTAIN_MISSING_NOTE =
+  "Вопрос больше не найден в сессии. Сверьте тем же ключом, чтобы проверить, принят ли ваш ответ.";
+
+export function makeDialogKey(
+  nodeId: string,
+  sessionId: string,
+  requestId: string,
+): string {
+  return `${nodeId}\u0000${sessionId}\u0000${requestId}`;
+}
+
+export function isDialogOperationInFlightOrSettled(
+  op: DialogOperation | null | undefined,
+): boolean {
+  if (!op) return false;
+  return (
+    op.kind === "submitting" ||
+    op.kind === "dispatching" ||
+    op.kind === "accepted" ||
+    op.kind === "network_uncertain" ||
+    op.kind === "owner_uncertain"
+  );
+}
+
+export function extractUnsentText(
+  dialog: Dialog,
+  edit: DialogEditDraft | undefined,
+): string | null {
+  if (!edit || isUserInputSecretBlocked(dialog)) return null;
+  if (isAddressedQuestionDialog(dialog) && edit.userInputDraft) {
+    const questions = extractUserInputQuestions(dialog);
+    const summary = formatUserInputDraftSummary(questions, edit.userInputDraft);
+    if (summary) return summary;
+  }
+  const raw = edit.rawText?.trim();
+  return raw ? raw : null;
+}
+
+function makeClosedTransition(
+  reason: string,
+  preservedText: string | null,
+  isSecret: boolean,
+): DialogTransition {
+  return {
+    operation: {
+      kind: "closed",
+      reason,
+      preservedText: isSecret ? null : preservedText,
+      isSecret,
+    },
+    clearEdit: true,
+  };
+}
+
+function makeOwnerUncertainTransition(
+  message: string,
+  preservedText: string | null,
+  isSecret: boolean,
+): DialogTransition {
+  const safeText = isSecret ? null : preservedText;
+  return {
+    operation: {
+      kind: "owner_uncertain",
+      message,
+      preservedText: safeText,
+      isSecret,
+    },
+    clearEdit: true,
+    seedClarification: safeText,
+  };
+}
+
+function preservedFromAttemptOrEdit(
+  dialog: Dialog,
+  op: DialogOperation | undefined,
+  edit: DialogEditDraft | undefined,
+  isSecret: boolean,
+): { readonly secret: boolean; readonly text: string | null } {
+  const attempt = op && "attempt" in op ? op.attempt : null;
+  const secret = isSecret || Boolean(attempt?.isSecret);
+  if (secret) {
+    return { secret: true, text: null };
+  }
+  const text = attempt?.summaryText ?? extractUnsentText(dialog, edit);
+  return { secret: false, text };
+}
+
+export function resolveHttpReceiptTransition(
+  attempt: FrozenDialogAttempt,
+  res: Schemas["RespondDialogResponse"],
+  lastKnownServerState: DialogState | undefined,
+): DialogTransition {
+  // Never accept a receipt for a different request or commandId.
+  if (res.requestId !== attempt.requestId || res.commandId !== attempt.commandId) {
+    return makeClosedTransition(
+      "Получена квитанция от другой команды — проверьте состояние вопроса в истории.",
+      attempt.summaryText,
+      attempt.isSecret,
+    );
+  }
+
+  const outcome = classifyDialogSubmitResponse(res);
+  switch (outcome.kind) {
+    case "resolved":
+      // If the latest observed snapshot already confirmed "answered" (e.g. legacy
+      // node WS arrived before HTTP or same-key retry after server close), evict
+      // immediately. Otherwise keep an addressed "accepted" marker until WS or a
+      // fresh snapshot reconciles the dialog out of pending/failed.
+      return {
+        operation:
+          lastKnownServerState === "answered"
+            ? null
+            : { kind: "accepted", attempt },
+        clearEdit: true,
+      };
+    case "dispatching":
+      return {
+        operation: { kind: "dispatching", attempt },
+        clearEdit: true,
+      };
+    case "owner_uncertain":
+      return makeOwnerUncertainTransition(
+        outcome.message,
+        attempt.summaryText,
+        attempt.isSecret,
+      );
+    case "closed":
+      return makeClosedTransition(
+        outcome.reason,
+        attempt.summaryText,
+        attempt.isSecret,
+      );
+    case "failed":
+      // Pre-delivery failure keeps editable draft so user can fix and resend.
+      return {
+        operation: {
+          kind: "failed",
+          message: outcome.message,
+          code: null,
+        },
+      };
+  }
+}
+
+export function resolveHttpErrorTransition(
+  attempt: FrozenDialogAttempt,
+  err: unknown,
+  wasUncertain: boolean,
+): DialogTransition {
+  const parsed = classifyDialogSubmitError(err);
+  const isUncertain =
+    parsed.kind === "network_uncertain" || (wasUncertain && parsed.isUncertain);
+
+  if (isUncertain) {
+    return {
+      operation: {
+        kind: "network_uncertain",
+        attempt,
+        message: parsed.message,
+        code: parsed.code,
+      },
+    };
+  }
+  if (parsed.kind === "conflict" || parsed.kind === "closed") {
+    return makeClosedTransition(
+      parsed.message,
+      attempt.summaryText,
+      attempt.isSecret,
+    );
+  }
+  return {
+    operation: {
+      kind: "failed",
+      message: parsed.message,
+      code: parsed.code,
+    },
+  };
+}
+
+export function reconcileDialogWithServer(
+  dialog: Dialog,
+  op: DialogOperation | undefined,
+  edit: DialogEditDraft | undefined,
+  evInfo: DialogEventEvidence | undefined,
+  isFreshSnapshot: boolean,
+): DialogTransition {
+  const isSecret = isUserInputSecretBlocked(dialog);
+
+  if (dialog.state === "uncertain") {
+    if (op?.kind === "owner_uncertain") return NO_CHANGE;
+    const { secret, text: fallbackText } = preservedFromAttemptOrEdit(
+      dialog,
+      op,
+      edit,
+      isSecret,
+    );
+    const serverSummary = secret
+      ? null
+      : formatUserInputAnswerSummary(dialog) || fallbackText;
+    return makeOwnerUncertainTransition(
+      OWNER_UNCERTAIN_MESSAGE,
+      serverSummary,
+      secret,
+    );
+  }
+
+  if (dialog.state === "answered") {
+    const answeredCommandId =
+      evInfo?.latestState === "answered" ? evInfo.latestCommandId : undefined;
+
+    if (op && "attempt" in op) {
+      if (answeredCommandId && answeredCommandId === op.attempt.commandId) {
+        return { operation: null, clearEdit: true };
+      }
+      if (answeredCommandId && answeredCommandId !== op.attempt.commandId) {
+        const { secret, text } = preservedFromAttemptOrEdit(
+          dialog,
+          op,
+          edit,
+          isSecret,
+        );
+        return makeClosedTransition(OTHER_CLIENT_ANSWERED_REASON, text, secret);
+      }
+      if (op.kind === "accepted") {
+        // HTTP already confirmed our exact commandId was accepted; evict cleanly
+        // even on legacy nodes or snapshots without event commandId.
+        return { operation: null, clearEdit: true };
+      }
+      if (op.kind === "network_uncertain") {
+        if (op.serverStateNote === NETWORK_UNCERTAIN_CLOSED_NOTE) {
+          return NO_CHANGE;
+        }
+        return {
+          operation: { ...op, serverStateNote: NETWORK_UNCERTAIN_CLOSED_NOTE },
+        };
+      }
+      if (op.kind === "dispatching") {
+        const { secret, text } = preservedFromAttemptOrEdit(
+          dialog,
+          op,
+          edit,
+          isSecret,
+        );
+        return makeClosedTransition(LEGACY_DISPATCH_ANSWERED_REASON, text, secret);
+      }
+      // When op.kind === "submitting" without WS commandId, wait for HTTP receipt.
+      return NO_CHANGE;
+    }
+
+    if (op?.kind === "failed" || edit) {
+      const unsent = isSecret ? null : extractUnsentText(dialog, edit);
+      if (unsent) {
+        return makeClosedTransition(OTHER_CLIENT_ANSWERED_REASON, unsent, isSecret);
+      }
+      return {
+        ...(op?.kind === "failed" ? { operation: null } : {}),
+        clearEdit: Boolean(edit),
+      };
+    }
+    return NO_CHANGE;
+  }
+
+  if (dialog.state === "cancelled" || dialog.state === "expired") {
+    const reason =
+      dialog.state === "cancelled"
+        ? "Вопрос отменён."
+        : "Срок действия вопроса истёк.";
+    if (op?.kind === "network_uncertain") {
+      if (op.serverStateNote === reason) return NO_CHANGE;
+      return { operation: { ...op, serverStateNote: reason } };
+    }
+    if (op && op.kind !== "closed") {
+      const { secret, text } = preservedFromAttemptOrEdit(
+        dialog,
+        op,
+        edit,
+        isSecret,
+      );
+      return makeClosedTransition(reason, text, secret);
+    }
+    if (!op && edit) {
+      const unsent = isSecret ? null : extractUnsentText(dialog, edit);
+      if (unsent) {
+        return makeClosedTransition(reason, unsent, isSecret);
+      }
+      return { clearEdit: true };
+    }
+    return NO_CHANGE;
+  }
+
+  if (dialog.state === "failed" && op && "attempt" in op) {
+    const matchesOurFailure =
+      evInfo?.latestState === "failed" &&
+      evInfo.latestCommandId === op.attempt.commandId;
+    const matchesLegacyDispatchFailure =
+      op.kind === "dispatching" &&
+      (evInfo?.latestCommandId === undefined ||
+        evInfo.latestCommandId === op.attempt.commandId);
+    const failedInFreshSnapshot =
+      isFreshSnapshot && (op.kind === "accepted" || op.kind === "dispatching");
+
+    if (
+      matchesOurFailure ||
+      matchesLegacyDispatchFailure ||
+      failedInFreshSnapshot
+    ) {
+      return {
+        operation: {
+          kind: "failed",
+          message: DELIVERY_FAILED_MESSAGE,
+          code: null,
+        },
+      };
+    }
+  }
+
+  return NO_CHANGE;
+}
+
+export function reconcileMissingDialog(
+  op: DialogOperation,
+  isFreshSnapshot: boolean,
+): DialogTransition {
+  if (!isFreshSnapshot) return NO_CHANGE;
+  switch (op.kind) {
+    case "accepted":
+    case "failed":
+      return { operation: null, clearEdit: true };
+    case "dispatching":
+      return makeClosedTransition(
+        DIALOG_NOT_FOUND_REASON,
+        op.attempt.summaryText,
+        op.attempt.isSecret,
+      );
+    case "network_uncertain":
+      if (op.serverStateNote === NETWORK_UNCERTAIN_MISSING_NOTE) {
+        return NO_CHANGE;
+      }
+      return {
+        operation: { ...op, serverStateNote: NETWORK_UNCERTAIN_MISSING_NOTE },
+      };
+    default:
+      return NO_CHANGE;
+  }
+}

@@ -22,6 +22,7 @@
   import Button from "./components/ui/Button.svelte";
   import SidePanel from "./components/ui/SidePanel.svelte";
   import { supportsGuardedDelivery } from "./lib/api.js";
+  import { isAddressedQuestionDialog } from "./lib/dialogAnswers.js";
   import {
     hasConfirmedNodeCatalog,
     pickInitialDraftNodeId,
@@ -79,11 +80,13 @@
   let composerRegionEl = $state<HTMLDivElement | null>(null);
   let composerTextareaEl = $state<HTMLTextAreaElement | null>(null);
   let composerGliding = $state(false);
+  let visualViewportHeight = $state<number | null>(null);
   let justSubmittedSession = $state<{ nodeId: string; sessionId: string } | null>(
     null,
   );
   let autoReconciledCommandId = "";
   let lastReconciledQueueSnapshot = { key: "", rev: 0 };
+  let lastReconciledDialogSnapshot = { key: "", rev: 0 };
   let leftOpenBtn = $state<HTMLButtonElement | null>(null);
   let leftCollapseBtn = $state<HTMLButtonElement | null>(null);
   let leftCreateBtn = $state<HTMLButtonElement | null>(null);
@@ -152,10 +155,21 @@
     }
   }
 
+  function syncVisualViewportHeight(): void {
+    if (typeof window === "undefined") return;
+    const vv = window.visualViewport;
+    if (vv && Number.isFinite(vv.height) && vv.height > 0) {
+      visualViewportHeight = Math.round(vv.height);
+    } else if (window.innerHeight > 0) {
+      visualViewportHeight = Math.round(window.innerHeight);
+    }
+  }
+
   function handleWindowResize(): void {
     if (typeof window !== "undefined" && window.innerWidth > 0) {
       layout.setViewportWidth(window.innerWidth);
     }
+    syncVisualViewportHeight();
     if (!externalLayout) {
       layout.setScrollbarWidth(measureSystemScrollbarWidth());
     }
@@ -171,11 +185,14 @@
       }
       layout.setScrollbarWidth(measureSystemScrollbarWidth());
     }
+    syncVisualViewportHeight();
     const unmountNavigation = navigation.mount();
     window.addEventListener("resize", handleWindowResize);
+    window.visualViewport?.addEventListener("resize", syncVisualViewportHeight);
     return () => {
       unmountNavigation();
       window.removeEventListener("resize", handleWindowResize);
+      window.visualViewport?.removeEventListener("resize", syncVisualViewportHeight);
     };
   });
 
@@ -509,6 +526,58 @@
       );
     });
   });
+
+  $effect(() => {
+    const nodeId = app.session.activeNodeId;
+    const sessionId = app.session.activeSessionId;
+    const session = app.session.session;
+    if (!nodeId || !sessionId || !session || session.id !== sessionId) return;
+    const key = sessionAddressKey(nodeId, sessionId);
+    const dlgs = app.session.dialogs;
+    const evs = app.session.events;
+    const snapRev = app.session.snapshotRevision;
+    const isFreshSnapshot =
+      app.session.snapshotAddressKey === key &&
+      snapRev > 0 &&
+      (lastReconciledDialogSnapshot.key !== key ||
+        lastReconciledDialogSnapshot.rev !== snapRev);
+    if (isFreshSnapshot) {
+      lastReconciledDialogSnapshot = { key, rev: snapRev };
+    }
+    untrack(() => {
+      app.dialogs.reconcileWithSession(
+        nodeId,
+        sessionId,
+        dlgs,
+        evs,
+        isFreshSnapshot,
+      );
+    });
+  });
+
+  const dialogClarificationTarget = $derived.by<{
+    readonly mode: "send" | "queue" | "steer";
+    readonly expectedTurnId?: string;
+  }>(() => {
+    const session = app.session.session;
+    if (!session) return { mode: "send" };
+    if (session.status === "running" || session.status === "stopping") {
+      const steer = resolveSteerAvailability({
+        session,
+        streams: app.session.streams,
+        events: app.session.events,
+        node: activeNode,
+        capabilities: activeCapabilities,
+        restarting: app.session.restarting,
+        activeRootTurnId: app.session.activeRootTurnId,
+      });
+      if (steer.ok) {
+        return { mode: "steer", expectedTurnId: steer.expectedTurnId };
+      }
+      return { mode: "queue" };
+    }
+    return { mode: "send" };
+  });
   const isJustSubmitted = $derived(
     Boolean(
       justSubmittedSession &&
@@ -516,9 +585,44 @@
         app.session.activeSessionId === justSubmittedSession.sessionId,
     ),
   );
+  const hasDialogSurface = $derived.by(() => {
+    const nodeId = app.session.activeNodeId;
+    const sessionId = app.session.session?.id;
+    if (!isSessionRoute || !nodeId || !sessionId) return false;
+    if (
+      app.session.openDialogs.some((d) => {
+        if (isAddressedQuestionDialog(d)) return false;
+        const op = app.dialogs.getOperation(nodeId, sessionId, d.requestId);
+        return op?.kind !== "accepted";
+      })
+    ) {
+      return true;
+    }
+    return app.session.dialogs.some((d) => {
+      if (!isAddressedQuestionDialog(d)) return false;
+      const op = app.dialogs.getOperation(nodeId, sessionId, d.requestId);
+      const dismissed = app.dialogs.isNoticeDismissed(nodeId, sessionId, d.requestId);
+      if (op?.kind === "network_uncertain") return true;
+      if ((d.state === "uncertain" || op?.kind === "owner_uncertain") && !dismissed) {
+        return true;
+      }
+      if (op?.kind === "closed" && !dismissed) return true;
+      if (
+        op?.kind === "submitting" ||
+        op?.kind === "dispatching" ||
+        op?.kind === "accepted"
+      ) {
+        return false;
+      }
+      return d.state === "pending" || d.state === "failed";
+    });
+  });
   const composerAtBottom = $derived(
     isSessionRoute &&
-      (hasFeedContent || isJustSubmitted || app.session.session === null),
+      (hasFeedContent ||
+        isJustSubmitted ||
+        hasDialogSurface ||
+        app.session.session === null),
   );
 
   $effect(() => {
@@ -611,8 +715,10 @@
   data-testid="app-shell"
   data-layout-mode={layout.mode}
   data-details-mode={layout.detailsAsSheet ? "sheet" : "side"}
-  style="--zavod-col-width: {layout.columnWidth}px; --zavod-col-gutter: {layout.gutter}px; --zavod-scrollbar-reserve: {layout.scrollbarWidth}px;"
-  class="relative flex h-dvh w-screen max-w-full overflow-hidden bg-bg-canvas text-text-primary"
+  style="--zavod-col-width: {layout.columnWidth}px; --zavod-col-gutter: {layout.gutter}px; --zavod-scrollbar-reserve: {layout.scrollbarWidth}px;{visualViewportHeight !== null
+    ? ` --zavod-viewport-height: ${visualViewportHeight}px;`
+    : ''}"
+  class="relative flex h-[var(--zavod-viewport-height,100dvh)] w-screen max-w-full overflow-hidden bg-bg-canvas text-text-primary"
 >
   <SidePanel
     side="left"
@@ -727,6 +833,7 @@
                 events={app.session.events}
                 streams={app.session.streams}
                 sessionStatus={app.session.session.status}
+                dialogAnswerMode={activeCapabilities?.dialogAnswerMode}
                 queueFeed={feedQueue}
                 reserveScrollbarGutter={layout.scrollbarWidth > 0}
                 onInspectSubagent={handleInspectSubagent}
@@ -755,6 +862,29 @@
       {/if}
     {/if}
 
+    {#if isSessionRoute && app.session.activeNodeId && app.session.session && hasDialogSurface}
+      <div
+        data-testid="dialogs-region"
+        class="shrink-0 max-h-[min(54%,calc(100%-176px),360px)] overflow-y-auto overscroll-contain {layout.scrollbarWidth > 0
+          ? 'zavod-scroll-region'
+          : ''}"
+      >
+        <DialogsPanel
+          nodeId={app.session.activeNodeId}
+          sessionId={app.session.session.id}
+          dialogs={app.session.openDialogs}
+          allDialogs={app.session.dialogs}
+          composer={app.composer}
+          dialogStore={app.dialogs}
+          nodeOnline={sessionWritable && !activeFirstSendLocked}
+          writeDisabledReason={effectiveSessionWriteDisabledReason}
+          clarificationMode={dialogClarificationTarget.mode}
+          clarificationExpectedTurnId={dialogClarificationTarget.expectedTurnId}
+          isPhone={layout.isPhone}
+        />
+      </div>
+    {/if}
+
     <!-- Single persistent composer region: physical textarea never unmounts across draft, snapshot wait, or session switches -->
     <div
       bind:this={composerRegionEl}
@@ -764,7 +894,9 @@
       class="flex min-h-0 flex-col {composerGliding
         ? 'overflow-visible'
         : `overflow-y-auto ${layout.scrollbarWidth > 0 ? 'zavod-scroll-region' : ''}`} {composerAtBottom
-        ? 'shrink-0 max-h-[65dvh]'
+        ? hasDialogSurface
+          ? 'shrink-0 max-h-[45%]'
+          : 'shrink-0 max-h-[65dvh]'
         : 'flex-1'}"
     >
       <div
@@ -787,16 +919,6 @@
               </Button>
             </div>
           </div>
-        {/if}
-
-        {#if isSessionRoute && app.session.activeNodeId && app.session.session}
-          <DialogsPanel
-            nodeId={app.session.activeNodeId}
-            sessionId={app.session.session.id}
-            dialogs={app.session.openDialogs}
-            composer={app.composer}
-            nodeOnline={sessionWritable}
-          />
         {/if}
 
         <Composer

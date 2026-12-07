@@ -28,6 +28,7 @@ export interface PendingSubmission {
   readonly text: string;
   readonly attachments: readonly AttachmentRef[];
   readonly fromDraft: boolean;
+  readonly dialogRequestId?: string;
   readonly requestSeq: number;
 }
 
@@ -52,6 +53,7 @@ export function freezePendingSubmission(params: {
   readonly text: string;
   readonly attachments: readonly AttachmentRef[];
   readonly fromDraft: boolean;
+  readonly dialogRequestId?: string;
   readonly requestSeq: number;
 }): PendingSubmission {
   const frozenAttachments = Object.freeze(
@@ -66,6 +68,7 @@ export function freezePendingSubmission(params: {
     text: params.text,
     attachments: frozenAttachments,
     fromDraft: params.fromDraft,
+    ...(params.dialogRequestId ? { dialogRequestId: params.dialogRequestId } : {}),
     requestSeq: params.requestSeq,
   });
 }

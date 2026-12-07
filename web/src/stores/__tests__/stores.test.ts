@@ -14,6 +14,7 @@ import { ApiError, createZavodApi, type ZavodApi } from "../../lib/api.js";
 import { getAcceptedAttachments } from "../../lib/sessionUploads.js";
 import { createAppStores } from "../app.svelte.js";
 import { ComposerStore } from "../composer.svelte.js";
+import { DialogStore } from "../dialogs.svelte.js";
 import { SessionStore } from "../session.svelte.js";
 import { ShellStore } from "../shell.svelte.js";
 
@@ -1416,20 +1417,20 @@ describe("ComposerStore idempotency & dialog addressing", () => {
       },
     );
 
-    const composer = new ComposerStore(
+    const dialogs = new DialogStore(
       createMockApi({ respondDialog: respondDialogMock }),
     );
 
     // Populate drafts for two simultaneous dialogs on the same session
-    composer.setDialogAnswer("work-mac", "sess-1", "requestId-A", {
+    dialogs.setDialogAnswer("work-mac", "sess-1", "requestId-A", {
       approved: true,
     });
-    composer.setDialogAnswer("work-mac", "sess-1", "requestId-B", {
+    dialogs.setDialogAnswer("work-mac", "sess-1", "requestId-B", {
       value: "keep-my-draft-B",
     });
 
     // Submit only requestId-A
-    const resA = await composer.submitDialogAnswer(
+    const resA = await dialogs.submitDialogAnswer(
       "work-mac",
       "sess-1",
       "requestId-A",
@@ -1440,13 +1441,20 @@ describe("ComposerStore idempotency & dialog addressing", () => {
     expect(respondDialogMock).toHaveBeenCalledTimes(1);
     expect(respondDialogMock.mock.calls[0][2]).toBe("requestId-A");
 
-    // Draft A is resolved; Draft B is completely untouched
-    const draftA = composer.getDialogDraft("work-mac", "sess-1", "requestId-A");
-    const draftB = composer.getDialogDraft("work-mac", "sess-1", "requestId-B");
-    expect(draftA.resolved).toBe(true);
-    expect(draftB.resolved).toBe(false);
-    expect(draftB.submitting).toBe(false);
-    expect(draftB.answer).toEqual({ value: "keep-my-draft-B" });
+    // Accepted dialog A stays tracked until authoritative WS reconciliation;
+    // its draft is cleared while dialog B stays completely untouched.
+    const opA = dialogs.getOperation("work-mac", "sess-1", "requestId-A");
+    expect(opA?.kind).toBe("accepted");
+    if (opA?.kind === "accepted") {
+      expect(opA.attempt.requestId).toBe("requestId-A");
+      expect(opA.attempt.commandId).toBe(resA?.commandId);
+      expect(opA.attempt.answer).toEqual({ approved: true });
+    }
+    expect(dialogs.getEdit("work-mac", "sess-1", "requestId-A")).toEqual({});
+    expect(dialogs.getOperation("work-mac", "sess-1", "requestId-B")).toBeNull();
+    expect(dialogs.getEdit("work-mac", "sess-1", "requestId-B").answer).toEqual({
+      value: "keep-my-draft-B",
+    });
   });
 });
 

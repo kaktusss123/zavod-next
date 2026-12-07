@@ -2,6 +2,7 @@
   import { AlertCircle, X } from "lucide-svelte";
   import { untrack } from "svelte";
   import type { Session, Stream, StreamEvent } from "../../gen/client.js";
+  import type { DialogAckMode } from "../../lib/dialogAnswers.js";
   import {
     FeedReadingController,
     type VirtualListHandle,
@@ -44,6 +45,7 @@
     events: readonly StreamEvent[];
     streams: readonly Stream[];
     sessionStatus?: Session["status"];
+    dialogAnswerMode?: DialogAckMode;
     queueFeed?: FeedQueueView | null;
     nested?: boolean;
     reserveScrollbarGutter?: boolean;
@@ -63,6 +65,7 @@
     events,
     streams,
     sessionStatus,
+    dialogAnswerMode,
     queueFeed = null,
     nested = false,
     reserveScrollbarGutter = false,
@@ -235,6 +238,7 @@
         {streams}
         allEvents={events}
         isActiveTurn={isTurnActive(turn, index)}
+        {dialogAnswerMode}
         {readingState}
         {streamAddress}
         {onInspectSubagent}
@@ -292,6 +296,7 @@
                 {streams}
                 allEvents={events}
                 isActiveTurn={isTurnActive(entry.turn, entry.turnIndex)}
+                {dialogAnswerMode}
                 {readingState}
                 {streamAddress}
                 {onInspectSubagent}

@@ -1,0 +1,1115 @@
+import { describe, expect, it, vi } from "vitest";
+import type { Dialog, Schemas, StreamEvent } from "../../gen/client.js";
+import { ApiError, type ZavodApi } from "../../lib/api.js";
+import {
+  canSubmitSingleClickOption,
+  extractUserInputAnswerLines,
+  formatDialogDeliveryStatus,
+  formatUserInputAnswerSummary,
+  shouldGuardQuestionClick,
+} from "../../lib/dialogAnswers.js";
+import { formatDialogSeriesSummary } from "../../lib/dialogHistory.js";
+import { projectStreamTurns } from "../../lib/xray.js";
+import { ComposerStore } from "../composer.svelte.js";
+import { DialogStore } from "../dialogs.svelte.js";
+
+function makeUserInputDialog(overrides: Partial<Dialog> = {}): Dialog {
+  return {
+    requestId: "req-1",
+    sessionId: "sess-1",
+    streamId: "stream-root",
+    kind: "user_input",
+    schemaJson: {
+      type: "object",
+      required: ["answers"],
+      properties: { answers: { type: "object" } },
+    },
+    payloadJson: {
+      questions: [
+        {
+          id: "env",
+          header: "Окружение",
+          question: "Куда выкатывать сборку?",
+          options: [
+            { label: "staging", description: "Тестовый стенд" },
+            { label: "prod", description: "Рабочий контур" },
+          ],
+          isOther: true,
+        },
+      ],
+    },
+    state: "pending",
+    createdAt: "2026-12-07T00:00:00Z",
+    ...overrides,
+  };
+}
+
+function createMockApi(overrides: Partial<ZavodApi> = {}): ZavodApi {
+  const unimplemented = async () => {
+    throw new Error("Unexpected API call");
+  };
+  return {
+    listNodes: unimplemented,
+    listKnownProjects: unimplemented,
+    getCreationReceipt: unimplemented,
+    getInputReceipt: unimplemented,
+    getSessionUpload: unimplemented,
+    putSessionUpload: unimplemented,
+    createSession: unimplemented,
+    patchSession: unimplemented,
+    deleteSession: unimplemented,
+    submitInput: unimplemented,
+    steerSession: unimplemented,
+    updateQueuedMessageVersion: unimplemented,
+    deleteQueuedMessageVersion: unimplemented,
+    resumeQueue: unimplemented,
+    stopSession: unimplemented,
+    restartSession: unimplemented,
+    respondDialog: unimplemented,
+    attachProject: unimplemented,
+    detachProject: unimplemented,
+    inspectWorkspace: unimplemented,
+    getLocalDiff: unimplemented,
+    readSessionFile: unimplemented,
+    uploadSessionFile: unimplemented,
+    listPeers: unimplemented,
+    createPeerInvite: unimplemented,
+    connectPeer: unimplemented,
+    removePeer: unimplemented,
+    ...overrides,
+  };
+}
+
+describe("dialogAnswers and dialogHistory helpers", () => {
+  it("never upgrades historical dialogs to protocol_acked from current capability alone", () => {
+    // Current capability alone cannot prove historical protocol_acked
+    expect(
+      formatDialogDeliveryStatus("answered", {
+        currentCapabilityMode: "protocol_acked",
+      }),
+    ).toMatchObject({
+      label: "Ответ передан",
+      tone: "neutral",
+      isProblem: false,
+    });
+    // Explicit recordedAckMode proves protocol_acked
+    expect(
+      formatDialogDeliveryStatus("answered", {
+        recordedAckMode: "protocol_acked",
+      }),
+    ).toEqual({
+      label: "Подтверждено исполнителем",
+      tone: "online",
+      isProblem: false,
+    });
+    // Current capability ceiling written_to_stdin is honest
+    expect(
+      formatDialogDeliveryStatus("answered", {
+        currentCapabilityMode: "written_to_stdin",
+      }),
+    ).toEqual({
+      label: "Записано в процесс",
+      tone: "neutral",
+      isProblem: false,
+    });
+    expect(formatDialogDeliveryStatus("answered")).toMatchObject({
+      label: "Ответ передан",
+      tone: "neutral",
+      isProblem: false,
+    });
+    expect(
+      formatDialogDeliveryStatus("uncertain", {
+        recordedAckMode: "protocol_acked",
+      }).isProblem,
+    ).toBe(true);
+    expect(
+      formatDialogDeliveryStatus("failed", {
+        currentCapabilityMode: "written_to_stdin",
+      }).isProblem,
+    ).toBe(true);
+  });
+
+  it("guards newly revealed next question against rapid repeat click at the same point", () => {
+    const advance = { at: 1000, fromRequestId: "req-1", x: 120, y: 400 };
+    expect(
+      shouldGuardQuestionClick(advance, "req-2", { x: 125, y: 405 }, 1150, 1),
+    ).toBe(true);
+    expect(
+      shouldGuardQuestionClick(advance, "req-2", { x: 300, y: 500 }, 1150, 2),
+    ).toBe(true);
+    expect(
+      shouldGuardQuestionClick(advance, "req-2", { x: 300, y: 500 }, 1150, 1),
+    ).toBe(false);
+    expect(
+      shouldGuardQuestionClick(advance, "req-2", { x: 120, y: 400 }, 1500, 1),
+    ).toBe(false);
+    expect(
+      shouldGuardQuestionClick(advance, "req-1", { x: 120, y: 400 }, 1050, 1),
+    ).toBe(false);
+  });
+
+  it("enables single-click option only for single non-secret question with options", () => {
+    expect(
+      canSubmitSingleClickOption([
+        {
+          id: "q1",
+          question: "Pick one",
+          options: [{ label: "A" }],
+          isOther: false,
+          isSecret: false,
+        },
+      ]),
+    ).toBe(true);
+    expect(
+      canSubmitSingleClickOption([
+        {
+          id: "q1",
+          question: "Secret",
+          options: [{ label: "A" }],
+          isOther: false,
+          isSecret: true,
+        },
+      ]),
+    ).toBe(false);
+    expect(
+      canSubmitSingleClickOption([
+        { id: "q1", question: "One", options: [{ label: "A" }], isOther: false, isSecret: false },
+        { id: "q2", question: "Two", options: [{ label: "B" }], isOther: false, isSecret: false },
+      ]),
+    ).toBe(false);
+  });
+
+  it("projects deduplicated user_input dialog series into feed history and redacts secrets", () => {
+    const q1Pending = makeUserInputDialog({ requestId: "req-1", state: "pending" });
+    const q1Answering = makeUserInputDialog({
+      requestId: "req-1",
+      state: "answering",
+      answerJson: { answers: { env: { answers: ["staging"] } } },
+    });
+    const q1Answered = makeUserInputDialog({
+      requestId: "req-1",
+      state: "answered",
+      answerJson: { answers: { env: { answers: ["staging"] } } },
+    });
+    const q2Secret = makeUserInputDialog({
+      requestId: "req-2",
+      state: "answered",
+      payloadJson: {
+        questions: [
+          { id: "tok", header: "Токен", question: "Введите токен", isSecret: true },
+        ],
+      },
+      answerJson: { answers: { tok: { answers: ["super-secret-value"] } } },
+    });
+    const permDialog: Dialog = {
+      requestId: "perm-1",
+      sessionId: "sess-1",
+      streamId: "stream-root",
+      kind: "permissions",
+      schemaJson: {},
+      payloadJson: { reason: "Allow write", permissions: {} },
+      state: "answered",
+      createdAt: "2026-12-07T00:00:05Z",
+    };
+
+    expect(formatUserInputAnswerSummary(q2Secret)).toBe("");
+    expect(extractUserInputAnswerLines(q2Secret)[0]).toMatchObject({
+      isSecret: true,
+      value: null,
+    });
+
+    const events: StreamEvent[] = [
+      {
+        seq: 1,
+        sessionId: "sess-1",
+        streamId: "stream-root",
+        turnId: "turn-1",
+        createdAt: "2026-12-07T00:00:01Z",
+        payload: { kind: "dialog", dialog: q1Pending },
+      },
+      {
+        seq: 2,
+        sessionId: "sess-1",
+        streamId: "stream-root",
+        turnId: "turn-1",
+        createdAt: "2026-12-07T00:00:02Z",
+        payload: { kind: "dialog", dialog: q1Answering, commandId: "cmd-1" },
+      },
+      {
+        seq: 3,
+        sessionId: "sess-1",
+        streamId: "stream-root",
+        turnId: "turn-1",
+        createdAt: "2026-12-07T00:00:03Z",
+        payload: { kind: "dialog", dialog: q1Answered, commandId: "cmd-1" },
+      },
+      {
+        seq: 4,
+        sessionId: "sess-1",
+        streamId: "stream-root",
+        turnId: "turn-1",
+        createdAt: "2026-12-07T00:00:04Z",
+        payload: { kind: "dialog", dialog: q2Secret },
+      },
+      {
+        seq: 5,
+        sessionId: "sess-1",
+        streamId: "stream-root",
+        turnId: "turn-1",
+        createdAt: "2026-12-07T00:00:05Z",
+        payload: { kind: "dialog", dialog: permDialog },
+      },
+    ];
+
+    const turns = projectStreamTurns(events, "stream-root", { sessionId: "sess-1" });
+    expect(turns).toHaveLength(1);
+    const seriesSeg = turns[0].segments.find((s) => s.kind === "dialog_series");
+    expect(seriesSeg).toBeDefined();
+    if (!seriesSeg || seriesSeg.kind !== "dialog_series") return;
+
+    expect(seriesSeg.entries).toHaveLength(2);
+    expect(seriesSeg.entries[0]).toMatchObject({
+      requestId: "req-1",
+      state: "answered",
+      secretRedacted: false,
+      lines: [{ id: "env", value: "staging", isSecret: false }],
+    });
+    expect(seriesSeg.entries[1]).toMatchObject({
+      requestId: "req-2",
+      state: "answered",
+      secretRedacted: true,
+      lines: [{ id: "tok", value: null, isSecret: true }],
+    });
+    expect(JSON.stringify(seriesSeg)).not.toContain("super-secret-value");
+    expect(
+      formatDialogSeriesSummary(seriesSeg.entries, {
+        currentCapabilityMode: "written_to_stdin",
+      }),
+    ).toBe("Ответы на вопросы · записано 2 из 2");
+    expect(
+      formatDialogSeriesSummary(seriesSeg.entries, {
+        currentCapabilityMode: "protocol_acked",
+      }),
+    ).toBe("Ответы на вопросы · передано 2 из 2");
+    expect(
+      formatDialogSeriesSummary(seriesSeg.entries, {
+        recordedAckMode: "protocol_acked",
+      }),
+    ).toBe("Ответы на вопросы · подтверждено 2 из 2");
+  });
+});
+
+describe("DialogStore addressing, reconciliation, and eviction", () => {
+  it("isolates identical sessionId and requestId across two nodes and evicts resolved entries", async () => {
+    let rejectMac!: (err: unknown) => void;
+    let resolveVm!: (res: Schemas["RespondDialogResponse"]) => void;
+    const respondDialog = vi
+      .fn<ZavodApi["respondDialog"]>()
+      .mockImplementationOnce(
+        () =>
+          new Promise((_res, rej) => {
+            rejectMac = rej;
+          }),
+      )
+      .mockImplementationOnce(
+        () =>
+          new Promise((res) => {
+            resolveVm = res;
+          }),
+      );
+
+    let seq = 0;
+    const store = new DialogStore(
+      createMockApi({ respondDialog }),
+      () => `cmd-${++seq}`,
+    );
+
+    const pMac = store.submitDialogAnswer(
+      "node-mac",
+      "shared-sess",
+      "shared-req",
+      { answers: { env: { answers: ["staging"] } } },
+      { summaryText: "staging" },
+    );
+    const pVm = store.submitDialogAnswer(
+      "node-vm",
+      "shared-sess",
+      "shared-req",
+      { answers: { env: { answers: ["prod"] } } },
+      { summaryText: "prod" },
+    );
+
+    resolveVm({
+      commandId: "cmd-2",
+      requestId: "shared-req",
+      replayed: false,
+      state: "answered",
+      deliveryState: "delivered",
+    });
+    await pVm;
+
+    rejectMac(new ApiError(502, "peer_outcome_uncertain", "Tunnel dropped"));
+    await pMac;
+
+    const macOp = store.getOperation("node-mac", "shared-sess", "shared-req");
+    expect(macOp?.kind).toBe("network_uncertain");
+    if (macOp?.kind === "network_uncertain") {
+      expect(macOp.attempt.commandId).toBe("cmd-1");
+    }
+    // Accepted entry on node-vm stays hidden until WS/snapshot confirms, then evicts
+    expect(store.getOperation("node-vm", "shared-sess", "shared-req")?.kind).toBe(
+      "accepted",
+    );
+    expect(store.getEdit("node-vm", "shared-sess", "shared-req")).toEqual({});
+
+    const answeredVm = makeUserInputDialog({
+      sessionId: "shared-sess",
+      requestId: "shared-req",
+      state: "answered",
+      answerJson: { answers: { env: { answers: ["prod"] } } },
+    });
+    store.reconcileWithSession(
+      "node-vm",
+      "shared-sess",
+      [answeredVm],
+      [
+        {
+          seq: 5,
+          sessionId: "shared-sess",
+          streamId: "stream-root",
+          createdAt: "2026-12-07T00:00:05Z",
+          payload: { kind: "dialog", dialog: answeredVm, commandId: "cmd-2" },
+        },
+      ],
+    );
+    expect(store.getOperation("node-vm", "shared-sess", "shared-req")).toBeNull();
+    // node-mac entry remains completely isolated
+    expect(store.getOperation("node-mac", "shared-sess", "shared-req")?.kind).toBe(
+      "network_uncertain",
+    );
+  });
+
+  it("handles two independent answers in reverse order with delayed failure on first", async () => {
+    let rejectQ1!: (err: unknown) => void;
+    let resolveQ2!: (res: Schemas["RespondDialogResponse"]) => void;
+    const respondDialog = vi
+      .fn<ZavodApi["respondDialog"]>()
+      .mockImplementationOnce(
+        () =>
+          new Promise((_res, rej) => {
+            rejectQ1 = rej;
+          }),
+      )
+      .mockImplementationOnce(
+        () =>
+          new Promise((res) => {
+            resolveQ2 = res;
+          }),
+      );
+
+    let seq = 0;
+    const store = new DialogStore(
+      createMockApi({ respondDialog }),
+      () => `cmd-${++seq}`,
+    );
+
+    const p1 = store.submitDialogAnswer(
+      "node-1",
+      "sess-1",
+      "req-1",
+      { answers: { q1: { answers: ["A"] } } },
+      { summaryText: "A" },
+    );
+    const p2 = store.submitDialogAnswer(
+      "node-1",
+      "sess-1",
+      "req-2",
+      { answers: { q2: { answers: ["B"] } } },
+      { summaryText: "B" },
+    );
+
+    resolveQ2({
+      commandId: "cmd-2",
+      requestId: "req-2",
+      replayed: false,
+      state: "answered",
+      deliveryState: "delivered",
+    });
+    await p2;
+
+    rejectQ1(new ApiError(503, "node_offline", "Node offline"));
+    await p1;
+
+    expect(store.getOperation("node-1", "sess-1", "req-2")?.kind).toBe("accepted");
+    store.reconcileWithSession(
+      "node-1",
+      "sess-1",
+      [makeUserInputDialog({ requestId: "req-2", state: "answered" })],
+      [],
+    );
+    expect(store.getOperation("node-1", "sess-1", "req-2")).toBeNull();
+    const op1 = store.getOperation("node-1", "sess-1", "req-1");
+    expect(op1?.kind).toBe("failed");
+    if (op1?.kind === "failed") {
+      expect(op1.message).toContain("Машина не в сети");
+    }
+  });
+
+  it("does not confirm our answer when another client answers with identical text and blocks late HTTP promotion", async () => {
+    let resolveHttp!: (res: Schemas["RespondDialogResponse"]) => void;
+    const respondDialog = vi.fn<ZavodApi["respondDialog"]>(
+      () =>
+        new Promise((res) => {
+          resolveHttp = res;
+        }),
+    );
+    const store = new DialogStore(createMockApi({ respondDialog }), () => "cmd-ours");
+
+    const pending = store.submitDialogAnswer(
+      "node-1",
+      "sess-1",
+      "req-1",
+      { answers: { env: { answers: ["staging"] } } },
+      { summaryText: "staging" },
+    );
+
+    // Another client answers with the EXACT same text but a different commandId
+    const otherAnswered = makeUserInputDialog({
+      requestId: "req-1",
+      state: "answered",
+      answerJson: { answers: { env: { answers: ["staging"] } } },
+    });
+    store.reconcileWithSession(
+      "node-1",
+      "sess-1",
+      [otherAnswered],
+      [
+        {
+          seq: 10,
+          sessionId: "sess-1",
+          streamId: "stream-root",
+          createdAt: "2026-12-07T00:00:10Z",
+          payload: {
+            kind: "dialog",
+            dialog: otherAnswered,
+            commandId: "cmd-other-client",
+          },
+        },
+      ],
+    );
+
+    const beforeLateHttp = store.getOperation("node-1", "sess-1", "req-1");
+    expect(beforeLateHttp?.kind).toBe("closed");
+    if (beforeLateHttp?.kind === "closed") {
+      expect(beforeLateHttp.reason).toContain("другом окне");
+      expect(beforeLateHttp.preservedText).toBe("staging");
+    }
+
+    // Late HTTP 200 receipt must NOT promote or erase the closed state
+    resolveHttp({
+      commandId: "cmd-ours",
+      requestId: "req-1",
+      replayed: false,
+      state: "answered",
+      deliveryState: "delivered",
+    });
+    await pending;
+
+    const afterLateHttp = store.getOperation("node-1", "sess-1", "req-1");
+    expect(afterLateHttp?.kind).toBe("closed");
+  });
+
+  it("shows cautious message and preserves text on legacy node without commandId during dispatching", async () => {
+    const respondDialog = vi.fn<ZavodApi["respondDialog"]>().mockResolvedValue({
+      commandId: "cmd-dispatch",
+      requestId: "req-legacy",
+      replayed: false,
+      state: "answering",
+      deliveryState: "dispatching",
+    });
+    const store = new DialogStore(
+      createMockApi({ respondDialog }),
+      () => "cmd-dispatch",
+    );
+
+    await store.submitDialogAnswer(
+      "node-1",
+      "sess-1",
+      "req-legacy",
+      { answers: { env: { answers: ["staging"] } } },
+      { summaryText: "staging" },
+    );
+    expect(store.getOperation("node-1", "sess-1", "req-legacy")?.kind).toBe(
+      "dispatching",
+    );
+
+    // Old node emits answered without commandId
+    store.reconcileWithSession(
+      "node-1",
+      "sess-1",
+      [makeUserInputDialog({ requestId: "req-legacy", state: "answered" })],
+      [],
+    );
+
+    const op = store.getOperation("node-1", "sess-1", "req-legacy");
+    expect(op?.kind).toBe("closed");
+    if (op?.kind === "closed") {
+      expect(op.reason).toContain("идентификатор команды");
+      expect(op.preservedText).toBe("staging");
+    }
+  });
+
+  it("ignores late HTTP 502 when WS already confirmed our exact commandId", async () => {
+    let rejectHttp!: (err: unknown) => void;
+    const respondDialog = vi.fn<ZavodApi["respondDialog"]>(
+      () =>
+        new Promise((_res, rej) => {
+          rejectHttp = rej;
+        }),
+    );
+    const store = new DialogStore(
+      createMockApi({ respondDialog }),
+      () => "cmd-ws-first",
+    );
+
+    const pending = store.submitDialogAnswer(
+      "node-1",
+      "sess-1",
+      "req-1",
+      { answers: { env: { answers: ["staging"] } } },
+      { summaryText: "staging" },
+    );
+
+    const answeredDialog = makeUserInputDialog({
+      requestId: "req-1",
+      state: "answered",
+      answerJson: { answers: { env: { answers: ["staging"] } } },
+    });
+    store.reconcileWithSession(
+      "node-1",
+      "sess-1",
+      [answeredDialog],
+      [
+        {
+          seq: 10,
+          sessionId: "sess-1",
+          streamId: "stream-root",
+          createdAt: "2026-12-07T00:00:10Z",
+          payload: {
+            kind: "dialog",
+            dialog: answeredDialog,
+            commandId: "cmd-ws-first",
+          },
+        },
+      ],
+    );
+
+    rejectHttp(new ApiError(502, "peer_outcome_uncertain", "Late proxy drop"));
+    await pending;
+
+    expect(store.getOperation("node-1", "sess-1", "req-1")).toBeNull();
+  });
+
+  it("replays exact frozen commandId and body on 502 even after server closes dialog, and preserves unaccepted text on 409", async () => {
+    const respondDialog = vi
+      .fn<ZavodApi["respondDialog"]>()
+      .mockRejectedValueOnce(new ApiError(502, "peer_outcome_uncertain", "Lost response"))
+      .mockResolvedValueOnce({
+        commandId: "cmd-fixed-1",
+        requestId: "req-1",
+        replayed: true,
+        state: "answered",
+        deliveryState: "delivered",
+      })
+      .mockRejectedValueOnce(new ApiError(502, "peer_outcome_uncertain", "Lost response 2"))
+      .mockRejectedValueOnce(new ApiError(409, "conflict", "Dialog already answered"));
+
+    let idSeq = 0;
+    const store = new DialogStore(
+      createMockApi({ respondDialog }),
+      () => `cmd-fixed-${++idSeq}`,
+    );
+
+    const answer1 = { answers: { env: { answers: ["staging"] } } };
+    await store.submitDialogAnswer("node-1", "sess-1", "req-1", answer1, {
+      summaryText: "staging",
+    });
+
+    store.reconcileWithSession(
+      "node-1",
+      "sess-1",
+      [makeUserInputDialog({ requestId: "req-1", state: "answered" })],
+      [],
+    );
+
+    const beforeRetry = store.getOperation("node-1", "sess-1", "req-1");
+    expect(beforeRetry?.kind).toBe("network_uncertain");
+    if (beforeRetry?.kind === "network_uncertain") {
+      expect(beforeRetry.attempt.commandId).toBe("cmd-fixed-1");
+      expect(beforeRetry.serverStateNote).toContain("тем же ключом");
+    }
+
+    await store.retryDialogAnswer("node-1", "sess-1", "req-1");
+    expect(respondDialog).toHaveBeenNthCalledWith(
+      2,
+      "node-1",
+      "sess-1",
+      "req-1",
+      "cmd-fixed-1",
+      answer1,
+    );
+    expect(store.getOperation("node-1", "sess-1", "req-1")).toBeNull();
+
+    const answer2 = { answers: { env: { answers: ["prod"] } } };
+    await store.submitDialogAnswer("node-1", "sess-1", "req-2", answer2, {
+      summaryText: "prod",
+    });
+    await store.retryDialogAnswer("node-1", "sess-1", "req-2");
+    const afterConflict = store.getOperation("node-1", "sess-1", "req-2");
+    expect(afterConflict?.kind).toBe("closed");
+    if (afterConflict?.kind === "closed") {
+      expect(afterConflict.preservedText).toBe("prod");
+    }
+  });
+
+  it("keeps dismissed owner_uncertain warning suppressed across resubscribes", () => {
+    const store = new DialogStore(createMockApi());
+    const uncertainDialog = makeUserInputDialog({
+      requestId: "req-old-uncertain",
+      state: "uncertain",
+      answerJson: { answers: { env: { answers: ["staging"] } } },
+    });
+
+    store.reconcileWithSession("node-1", "sess-1", [uncertainDialog], []);
+    expect(store.getOperation("node-1", "sess-1", "req-old-uncertain")?.kind).toBe(
+      "owner_uncertain",
+    );
+    expect(store.isNoticeDismissed("node-1", "sess-1", "req-old-uncertain")).toBe(
+      false,
+    );
+
+    store.dismissNotice("node-1", "sess-1", "req-old-uncertain");
+    expect(store.isNoticeDismissed("node-1", "sess-1", "req-old-uncertain")).toBe(
+      true,
+    );
+
+    // Subsequent snapshot/resubscribe with the same historical uncertain dialog
+    store.reconcileWithSession("node-1", "sess-1", [uncertainDialog], []);
+    expect(store.isNoticeDismissed("node-1", "sess-1", "req-old-uncertain")).toBe(
+      true,
+    );
+  });
+
+  it("preserves unsent draft text for copying when Stop cancels an open question", () => {
+    const store = new DialogStore(createMockApi());
+    const questions = [
+      {
+        id: "env",
+        header: "Окружение",
+        question: "Куда выкатывать сборку?",
+        options: [{ label: "staging" }],
+        isOther: true,
+        isSecret: false,
+      },
+    ];
+
+    store.setUserInputDraft("node-1", "sess-1", "req-stop", questions, "env", {
+      useOther: true,
+      otherText: "canary-eu",
+    });
+
+    store.reconcileWithSession(
+      "node-1",
+      "sess-1",
+      [makeUserInputDialog({ requestId: "req-stop", state: "cancelled" })],
+      [],
+    );
+
+    const op = store.getOperation("node-1", "sess-1", "req-stop");
+    expect(op?.kind).toBe("closed");
+    if (op?.kind === "closed") {
+      expect(op.reason).toBe("Вопрос отменён.");
+      expect(op.preservedText).toBe("canary-eu");
+    }
+  });
+
+  it("keeps two early HTTP receipts hidden while WS is delayed, blocks duplicate keys, and reconciles all edge cases", async () => {
+    const respondDialog = vi
+      .fn<ZavodApi["respondDialog"]>()
+      .mockResolvedValueOnce({
+        commandId: "cmd-1",
+        requestId: "req-1",
+        replayed: false,
+        state: "answered",
+        deliveryState: "delivered",
+      })
+      .mockResolvedValueOnce({
+        commandId: "cmd-2",
+        requestId: "req-2",
+        replayed: false,
+        state: "answered",
+        deliveryState: "delivered",
+      })
+      .mockResolvedValueOnce({
+        commandId: "cmd-3",
+        requestId: "req-diverge",
+        replayed: false,
+        state: "answered",
+        deliveryState: "delivered",
+      })
+      .mockResolvedValueOnce({
+        commandId: "cmd-4",
+        requestId: "req-late-fail",
+        replayed: false,
+        state: "answered",
+        deliveryState: "delivered",
+      })
+      .mockResolvedValueOnce({
+        commandId: "cmd-5",
+        requestId: "req-gone",
+        replayed: false,
+        state: "answered",
+        deliveryState: "delivered",
+      })
+      .mockResolvedValueOnce({
+        commandId: "cmd-6",
+        requestId: "perm-1",
+        replayed: false,
+        state: "answered",
+        deliveryState: "delivered",
+      });
+
+    let seq = 0;
+    const store = new DialogStore(
+      createMockApi({ respondDialog }),
+      () => `cmd-${++seq}`,
+    );
+
+    const q1 = makeUserInputDialog({ requestId: "req-1", state: "pending" });
+    const q2 = makeUserInputDialog({ requestId: "req-2", state: "pending" });
+    const qDiverge = makeUserInputDialog({ requestId: "req-diverge", state: "pending" });
+    const qLateFail = makeUserInputDialog({ requestId: "req-late-fail", state: "pending" });
+    const qGone = makeUserInputDialog({ requestId: "req-gone", state: "pending" });
+    const perm: Dialog = {
+      requestId: "perm-1",
+      sessionId: "sess-1",
+      streamId: "stream-root",
+      kind: "permissions",
+      schemaJson: {},
+      payloadJson: { permissions: { fs: true } },
+      state: "pending",
+      createdAt: "2026-12-07T00:00:00Z",
+    };
+
+    store.reconcileWithSession(
+      "node-1",
+      "sess-1",
+      [q1, q2, qDiverge, qLateFail, qGone, perm],
+      [],
+      true,
+    );
+
+    // HTTP receipts succeed before any WS frame updates state
+    await store.submitDialogAnswer("node-1", "sess-1", "req-1", { answers: { env: { answers: ["staging"] } } }, { summaryText: "staging" });
+    await store.submitDialogAnswer("node-1", "sess-1", "req-2", { answers: { env: { answers: ["prod"] } } }, { summaryText: "prod" });
+    await store.submitDialogAnswer("node-1", "sess-1", "req-diverge", { answers: { env: { answers: ["ours"] } } }, { summaryText: "ours" });
+    await store.submitDialogAnswer("node-1", "sess-1", "req-late-fail", { answers: { env: { answers: ["try"] } } }, { summaryText: "try" });
+    await store.submitDialogAnswer("node-1", "sess-1", "req-gone", { answers: { env: { answers: ["gone"] } } }, { summaryText: "gone" });
+    await store.submitDialogAnswer("node-1", "sess-1", "perm-1", { permissions: {}, scope: "turn" });
+
+    // Stale pending snapshot does NOT reactivate any accepted dialog
+    store.reconcileWithSession(
+      "node-1",
+      "sess-1",
+      [q1, q2, qDiverge, qLateFail, qGone, perm],
+      [],
+      false,
+    );
+    expect(store.getOperation("node-1", "sess-1", "req-1")?.kind).toBe("accepted");
+    expect(store.getOperation("node-1", "sess-1", "req-2")?.kind).toBe("accepted");
+    expect(store.getOperation("node-1", "sess-1", "perm-1")?.kind).toBe("accepted");
+
+    // Duplicate submission with a new key is blocked for both questions and permissions
+    expect(
+      await store.submitDialogAnswer("node-1", "sess-1", "req-1", { answers: { env: { answers: ["other"] } } }),
+    ).toBeNull();
+    expect(
+      await store.submitDialogAnswer("node-1", "sess-1", "perm-1", { permissions: {}, scope: "session" }),
+    ).toBeNull();
+    expect(respondDialog).toHaveBeenCalledTimes(6);
+
+    // Delayed WS frames / fresh snapshot reconcile all cases accurately
+    const q1Done = { ...q1, state: "answered" as const };
+    const q2Done = { ...q2, state: "answered" as const };
+    const qDivergeDone = { ...qDiverge, state: "answered" as const };
+    const qLateFailDone = { ...qLateFail, state: "failed" as const };
+    const permDone = { ...perm, state: "answered" as const };
+
+    store.reconcileWithSession(
+      "node-1",
+      "sess-1",
+      [q1Done, q2Done, qDivergeDone, qLateFailDone, permDone], // req-gone disappeared
+      [
+        {
+          seq: 11,
+          sessionId: "sess-1",
+          streamId: "stream-root",
+          createdAt: "2026-12-07T00:00:11Z",
+          payload: { kind: "dialog", dialog: q1Done, commandId: "cmd-1" },
+        },
+        // q2Done intentionally has NO commandId (legacy node) -> must evict cleanly without warning
+        {
+          seq: 12,
+          sessionId: "sess-1",
+          streamId: "stream-root",
+          createdAt: "2026-12-07T00:00:12Z",
+          payload: { kind: "dialog", dialog: q2Done },
+        },
+        {
+          seq: 13,
+          sessionId: "sess-1",
+          streamId: "stream-root",
+          createdAt: "2026-12-07T00:00:13Z",
+          payload: { kind: "dialog", dialog: qDivergeDone, commandId: "cmd-other" },
+        },
+        {
+          seq: 14,
+          sessionId: "sess-1",
+          streamId: "stream-root",
+          createdAt: "2026-12-07T00:00:14Z",
+          payload: { kind: "dialog", dialog: qLateFailDone, commandId: "cmd-4" },
+        },
+        {
+          seq: 15,
+          sessionId: "sess-1",
+          streamId: "stream-root",
+          createdAt: "2026-12-07T00:00:15Z",
+          payload: { kind: "dialog", dialog: permDone, commandId: "cmd-6" },
+        },
+      ],
+      true,
+    );
+
+    expect(store.getOperation("node-1", "sess-1", "req-1")).toBeNull();
+    expect(store.getOperation("node-1", "sess-1", "req-2")).toBeNull();
+    expect(store.getOperation("node-1", "sess-1", "req-gone")).toBeNull();
+    expect(store.getOperation("node-1", "sess-1", "perm-1")).toBeNull();
+
+    const divergeOp = store.getOperation("node-1", "sess-1", "req-diverge");
+    expect(divergeOp?.kind).toBe("closed");
+    if (divergeOp?.kind === "closed") {
+      expect(divergeOp.reason).toContain("другом окне");
+      expect(divergeOp.preservedText).toBe("ours");
+    }
+
+    expect(store.getOperation("node-1", "sess-1", "req-late-fail")?.kind).toBe("failed");
+  });
+
+  it("handles reverse order (WS answered before HTTP receipt) both with commandId and on legacy node without commandId", async () => {
+    let resolveQ1!: (res: Schemas["RespondDialogResponse"]) => void;
+    let resolveQ2!: (res: Schemas["RespondDialogResponse"]) => void;
+    const respondDialog = vi
+      .fn<ZavodApi["respondDialog"]>()
+      .mockImplementationOnce(
+        () => new Promise((res) => { resolveQ1 = res; }),
+      )
+      .mockImplementationOnce(
+        () => new Promise((res) => { resolveQ2 = res; }),
+      );
+
+    let seq = 0;
+    const store = new DialogStore(
+      createMockApi({ respondDialog }),
+      () => `cmd-rev-${++seq}`,
+    );
+
+    const p1 = store.submitDialogAnswer("node-1", "sess-1", "req-1", { answers: { env: { answers: ["staging"] } } }, { summaryText: "staging" });
+    const p2 = store.submitDialogAnswer("node-1", "sess-1", "req-2", { answers: { env: { answers: ["prod"] } } }, { summaryText: "prod" });
+
+    // WS arrives BEFORE HTTP receipts: req-1 has commandId, req-2 is from a legacy node without commandId
+    const q1Done = makeUserInputDialog({ requestId: "req-1", state: "answered" });
+    const q2Done = makeUserInputDialog({ requestId: "req-2", state: "answered" });
+    store.reconcileWithSession(
+      "node-1",
+      "sess-1",
+      [q1Done, q2Done],
+      [
+        {
+          seq: 20,
+          sessionId: "sess-1",
+          streamId: "stream-root",
+          createdAt: "2026-12-07T00:00:20Z",
+          payload: { kind: "dialog", dialog: q1Done, commandId: "cmd-rev-1" },
+        },
+        {
+          seq: 21,
+          sessionId: "sess-1",
+          streamId: "stream-root",
+          createdAt: "2026-12-07T00:00:21Z",
+          payload: { kind: "dialog", dialog: q2Done },
+        },
+      ],
+    );
+
+    expect(store.getOperation("node-1", "sess-1", "req-1")).toBeNull();
+    expect(store.getOperation("node-1", "sess-1", "req-2")?.kind).toBe("submitting");
+
+    resolveQ1({
+      commandId: "cmd-rev-1",
+      requestId: "req-1",
+      replayed: false,
+      state: "answered",
+      deliveryState: "delivered",
+    });
+    resolveQ2({
+      commandId: "cmd-rev-2",
+      requestId: "req-2",
+      replayed: false,
+      state: "answered",
+      deliveryState: "delivered",
+    });
+    await Promise.all([p1, p2]);
+
+    // Both are cleanly evicted with no lingering accepted state
+    expect(store.getOperation("node-1", "sess-1", "req-1")).toBeNull();
+    expect(store.getOperation("node-1", "sess-1", "req-2")).toBeNull();
+  });
+
+  it("isolates raw drafts across nodes with colliding requestId, preserves unaccepted raw text on cancel, and never stores secrets", () => {
+    const store = new DialogStore(createMockApi());
+    store.setRawDraft("node-a", "sess-1", "req-1", '{"note":"from-node-a"}', false);
+    store.setRawDraft("node-b", "sess-1", "req-1", '{"note":"from-node-b"}', false);
+    store.setRawDraft("node-a", "sess-1", "req-secret", '{"token":"s3cr3t"}', true);
+
+    expect(store.getEdit("node-a", "sess-1", "req-1").rawText).toBe('{"note":"from-node-a"}');
+    expect(store.getEdit("node-b", "sess-1", "req-1").rawText).toBe('{"note":"from-node-b"}');
+    expect(store.getEdit("node-a", "sess-1", "req-secret").rawText).toBeUndefined();
+
+    const rawFallbackDialog = makeUserInputDialog({
+      requestId: "req-1",
+      payloadJson: { questions: [] },
+      state: "cancelled",
+    });
+    store.reconcileWithSession("node-a", "sess-1", [rawFallbackDialog], []);
+
+    const closedOp = store.getOperation("node-a", "sess-1", "req-1");
+    expect(closedOp?.kind).toBe("closed");
+    if (closedOp?.kind === "closed") {
+      expect(closedOp.preservedText).toBe('{"note":"from-node-a"}');
+    }
+    expect(store.getEdit("node-b", "sess-1", "req-1").rawText).toBe('{"note":"from-node-b"}');
+  });
+});
+
+describe("ComposerStore.submitClarification unified delivery", () => {
+  it("shares ComposerStore.sendInput pipeline, blocks concurrent sends, preserves main draft, and retries with exact key/body after 502", async () => {
+    let resolveMain!: (res: Schemas["SubmitInputResponse"]) => void;
+    const submitInput = vi.fn<ZavodApi["submitInput"]>().mockImplementationOnce(
+      () =>
+        new Promise((res) => {
+          resolveMain = res;
+        }),
+    );
+    const steerSession = vi
+      .fn<ZavodApi["steerSession"]>()
+      .mockRejectedValueOnce(new ApiError(502, "peer_outcome_uncertain", "Lost response"))
+      .mockResolvedValueOnce({
+        commandId: "comp-2",
+        mode: "steer",
+        accepted: true,
+        replayed: true,
+        deliveryState: "delivered",
+      });
+
+    let seq = 0;
+    const api = createMockApi({ submitInput, steerSession });
+    const composer = new ComposerStore(api, () => `comp-${++seq}`);
+    const dialogs = new DialogStore(api);
+
+    // Active main submission in flight -> clarification MUST NOT fire concurrently
+    composer.setDraftText("node-1", "sess-1", "In-flight main message");
+    const mainPending = composer.submitInput("node-1", "sess-1", "send");
+    const blocked = await composer.submitClarification(
+      "node-1",
+      "sess-1",
+      "Уточнение: staging",
+      { mode: "steer", expectedTurnId: "turn-active", dialogRequestId: "req-1" },
+    );
+    expect(blocked).toBeNull();
+    expect(steerSession).not.toHaveBeenCalled();
+
+    resolveMain({
+      commandId: "comp-1",
+      mode: "send",
+      accepted: true,
+      replayed: false,
+      deliveryState: "delivered",
+    });
+    await mainPending;
+
+    // User types a new main draft -> clarification must leave it untouched
+    composer.setDraftText("node-1", "sess-1", "My untouched main draft");
+    dialogs.setClarificationText("node-1", "sess-1", "req-1", "Уточнение: staging");
+
+    // Clarification drops with 502 -> frozen pendingSubmission kept with exact address/mode/turn/key/body
+    const first = await composer.submitClarification(
+      "node-1",
+      "sess-1",
+      "Уточнение: staging",
+      { mode: "steer", expectedTurnId: "turn-active", dialogRequestId: "req-1" },
+    );
+    expect(first).toBeNull();
+    expect(steerSession).toHaveBeenCalledTimes(1);
+    expect(steerSession).toHaveBeenLastCalledWith("node-1", "sess-1", "comp-2", {
+      expectedTurnId: "turn-active",
+      text: "Уточнение: staging",
+    });
+
+    const draftAfterDrop = composer.getDraft("node-1", "sess-1");
+    expect(draftAfterDrop.text).toBe("My untouched main draft");
+    expect(draftAfterDrop.outcomeUncertain).toBe(true);
+    expect(draftAfterDrop.pendingSubmission).toMatchObject({
+      commandId: "comp-2",
+      nodeId: "node-1",
+      sessionId: "sess-1",
+      mode: "steer",
+      expectedTurnId: "turn-active",
+      text: "Уточнение: staging",
+      fromDraft: false,
+      dialogRequestId: "req-1",
+    });
+
+    // User edits clarification text to newer text while uncertain
+    dialogs.setClarificationText(
+      "node-1",
+      "sess-1",
+      "req-1",
+      "Более новый текст уточнения",
+    );
+
+    // Attempting to submit newer text while previous clarification is uncertain is blocked
+    const newAttemptBlocked = await composer.submitClarification(
+      "node-1",
+      "sess-1",
+      "Более новый текст уточнения",
+      { mode: "steer", expectedTurnId: "turn-active", dialogRequestId: "req-1" },
+    );
+    expect(newAttemptBlocked).toBeNull();
+    expect(steerSession).toHaveBeenCalledTimes(1);
+
+    // Explicit same-key retry replays the EXACT original commandId and original text
+    const retried = await composer.retryInput("node-1", "sess-1");
+    expect(retried?.accepted).toBe(true);
+    expect(steerSession).toHaveBeenCalledTimes(2);
+    expect(steerSession).toHaveBeenLastCalledWith("node-1", "sess-1", "comp-2", {
+      expectedTurnId: "turn-active",
+      text: "Уточнение: staging",
+    });
+
+    // Neither main draft nor newer clarification text was overwritten
+    expect(composer.getDraft("node-1", "sess-1").text).toBe("My untouched main draft");
+    expect(dialogs.getClarification("node-1", "sess-1", "req-1").text).toBe(
+      "Более новый текст уточнения",
+    );
+  });
+});

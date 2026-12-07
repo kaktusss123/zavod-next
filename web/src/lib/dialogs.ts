@@ -201,7 +201,7 @@ export function extractUserInputQuestions(dialog: Dialog): UserInputQuestion[] {
       question,
       options,
       isOther: Boolean(item["isOther"]),
-      isSecret: Boolean(item["isSecret"]),
+      isSecret: Boolean(item["isSecret"] || item["is_secret"]),
     });
   }
 
@@ -214,9 +214,16 @@ export function hasSecretUserInputQuestion(
   return questions.some((q) => q.isSecret);
 }
 
+function hasTopLevelSecretFlag(dialog: Dialog): boolean {
+  return Boolean(
+    dialog.payloadJson["isSecret"] || dialog.payloadJson["is_secret"],
+  );
+}
+
 export function inspectUserInputDialog(dialog: Dialog): UserInputDialogSpec {
   const questions = extractUserInputQuestions(dialog);
-  const secretBlocked = hasSecretUserInputQuestion(questions);
+  const secretBlocked =
+    hasTopLevelSecretFlag(dialog) || hasSecretUserInputQuestion(questions);
   return {
     questions,
     secretBlocked,
@@ -227,7 +234,8 @@ export function inspectUserInputDialog(dialog: Dialog): UserInputDialogSpec {
 export function isUserInputSecretBlocked(dialog: Dialog): boolean {
   return (
     classifyDialog(dialog) === "user_input" &&
-    hasSecretUserInputQuestion(extractUserInputQuestions(dialog))
+    (hasTopLevelSecretFlag(dialog) ||
+      hasSecretUserInputQuestion(extractUserInputQuestions(dialog)))
   );
 }
 
