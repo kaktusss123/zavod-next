@@ -303,7 +303,11 @@ export class DialogStore {
 
     const frozenAnswer = Object.freeze(cloneRecord(answer));
     const isSecret = Boolean(options?.isSecret);
-    const summaryText = isSecret ? null : (options?.summaryText?.trim() || null);
+    const rawSummary = options?.summaryText;
+    const summaryText =
+      isSecret || !rawSummary || rawSummary.trim().length === 0
+        ? null
+        : rawSummary;
     const attempt: FrozenDialogAttempt = Object.freeze({
       commandId: this.generateId(),
       nodeId,
@@ -348,11 +352,11 @@ export class DialogStore {
       hasKeyWithPrefix(this.operations, prefix) ||
       hasKeyWithPrefix(this.drafts.edits, prefix) ||
       hasKeyWithPrefix(this.lastKnownServerState, prefix) ||
-      sessionKey in this.drafts.sessionUi;
+      Object.hasOwn(this.drafts.sessionUi, sessionKey);
     if (dialogs.length === 0 && !hasTrackedState) return;
 
     const eventIndex =
-      events.length > 0 ? indexDialogEvents(events, sessionId) : {};
+      events.length > 0 ? indexDialogEvents(events, sessionId) : null;
     const presentKeys: Record<string, true> = Object.create(null);
 
     for (const dialog of dialogs) {
@@ -365,7 +369,7 @@ export class DialogStore {
         dialog,
         this.operations[key],
         this.drafts.edits[key],
-        eventIndex[dialog.requestId],
+        eventIndex?.[dialog.requestId],
         isFreshSnapshot,
       );
       this.applyTransition(key, transition, { fromServer: true });

@@ -3,6 +3,7 @@ import { ApiError, type ApiErrorCode } from "./api.js";
 import {
   classifyDialog,
   extractUserInputQuestions,
+  getOwnRecordValue,
   hasSecretUserInputQuestion,
   isUserInputSecretBlocked,
   resolveUserInputQuestionValue,
@@ -84,32 +85,16 @@ export function canSubmitSingleClickOption(
   );
 }
 
-function readAnswerMap(
-  answer: Record<string, unknown> | undefined,
-): Record<string, readonly string[]> {
-  if (!answer) return {};
-  const rawAnswers = answer["answers"];
-  if (!isRecord(rawAnswers)) return {};
-  const result: Record<string, readonly string[]> = {};
-  for (const [key, entry] of Object.entries(rawAnswers)) {
-    if (isRecord(entry) && Array.isArray(entry["answers"])) {
-      result[key] = entry["answers"].filter(
-        (item): item is string => typeof item === "string",
-      );
-    }
-  }
-  return result;
-}
-
 export function extractUserInputAnswerLines(
   dialog: Dialog,
   answerOverride?: Record<string, unknown>,
 ): readonly QuestionAnswerLine[] {
   const questions = extractUserInputQuestions(dialog);
   const dialogSecret = isUserInputSecretBlocked(dialog);
-  const answerMap = dialogSecret
-    ? {}
-    : readAnswerMap(answerOverride ?? dialog.answerJson);
+  const rawAnswers = dialogSecret
+    ? undefined
+    : getOwnRecordValue(answerOverride ?? dialog.answerJson, "answers");
+  const answersRecord = isRecord(rawAnswers) ? rawAnswers : undefined;
 
   return questions.map((q) => {
     const isSecret = dialogSecret || q.isSecret;
@@ -122,11 +107,13 @@ export function extractUserInputAnswerLines(
         isSecret: true,
       };
     }
-    const values = answerMap[q.id];
-    const joined =
-      values && values.length > 0
-        ? values.filter((v) => v.length > 0).join(", ")
-        : "";
+    const entry = getOwnRecordValue(answersRecord, q.id);
+    const rawValues = isRecord(entry) ? getOwnRecordValue(entry, "answers") : undefined;
+    const joined = Array.isArray(rawValues)
+      ? rawValues
+          .filter((item): item is string => typeof item === "string" && item.length > 0)
+          .join(", ")
+      : "";
     return {
       id: q.id,
       label: q.header ?? q.question,
@@ -163,8 +150,8 @@ export function formatUserInputDraftSummary(
   }
   const parts: string[] = [];
   for (const q of questions) {
-    const val = resolveUserInputQuestionValue(q, draft[q.id]).trim();
-    if (!val) continue;
+    const val = resolveUserInputQuestionValue(q, getOwnRecordValue(draft, q.id));
+    if (val.trim().length === 0) continue;
     parts.push(
       questions.length === 1 ? val : `${q.header ?? q.question}: ${val}`,
     );

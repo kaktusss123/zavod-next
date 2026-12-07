@@ -66,6 +66,16 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
+export function getOwnRecordValue<T>(
+  record: Readonly<Record<string, T>> | null | undefined,
+  key: string,
+): T | undefined {
+  if (!record || !Object.hasOwn(record, key)) {
+    return undefined;
+  }
+  return record[key];
+}
+
 function cloneJson<T>(value: T): T {
   try {
     return JSON.parse(JSON.stringify(value)) as T;
@@ -273,7 +283,7 @@ export function validateUserInputAnswers(
     return "No questions found in dialog payload. Switch to JSON mode to respond.";
   }
   for (const q of questions) {
-    const value = resolveUserInputQuestionValue(q, values[q.id]);
+    const value = resolveUserInputQuestionValue(q, getOwnRecordValue(values, q.id));
     if (value.trim().length === 0) {
       return `Please answer "${q.header ?? q.question}".`;
     }
@@ -288,13 +298,12 @@ export function buildUserInputAnswer(
   if (hasSecretUserInputQuestion(questions)) {
     throw new Error(SECRET_INPUT_BLOCKED_MESSAGE);
   }
-  const answers: Record<string, { answers: string[] }> = {};
-  for (const q of questions) {
-    const value = resolveUserInputQuestionValue(q, values[q.id]);
-    answers[q.id] = {
-      answers: value.length > 0 ? [value] : [],
-    };
-  }
+  const answers: Record<string, { answers: string[] }> = Object.fromEntries(
+    questions.map((q): [string, { answers: string[] }] => {
+      const value = resolveUserInputQuestionValue(q, getOwnRecordValue(values, q.id));
+      return [q.id, { answers: value.length > 0 ? [value] : [] }];
+    }),
+  );
   return { answers };
 }
 

@@ -7,6 +7,7 @@ import {
 } from "./dialogReconciliation.js";
 import type { DialogEditDraft } from "./dialogRecoveryText.js";
 import {
+  getOwnRecordValue,
   hasSecretUserInputQuestion,
   type UserInputDraftValue,
   type UserInputQuestion,
@@ -39,7 +40,7 @@ export function omitRecordKey<T>(
   record: Record<string, T>,
   key: string,
 ): Record<string, T> | null {
-  if (!(key in record)) return null;
+  if (!Object.hasOwn(record, key)) return null;
   const next = { ...record };
   delete next[key];
   return next;
@@ -98,10 +99,12 @@ export class DialogDraftState {
   ): boolean {
     if (hasSecretUserInputQuestion(questions)) return false;
     const current = this.edits[key] ?? EMPTY_EDIT;
+    const currentDraft = current.userInputDraft;
+    const currentQuestionDraft = getOwnRecordValue(currentDraft, questionId);
     const nextMap: Record<string, UserInputDraftValue> = {
-      ...(current.userInputDraft ?? {}),
+      ...(currentDraft ?? {}),
       [questionId]: {
-        ...(current.userInputDraft?.[questionId] ?? {}),
+        ...(currentQuestionDraft ?? {}),
         ...patch,
       },
     };
@@ -137,7 +140,7 @@ export class DialogDraftState {
       [key]: {
         ...current,
         text,
-        sentText: current.sentText === text.trim() ? current.sentText : null,
+        sentText: current.sentText === text ? current.sentText : null,
       },
     };
   }
@@ -227,7 +230,7 @@ export class DialogDraftState {
     let uiChanged = false;
     const nextUi = { ...this.sessionUi };
     for (const sessionKey of sessionKeys) {
-      if (sessionKey in nextUi) {
+      if (Object.hasOwn(nextUi, sessionKey)) {
         delete nextUi[sessionKey];
         uiChanged = true;
       }

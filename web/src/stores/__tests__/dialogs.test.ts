@@ -6,6 +6,7 @@ import {
   extractUserInputAnswerLines,
   formatDialogDeliveryStatus,
   formatUserInputAnswerSummary,
+  formatUserInputDraftSummary,
   shouldGuardQuestionClick,
 } from "../../lib/dialogAnswers.js";
 import { formatDialogSeriesSummary } from "../../lib/dialogHistory.js";
@@ -303,6 +304,61 @@ describe("dialogAnswers and dialogHistory helpers", () => {
         recordedAckMode: "protocol_acked",
       }),
     ).toBe("Ответы на вопросы · подтверждено 2 из 2");
+  });
+
+  it("handles Object.prototype question IDs in history and draft summaries", () => {
+    const questionsPayload = [
+      { id: "constructor", header: "Ctor", question: "Constructor?" },
+      { id: "__proto__", header: "Proto", question: "Proto?" },
+      { id: "toString", header: "Str", question: "ToString?" },
+    ];
+    const cancelled = makeUserInputDialog({
+      requestId: "constructor",
+      state: "cancelled",
+      payloadJson: { questions: questionsPayload },
+    });
+    const emptyAnswer = makeUserInputDialog({
+      requestId: "req-empty-proto",
+      state: "answered",
+      payloadJson: { questions: questionsPayload },
+      answerJson: { answers: {} },
+    });
+    const answered = makeUserInputDialog({
+      requestId: "req-answered-proto",
+      state: "answered",
+      payloadJson: { questions: questionsPayload },
+      answerJson: {
+        answers: {
+          constructor: { answers: ["  ctor\n  "] },
+          ["__proto__"]: { answers: ["  proto  \n"] },
+          toString: { answers: [] },
+        },
+      },
+    });
+
+    expect(extractUserInputAnswerLines(cancelled).map((l) => l.value)).toEqual([null, null, null]);
+    expect(extractUserInputAnswerLines(emptyAnswer).map((l) => l.value)).toEqual([null, null, null]);
+    expect(extractUserInputAnswerLines(answered).map((l) => l.value)).toEqual([
+      "  ctor\n  ",
+      "  proto  \n",
+      null,
+    ]);
+    expect(formatUserInputAnswerSummary(answered)).toBe("Ctor:   ctor\n  \nProto:   proto  \n");
+
+    const questions = questionsPayload.map((q) => ({
+      ...q,
+      options: [],
+      isOther: false,
+      isSecret: false,
+    }));
+    expect(formatUserInputDraftSummary(questions, {})).toBe("");
+    expect(
+      formatUserInputDraftSummary(questions, {
+        constructor: { otherText: "  indented\n  " },
+        ["__proto__"]: { otherText: "   \n" },
+        toString: { otherText: "\ttrailing \n" },
+      }),
+    ).toBe("Ctor:   indented\n  \nStr: \ttrailing \n");
   });
 });
 
@@ -722,7 +778,7 @@ describe("DialogStore addressing, reconciliation, and eviction", () => {
 
     store.setUserInputDraft("node-1", "sess-1", "req-stop", questions, "env", {
       useOther: true,
-      otherText: "canary-eu",
+      otherText: "  canary-eu  \n",
     });
 
     store.reconcileWithSession(
@@ -736,7 +792,7 @@ describe("DialogStore addressing, reconciliation, and eviction", () => {
     expect(op?.kind).toBe("closed");
     if (op?.kind === "closed") {
       expect(op.reason).toBe("Вопрос отменён.");
-      expect(op.preservedText).toBe("canary-eu");
+      expect(op.preservedText).toBe("  canary-eu  \n");
     }
   });
 
@@ -1459,20 +1515,22 @@ describe("DialogStore addressing, reconciliation, and eviction", () => {
       ),
     ).toBe("Стенд: staging");
 
+    const secretQuestions = [
+      { id: "tok", question: "Token", options: [], isOther: true, isSecret: true },
+    ];
+    // Secrecy from edit.userInputQuestions alone must hide both sentSummary and raw
+    expect(
+      buildRecoveryCopyText("should-not-leak", {
+        userInputQuestions: secretQuestions,
+        rawText: '{"answers":{"tok":{"answers":["secret-val"]}}}',
+      }),
+    ).toBeNull();
     expect(
       buildRecoveryCopyText(
         "should-not-leak",
         {
           userInputDraft: { tok: { otherText: "secret-val" } },
-          userInputQuestions: [
-            {
-              id: "tok",
-              question: "Token",
-              options: [],
-              isOther: true,
-              isSecret: true,
-            },
-          ],
+          userInputQuestions: secretQuestions,
           rawText: '{"answers":{"tok":{"answers":["secret-val"]}}}',
         },
         { isSecret: true },
@@ -1566,6 +1624,85 @@ describe("DialogStore addressing, reconciliation, and eviction", () => {
     expect(store.getOperation("node-1", "sess-1", "req-plain-dispatch")?.kind).toBe("dispatching");
     expect(store.getEdit("node-1", "sess-1", "req-plain-dispatch")).toEqual({});
   });
+
+  it("preserves prototype-key drafts through Svelte proxy and exact whitespace in recovery and dispatching", async () => {
+    const respondDialog = vi.fn<ZavodApi["respondDialog"]>().mockResolvedValue({
+      commandId: "cmd-ws-1",
+      requestId: "req-dispatch-ws",
+      replayed: false,
+      state: "answering",
+      deliveryState: "dispatching",
+    });
+    const store = new DialogStore(createMockApi({ respondDialog }), () => "cmd-ws-1");
+
+    const protoQuestions = [
+      { id: "constructor", header: "Ctor", question: "Ctor?", options: [], isOther: false, isSecret: false },
+      { id: "__proto__", header: "Proto", question: "Proto?", options: [{ label: "opt-a" }], isOther: true, isSecret: false },
+      { id: "toString", header: "Str", question: "Str?", options: [], isOther: false, isSecret: false },
+    ];
+    store.setUserInputDraft("node-1", "sess-1", "constructor", protoQuestions, "__proto__", {
+      useOther: true,
+      otherText: "  proto draft  \n",
+    });
+    store.setUserInputDraft("node-1", "sess-1", "constructor", protoQuestions, "__proto__", {
+      selected: "opt-a",
+      useOther: false,
+    });
+    store.setUserInputDraft("node-1", "sess-1", "constructor", protoQuestions, "constructor", {
+      otherText: "  ctor line\n  ",
+    });
+
+    const draft = store.getEdit("node-1", "sess-1", "constructor").userInputDraft!;
+    expect(Object.getPrototypeOf(draft)).toBe(Object.prototype);
+    expect(Object.hasOwn(draft, "__proto__")).toBe(true);
+    expect(Object.hasOwn(draft, "toString")).toBe(false);
+    expect(draft["__proto__"]).toEqual({ selected: "opt-a", useOther: false, otherText: "  proto draft  \n" });
+    expect(({} as Record<string, unknown>)["otherText"]).toBeUndefined();
+
+    const rawJson = '  {"answers":{"__proto__":{"answers":["  raw  \\n"]}}}\n';
+    store.setRawDraft("node-1", "sess-1", "constructor", rawJson, false);
+    store.reconcileWithSession(
+      "node-1",
+      "sess-1",
+      [makeUserInputDialog({ requestId: "constructor", state: "cancelled", payloadJson: { questions: protoQuestions } })],
+      [],
+    );
+    const closedProto = store.getOperation("node-1", "sess-1", "constructor");
+    expect(closedProto?.kind).toBe("closed");
+    if (closedProto?.kind === "closed") {
+      expect(closedProto.preservedText).toBe(
+        `Форма:\nCtor:   ctor line\n  \nProto: opt-a\n\nСвой ответ:\nProto:   proto draft  \n\n\nJSON:\n${rawJson}`,
+      );
+    }
+
+    // Matching indented draft clears edit on dispatching; buildRecoveryCopyText distinguishes indentation
+    const exactAnswer = "  line 1\n    line 2  \n";
+    const singleQuestions = [{ id: "note", header: "Note", question: "Note?", options: [], isOther: false, isSecret: false }];
+    store.setUserInputDraft("node-1", "sess-1", "req-dispatch-ws", singleQuestions, "note", { otherText: exactAnswer });
+    await store.submitDialogAnswer(
+      "node-1",
+      "sess-1",
+      "req-dispatch-ws",
+      { answers: { note: { answers: [exactAnswer] } } },
+      { summaryText: exactAnswer },
+    );
+    expect(store.getOperation("node-1", "sess-1", "req-dispatch-ws")?.kind).toBe("dispatching");
+    expect(store.getEdit("node-1", "sess-1", "req-dispatch-ws")).toEqual({});
+
+    expect(
+      buildRecoveryCopyText("   \n\t ", {
+        userInputDraft: { note: { otherText: "   \n" } },
+        userInputQuestions: singleQuestions,
+        rawText: "  \n ",
+      }),
+    ).toBeNull();
+    expect(
+      buildRecoveryCopyText("  sent\n", {
+        userInputDraft: { note: { otherText: "sent" } },
+        userInputQuestions: singleQuestions,
+      }),
+    ).toBe("Ответ:\n  sent\n\n\nФорма:\nsent");
+  });
 });
 
 describe("ComposerStore.submitClarification unified delivery", () => {
@@ -1614,22 +1751,31 @@ describe("ComposerStore.submitClarification unified delivery", () => {
     });
     await mainPending;
 
-    // User types a new main draft -> clarification must leave it untouched
+    // User types a new main draft -> clarification must leave it untouched and preserve exact whitespace
+    const exactClarify = "  Уточнение: staging\n  ";
     composer.setDraftText("node-1", "sess-1", "My untouched main draft");
-    dialogs.setClarificationText("node-1", "sess-1", "req-1", "Уточнение: staging");
+    dialogs.setClarificationText("node-1", "sess-1", "req-1", exactClarify);
+
+    expect(
+      await composer.submitClarification("node-1", "sess-1", "   \n ", {
+        mode: "steer",
+        expectedTurnId: "turn-active",
+        dialogRequestId: "req-1",
+      }),
+    ).toBeNull();
 
     // Clarification drops with 502 -> frozen pendingSubmission kept with exact address/mode/turn/key/body
     const first = await composer.submitClarification(
       "node-1",
       "sess-1",
-      "Уточнение: staging",
+      exactClarify,
       { mode: "steer", expectedTurnId: "turn-active", dialogRequestId: "req-1" },
     );
     expect(first).toBeNull();
     expect(steerSession).toHaveBeenCalledTimes(1);
     expect(steerSession).toHaveBeenLastCalledWith("node-1", "sess-1", "comp-2", {
       expectedTurnId: "turn-active",
-      text: "Уточнение: staging",
+      text: exactClarify,
     });
 
     const draftAfterDrop = composer.getDraft("node-1", "sess-1");
@@ -1641,7 +1787,7 @@ describe("ComposerStore.submitClarification unified delivery", () => {
       sessionId: "sess-1",
       mode: "steer",
       expectedTurnId: "turn-active",
-      text: "Уточнение: staging",
+      text: exactClarify,
       fromDraft: false,
       dialogRequestId: "req-1",
     });
@@ -1670,13 +1816,18 @@ describe("ComposerStore.submitClarification unified delivery", () => {
     expect(steerSession).toHaveBeenCalledTimes(2);
     expect(steerSession).toHaveBeenLastCalledWith("node-1", "sess-1", "comp-2", {
       expectedTurnId: "turn-active",
-      text: "Уточнение: staging",
+      text: exactClarify,
     });
 
-    // Neither main draft nor newer clarification text was overwritten
+    // Neither main draft nor newer clarification text was overwritten; sentText compares exact strings
     expect(composer.getDraft("node-1", "sess-1").text).toBe("My untouched main draft");
     expect(dialogs.getClarification("node-1", "sess-1", "req-1").text).toBe(
       "Более новый текст уточнения",
     );
+    dialogs.markClarificationSent("node-1", "sess-1", "req-1", exactClarify);
+    dialogs.setClarificationText("node-1", "sess-1", "req-1", exactClarify);
+    expect(dialogs.getClarification("node-1", "sess-1", "req-1").sentText).toBe(exactClarify);
+    dialogs.setClarificationText("node-1", "sess-1", "req-1", "Уточнение: staging");
+    expect(dialogs.getClarification("node-1", "sess-1", "req-1").sentText).toBeNull();
   });
 });

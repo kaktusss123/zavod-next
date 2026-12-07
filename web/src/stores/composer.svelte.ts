@@ -394,12 +394,11 @@ export class ComposerStore {
       readonly dialogRequestId: string;
     },
   ): Promise<ValidatedSubmitInputResponse | null> {
-    const trimmed = text.trim();
-    if (!trimmed) return null;
+    if (!text.trim()) return null;
     return this.submitOrReplay(nodeId, sessionId, {
       mode: options.mode,
       expectedTurnId: options.expectedTurnId,
-      text: trimmed,
+      text,
       attachments: [],
       fromDraft: false,
       dialogRequestId: options.dialogRequestId,

@@ -807,4 +807,105 @@ describe("QuestionDock forms, gesture guards, JSON mode, and secret blocking", (
       unmount(component);
     }
   });
+
+  it("handles prototype question IDs in UI and preserves exact whitespace on submit and clipboard copy", async () => {
+    const respondDialog = vi
+      .fn<ZavodApi["respondDialog"]>()
+      .mockImplementationOnce(async (_n, _s, requestId, commandId) => ({
+        commandId,
+        requestId,
+        replayed: false,
+        state: "answered",
+        deliveryState: "delivered",
+      }))
+      .mockRejectedValueOnce(new ApiError(409, "conflict", "Dialog already answered"));
+
+    const prevClipboard = Object.getOwnPropertyDescriptor(navigator, "clipboard");
+    const writeText = vi.fn(async (_text: string) => {});
+    Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
+
+    const stores = createTestStores({ respondDialog });
+    activateSession(stores, [], { status: "waiting_input" });
+    stores.session.dialogs = [
+      makeQuestionDialog({
+        requestId: "q-proto-ui",
+        payloadJson: {
+          questions: [
+            { id: "constructor", header: "Ctor", question: "Поле constructor" },
+            { id: "__proto__", header: "Proto", question: "Поле proto" },
+            { id: "toString", header: "Str", question: "Поле toString" },
+          ],
+        },
+      }),
+      makeQuestionDialog({
+        requestId: "q-custom-ws",
+        payloadJson: {
+          questions: [
+            { id: "env", header: "Стенд", question: "Куда выкатить?", options: [{ label: "staging" }], isOther: true },
+          ],
+        },
+      }),
+    ];
+
+    const component = mount(App, {
+      target: host,
+      props: { stores, layout: new LayoutStore({ viewportWidth: 1340, storage: null }), autoStart: false },
+    });
+
+    try {
+      await flushAll();
+
+      const ctorField = findTextareaByLabel(host, "Поле constructor");
+      const protoField = findTextareaByLabel(host, "Поле proto");
+      const strField = findTextareaByLabel(host, "Поле toString");
+      expect([ctorField.value, protoField.value, strField.value]).toEqual(["", "", ""]);
+
+      await setTextareaValue(ctorField, "  ctor-val  \n");
+      await setTextareaValue(protoField, "  proto-val\n  ");
+      await setTextareaValue(strField, "\tstr-val ");
+
+      const toggleBtn = () => host.querySelector<HTMLButtonElement>('[data-testid="question-mode-toggle-btn"]')!;
+      toggleBtn().click();
+      await flushAll();
+      expect(host.querySelector<HTMLTextAreaElement>('textarea[aria-label="JSON-ответ"]')!.value).toContain('"__proto__"');
+
+      toggleBtn().click();
+      await flushAll();
+      host.querySelector<HTMLButtonElement>('[data-testid="question-submit-btn"]')!.click();
+      await flushAll();
+
+      const submittedAnswers = (
+        respondDialog.mock.calls[0][4] as { answers: Record<string, { answers: string[] }> }
+      ).answers;
+      expect(Object.getPrototypeOf(submittedAnswers)).toBe(Object.prototype);
+      expect(Object.hasOwn(submittedAnswers, "__proto__")).toBe(true);
+      expect(submittedAnswers["constructor"]).toEqual({ answers: ["  ctor-val  \n"] });
+      expect(submittedAnswers["__proto__"]).toEqual({ answers: ["  proto-val\n  "] });
+      expect(submittedAnswers["toString"]).toEqual({ answers: ["\tstr-val "] });
+
+      const exactCustom = "  custom line 1\n    custom line 2  \n";
+      await setTextareaValue(
+        host.querySelector<HTMLTextAreaElement>('textarea[aria-label="Свой ответ — Стенд: Куда выкатить?"]')!,
+        exactCustom,
+      );
+      host.querySelector<HTMLButtonElement>('[data-testid="question-submit-btn"]')!.click();
+      await flushAll();
+
+      expect(respondDialog.mock.calls[1][4]).toEqual({ answers: { env: { answers: [exactCustom] } } });
+      const notice = host.querySelector<HTMLElement>(
+        '[data-testid="question-closed-notice"][data-dialog-id="q-custom-ws"]',
+      )!;
+      expect(notice.querySelector('[data-testid="question-unaccepted-text"]')?.textContent).toBe(exactCustom);
+      notice.querySelector<HTMLButtonElement>('[data-testid="question-copy-unaccepted-btn"]')!.click();
+      await flushAll();
+      expect(writeText).toHaveBeenCalledWith(exactCustom);
+    } finally {
+      unmount(component);
+      if (prevClipboard) {
+        Object.defineProperty(navigator, "clipboard", prevClipboard);
+      } else {
+        delete (navigator as { clipboard?: unknown }).clipboard;
+      }
+    }
+  });
 });

@@ -112,9 +112,8 @@
   }
 
   async function sendClarification(reqId: string, text: string): Promise<void> {
-    const trimmed = text.trim();
-    if (!trimmed) return;
-    const res = await composer.submitClarification(nodeId, sessionId, trimmed, {
+    if (!text.trim()) return;
+    const res = await composer.submitClarification(nodeId, sessionId, text, {
       mode: clarificationMode,
       expectedTurnId: clarificationExpectedTurnId,
       dialogRequestId: reqId,
@@ -125,7 +124,7 @@
       res.deliveryState !== "not_sent" &&
       res.deliveryState !== "uncertain"
     ) {
-      dialogStore.markClarificationSent(nodeId, sessionId, reqId, trimmed);
+      dialogStore.markClarificationSent(nodeId, sessionId, reqId, text);
     }
   }
 
@@ -426,7 +425,7 @@
                     {sessionDraft.error}
                   </p>
                 {/if}
-                {#if clar.sentText !== null && clar.sentText === clar.text.trim()}
+                {#if clar.sentText !== null && clar.sentText === clar.text}
                   <p role="status" class="text-[11px] text-status-online">
                     Уточнение отправлено.
                   </p>

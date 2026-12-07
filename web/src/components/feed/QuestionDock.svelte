@@ -10,6 +10,7 @@
     buildDefaultRawDialogAnswer,
     buildUserInputAnswer,
     extractDialogPrompt,
+    getOwnRecordValue,
     hasSecretUserInputQuestion,
     inspectUserInputDialog,
     isUserInputSecretBlocked,
@@ -147,7 +148,10 @@
 
   function getQuestionDraft(requestId: string, questionId: string): UserInputDraftValue {
     return (
-      dialogStore.getEdit(nodeId, sessionId, requestId).userInputDraft?.[questionId] ?? {}
+      getOwnRecordValue(
+        dialogStore.getEdit(nodeId, sessionId, requestId).userInputDraft,
+        questionId,
+      ) ?? {}
     );
   }
 
@@ -242,8 +246,8 @@
     );
     if (!guard.allowed) return;
     const qDraft = getQuestionDraft(dialog.requestId, question.id);
-    const text = (qDraft.otherText ?? "").trim();
-    if (!text) {
+    const rawText = qDraft.otherText ?? "";
+    if (rawText.trim().length === 0) {
       setFormError(dialog.requestId, "Введите ответ перед отправкой.");
       return;
     }
@@ -251,10 +255,10 @@
       [question.id]: {
         selected: qDraft.selected,
         useOther: true,
-        otherText: qDraft.otherText ?? "",
+        otherText: rawText,
       },
     });
-    commitAnswer(dialog, answer, text, guard.coords);
+    commitAnswer(dialog, answer, rawText, guard.coords);
   }
 
   function submitCompoundForm(
@@ -279,7 +283,11 @@
     const validationError = validateUserInputAnswers(questions, userInputDraft);
     if (validationError) {
       const missing = questions.find(
-        (q) => !resolveUserInputQuestionValue(q, userInputDraft[q.id]).trim(),
+        (q) =>
+          !resolveUserInputQuestionValue(
+            q,
+            getOwnRecordValue(userInputDraft, q.id),
+          ).trim(),
       );
       setFormError(
         dialog.requestId,

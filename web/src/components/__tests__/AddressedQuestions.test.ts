@@ -477,15 +477,24 @@ describe("Addressed questions UI, series, keyboard/IME, recovery, secrets, and h
       const clarifyInput = uncertainNotice.querySelector<HTMLTextAreaElement>(
         '[data-testid="question-clarification-input"]',
       )!;
-      clarifyInput.value = "Уточнение: staging";
+      const clarifySendBtn = () =>
+        uncertainNotice.querySelector<HTMLButtonElement>(
+          '[data-testid="question-clarification-send-btn"]',
+        )!;
+      clarifyInput.value = "   \n\t ";
       clarifyInput.dispatchEvent(new Event("input", { bubbles: true }));
       await flushAll();
-      uncertainNotice
-        .querySelector<HTMLButtonElement>('[data-testid="question-clarification-send-btn"]')!
-        .click();
+      expect(clarifySendBtn().disabled).toBe(true);
+
+      const exactClarification = "  Уточнение: staging\n  ";
+      clarifyInput.value = exactClarification;
+      clarifyInput.dispatchEvent(new Event("input", { bubbles: true }));
+      await flushAll();
+      clarifySendBtn().click();
       await flushAll();
       expect(submitInput).toHaveBeenCalledTimes(1);
       const clarifyKey = submitInput.mock.calls[0][2];
+      expect(submitInput.mock.calls[0][3]).toMatchObject({ text: exactClarification });
 
       // On 502 drop, explicit same-key retry button replays exact key & body without touching main draft
       const clarifyRetryBtn = uncertainNotice.querySelector<HTMLButtonElement>(
@@ -497,6 +506,13 @@ describe("Addressed questions UI, series, keyboard/IME, recovery, secrets, and h
       expect(submitInput).toHaveBeenCalledTimes(2);
       expect(submitInput.mock.calls[1][2]).toBe(clarifyKey);
       expect(submitInput.mock.calls[1][3]).toEqual(submitInput.mock.calls[0][3]);
+      expect(uncertainNotice.textContent).toContain("Уточнение отправлено.");
+
+      // Editing only indentation clears the "sent" indicator
+      clarifyInput.value = "Уточнение: staging";
+      clarifyInput.dispatchEvent(new Event("input", { bubbles: true }));
+      await flushAll();
+      expect(uncertainNotice.textContent).not.toContain("Уточнение отправлено.");
       expect(stores.composer.getDraft("node-local", "sess-1").text).toBe(
         "Untouched composer draft",
       );

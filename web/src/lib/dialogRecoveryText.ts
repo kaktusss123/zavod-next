@@ -5,6 +5,7 @@ import {
 } from "./dialogAnswers.js";
 import {
   extractUserInputQuestions,
+  getOwnRecordValue,
   hasSecretUserInputQuestion,
   isUserInputSecretBlocked,
   resolveUserInputQuestionValue,
@@ -37,11 +38,11 @@ function extractHiddenOtherText(
   const parts: string[] = [];
   for (const q of questions) {
     if (!q.isOther || q.options.length === 0) continue;
-    const entry = draft[q.id];
+    const entry = getOwnRecordValue(draft, q.id);
     if (!entry || entry.useOther) continue;
-    const other = entry.otherText?.trim() ?? "";
-    if (!other) continue;
-    const resolved = resolveUserInputQuestionValue(q, entry).trim();
+    const other = entry.otherText ?? "";
+    if (other.trim().length === 0) continue;
+    const resolved = resolveUserInputQuestionValue(q, entry);
     if (other === resolved) continue;
     parts.push(
       questions.length === 1 ? other : `${q.header ?? q.question}: ${other}`,
@@ -52,23 +53,14 @@ function extractHiddenOtherText(
 
 function extractDraftParts(
   edit: DialogEditDraft | undefined,
-  dialog?: Dialog,
+  questions: readonly UserInputQuestion[] | undefined,
 ): DraftRecoveryParts {
   if (!edit) return { primaryForm: "", extraOther: "", raw: "" };
-  const raw = edit.rawText?.trim() ?? "";
+  const rawText = edit.rawText ?? "";
+  const raw = rawText.trim().length > 0 ? rawText : "";
   const draft = edit.userInputDraft;
-  if (!draft) return { primaryForm: "", extraOther: "", raw };
-
-  const questions =
-    edit.userInputQuestions ??
-    (dialog && isAddressedQuestionDialog(dialog)
-      ? extractUserInputQuestions(dialog)
-      : undefined);
-  if (!questions || questions.length === 0) {
+  if (!draft || !questions || questions.length === 0) {
     return { primaryForm: "", extraOther: "", raw };
-  }
-  if (hasSecretUserInputQuestion(questions)) {
-    return { primaryForm: "", extraOther: "", raw: "" };
   }
   return {
     primaryForm: formatUserInputDraftSummary(questions, draft),
@@ -86,11 +78,21 @@ export function buildRecoveryCopyText(
   },
 ): string | null {
   const dialog = options?.dialog;
-  if (options?.isSecret || (dialog && isUserInputSecretBlocked(dialog))) {
+  const questions =
+    edit?.userInputQuestions ??
+    (dialog && isAddressedQuestionDialog(dialog)
+      ? extractUserInputQuestions(dialog)
+      : undefined);
+  if (
+    options?.isSecret ||
+    (dialog && isUserInputSecretBlocked(dialog)) ||
+    (questions && hasSecretUserInputQuestion(questions))
+  ) {
     return null;
   }
-  const sent = sentSummary?.trim() ?? "";
-  const { primaryForm, extraOther, raw } = extractDraftParts(edit, dialog);
+  const sent =
+    sentSummary && sentSummary.trim().length > 0 ? sentSummary : "";
+  const { primaryForm, extraOther, raw } = extractDraftParts(edit, questions);
 
   const draftCandidates: readonly RecoverySection[] = edit?.rawMode
     ? [

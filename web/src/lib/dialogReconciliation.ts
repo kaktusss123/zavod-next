@@ -200,12 +200,11 @@ function hasAlternativeEdit(
   edit: DialogEditDraft | undefined,
 ): boolean {
   if (!edit || attempt.isSecret) return false;
-  const sent = attempt.summaryText?.trim() ?? "";
-  const recovery = buildRecoveryCopyText(sent || null, edit, {
+  const recovery = buildRecoveryCopyText(attempt.summaryText, edit, {
     isSecret: false,
   });
   if (!recovery) return false;
-  if (sent) return recovery !== sent;
+  if (attempt.summaryText) return recovery !== attempt.summaryText;
   return Boolean(edit.userInputDraft);
 }
 
