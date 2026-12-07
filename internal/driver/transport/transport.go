@@ -411,6 +411,9 @@ func (t *Stdio) WriteFrameGuarded(ctx context.Context, frame []byte, guard domai
 				if n > 0 && totalWritten == 0 && guard.OnWriteStart != nil {
 					guard.OnWriteStart()
 				}
+				if writeErr == nil && n > 0 && totalWritten+n == len(payload) && guard.OnWriteComplete != nil {
+					guard.OnWriteComplete()
+				}
 			})
 			if n > 0 {
 				totalWritten += n

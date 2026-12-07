@@ -124,3 +124,79 @@ func TestWriteRetriesGuardAfterFullPipe(t *testing.T) {
 		t.Fatalf("pipe after revocation = %q, %v; want only %q", rawBytes, err, control)
 	}
 }
+
+func TestWriteOnWriteCompleteRunsOnlyAfterFinalByte(t *testing.T) {
+	frame := bytes.Repeat([]byte{'a'}, 70*1024) // > 64 KiB chunk limit so at least 2 write syscalls run.
+
+	for _, revokeSecond := range []bool{false, true} {
+		name := "full multi-chunk write"
+		if revokeSecond {
+			name = "revoked partial write skips OnWriteComplete"
+		}
+		t.Run(name, func(t *testing.T) {
+			reader, writer, err := os.Pipe()
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = reader.Close() }()
+			defer func() { _ = writer.Close() }()
+
+			raw, err := pollableStdin(writer)
+			if err != nil {
+				t.Fatal(err)
+			}
+			groupDone := make(chan struct{})
+			close(groupDone)
+			tr := &Stdio{
+				stdin: writer, stdinRaw: raw, maxFrameBytes: DefaultMaxFrameBytes,
+				writeSem: make(chan struct{}, 1), groupDone: groupDone,
+			}
+			tr.writeSem <- struct{}{}
+
+			drained := make(chan []byte, 1)
+			go func() {
+				data, _ := io.ReadAll(reader)
+				drained <- data
+			}()
+
+			var inAttempt bool
+			var attempts, starts, completes int
+			written, err := tr.WriteFrameGuarded(t.Context(), frame, domain.DeliveryGuard{
+				WithWriteAttempt: func(write func()) error {
+					attempts++
+					if revokeSecond && attempts > 1 {
+						return domain.ErrLaunchSuperseded
+					}
+					inAttempt = true
+					defer func() { inAttempt = false }()
+					write()
+					return nil
+				},
+				OnWriteStart: func() {
+					if !inAttempt || completes != 0 {
+						t.Errorf("OnWriteStart outside attempt or after complete: inAttempt=%v completes=%d", inAttempt, completes)
+					}
+					starts++
+				},
+				OnWriteComplete: func() {
+					if !inAttempt || starts != 1 {
+						t.Errorf("OnWriteComplete outside attempt or before start: inAttempt=%v starts=%d", inAttempt, starts)
+					}
+					completes++
+				},
+			})
+			_ = writer.Close()
+			got := <-drained
+
+			if revokeSecond {
+				if !written || !errors.Is(err, domain.ErrLaunchSuperseded) || starts != 1 || completes != 0 || len(got) == 0 || len(got) >= len(frame)+1 {
+					t.Fatalf("partial revoked write = (%v, %v) starts=%d completes=%d drained=%d", written, err, starts, completes, len(got))
+				}
+				return
+			}
+			if !written || err != nil || attempts < 2 || starts != 1 || completes != 1 || len(got) != len(frame)+1 {
+				t.Fatalf("full write = (%v, %v) attempts=%d starts=%d completes=%d drained=%d", written, err, attempts, starts, completes, len(got))
+			}
+		})
+	}
+}

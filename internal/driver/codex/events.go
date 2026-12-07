@@ -3,6 +3,7 @@ package codex
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -17,6 +18,8 @@ const (
 	maxToolOutputBytes         = 128 * 1024
 	secretQuestionRejectionMsg = "secret Codex questions require a protected input surface"
 )
+
+var errAmbiguousServerRequestID = errors.New("ambiguous active JSON-RPC server request id")
 
 func (s *Session) handleNotification(method string, params json.RawMessage) {
 	ctx := context.Background()
@@ -49,6 +52,24 @@ func (s *Session) handleNotification(method string, params json.RawMessage) {
 
 func (s *Session) handleServerRequest(req transport.IncomingRequest) {
 	ctx := context.Background()
+
+	s.eventMu.Lock()
+	if s.dialogsClosed {
+		s.eventMu.Unlock()
+		return
+	}
+	if _, occupied := s.pendingByRPCID[req.IDKey]; occupied {
+		canceled := s.abortPendingDialogsLocked()
+		s.eventMu.Unlock()
+		s.triggerBackgroundClose(errAmbiguousServerRequestID)
+		if s.sink != nil {
+			for _, id := range canceled {
+				_ = s.sink.OnDialogCancel(ctx, id)
+			}
+		}
+		return
+	}
+	s.eventMu.Unlock()
 
 	var hint serverRequestThreadHint
 	_ = json.Unmarshal(req.Params, &hint)
@@ -87,6 +108,10 @@ func (s *Session) handleServerRequest(req transport.IncomingRequest) {
 	dialogID := uuid.NewString()
 
 	s.eventMu.Lock()
+	if s.dialogsClosed {
+		s.eventMu.Unlock()
+		return
+	}
 	s.pendingDialogs[dialogID] = pendingDialog{
 		rawID:  append(json.RawMessage(nil), req.RawID...),
 		idKey:  req.IDKey,
@@ -108,10 +133,7 @@ func (s *Session) handleServerRequest(req transport.IncomingRequest) {
 			CreatedAt:   time.Now().UTC(),
 		}); err != nil {
 			s.eventMu.Lock()
-			delete(s.pendingDialogs, dialogID)
-			if s.pendingByRPCID[req.IDKey] == dialogID {
-				delete(s.pendingByRPCID, req.IDKey)
-			}
+			s.removePendingDialogLocked(dialogID, req.IDKey)
 			s.eventMu.Unlock()
 
 			if refusalErr := s.sendNativeDialogRefusal(req, err); refusalErr != nil {
@@ -414,11 +436,10 @@ func (s *Session) onServerRequestResolved(ctx context.Context, params json.RawMe
 	dialogID, hasMapping := s.pendingByRPCID[reqIDKey]
 	stillPending := false
 	if hasMapping {
-		delete(s.pendingByRPCID, reqIDKey)
 		if _, exists := s.pendingDialogs[dialogID]; exists {
 			stillPending = true
-			delete(s.pendingDialogs, dialogID)
 		}
+		s.removePendingDialogLocked(dialogID, reqIDKey)
 	}
 	s.eventMu.Unlock()
 

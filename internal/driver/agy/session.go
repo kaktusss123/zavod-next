@@ -3,6 +3,7 @@ package agy
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sync"
 	"sync/atomic"
 
@@ -25,6 +26,7 @@ type Session struct {
 	eventMu     sync.Mutex // orders ACP updates with delivery evidence and terminal events
 	nativeID    string
 	closed      bool
+	closeErr    error
 	turn        *activeTurn
 	turnWG      sync.WaitGroup
 	dialogs     map[string]*pendingDialog
@@ -160,10 +162,20 @@ func (s *Session) beginCloseLocked() {
 }
 
 func (s *Session) handleProcessExit(err error) {
-	s.beginClose()
+	s.mu.Lock()
+	s.beginCloseLocked()
+	closeErr := s.closeErr
+	s.mu.Unlock()
 	// The transport wakes pending prompt waiters before reporting exit.
 	// Deliver their terminal events before releasing the runtime lease.
 	s.turnWG.Wait()
+	if closeErr != nil {
+		if err == nil {
+			err = closeErr
+		} else {
+			err = fmt.Errorf("%w: %w", closeErr, err)
+		}
+	}
 	if s.sink != nil {
 		s.sink.OnProcessExit(context.Background(), s.spec.LaunchAttemptID, err)
 	}

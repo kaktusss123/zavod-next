@@ -94,6 +94,7 @@ func runACPHelper(t *testing.T, mode string) int {
 	}
 	var outstanding json.RawMessage
 	var steers []json.RawMessage
+	var reuseSecondPending bool
 	sc := bufio.NewScanner(os.Stdin)
 	sc.Buffer(make([]byte, 4096), transport.DefaultMaxFrameBytes)
 	for sc.Scan() {
@@ -190,6 +191,32 @@ func runACPHelper(t *testing.T, mode string) int {
 				update(map[string]any{"sessionUpdate": "tool_call_update", "toolCallId": "call", "status": "completed", "rawOutput": map[string]string{"stdout": strings.Repeat("x", maxToolOutputBytes+1)}})
 				chunk("agent_message_chunk", "Answer")
 				update(map[string]any{"sessionUpdate": "usage_update", "used": 16384, "size": 32768, "usage": map[string]int{"inputTokens": 21, "cachedReadTokens": 4}})
+			case "permission-duplicate-id", "permission-duplicate-unknown":
+				outstanding = inbound.ID
+				opts := []map[string]any{
+					{"optionId": "option-A", "name": "Allow once", "kind": "allow_once"},
+					{"optionId": "option-B", "name": "Deny once", "kind": "reject_once"},
+				}
+				write(map[string]any{"id": "dup-1", "method": permissionMethod, "params": map[string]any{
+					"sessionId": "native-1", "toolCall": map[string]string{"title": "First command"}, "options": opts,
+				}})
+				if params.Prompt[0].Text == "permission-duplicate-unknown" {
+					write(map[string]any{"id": "dup-1", "method": "fs/read_text_file", "params": map[string]any{}})
+				} else {
+					write(map[string]any{"id": "dup-1", "method": permissionMethod, "params": map[string]any{
+						"sessionId": "native-1", "toolCall": map[string]string{"title": "Second command"}, "options": opts,
+					}})
+				}
+			case "permission-reuse-id":
+				outstanding = inbound.ID
+				reuseSecondPending = true
+				write(map[string]any{"id": "reuse-1", "method": permissionMethod, "params": map[string]any{
+					"sessionId": "native-1", "toolCall": map[string]string{"title": "First reused"},
+					"options": []map[string]any{
+						{"optionId": "option-A", "name": "Allow once", "kind": "allow_once"},
+						{"optionId": "option-B", "name": "Deny once", "kind": "reject_once"},
+					},
+				}})
 			case "permission", "permission-missing-name", "permission-blank-name", "permission-wrong-name-type":
 				outstanding = inbound.ID
 				option := map[string]any{"optionId": "option-A", "name": "Allow once", "kind": "allow_once"}
@@ -282,6 +309,17 @@ func runACPHelper(t *testing.T, mode string) int {
 				steers = nil
 			}
 		case "":
+			if reuseSecondPending {
+				reuseSecondPending = false
+				write(map[string]any{"id": "reuse-1", "method": permissionMethod, "params": map[string]any{
+					"sessionId": "native-1", "toolCall": map[string]string{"title": "Second reused"},
+					"options": []map[string]any{
+						{"optionId": "option-A", "name": "Allow once", "kind": "allow_once"},
+						{"optionId": "option-B", "name": "Deny once", "kind": "reject_once"},
+					},
+				}})
+				continue
+			}
 			switch {
 			case outstanding != nil:
 				chunk("agent_message_chunk", string(inbound.Result))
@@ -529,6 +567,7 @@ type testSink struct {
 	events      chan domain.NewStreamEvent
 	streams     chan domain.Stream
 	dialogs     chan domain.Dialog
+	canceled    chan string
 	exits       chan error
 	openErr     error
 	beforeEvent func(context.Context, domain.NewStreamEvent)
@@ -538,7 +577,7 @@ type testSink struct {
 func recordingSink() *testSink {
 	return &testSink{
 		events: make(chan domain.NewStreamEvent, 32), streams: make(chan domain.Stream, 8),
-		dialogs: make(chan domain.Dialog, 8), exits: make(chan error, 1),
+		dialogs: make(chan domain.Dialog, 8), canceled: make(chan string, 8), exits: make(chan error, 1),
 	}
 }
 
@@ -560,7 +599,15 @@ func (s *testSink) OnDialogOpen(_ context.Context, dialog domain.Dialog) error {
 	s.dialogs <- dialog
 	return nil
 }
-func (*testSink) OnDialogCancel(context.Context, string) error { return nil }
+func (s *testSink) OnDialogCancel(_ context.Context, requestID string) error {
+	if s.canceled != nil {
+		select {
+		case s.canceled <- requestID:
+		default:
+		}
+	}
+	return nil
+}
 func (s *testSink) OnProcessExit(_ context.Context, _ int64, err error) {
 	if s.beforeExit != nil {
 		s.beforeExit()

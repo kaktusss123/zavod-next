@@ -884,3 +884,73 @@ func waitForPrimarySettlement(t *testing.T, session *Session) {
 		}
 	}
 }
+
+func TestDuplicateAndReusedDialogRPCID(t *testing.T) {
+	for _, prompt := range []string{"permission-duplicate-id", "permission-duplicate-unknown"} {
+		t.Run(prompt, func(t *testing.T) {
+			cfg, log := fakeConfig(t, "normal")
+			sink := recordingSink()
+			driver := New(cfg)
+			session := startSession(t, driver, domain.LaunchSpec{}, sink)
+			send(t, session, t.Context(), "dup-turn", prompt)
+
+			first := receive(t, sink.dialogs)
+			canceledID := receive(t, sink.canceled)
+			if canceledID != first.RequestID {
+				t.Fatalf("canceled dialog = %q, want %q", canceledID, first.RequestID)
+			}
+			if exitErr := receive(t, sink.exits); exitErr == nil || strings.Contains(exitErr.Error(), "dup-1") {
+				t.Fatalf("unexpected process exit error on duplicate active RPC ID: %v", exitErr)
+			}
+			if len(sink.dialogs) != 0 {
+				t.Fatal("conflicting duplicate request opened a second dialog")
+			}
+			if late := session.RespondDialog(t.Context(), first.RequestID, []byte(`{"decision":"approved"}`), domain.DeliveryGuard{}); late.State != domain.DeliveryStateNotSent {
+				t.Fatalf("late RespondDialog = %+v, want NotSent", late)
+			}
+			for _, frame := range readFrames(t, log) {
+				if frame.Method == "" {
+					t.Fatalf("unexpected wire response on duplicate active RPC ID: %+v", frame)
+				}
+			}
+
+			if prompt == "permission-duplicate-id" {
+				// A fresh session starts cleanly after the faulty channel closed.
+				freshSink := recordingSink()
+				fresh := startSession(t, driver, domain.LaunchSpec{}, freshSink)
+				send(t, fresh, t.Context(), "clean-turn", "ok")
+				if end, _ := terminal(t, freshSink, "clean-turn"); end.Status != domain.TurnStatusCompleted {
+					t.Fatalf("fresh session terminal = %+v, want completed", end)
+				}
+			}
+		})
+	}
+
+	t.Run("sequential id reuse after full response", func(t *testing.T) {
+		cfg, log := fakeConfig(t, "normal")
+		sink := recordingSink()
+		session := startSession(t, New(cfg), domain.LaunchSpec{}, sink)
+		send(t, session, t.Context(), "reuse-turn", "permission-reuse-id")
+
+		first := receive(t, sink.dialogs)
+		if out := session.RespondDialog(t.Context(), first.RequestID, []byte(`{"decision":"approved"}`), domain.DeliveryGuard{}); out.State != domain.DeliveryStateDelivered {
+			t.Fatalf("first RespondDialog = %+v", out)
+		}
+		second := receive(t, sink.dialogs)
+		if second.RequestID == first.RequestID {
+			t.Fatalf("reused RPC ID collided on RequestID %q", second.RequestID)
+		}
+		if out := session.RespondDialog(t.Context(), second.RequestID, []byte(`{"decision":"denied"}`), domain.DeliveryGuard{}); out.State != domain.DeliveryStateDelivered {
+			t.Fatalf("second RespondDialog = %+v", out)
+		}
+		if end, _ := terminal(t, sink, "reuse-turn"); end.Status != domain.TurnStatusCompleted {
+			t.Fatalf("reuse terminal = %+v, want completed", end)
+		}
+		frames := wantMethods(t, log, "initialize", "session/new", "session/prompt", "", "")
+		if string(frames[3].ID) != `"reuse-1"` || string(frames[4].ID) != `"reuse-1"` ||
+			string(frames[3].Result) != `{"outcome":{"outcome":"selected","optionId":"option-A"}}` ||
+			string(frames[4].Result) != `{"outcome":{"outcome":"selected","optionId":"option-B"}}` {
+			t.Fatalf("unexpected reused responses: %+v %+v", frames[3], frames[4])
+		}
+	})
+}

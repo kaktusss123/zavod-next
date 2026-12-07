@@ -3,6 +3,7 @@ package agy
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"sync"
@@ -17,6 +18,8 @@ const (
 	elicitationMethod = "elicitation/create"
 	cancelDecision    = "cancel"
 )
+
+var errAmbiguousServerRequestID = errors.New("ambiguous active JSON-RPC server request id")
 
 type pendingDialog struct {
 	requestID string
@@ -77,6 +80,22 @@ func (s *Session) handleServerRequest(req transport.IncomingRequest) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return
+	}
+	if _, duplicate := s.dialogByRPC[req.IDKey]; duplicate {
+		dialogs := s.abortDuplicateRequestLocked()
+		s.mu.Unlock()
+		s.closeTransportAsync(tr)
+		for _, dlg := range dialogs {
+			s.cancelOpenedDialog(ctx, dlg)
+		}
+		return
+	}
+	s.mu.Unlock()
+
 	if req.Method != permissionMethod && req.Method != elicitationMethod {
 		_, err := tr.RespondError(ctx, req.RawID, -32601, "Method not supported by this client", nil)
 		s.closeOnRefusalError(tr, err)
@@ -85,12 +104,15 @@ func (s *Session) handleServerRequest(req transport.IncomingRequest) {
 
 	pending := &pendingDialog{request: req}
 	var (
-		dialog                domain.Dialog
-		duplicate, registered bool
+		dialog     domain.Dialog
+		registered bool
 	)
 	s.mu.Lock()
-	_, duplicate = s.dialogByRPC[req.IDKey]
-	if !duplicate && s.sink != nil && !s.closed && s.turn != nil && !s.turn.stopping {
+	if s.closed {
+		s.mu.Unlock()
+		return
+	}
+	if s.sink != nil && s.turn != nil && !s.turn.stopping {
 		turn := s.turn
 		sessionID := s.nativeID
 		var (
@@ -114,9 +136,6 @@ func (s *Session) handleServerRequest(req transport.IncomingRequest) {
 		}
 	}
 	s.mu.Unlock()
-	if duplicate {
-		return
-	}
 	if !registered {
 		_, err := tr.Respond(ctx, req.RawID, pending.refusal(), nil)
 		s.closeOnRefusalError(tr, err)
@@ -206,7 +225,9 @@ func buildPermissionDialog(pending *pendingDialog, turnID string) (domain.Dialog
 
 	var toolCall map[string]any
 	if len(params.ToolCall) > 0 {
-		_ = json.Unmarshal(params.ToolCall, &toolCall)
+		if err := json.Unmarshal(params.ToolCall, &toolCall); err != nil {
+			return dialog, "", false
+		}
 	}
 	toolCallID, _ := toolCall["toolCallId"].(string)
 	meta := extractAgyPermissionMeta(toolCall, turnID, toolCallID)
@@ -218,14 +239,10 @@ func buildPermissionDialog(pending *pendingDialog, turnID string) (domain.Dialog
 	if strings.TrimSpace(title) == "" {
 		title = "Antigravity permission"
 	}
-	var rawToolCall any
-	if len(params.ToolCall) > 0 {
-		rawToolCall = params.ToolCall
-	}
 	dialog.Kind = "confirm"
 	dialog.PayloadJSON, _ = json.Marshal(map[string]any{
 		"title":              title,
-		"toolCall":           rawToolCall,
+		"toolCall":           params.ToolCall,
 		"availableDecisions": availableDecisions,
 	})
 	dialog.SchemaJSON = schemaJSON
@@ -378,8 +395,16 @@ func (s *Session) RespondDialog(ctx context.Context, requestID string, answer []
 		write()
 		return nil
 	}
+	onComplete := guard.OnWriteComplete
+	guard.OnWriteComplete = func() {
+		dlg.answered = true
+		s.removeDialogLocked(dlg)
+		if onComplete != nil {
+			onComplete()
+		}
+	}
 	written, err := tr.RespondGuarded(ctx, dlg.request.RawID, result, guard)
-	if written {
+	if written && err != nil {
 		dlg.answered = true
 		s.mu.Lock()
 		s.removeDialogLocked(dlg)
@@ -391,8 +416,25 @@ func (s *Session) RespondDialog(ctx context.Context, requestID string, answer []
 func (s *Session) removeDialogLocked(dlg *pendingDialog) {
 	if s.dialogs[dlg.requestID] == dlg {
 		delete(s.dialogs, dlg.requestID)
-		delete(s.dialogByRPC, dlg.request.IDKey)
+		if s.dialogByRPC[dlg.request.IDKey] == dlg.requestID {
+			delete(s.dialogByRPC, dlg.request.IDKey)
+		}
 	}
+}
+
+func (s *Session) abortDuplicateRequestLocked() []*pendingDialog {
+	if s.closeErr == nil {
+		s.closeErr = errAmbiguousServerRequestID
+	}
+	s.beginCloseLocked()
+	dialogs := make([]*pendingDialog, 0, len(s.dialogs))
+	for _, dlg := range s.dialogs {
+		dlg.cancelled = true
+		dialogs = append(dialogs, dlg)
+	}
+	clear(s.dialogs)
+	clear(s.dialogByRPC)
+	return dialogs
 }
 
 func (s *Session) removeTurnDialogsLocked(turn *activeTurn) []*pendingDialog {
@@ -448,6 +490,10 @@ func (s *Session) closeOnRefusalError(tr *transport.JsonRpcStdioTransport, err e
 	if err == nil {
 		return
 	}
+	s.closeTransportAsync(tr)
+}
+
+func (s *Session) closeTransportAsync(tr *transport.JsonRpcStdioTransport) {
 	// The ACP agent may wait forever for a response it cannot receive.
 	// Close outside the read loop so it can finish draining stdout.
 	go func() {

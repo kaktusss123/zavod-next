@@ -234,9 +234,10 @@ func TestAgyPermissionOptionsCollisionsAndLiveValidation(t *testing.T) {
 	}
 
 	for name, badReq := range map[string]string{
-		"duplicate optionId": `{"sessionId":"s","options":[{"optionId":"dup","name":"A","kind":"allow_once"},{"optionId":"dup","name":"B","kind":"reject_once"}]}`,
-		"reserved collision": `{"sessionId":"s","options":[{"optionId":"a","name":"A","kind":"allow_once"},{"optionId":"cancel","name":"B","kind":"allow_once"}]}`,
-		"missing sessionId":  `{"options":[{"optionId":"a","name":"A","kind":"allow_once"}]}`,
+		"duplicate optionId":  `{"sessionId":"s","options":[{"optionId":"dup","name":"A","kind":"allow_once"},{"optionId":"dup","name":"B","kind":"reject_once"}]}`,
+		"reserved collision":  `{"sessionId":"s","options":[{"optionId":"a","name":"A","kind":"allow_once"},{"optionId":"cancel","name":"B","kind":"allow_once"}]}`,
+		"missing sessionId":   `{"options":[{"optionId":"a","name":"A","kind":"allow_once"}]}`,
+		"non-object toolCall": `{"sessionId":"s","toolCall":"not-an-object","options":[{"optionId":"a","name":"A","kind":"allow_once"}]}`,
 	} {
 		p := &pendingDialog{request: transport.IncomingRequest{Method: permissionMethod, Params: json.RawMessage(badReq)}}
 		if _, _, ok := buildPermissionDialog(p, "turn-c"); ok {

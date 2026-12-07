@@ -73,6 +73,7 @@ type Session struct {
 	childTurnErrors map[string]childTurnError
 	pendingDialogs  map[string]pendingDialog
 	pendingByRPCID  map[string]string
+	dialogsClosed   bool
 	toolCalls       map[string]*toolCallSnapshot
 	turnUsage       map[string]*domain.TokenUsage
 
@@ -326,7 +327,7 @@ func (s *Session) RespondDialog(ctx context.Context, requestID string, answer []
 
 	withWriteAttempt := guard.WithWriteAttempt
 	guard.WithWriteAttempt = func(write func()) error {
-		// Native resolution can race with a response waiting for writable stdin.
+		// Native resolution or duplicate-ID abort can race with a response waiting for writable stdin.
 		s.eventMu.Lock()
 		defer s.eventMu.Unlock()
 		if _, ok := s.pendingDialogs[requestID]; !ok {
@@ -337,6 +338,13 @@ func (s *Session) RespondDialog(ctx context.Context, requestID string, answer []
 		}
 		write()
 		return nil
+	}
+	onWriteComplete := guard.OnWriteComplete
+	guard.OnWriteComplete = func() {
+		s.removePendingDialogLocked(requestID, dlg.idKey)
+		if onWriteComplete != nil {
+			onWriteComplete()
+		}
 	}
 	written, err := tr.RespondGuarded(ctx, dlg.rawID, resultPayload, guard)
 	if err != nil {
@@ -351,6 +359,9 @@ func (s *Session) RespondDialog(ctx context.Context, requestID string, answer []
 				Err:       err,
 			}
 		}
+		s.eventMu.Lock()
+		s.removePendingDialogLocked(requestID, dlg.idKey)
+		s.eventMu.Unlock()
 		return domain.DeliveryOutcome{
 			State:     domain.DeliveryStateUncertain,
 			ErrorCode: "write_interrupted",
@@ -358,14 +369,29 @@ func (s *Session) RespondDialog(ctx context.Context, requestID string, answer []
 		}
 	}
 
-	s.eventMu.Lock()
-	delete(s.pendingDialogs, requestID)
-	if s.pendingByRPCID[dlg.idKey] == requestID {
-		delete(s.pendingByRPCID, dlg.idKey)
-	}
-	s.eventMu.Unlock()
-
 	return domain.DeliveryOutcome{State: domain.DeliveryStateDelivered}
+}
+
+func (s *Session) removePendingDialogLocked(requestID, idKey string) {
+	delete(s.pendingDialogs, requestID)
+	if s.pendingByRPCID[idKey] == requestID {
+		delete(s.pendingByRPCID, idKey)
+	}
+}
+
+func (s *Session) abortPendingDialogsLocked() []string {
+	s.dialogsClosed = true
+	if len(s.pendingDialogs) == 0 {
+		clear(s.pendingByRPCID)
+		return nil
+	}
+	canceled := make([]string, 0, len(s.pendingDialogs))
+	for id := range s.pendingDialogs {
+		canceled = append(canceled, id)
+	}
+	clear(s.pendingDialogs)
+	clear(s.pendingByRPCID)
+	return canceled
 }
 
 // StopTurn waits for a pending turn ID and then sends turn/interrupt.

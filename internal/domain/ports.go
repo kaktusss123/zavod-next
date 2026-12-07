@@ -155,6 +155,9 @@ type DeliveryGuard struct {
 	// OnWriteStart runs under the same authorization when the first bytes
 	// are accepted by stdin. An attempt that writes no bytes does not start the frame.
 	OnWriteStart func()
+	// OnWriteComplete runs under the same authorization when the final bytes
+	// of the frame are accepted by stdin.
+	OnWriteComplete func()
 }
 
 // DriverEventSink receives canonical runtime events emitted by a DriverSession.
