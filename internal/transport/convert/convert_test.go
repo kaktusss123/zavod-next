@@ -388,17 +388,25 @@ func TestNodeInfoAndInputReceiptConversion(t *testing.T) {
 		Role:                      domain.NodeRoleNode,
 		State:                     domain.NodeStateOnline,
 		SupportsFirstSendRecovery: true,
+		SupportsGuardedDelivery:   true,
+		SupportsGuardedResume:     true,
 	})
 	if supported.SupportsFirstSendRecovery == nil || !*supported.SupportsFirstSendRecovery {
 		t.Fatalf("expected supportsFirstSendRecovery=true, got %v", supported.SupportsFirstSendRecovery)
+	}
+	if supported.SupportsGuardedDelivery == nil || !*supported.SupportsGuardedDelivery {
+		t.Fatalf("expected supportsGuardedDelivery=true, got %v", supported.SupportsGuardedDelivery)
+	}
+	if supported.SupportsGuardedResume == nil || !*supported.SupportsGuardedResume {
+		t.Fatalf("expected supportsGuardedResume=true, got %v", supported.SupportsGuardedResume)
 	}
 
 	var legacyDomain domain.NodeInfo
 	if err := json.Unmarshal([]byte(`{"NodeID":"n-old","Name":"Old","Role":"node","State":"online"}`), &legacyDomain); err != nil {
 		t.Fatalf("unmarshal legacy NodeInfo: %v", err)
 	}
-	if legacyDomain.SupportsFirstSendRecovery {
-		t.Fatal("legacy NodeInfo without field must decode as false")
+	if legacyDomain.SupportsFirstSendRecovery || legacyDomain.SupportsGuardedDelivery || legacyDomain.SupportsGuardedResume {
+		t.Fatalf("legacy NodeInfo without fields must decode capability flags as false: %+v", legacyDomain)
 	}
 	legacyAPI := convert.NodeInfoToAPI(legacyDomain)
 	raw, err := json.Marshal(legacyAPI)
@@ -409,8 +417,10 @@ func TestNodeInfoAndInputReceiptConversion(t *testing.T) {
 	if err := json.Unmarshal(raw, &obj); err != nil {
 		t.Fatalf("unmarshal legacy api.NodeInfo map: %v", err)
 	}
-	if _, exists := obj["supportsFirstSendRecovery"]; exists {
-		t.Fatalf("expected supportsFirstSendRecovery omitted when false, got %s", raw)
+	for _, key := range []string{"supportsFirstSendRecovery", "supportsGuardedDelivery", "supportsGuardedResume"} {
+		if _, exists := obj[key]; exists {
+			t.Fatalf("expected %s omitted when false, got %s", key, raw)
+		}
 	}
 
 	receipt := convert.InputReceiptToAPI(domain.InputReceipt{

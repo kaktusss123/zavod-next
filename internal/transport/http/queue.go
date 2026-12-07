@@ -127,3 +127,36 @@ func (s *Server) ResumeQueue(ctx context.Context, req api.ResumeQueueRequestObje
 	}
 	return api.ResumeQueue200JSONResponse{Ok: true}, nil
 }
+
+func (s *Server) ResumeQueueGuarded(ctx context.Context, req api.ResumeQueueGuardedRequestObject) (api.ResumeQueueGuardedResponseObject, error) {
+	if req.Body == nil {
+		return nil, fmt.Errorf("%w: request body is required", domain.ErrBadRequest)
+	}
+	cmd := domain.ResumeQueueGuardedCmd{
+		SessionID: req.Id,
+		NodeEpoch: req.Body.NodeEpoch,
+		Seq:       req.Body.Seq,
+	}
+	if err := cmd.Validate(); err != nil {
+		return nil, err
+	}
+
+	isLocal, err := s.isLocalNode(ctx, req.NodeId)
+	if err != nil {
+		return nil, err
+	}
+
+	if isLocal {
+		err = s.engine.ResumeQueueGuarded(ctx, cmd)
+	} else {
+		peers, pErr := s.requirePeers()
+		if pErr != nil {
+			return nil, pErr
+		}
+		err = peers.ResumeQueueGuarded(ctx, req.NodeId, cmd)
+	}
+	if err != nil {
+		return nil, err
+	}
+	return api.ResumeQueueGuarded200JSONResponse{Ok: true}, nil
+}

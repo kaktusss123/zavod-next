@@ -103,26 +103,39 @@ func (e *Engine) ResumeQueue(ctx context.Context, sessionID string) error {
 	if sessionID == "" {
 		return fmt.Errorf("%w: sessionId is required", domain.ErrBadRequest)
 	}
+	return e.resumeQueue(ctx, sessionID, nil)
+}
+
+func (e *Engine) ResumeQueueGuarded(ctx context.Context, cmd domain.ResumeQueueGuardedCmd) error {
+	if err := cmd.Validate(); err != nil {
+		return err
+	}
+	return e.resumeQueue(ctx, cmd.SessionID, &cmd)
+}
+
+func (e *Engine) resumeQueue(ctx context.Context, sessionID string, guarded *domain.ResumeQueueGuardedCmd) error {
 	e.commitPublishMu.Lock()
 	sess, err := e.store.GetSession(ctx, sessionID)
 	if err != nil {
 		e.commitPublishMu.Unlock()
 		return err
 	}
-	rt := e.getOrCreateRuntime(sessionID)
-	rt.mu.Lock()
-	needsRestart := driverNeedsRestart(rt.driverSession)
-	rt.mu.Unlock()
-	if needsRestart {
+	if e.sessionDriverNeedsRestart(sessionID) {
 		e.commitPublishMu.Unlock()
 		return errProcessRestartRequired()
 	}
-	ev, err := e.store.SetQueuePaused(ctx, sessionID, false)
+	var ev domain.StreamEvent
+	if guarded != nil {
+		ev, err = e.store.ResumeQueueGuarded(ctx, *guarded)
+	} else {
+		ev, err = e.store.SetQueuePaused(ctx, sessionID, false)
+	}
 	if err != nil {
 		e.commitPublishMu.Unlock()
 		return err
 	}
 
+	rt := e.getOrCreateRuntime(sessionID)
 	rt.mu.Lock()
 	rt.syncFromStoreLocked(sess)
 	rt.queuePaused = false
@@ -137,6 +150,18 @@ func (e *Engine) ResumeQueue(ctx context.Context, sessionID string) error {
 
 	e.triggerQueueDispatch(sessionID)
 	return nil
+}
+
+func (e *Engine) sessionDriverNeedsRestart(sessionID string) bool {
+	e.sessionsMu.Lock()
+	rt, ok := e.sessions[sessionID]
+	e.sessionsMu.Unlock()
+	if !ok {
+		return false
+	}
+	rt.mu.Lock()
+	defer rt.mu.Unlock()
+	return driverNeedsRestart(rt.driverSession)
 }
 
 func (e *Engine) triggerQueueDispatch(sessionID string) {

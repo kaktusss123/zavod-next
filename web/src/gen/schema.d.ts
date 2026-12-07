@@ -230,6 +230,29 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/nodes/{nodeId}/sessions/{id}/queue/resume-guarded": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Unpause the session input queue only when the session cursor is still current
+         * @description Conditionally unpauses the session input queue and triggers dispatch using the session subscription cursor (`nodeEpoch`, `seq`) already applied by the caller.
+         *     Succeeds only when `nodeEpoch` matches the owning node's current epoch, `1 <= seq <= last_seq`, the session queue is still paused, no newer `session` or `queue` events exist for this session after `seq`, and the live session process does not require a restart.
+         *     Returns `400 Bad Request` when `nodeEpoch` or `seq` is missing/invalid or when the target peer node does not advertise `supportsGuardedResume`.
+         *     Returns `409 Conflict` when the cursor is stale, the queue is not paused, or the live session process requires a restart (`details.reason = "restart_required"`), without mutating session, queue, archive, or event state.
+         */
+        post: operations["resumeQueueGuarded"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/nodes/{nodeId}/sessions/{id}/stop": {
         parameters: {
             query?: never;
@@ -480,6 +503,8 @@ export interface components {
             supportsFirstSendRecovery?: boolean;
             /** @description Explicit confirmation from the owning node that it supports guarded delivery operations (versioned queued message edit/delete and turn-guarded steer, including atomic queued-message promotion). Omission or false indicates an older node that does not guarantee these operations. */
             supportsGuardedDelivery?: boolean;
+            /** @description Explicit confirmation from the owning node that it supports guarded queue resume (`POST /api/nodes/{nodeId}/sessions/{id}/queue/resume-guarded`). Omission or false indicates an older node that does not guarantee this operation. */
+            supportsGuardedResume?: boolean;
             capabilities: components["schemas"]["Capabilities"][];
         };
         ListNodesResponse: {
@@ -753,6 +778,16 @@ export interface components {
         };
         UpdateQueuedMessageRequest: {
             text: string;
+        };
+        /** @description Session subscription cursor required to conditionally unpause the session input queue. */
+        ResumeQueueGuardedRequest: {
+            /** @description Current `nodeEpoch` of the owning node from the applied session subscription. */
+            nodeEpoch: string;
+            /**
+             * Format: int64
+             * @description Last applied event sequence number (`seq >= 1`) from the session subscription.
+             */
+            seq: number;
         };
         RespondDialogRequest: {
             answer: {
@@ -1704,6 +1739,41 @@ export interface operations {
                     "application/json": components["schemas"]["AckResponse"];
                 };
             };
+            401: components["responses"]["Unauthorized"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            502: components["responses"]["PeerOutcomeUncertain"];
+            503: components["responses"]["NodeOffline"];
+        };
+    };
+    resumeQueueGuarded: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Target node ID or alias `local` */
+                nodeId: components["parameters"]["NodeId"];
+                /** @description Session ID */
+                id: components["parameters"]["SessionId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ResumeQueueGuardedRequest"];
+            };
+        };
+        responses: {
+            /** @description Queue resumed */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AckResponse"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             404: components["responses"]["NotFound"];
             409: components["responses"]["Conflict"];

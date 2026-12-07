@@ -1186,6 +1186,9 @@ type NodeInfo struct {
 
 	// SupportsGuardedDelivery Explicit confirmation from the owning node that it supports guarded delivery operations (versioned queued message edit/delete and turn-guarded steer, including atomic queued-message promotion). Omission or false indicates an older node that does not guarantee these operations.
 	SupportsGuardedDelivery *bool `json:"supportsGuardedDelivery,omitempty"`
+
+	// SupportsGuardedResume Explicit confirmation from the owning node that it supports guarded queue resume (`POST /api/nodes/{nodeId}/sessions/{id}/queue/resume-guarded`). Omission or false indicates an older node that does not guarantee this operation.
+	SupportsGuardedResume *bool `json:"supportsGuardedResume,omitempty"`
 }
 
 // NodeRole defines model for NodeRole.
@@ -1294,6 +1297,15 @@ type RespondDialogResponse struct {
 	Replayed          bool           `json:"replayed"`
 	RequestId         string         `json:"requestId"`
 	State             DialogState    `json:"state"`
+}
+
+// ResumeQueueGuardedRequest Session subscription cursor required to conditionally unpause the session input queue.
+type ResumeQueueGuardedRequest struct {
+	// NodeEpoch Current `nodeEpoch` of the owning node from the applied session subscription.
+	NodeEpoch string `json:"nodeEpoch"`
+
+	// Seq Last applied event sequence number (`seq >= 1`) from the session subscription.
+	Seq int64 `json:"seq"`
 }
 
 // ResyncReason defines model for ResyncReason.
@@ -1846,6 +1858,9 @@ type SubmitInputJSONRequestBody = SubmitInputRequest
 
 // AttachProjectJSONRequestBody defines body for AttachProject for application/json ContentType.
 type AttachProjectJSONRequestBody = AttachProjectRequest
+
+// ResumeQueueGuardedJSONRequestBody defines body for ResumeQueueGuarded for application/json ContentType.
+type ResumeQueueGuardedJSONRequestBody = ResumeQueueGuardedRequest
 
 // UpdateQueuedMessageJSONRequestBody defines body for UpdateQueuedMessage for application/json ContentType.
 type UpdateQueuedMessageJSONRequestBody = UpdateQueuedMessageRequest
@@ -2713,6 +2728,9 @@ type ServerInterface interface {
 	// ResumeQueue Unpause the session input queue and trigger dispatch
 	// (POST /api/nodes/{nodeId}/sessions/{id}/queue/resume)
 	ResumeQueue(w http.ResponseWriter, r *http.Request, nodeId NodeId, id SessionId)
+	// ResumeQueueGuarded Unpause the session input queue only when the session cursor is still current
+	// (POST /api/nodes/{nodeId}/sessions/{id}/queue/resume-guarded)
+	ResumeQueueGuarded(w http.ResponseWriter, r *http.Request, nodeId NodeId, id SessionId)
 	// DeleteQueuedMessage Remove a queued message before dispatch
 	// (DELETE /api/nodes/{nodeId}/sessions/{id}/queue/{msgId})
 	DeleteQueuedMessage(w http.ResponseWriter, r *http.Request, nodeId NodeId, id SessionId, msgId MessageId)
@@ -2832,6 +2850,12 @@ func (_ Unimplemented) AttachProject(w http.ResponseWriter, r *http.Request, nod
 // ResumeQueue Unpause the session input queue and trigger dispatch
 // (POST /api/nodes/{nodeId}/sessions/{id}/queue/resume)
 func (_ Unimplemented) ResumeQueue(w http.ResponseWriter, r *http.Request, nodeId NodeId, id SessionId) {
+	w.WriteHeader(http.StatusNotImplemented)
+}
+
+// ResumeQueueGuarded Unpause the session input queue only when the session cursor is still current
+// (POST /api/nodes/{nodeId}/sessions/{id}/queue/resume-guarded)
+func (_ Unimplemented) ResumeQueueGuarded(w http.ResponseWriter, r *http.Request, nodeId NodeId, id SessionId) {
 	w.WriteHeader(http.StatusNotImplemented)
 }
 
@@ -3537,6 +3561,41 @@ func (siw *ServerInterfaceWrapper) ResumeQueue(w http.ResponseWriter, r *http.Re
 	handler.ServeHTTP(w, r)
 }
 
+// ResumeQueueGuarded operation middleware
+func (siw *ServerInterfaceWrapper) ResumeQueueGuarded(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "nodeId" -------------
+	var nodeId NodeId
+
+	err = runtime.BindStyledParameterWithOptions("simple", "nodeId", chi.URLParam(r, "nodeId"), &nodeId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: r.URL.RawPath == ""})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "nodeId", Err: err})
+		return
+	}
+
+	// ------------- Path parameter "id" -------------
+	var id SessionId
+
+	err = runtime.BindStyledParameterWithOptions("simple", "id", chi.URLParam(r, "id"), &id, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: r.URL.RawPath == ""})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "id", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.ResumeQueueGuarded(w, r, nodeId, id)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
 // DeleteQueuedMessage operation middleware
 func (siw *ServerInterfaceWrapper) DeleteQueuedMessage(w http.ResponseWriter, r *http.Request) {
 
@@ -4177,6 +4236,9 @@ func HandlerWithOptions(si ServerInterface, options ChiServerOptions) http.Handl
 	})
 	r.Group(func(r chi.Router) {
 		r.Post(options.BaseURL+"/api/nodes/{nodeId}/sessions/{id}/queue/resume", wrapper.ResumeQueue)
+	})
+	r.Group(func(r chi.Router) {
+		r.Post(options.BaseURL+"/api/nodes/{nodeId}/sessions/{id}/queue/resume-guarded", wrapper.ResumeQueueGuarded)
 	})
 	r.Group(func(r chi.Router) {
 		r.Post(options.BaseURL+"/api/nodes/{nodeId}/sessions/{id}/stop", wrapper.StopSession)
@@ -5624,6 +5686,116 @@ func (response ResumeQueue503JSONResponse) VisitResumeQueueResponse(w http.Respo
 	return err
 }
 
+type ResumeQueueGuardedRequestObject struct {
+	NodeId NodeId    `json:"nodeId"`
+	Id     SessionId `json:"id"`
+	Body   *ResumeQueueGuardedJSONRequestBody
+}
+
+type ResumeQueueGuardedResponseObject interface {
+	VisitResumeQueueGuardedResponse(w http.ResponseWriter) error
+}
+
+type ResumeQueueGuarded200JSONResponse AckResponse
+
+func (response ResumeQueueGuarded200JSONResponse) VisitResumeQueueGuardedResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ResumeQueueGuarded400JSONResponse struct{ BadRequestJSONResponse }
+
+func (response ResumeQueueGuarded400JSONResponse) VisitResumeQueueGuardedResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.BadRequestJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(400)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ResumeQueueGuarded401JSONResponse struct{ UnauthorizedJSONResponse }
+
+func (response ResumeQueueGuarded401JSONResponse) VisitResumeQueueGuardedResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnauthorizedJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ResumeQueueGuarded404JSONResponse struct{ NotFoundJSONResponse }
+
+func (response ResumeQueueGuarded404JSONResponse) VisitResumeQueueGuardedResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.NotFoundJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ResumeQueueGuarded409JSONResponse struct{ ConflictJSONResponse }
+
+func (response ResumeQueueGuarded409JSONResponse) VisitResumeQueueGuardedResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ConflictJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(409)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ResumeQueueGuarded502JSONResponse struct {
+	PeerOutcomeUncertainJSONResponse
+}
+
+func (response ResumeQueueGuarded502JSONResponse) VisitResumeQueueGuardedResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.PeerOutcomeUncertainJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(502)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ResumeQueueGuarded503JSONResponse struct{ NodeOfflineJSONResponse }
+
+func (response ResumeQueueGuarded503JSONResponse) VisitResumeQueueGuardedResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.NodeOfflineJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(503)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
 type DeleteQueuedMessageRequestObject struct {
 	NodeId NodeId    `json:"nodeId"`
 	Id     SessionId `json:"id"`
@@ -6881,6 +7053,9 @@ type StrictServerInterface interface {
 	// ResumeQueue Unpause the session input queue and trigger dispatch
 	// (POST /api/nodes/{nodeId}/sessions/{id}/queue/resume)
 	ResumeQueue(ctx context.Context, request ResumeQueueRequestObject) (ResumeQueueResponseObject, error)
+	// ResumeQueueGuarded Unpause the session input queue only when the session cursor is still current
+	// (POST /api/nodes/{nodeId}/sessions/{id}/queue/resume-guarded)
+	ResumeQueueGuarded(ctx context.Context, request ResumeQueueGuardedRequestObject) (ResumeQueueGuardedResponseObject, error)
 	// DeleteQueuedMessage Remove a queued message before dispatch
 	// (DELETE /api/nodes/{nodeId}/sessions/{id}/queue/{msgId})
 	DeleteQueuedMessage(ctx context.Context, request DeleteQueuedMessageRequestObject) (DeleteQueuedMessageResponseObject, error)
@@ -7367,6 +7542,40 @@ func (sh *strictHandler) ResumeQueue(w http.ResponseWriter, r *http.Request, nod
 		sh.options.ResponseErrorHandlerFunc(w, r, err)
 	} else if validResponse, ok := response.(ResumeQueueResponseObject); ok {
 		if err := validResponse.VisitResumeQueueResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// ResumeQueueGuarded operation middleware
+func (sh *strictHandler) ResumeQueueGuarded(w http.ResponseWriter, r *http.Request, nodeId NodeId, id SessionId) {
+	var request ResumeQueueGuardedRequestObject
+
+	request.NodeId = nodeId
+	request.Id = id
+
+	var body ResumeQueueGuardedJSONRequestBody
+	if err := runtime.BindJSONBody(r, &body); err != nil {
+		sh.options.RequestErrorHandlerFunc(w, r, fmt.Errorf("can't decode JSON body: %w", err))
+		return
+	}
+	request.Body = &body
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.ResumeQueueGuarded(ctx, request.(ResumeQueueGuardedRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "ResumeQueueGuarded")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(ResumeQueueGuardedResponseObject); ok {
+		if err := validResponse.VisitResumeQueueGuardedResponse(w); err != nil {
 			sh.options.ResponseErrorHandlerFunc(w, r, err)
 		}
 	} else if response != nil {

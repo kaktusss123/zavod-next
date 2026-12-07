@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -23,10 +24,12 @@ type controllableSteerDriver struct {
 	name          string
 	supportsSteer bool
 
-	mu      sync.Mutex
-	turns   map[string]string
-	sinks   map[string]domain.DriverEventSink
-	steered map[string][]domain.TurnInput
+	mu       sync.Mutex
+	turns    map[string]string
+	sinks    map[string]domain.DriverEventSink
+	sessions map[string]*controllableSteerSession
+	sends    map[string]int
+	steered  map[string][]domain.TurnInput
 }
 
 func newControllableSteerDriver(name string, supportsSteer bool) *controllableSteerDriver {
@@ -35,6 +38,8 @@ func newControllableSteerDriver(name string, supportsSteer bool) *controllableSt
 		supportsSteer: supportsSteer,
 		turns:         make(map[string]string),
 		sinks:         make(map[string]domain.DriverEventSink),
+		sessions:      make(map[string]*controllableSteerSession),
+		sends:         make(map[string]int),
 		steered:       make(map[string][]domain.TurnInput),
 	}
 }
@@ -66,16 +71,35 @@ func (d *controllableSteerDriver) Start(
 			return nil, err
 		}
 	}
+	sess := &controllableSteerSession{driver: d, sessionID: spec.SessionID}
 	d.mu.Lock()
 	d.sinks[spec.SessionID] = sink
+	d.sessions[spec.SessionID] = sess
 	d.mu.Unlock()
-	return &controllableSteerSession{driver: d, sessionID: spec.SessionID}, nil
+	return sess, nil
 }
 
 func (d *controllableSteerDriver) activeTurn(sessionID string) string {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	return d.turns[sessionID]
+}
+
+func (d *controllableSteerDriver) sendCount(sessionID string) int {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.sends[sessionID]
+}
+
+func (d *controllableSteerDriver) markNeedsRestart(sessionID string) bool {
+	d.mu.Lock()
+	sess := d.sessions[sessionID]
+	d.mu.Unlock()
+	if sess == nil {
+		return false
+	}
+	sess.needsRestart.Store(true)
+	return true
 }
 
 func (d *controllableSteerDriver) steerCount(sessionID string) int {
@@ -106,15 +130,25 @@ func (d *controllableSteerDriver) completeTurn(sessionID string) {
 }
 
 type controllableSteerSession struct {
-	driver    *controllableSteerDriver
-	sessionID string
+	driver       *controllableSteerDriver
+	sessionID    string
+	needsRestart atomic.Bool
 }
 
 func (*controllableSteerSession) PID() int                       { return 2001 }
 func (*controllableSteerSession) PGID() int                      { return 2001 }
 func (s *controllableSteerSession) NativeSessionID() string      { return "native-" + s.sessionID }
+func (s *controllableSteerSession) NeedsRestart() bool           { return s.needsRestart.Load() }
 func (*controllableSteerSession) StopTurn(context.Context) error { return nil }
-func (*controllableSteerSession) Close(context.Context) error    { return nil }
+
+func (s *controllableSteerSession) Close(context.Context) error {
+	s.driver.mu.Lock()
+	if s.driver.sessions[s.sessionID] == s {
+		delete(s.driver.sessions, s.sessionID)
+	}
+	s.driver.mu.Unlock()
+	return nil
+}
 
 func (s *controllableSteerSession) SendInput(_ context.Context, input domain.TurnInput, guard domain.DeliveryGuard) domain.DeliveryOutcome {
 	if guard.BeforeWrite != nil {
@@ -124,6 +158,7 @@ func (s *controllableSteerSession) SendInput(_ context.Context, input domain.Tur
 	}
 	s.driver.mu.Lock()
 	s.driver.turns[s.sessionID] = input.TurnID
+	s.driver.sends[s.sessionID]++
 	s.driver.mu.Unlock()
 	return domain.DeliveryOutcome{State: domain.DeliveryStateDelivered}
 }

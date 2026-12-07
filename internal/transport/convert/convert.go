@@ -101,6 +101,7 @@ func NodeInfoToAPI(n domain.NodeInfo) api.NodeInfo {
 		LastSeenAt:                n.LastSeenAt,
 		SupportsFirstSendRecovery: boolPtr(n.SupportsFirstSendRecovery),
 		SupportsGuardedDelivery:   boolPtr(n.SupportsGuardedDelivery),
+		SupportsGuardedResume:     boolPtr(n.SupportsGuardedResume),
 		Capabilities:              caps,
 	}
 }

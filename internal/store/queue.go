@@ -362,52 +362,103 @@ func (s *Store) SetQueuePaused(ctx context.Context, sessionID string, paused boo
 	var ev domain.StreamEvent
 
 	err := s.withWriterTx(ctx, func(q *db.Queries) error {
-		now := s.now()
-		nowStr := formatTime(now)
-		affected, err := q.SetSessionQueuePaused(ctx, db.SetSessionQueuePausedParams{
-			QueuePaused: boolToInt64(paused),
-			UpdatedAt:   nowStr,
-			ID:          sessionID,
+		var txErr error
+		ev, txErr = s.setQueuePausedTx(ctx, q, sessionID, paused)
+		return txErr
+	})
+	return ev, err
+}
+
+// ResumeQueueGuarded unpauses a session queue only when nodeEpoch matches,
+// 1 <= seq <= node_meta.last_seq, the queue is still paused, and no newer
+// session or queue events exist for this session after seq.
+// Invariant: every Stop/RevokeLaunch appends a session event and every other
+// pause or queue mutation appends a queue event in the same write transaction.
+func (s *Store) ResumeQueueGuarded(ctx context.Context, cmd domain.ResumeQueueGuardedCmd) (domain.StreamEvent, error) {
+	if err := cmd.Validate(); err != nil {
+		return domain.StreamEvent{}, err
+	}
+
+	var ev domain.StreamEvent
+	err := s.withWriterTx(ctx, func(q *db.Queries) error {
+		meta, err := q.GetNodeMeta(ctx)
+		if err != nil {
+			return fmt.Errorf("get node meta for guarded resume: %w", err)
+		}
+		if meta.NodeEpoch == "" || cmd.NodeEpoch != meta.NodeEpoch {
+			return fmt.Errorf("%w: stale nodeEpoch %q (current %q); resync required", domain.ErrConflict, cmd.NodeEpoch, meta.NodeEpoch)
+		}
+		queuePausedInt, err := q.GetSessionQueuePaused(ctx, cmd.SessionID)
+		if err != nil {
+			return mapSQLiteErr(err, "guarded resume session lookup")
+		}
+		if cmd.Seq > meta.LastSeq {
+			return fmt.Errorf("%w: cursor seq %d exceeds current node seq %d; resync required", domain.ErrConflict, cmd.Seq, meta.LastSeq)
+		}
+		if queuePausedInt == 0 {
+			return fmt.Errorf("%w: session queue is not paused", domain.ErrConflict)
+		}
+		hasNewer, err := q.HasSessionOrQueueEventsAfter(ctx, db.HasSessionOrQueueEventsAfterParams{
+			SessionID: cmd.SessionID,
+			Seq:       cmd.Seq,
 		})
 		if err != nil {
-			return mapSQLiteErr(err, "set session queue_paused")
+			return fmt.Errorf("check newer session or queue events: %w", err)
 		}
-		if affected == 0 {
-			return fmt.Errorf("set queue paused for %q: %w", sessionID, domain.ErrNotFound)
-		}
-
-		var restored bool
-		if !paused {
-			if _, err := q.ResumePausedQueuedMessages(ctx, db.ResumePausedQueuedMessagesParams{
-				UpdatedAt: nowStr,
-				SessionID: sessionID,
-			}); err != nil {
-				return mapSQLiteErr(err, "resume paused queued messages")
-			}
-			if _, err := q.GetFirstQueuedForDispatch(ctx, sessionID); err == nil {
-				restored, err = restoreSessionFromArchiveTx(ctx, q, sessionID, nowStr)
-				if err != nil {
-					return err
-				}
-			} else if !errors.Is(err, sql.ErrNoRows) {
-				return fmt.Errorf("check runnable queued messages on resume: %w", err)
-			}
+		if hasNewer != 0 {
+			return fmt.Errorf("%w: session or queue state changed after seq %d; resync required", domain.ErrConflict, cmd.Seq)
 		}
 
-		action := domain.QueueActionResumed
-		if paused {
-			action = domain.QueueActionPaused
-		}
-
-		ev, err = s.appendEventTx(ctx, q, sessionID, rootStreamID(sessionID), "", domain.StreamEventKindQueue, domain.QueueEventPayload{
-			Kind:                domain.StreamEventKindQueue,
-			Action:              action,
-			QueuePaused:         paused,
-			RestoredFromArchive: restored,
-		}, now)
+		ev, err = s.setQueuePausedTx(ctx, q, cmd.SessionID, false)
 		return err
 	})
 	return ev, err
+}
+
+func (s *Store) setQueuePausedTx(ctx context.Context, q *db.Queries, sessionID string, paused bool) (domain.StreamEvent, error) {
+	now := s.now()
+	nowStr := formatTime(now)
+	affected, err := q.SetSessionQueuePaused(ctx, db.SetSessionQueuePausedParams{
+		QueuePaused: boolToInt64(paused),
+		UpdatedAt:   nowStr,
+		ID:          sessionID,
+	})
+	if err != nil {
+		return domain.StreamEvent{}, mapSQLiteErr(err, "set session queue_paused")
+	}
+	if affected == 0 {
+		return domain.StreamEvent{}, fmt.Errorf("set queue paused for %q: %w", sessionID, domain.ErrNotFound)
+	}
+
+	var restored bool
+	if !paused {
+		if _, err := q.ResumePausedQueuedMessages(ctx, db.ResumePausedQueuedMessagesParams{
+			UpdatedAt: nowStr,
+			SessionID: sessionID,
+		}); err != nil {
+			return domain.StreamEvent{}, mapSQLiteErr(err, "resume paused queued messages")
+		}
+		if _, err := q.GetFirstQueuedForDispatch(ctx, sessionID); err == nil {
+			restored, err = restoreSessionFromArchiveTx(ctx, q, sessionID, nowStr)
+			if err != nil {
+				return domain.StreamEvent{}, err
+			}
+		} else if !errors.Is(err, sql.ErrNoRows) {
+			return domain.StreamEvent{}, fmt.Errorf("check runnable queued messages on resume: %w", err)
+		}
+	}
+
+	action := domain.QueueActionResumed
+	if paused {
+		action = domain.QueueActionPaused
+	}
+
+	return s.appendEventTx(ctx, q, sessionID, rootStreamID(sessionID), "", domain.StreamEventKindQueue, domain.QueueEventPayload{
+		Kind:                domain.StreamEventKindQueue,
+		Action:              action,
+		QueuePaused:         paused,
+		RestoredFromArchive: restored,
+	}, now)
 }
 
 func (s *Store) ClaimNextQueuedForDispatch(

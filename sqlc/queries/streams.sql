@@ -82,6 +82,17 @@ WHERE session_id = ? AND seq > ?
 ORDER BY seq ASC
 LIMIT ?;
 
+-- name: HasSessionOrQueueEventsAfter :one
+SELECT CAST(
+    CASE WHEN EXISTS (
+        SELECT 1
+        FROM stream_events
+        WHERE session_id = ?
+          AND seq > ?
+          AND kind IN ('session', 'queue')
+    ) THEN 1 ELSE 0 END
+AS INTEGER) AS has_newer;
+
 -- name: GetMessageEventTurnByAttempt :one
 SELECT seq, stream_id, turn_id, payload_json
 FROM stream_events

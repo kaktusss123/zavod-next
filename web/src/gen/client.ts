@@ -31,6 +31,7 @@ export type QueueEventPayload = Schemas["QueueEventPayload"];
 export type SessionEventPayload = Schemas["SessionEventPayload"];
 
 export type NodeCursor = Schemas["NodeCursor"];
+export type ResumeQueueGuardedRequest = Schemas["ResumeQueueGuardedRequest"];
 export type SessionSnapshotState = Schemas["SessionSnapshotState"];
 export type ResyncReason = Schemas["ResyncReason"];
 export type WSClientFrame = Schemas["WSClientFrame"];

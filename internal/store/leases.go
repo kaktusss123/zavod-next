@@ -102,6 +102,8 @@ func (s *Store) RevokeLaunch(ctx context.Context, sessionID string, dialogIDs []
 		if err != nil {
 			return err
 		}
+		// Guarded queue resume relies on every Stop (including repeated Stops while
+		// already paused without a live process) appending a session event in this transaction.
 		ev, err := s.appendSessionUpdateTx(ctx, q, sessionID, now)
 		events = append(events, ev)
 		return err

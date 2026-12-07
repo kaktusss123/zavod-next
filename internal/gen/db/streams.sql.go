@@ -187,6 +187,30 @@ func (q *Queries) GetSubagentStreamStatus(ctx context.Context, arg GetSubagentSt
 	return status, err
 }
 
+const hasSessionOrQueueEventsAfter = `-- name: HasSessionOrQueueEventsAfter :one
+SELECT CAST(
+    CASE WHEN EXISTS (
+        SELECT 1
+        FROM stream_events
+        WHERE session_id = ?
+          AND seq > ?
+          AND kind IN ('session', 'queue')
+    ) THEN 1 ELSE 0 END
+AS INTEGER) AS has_newer
+`
+
+type HasSessionOrQueueEventsAfterParams struct {
+	SessionID string
+	Seq       int64
+}
+
+func (q *Queries) HasSessionOrQueueEventsAfter(ctx context.Context, arg HasSessionOrQueueEventsAfterParams) (int64, error) {
+	row := q.db.QueryRowContext(ctx, hasSessionOrQueueEventsAfter, arg.SessionID, arg.Seq)
+	var has_newer int64
+	err := row.Scan(&has_newer)
+	return has_newer, err
+}
+
 const insertStreamEvent = `-- name: InsertStreamEvent :exec
 INSERT INTO stream_events (
     seq, session_id, stream_id, turn_id, kind, payload_json, created_at

@@ -379,6 +379,7 @@ func (e *Engine) NodeInfo(ctx context.Context) (domain.NodeInfo, error) {
 		NodeEpoch:                 meta.NodeEpoch,
 		SupportsFirstSendRecovery: true,
 		SupportsGuardedDelivery:   true,
+		SupportsGuardedResume:     true,
 		Capabilities:              caps,
 	}, nil
 }

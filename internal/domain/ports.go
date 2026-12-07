@@ -48,6 +48,7 @@ type Store interface {
 	DeleteQueuedMessage(ctx context.Context, sessionID, msgID string) (StreamEvent, error)
 	DeleteQueuedMessageVersion(ctx context.Context, sessionID, msgID string, expectedVersion int64) (StreamEvent, error)
 	SetQueuePaused(ctx context.Context, sessionID string, paused bool) (StreamEvent, error)
+	ResumeQueueGuarded(ctx context.Context, cmd ResumeQueueGuardedCmd) (StreamEvent, error)
 	ClaimNextQueuedForDispatch(ctx context.Context, sessionID string) (*QueuedDispatchLease, error) // 1 tx: check !paused + lock(id,version,text) + attempt(dispatching)
 
 	// Dialogs (1 tx: replay receipt OR insert receipt + attempt + pending -> answering)
@@ -123,6 +124,7 @@ type EngineService interface {
 	DeleteQueuedMessage(ctx context.Context, sessionID, msgID string) error
 	DeleteQueuedMessageVersion(ctx context.Context, sessionID, msgID string, expectedVersion int64) error
 	ResumeQueue(ctx context.Context, sessionID string) error
+	ResumeQueueGuarded(ctx context.Context, cmd ResumeQueueGuardedCmd) error
 	StopSession(ctx context.Context, sessionID string) error
 	RestartSession(ctx context.Context, sessionID string) error
 	RespondDialog(ctx context.Context, cmd RespondDialogCmd) (RespondDialogResult, error)

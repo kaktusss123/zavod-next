@@ -136,6 +136,28 @@ type QueuedDispatchLease struct {
 	MessageEvent *StreamEvent
 }
 
+// ResumeQueueGuardedCmd conditionally unpauses a session input queue only when
+// the owning node's epoch matches and no newer session or queue events exist after Seq.
+type ResumeQueueGuardedCmd struct {
+	SessionID string `json:"sessionId"`
+	NodeEpoch string `json:"nodeEpoch"`
+	Seq       int64  `json:"seq"`
+}
+
+// Validate enforces structural invariants for ResumeQueueGuardedCmd across HTTP, peer, engine, and store.
+func (cmd ResumeQueueGuardedCmd) Validate() error {
+	if strings.TrimSpace(cmd.SessionID) == "" {
+		return fmt.Errorf("%w: sessionId is required", ErrBadRequest)
+	}
+	if cmd.NodeEpoch == "" || strings.TrimSpace(cmd.NodeEpoch) != cmd.NodeEpoch {
+		return fmt.Errorf("%w: nodeEpoch is required", ErrBadRequest)
+	}
+	if cmd.Seq < 1 {
+		return fmt.Errorf("%w: seq must be >= 1", ErrBadRequest)
+	}
+	return nil
+}
+
 // RuntimeFinalization contains changes owned by a single retiring driver generation.
 type RuntimeFinalization struct {
 	SessionID       string

@@ -457,6 +457,44 @@ paths:
         '503':
           $ref: '#/components/responses/NodeOffline'
 
+  /api/nodes/{nodeId}/sessions/{id}/queue/resume-guarded:
+    post:
+      operationId: resumeQueueGuarded
+      summary: Unpause the session input queue only when the session cursor is still current
+      description: |
+        Conditionally unpauses the session input queue and triggers dispatch using the session subscription cursor (`nodeEpoch`, `seq`) already applied by the caller.
+        Succeeds only when `nodeEpoch` matches the owning node's current epoch, `1 <= seq <= last_seq`, the session queue is still paused, no newer `session` or `queue` events exist for this session after `seq`, and the live session process does not require a restart.
+        Returns `400 Bad Request` when `nodeEpoch` or `seq` is missing/invalid or when the target peer node does not advertise `supportsGuardedResume`.
+        Returns `409 Conflict` when the cursor is stale, the queue is not paused, or the live session process requires a restart (`details.reason = "restart_required"`), without mutating session, queue, archive, or event state.
+      parameters:
+        - $ref: '#/components/parameters/NodeId'
+        - $ref: '#/components/parameters/SessionId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ResumeQueueGuardedRequest'
+      responses:
+        '200':
+          description: Queue resumed
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AckResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '502':
+          $ref: '#/components/responses/PeerOutcomeUncertain'
+        '503':
+          $ref: '#/components/responses/NodeOffline'
+
   /api/nodes/{nodeId}/sessions/{id}/stop:
     post:
       operationId: stopSession
@@ -1128,6 +1166,9 @@ components:
         supportsGuardedDelivery:
           type: boolean
           description: Explicit confirmation from the owning node that it supports guarded delivery operations (versioned queued message edit/delete and turn-guarded steer, including atomic queued-message promotion). Omission or false indicates an older node that does not guarantee these operations.
+        supportsGuardedResume:
+          type: boolean
+          description: Explicit confirmation from the owning node that it supports guarded queue resume (`POST /api/nodes/{nodeId}/sessions/{id}/queue/resume-guarded`). Omission or false indicates an older node that does not guarantee this operation.
         capabilities:
           type: array
           items:
@@ -1657,6 +1698,21 @@ components:
       properties:
         text:
           type: string
+
+    ResumeQueueGuardedRequest:
+      type: object
+      description: Session subscription cursor required to conditionally unpause the session input queue.
+      required: [nodeEpoch, seq]
+      properties:
+        nodeEpoch:
+          type: string
+          minLength: 1
+          description: Current `nodeEpoch` of the owning node from the applied session subscription.
+        seq:
+          type: integer
+          format: int64
+          minimum: 1
+          description: Last applied event sequence number (`seq >= 1`) from the session subscription.
 
     RespondDialogRequest:
       type: object

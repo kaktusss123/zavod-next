@@ -143,6 +143,10 @@ func (pc *peerConn) supportsFirstSendRecovery() bool {
 	return pc.nodeInfoSnapshot().SupportsFirstSendRecovery
 }
 
+func (pc *peerConn) supportsGuardedResume() bool {
+	return pc.nodeInfoSnapshot().SupportsGuardedResume
+}
+
 func (pc *peerConn) registerPendingRPC(reqID string, ch chan rpcResult) bool {
 	pc.mu.Lock()
 	defer pc.mu.Unlock()

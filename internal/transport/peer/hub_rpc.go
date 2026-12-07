@@ -232,6 +232,20 @@ func (h *Hub) ResumeQueue(ctx context.Context, nodeID, sessionID string) error {
 	return h.callRPC(ctx, nodeID, MethodResumeQueue, sessionIDReq{SessionID: sessionID}, nil)
 }
 
+func (h *Hub) ResumeQueueGuarded(ctx context.Context, nodeID string, cmd domain.ResumeQueueGuardedCmd) error {
+	if err := cmd.Validate(); err != nil {
+		return err
+	}
+	pc, ok := h.getPeer(nodeID)
+	if !ok {
+		return domain.ErrNodeOffline
+	}
+	if !pc.supportsGuardedResume() {
+		return fmt.Errorf("%w: peer %q does not support guarded queue resume", domain.ErrUnsupportedCapability, nodeID)
+	}
+	return h.callRPCOnPeer(ctx, pc, MethodResumeQueueGuarded, cmd, nil, nil)
+}
+
 func (h *Hub) StopSession(ctx context.Context, nodeID, sessionID string) error {
 	return h.callRPC(ctx, nodeID, MethodStopSession, sessionIDReq{SessionID: sessionID}, nil)
 }

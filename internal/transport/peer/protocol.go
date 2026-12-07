@@ -51,6 +51,7 @@ const (
 	MethodDeleteQueuedMessage        = "delete_queued_message"
 	MethodDeleteQueuedMessageVersion = "delete_queued_message_version"
 	MethodResumeQueue                = "resume_queue"
+	MethodResumeQueueGuarded         = "resume_queue_guarded"
 	MethodStopSession                = "stop_session"
 	MethodRestartSession             = "restart_session"
 	MethodRespondDialog              = "respond_dialog"

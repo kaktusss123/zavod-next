@@ -97,6 +97,9 @@ func (*stubStore) DeleteQueuedMessageVersion(context.Context, string, string, in
 func (*stubStore) SetQueuePaused(context.Context, string, bool) (domain.StreamEvent, error) {
 	return domain.StreamEvent{}, nil
 }
+func (*stubStore) ResumeQueueGuarded(context.Context, domain.ResumeQueueGuardedCmd) (domain.StreamEvent, error) {
+	return domain.StreamEvent{}, nil
+}
 func (*stubStore) ClaimNextQueuedForDispatch(context.Context, string) (*domain.QueuedDispatchLease, error) {
 	return nil, nil
 }
@@ -204,7 +207,10 @@ func (*stubEngine) DeleteQueuedMessage(context.Context, string, string) error { 
 func (*stubEngine) DeleteQueuedMessageVersion(context.Context, string, string, int64) error {
 	return nil
 }
-func (*stubEngine) ResumeQueue(context.Context, string) error    { return nil }
+func (*stubEngine) ResumeQueue(context.Context, string) error { return nil }
+func (*stubEngine) ResumeQueueGuarded(context.Context, domain.ResumeQueueGuardedCmd) error {
+	return nil
+}
 func (*stubEngine) RestartSession(context.Context, string) error { return nil }
 func (*stubEngine) StopSession(context.Context, string) error    { return nil }
 func (*stubEngine) RespondDialog(context.Context, domain.RespondDialogCmd) (domain.RespondDialogResult, error) {

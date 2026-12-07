@@ -298,6 +298,16 @@ func (s *localResponder) dispatchRPC(ctx context.Context, method string, raw jso
 		}
 		return nil, eng.ResumeQueue(ctx, req.SessionID)
 
+	case MethodResumeQueueGuarded:
+		var cmd domain.ResumeQueueGuardedCmd
+		if err := json.Unmarshal(raw, &cmd); err != nil {
+			return nil, fmt.Errorf("%w: %w", domain.ErrBadRequest, err)
+		}
+		if err := cmd.Validate(); err != nil {
+			return nil, err
+		}
+		return nil, eng.ResumeQueueGuarded(ctx, cmd)
+
 	case MethodStopSession:
 		var req sessionIDReq
 		if err := json.Unmarshal(raw, &req); err != nil {

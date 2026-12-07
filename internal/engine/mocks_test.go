@@ -868,6 +868,37 @@ func (s *mockStore) SetQueuePaused(ctx context.Context, sessionID string, paused
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return s.setQueuePausedLocked(sessionID, paused)
+}
+
+func (s *mockStore) ResumeQueueGuarded(_ context.Context, cmd domain.ResumeQueueGuardedCmd) (domain.StreamEvent, error) {
+	if err := cmd.Validate(); err != nil {
+		return domain.StreamEvent{}, err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.meta.NodeEpoch == "" || cmd.NodeEpoch != s.meta.NodeEpoch {
+		return domain.StreamEvent{}, domain.ErrConflict
+	}
+	sess, ok := s.sessions[cmd.SessionID]
+	if !ok {
+		return domain.StreamEvent{}, domain.ErrNotFound
+	}
+	if cmd.Seq > s.seq {
+		return domain.StreamEvent{}, domain.ErrConflict
+	}
+	if !sess.QueuePaused {
+		return domain.StreamEvent{}, domain.ErrConflict
+	}
+	for _, ev := range s.events[cmd.SessionID] {
+		if ev.Seq > cmd.Seq && (ev.Kind == domain.StreamEventKindSession || ev.Kind == domain.StreamEventKindQueue) {
+			return domain.StreamEvent{}, domain.ErrConflict
+		}
+	}
+	return s.setQueuePausedLocked(cmd.SessionID, false)
+}
+
+func (s *mockStore) setQueuePausedLocked(sessionID string, paused bool) (domain.StreamEvent, error) {
 	sess, ok := s.sessions[sessionID]
 	if !ok {
 		return domain.StreamEvent{}, domain.ErrNotFound

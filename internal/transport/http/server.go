@@ -27,6 +27,7 @@ type PeerRouter interface {
 	DeleteQueuedMessage(ctx context.Context, nodeID, sessionID, msgID string) error
 	DeleteQueuedMessageVersion(ctx context.Context, nodeID, sessionID, msgID string, expectedVersion int64) error
 	ResumeQueue(ctx context.Context, nodeID, sessionID string) error
+	ResumeQueueGuarded(ctx context.Context, nodeID string, cmd domain.ResumeQueueGuardedCmd) error
 	StopSession(ctx context.Context, nodeID, sessionID string) error
 	RestartSession(ctx context.Context, nodeID, sessionID string) error
 	RespondDialog(ctx context.Context, nodeID string, cmd domain.RespondDialogCmd) (domain.RespondDialogResult, error)
