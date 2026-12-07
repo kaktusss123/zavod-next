@@ -48,7 +48,7 @@ func (s *driverSink) OnStreamUpsert(ctx context.Context, stream domain.Stream) e
 	}
 	if event != nil {
 		s.trackSubagentStream(stream)
-		s.engine.publishSessionAndShell(ctx, *event, nil)
+		s.engine.publishSessionAndShell(*event)
 	}
 	return nil
 }
@@ -114,7 +114,7 @@ func (s *driverSink) OnEvent(ctx context.Context, event domain.NewStreamEvent) e
 		}
 	}
 	if !publishedShell && shellSyncSeq > 0 {
-		s.engine.publishShellUpsert(ctx, s.sessionID, shellSyncSeq, nil)
+		s.engine.publishShellUpsert(s.sessionID, shellSyncSeq)
 	}
 	return nil
 }
@@ -147,12 +147,7 @@ func (s *driverSink) recordClosingTurn(ctx context.Context, event domain.NewStre
 	s.rt.mu.Lock()
 	s.rt.closingTurnID = ""
 	s.rt.mu.Unlock()
-	for _, ev := range events {
-		s.engine.broker.PublishSessionEvent(ev)
-	}
-	if len(events) > 0 {
-		s.engine.publishShellUpsert(ctx, s.sessionID, events[len(events)-1].Seq, nil)
-	}
+	s.engine.publishSessionAndShell(events...)
 	return nil
 }
 
@@ -199,7 +194,7 @@ func (s *driverSink) pauseQueueBeforeTerminalLocked(ctx context.Context, turnID 
 	s.rt.mu.Lock()
 	s.rt.queuePaused = true
 	s.rt.mu.Unlock()
-	s.engine.publishSessionAndShell(ctx, pauseEv, nil)
+	s.engine.publishSessionAndShell(pauseEv)
 	return nil
 }
 
@@ -289,7 +284,7 @@ func (s *driverSink) OnDialogOpen(ctx context.Context, dialog domain.Dialog) err
 	}
 	s.rt.mu.Unlock()
 
-	s.engine.publishSessionAndShell(ctx, ev, nil)
+	s.engine.publishSessionAndShell(ev)
 
 	if shouldWait {
 		_, _, _ = s.engine.updateSessionRuntimeLocked(ctx, s.sessionID, domain.SessionStatusWaitingInput)
@@ -330,7 +325,7 @@ func (s *driverSink) OnDialogCancel(ctx context.Context, requestID string) error
 	}
 	s.rt.mu.Unlock()
 
-	s.engine.publishSessionAndShell(ctx, ev, nil)
+	s.engine.publishSessionAndShell(ev)
 
 	if shouldUpdate {
 		_, _, _ = s.engine.updateSessionRuntimeLocked(ctx, s.sessionID, nextStatus)
@@ -466,22 +461,6 @@ func (e *Engine) finalizeRuntimeLocked(ctx context.Context, req domain.RuntimeFi
 		e.cfg.Logger.Error("finalize driver runtime", "sessionId", req.SessionID, "err", err)
 		return err
 	}
-	publishedShell := false
-	var lastSeq int64
-	for _, event := range events {
-		if event.Seq > lastSeq {
-			lastSeq = event.Seq
-		}
-		switch event.Kind {
-		case domain.StreamEventKindTurn, domain.StreamEventKindStream:
-			e.broker.PublishSessionEvent(event)
-		default:
-			e.publishSessionAndShell(ctx, event, nil)
-			publishedShell = true
-		}
-	}
-	if !publishedShell && lastSeq > 0 {
-		e.publishShellUpsert(ctx, req.SessionID, lastSeq, nil)
-	}
+	e.publishSessionAndShell(events...)
 	return nil
 }

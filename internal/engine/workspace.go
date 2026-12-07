@@ -21,8 +21,7 @@ func (e *Engine) AttachProject(ctx context.Context, sessionID, rawPath string) (
 		return domain.ProjectRef{}, fmt.Errorf("%w: workspace inspector not configured", domain.ErrBadRequest)
 	}
 
-	sess, err := e.store.GetSession(ctx, sessionID)
-	if err != nil {
+	if _, err := e.store.GetSession(ctx, sessionID); err != nil {
 		return domain.ProjectRef{}, err
 	}
 	ref, err := e.workspace.CanonicalizeProject(rawPath)
@@ -38,7 +37,7 @@ func (e *Engine) AttachProject(ctx context.Context, sessionID, rawPath string) (
 	}
 	restartRequired := e.markSandboxRestartIfLive(sessionID)
 	ev = enrichSandboxRestartEvent(ev, restartRequired)
-	e.publishSessionAndShell(ctx, ev, &sess)
+	e.publishSessionAndShell(ev)
 	e.commitPublishMu.Unlock()
 
 	e.syncAgentManifest(sessionID)
@@ -50,8 +49,7 @@ func (e *Engine) DetachProject(ctx context.Context, sessionID, projectName strin
 		return fmt.Errorf("%w: sessionId and projectName are required", domain.ErrBadRequest)
 	}
 
-	sess, err := e.store.GetSession(ctx, sessionID)
-	if err != nil {
+	if _, err := e.store.GetSession(ctx, sessionID); err != nil {
 		return err
 	}
 
@@ -63,7 +61,7 @@ func (e *Engine) DetachProject(ctx context.Context, sessionID, projectName strin
 	}
 	restartRequired := e.markSandboxRestartIfLive(sessionID)
 	ev = enrichSandboxRestartEvent(ev, restartRequired)
-	e.publishSessionAndShell(ctx, ev, &sess)
+	e.publishSessionAndShell(ev)
 	e.commitPublishMu.Unlock()
 
 	e.syncAgentManifest(sessionID)

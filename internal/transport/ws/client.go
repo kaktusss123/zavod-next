@@ -145,6 +145,22 @@ func (c *client) shutdown(code websocket.StatusCode, reason string) {
 	_ = c.conn.Close(code, reason)
 }
 
+func (c *client) closeForReconnect(subCtx context.Context, reason string) {
+	select {
+	case <-c.bpCh:
+		return
+	default:
+	}
+	c.mu.Lock()
+	if c.closing || subCtx.Err() != nil || c.ctx.Err() != nil {
+		c.mu.Unlock()
+		return
+	}
+	c.closing = true
+	c.mu.Unlock()
+	c.shutdown(websocket.StatusGoingAway, reason)
+}
+
 func (c *client) readLoop() {
 	for {
 		_, raw, err := c.conn.Read(c.ctx)

@@ -275,9 +275,7 @@ func (e *Engine) submitQueuedInput(ctx context.Context, cmd domain.SubmitInputCm
 	}
 	if ev != nil {
 		res.Seq = ev.Seq
-		finCtx, cancelFin := newFinalizationContext()
-		e.publishSessionAndShell(finCtx, *ev, nil)
-		cancelFin()
+		e.publishSessionAndShell(*ev)
 	}
 	e.commitPublishMu.Unlock()
 	finishIntake()
@@ -356,9 +354,7 @@ func (e *Engine) submitDirectSend(ctx context.Context, cmd domain.SubmitInputCmd
 	rt.recordedTurnID = turnID
 	rt.mu.Unlock()
 	if lease.Event != nil {
-		pubCtx, cancelPub := newFinalizationContext()
-		e.publishSessionAndShell(pubCtx, *lease.Event, nil)
-		cancelPub()
+		e.publishSessionAndShell(*lease.Event)
 	}
 	e.commitPublishMu.Unlock()
 	finishIntake()
@@ -409,15 +405,9 @@ func (e *Engine) submitDirectSend(ctx context.Context, cmd domain.SubmitInputCmd
 		e.commitPublishMu.Unlock()
 		return domain.SubmitInputResult{}, err
 	}
-	for _, ev := range finEvents {
-		e.publishSessionAndShell(finCtx, ev, nil)
-	}
+	seq := e.publishSessionAndShell(finEvents...)
 	e.commitPublishMu.Unlock()
 
-	var seq int64
-	if len(finEvents) > 0 {
-		seq = finEvents[len(finEvents)-1].Seq
-	}
 	return domain.SubmitInputResult{
 		CommandID:         cmd.CommandID,
 		Mode:              domain.InputModeSend,

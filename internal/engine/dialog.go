@@ -39,9 +39,7 @@ func (e *Engine) RespondDialog(ctx context.Context, cmd domain.RespondDialogCmd)
 		return decodeDialogReplay(cmd.CommandID, cmd.RequestID, lease), nil
 	}
 	if lease.Event != nil {
-		pubCtx, cancelPub := newFinalizationContext()
-		e.publishSessionAndShell(pubCtx, *lease.Event, nil)
-		cancelPub()
+		e.publishSessionAndShell(*lease.Event)
 	}
 	rt := e.getOrCreateRuntime(cmd.SessionID)
 	rt.mu.Lock()
@@ -66,7 +64,7 @@ func (e *Engine) RespondDialog(ctx context.Context, cmd domain.RespondDialogCmd)
 			e.commitPublishMu.Unlock()
 			return domain.RespondDialogResult{}, finErr
 		}
-		e.publishSessionAndShell(finCtx, finEv, nil)
+		e.publishSessionAndShell(finEv)
 		e.commitPublishMu.Unlock()
 		return domain.RespondDialogResult{
 			CommandID:         cmd.CommandID,
@@ -115,7 +113,7 @@ func (e *Engine) RespondDialog(ctx context.Context, cmd domain.RespondDialogCmd)
 	}
 	rt.mu.Unlock()
 
-	e.publishSessionAndShell(finCtx, finEv, nil)
+	e.publishSessionAndShell(finEv)
 	if resumeRunning {
 		_, _, _ = e.updateSessionRuntimeLocked(finCtx, cmd.SessionID, domain.SessionStatusRunning)
 	}

@@ -237,11 +237,10 @@ func (e *Engine) launchDriverSession(ctx context.Context, rt *sessionRuntime, se
 		err = domain.ErrLaunchSuperseded
 	} else if nativeID != "" && nativeID != freshSess.NativeSessionID {
 		// Commit the native ID before any turn can write to the new process.
-		var updated domain.Session
 		var event domain.StreamEvent
-		updated, event, err = e.store.RecordOpenedNativeSession(ctx, sess.ID, status, nativeID)
+		_, event, err = e.store.RecordOpenedNativeSession(ctx, sess.ID, status, nativeID)
 		if err == nil {
-			e.publishSessionAndShell(ctx, event, &updated)
+			e.publishSessionAndShell(event)
 		}
 	}
 	if err == nil {
@@ -412,18 +411,16 @@ func (e *Engine) retireSessionProcess(ctx context.Context, sessionID string, res
 	}
 	rt.mu.Unlock()
 
-	finCtx, cancelFin := newFinalizationContext()
-	for _, ev := range events {
-		e.publishSessionAndShell(finCtx, ev, nil)
-	}
+	e.publishSessionAndShell(events...)
 	if finalizeStatus != "" {
+		finCtx, cancelFin := newFinalizationContext()
 		if curSess, gErr := e.store.GetSession(finCtx, sessionID); gErr == nil && curSess.Status != finalizeStatus {
-			if updated, finEv, uErr := e.store.UpdateSessionRuntime(finCtx, sessionID, finalizeStatus, nil); uErr == nil {
-				e.publishSessionAndShell(finCtx, finEv, &updated)
+			if _, finEv, uErr := e.store.UpdateSessionRuntime(finCtx, sessionID, finalizeStatus, nil); uErr == nil {
+				e.publishSessionAndShell(finEv)
 			}
 		}
+		cancelFin()
 	}
-	cancelFin()
 	if ds != nil {
 		e.wg.Add(1)
 		go func() {

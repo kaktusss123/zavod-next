@@ -103,12 +103,17 @@ func (c *client) runLocalShellSub(ctx context.Context) {
 func (c *client) forwardLocalShell(ctx context.Context) (needsResync bool) {
 	sub, err := c.h.engine.SubscribeShell(ctx)
 	if err != nil {
+		c.closeForReconnect(ctx, "local shell subscribe failed")
 		return false
 	}
 	defer sub.Close()
 
 	raw, err := encodeShellSnapshot(sub.Snapshot())
-	if err != nil || !c.enqueueSubscription(ctx, raw, nil) {
+	if err != nil {
+		c.closeForReconnect(ctx, "local shell snapshot encode failed")
+		return false
+	}
+	if !c.enqueueSubscription(ctx, raw, nil) {
 		return false
 	}
 
@@ -122,7 +127,8 @@ func (c *client) forwardLocalShell(ctx context.Context) (needsResync bool) {
 			}
 			raw, err := encodeShellDelta(delta)
 			if err != nil {
-				continue
+				c.closeForReconnect(ctx, "local shell delta encode failed")
+				return false
 			}
 			if !c.enqueueSubscription(ctx, raw, nil) {
 				return false

@@ -456,39 +456,65 @@ func newFinalizationContext() (context.Context, context.CancelFunc) {
 	return context.WithTimeout(context.Background(), finalizationTimeout)
 }
 
+func newShellPublishContext() (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.Background(), shellPublishTimeout)
+}
+
 func (e *Engine) updateSessionRuntimeLocked(
 	ctx context.Context,
 	sessionID string,
 	status domain.SessionStatus,
-
 ) (domain.Session, domain.StreamEvent, error) {
 	updated, ev, err := e.store.UpdateSessionRuntime(ctx, sessionID, status, nil)
 	if err != nil {
 		return domain.Session{}, domain.StreamEvent{}, err
 	}
-	e.publishSessionAndShell(ctx, ev, &updated)
+	e.publishSessionAndShell(ev)
 	return updated, ev, nil
 }
 
-// publishSessionAndShell broadcasts a committed StreamEvent to session subscribers and
-// a matching ShellDelta to shell subscribers strictly AFTER the Store transaction committed.
-func (e *Engine) publishSessionAndShell(ctx context.Context, ev domain.StreamEvent, sessHint *domain.Session) {
-	if ev.SessionID != "" {
+// publishSessionAndShell broadcasts a single-session committed event batch in order
+// to session subscribers, emits one full ShellDelta at the final event's seq, and
+// returns that seq. Must be called strictly AFTER the Store transaction committed.
+func (e *Engine) publishSessionAndShell(events ...domain.StreamEvent) int64 {
+	var last domain.StreamEvent
+	for _, ev := range events {
+		if ev.SessionID == "" {
+			continue
+		}
 		e.broker.PublishSessionEvent(ev)
+		last = ev
 	}
-	e.publishShellUpsert(ctx, ev.SessionID, ev.Seq, sessHint)
+	if last.SessionID != "" {
+		e.publishShellUpsert(last.SessionID, last.Seq)
+	}
+	return last.Seq
 }
 
-func (e *Engine) publishShellUpsert(ctx context.Context, sessionID string, seq int64, sessHint *domain.Session) {
+func (e *Engine) publishShellUpsert(sessionID string, seq int64) {
 	if sessionID == "" {
 		return
 	}
-	meta, err := e.nodeMeta(ctx)
-	if err != nil {
+	// Checked under EventBroker.mu strictly after commit, so active and activating
+	// subscriptions are included. Any subscription registered later calls
+	// prepareShellSub before starting its ListShellSnapshot transaction and therefore
+	// observes this committed write directly.
+	if !e.broker.HasShellSubscribers() {
 		return
 	}
-	summary, ok := e.buildSessionSummary(ctx, meta.NodeID, sessionID, sessHint)
-	if !ok {
+	ctx, cancel := newShellPublishContext()
+	defer cancel()
+
+	meta, err := e.nodeMeta(ctx)
+	if err != nil {
+		e.cfg.Logger.Warn("load node metadata for shell publish; forcing shell resync", "sessionId", sessionID, "seq", seq, "err", err)
+		e.broker.InvalidateShell()
+		return
+	}
+	summary, err := e.store.GetShellSession(ctx, meta.NodeID, sessionID)
+	if err != nil {
+		e.cfg.Logger.Warn("load shell summary after commit; forcing shell resync", "sessionId", sessionID, "seq", seq, "err", err)
+		e.broker.InvalidateShell()
 		return
 	}
 	e.broker.PublishShell(domain.ShellDelta{
@@ -499,35 +525,27 @@ func (e *Engine) publishShellUpsert(ctx context.Context, sessionID string, seq i
 	})
 }
 
-func (e *Engine) buildSessionSummary(ctx context.Context, nodeID, sessionID string, sessHint *domain.Session) (domain.SessionSummary, bool) {
-	if summary, err := e.store.GetShellSession(ctx, nodeID, sessionID); err == nil {
-		return summary, true
-	} else if errors.Is(err, domain.ErrNotFound) {
-		return domain.SessionSummary{}, false
+func (e *Engine) publishShellRemoval(sessionID string, seq int64) {
+	if sessionID == "" {
+		return
 	}
-
-	var sess domain.Session
-	if s, err := e.store.GetSession(ctx, sessionID); err == nil {
-		sess = s
-	} else if sessHint != nil && sessHint.ID == sessionID && sessHint.DeletedAt == nil {
-		if errors.Is(err, domain.ErrNotFound) {
-			return domain.SessionSummary{}, false
-		}
-		sess = *sessHint
-	} else {
-		return domain.SessionSummary{}, false
+	// Same post-commit EventBroker.mu guarantee as publishShellUpsert.
+	if !e.broker.HasShellSubscribers() {
+		return
 	}
+	ctx, cancel := newShellPublishContext()
+	defer cancel()
 
-	return domain.SessionSummary{
-		ID:           sess.ID,
-		NodeID:       nodeID,
-		Title:        sess.Title,
-		Harness:      sess.Harness,
-		Status:       sess.Status,
-		QueuePaused:  sess.QueuePaused,
-		HasUncertain: sess.HasUncertain,
-		ArchivedAt:   sess.ArchivedAt,
-		CreatedAt:    sess.CreatedAt,
-		UpdatedAt:    sess.UpdatedAt,
-	}, true
+	meta, err := e.nodeMeta(ctx)
+	if err != nil {
+		e.cfg.Logger.Warn("load node metadata for shell removal; forcing shell resync", "sessionId", sessionID, "seq", seq, "err", err)
+		e.broker.InvalidateShell()
+		return
+	}
+	e.broker.PublishShell(domain.ShellDelta{
+		NodeID:     meta.NodeID,
+		NodeEpoch:  meta.NodeEpoch,
+		Seq:        seq,
+		RemovedIDs: []string{sessionID},
+	})
 }

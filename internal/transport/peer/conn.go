@@ -372,6 +372,7 @@ func (pc *peerConn) handleIncoming(env Envelope) {
 	case FrameShellSnapshot:
 		var snap domain.ShellSnapshot
 		if err := json.Unmarshal(env.Payload, &snap); err != nil {
+			pc.closeWithReason(websocket.StatusProtocolError, "invalid shell snapshot", true)
 			return
 		}
 		snap = normalizeShellSnapshot(pc.peerID, snap)
@@ -385,6 +386,7 @@ func (pc *peerConn) handleIncoming(env Envelope) {
 	case FrameShellDelta:
 		var delta domain.ShellDelta
 		if err := json.Unmarshal(env.Payload, &delta); err != nil {
+			pc.closeWithReason(websocket.StatusProtocolError, "invalid shell delta", true)
 			return
 		}
 		delta = normalizeShellDelta(pc.peerID, delta)

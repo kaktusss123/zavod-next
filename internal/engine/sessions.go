@@ -96,9 +96,7 @@ func (e *Engine) CreateSession(ctx context.Context, cmd domain.CreateSessionCmd)
 		rt.mu.Unlock()
 
 		if res.Event != nil {
-			finCtx, cancelFin := newFinalizationContext()
-			e.publishSessionAndShell(finCtx, *res.Event, &res.Session)
-			cancelFin()
+			e.publishSessionAndShell(*res.Event)
 		}
 	}
 	e.commitPublishMu.Unlock()
@@ -180,7 +178,7 @@ func (e *Engine) PatchSession(ctx context.Context, cmd domain.PatchSessionCmd) (
 		return domain.Session{}, err
 	}
 	sess.SandboxRestartRequired = e.isSandboxRestartRequired(cmd.SessionID)
-	e.publishSessionAndShell(ctx, ev, &sess)
+	e.publishSessionAndShell(ev)
 	return sess, nil
 }
 
@@ -269,16 +267,7 @@ func (e *Engine) DeleteSession(ctx context.Context, sessionID string) error {
 
 	if res.Deleted {
 		e.broker.CloseSessionSubscribers(sessionID)
-		finCtx, cancelFin := newFinalizationContext()
-		if meta, mErr := e.nodeMeta(finCtx); mErr == nil {
-			e.broker.PublishShell(domain.ShellDelta{
-				NodeID:     meta.NodeID,
-				NodeEpoch:  meta.NodeEpoch,
-				Seq:        res.Seq,
-				RemovedIDs: []string{sessionID},
-			})
-		}
-		cancelFin()
+		e.publishShellRemoval(sessionID, res.Seq)
 	}
 	if ds != nil {
 		e.wg.Add(1)

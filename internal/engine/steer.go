@@ -223,15 +223,9 @@ func (e *Engine) executeSteerDelivery(ctx context.Context, p steerDeliveryParams
 		e.commitPublishMu.Unlock()
 		return domain.SubmitInputResult{}, err
 	}
-	for _, ev := range finEvents {
-		e.publishSessionAndShell(finCtx, ev, nil)
-	}
+	seq := e.publishSessionAndShell(finEvents...)
 	e.commitPublishMu.Unlock()
 
-	var seq int64
-	if len(finEvents) > 0 {
-		seq = finEvents[len(finEvents)-1].Seq
-	}
 	return domain.SubmitInputResult{
 		CommandID:         p.commandID,
 		Mode:              domain.InputModeSteer,
@@ -244,14 +238,12 @@ func (e *Engine) executeSteerDelivery(ctx context.Context, p steerDeliveryParams
 }
 
 func (e *Engine) publishDirectInputLeaseEvents(lease domain.DirectInputLease) {
-	if lease.QueueEvent == nil && lease.Event == nil {
-		return
+	var events []domain.StreamEvent
+	if lease.QueueEvent != nil {
+		events = append(events, *lease.QueueEvent)
 	}
-	pubCtx, cancelPub := newFinalizationContext()
-	defer cancelPub()
-	for _, ev := range []*domain.StreamEvent{lease.QueueEvent, lease.Event} {
-		if ev != nil {
-			e.publishSessionAndShell(pubCtx, *ev, nil)
-		}
+	if lease.Event != nil {
+		events = append(events, *lease.Event)
 	}
+	e.publishSessionAndShell(events...)
 }

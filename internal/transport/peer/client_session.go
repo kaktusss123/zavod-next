@@ -416,55 +416,72 @@ func (s *localResponder) startShellSub(parentCtx context.Context, wg *sync.WaitG
 	}()
 }
 
+const peerShellResyncDelay = 100 * time.Millisecond
+
 func (s *localResponder) runShellSub(subCtx context.Context, entry *clientSubEntry) {
 	defer func() {
-		entry.cancel()
 		s.subMu.Lock()
+		lostLive := !s.stopped && s.shellSub == entry && subCtx.Err() == nil
 		if s.shellSub == entry {
 			s.shellSub = nil
 		}
 		s.subMu.Unlock()
+		entry.cancel()
+		if lostLive && s.closeNowFn != nil {
+			s.closeNowFn()
+		}
 	}()
 
+	for subCtx.Err() == nil && s.forwardShellSub(subCtx) {
+		if subCtx.Err() != nil {
+			return
+		}
+		// Limit the retry rate if the broker overflows again while rebuilding the feed.
+		timer := time.NewTimer(peerShellResyncDelay)
+		select {
+		case <-subCtx.Done():
+			timer.Stop()
+			return
+		case <-timer.C:
+		}
+	}
+}
+
+func (s *localResponder) forwardShellSub(subCtx context.Context) (needsResync bool) {
 	sub, err := s.engine.SubscribeShell(subCtx)
 	if err != nil {
-		return
+		return false
 	}
 	defer sub.Close()
 
 	snapPayload, err := marshalPayload(sub.Snapshot())
 	if err != nil {
-		return
+		return false
 	}
 	if err := s.writeEnvelope(subCtx, Envelope{
 		Type:    FrameShellSnapshot,
 		Payload: snapPayload,
 	}); err != nil {
-		return
+		return false
 	}
 
 	for {
 		select {
 		case <-subCtx.Done():
-			return
+			return false
 		case delta, ok := <-sub.Events():
 			if !ok {
-				if subCtx.Err() == nil && s.closeNowFn != nil {
-					// The broker may have dropped shell deltas for this subscription.
-					// Reconnect so the remote hub gets a fresh snapshot and reissues its feeds.
-					s.closeNowFn()
-				}
-				return
+				return sub.NeedsResync()
 			}
 			raw, err := marshalPayload(delta)
 			if err != nil {
-				continue
+				return false
 			}
 			if err := s.writeEnvelope(subCtx, Envelope{
 				Type:    FrameShellDelta,
 				Payload: raw,
 			}); err != nil {
-				return
+				return false
 			}
 		}
 	}

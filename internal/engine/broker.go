@@ -41,15 +41,15 @@ func NewEventBroker(shellBuf, sessionBuf int) *EventBroker {
 }
 
 type shellSubscription struct {
-	id         uint64
-	broker     *EventBroker
-	snap       domain.ShellSnapshot
-	events     chan domain.ShellDelta
-	ready      bool
-	closed     bool
-	overflowed bool
-	lastSeq    int64
-	pending    []domain.ShellDelta
+	id             uint64
+	broker         *EventBroker
+	snap           domain.ShellSnapshot
+	events         chan domain.ShellDelta
+	ready          bool
+	closed         bool
+	resyncRequired bool
+	lastSeq        int64
+	pending        []domain.ShellDelta
 }
 
 func (s *shellSubscription) Snapshot() domain.ShellSnapshot {
@@ -63,7 +63,7 @@ func (s *shellSubscription) Events() <-chan domain.ShellDelta {
 func (s *shellSubscription) NeedsResync() bool {
 	s.broker.mu.Lock()
 	defer s.broker.mu.Unlock()
-	return s.overflowed && !s.broker.brokerClosed
+	return s.resyncRequired && !s.broker.brokerClosed
 }
 
 func (s *shellSubscription) Close() {
@@ -140,10 +140,6 @@ func (b *EventBroker) activateShellSub(sub *shellSubscription, snap domain.Shell
 	}
 	sub.ready = true
 
-	if sub.overflowed {
-		b.closeShellSubLocked(sub)
-		return
-	}
 	pending := sub.pending
 	sub.pending = nil
 	sort.SliceStable(pending, func(i, j int) bool {
@@ -159,8 +155,7 @@ func (b *EventBroker) activateShellSub(sub *shellSubscription, snap domain.Shell
 				sub.lastSeq = delta.Seq
 			}
 		default:
-			sub.overflowed = true
-			b.closeShellSubLocked(sub)
+			b.resyncShellSubLocked(sub)
 			return
 		}
 	}
@@ -183,6 +178,14 @@ func (b *EventBroker) closeShellSubLocked(sub *shellSubscription) {
 	sub.pending = nil
 	delete(b.shellSubs, sub.id)
 	close(sub.events)
+}
+
+func (b *EventBroker) resyncShellSubLocked(sub *shellSubscription) {
+	if sub.closed {
+		return
+	}
+	sub.resyncRequired = true
+	b.closeShellSubLocked(sub)
 }
 
 func (b *EventBroker) prepareSessionSub(sessionID string, cancelHistory context.CancelCauseFunc) *sessionSubscription {
@@ -305,6 +308,14 @@ func (b *EventBroker) triggerBackpressureLocked(sub *sessionSubscription) {
 	b.closeSessionSubLocked(sub)
 }
 
+// HasShellSubscribers reports whether any active or activating shell subscription
+// is currently registered.
+func (b *EventBroker) HasShellSubscribers() bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return len(b.shellSubs) > 0
+}
+
 // PublishShell broadcasts a committed shell delta without ever blocking on slow subscribers.
 func (b *EventBroker) PublishShell(delta domain.ShellDelta) {
 	b.mu.Lock()
@@ -316,7 +327,7 @@ func (b *EventBroker) PublishShell(delta domain.ShellDelta) {
 		}
 		if !sub.ready {
 			if len(sub.pending) >= b.shellBuf {
-				sub.overflowed = true
+				b.resyncShellSubLocked(sub)
 			} else {
 				sub.pending = append(sub.pending, delta)
 			}
@@ -331,9 +342,19 @@ func (b *EventBroker) PublishShell(delta domain.ShellDelta) {
 				sub.lastSeq = delta.Seq
 			}
 		default:
-			sub.overflowed = true
-			b.closeShellSubLocked(sub)
+			b.resyncShellSubLocked(sub)
 		}
+	}
+}
+
+// InvalidateShell forces all active and activating shell subscribers to resync
+// when a committed shell update cannot be materialized or broadcast.
+func (b *EventBroker) InvalidateShell() {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+
+	for _, sub := range b.shellSubs {
+		b.resyncShellSubLocked(sub)
 	}
 }
 

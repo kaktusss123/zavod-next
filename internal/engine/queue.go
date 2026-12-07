@@ -56,7 +56,7 @@ func (e *Engine) updateQueuedMessage(ctx context.Context, sessionID, msgID strin
 		e.commitPublishMu.Unlock()
 		return domain.QueuedMessage{}, err
 	}
-	e.publishSessionAndShell(ctx, ev, nil)
+	e.publishSessionAndShell(ev)
 	e.commitPublishMu.Unlock()
 
 	if previous.State == domain.QueuedMessageStateOversized && msg.State == domain.QueuedMessageStateQueued {
@@ -95,7 +95,7 @@ func (e *Engine) deleteQueuedMessage(ctx context.Context, sessionID, msgID strin
 	if err != nil {
 		return err
 	}
-	e.publishSessionAndShell(ctx, ev, nil)
+	e.publishSessionAndShell(ev)
 	return nil
 }
 
@@ -145,7 +145,7 @@ func (e *Engine) resumeQueue(ctx context.Context, sessionID string, guarded *dom
 	}
 	rt.mu.Unlock()
 
-	e.publishSessionAndShell(ctx, ev, nil)
+	e.publishSessionAndShell(ev)
 	e.commitPublishMu.Unlock()
 
 	e.triggerQueueDispatch(sessionID)
@@ -343,18 +343,14 @@ func (e *Engine) claimQueuedForDispatch(
 	rt.recordedTurnID = turnID
 	rt.mu.Unlock()
 
-	pubCtx, cancelPub := newFinalizationContext()
-	defer cancelPub()
 	if lease.MessageEvent != nil {
 		if lease.MessageEvent.Seq < lease.Event.Seq {
-			e.publishSessionAndShell(pubCtx, *lease.MessageEvent, nil)
-			e.publishSessionAndShell(pubCtx, lease.Event, nil)
+			e.publishSessionAndShell(*lease.MessageEvent, lease.Event)
 		} else {
-			e.publishSessionAndShell(pubCtx, lease.Event, nil)
-			e.publishSessionAndShell(pubCtx, *lease.MessageEvent, nil)
+			e.publishSessionAndShell(lease.Event, *lease.MessageEvent)
 		}
 	} else {
-		e.publishSessionAndShell(pubCtx, lease.Event, nil)
+		e.publishSessionAndShell(lease.Event)
 	}
 	return lease, stopGen, turnID
 }
@@ -380,7 +376,5 @@ func (e *Engine) finishAndPublishQueuedDelivery(
 		rt.queuePending = true
 		rt.mu.Unlock()
 	}
-	for _, ev := range finEvents {
-		e.publishSessionAndShell(ctx, ev, nil)
-	}
+	e.publishSessionAndShell(finEvents...)
 }

@@ -38,6 +38,10 @@ type mockStore struct {
 	onClearRuntimeLease         func(sessionID string, launchID int64)
 	onClaimQueued               func(ctx context.Context, sessionID string)
 	onSetQueuePaused            func(ctx context.Context, sessionID string, paused bool) error
+	onDeleteQueued              func(sessionID, msgID string)
+	onGetShellSession           func(ctx context.Context, nodeID, sessionID string) error
+	onListShellSnapshot         func(ctx context.Context)
+	nodeMetaErr                 error
 }
 
 func newMockStore(nodeID, epoch string) *mockStore {
@@ -96,6 +100,9 @@ func (s *mockStore) appendEventLocked(sessionID, streamID, turnID string, kind d
 func (s *mockStore) NodeMeta(context.Context) (domain.NodeMeta, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.nodeMetaErr != nil {
+		return domain.NodeMeta{}, s.nodeMetaErr
+	}
 	return s.meta, nil
 }
 
@@ -197,9 +204,9 @@ func (s *mockStore) hasUncertainLocked(sessionID string) bool {
 	return false
 }
 
-func (s *mockStore) ListShellSnapshot(context.Context) (domain.ShellSnapshot, error) {
+func (s *mockStore) ListShellSnapshot(ctx context.Context) (domain.ShellSnapshot, error) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
+	hook := s.onListShellSnapshot
 	items := make([]domain.SessionSummary, 0, len(s.sessions))
 	for _, sess := range s.sessions {
 		if sess.DeletedAt == nil {
@@ -207,10 +214,23 @@ func (s *mockStore) ListShellSnapshot(context.Context) (domain.ShellSnapshot, er
 		}
 	}
 	sort.Slice(items, func(i, j int) bool { return items[i].ID < items[j].ID })
-	return domain.ShellSnapshot{NodeID: s.meta.NodeID, NodeEpoch: s.meta.NodeEpoch, Seq: s.seq, Items: items}, nil
+	snap := domain.ShellSnapshot{NodeID: s.meta.NodeID, NodeEpoch: s.meta.NodeEpoch, Seq: s.seq, Items: items}
+	s.mu.Unlock()
+	if hook != nil {
+		hook(ctx)
+	}
+	return snap, nil
 }
 
-func (s *mockStore) GetShellSession(_ context.Context, nodeID, sessionID string) (domain.SessionSummary, error) {
+func (s *mockStore) GetShellSession(ctx context.Context, nodeID, sessionID string) (domain.SessionSummary, error) {
+	s.mu.Lock()
+	hook := s.onGetShellSession
+	s.mu.Unlock()
+	if hook != nil {
+		if err := hook(ctx, nodeID, sessionID); err != nil {
+			return domain.SessionSummary{}, err
+		}
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	sess, ok := s.sessions[sessionID]
@@ -851,6 +871,10 @@ func (s *mockStore) deleteQueuedMessage(_ context.Context, sessionID, msgID stri
 				Kind: domain.StreamEventKindQueue, Action: domain.QueueActionDeleted,
 				QueuePaused: s.sessions[sessionID].QueuePaused, MessageID: msgID,
 			})
+			hook := s.onDeleteQueued
+			if hook != nil {
+				hook(sessionID, msgID)
+			}
 			return ev, nil
 		}
 	}
