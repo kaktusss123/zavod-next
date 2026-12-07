@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/kaktusss123/zavod-next/internal/domain"
+	"github.com/kaktusss123/zavod-next/internal/driver/codex"
 )
 
 const fakeCodexStartSecret = "fake-secret-codex-start-7b2c"
@@ -23,22 +24,39 @@ type deliveryHarness struct {
 	releasePath string
 }
 
-func startDeliveryHarness(t *testing.T, scenario string) deliveryHarness {
+func startDeliverySession(
+	t *testing.T,
+	scenario string,
+	sink domain.DriverEventSink,
+	rec *recordingSink,
+	lateTimeout time.Duration,
+) deliveryHarness {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	t.Cleanup(cancel)
 
 	dir := t.TempDir()
 	logPath := filepath.Join(dir, "stdin.log")
 	markerPath := filepath.Join(dir, "received.marker")
 	releasePath := filepath.Join(dir, "release.go")
-	sink := newRecordingSink()
 
-	sess, err := deliveryFakeDriver(scenario, map[string]string{
-		"ZAVOD_CODEX_LOG_FILE":     logPath,
-		"ZAVOD_CODEX_MARKER_FILE":  markerPath,
-		"ZAVOD_CODEX_RELEASE_FILE": releasePath,
-	}, 0).Start(ctx, domain.LaunchSpec{
+	drv := codex.New(codex.Config{
+		BinaryPath: os.Args[0],
+		BaseArgs:   []string{"-test.run=^TestHelperCodexDeliveryProcess$"},
+		ExtraEnv: map[string]string{
+			"ZAVOD_CODEX_DELIVERY_SCENARIO": scenario,
+			"ZAVOD_CODEX_LOG_FILE":          logPath,
+			"ZAVOD_CODEX_MARKER_FILE":       markerPath,
+			"ZAVOD_CODEX_RELEASE_FILE":      releasePath,
+		},
+		CloseGrace:          100 * time.Millisecond,
+		InitTimeout:         5 * time.Second,
+		InterruptTimeout:    250 * time.Millisecond,
+		LateResponseTimeout: lateTimeout,
+		Models:              codex.DefaultModels(),
+	})
+
+	sess, err := drv.Start(ctx, domain.LaunchSpec{
 		SessionID:       "s-" + scenario,
 		LaunchAttemptID: 1,
 		WorkspaceDir:    dir,
@@ -51,11 +69,17 @@ func startDeliveryHarness(t *testing.T, scenario string) deliveryHarness {
 	return deliveryHarness{
 		ctx:         ctx,
 		sess:        sess,
-		sink:        sink,
+		sink:        rec,
 		logPath:     logPath,
 		markerPath:  markerPath,
 		releasePath: releasePath,
 	}
+}
+
+func startDeliveryHarness(t *testing.T, scenario string) deliveryHarness {
+	t.Helper()
+	sink := newRecordingSink()
+	return startDeliverySession(t, scenario, sink, sink, 0)
 }
 
 func (h deliveryHarness) release(t *testing.T) {
@@ -63,6 +87,35 @@ func (h deliveryHarness) release(t *testing.T) {
 	if err := os.WriteFile(h.releasePath, []byte("go"), 0o600); err != nil {
 		t.Fatalf("write release: %v", err)
 	}
+}
+
+func (h deliveryHarness) startTurn(t *testing.T, turnID string) {
+	t.Helper()
+	if out := h.sess.SendInput(h.ctx, domain.TurnInput{TurnID: turnID, Text: "start"}, domain.DeliveryGuard{}); out.State != domain.DeliveryStateDelivered {
+		t.Fatalf("SendInput(%s): %+v", turnID, out)
+	}
+}
+
+func (h deliveryHarness) deliver(ctx context.Context, isSteer bool, turnID, text, attemptID string) domain.DeliveryOutcome {
+	input := domain.TurnInput{TurnID: turnID, Text: text}
+	guard := domain.DeliveryGuard{DeliveryAttemptID: attemptID}
+	if isSteer {
+		return h.sess.Steer(ctx, input, guard)
+	}
+	return h.sess.SendInput(ctx, input, guard)
+}
+
+func (h deliveryHarness) waitSingleEvidence(
+	t *testing.T,
+	attemptID, turnID string,
+	want domain.DeliveryEvidence,
+	wantCode, forbiddenText string,
+) {
+	t.Helper()
+	waitUntil(t, 2*time.Second, func() bool {
+		return len(evidenceForAttempt(t, h.sink, attemptID)) > 0
+	})
+	assertSingleEvidence(t, evidenceForAttempt(t, h.sink, attemptID), turnID, want, wantCode, forbiddenText)
 }
 
 func (h deliveryHarness) runCanceledCall(
@@ -171,41 +224,29 @@ func TestCodexSynchronousRPCRejectionEmitsRejectedEvidence(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			h := startDeliveryHarness(t, tc.scenario)
 			if tc.isSteer {
-				if out := h.sess.SendInput(h.ctx, domain.TurnInput{TurnID: tc.turnID, Text: "start"}, domain.DeliveryGuard{}); out.State != domain.DeliveryStateDelivered {
-					t.Fatalf("SendInput: %+v", out)
-				}
+				h.startTurn(t, tc.turnID)
 			}
 
-			input := domain.TurnInput{TurnID: tc.turnID, Text: "payload"}
-			guard := domain.DeliveryGuard{DeliveryAttemptID: tc.attemptID}
-			var out domain.DeliveryOutcome
-			if tc.isSteer {
-				out = h.sess.Steer(h.ctx, input, guard)
-			} else {
-				out = h.sess.SendInput(h.ctx, input, guard)
-			}
+			out := h.deliver(h.ctx, tc.isSteer, tc.turnID, "payload", tc.attemptID)
 			if out.State != domain.DeliveryStateNotSent || out.ErrorCode != "rpc_error_-32602" {
 				t.Fatalf("expected NotSent rpc_error_-32602, got %+v", out)
 			}
-
-			waitUntil(t, 2*time.Second, func() bool {
-				return len(evidenceForAttempt(t, h.sink, tc.attemptID)) > 0
-			})
-			assertSingleEvidence(t, evidenceForAttempt(t, h.sink, tc.attemptID), tc.turnID, domain.DeliveryEvidenceRejected, "rpc_error_-32602", tc.forbiddenText)
+			h.waitSingleEvidence(t, tc.attemptID, tc.turnID, domain.DeliveryEvidenceRejected, "rpc_error_-32602", tc.forbiddenText)
 		})
 	}
 }
 
 func TestCodexLateRPCResponseAfterCallerCancel(t *testing.T) {
 	cases := []struct {
-		name          string
-		scenario      string
-		method        string
-		isSteer       bool
-		waitClosed    bool
-		wantEvidence  domain.DeliveryEvidence
-		wantErrorCode string
-		forbiddenText string
+		name           string
+		scenario       string
+		method         string
+		isSteer        bool
+		waitClosed     bool
+		wantEvidence   domain.DeliveryEvidence
+		wantErrorCode  string
+		wantTurnFailed bool
+		forbiddenText  string
 	}{
 		{
 			name:          "SteerLateRejectAfterTurnClosed",
@@ -226,12 +267,13 @@ func TestCodexLateRPCResponseAfterCallerCancel(t *testing.T) {
 			wantEvidence: domain.DeliveryEvidenceAcknowledged,
 		},
 		{
-			name:          "StartLateReject",
-			scenario:      "late_turn_start_reject",
-			method:        "turn/start",
-			wantEvidence:  domain.DeliveryEvidenceRejected,
-			wantErrorCode: "rpc_error_-32602",
-			forbiddenText: fakeCodexStartSecret,
+			name:           "StartLateReject",
+			scenario:       "late_turn_start_reject",
+			method:         "turn/start",
+			wantEvidence:   domain.DeliveryEvidenceRejected,
+			wantErrorCode:  "rpc_error_-32602",
+			wantTurnFailed: true,
+			forbiddenText:  fakeCodexStartSecret,
 		},
 		{
 			name:         "StartLateAckAfterTurnClosed",
@@ -249,9 +291,7 @@ func TestCodexLateRPCResponseAfterCallerCancel(t *testing.T) {
 			const turnID = "local-turn-1"
 			const attemptID = "att-late-1"
 			if tc.isSteer {
-				if out := h.sess.SendInput(h.ctx, domain.TurnInput{TurnID: turnID, Text: "start"}, domain.DeliveryGuard{}); out.State != domain.DeliveryStateDelivered {
-					t.Fatalf("SendInput: %+v", out)
-				}
+				h.startTurn(t, turnID)
 			}
 
 			var beforeCancel func()
@@ -259,22 +299,14 @@ func TestCodexLateRPCResponseAfterCallerCancel(t *testing.T) {
 				beforeCancel = func() { waitForTurnStatus(t, h.sink, turnID, domain.TurnStatusCompleted) }
 			}
 			out := h.runCanceledCall(t, beforeCancel, func(callCtx context.Context) domain.DeliveryOutcome {
-				input := domain.TurnInput{TurnID: turnID, Text: "payload"}
-				guard := domain.DeliveryGuard{DeliveryAttemptID: attemptID}
-				if tc.isSteer {
-					return h.sess.Steer(callCtx, input, guard)
-				}
-				return h.sess.SendInput(callCtx, input, guard)
+				return h.deliver(callCtx, tc.isSteer, turnID, "payload", attemptID)
 			})
 			if out.State != domain.DeliveryStateUncertain || out.ErrorCode != "context_canceled" {
 				t.Fatalf("expected Uncertain context_canceled after full write, got %+v", out)
 			}
 
 			h.release(t)
-			waitUntil(t, 2*time.Second, func() bool {
-				return len(evidenceForAttempt(t, h.sink, attemptID)) > 0
-			})
-			assertSingleEvidence(t, evidenceForAttempt(t, h.sink, attemptID), turnID, tc.wantEvidence, tc.wantErrorCode, tc.forbiddenText)
+			h.waitSingleEvidence(t, attemptID, turnID, tc.wantEvidence, tc.wantErrorCode, tc.forbiddenText)
 
 			raw, err := os.ReadFile(h.logPath)
 			if err != nil {
@@ -283,40 +315,23 @@ func TestCodexLateRPCResponseAfterCallerCancel(t *testing.T) {
 			if count := strings.Count(string(raw), `"method":"`+tc.method+`"`); count != 1 {
 				t.Fatalf("expected exactly 1 %s request without retransmission, got %d", tc.method, count)
 			}
+
+			if tc.wantTurnFailed {
+				failedEv := waitForTurnStatus(t, h.sink, turnID, domain.TurnStatusFailed)
+				if strings.Contains(string(failedEv.PayloadJSON), tc.forbiddenText) {
+					t.Fatalf("late turn/start failure event leaked raw RPC error: %s", failedEv.PayloadJSON)
+				}
+				var payload domain.TurnEventPayload
+				if err := json.Unmarshal(failedEv.PayloadJSON, &payload); err != nil {
+					t.Fatalf("unmarshal failed turn payload: %v", err)
+				}
+				if payload.ErrorCode != tc.wantErrorCode || payload.ErrorMessage != "Codex rejected turn/start" {
+					t.Fatalf("unexpected failed turn payload: %+v", payload)
+				}
+				// Unstarted turn was released, so a subsequent turn must start cleanly.
+				h.startTurn(t, "local-next-2")
+			}
 		})
-	}
-}
-
-func TestCodexLateStartRejectionReleasesUnstartedTurnAndEmitsFailed(t *testing.T) {
-	h := startDeliveryHarness(t, "late_turn_start_reject")
-
-	out := h.runCanceledCall(t, nil, func(callCtx context.Context) domain.DeliveryOutcome {
-		return h.sess.SendInput(callCtx, domain.TurnInput{TurnID: "local-fail-1", Text: "first"}, domain.DeliveryGuard{
-			DeliveryAttemptID: "att-fail-1",
-		})
-	})
-	if out.State != domain.DeliveryStateUncertain {
-		t.Fatalf("expected Uncertain after cancel, got %+v", out)
-	}
-	h.release(t)
-
-	failedEv := waitForTurnStatus(t, h.sink, "local-fail-1", domain.TurnStatusFailed)
-	if strings.Contains(string(failedEv.PayloadJSON), fakeCodexStartSecret) {
-		t.Fatalf("late turn/start failure event leaked raw RPC error: %s", failedEv.PayloadJSON)
-	}
-	var payload domain.TurnEventPayload
-	if err := json.Unmarshal(failedEv.PayloadJSON, &payload); err != nil {
-		t.Fatalf("unmarshal failed turn payload: %v", err)
-	}
-	if payload.ErrorCode != "rpc_error_-32602" || payload.ErrorMessage != "Codex rejected turn/start" {
-		t.Fatalf("unexpected failed turn payload: %+v", payload)
-	}
-
-	assertSingleEvidence(t, evidenceForAttempt(t, h.sink, "att-fail-1"), "local-fail-1", domain.DeliveryEvidenceRejected, "rpc_error_-32602", fakeCodexStartSecret)
-
-	// Unstarted turn was released, so a subsequent turn must start cleanly.
-	if out := h.sess.SendInput(h.ctx, domain.TurnInput{TurnID: "local-next-2", Text: "second"}, domain.DeliveryGuard{}); out.State != domain.DeliveryStateDelivered {
-		t.Fatalf("expected next SendInput Delivered after late rejection release, got %+v", out)
 	}
 }
 
@@ -367,20 +382,13 @@ func TestCodexLateMismatchedTurnIDsRemainUncertain(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			h := startDeliveryHarness(t, tc.scenario)
 			if tc.isSteer {
-				if out := h.sess.SendInput(h.ctx, domain.TurnInput{TurnID: "local-1", Text: "start"}, domain.DeliveryGuard{}); out.State != domain.DeliveryStateDelivered {
-					t.Fatalf("SendInput: %+v", out)
-				}
+				h.startTurn(t, "local-1")
 			}
 
 			out := h.runCanceledCall(t, func() {
 				waitForTurnStatus(t, h.sink, "local-1", domain.TurnStatusCompleted)
 			}, func(callCtx context.Context) domain.DeliveryOutcome {
-				input := domain.TurnInput{TurnID: "local-1", Text: "payload"}
-				guard := domain.DeliveryGuard{DeliveryAttemptID: tc.attemptID}
-				if tc.isSteer {
-					return h.sess.Steer(callCtx, input, guard)
-				}
-				return h.sess.SendInput(callCtx, input, guard)
+				return h.deliver(callCtx, tc.isSteer, "local-1", "payload", tc.attemptID)
 			})
 			if out.State != domain.DeliveryStateUncertain {
 				t.Fatalf("expected Uncertain after cancel, got %+v", out)
@@ -388,9 +396,7 @@ func TestCodexLateMismatchedTurnIDsRemainUncertain(t *testing.T) {
 			h.release(t)
 
 			// Start a second turn to drain stdout past the mismatched late response and verify it is unaffected.
-			if out := h.sess.SendInput(h.ctx, domain.TurnInput{TurnID: "local-2", Text: "second"}, domain.DeliveryGuard{}); out.State != domain.DeliveryStateDelivered {
-				t.Fatalf("second SendInput: %+v", out)
-			}
+			h.startTurn(t, "local-2")
 			if got := evidenceForAttempt(t, h.sink, tc.attemptID); len(got) != 0 {
 				t.Fatalf("mismatched late ID must not emit evidence, got %+v", got)
 			}
@@ -435,10 +441,7 @@ func TestCodexLateStartResponseAfterNextTurn(t *testing.T) {
 			}
 
 			if tc.wantAck {
-				waitUntil(t, 2*time.Second, func() bool {
-					return len(evidenceForAttempt(t, h.sink, "att-old-1")) > 0
-				})
-				assertSingleEvidence(t, evidenceForAttempt(t, h.sink, "att-old-1"), "local-1", domain.DeliveryEvidenceAcknowledged, "", "")
+				h.waitSingleEvidence(t, "att-old-1", "local-1", domain.DeliveryEvidenceAcknowledged, "", "")
 				return
 			}
 			if got := evidenceForAttempt(t, h.sink, "att-old-1"); len(got) != 0 {
@@ -473,9 +476,6 @@ func TestCodexTurnStartWithoutLocalIDCorrelatesNativeTurn(t *testing.T) {
 			t.Fatalf("expected Uncertain after cancel, got %+v", out)
 		}
 		h.release(t)
-		waitUntil(t, 2*time.Second, func() bool {
-			return len(evidenceForAttempt(t, h.sink, "att-no-local-late")) > 0
-		})
-		assertSingleEvidence(t, evidenceForAttempt(t, h.sink, "att-no-local-late"), "native-turn-1", domain.DeliveryEvidenceAcknowledged, "", "")
+		h.waitSingleEvidence(t, "att-no-local-late", "native-turn-1", domain.DeliveryEvidenceAcknowledged, "", "")
 	})
 }

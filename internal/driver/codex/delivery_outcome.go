@@ -78,10 +78,10 @@ func (s *Session) trackDeliveryOutcomeLocked() deliveryTracker {
 
 func (s *Session) resolveStartCall(target startCallTarget, res transport.CallResult, late bool) domain.DeliveryOutcome {
 	if res.Err != nil {
+		outcome := classifyCallFailure(res)
 		if !res.Written || res.RPCError == nil {
-			return classifyCallFailure(res)
+			return outcome
 		}
-		code := fmt.Sprintf("rpc_error_%d", res.RPCError.Code)
 		released, ok := s.releaseStartRejection(target.binding)
 		if !ok {
 			// A started turn contradicts an RPC rejection.
@@ -91,15 +91,11 @@ func (s *Session) resolveStartCall(target startCallTarget, res transport.CallRes
 				Err:       res.Err,
 			}
 		}
-		s.emitDeliveryEvidence(context.Background(), target.binding.localTurnID, target.attemptID, domain.DeliveryEvidenceRejected, code)
+		s.emitDeliveryEvidence(context.Background(), target.binding.localTurnID, target.attemptID, domain.DeliveryEvidenceRejected, outcome.ErrorCode)
 		if late && released && target.binding.localTurnID != "" {
-			s.emitRootTurnFailed(target.binding.localTurnID, code)
+			s.emitRootTurnFailed(target.binding.localTurnID, outcome.ErrorCode)
 		}
-		return domain.DeliveryOutcome{
-			State:     domain.DeliveryStateNotSent,
-			ErrorCode: code,
-			Err:       res.Err,
-		}
+		return outcome
 	}
 
 	var resp turnStartResponse
@@ -169,16 +165,11 @@ func (s *Session) bindStartResponse(binding *turnBinding, nativeTurnID string) (
 
 func (s *Session) resolveSteerCall(target steerCallTarget, res transport.CallResult) domain.DeliveryOutcome {
 	if res.Err != nil {
+		outcome := classifyCallFailure(res)
 		if res.Written && res.RPCError != nil {
-			code := fmt.Sprintf("rpc_error_%d", res.RPCError.Code)
-			s.emitDeliveryEvidence(context.Background(), target.canonicalTurnID, target.attemptID, domain.DeliveryEvidenceRejected, code)
-			return domain.DeliveryOutcome{
-				State:     domain.DeliveryStateNotSent,
-				ErrorCode: code,
-				Err:       res.Err,
-			}
+			s.emitDeliveryEvidence(context.Background(), target.canonicalTurnID, target.attemptID, domain.DeliveryEvidenceRejected, outcome.ErrorCode)
 		}
-		return classifyCallFailure(res)
+		return outcome
 	}
 
 	var resp struct {
