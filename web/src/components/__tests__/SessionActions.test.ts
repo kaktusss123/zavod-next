@@ -4,6 +4,7 @@ import App from "../../App.svelte";
 import { ApiError } from "../../lib/api.js";
 import { getSessionWriteDisabledReason } from "../../lib/writeAccess.js";
 import { LayoutStore } from "../../stores/layout.svelte.js";
+import { installReadingGeometryMock } from "./readingGeometryMock.js";
 import {
   activateSession,
   createTestStores,
@@ -256,8 +257,22 @@ describe("Session rename, disabled touch tooltips, and write availability reason
       }),
     ).toBe("Unavailable while reconnecting to the server");
 
+    const geometry = installReadingGeometryMock();
     const stores = createTestStores();
     activateSession(stores, [], { status: "running", queuePaused: true });
+    stores.session.queue = [
+      {
+        id: "q-resync-1",
+        sessionId: "sess-1",
+        position: 1,
+        intakeCommandId: "cmd-q-resync-1",
+        version: 1,
+        text: "Queued during resync",
+        state: "paused",
+        createdAt: "2026-12-06T00:00:01Z",
+        updatedAt: "2026-12-06T00:00:01Z",
+      },
+    ];
     stores.session.resyncing = true;
     const layout = new LayoutStore({ viewportWidth: 1365, storage: null });
 
@@ -308,9 +323,10 @@ describe("Session rename, disabled touch tooltips, and write availability reason
       addBtn.click();
       await flushAll();
 
-      const resumeBtn = Array.from(
-        host.querySelectorAll<HTMLButtonElement>("button"),
-      ).find((b) => b.textContent?.includes("Resume queue"))!;
+      const resumeBtn = host.querySelector<HTMLButtonElement>(
+        '[data-testid="queue-resume-btn"]',
+      )!;
+      expect(resumeBtn).not.toBeNull();
       const resumeDesc = document.getElementById(
         resumeBtn.getAttribute("aria-describedby")!,
       );
@@ -339,6 +355,7 @@ describe("Session rename, disabled touch tooltips, and write availability reason
       expect(textarea.placeholder).toContain("Unavailable while node is offline");
     } finally {
       unmount(component);
+      geometry.restore();
     }
   });
 });

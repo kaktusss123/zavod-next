@@ -17,7 +17,20 @@
     type ReadingStreamAddress,
   } from "../../stores/readingState.svelte.js";
   import VirtualList from "../ui/VirtualList.svelte";
+  import FeedQueueSection, {
+    type FeedQueueRowEntry,
+    type FeedQueueView,
+  } from "./FeedQueueSection.svelte";
   import TurnCard from "./TurnCard.svelte";
+
+  type FeedRow =
+    | {
+        readonly kind: "turn";
+        readonly id: string;
+        readonly turn: XRayTurn;
+        readonly turnIndex: number;
+      }
+    | FeedQueueRowEntry;
 
   interface Props {
     nodeId?: string | null;
@@ -31,6 +44,7 @@
     events: readonly StreamEvent[];
     streams: readonly Stream[];
     sessionStatus?: Session["status"];
+    queueFeed?: FeedQueueView | null;
     nested?: boolean;
     reserveScrollbarGutter?: boolean;
     onInspectSubagent?: (streamId: string) => void;
@@ -49,6 +63,7 @@
     events,
     streams,
     sessionStatus,
+    queueFeed = null,
     nested = false,
     reserveScrollbarGutter = false,
     onInspectSubagent,
@@ -66,12 +81,14 @@
 
   let turns = $derived<XRayTurn[]>(
     projectedTurns ??
-      projectStreamTurns(events, streamId, {
-        ...(sessionId ? { sessionId } : {}),
-      }),
+      (streamId
+        ? projectStreamTurns(events, streamId, {
+            ...(sessionId ? { sessionId } : {}),
+          })
+        : []),
   );
   let streamKey = $derived<string | null>(
-    nodeId && sessionId
+    nodeId && sessionId && streamId
       ? makeReadingStreamKey({ nodeId, sessionId, streamId })
       : null,
   );
@@ -91,8 +108,30 @@
     return saved ? saved.followBottom : true;
   });
 
+  const feedRows = $derived.by<FeedRow[]>(() => {
+    const rows: FeedRow[] = turns.map((turn, turnIndex) => ({
+      kind: "turn",
+      id: turn.id,
+      turn,
+      turnIndex,
+    }));
+    if (!nested && queueFeed) {
+      rows.push(...queueFeed.rows);
+    }
+    return rows;
+  });
+
   function isTurnActive(turn: XRayTurn, index: number): boolean {
     return isTurnActiveInFeed(turn, index === turns.length - 1, sessionStatus);
+  }
+
+  function estimateRowSize(index: number): number {
+    const row = feedRows[index];
+    if (!row || row.kind === "turn") return 140;
+    if (row.kind === "queue_header") return 34;
+    if (row.kind === "queue_resume") return 56;
+    if (row.kind === "queue_notices") return 120;
+    return 60;
   }
 
   // Keep restoration controller in sync with feed data, loading state, and DOM handles.
@@ -182,7 +221,7 @@
   });
 </script>
 
-{#if turns.length === 0}
+{#if feedRows.length === 0}
   <div class="zavod-column-track py-8">
     <div class="zavod-column-shell text-center text-xs text-text-muted">
       В этом потоке пока нет событий.
@@ -230,8 +269,8 @@
     <div class="min-h-0 flex-1">
       <VirtualList
         bind:this={virtualList}
-        items={turns}
-        estimateSize={() => 140}
+        items={feedRows}
+        estimateSize={estimateRowSize}
         getItemKey={(item) => item.id}
         overscan={5}
         followBottom={true}
@@ -245,18 +284,22 @@
           : ''}"
         contentClass="zavod-column-shell"
       >
-        {#snippet row(turn, index)}
-          <div class="border-b border-border-subtle/60">
-            <TurnCard
-              {turn}
-              {streams}
-              allEvents={events}
-              isActiveTurn={isTurnActive(turn, index)}
-              {readingState}
-              {streamAddress}
-              {onInspectSubagent}
-            />
-          </div>
+        {#snippet row(entry)}
+          {#if entry.kind === "turn"}
+            <div class="border-b border-border-subtle/60">
+              <TurnCard
+                turn={entry.turn}
+                {streams}
+                allEvents={events}
+                isActiveTurn={isTurnActive(entry.turn, entry.turnIndex)}
+                {readingState}
+                {streamAddress}
+                {onInspectSubagent}
+              />
+            </div>
+          {:else if queueFeed}
+            <FeedQueueSection row={entry} feed={queueFeed} />
+          {/if}
         {/snippet}
       </VirtualList>
     </div>

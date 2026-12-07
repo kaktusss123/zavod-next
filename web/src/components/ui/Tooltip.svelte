@@ -51,7 +51,11 @@
   } | null = null;
   let effectiveDisabled = $derived(disabled || !text.trim());
   let accessibleDescription = $derived(
-    [text.trim(), detail?.trim(), shortcut ? `Shortcut: ${shortcut}` : ""]
+    [
+      text.trim().replace(/\.+$/, ""),
+      detail?.trim().replace(/\.+$/, ""),
+      shortcut ? `Сочетание: ${shortcut}` : "",
+    ]
       .filter(Boolean)
       .join(". "),
   );

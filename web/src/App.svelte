@@ -1,8 +1,11 @@
 <script lang="ts">
-  import { onDestroy, onMount, tick } from "svelte";
+  import { onDestroy, onMount, tick, untrack } from "svelte";
   import Composer from "./components/feed/Composer.svelte";
   import DialogsPanel from "./components/feed/DialogsPanel.svelte";
-  import QueuePanel from "./components/feed/QueuePanel.svelte";
+  import type {
+    FeedQueueRowEntry,
+    FeedQueueView,
+  } from "./components/feed/FeedQueueSection.svelte";
   import StatusBanners from "./components/feed/StatusBanners.svelte";
   import StreamFeed from "./components/feed/StreamFeed.svelte";
   import FileViewerModal from "./components/inspector/FileViewerModal.svelte";
@@ -18,6 +21,7 @@
   import AppHeader from "./components/ui/AppHeader.svelte";
   import Button from "./components/ui/Button.svelte";
   import SidePanel from "./components/ui/SidePanel.svelte";
+  import { supportsGuardedDelivery } from "./lib/api.js";
   import {
     hasConfirmedNodeCatalog,
     pickInitialDraftNodeId,
@@ -28,9 +32,14 @@
     isUsableFocusTarget,
     restoreFocusWithoutTooltip,
   } from "./lib/focus.js";
-  import { computeSidebarSignals } from "./lib/sessionList.js";
+  import {
+    canOfferProcessRestart,
+    deduplicateVisibleQueue,
+  } from "./lib/queuePresentation.js";
+  import { computeSidebarSignals, sessionAddressKey } from "./lib/sessionList.js";
   import { SessionNavigationController } from "./lib/sessionNavigation.js";
   import { ShellFocusController } from "./lib/shellFocus.js";
+  import { resolveSteerAvailability } from "./lib/steerTarget.js";
   import { getSessionWriteDisabledReason } from "./lib/writeAccess.js";
   import { projectStreamTurns } from "./lib/xray.js";
   import { createAppStores, type AppStores } from "./stores/app.svelte.js";
@@ -74,6 +83,7 @@
     null,
   );
   let autoReconciledCommandId = "";
+  let lastReconciledQueueSnapshot = { key: "", rev: 0 };
   let leftOpenBtn = $state<HTMLButtonElement | null>(null);
   let leftCollapseBtn = $state<HTMLButtonElement | null>(null);
   let leftCreateBtn = $state<HTMLButtonElement | null>(null);
@@ -354,6 +364,151 @@
       : [],
   );
   const hasHistory = $derived(rootTurns.length > 0);
+  const feedQueue = $derived.by<FeedQueueView | null>(() => {
+    const nodeId = app.session.activeNodeId;
+    const session = app.session.session;
+    if (!isSessionRoute || !nodeId || !session) return null;
+
+    const sessionId = session.id;
+    const addressKey = sessionAddressKey(nodeId, sessionId);
+    const queueState = app.queue.getState(nodeId, sessionId);
+    const promotes = app.queue.promote.getPromotes(nodeId, sessionId);
+    const visibleQueue = deduplicateVisibleQueue(app.session.queue, rootTurns);
+    const visibleIds: Record<string, true> = Object.create(null);
+    for (const item of visibleQueue) {
+      visibleIds[item.message.id] = true;
+    }
+    const orphanedEdits = Object.values(queueState.edits).filter(
+      (edit) => !(edit.msgId in visibleIds),
+    );
+
+    const canWrite = effectiveSessionWriteDisabledReason === null;
+    const supportsGuarded = supportsGuardedDelivery(activeNode);
+    const steerAvailability =
+      visibleQueue.length > 0
+        ? resolveSteerAvailability({
+            session,
+            streams: app.session.streams,
+            events: app.session.events,
+            node: activeNode,
+            capabilities: activeCapabilities,
+            restarting: app.session.restarting,
+            activeRootTurnId: app.session.activeRootTurnId,
+          })
+        : { ok: false as const, reasonCode: "not_busy" as const, reason: "" };
+    const canPromote = canWrite && !app.session.stopPending && steerAvailability.ok;
+    const restartAvailability = canOfferProcessRestart(
+      session,
+      app.session.restarting,
+      canWrite,
+      effectiveSessionWriteDisabledReason,
+    );
+    const showOldNodeLimitation = visibleQueue.length > 0 && !supportsGuarded;
+    const showPausedQueueChrome = Boolean(session.queuePaused) && visibleQueue.length > 0;
+    const hasResumeAlert =
+      queueState.resume.error !== null ||
+      queueState.resume.uncertain ||
+      queueState.resume.restartRequired;
+    const hasDeleteAlerts = Object.values(queueState.deleting).some(
+      (d) => d.phase === "uncertain" || d.phase === "error",
+    );
+    const hasNotices =
+      showOldNodeLimitation ||
+      orphanedEdits.length > 0 ||
+      promotes.length > 0 ||
+      hasDeleteAlerts;
+
+    const rows: FeedQueueRowEntry[] = [];
+    if (showPausedQueueChrome) {
+      rows.push({ kind: "queue_header", id: "__feed-queue-header__" });
+    }
+    for (const item of visibleQueue) {
+      rows.push({
+        kind: "queue_item",
+        id: `__feed-queue-item-${item.message.id}`,
+        item,
+      });
+    }
+    if (showPausedQueueChrome || hasResumeAlert) {
+      rows.push({ kind: "queue_resume", id: "__feed-queue-resume__" });
+    }
+    if (hasNotices) {
+      rows.push({ kind: "queue_notices", id: "__feed-queue-notices__" });
+    }
+
+    return {
+      nodeId,
+      sessionId,
+      addressKey,
+      node: activeNode,
+      queueStore: app.queue,
+      queueState,
+      promotes,
+      orphanedEdits,
+      rows,
+      showPausedQueueChrome,
+      showOldNodeLimitation,
+      supportsGuarded,
+      canWrite,
+      writeDisabledReason: effectiveSessionWriteDisabledReason,
+      canPromote,
+      promoteDisabledReason: steerAvailability.ok ? null : steerAvailability.reason,
+      activeRootTurnId: app.session.activeRootTurnId,
+      restartAvailability,
+      restarting: app.session.restarting,
+      resyncing: app.session.resyncing,
+      isPhone: layout.isPhone,
+      onRestart: sessionWritable
+        ? () => {
+            if (
+              app.session.activeNodeId === nodeId &&
+              app.session.activeSessionId === sessionId
+            ) {
+              void app.session.restart();
+            }
+          }
+        : undefined,
+      onResync: () => {
+        app.session.resubscribeAddress(nodeId, sessionId, true);
+      },
+    };
+  });
+  const hasQueueFeedContent = $derived(
+    Boolean(feedQueue && feedQueue.rows.length > 0),
+  );
+  const hasFeedContent = $derived(hasHistory || hasQueueFeedContent);
+
+  $effect(() => {
+    const nodeId = app.session.activeNodeId;
+    const sessionId = app.session.activeSessionId;
+    const session = app.session.session;
+    if (!nodeId || !sessionId || !session || session.id !== sessionId) return;
+    const key = sessionAddressKey(nodeId, sessionId);
+    const q = app.session.queue;
+    const evs = app.session.events;
+    const streamId = app.session.rootStream?.id ?? "";
+    const paused = Boolean(session.queuePaused);
+    const snapRev = app.session.snapshotRevision;
+    const isFreshSnapshot =
+      app.session.snapshotAddressKey === key &&
+      snapRev > 0 &&
+      (lastReconciledQueueSnapshot.key !== key ||
+        lastReconciledQueueSnapshot.rev !== snapRev);
+    if (isFreshSnapshot) {
+      lastReconciledQueueSnapshot = { key, rev: snapRev };
+    }
+    untrack(() => {
+      app.queue.reconcileWithSession(
+        nodeId,
+        sessionId,
+        q,
+        evs,
+        streamId,
+        paused,
+        isFreshSnapshot,
+      );
+    });
+  });
   const isJustSubmitted = $derived(
     Boolean(
       justSubmittedSession &&
@@ -363,7 +518,7 @@
   );
   const composerAtBottom = $derived(
     isSessionRoute &&
-      (hasHistory || isJustSubmitted || app.session.session === null),
+      (hasFeedContent || isJustSubmitted || app.session.session === null),
   );
 
   $effect(() => {
@@ -558,7 +713,7 @@
             onOpenWorkspace={() => openInspectorTab("workspace")}
           />
 
-          {#if hasHistory && app.session.rootStream}
+          {#if hasFeedContent}
             <div class="min-h-0 flex-1 overflow-hidden">
               <StreamFeed
                 nodeId={app.session.activeNodeId!}
@@ -567,11 +722,12 @@
                 loading={app.session.loading}
                 resyncing={app.session.resyncing}
                 readingState={app.readingState}
-                streamId={app.session.rootStream.id}
+                streamId={app.session.rootStream?.id ?? ""}
                 projectedTurns={rootTurns}
                 events={app.session.events}
                 streams={app.session.streams}
                 sessionStatus={app.session.session.status}
+                queueFeed={feedQueue}
                 reserveScrollbarGutter={layout.scrollbarWidth > 0}
                 onInspectSubagent={handleInspectSubagent}
                 onScrollbarWidthChange={(sb) => layout.setScrollbarWidth(sb)}
@@ -640,14 +796,6 @@
             dialogs={app.session.openDialogs}
             composer={app.composer}
             nodeOnline={sessionWritable}
-          />
-
-          <QueuePanel
-            session={app.session.session}
-            queue={app.session.queue}
-            sessionStore={app.session}
-            writeDisabledReason={effectiveSessionWriteDisabledReason}
-            stopDisabledReason={writeDisabledReason}
           />
         {/if}
 

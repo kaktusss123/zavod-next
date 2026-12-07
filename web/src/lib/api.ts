@@ -171,16 +171,18 @@ export interface ZavodApi {
     idempotencyKey: string,
     body: Schemas["SteerSessionRequest"],
   ): Promise<ValidatedSubmitInputResponse>;
-  updateQueuedMessage(
+  updateQueuedMessageVersion(
     nodeId: string,
     sessionId: string,
     msgId: string,
+    version: number,
     text: string,
   ): Promise<QueuedMessage>;
-  deleteQueuedMessage(
+  deleteQueuedMessageVersion(
     nodeId: string,
     sessionId: string,
     msgId: string,
+    version: number,
   ): Promise<Schemas["AckResponse"]>;
   resumeQueue(nodeId: string, sessionId: string): Promise<Schemas["AckResponse"]>;
   stopSession(nodeId: string, sessionId: string): Promise<Schemas["AckResponse"]>;
@@ -457,25 +459,31 @@ export function createZavodApi(
       }
     },
 
-    async updateQueuedMessage(nodeId, sessionId, msgId, text) {
+    async updateQueuedMessageVersion(nodeId, sessionId, msgId, version, text) {
       try {
         return unwrap(
-          await client.PATCH("/api/nodes/{nodeId}/sessions/{id}/queue/{msgId}", {
-            params: { path: { nodeId, id: sessionId, msgId } },
-            body: { text },
-          }),
+          await client.PATCH(
+            "/api/nodes/{nodeId}/sessions/{id}/queue/{msgId}/versions/{version}",
+            {
+              params: { path: { nodeId, id: sessionId, msgId, version } },
+              body: { text },
+            },
+          ),
         );
       } catch (err) {
         throw wrapNetworkError(err);
       }
     },
 
-    async deleteQueuedMessage(nodeId, sessionId, msgId) {
+    async deleteQueuedMessageVersion(nodeId, sessionId, msgId, version) {
       try {
         return unwrap(
-          await client.DELETE("/api/nodes/{nodeId}/sessions/{id}/queue/{msgId}", {
-            params: { path: { nodeId, id: sessionId, msgId } },
-          }),
+          await client.DELETE(
+            "/api/nodes/{nodeId}/sessions/{id}/queue/{msgId}/versions/{version}",
+            {
+              params: { path: { nodeId, id: sessionId, msgId, version } },
+            },
+          ),
         );
       } catch (err) {
         throw wrapNetworkError(err);

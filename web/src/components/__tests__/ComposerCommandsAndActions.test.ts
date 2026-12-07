@@ -263,8 +263,10 @@ describe("Composer slash commands, mid-token triggers, keyboard rules, single bu
       // Busy session + empty input -> Stop session process
       expect(primaryBtn().getAttribute("aria-label")).toBe("Остановить процесс сессии");
       expect(primaryTipDesc()).toContain("на момент получения команды");
-      expect(primaryTipDesc()).toContain("Поставит очередь на паузу");
+      expect(primaryTipDesc()).toContain("поставит очередь на паузу");
       expect(primaryTipDesc()).toContain("открытые запросы");
+      expect(primaryTipDesc()).not.toContain("..");
+      expect(primaryTipDesc()).toContain("Сочетание: Enter");
 
       // Busy session + input -> Queue message; Shift+Enter, IME, repeat do not submit
       textarea.focus();
@@ -272,7 +274,7 @@ describe("Composer slash commands, mid-token triggers, keyboard rules, single bu
       textarea.dispatchEvent(new Event("input", { bubbles: true }));
       await flushAll();
       expect(primaryBtn().getAttribute("aria-label")).toBe("Поставить в очередь");
-      expect(primaryTipDesc()).toContain("Shortcut: Enter · ⌘↵");
+      expect(primaryTipDesc()).toContain("Сочетание: Enter · ⌘↵");
 
       textarea.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", shiftKey: true, bubbles: true, cancelable: true }));
       textarea.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", isComposing: true, bubbles: true, cancelable: true }));
@@ -374,7 +376,7 @@ describe("Composer slash commands, mid-token triggers, keyboard rules, single bu
       expect(disabledSteer.disabled).toBe(true);
       expect(disabledSteer.textContent).not.toContain("⌘");
       expect(disabledSteer.textContent).toContain("не поддерживает уточнение");
-      expect(stopWithQueue.textContent).toContain("Поставит очередь на паузу");
+      expect(stopWithQueue.textContent).toContain("поставит очередь на паузу");
       primaryBtn().click();
       stores.session.queue = [];
       await flushAll();
@@ -400,7 +402,7 @@ describe("Composer slash commands, mid-token triggers, keyboard rules, single bu
       textarea.value = "Narrow desktop submit";
       textarea.dispatchEvent(new Event("input", { bubbles: true }));
       await flushAll();
-      expect(primaryTipDesc()).toContain("Shortcut: Enter");
+      expect(primaryTipDesc()).toContain("Сочетание: Enter");
       expect(primaryTipDesc()).not.toContain("⌘↵");
       textarea.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
       await flushAll();
@@ -416,7 +418,7 @@ describe("Composer slash commands, mid-token triggers, keyboard rules, single bu
       textarea.value = "Touch phone draft";
       textarea.dispatchEvent(new Event("input", { bubbles: true }));
       await flushAll();
-      expect(primaryTipDesc()).toContain("Shortcut: Ctrl+Enter");
+      expect(primaryTipDesc()).toContain("Сочетание: Ctrl+Enter");
       expect(primaryTipDesc()).not.toContain("⌘↵");
       textarea.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
       await flushAll();
@@ -448,7 +450,7 @@ describe("Composer slash commands, mid-token triggers, keyboard rules, single bu
         ],
       };
       await flushAll();
-      expect(primaryTipDesc()).toContain("Shortcut: Ctrl+Enter · ⌘↵");
+      expect(primaryTipDesc()).toContain("Сочетание: Ctrl+Enter · ⌘↵");
       expect(primaryTipDesc()).toContain("⌘↵ — Уточнить сейчас");
 
       primaryBtn().dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
@@ -465,7 +467,7 @@ describe("Composer slash commands, mid-token triggers, keyboard rules, single bu
       stores.composer.setDraftText("node-local", "sess-1", "");
       await flushAll();
       expect(primaryTipDesc()).toContain("Введите сообщение или прикрепите файл");
-      expect(primaryTipDesc()).toContain("Shortcut: Ctrl+Enter");
+      expect(primaryTipDesc()).toContain("Сочетание: Ctrl+Enter");
     } finally {
       unmount(component);
     }
@@ -878,7 +880,7 @@ describe("Composer slash commands, mid-token triggers, keyboard rules, single bu
     }
   });
 
-  it("shares Stop state across Composer and QueuePanel, isolates stale session responses, and shows localized 403 stop errors", async () => {
+  it("keeps a single session-wide Stop control in Composer, isolates stale session responses, and shows localized 403 stop errors", async () => {
     let rejectStopA!: (err: Error) => void;
     let rejectStopB!: (err: Error) => void;
     const stopSession = vi
@@ -920,35 +922,32 @@ describe("Composer slash commands, mid-token triggers, keyboard rules, single bu
     });
 
     const primaryStop = () => host.querySelector<HTMLButtonElement>('[data-testid="composer-send"]')!;
-    const queueStop = () =>
-      Array.from(host.querySelectorAll<HTMLButtonElement>("button")).find(
-        (b) => b.textContent?.trim() === "Stop",
-      )!;
 
     try {
       await openSessionSnapshot({ id: "sess-a", status: "running", queuePaused: true });
 
-      // Held Stop from Composer disables both buttons and prevents duplicate Stop from QueuePanel
+      // Single Stop button only (no duplicate Stop in queue); held Stop disables it and prevents duplicates
+      expect(
+        host.querySelectorAll('button[data-action="stop"], button[aria-label="Остановить процесс сессии"]'),
+      ).toHaveLength(1);
       primaryStop().click();
       await flushAll();
       expect(stopSession).toHaveBeenCalledTimes(1);
       expect(primaryStop().disabled).toBe(true);
-      expect(queueStop().disabled).toBe(true);
-      queueStop().click();
+      primaryStop().click();
+      await stores.session.stop();
       await flushAll();
       expect(stopSession).toHaveBeenCalledTimes(1);
 
       // Real target switch to sess-b resets Stop state; late 403 from sess-a does not alter sess-b or show stale error
       await openSessionSnapshot({ id: "sess-b", status: "running", queuePaused: true });
       expect(primaryStop().disabled).toBe(false);
-      expect(queueStop().disabled).toBe(false);
 
       now += 500;
       primaryStop().click();
       await flushAll();
       expect(stopSession).toHaveBeenCalledTimes(2);
       expect(primaryStop().disabled).toBe(true);
-      expect(queueStop().disabled).toBe(true);
 
       rejectStopA(new ApiError(403, "forbidden", "Denied A"));
       await flushAll();
@@ -963,7 +962,6 @@ describe("Composer slash commands, mid-token triggers, keyboard rules, single bu
         "Не удалось остановить процесс сессии",
       );
       expect(primaryStop().disabled).toBe(false);
-      expect(queueStop().disabled).toBe(false);
 
       primaryStop().click();
       await flushAll();

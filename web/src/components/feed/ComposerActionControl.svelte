@@ -473,6 +473,13 @@
             actions.alternative?.kind === item.kind &&
             !item.disabled &&
             !item.busy}
+          {@const descriptionText =
+            item.disabled && item.disabledReason
+              ? item.disabledReason
+              : item.detail}
+          {@const descriptionId = descriptionText
+            ? `composer-action-desc-${item.kind}`
+            : undefined}
           <button
             type="button"
             role="menuitem"
@@ -480,6 +487,7 @@
             data-action={item.kind}
             disabled={item.disabled}
             aria-label={item.ariaLabel}
+            aria-describedby={descriptionId}
             onclick={() => handleMenuItemClick(item.kind)}
             class="flex w-full flex-col justify-center rounded-lg px-3 py-2 text-left transition-colors hover:bg-bg-hover focus:bg-bg-active focus:outline-none disabled:cursor-not-allowed disabled:opacity-45 cursor-pointer {isPhone
               ? 'min-h-[44px]'
@@ -490,17 +498,23 @@
                 {item.label}
               </span>
               {#if showShortcut}
-                <kbd class="shrink-0 font-mono text-[12px] tracking-wider text-text-muted">
+                <kbd class="shrink-0 font-mono text-[12px] tracking-wider text-text-secondary">
                   ⌘ ↵
                 </kbd>
               {/if}
             </span>
             {#if item.disabled && item.disabledReason}
-              <span class="mt-0.5 block text-[11px] leading-[15px] text-status-warning">
+              <span
+                id={descriptionId}
+                class="mt-0.5 block text-[12px] leading-[16px] text-status-warning"
+              >
                 {item.disabledReason}
               </span>
             {:else if item.detail}
-              <span class="mt-0.5 block text-[11px] leading-[15px] text-text-muted">
+              <span
+                id={descriptionId}
+                class="mt-0.5 block text-[12px] leading-[16px] text-text-secondary"
+              >
                 {item.detail}
               </span>
             {/if}

@@ -10,6 +10,7 @@ import {
 } from "../../lib/firstSendRecoveryStorage.js";
 import type { AppStores } from "../../stores/app.svelte.js";
 import { LayoutStore } from "../../stores/layout.svelte.js";
+import { installReadingGeometryMock } from "./readingGeometryMock.js";
 import {
   createMemoryStorage,
   createTestStores,
@@ -935,6 +936,8 @@ describe("Home first-send draft, single textarea continuity, and recovery UI", (
   });
 
   it("keeps Stop available during an unfinished first send while blocking duplicate Stop and preserving write locks, drafts, and connectivity blocks", async () => {
+    const geometry = installReadingGeometryMock();
+    try {
     const mountHeldFirstSend = async (sessionId: string) => {
       while (mounted.length > 0) unmount(mounted.pop()!);
       window.history.replaceState(null, "", "/");
@@ -988,8 +991,19 @@ describe("Home first-send draft, single textarea continuity, and recovery UI", (
     expect(host.querySelector('[data-testid="session-first-send-lock-banner"]')).not.toBeNull();
     expect(primaryBtn().dataset.action).toBe("stop");
     expect(primaryBtn().disabled).toBe(false);
-    expect(findButtonByText(host, "Resume queue").disabled).toBe(true);
-    expect(host.querySelector('button[aria-label="Edit queued message"]')).toBeNull();
+    // Single Stop button only: no duplicate Stop inside the feed queue
+    expect(
+      host.querySelectorAll('button[data-action="stop"], button[aria-label="Остановить процесс сессии"]'),
+    ).toHaveLength(1);
+    expect(
+      host.querySelector<HTMLButtonElement>('[data-testid="queue-resume-btn"]')!.disabled,
+    ).toBe(true);
+    expect(
+      host.querySelector<HTMLButtonElement>('[data-testid="queue-edit-btn"]')!.disabled,
+    ).toBe(true);
+    expect(
+      host.querySelector<HTMLButtonElement>('[data-testid="queue-delete-btn"]')!.disabled,
+    ).toBe(true);
 
     primaryBtn().click();
     await flushAll();
@@ -1047,9 +1061,11 @@ describe("Home first-send draft, single textarea continuity, and recovery UI", (
       deliveryState: "delivered",
     });
     await flushAll();
-    host.querySelector<HTMLButtonElement>('button[aria-label="Edit queued message"]')!.click();
+    host.querySelector<HTMLButtonElement>('[data-testid="queue-edit-btn"]')!.click();
     await flushAll();
-    const queueEditTextarea = host.querySelector<HTMLTextAreaElement>("section textarea")!;
+    const queueEditTextarea = host.querySelector<HTMLTextAreaElement>(
+      '[data-testid="queue-edit-textarea"]',
+    )!;
     setInputValue(queueEditTextarea, "Edited queued draft");
     await flushAll();
     primaryBtn().click();
@@ -1057,6 +1073,9 @@ describe("Home first-send draft, single textarea continuity, and recovery UI", (
     expect(queueEditRun.stopSession).toHaveBeenCalledTimes(1);
     expect(queueEditRun.stopSession).toHaveBeenLastCalledWith("node-local", "sess-held-queue");
     expect(queueEditTextarea.value).toBe("Edited queued draft");
+    } finally {
+      geometry.restore();
+    }
   });
 
   it("shows clear busy reason on initial session_busy 409 and allows safe continuation", async () => {

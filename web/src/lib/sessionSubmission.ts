@@ -5,6 +5,10 @@ import {
   type ValidatedSubmitInputResponse,
   type ZavodApi,
 } from "./api.js";
+import {
+  isRestartRequiredError,
+  RESTART_REQUIRED_ACTION_MESSAGE,
+} from "./queuePresentation.js";
 
 export type InputMode = Schemas["InputMode"];
 
@@ -36,6 +40,7 @@ export interface NormalizedSubmitError {
   readonly message: string;
   readonly code: ApiErrorCode;
   readonly isUncertain: boolean;
+  readonly restartRequired?: boolean;
 }
 
 export function freezePendingSubmission(params: {
@@ -182,6 +187,14 @@ export function normalizeSubmissionError(err: unknown): NormalizedSubmitError {
         message: "Ответ потерян до подтверждения. Повторите с тем же ключом.",
         code: err.code,
         isUncertain: true,
+      };
+    }
+    if (isRestartRequiredError(err)) {
+      return {
+        message: RESTART_REQUIRED_ACTION_MESSAGE,
+        code: err.code,
+        isUncertain: false,
+        restartRequired: true,
       };
     }
     if (err.isConflict) {

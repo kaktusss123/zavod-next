@@ -8,6 +8,7 @@ import {
   PreferencesStore,
   type PreferencesStorage,
 } from "./preferences.svelte.js";
+import { QueueStore } from "./queue.svelte.js";
 import { ReadingStateStore } from "./readingState.svelte.js";
 import { SessionStore } from "./session.svelte.js";
 import { ShellStore } from "./shell.svelte.js";
@@ -18,6 +19,7 @@ export interface AppStores {
   ws: WSStore;
   shell: ShellStore;
   session: SessionStore;
+  queue: QueueStore;
   composer: ComposerStore;
   firstSend: FirstSendStore;
   inspector: InspectorStore;
@@ -32,6 +34,7 @@ export function createAppStores(options?: {
   api?: ZavodApi;
   wsOptions?: WSStoreOptions;
   firstSendStorage?: KeyValueStorage | null;
+  queuePromoteStorage?: KeyValueStorage | null;
   preferencesStorage?: PreferencesStorage | null;
 }): AppStores {
   const api = options?.api ?? createZavodApi();
@@ -44,6 +47,9 @@ export function createAppStores(options?: {
   );
   const session = new SessionStore(ws, api, undefined, (nodeId, sessionId) => {
     clearRemovedSessions(nodeId, [sessionId], true);
+  });
+  const queue = new QueueStore(api, {
+    storage: options?.queuePromoteStorage,
   });
   const composer = new ComposerStore(api);
   const inspector = new InspectorStore(session, api);
@@ -66,6 +72,7 @@ export function createAppStores(options?: {
     inspector.clearSessions(nodeId, removedIds);
     if (confirmedDeleted) {
       composer.clearSessions(nodeId, removedIds);
+      queue.clearSessions(nodeId, removedIds);
       firstSend.clearSessions(nodeId, removedIds);
     } else {
       composer.sessionParams.clearSessions(nodeId, removedIds);
@@ -93,6 +100,7 @@ export function createAppStores(options?: {
     ws,
     shell,
     session,
+    queue,
     composer,
     firstSend,
     inspector,

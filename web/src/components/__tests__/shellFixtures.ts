@@ -75,8 +75,8 @@ export function createMockApi(overrides: Partial<ZavodApi> = {}): ZavodApi {
       .mockResolvedValue({ sessionId: "sess-1", deleted: true }),
     submitInput: unimplemented,
     steerSession: unimplemented,
-    updateQueuedMessage: unimplemented,
-    deleteQueuedMessage: unimplemented,
+    updateQueuedMessageVersion: unimplemented,
+    deleteQueuedMessageVersion: unimplemented,
     resumeQueue: unimplemented,
     stopSession: unimplemented,
     restartSession: unimplemented,
@@ -134,11 +134,13 @@ export function makeRootStream(overrides: Partial<Stream> = {}): Stream {
 export function createTestStores(
   apiOverrides: Partial<ZavodApi> = {},
   firstSendStorage: KeyValueStorage | null = createMemoryStorage(),
+  queuePromoteStorage: KeyValueStorage | null = createMemoryStorage(),
 ): AppStores {
   const api = createMockApi(apiOverrides);
   const stores = createAppStores({
     api,
     firstSendStorage,
+    queuePromoteStorage,
     preferencesStorage: createMemoryStorage(),
   });
   stores.ws.status = "connected";

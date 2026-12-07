@@ -49,6 +49,9 @@
     restoreFocusWithoutTooltip,
   } from "../../lib/focus.js";
   import {
+    canOfferProcessRestart,
+  } from "../../lib/queuePresentation.js";
+  import {
     getAcceptedAttachments,
     hasIncompleteSessionUploads,
     type SessionUploadItem,
@@ -286,6 +289,14 @@
       restarting: sessionStore.restarting,
       activeRootTurnId: sessionStore.activeRootTurnId,
     }),
+  );
+  const processRestartAvailability = $derived(
+    canOfferProcessRestart(
+      mode === "session" ? session : null,
+      sessionStore.restarting,
+      canWriteSession,
+      sessionWriteDisabledReason,
+    ),
   );
   const canStop = $derived(
     mode === "session" &&
@@ -751,6 +762,9 @@
         confirmedStop={sessionStore.confirmedStop}
         {hasSessionInput}
         queuePaused={Boolean(session.queuePaused)}
+        canRestartProcess={processRestartAvailability.allowed}
+        restartProcessDisabledReason={processRestartAvailability.reason ?? null}
+        restartingProcess={sessionStore.restarting}
         {showSteerFallbackOffer}
         steerUnavailableReason={steerAvailability.ok ? null : steerAvailability.reason}
         {isPhone}
@@ -759,6 +773,7 @@
         onDismissStopError={() => sessionStore.dismissStopError()}
         onReconcileStop={() => sessionStore.reconcileStop()}
         onReconcileSession={() => sessionStore.resubscribe(true)}
+        onRestartProcess={() => void sessionStore.restart()}
         onStop={() => void actionRunner.stop(getActionContext())}
         onQueueOnce={() => void actionRunner.execute("queue", getActionContext())}
         onRetryInput={() => composer.retryInput(nodeId, session.id)}

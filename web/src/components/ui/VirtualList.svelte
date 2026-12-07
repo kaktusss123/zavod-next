@@ -46,6 +46,17 @@
   let totalSize = $state(0);
   let pinnedToBottom = $state(untrack(() => initialPinnedToBottom));
 
+  // Virtualizer updates in an effect after `items` changes, so during the
+  // transitional render a virtual item's index can temporarily point to a
+  // shifted or removed row; scan by strict key match only on mismatch.
+  function resolveItemIndex(vItem: VirtualItem): number {
+    const direct = items[vItem.index];
+    if (direct !== undefined && getItemKey(direct, vItem.index) === vItem.key) {
+      return vItem.index;
+    }
+    return items.findIndex((item, idx) => getItemKey(item, idx) === vItem.key);
+  }
+
   let virtualizer = $state.raw<Virtualizer<HTMLDivElement, HTMLElement> | null>(null);
   let prevTotalSize = 0;
   let prevItemsLength = 0;
@@ -426,15 +437,16 @@
       style="height: {totalSize}px;"
     >
       {#each virtualItems as vItem (vItem.key)}
-        {@const item = items[vItem.index]}
+        {@const resolvedIndex = resolveItemIndex(vItem)}
+        {@const item = resolvedIndex >= 0 ? items[resolvedIndex] : undefined}
         {#if item !== undefined}
           <div
-            data-index={vItem.index}
-            use:measureRow={{ index: vItem.index, instance: virtualizer }}
+            data-index={resolvedIndex}
+            use:measureRow={{ index: resolvedIndex, instance: virtualizer }}
             class="absolute top-0 left-0 w-full"
             style="transform: translateY({vItem.start}px);"
           >
-            {@render row(item, vItem.index)}
+            {@render row(item, resolvedIndex)}
           </div>
         {/if}
       {/each}

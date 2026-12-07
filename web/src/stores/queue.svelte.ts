@@ -1,0 +1,435 @@
+import type { NodeInfo, QueuedMessage, StreamEvent } from "../gen/client.js";
+import { supportsGuardedDelivery, type ZavodApi } from "../lib/api.js";
+import type { KeyValueStorage } from "../lib/firstSendRecoveryStorage.js";
+import { formatQueueError } from "../lib/queuePresentation.js";
+import { sessionAddressKey } from "../lib/sessionList.js";
+import { QueuePromoteStore, type PendingQueuePromote } from "./queuePromote.svelte.js";
+
+export type { PendingQueuePromote };
+
+export type QueueEditPhase =
+  | "editing"
+  | "submitting"
+  | "awaiting_sync"
+  | "uncertain"
+  | "conflict";
+
+export interface QueueEditEntry {
+  msgId: string;
+  baseVersion: number;
+  text: string;
+  phase: QueueEditPhase;
+  error: string | null;
+  attemptId: number;
+}
+
+export interface QueueDeleteEntry {
+  msgId: string;
+  version: number;
+  phase: "submitting" | "awaiting_sync" | "uncertain" | "error";
+  error: string | null;
+  attemptId: number;
+}
+
+export interface QueueResumeState {
+  busy: boolean;
+  error: string | null;
+  uncertain: boolean;
+  restartRequired: boolean;
+  attemptId: number;
+}
+
+export interface SessionQueueState {
+  edits: Record<string, QueueEditEntry>;
+  deleting: Record<string, QueueDeleteEntry>;
+  resume: QueueResumeState;
+}
+
+function createEmptyResumeState(): QueueResumeState {
+  return {
+    busy: false,
+    error: null,
+    uncertain: false,
+    restartRequired: false,
+    attemptId: 0,
+  };
+}
+
+export function emptySessionQueueState(): SessionQueueState {
+  return {
+    edits: {},
+    deleting: {},
+    resume: createEmptyResumeState(),
+  };
+}
+
+/**
+ * Address-scoped client state for feed-integrated queue operations:
+ * single local edit per (address, msgId), versioned deletes, and queue resume.
+ * Atomic promote-to-steer recovery is separated in `this.promote`.
+ *
+ * Authoritative queue state always comes from ordered WS events and snapshots.
+ */
+export class QueueStore {
+  bySession = $state<Record<string, SessionQueueState>>({});
+  readonly promote: QueuePromoteStore;
+
+  private readonly api: ZavodApi;
+  private nextAttemptId = 0;
+
+  constructor(
+    api: ZavodApi,
+    options?: {
+      readonly generateId?: () => string;
+      readonly storage?: KeyValueStorage | null;
+    },
+  ) {
+    this.api = api;
+    this.promote = new QueuePromoteStore(api, options);
+  }
+
+  getState(nodeId: string, sessionId: string): SessionQueueState {
+    return this.bySession[sessionAddressKey(nodeId, sessionId)] ?? emptySessionQueueState();
+  }
+
+  hasVisibleNotices(
+    nodeId: string,
+    sessionId: string,
+    visibleQueueIds?: ReadonlySet<string>,
+  ): boolean {
+    if (this.promote.getPromotes(nodeId, sessionId).length > 0) return true;
+    const state = this.bySession[sessionAddressKey(nodeId, sessionId)];
+    if (!state) return false;
+    if (
+      state.resume.error !== null ||
+      state.resume.uncertain ||
+      state.resume.restartRequired
+    ) {
+      return true;
+    }
+    if (
+      Object.values(state.deleting).some(
+        (d) => d.phase === "uncertain" || d.phase === "error",
+      )
+    ) {
+      return true;
+    }
+    for (const msgId of Object.keys(state.edits)) {
+      if (!visibleQueueIds || !visibleQueueIds.has(msgId)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  clearSessions(nodeId: string, removedIds: readonly string[]): void {
+    if (removedIds.length === 0) return;
+    this.promote.clearSessions(nodeId, removedIds);
+    for (const sessionId of removedIds) {
+      const key = sessionAddressKey(nodeId, sessionId);
+      delete this.bySession[key];
+    }
+  }
+
+  startEdit(nodeId: string, sessionId: string, msg: QueuedMessage): void {
+    const state = this.ensureSession(sessionAddressKey(nodeId, sessionId));
+    const existing = state.edits[msg.id];
+    if (existing?.phase === "submitting") return;
+    state.edits[msg.id] = {
+      msgId: msg.id,
+      baseVersion: msg.version,
+      text: existing ? existing.text : msg.text,
+      phase: "editing",
+      error: null,
+      attemptId: 0,
+    };
+  }
+
+  setEditText(nodeId: string, sessionId: string, msgId: string, text: string): void {
+    const edit = this.bySession[sessionAddressKey(nodeId, sessionId)]?.edits[msgId];
+    if (!edit || edit.phase !== "editing") return;
+    edit.text = text;
+    edit.error = null;
+  }
+
+  rebaseEdit(
+    nodeId: string,
+    sessionId: string,
+    msg: Pick<QueuedMessage, "id" | "version">,
+  ): void {
+    const edit = this.bySession[sessionAddressKey(nodeId, sessionId)]?.edits[msg.id];
+    if (!edit || edit.phase === "submitting") return;
+    edit.baseVersion = msg.version;
+    edit.phase = "editing";
+    edit.error = null;
+    edit.attemptId = 0;
+  }
+
+  cancelEdit(nodeId: string, sessionId: string, msgId: string): void {
+    const state = this.bySession[sessionAddressKey(nodeId, sessionId)];
+    const edit = state?.edits[msgId];
+    if (!edit || edit.phase === "submitting") return;
+    delete state.edits[msgId];
+  }
+
+  dismissDeleteError(nodeId: string, sessionId: string, msgId: string): void {
+    const state = this.bySession[sessionAddressKey(nodeId, sessionId)];
+    const del = state?.deleting[msgId];
+    if (!del || del.phase === "submitting") return;
+    delete state.deleting[msgId];
+  }
+
+  dismissResumeError(nodeId: string, sessionId: string): void {
+    const state = this.bySession[sessionAddressKey(nodeId, sessionId)];
+    if (!state || state.resume.busy) return;
+    state.resume.error = null;
+    state.resume.uncertain = false;
+    state.resume.restartRequired = false;
+  }
+
+  async saveEdit(
+    nodeId: string,
+    sessionId: string,
+    msgId: string,
+    opts: {
+      readonly node: Pick<NodeInfo, "supportsGuardedDelivery"> | null | undefined;
+      readonly allowEmptyText?: boolean;
+      readonly onRequestResync?: () => void;
+    },
+  ): Promise<void> {
+    if (!supportsGuardedDelivery(opts.node)) return;
+    const key = sessionAddressKey(nodeId, sessionId);
+    const edit = this.bySession[key]?.edits[msgId];
+    if (!edit || edit.phase !== "editing") return;
+    if (!edit.text.trim() && !opts.allowEmptyText) return;
+
+    const frozenVersion = edit.baseVersion;
+    const frozenText = edit.text;
+    const attemptId = ++this.nextAttemptId;
+
+    edit.attemptId = attemptId;
+    edit.phase = "submitting";
+    edit.error = null;
+
+    try {
+      await this.api.updateQueuedMessageVersion(
+        nodeId,
+        sessionId,
+        msgId,
+        frozenVersion,
+        frozenText,
+      );
+      const state = this.bySession[key];
+      const latest = state?.edits[msgId];
+      // If WS already confirmed/conflicted the edit or a newer attempt started before HTTP returned, ignore.
+      if (
+        !state ||
+        !latest ||
+        latest.attemptId !== attemptId ||
+        latest.phase !== "submitting"
+      ) {
+        return;
+      }
+      latest.phase = "awaiting_sync";
+      latest.error = null;
+    } catch (err) {
+      const latest = this.bySession[key]?.edits[msgId];
+      if (!latest || latest.attemptId !== attemptId || latest.phase !== "submitting") {
+        return;
+      }
+      const normalized = formatQueueError(err, "edit");
+      if (normalized.isUncertain) {
+        latest.phase = "uncertain";
+        latest.error = normalized.message;
+      } else if (normalized.isConflict || normalized.isNotFound) {
+        latest.phase = "conflict";
+        latest.error = normalized.message;
+        opts.onRequestResync?.();
+      } else {
+        latest.phase = "editing";
+        latest.error = normalized.message;
+      }
+    }
+  }
+
+  async deleteItem(
+    nodeId: string,
+    sessionId: string,
+    msg: Pick<QueuedMessage, "id" | "version">,
+    opts: {
+      readonly node: Pick<NodeInfo, "supportsGuardedDelivery"> | null | undefined;
+      readonly onRequestResync?: () => void;
+    },
+  ): Promise<void> {
+    if (!supportsGuardedDelivery(opts.node)) return;
+    const key = sessionAddressKey(nodeId, sessionId);
+    const state = this.ensureSession(key);
+    const existing = state.deleting[msg.id];
+    if (existing?.phase === "submitting") return;
+
+    const attemptId = ++this.nextAttemptId;
+    state.deleting[msg.id] = {
+      msgId: msg.id,
+      version: msg.version,
+      phase: "submitting",
+      error: null,
+      attemptId,
+    };
+
+    try {
+      await this.api.deleteQueuedMessageVersion(nodeId, sessionId, msg.id, msg.version);
+      const liveState = this.bySession[key];
+      const latest = liveState?.deleting[msg.id];
+      if (
+        !liveState ||
+        !latest ||
+        latest.attemptId !== attemptId ||
+        latest.phase !== "submitting"
+      ) {
+        return;
+      }
+      latest.phase = "awaiting_sync";
+      latest.error = null;
+    } catch (err) {
+      const latest = this.bySession[key]?.deleting[msg.id];
+      // Early disappearance or a newer delete attempt supersedes this late failure.
+      if (!latest || latest.attemptId !== attemptId || latest.phase !== "submitting") {
+        return;
+      }
+      const normalized = formatQueueError(err, "delete");
+      latest.phase = normalized.isUncertain ? "uncertain" : "error";
+      latest.error = normalized.message;
+      if (normalized.isConflict || normalized.isNotFound) {
+        opts.onRequestResync?.();
+      }
+    }
+  }
+
+  async resumeQueue(nodeId: string, sessionId: string): Promise<void> {
+    const key = sessionAddressKey(nodeId, sessionId);
+    const state = this.ensureSession(key);
+    if (state.resume.busy) return;
+
+    const attemptId = ++this.nextAttemptId;
+    state.resume.attemptId = attemptId;
+    state.resume.busy = true;
+    state.resume.error = null;
+    state.resume.uncertain = false;
+    state.resume.restartRequired = false;
+
+    try {
+      await this.api.resumeQueue(nodeId, sessionId);
+      const live = this.bySession[key]?.resume;
+      if (!live || live.attemptId !== attemptId) return;
+      live.busy = false;
+      live.error = null;
+      live.uncertain = false;
+      live.restartRequired = false;
+    } catch (err) {
+      const live = this.bySession[key]?.resume;
+      if (!live || live.attemptId !== attemptId) return;
+      const normalized = formatQueueError(err, "resume");
+      live.busy = false;
+      live.error = normalized.message;
+      live.uncertain = normalized.isUncertain;
+      live.restartRequired = normalized.isRestartRequired;
+    }
+  }
+
+  /**
+   * Reconciles pending edits, deletes, promotes, and resume state against
+   * authoritative WS queue/event state for the same `(nodeId, sessionId)`.
+   * `isFreshSnapshot` must be true only when a full snapshot or history page
+   * sequence just finished for this exact address.
+   */
+  reconcileWithSession(
+    nodeId: string,
+    sessionId: string,
+    queue: readonly QueuedMessage[],
+    events: readonly StreamEvent[],
+    streamId: string,
+    queuePaused: boolean,
+    isFreshSnapshot = false,
+  ): void {
+    const key = sessionAddressKey(nodeId, sessionId);
+
+    this.promote.reconcileWithHistory(nodeId, sessionId, events, streamId);
+
+    const state = this.bySession[key];
+    if (!state) return;
+
+    const byId: Record<string, QueuedMessage> = Object.create(null);
+    for (const item of queue) {
+      byId[item.id] = item;
+    }
+
+    // 1. Reconcile local edits.
+    for (const [msgId, edit] of Object.entries(state.edits)) {
+      const live = byId[msgId];
+      if (
+        edit.phase === "submitting" ||
+        edit.phase === "awaiting_sync" ||
+        edit.phase === "uncertain"
+      ) {
+        if (live && live.version > edit.baseVersion && live.text === edit.text) {
+          delete state.edits[msgId];
+          continue;
+        }
+      }
+
+      if (edit.phase === "submitting" || edit.phase === "awaiting_sync") {
+        if (!live) {
+          edit.phase = "conflict";
+          edit.error =
+            "Запись исчезла из очереди во время сохранения. Ваш текст сохранён для копирования.";
+        } else if (live.version > edit.baseVersion && live.text !== edit.text) {
+          edit.phase = "conflict";
+          edit.error = "Другой клиент изменил запись раньше. Ваш текст сохранён.";
+        } else if (edit.phase === "awaiting_sync" && isFreshSnapshot) {
+          edit.phase = "conflict";
+          edit.error = `После сверки в очереди осталась версия v${live.version}. Можно скопировать текст или сохранить заново.`;
+        }
+      } else if (edit.phase === "uncertain" && isFreshSnapshot) {
+        edit.phase = "conflict";
+        edit.error = !live
+          ? "После сверки запись отсутствует в очереди. Ваш текст сохранён для копирования."
+          : live.version > edit.baseVersion
+            ? `После сверки в очереди другая версия (v${live.version}). Ваш текст сохранён.`
+            : `После сверки в очереди осталась прежняя версия (v${live.version}). Можно скопировать текст или применить заново.`;
+      }
+    }
+
+    // 2. Reconcile pending deletes.
+    for (const [msgId, del] of Object.entries(state.deleting)) {
+      const live = byId[msgId];
+      if (!live) {
+        delete state.deleting[msgId];
+      } else if (
+        (del.phase === "uncertain" || del.phase === "awaiting_sync") &&
+        isFreshSnapshot
+      ) {
+        del.phase = "error";
+        del.error = `После сверки запись осталась в очереди (v${live.version}).`;
+      }
+    }
+
+    // 3. Clear resume error once queue is authoritatively unpaused.
+    if (
+      !queuePaused &&
+      (state.resume.error !== null ||
+        state.resume.uncertain ||
+        state.resume.restartRequired)
+    ) {
+      state.resume.error = null;
+      state.resume.uncertain = false;
+      state.resume.restartRequired = false;
+    }
+  }
+
+  private ensureSession(key: string): SessionQueueState {
+    if (!this.bySession[key]) {
+      this.bySession[key] = emptySessionQueueState();
+    }
+    return this.bySession[key];
+  }
+}

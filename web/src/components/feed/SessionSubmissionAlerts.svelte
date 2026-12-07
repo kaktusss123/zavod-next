@@ -27,6 +27,9 @@
     confirmedStop?: boolean;
     hasSessionInput?: boolean;
     queuePaused?: boolean;
+    canRestartProcess?: boolean;
+    restartProcessDisabledReason?: string | null;
+    restartingProcess?: boolean;
     showSteerFallbackOffer?: boolean;
     steerUnavailableReason?: string | null;
     isPhone?: boolean;
@@ -38,6 +41,7 @@
     onDismissStopError?: () => void;
     onReconcileStop?: () => void;
     onReconcileSession?: () => void;
+    onRestartProcess?: () => void;
     onStop?: () => void;
     onQueueOnce?: () => void;
     onRetryInput: () => void;
@@ -60,6 +64,9 @@
     confirmedStop = false,
     hasSessionInput = false,
     queuePaused = false,
+    canRestartProcess = false,
+    restartProcessDisabledReason = null,
+    restartingProcess = false,
     showSteerFallbackOffer = false,
     steerUnavailableReason = null,
     isPhone = false,
@@ -68,6 +75,7 @@
     onDismissStopError,
     onReconcileStop,
     onReconcileSession,
+    onRestartProcess,
     onStop,
     onQueueOnce,
     onRetryInput,
@@ -311,6 +319,29 @@
     </div>
 
     <div class="flex shrink-0 flex-wrap items-center gap-1.5">
+      {#if sessionDraft.restartRequired && onRestartProcess}
+        <Tooltip
+          disabled={canRestartProcess && !restartingProcess}
+          text={restartProcessDisabledReason ?? "Перезапуск процесса выполняется…"}
+          placement="top"
+        >
+          <Button
+            variant="warning"
+            size="xs"
+            data-testid="submission-restart-process-btn"
+            class={touchActionClass}
+            disabled={!canRestartProcess || restartingProcess}
+            onclick={onRestartProcess}
+          >
+            <Icon
+              name="refresh-cw"
+              size={12}
+              class={restartingProcess ? "motion-safe:animate-spin" : ""}
+            />
+            Перезапустить процесс
+          </Button>
+        </Tooltip>
+      {/if}
       {#if pending && sessionDraft.ownerUncertain}
         {#if onReconcileSession}
           <Button

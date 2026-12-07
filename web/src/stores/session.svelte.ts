@@ -15,6 +15,7 @@ import type {
   WSServerFrame,
 } from "../gen/client.js";
 import { ApiError, type ZavodApi } from "../lib/api.js";
+import { sessionAddressKey } from "../lib/sessionList.js";
 import { hasConfirmedStop, resolveActiveRootTurnId } from "../lib/steerTarget.js";
 import { uuidv7 } from "../lib/uuidv7.js";
 
@@ -116,6 +117,7 @@ export class SessionStore {
   selectedSubagentStreamId = $state<string | null>(null);
   workspaceRevision = $state(0);
   snapshotRevision = $state(0);
+  snapshotAddressKey = $state<string | null>(null);
 
   private readonly transport: SessionTransport;
   private readonly api?: ZavodApi;
@@ -282,6 +284,17 @@ export class SessionStore {
     return nextSubId;
   }
 
+  resubscribeAddress(
+    nodeId: string,
+    sessionId: string,
+    forceFullSnapshot = false,
+  ): string | null {
+    if (this.activeNodeId !== nodeId || this.activeSessionId !== sessionId) {
+      return null;
+    }
+    return this.resubscribe(forceFullSnapshot);
+  }
+
   handleFrame(frame: WSServerFrame): void {
     if (frame.type === "node.status") {
       if (
@@ -352,6 +365,7 @@ export class SessionStore {
         this.loading = false;
         this.resyncing = false;
         this.subscriptionError = null;
+        this.snapshotAddressKey = sessionAddressKey(frame.nodeId, frame.sessionId);
         this.snapshotRevision += 1;
         if (shouldBumpWorkspace) {
           this.workspaceRevision += 1;
@@ -477,7 +491,7 @@ export class SessionStore {
       this.session = history.session;
       this.streams = history.streams;
       this.events = nextEvents;
-      this.queue = history.queue;
+      this.queue = sortQueue(history.queue);
       this.dialogs = history.dialogs;
       this.projects = history.projects;
       this.sandboxRestartRequired = history.session.sandboxRestartRequired;
@@ -492,6 +506,7 @@ export class SessionStore {
       this.loading = false;
       this.resyncing = false;
       this.subscriptionError = null;
+      this.snapshotAddressKey = sessionAddressKey(frame.nodeId, frame.sessionId);
       this.snapshotRevision += 1;
       if (shouldBumpWorkspace) {
         this.workspaceRevision += 1;
@@ -593,22 +608,6 @@ export class SessionStore {
 
   async resumeQueue(): Promise<void> {
     await this.runActiveRequest((api, nodeId, sessionId) => api.resumeQueue(nodeId, sessionId));
-  }
-
-  updateQueuedMessage(msgId: string, text: string): Promise<QueuedMessage | null> {
-    return this.runActiveRequest(
-      (api, nodeId, sessionId) => api.updateQueuedMessage(nodeId, sessionId, msgId, text),
-      (updated) => this.upsertQueueItem(updated),
-    );
-  }
-
-  async deleteQueuedMessage(msgId: string): Promise<void> {
-    await this.runActiveRequest(
-      (api, nodeId, sessionId) => api.deleteQueuedMessage(nodeId, sessionId, msgId),
-      () => {
-        this.queue = this.queue.filter((m) => m.id !== msgId);
-      },
-    );
   }
 
   patchSession(patch: Schemas["PatchSessionRequest"]): Promise<Session | null> {
@@ -763,7 +762,7 @@ export class SessionStore {
     this.subscriptionError = null;
     this.selectedSubagentStreamId = null;
     this.workspaceRevision = 0;
-    this.snapshotRevision = 0;
+    this.snapshotAddressKey = null;
   }
 
   private applyEventPayload(
@@ -819,12 +818,26 @@ export class SessionStore {
           if (targetId) {
             this.queue = this.queue.filter((m) => m.id !== targetId);
           }
+        } else if (payload.action === "paused") {
+          if (payload.message) {
+            this.upsertQueueItem(payload.message);
+          } else {
+            this.queue = this.queue.map((message) =>
+              message.state === "queued"
+                ? { ...message, state: "paused", updatedAt: ev.createdAt }
+                : message,
+            );
+          }
         } else if (payload.action === "resumed") {
-          this.queue = this.queue.map((message) =>
-            message.state === "paused"
-              ? { ...message, state: "queued", updatedAt: ev.createdAt }
-              : message,
-          );
+          if (payload.message) {
+            this.upsertQueueItem(payload.message);
+          } else {
+            this.queue = this.queue.map((message) =>
+              message.state === "paused"
+                ? { ...message, state: "queued", updatedAt: ev.createdAt }
+                : message,
+            );
+          }
         } else if (payload.message) {
           this.upsertQueueItem(payload.message);
         }
@@ -987,6 +1000,10 @@ export class SessionStore {
   private upsertQueueItem(msg: QueuedMessage): void {
     const idx = this.queue.findIndex((item) => item.id === msg.id);
     if (idx >= 0) {
+      // Never roll back a newer queued message version on a late event or replay.
+      if (msg.version < this.queue[idx].version) {
+        return;
+      }
       const next = [...this.queue];
       next[idx] = msg;
       this.queue = sortQueue(next);

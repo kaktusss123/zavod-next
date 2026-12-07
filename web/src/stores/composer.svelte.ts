@@ -39,6 +39,7 @@ export interface SessionDraft {
   outcomeUncertain: boolean;
   ownerUncertain: boolean;
   notSent: boolean;
+  restartRequired: boolean;
   stopEpoch: number;
 }
 
@@ -77,6 +78,7 @@ export function defaultSessionDraft(): SessionDraft {
     outcomeUncertain: false,
     ownerUncertain: false,
     notSent: false,
+    restartRequired: false,
     stopEpoch: 0,
   };
 }
@@ -145,6 +147,7 @@ export class ComposerStore {
       error: current.pendingSubmission ? current.error : null,
       errorCode: current.pendingSubmission ? current.errorCode : null,
       notSent: current.pendingSubmission ? current.notSent : false,
+      restartRequired: current.pendingSubmission ? current.restartRequired : false,
     };
   }
 
@@ -221,6 +224,7 @@ export class ComposerStore {
       outcomeUncertain: false,
       ownerUncertain: false,
       notSent: false,
+      restartRequired: false,
     };
   }
 
@@ -500,6 +504,7 @@ export class ComposerStore {
       errorCode: null,
       ownerUncertain: false,
       notSent: false,
+      restartRequired: false,
     };
 
     try {
@@ -575,6 +580,7 @@ export class ComposerStore {
         outcomeUncertain,
         ownerUncertain: false,
         notSent: false,
+        restartRequired: Boolean(parsed.restartRequired),
       };
       return null;
     }
