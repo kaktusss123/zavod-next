@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"reflect"
 	"strings"
 	"time"
 
@@ -68,7 +67,7 @@ func (s *Session) handleServerRequest(req transport.IncomingRequest) {
 		return
 	}
 
-	kind, schema, payload := buildDialogSpec(req.Method, req.Params)
+	kind, schema, payload := s.buildDialogSpec(req.Method, req.Params, streamID)
 	if kind == "" {
 		if err := s.sendMethodNotFound(req); err != nil {
 			s.triggerBackgroundClose(fmt.Errorf("reject unsupported server request %s: %w", req.Method, err))
@@ -163,10 +162,12 @@ func (s *Session) sendNativeDialogRefusal(req transport.IncomingRequest, openErr
 	switch req.Method {
 	case mcpElicitationMethod:
 		_, err = tr.Respond(respCtx, req.RawID, map[string]any{"action": "decline"}, nil)
-	case "item/commandExecution/requestApproval":
-		var params map[string]any
-		_ = json.Unmarshal(req.Params, &params)
-		allowed := approvalDecisions(req.Method, params)
+	case "item/commandExecution/requestApproval", "item/fileChange/requestApproval":
+		raw := req.Params
+		if len(raw) == 0 {
+			raw = json.RawMessage(`{}`)
+		}
+		_, allowed, _ := parseApprovalPayload(raw)
 		for _, decision := range []string{"decline", "cancel"} {
 			if _, matchErr := matchApprovalDecision(decision, allowed); matchErr == nil {
 				_, err := tr.Respond(respCtx, req.RawID, map[string]any{"decision": decision}, nil)
@@ -174,8 +175,6 @@ func (s *Session) sendNativeDialogRefusal(req transport.IncomingRequest, openErr
 			}
 		}
 		_, err = tr.RespondError(respCtx, req.RawID, -32000, "Unable to open command approval dialog", nil)
-	case "item/fileChange/requestApproval":
-		_, err = tr.Respond(respCtx, req.RawID, map[string]any{"decision": "decline"}, nil)
 	case "execCommandApproval", "applyPatchApproval":
 		_, err = tr.Respond(respCtx, req.RawID, map[string]any{"decision": "abort"}, nil)
 	case "item/permissions/requestApproval":
@@ -203,23 +202,6 @@ func (s *Session) triggerBackgroundClose(reason error) {
 		defer cancel()
 		_ = s.Close(closeCtx)
 	}()
-}
-
-func hasSecretUserInputQuestion(rawParams json.RawMessage) bool {
-	var req struct {
-		Questions []struct {
-			IsSecret bool `json:"isSecret"`
-		} `json:"questions"`
-	}
-	if err := json.Unmarshal(rawParams, &req); err != nil {
-		return false
-	}
-	for _, q := range req.Questions {
-		if q.IsSecret {
-			return true
-		}
-	}
-	return false
 }
 
 func (s *Session) handleProcessExit(err error) {
@@ -586,275 +568,6 @@ func (s *Session) emitEvent(ctx context.Context, streamID, turnID string, kind d
 		return time.Time{}
 	}
 	return at
-}
-
-const mcpElicitationMethod = "mcpServer/elicitation/request"
-
-func buildDialogSpec(method string, rawParams json.RawMessage) (string, json.RawMessage, json.RawMessage) {
-	payload := rawParams
-	if len(payload) == 0 {
-		payload = json.RawMessage(`{}`)
-	}
-
-	switch method {
-	case "item/tool/requestUserInput":
-		return "user_input",
-			json.RawMessage(`{"type":"object","required":["answers"],"properties":{"answers":{"type":"object","additionalProperties":{"type":"object","required":["answers"],"properties":{"answers":{"type":"array","items":{"type":"string"}}}}}}}`),
-			payload
-
-	case mcpElicitationMethod:
-		return domain.DialogKindMCPElicitation,
-			json.RawMessage(`{"type":"object","required":["action"],"properties":{"action":{"enum":["accept","decline","cancel"]},"content":{"type":"object"}}}`),
-			payload
-
-	case "item/permissions/requestApproval":
-		return "permissions",
-			json.RawMessage(`{"type":"object","required":["permissions","scope"],"properties":{"permissions":{"type":"object"},"scope":{"type":"string","enum":["turn","session"]}}}`),
-			payload
-
-	case "execCommandApproval", "applyPatchApproval":
-		var payloadObj map[string]any
-		if err := json.Unmarshal(payload, &payloadObj); err != nil || payloadObj == nil {
-			payloadObj = map[string]any{}
-		}
-		payloadObj["availableDecisions"] = []any{
-			"approved",
-			"approved_for_session",
-			map[string]any{"denied": map[string]any{"rejection": ""}},
-			"abort",
-		}
-		if normalizedPayload, err := json.Marshal(payloadObj); err == nil {
-			payload = normalizedPayload
-		}
-		schemaBytes := json.RawMessage(`{"type":"object","required":["decision"],"properties":{"decision":{"oneOf":[{"type":"string","enum":["approved","approved_for_session","abort"]},{"type":"object","required":["denied"],"additionalProperties":false,"properties":{"denied":{"type":"object","required":["rejection"],"additionalProperties":false,"properties":{"rejection":{"type":"string"}}}}}]}}}`)
-		return "confirm", schemaBytes, payload
-
-	case "item/commandExecution/requestApproval", "item/fileChange/requestApproval":
-		var payloadObj map[string]any
-		if err := json.Unmarshal(payload, &payloadObj); err != nil || payloadObj == nil {
-			payloadObj = map[string]any{}
-		}
-		avail := approvalDecisions(method, payloadObj)
-		payloadObj["availableDecisions"] = avail
-		if normalizedPayload, err := json.Marshal(payloadObj); err == nil {
-			payload = normalizedPayload
-		}
-
-		decisionProp := map[string]any{
-			"enum": avail,
-		}
-		allStrings := true
-		for _, item := range avail {
-			if _, ok := item.(string); !ok {
-				allStrings = false
-				break
-			}
-		}
-		if allStrings {
-			decisionProp["type"] = "string"
-		}
-		schemaObj := map[string]any{
-			"type":     "object",
-			"required": []string{"decision"},
-			"properties": map[string]any{
-				"decision": decisionProp,
-			},
-		}
-		schemaBytes, _ := json.Marshal(schemaObj)
-		return "confirm", schemaBytes, payload
-	default:
-		return "", nil, nil
-	}
-}
-
-func approvalDecisions(method string, payload map[string]any) []any {
-	if method == "item/commandExecution/requestApproval" {
-		if choices, ok := payload["availableDecisions"].([]any); ok {
-			return choices
-		}
-	}
-	return []any{"accept", "acceptForSession", "decline", "cancel"}
-}
-
-func buildDialogResponse(dlg pendingDialog, answer []byte) (any, error) {
-	if len(answer) == 0 {
-		return nil, fmt.Errorf("%w: empty dialog answer", domain.ErrBadRequest)
-	}
-	var obj map[string]any
-	if err := json.Unmarshal(answer, &obj); err != nil || obj == nil {
-		return nil, fmt.Errorf("%w: dialog answer must be a JSON object", domain.ErrBadRequest)
-	}
-
-	switch dlg.method {
-	case "item/commandExecution/requestApproval", "item/fileChange/requestApproval":
-		decision, ok := obj["decision"]
-		if !ok {
-			return nil, fmt.Errorf("%w: approval answer requires decision field", domain.ErrBadRequest)
-		}
-		var params map[string]any
-		_ = json.Unmarshal(dlg.params, &params)
-		avail := approvalDecisions(dlg.method, params)
-		matched, err := matchApprovalDecision(decision, avail)
-		if err != nil {
-			return nil, err
-		}
-		return map[string]any{"decision": matched}, nil
-
-	case "execCommandApproval", "applyPatchApproval":
-		decision, ok := obj["decision"]
-		if !ok {
-			return nil, fmt.Errorf("%w: legacy approval answer requires decision field", domain.ErrBadRequest)
-		}
-		matched, err := matchLegacyReviewDecision(decision)
-		if err != nil {
-			return nil, err
-		}
-		return map[string]any{"decision": matched}, nil
-
-	case "item/permissions/requestApproval":
-		perms, ok := obj["permissions"].(map[string]any)
-		if !ok || perms == nil {
-			return nil, fmt.Errorf("%w: permissions answer requires permissions object", domain.ErrBadRequest)
-		}
-		scope, ok := obj["scope"].(string)
-		if !ok || (scope != "turn" && scope != "session") {
-			return nil, fmt.Errorf("%w: permissions answer requires scope \"turn\" or \"session\"", domain.ErrBadRequest)
-		}
-		if err := validatePermissionsSubset(dlg.params, perms); err != nil {
-			return nil, err
-		}
-		return map[string]any{
-			"permissions": perms,
-			"scope":       scope,
-		}, nil
-
-	case "item/tool/requestUserInput":
-		return buildUserInputResponse(dlg.params, obj)
-
-	case mcpElicitationMethod:
-		var params map[string]any
-		_ = json.Unmarshal(dlg.params, &params)
-		if err := domain.ValidateMCPElicitationAnswer(params, obj); err != nil {
-			return nil, err
-		}
-		return obj, nil
-
-	default:
-		return nil, fmt.Errorf("%w: unsupported dialog method %q", domain.ErrBadRequest, dlg.method)
-	}
-}
-
-func matchLegacyReviewDecision(decision any) (any, error) {
-	switch d := decision.(type) {
-	case string:
-		switch d {
-		case "approved", "approved_for_session", "abort":
-			return d, nil
-		default:
-			return nil, fmt.Errorf("%w: unsupported legacy review decision %q", domain.ErrBadRequest, d)
-		}
-	case map[string]any:
-		if len(d) != 1 {
-			return nil, fmt.Errorf("%w: unsupported legacy review decision object", domain.ErrBadRequest)
-		}
-		rawDenied, ok := d["denied"]
-		if !ok {
-			return nil, fmt.Errorf("%w: unsupported legacy review decision object", domain.ErrBadRequest)
-		}
-		deniedObj, ok := rawDenied.(map[string]any)
-		if !ok || deniedObj == nil || len(deniedObj) != 1 {
-			return nil, fmt.Errorf("%w: legacy denied decision requires object with rejection string", domain.ErrBadRequest)
-		}
-		rejection, ok := deniedObj["rejection"].(string)
-		if !ok {
-			return nil, fmt.Errorf("%w: legacy denied decision rejection must be a string", domain.ErrBadRequest)
-		}
-		return map[string]any{
-			"denied": map[string]any{
-				"rejection": rejection,
-			},
-		}, nil
-	default:
-		return nil, fmt.Errorf("%w: legacy review decision must be a string or denied object", domain.ErrBadRequest)
-	}
-}
-
-func validatePermissionsSubset(reqParams json.RawMessage, granted map[string]any) error {
-	if len(granted) == 0 {
-		return nil
-	}
-	var parsedReq struct {
-		Permissions map[string]any `json:"permissions"`
-	}
-	if err := json.Unmarshal(reqParams, &parsedReq); err != nil {
-		return fmt.Errorf("%w: invalid requested permissions: %w", domain.ErrBadRequest, err)
-	}
-	return domain.ValidatePermissionGrant(granted, parsedReq.Permissions)
-}
-
-func isAllowedDecisionString(s string) bool {
-	switch s {
-	case "accept", "acceptForSession", "decline", "cancel":
-		return true
-	default:
-		return false
-	}
-}
-
-func isAllowedPolicyDecisionObject(m map[string]any) bool {
-	if len(m) != 1 {
-		return false
-	}
-	if v, ok := m["acceptWithExecpolicyAmendment"]; ok {
-		sub, isObj := v.(map[string]any)
-		return isObj && sub != nil
-	}
-	if v, ok := m["applyNetworkPolicyAmendment"]; ok {
-		sub, isObj := v.(map[string]any)
-		return isObj && sub != nil
-	}
-	return false
-}
-
-func matchApprovalDecision(decision any, available []any) (any, error) {
-	switch d := decision.(type) {
-	case string:
-		if !isAllowedDecisionString(d) {
-			return nil, fmt.Errorf("%w: unsupported approval decision %q", domain.ErrBadRequest, d)
-		}
-		for _, candidate := range available {
-			if cs, ok := candidate.(string); ok && cs == d {
-				return cs, nil
-			}
-		}
-		return nil, fmt.Errorf("%w: decision %q is not in availableDecisions", domain.ErrBadRequest, d)
-
-	case map[string]any:
-		if !isAllowedPolicyDecisionObject(d) {
-			return nil, fmt.Errorf("%w: unsupported policy decision object", domain.ErrBadRequest)
-		}
-		for _, candidate := range available {
-			if cm, ok := candidate.(map[string]any); ok && reflect.DeepEqual(d, cm) {
-				return cm, nil
-			}
-		}
-		return nil, fmt.Errorf("%w: policy decision is not in availableDecisions", domain.ErrBadRequest)
-
-	default:
-		return nil, fmt.Errorf("%w: approval decision must be a string or policy object", domain.ErrBadRequest)
-	}
-}
-
-func buildUserInputResponse(reqParams json.RawMessage, obj map[string]any) (any, error) {
-	var payload map[string]any
-	if err := json.Unmarshal(reqParams, &payload); err != nil {
-		return nil, fmt.Errorf("%w: invalid question payload: %w", domain.ErrBadRequest, err)
-	}
-	normalized, err := domain.NormalizeQuestionAnswers(payload, obj)
-	if err != nil {
-		return nil, err
-	}
-	return map[string]any{"answers": normalized}, nil
 }
 
 func mapTurnStatus(status string) domain.TurnStatus {

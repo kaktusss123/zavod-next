@@ -56,6 +56,18 @@ func (d *pendingDialog) refusal() any {
 	return map[string]string{"action": "cancel"}
 }
 
+type permissionOptionWire struct {
+	ID   string `json:"optionId"`
+	Kind string `json:"kind"`
+	Name string `json:"name"`
+}
+
+type permissionParamsWire struct {
+	SessionID string                 `json:"sessionId"`
+	ToolCall  map[string]any         `json:"toolCall"`
+	Options   []permissionOptionWire `json:"options"`
+}
+
 func (s *Session) handleServerRequest(req transport.IncomingRequest) {
 	<-s.ready
 	tr := s.tr.Load()
@@ -72,27 +84,44 @@ func (s *Session) handleServerRequest(req transport.IncomingRequest) {
 	}
 
 	pending := &pendingDialog{request: req}
-	dialog, nativeID, ok := buildDialog(pending)
+	var (
+		dialog                domain.Dialog
+		duplicate, registered bool
+	)
 	s.mu.Lock()
-	_, duplicate := s.dialogByRPC[req.IDKey]
+	_, duplicate = s.dialogByRPC[req.IDKey]
+	if !duplicate && s.sink != nil && !s.closed && s.turn != nil && !s.turn.stopping {
+		turn := s.turn
+		sessionID := s.nativeID
+		var (
+			nativeID string
+			ok       bool
+		)
+		if req.Method == permissionMethod {
+			dialog, nativeID, ok = buildPermissionDialog(pending, turn.id)
+			ok = ok && nativeID != "" && nativeID == sessionID
+		} else {
+			dialog, nativeID, ok = buildElicitationDialog(pending)
+			ok = ok && (nativeID == "" || nativeID == sessionID)
+		}
+		if ok {
+			s.dialogSeq++
+			pending.requestID = fmt.Sprintf("agy-%s-%d-%d", s.spec.SessionID, s.spec.LaunchAttemptID, s.dialogSeq)
+			pending.turn = turn
+			s.dialogs[pending.requestID] = pending
+			s.dialogByRPC[req.IDKey] = pending.requestID
+			registered = true
+		}
+	}
+	s.mu.Unlock()
 	if duplicate {
-		s.mu.Unlock()
 		return
 	}
-	turn := s.turn
-	if !ok || s.sink == nil || s.closed || turn == nil || turn.stopping ||
-		(nativeID != "" && nativeID != s.nativeID) {
-		s.mu.Unlock()
+	if !registered {
 		_, err := tr.Respond(ctx, req.RawID, pending.refusal(), nil)
 		s.closeOnRefusalError(tr, err)
 		return
 	}
-	s.dialogSeq++
-	pending.requestID = fmt.Sprintf("agy-%s-%d-%d", s.spec.SessionID, s.spec.LaunchAttemptID, s.dialogSeq)
-	pending.turn = turn
-	s.dialogs[pending.requestID] = pending
-	s.dialogByRPC[req.IDKey] = pending.requestID
-	s.mu.Unlock()
 
 	dialog.RequestID = pending.requestID
 	dialog.SessionID = s.spec.SessionID
@@ -115,98 +144,164 @@ func (s *Session) handleServerRequest(req transport.IncomingRequest) {
 	}
 }
 
-func buildDialog(pending *pendingDialog) (domain.Dialog, string, bool) {
-	var dialog domain.Dialog
-	switch pending.request.Method {
-	case permissionMethod:
-		var params struct {
-			SessionID string         `json:"sessionId"`
-			ToolCall  map[string]any `json:"toolCall"`
-			Options   []struct {
-				ID   string `json:"optionId"`
-				Kind string `json:"kind"`
-				Name string `json:"name"`
-			} `json:"options"`
-		}
-		if json.Unmarshal(pending.request.Params, &params) != nil || params.SessionID == "" || len(params.Options) == 0 {
-			return dialog, "", false
-		}
-		pending.decisions = make(map[string]string, len(params.Options))
-		decisions := make([]string, 0, len(params.Options)+1)
-		ids := make(map[string]bool, len(params.Options))
-		for _, option := range params.Options {
-			if strings.TrimSpace(option.ID) == "" || strings.TrimSpace(option.Name) == "" || ids[option.ID] {
-				return dialog, "", false
-			}
-			ids[option.ID] = true
-			var decision string
-			switch option.Kind {
-			case "allow_once":
-				decision = "approved"
-			case "allow_always":
-				decision = "Always allow"
-			case "reject_once":
-				decision = "denied"
-			case "reject_always":
-				decision = "Always deny"
-			default:
-				return dialog, "", false
-			}
-			if decision == cancelDecision || pending.decisions[decision] != "" {
-				decision = option.ID
-				switch decision {
-				case "", cancelDecision, "approved", "approved_for_session", "denied", "Always allow", "Always deny", "accept", "acceptForSession", "decline", "abort":
-					return dialog, "", false
-				}
-				if pending.decisions[decision] != "" {
-					return dialog, "", false
-				}
-			}
-			pending.decisions[decision] = option.ID
-			decisions = append(decisions, decision)
-		}
-		decisions = append(decisions, cancelDecision)
-		title, _ := params.ToolCall["title"].(string)
-		dialog.Kind = "confirm"
-		dialog.PayloadJSON, _ = json.Marshal(map[string]any{
-			"title": firstText(title, "Antigravity permission"), "toolCall": params.ToolCall,
-			"availableDecisions": decisions,
-		})
-		dialog.SchemaJSON, _ = json.Marshal(map[string]any{
-			"type": "object", "required": []string{"decision"},
-			"properties": map[string]any{"decision": map[string]any{"type": "string", "enum": decisions}},
-		})
-		return dialog, params.SessionID, true
-	case elicitationMethod:
-		if json.Unmarshal(pending.request.Params, &pending.payload) != nil || pending.payload == nil {
-			return dialog, "", false
-		}
-		payload := pending.payload
-		nativeID, validID := payload["sessionId"].(string)
-		if payload["sessionId"] != nil && !validID {
-			return dialog, "", false
-		}
-		if mode := payload["mode"]; mode != nil && mode != "form" {
-			return dialog, "", false
-		}
-		payload["mode"] = "form"
-		// ACP form requests can omit the MCP server name.
-		if payload["serverName"] == nil {
-			payload["serverName"] = "Antigravity"
-		}
-		if schema, ok := payload["requestedSchema"].(map[string]any); ok && schema["type"] == nil {
-			schema["type"] = "object"
-		}
-		if domain.ValidateMCPElicitationRequest(payload) != nil {
-			return dialog, "", false
-		}
-		dialog.Kind = domain.DialogKindMCPElicitation
-		dialog.PayloadJSON, _ = json.Marshal(payload)
-		dialog.SchemaJSON = json.RawMessage(`{"type":"object","required":["action"]}`)
-		return dialog, nativeID, true
-	default:
+func buildPermissionDialog(pending *pendingDialog, turnID string) (domain.Dialog, string, bool) {
+	var (
+		dialog domain.Dialog
+		params permissionParamsWire
+	)
+	if json.Unmarshal(pending.request.Params, &params) != nil || params.SessionID == "" || len(params.Options) == 0 {
 		return dialog, "", false
 	}
+	pending.decisions = make(map[string]string, len(params.Options))
+	options := make([]domain.PermissionDecisionOption, 0, len(params.Options)+1)
+	ids := make(map[string]bool, len(params.Options))
+	for _, option := range params.Options {
+		if strings.TrimSpace(option.ID) == "" || strings.TrimSpace(option.Name) == "" || ids[option.ID] {
+			return dialog, "", false
+		}
+		ids[option.ID] = true
+		var (
+			decision string
+			optKind  = domain.PermissionOptionKindUnknown
+		)
+		switch option.Kind {
+		case "allow_once":
+			decision = "approved"
+			optKind = domain.PermissionOptionKindAllowOnce
+		case "allow_always":
+			decision = "Always allow"
+		case "reject_once":
+			decision = "denied"
+			optKind = domain.PermissionOptionKindDenyOnce
+		case "reject_always":
+			decision = "Always deny"
+		default:
+			return dialog, "", false
+		}
+		if pending.decisions[decision] != "" {
+			decision = option.ID
+			switch decision {
+			case "", cancelDecision, "approved", "approved_for_session", "denied", "Always allow", "Always deny", "accept", "acceptForSession", "decline", "abort":
+				return dialog, "", false
+			}
+			if pending.decisions[decision] != "" {
+				return dialog, "", false
+			}
+		}
+		pending.decisions[decision] = option.ID
+		options = append(options, domain.PermissionDecisionOption{
+			Const: decision,
+			Option: domain.PermissionOptionMetadata{
+				Kind:       optKind,
+				OptionID:   option.ID,
+				Name:       option.Name,
+				NativeKind: option.Kind,
+			},
+		})
+	}
+	options = append(options, domain.PermissionDecisionOption{
+		Const:  cancelDecision,
+		Option: domain.PermissionOptionMetadata{Kind: domain.PermissionOptionKindCancel},
+	})
+
+	toolCallID, _ := params.ToolCall["toolCallId"].(string)
+	meta := extractAgyPermissionMeta(params.ToolCall, turnID, toolCallID)
+	schemaJSON, availableDecisions, err := domain.BuildPermissionDialog(meta, options)
+	if err != nil {
+		return dialog, "", false
+	}
+	title, _ := params.ToolCall["title"].(string)
+	dialog.Kind = "confirm"
+	dialog.PayloadJSON, _ = json.Marshal(map[string]any{
+		"title":              firstText(title, "Antigravity permission"),
+		"toolCall":           params.ToolCall,
+		"availableDecisions": availableDecisions,
+	})
+	dialog.SchemaJSON = schemaJSON
+	return dialog, params.SessionID, true
+}
+
+func extractAgyPermissionMeta(toolCall map[string]any, turnID, toolCallID string) domain.PermissionMetadata {
+	meta := domain.PermissionMetadata{
+		TurnID:     turnID,
+		ToolCallID: toolCallID,
+		AnswerMode: domain.DialogAckModeWrittenToStdin,
+	}
+	if toolCall == nil {
+		return meta
+	}
+	rawInput, rawInputPresent := toolCall["rawInput"]
+	args, argsPresent := toolCall["args"]
+	rawMap, rawOK := rawInput.(map[string]any)
+	if rawInputPresent && rawInput != nil && !rawOK {
+		return meta
+	}
+	argsMap, argsOK := args.(map[string]any)
+	if argsPresent && args != nil && !argsOK {
+		return meta
+	}
+	sources := []map[string]any{toolCall, rawMap, argsMap}
+	meta.Command = consistentStringField(sources, "CommandLine")
+	meta.Cwd = consistentStringField(sources, "Cwd", "cwd")
+	meta.Summary = consistentStringField(sources, "toolSummary")
+	return meta
+}
+
+func consistentStringField(sources []map[string]any, keys ...string) string {
+	var found string
+	for _, src := range sources {
+		if src == nil {
+			continue
+		}
+		for _, key := range keys {
+			val, exists := src[key]
+			if !exists || val == nil {
+				continue
+			}
+			s, ok := val.(string)
+			if !ok {
+				return ""
+			}
+			if s == "" {
+				continue
+			}
+			if found != "" && found != s {
+				return ""
+			}
+			found = s
+		}
+	}
+	return found
+}
+
+func buildElicitationDialog(pending *pendingDialog) (domain.Dialog, string, bool) {
+	var dialog domain.Dialog
+	if json.Unmarshal(pending.request.Params, &pending.payload) != nil || pending.payload == nil {
+		return dialog, "", false
+	}
+	payload := pending.payload
+	nativeID, validID := payload["sessionId"].(string)
+	if payload["sessionId"] != nil && !validID {
+		return dialog, "", false
+	}
+	if mode := payload["mode"]; mode != nil && mode != "form" {
+		return dialog, "", false
+	}
+	payload["mode"] = "form"
+	// ACP form requests can omit the MCP server name.
+	if payload["serverName"] == nil {
+		payload["serverName"] = "Antigravity"
+	}
+	if schema, ok := payload["requestedSchema"].(map[string]any); ok && schema["type"] == nil {
+		schema["type"] = "object"
+	}
+	if domain.ValidateMCPElicitationRequest(payload) != nil {
+		return dialog, "", false
+	}
+	dialog.Kind = domain.DialogKindMCPElicitation
+	dialog.PayloadJSON, _ = json.Marshal(payload)
+	dialog.SchemaJSON = json.RawMessage(`{"type":"object","required":["action"]}`)
+	return dialog, nativeID, true
 }
 
 func (s *Session) RespondDialog(ctx context.Context, requestID string, answer []byte, guard domain.DeliveryGuard) domain.DeliveryOutcome {
