@@ -27,6 +27,8 @@ func (s *Session) handleNotification(method string, params json.RawMessage) {
 	switch method {
 	case "thread/started":
 		s.onThreadStarted(ctx, params)
+	case "thread/settings/updated":
+		s.onThreadSettingsUpdated(params)
 	case "turn/started":
 		s.onTurnStarted(ctx, params)
 	case "turn/completed":
@@ -276,8 +278,10 @@ func (s *Session) onThreadStarted(ctx context.Context, params json.RawMessage) {
 		return
 	}
 
+	childModel := derefStr(n.Thread.Model)
 	parentStreamID := s.streamIDForThread(*n.Thread.ParentThreadID)
-	s.registerSubagentStream(ctx, n.Thread.ID, parentStreamID, "", pickThreadTitle(n.Thread), derefStr(n.Thread.Model), domain.StreamStatusRunning)
+	s.registerSubagentStream(ctx, n.Thread.ID, parentStreamID, "", pickThreadTitle(n.Thread), childModel, domain.StreamStatusRunning)
+	s.seedObservedThreadModel(n.Thread.ID, childModel)
 }
 
 func (s *Session) onTurnStarted(ctx context.Context, params json.RawMessage) {
@@ -286,12 +290,23 @@ func (s *Session) onTurnStarted(ctx context.Context, params json.RawMessage) {
 		return
 	}
 	streamID := s.streamIDForThread(n.ThreadID)
-	if streamID == "root" && (n.ThreadID != s.NativeSessionID() || !s.observeTurnID(n.Turn.ID, nil)) {
-		return
+	var runtimeSettings *domain.RuntimeSettings
+	if streamID == "root" {
+		if n.ThreadID != s.NativeSessionID() {
+			return
+		}
+		sent, ok := s.onRootTurnStarted(n.Turn.ID)
+		if !ok {
+			return
+		}
+		runtimeSettings = s.rootRuntimeSettings(sent)
+	} else {
+		runtimeSettings = s.childRuntimeSettings(n.ThreadID)
 	}
 	s.emitTurn(ctx, streamID, n.Turn.ID, domain.TurnEventPayload{
-		Kind:   domain.StreamEventKindTurn,
-		Status: domain.TurnStatusStarted,
+		Kind:            domain.StreamEventKindTurn,
+		Status:          domain.TurnStatusStarted,
+		RuntimeSettings: runtimeSettings,
 	})
 }
 
@@ -306,15 +321,18 @@ func (s *Session) onTurnCompleted(ctx context.Context, params json.RawMessage) {
 	}
 	streamID := s.streamIDForThread(n.ThreadID)
 	var turnErr *turnErrorWire
+	var runtimeSettings *domain.RuntimeSettings
 	if streamID == "root" {
 		if n.ThreadID == "" || n.ThreadID != s.NativeSessionID() {
 			return
 		}
+		var sent *domain.ExecutionSettings
 		var matched bool
-		turnErr, matched = s.onRootTurnCompleted(n.Turn.ID)
+		turnErr, sent, matched = s.onRootTurnCompleted(n.Turn.ID)
 		if !matched {
 			return
 		}
+		runtimeSettings = s.rootRuntimeSettings(sent)
 	} else {
 		s.eventMu.Lock()
 		if pending, ok := s.childTurnErrors[streamID]; ok && pending.turnID == n.Turn.ID {
@@ -322,12 +340,14 @@ func (s *Session) onTurnCompleted(ctx context.Context, params json.RawMessage) {
 			delete(s.childTurnErrors, streamID)
 		}
 		s.eventMu.Unlock()
+		runtimeSettings = s.childRuntimeSettings(n.ThreadID)
 	}
 
 	payload := domain.TurnEventPayload{
-		Kind:   domain.StreamEventKindTurn,
-		Status: status,
-		Usage:  s.takeTurnUsage(n.Turn.ID),
+		Kind:            domain.StreamEventKindTurn,
+		Status:          status,
+		Usage:           s.takeTurnUsage(n.Turn.ID),
+		RuntimeSettings: runtimeSettings,
 	}
 	if n.Turn.Error != nil {
 		payload.ErrorMessage = n.Turn.Error.Message

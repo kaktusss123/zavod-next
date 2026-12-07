@@ -93,7 +93,7 @@ func (s *Session) resolveStartCall(target startCallTarget, res transport.CallRes
 		}
 		s.emitDeliveryEvidence(context.Background(), target.binding.localTurnID, target.attemptID, domain.DeliveryEvidenceRejected, outcome.ErrorCode)
 		if late && released && target.binding.localTurnID != "" {
-			s.emitRootTurnFailed(target.binding.localTurnID, outcome.ErrorCode)
+			s.emitRootTurnFailed(target.binding.localTurnID, outcome.ErrorCode, target.binding.sent)
 		}
 		return outcome
 	}
@@ -183,15 +183,16 @@ func (s *Session) resolveSteerCall(target steerCallTarget, res transport.CallRes
 	return domain.DeliveryOutcome{State: domain.DeliveryStateDelivered}
 }
 
-func (s *Session) emitRootTurnFailed(turnID, errorCode string) {
+func (s *Session) emitRootTurnFailed(turnID, errorCode string, sent *domain.ExecutionSettings) {
 	if s.sink == nil || turnID == "" {
 		return
 	}
 	raw, err := json.Marshal(domain.TurnEventPayload{
-		Kind:         domain.StreamEventKindTurn,
-		Status:       domain.TurnStatusFailed,
-		ErrorCode:    errorCode,
-		ErrorMessage: "Codex rejected turn/start",
+		Kind:            domain.StreamEventKindTurn,
+		Status:          domain.TurnStatusFailed,
+		ErrorCode:       errorCode,
+		ErrorMessage:    "Codex rejected turn/start",
+		RuntimeSettings: s.rootRuntimeSettings(sent),
 	})
 	if err != nil {
 		return

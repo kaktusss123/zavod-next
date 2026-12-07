@@ -39,6 +39,7 @@ type childTurnError struct {
 type turnBinding struct {
 	localTurnID string
 	nativeID    string
+	sent        *domain.ExecutionSettings
 	done        chan struct{}
 }
 
@@ -66,10 +67,11 @@ type Session struct {
 	interruptErr          error
 	outcomeWG             sync.WaitGroup
 
-	// eventMu protects stream routing, dialogs, tool calls, usage, and child turn errors.
+	// eventMu protects stream routing, dialogs, tool calls, usage, observed thread settings, and child turn errors.
 	eventMu         sync.Mutex
 	streamByThread  map[string]string
 	subagentStreams map[string]domain.Stream
+	threadObserved  map[string]*domain.ExecutionSettings
 	childTurnErrors map[string]childTurnError
 	pendingDialogs  map[string]pendingDialog
 	pendingByRPCID  map[string]string
@@ -90,6 +92,7 @@ func newSession(cfg Config, spec domain.LaunchSpec, sink domain.DriverEventSink)
 		turnStateCh:           make(chan struct{}),
 		streamByThread:        make(map[string]string),
 		subagentStreams:       make(map[string]domain.Stream),
+		threadObserved:        make(map[string]*domain.ExecutionSettings),
 		childTurnErrors:       make(map[string]childTurnError),
 		pendingDialogs:        make(map[string]pendingDialog),
 		pendingByRPCID:        make(map[string]string),
@@ -175,7 +178,7 @@ func (s *Session) SendInput(ctx context.Context, input domain.TurnInput, guard d
 		}
 	}
 
-	binding, tracker, err := s.beginTurnLaunch(input.TurnID)
+	binding, tracker, err := s.beginTurnLaunch(input.TurnID, executionSettingsFromTurnStart(params))
 	if err != nil {
 		code := "turn_in_flight"
 		if errors.Is(err, transport.ErrTransportClosed) {
@@ -490,7 +493,7 @@ func (s *Session) signalClosing() {
 	s.closeOnce.Do(func() { close(s.closeCh) })
 }
 
-func (s *Session) beginTurnLaunch(localTurnID string) (*turnBinding, deliveryTracker, error) {
+func (s *Session) beginTurnLaunch(localTurnID string, sent *domain.ExecutionSettings) (*turnBinding, deliveryTracker, error) {
 	s.turnMu.Lock()
 	defer s.turnMu.Unlock()
 	select {
@@ -501,7 +504,11 @@ func (s *Session) beginTurnLaunch(localTurnID string) (*turnBinding, deliveryTra
 	if s.activeTurn != nil {
 		return nil, deliveryTracker{}, domain.ErrConflict
 	}
-	binding := &turnBinding{localTurnID: localTurnID, done: make(chan struct{})}
+	binding := &turnBinding{
+		localTurnID: localTurnID,
+		sent:        sent,
+		done:        make(chan struct{}),
+	}
 	s.activeTurn = binding
 	s.activeTurnError = nil
 	s.interruptSent = false
@@ -520,15 +527,18 @@ func (s *Session) abortTurnLaunch(binding *turnBinding) {
 	s.clearTurnLocked()
 }
 
+func (s *Session) onRootTurnStarted(turnID string) (*domain.ExecutionSettings, bool) {
+	s.turnMu.Lock()
+	defer s.turnMu.Unlock()
+	if !s.observeTurnIDLocked(turnID, nil) {
+		return nil, false
+	}
+	return s.activeTurn.sent, true
+}
+
 // A non-nil expected binding restricts establishment to the turn/start call that created it.
 // A notification (expected == nil) can establish the ID for the one pending start, but cannot
 // reuse an ID that was already bound to another turn.
-func (s *Session) observeTurnID(turnID string, expected *turnBinding) bool {
-	s.turnMu.Lock()
-	defer s.turnMu.Unlock()
-	return s.observeTurnIDLocked(turnID, expected)
-}
-
 func (s *Session) observeTurnIDLocked(turnID string, expected *turnBinding) bool {
 	if turnID == "" || s.activeTurn == nil || (expected != nil && s.activeTurn != expected) {
 		return false
@@ -573,15 +583,16 @@ func (s *Session) canonicalTurnID(nativeTurnID string) string {
 	return nativeTurnID
 }
 
-func (s *Session) onRootTurnCompleted(turnID string) (*turnErrorWire, bool) {
+func (s *Session) onRootTurnCompleted(turnID string) (*turnErrorWire, *domain.ExecutionSettings, bool) {
 	s.turnMu.Lock()
 	defer s.turnMu.Unlock()
 	if !s.observeTurnIDLocked(turnID, nil) {
-		return nil, false
+		return nil, nil, false
 	}
 	turnErr := s.activeTurnError
+	sent := s.activeTurn.sent
 	s.clearTurnLocked()
-	return turnErr, true
+	return turnErr, sent, true
 }
 
 func (s *Session) clearTurnLocked() {

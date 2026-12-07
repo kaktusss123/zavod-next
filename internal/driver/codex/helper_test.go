@@ -115,12 +115,16 @@ func runFakeCodexServer(scenario string) {
 				handleFakeModelList(scenario, req, releasePath, writeFrame)
 
 			case "thread/start":
+				res := map[string]any{
+					"thread": map[string]any{"id": threadID},
+					"model":  "gpt-5.3-codex",
+				}
+				if scenario == "runtime_settings_seam" {
+					delete(res, "model")
+				}
 				writeFrame(map[string]any{
-					"id": req.ID,
-					"result": map[string]any{
-						"thread": map[string]any{"id": threadID},
-						"model":  "gpt-5.3-codex",
-					},
+					"id":     req.ID,
+					"result": res,
 				})
 
 			case "thread/resume":
@@ -701,6 +705,60 @@ func handleFakeTurnStart(
 		}
 		time.Sleep(60 * time.Second)
 		os.Exit(0)
+
+	case "runtime_settings_seam":
+		switch {
+		case bytes.Contains(req.Params, []byte("turn-2")):
+			writeFakeTurnStartResult(writeFrame, req.ID, "turn-2")
+			writeFakeTurnNotification(writeFrame, "turn/completed", threadID, "turn-2", "completed")
+		case bytes.Contains(req.Params, []byte("turn-3")):
+			writeFrame(map[string]any{
+				"method": "thread/settings/updated",
+				"params": map[string]any{
+					"threadId":       threadID,
+					"threadSettings": map[string]any{"model": "gpt-5.4-mini"},
+				},
+			})
+			writeFakeTurnStartResult(writeFrame, req.ID, "turn-3")
+			writeFakeTurnNotification(writeFrame, "turn/started", threadID, "turn-3", "inProgress")
+			writeFakeTurnNotification(writeFrame, "turn/completed", threadID, "turn-3", "completed")
+		default:
+			writeFrame(map[string]any{
+				"method": "thread/settings/updated",
+				"params": map[string]any{
+					"threadId": threadID,
+					"threadSettings": map[string]any{
+						"model":          "gpt-5.4",
+						"effort":         "high",
+						"approvalPolicy": "on-request",
+						"sandboxPolicy": map[string]any{
+							"type":          "workspaceWrite",
+							"writableRoots": []string{"/repo"},
+							"networkAccess": false,
+						},
+						"unknownFutureField": map[string]any{"v": 1},
+					},
+				},
+			})
+			writeFakeTurnStartResult(writeFrame, req.ID, "turn-1")
+			writeFakeTurnNotification(writeFrame, "turn/started", threadID, "turn-1", "inProgress")
+			writeFrame(map[string]any{
+				"method": "thread/started",
+				"params": map[string]any{
+					"thread": map[string]any{"id": "sub-thread-rs", "parentThreadId": threadID},
+				},
+			})
+			writeFrame(map[string]any{
+				"method": "thread/settings/updated",
+				"params": map[string]any{
+					"threadId":       "sub-thread-rs",
+					"threadSettings": map[string]any{"model": "gpt-5.3-codex", "effort": "low"},
+				},
+			})
+			writeFakeTurnNotification(writeFrame, "turn/started", "sub-thread-rs", "sub-turn-1", "inProgress")
+			writeFakeTurnNotification(writeFrame, "turn/completed", "sub-thread-rs", "sub-turn-1", "completed")
+			writeFakeTurnNotification(writeFrame, "turn/completed", threadID, "turn-1", "completed")
+		}
 
 	default:
 		writeFrame(map[string]any{
