@@ -17,7 +17,10 @@
   import AppHeader from "./components/ui/AppHeader.svelte";
   import Button from "./components/ui/Button.svelte";
   import SidePanel from "./components/ui/SidePanel.svelte";
-  import { hasVisibleDialogSurface } from "./lib/dialogReconciliation.js";
+  import {
+    hasActivePermissionSurface,
+    hasVisibleDialogSurface,
+  } from "./lib/dialogReconciliation.js";
   import { buildFeedQueueView } from "./lib/feedQueueView.js";
   import {
     hasConfirmedNodeCatalog,
@@ -430,7 +433,23 @@
   );
   const hasFeedContent = $derived(hasHistory || hasQueueFeedContent);
 
-  $effect(() => {
+  const hasAuthoritativeSnapshot = $derived.by(() => {
+    const nodeId = app.session.activeNodeId;
+    const sessionId = app.session.activeSessionId;
+    if (!nodeId || !sessionId || app.session.session?.id !== sessionId) {
+      return false;
+    }
+    const key = sessionAddressKey(nodeId, sessionId);
+    return (
+      app.session.snapshotAddressKey === key &&
+      app.session.snapshotRevision > 0 &&
+      !app.session.loading &&
+      !app.session.resyncing &&
+      app.session.subscriptionError === null
+    );
+  });
+
+  $effect.pre(() => {
     const nodeId = app.session.activeNodeId;
     const sessionId = app.session.activeSessionId;
     const session = app.session.session;
@@ -451,11 +470,7 @@
       hasSnapshotForAddress &&
       (lastReconciledSnapshot.key !== key ||
         lastReconciledSnapshot.rev !== snapRev);
-    const hasAuthoritativeQueue =
-      hasSnapshotForAddress &&
-      !app.session.loading &&
-      !app.session.resyncing &&
-      app.session.subscriptionError === null;
+    const snapshotReady = hasAuthoritativeSnapshot;
     if (isFreshSnapshot) {
       lastReconciledSnapshot = { key, rev: snapRev };
     }
@@ -470,7 +485,7 @@
         paused,
         isFreshSnapshot,
         cursor,
-        hasAuthoritativeQueue,
+        snapshotReady,
       );
       app.composer.reconcileWithSession(nodeId, sessionId, q, evs);
       app.dialogs.reconcileWithSession(
@@ -479,6 +494,7 @@
         dlgs,
         evs,
         isFreshSnapshot,
+        snapshotReady,
       );
     });
   });
@@ -512,6 +528,14 @@
       isNoticeDismissed: (requestId) =>
         app.dialogs.isNoticeDismissed(nodeId, sessionId, requestId),
     });
+  });
+  const hasVisiblePermission = $derived.by(() => {
+    const nodeId = app.session.activeNodeId;
+    const sessionId = app.session.session?.id;
+    if (!isSessionRoute || !nodeId || !sessionId || !hasDialogSurface) return false;
+    return hasActivePermissionSurface(app.session.dialogs, (requestId) =>
+      app.dialogs.getOperation(nodeId, sessionId, requestId),
+    );
   });
   const composerAtBottom = $derived(
     isSessionRoute &&
@@ -648,7 +672,10 @@
   <!-- Center pane: unified 50px header + reading/composer column -->
   <main
     data-testid="center-pane"
-    class="relative flex min-w-0 flex-1 flex-col overflow-hidden bg-bg-canvas"
+    data-permission-visible={hasVisiblePermission ? "true" : "false"}
+    class="relative flex min-w-0 flex-1 flex-col overflow-hidden bg-bg-canvas {hasVisiblePermission
+      ? 'permission-pane'
+      : ''}"
   >
     <AppHeader
       {layout}
@@ -719,7 +746,11 @@
           />
 
           {#if hasFeedContent}
-            <div class="min-h-0 flex-1 overflow-hidden">
+            <div
+              class="min-h-0 overflow-hidden {hasVisiblePermission
+                ? 'flex-[0_1_auto]'
+                : 'flex-1'}"
+            >
               <StreamFeed
                 nodeId={app.session.activeNodeId!}
                 sessionId={app.session.activeSessionId!}
@@ -739,7 +770,7 @@
                 onScrollbarWidthChange={(sb) => layout.setScrollbarWidth(sb)}
               />
             </div>
-          {:else if composerAtBottom}
+          {:else if composerAtBottom && !hasVisiblePermission}
             <div class="min-h-0 flex-1"></div>
           {/if}
         {/key}
@@ -772,7 +803,9 @@
       <div
         data-testid="dialogs-region"
         data-dialogs-scroll-region
-        class="shrink-0 max-h-[min(54%,calc(100%-176px),360px)] overflow-y-auto overscroll-contain {layout.scrollbarWidth > 0
+        class="dialogs-region shrink-0 overflow-y-auto overscroll-contain {hasVisiblePermission
+          ? 'pb-3 max-h-[min(54%,calc(55%-90px),360px)]'
+          : 'max-h-[min(54%,calc(100%-176px),360px)]'} {layout.scrollbarWidth > 0
           ? 'zavod-scroll-region'
           : ''}"
       >
@@ -795,6 +828,16 @@
           }}
         />
       </div>
+      {#if hasVisiblePermission}
+        <div
+          data-testid="permission-scroll-hint"
+          class="permission-scroll-hint zavod-column-track shrink-0 border-b border-border-subtle bg-bg-panel/90 py-0.5 text-[11px] leading-4 text-text-secondary"
+        >
+          <div class="zavod-column-shell truncate">
+            Внутри запроса есть прокрутка
+          </div>
+        </div>
+      {/if}
     {/if}
 
     <!-- Single persistent composer region: physical textarea never unmounts across draft, snapshot wait, or session switches -->
@@ -803,11 +846,13 @@
       data-testid="composer-region"
       data-gliding={composerGliding ? "true" : "false"}
       hidden={isSessionRoute && subscriptionError === "not_found"}
-      class="flex min-h-0 flex-col {composerGliding
+      class="composer-region flex min-h-0 flex-col {composerGliding
         ? 'overflow-visible'
         : `overflow-y-auto ${layout.scrollbarWidth > 0 ? 'zavod-scroll-region' : ''}`} {composerAtBottom
         ? hasDialogSurface
-          ? 'shrink-0 max-h-[45%]'
+          ? hasVisiblePermission
+            ? 'shrink-0 max-h-[45%] mt-auto'
+            : 'shrink-0 max-h-[45%]'
           : 'shrink-0 max-h-[65dvh]'
         : 'flex-1'}"
     >
@@ -958,3 +1003,30 @@
   onClose={() => app.inspector.closeFile()}
   onAfterClose={() => shellFocus.handleFileViewerAfterClose()}
 />
+
+<style>
+  .permission-pane {
+    container-name: zavod-permission-pane;
+    container-type: size;
+  }
+
+  .permission-scroll-hint {
+    display: none;
+  }
+
+  @container zavod-permission-pane (max-height: 480px) {
+    .dialogs-region {
+      max-height: max(80px, min(54%, calc(100% - 224px), 360px));
+      padding-bottom: 8px;
+      border-bottom: 1px solid var(--zavod-border-strong);
+    }
+
+    .permission-scroll-hint {
+      display: block;
+    }
+
+    .composer-region {
+      max-height: 36%;
+    }
+  }
+</style>

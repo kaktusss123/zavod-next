@@ -8,6 +8,10 @@
     extractDialogPrompt,
     isUserInputSecretBlocked,
   } from "../../lib/dialogs.js";
+  import {
+    isPermissionDialog,
+    isPermissionSecretBlocked,
+  } from "../../lib/permissionDialogs.js";
   import type { ClarificationTarget } from "../../lib/steerTarget.js";
   import type { ComposerStore } from "../../stores/composer.svelte.js";
   import type {
@@ -188,8 +192,10 @@
         {@const itemKey = makeDialogKey(nodeId, sessionId, reqId)}
         {@const op = item.operation}
         {@const prompt = extractDialogPrompt(item.dialog)}
+        {@const isPermission = isPermissionDialog(item.dialog)}
         {@const isSecret =
           isUserInputSecretBlocked(item.dialog) ||
+          isPermissionSecretBlocked(item.dialog) ||
           (op !== null &&
             (("isSecret" in op && op.isSecret) ||
               ("attempt" in op && op.attempt.isSecret)))}
@@ -205,7 +211,9 @@
             <div class="flex min-w-0 flex-1 items-start gap-2">
               <Icon name="triangle-alert" size={14} class="mt-0.5 shrink-0" />
               <span class="min-w-0 break-words [overflow-wrap:anywhere]">
-                Не удалось отправить ответ на «{prompt}». {op.message}
+                {isPermission
+                  ? `Не удалось отправить решение по «${prompt}». ${op.message}`
+                  : `Не удалось отправить ответ на «${prompt}». ${op.message}`}
               </span>
             </div>
             <Button
@@ -213,9 +221,12 @@
               size="xs"
               data-testid="question-return-edit-btn"
               class="shrink-0 {touchBtnClass}"
-              onclick={() => dialogStore.selectQuestion(nodeId, sessionId, reqId)}
+              onclick={() =>
+                isPermission
+                  ? dialogStore.openPermission(nodeId, sessionId, reqId)
+                  : dialogStore.selectQuestion(nodeId, sessionId, reqId)}
             >
-              Вернуться к правке
+              {isPermission ? "Открыть запрос" : "Вернуться к правке"}
             </Button>
           </div>
         {:else if item.kind === "network_uncertain" && op?.kind === "network_uncertain"}
@@ -381,7 +392,7 @@
                   {op.reason}
                 </p>
                 <p class="text-[11px] text-text-secondary break-words [overflow-wrap:anywhere]">
-                  Вопрос: {prompt}
+                  {isPermission ? `Разрешение · ${prompt}` : `Вопрос: ${prompt}`}
                 </p>
               </div>
               <button

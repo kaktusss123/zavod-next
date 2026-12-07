@@ -1,0 +1,521 @@
+import type { Dialog } from "../gen/client.js";
+import { isAddressedQuestionDialog } from "./dialogAnswers.js";
+import {
+  buildPermissionsAnswer,
+  classifyDialog,
+  extractPermissionsRequest,
+  getOwnRecordValue,
+} from "./dialogs.js";
+import { isMCPElicitation } from "./mcp-elicitation.js";
+import {
+  canonicalJson,
+  computeDialogProposalFingerprint,
+  hasPermissionSchemaExtension,
+  isPermissionSecretBlocked,
+  isRecord,
+  nonEmptyString,
+  parsePermissionSchema,
+  reconcileActionContext,
+  reconcileVerifiedDecisions,
+  type PermissionOptionKind,
+  type PermissionOptionMetadata,
+} from "./permissionProtocol.js";
+
+export {
+  canonicalJson,
+  computeDialogProposalFingerprint,
+  isPermissionSecretBlocked,
+  parsePermissionSchema,
+  type PermissionOptionMetadata,
+};
+
+type StructuredPermissionKind =
+  | "permissions_turn"
+  | "permissions_session"
+  | "permissions_deny";
+
+export type PermissionActionKind = PermissionOptionKind | StructuredPermissionKind;
+
+export type PermissionDialogMode =
+  | "verified_confirm"
+  | "legacy_confirm"
+  | "structured_permissions"
+  | "raw_fallback"
+  | "blocked";
+
+export interface PermissionOptionDisclosure {
+  readonly duration: string;
+  readonly scope: string;
+  readonly matchCondition: string;
+  readonly unknownParts: string | null;
+}
+
+export interface PermissionActionOption {
+  readonly key: string;
+  readonly kind: PermissionActionKind;
+  readonly verified: boolean;
+  readonly requiresConfirmation: boolean;
+  readonly label: string;
+  readonly tone: "primary" | "secondary" | "danger" | "ghost";
+  readonly answer: Readonly<Record<string, unknown>>;
+  readonly meta?: PermissionOptionMetadata;
+  readonly disclosure: PermissionOptionDisclosure;
+}
+
+export interface PermissionDialogSpec {
+  readonly mode: PermissionDialogMode;
+  readonly secretBlocked: boolean;
+  readonly canUseRawJson: boolean;
+  readonly fingerprint: string | null;
+  readonly title: string;
+  readonly description: string | null;
+  readonly command: string | null;
+  readonly args: readonly string[] | null;
+  readonly cwd: string | null;
+  readonly permissionsPayload: Record<string, unknown> | null;
+  readonly options: readonly PermissionActionOption[];
+  readonly emptyDecisionList: boolean;
+  readonly hasDiscrepancy: boolean;
+  readonly discrepancyNote: string | null;
+}
+
+interface OptionCopy {
+  readonly label: string;
+  readonly tone: PermissionActionOption["tone"];
+  readonly requiresConfirmation: boolean;
+  readonly disclosure: PermissionOptionDisclosure;
+}
+
+function optionCopy(
+  label: string,
+  tone: PermissionActionOption["tone"],
+  requiresConfirmation: boolean,
+  duration: string,
+  scope: string,
+  matchCondition: string,
+  unknownParts: string | null = null,
+): OptionCopy {
+  return {
+    label,
+    tone,
+    requiresConfirmation,
+    disclosure: { duration, scope, matchCondition, unknownParts },
+  };
+}
+
+const PROVEN_OPTION_COPY: Readonly<Record<PermissionOptionKind, OptionCopy>> = {
+  allow_once: optionCopy(
+    "Разрешить один раз",
+    "secondary",
+    false,
+    "Только это действие",
+    "Текущий запрос",
+    "Точное действие из этого запроса",
+  ),
+  deny_once: optionCopy(
+    "Отклонить",
+    "secondary",
+    false,
+    "Только это действие",
+    "Текущий запрос",
+    "Отказ в выполнении этого запроса",
+  ),
+  cancel: optionCopy(
+    "Отменить запрос",
+    "ghost",
+    false,
+    "Текущий запрос",
+    "Отмена запроса у исполнителя",
+    "Завершение ожидания этого запроса",
+  ),
+  allow_session: optionCopy(
+    "Разрешить на сессию",
+    "secondary",
+    true,
+    "До конца текущей сессии",
+    "Текущая сессия",
+    "Повторные схожие запросы этой сессии по правилам среды",
+    "Точные границы совпадения внутри сессии определяются средой",
+  ),
+  allow_rule: optionCopy(
+    "Разрешить по правилу",
+    "secondary",
+    true,
+    "Может сохраниться между сессиями и каталогами",
+    "Сохраняемое правило политики среды",
+    "Условие совпадения задаётся объектом решения ниже",
+    "Точный срок хранения и список каталогов, если среда не указала их отдельно",
+  ),
+  unknown: optionCopy(
+    "Неизвестный вариант",
+    "secondary",
+    true,
+    "Неизвестно",
+    "Неизвестно",
+    "Точный смысл варианта не доказан схемой",
+    "Срок действия, область и побочные эффекты не определены",
+  ),
+};
+
+const STRUCTURED_OPTIONS = [
+  {
+    key: "perm-turn",
+    kind: "permissions_turn" as const,
+    action: "allow_turn" as const,
+    copy: optionCopy(
+      "Разрешить на ход",
+      "secondary",
+      true,
+      "Текущий ход",
+      "Запрошенные права из объекта ниже",
+      "Передаётся полный объект permissions со scope turn",
+      "Точное применение зависит от песочницы исполнителя",
+    ),
+  },
+  {
+    key: "perm-session",
+    kind: "permissions_session" as const,
+    action: "allow_session" as const,
+    copy: optionCopy(
+      "Разрешить на сессию",
+      "secondary",
+      true,
+      "До конца текущей сессии",
+      "Запрошенные права на всю сессию",
+      "Передаётся полный объект permissions со scope session",
+      "Точное применение зависит от песочницы исполнителя",
+    ),
+  },
+  {
+    key: "perm-deny",
+    kind: "permissions_deny" as const,
+    action: "deny" as const,
+    copy: optionCopy(
+      "Отклонить",
+      "secondary",
+      true,
+      "Текущий запрос",
+      "Пустой набор прав",
+      "Передаётся пустой объект permissions",
+    ),
+  },
+] as const;
+
+const LEGACY_DISCLOSURE: PermissionOptionDisclosure = {
+  duration: "Неизвестно",
+  scope: "Неизвестно",
+  matchCondition:
+    "Узел не передал проверенную схему разрешения, проверьте исходное значение перед отправкой",
+  unknownParts: "Нельзя считать разовым без проверки исходного значения",
+};
+
+export function isPermissionDialog(dialog: Dialog): boolean {
+  return !isAddressedQuestionDialog(dialog) && !isMCPElicitation(dialog);
+}
+
+/**
+ * Formats raw ACP option metadata (`name`, `optionId`, `nativeKind`) so users
+ * can distinguish every actual option before choosing. Returns null when no
+ * metadata is present (keeping the simple path clean).
+ */
+export function formatOptionMeta(meta?: PermissionOptionMetadata): string | null {
+  if (!meta) return null;
+  const parts = [
+    meta.name ? meta.name : null,
+    meta.optionId ? `id: ${meta.optionId}` : null,
+    meta.nativeKind ? meta.nativeKind : null,
+  ].filter(Boolean);
+  return parts.length > 0 ? parts.join(" · ") : null;
+}
+
+function compactValueSnippet(value: unknown): string {
+  if (typeof value === "string") return value;
+  const serialized = canonicalJson(value);
+  if (!serialized) return "объект";
+  return serialized.length > 64 ? `${serialized.slice(0, 61)}…` : serialized;
+}
+
+function makeVerifiedOption(
+  decision: unknown,
+  meta: PermissionOptionMetadata,
+  index: number,
+  forceConfirmAllow: boolean,
+): PermissionActionOption {
+  const copy = PROVEN_OPTION_COPY[meta.kind];
+  const label =
+    meta.kind === "allow_rule"
+      ? meta.name?.trim() || copy.label
+      : meta.kind === "unknown"
+        ? meta.name?.trim() || `Вариант ${compactValueSnippet(decision)}`
+        : copy.label;
+  const disclosure =
+    meta.kind === "allow_rule" && meta.prefix && meta.prefix.length > 0
+      ? {
+          ...copy.disclosure,
+          matchCondition: `Точный префикс аргументов ${JSON.stringify(meta.prefix)}`,
+        }
+      : copy.disclosure;
+
+  return {
+    key: `opt-${index}`,
+    kind: meta.kind,
+    verified: true,
+    requiresConfirmation:
+      copy.requiresConfirmation || (forceConfirmAllow && meta.kind === "allow_once"),
+    label,
+    tone: copy.tone,
+    answer: Object.freeze({ decision }),
+    meta,
+    disclosure,
+  };
+}
+
+function disambiguateOptionLabels(
+  options: readonly PermissionActionOption[],
+): PermissionActionOption[] {
+  const counts = new Map<string, number>();
+  for (const opt of options) counts.set(opt.label, (counts.get(opt.label) ?? 0) + 1);
+  const seen = new Map<string, number>();
+  return options.map((opt) => {
+    if ((counts.get(opt.label) ?? 0) <= 1) return opt;
+    const hint =
+      opt.meta?.optionId ??
+      opt.meta?.nativeKind ??
+      (opt.meta?.prefix ? JSON.stringify(opt.meta.prefix) : undefined) ??
+      compactValueSnippet(opt.answer["decision"]);
+    let candidate = hint && hint !== opt.label ? `${opt.label} (${hint})` : opt.label;
+    const dupIdx = (seen.get(candidate) ?? 0) + 1;
+    seen.set(candidate, dupIdx);
+    if (dupIdx > 1 || candidate === opt.label) candidate = `${candidate} #${dupIdx}`;
+    return { ...opt, label: candidate };
+  });
+}
+
+function extractLegacySchemaDecisions(schemaJson: Record<string, unknown>): unknown[] {
+  const props = getOwnRecordValue(schemaJson, "properties");
+  const decision = isRecord(props) ? getOwnRecordValue(props, "decision") : undefined;
+  if (!isRecord(decision)) return [];
+  const enumVal = getOwnRecordValue(decision, "enum");
+  if (Array.isArray(enumVal)) return enumVal;
+  const oneOf = getOwnRecordValue(decision, "oneOf");
+  const anyOf = getOwnRecordValue(decision, "anyOf");
+  const variants = Array.isArray(oneOf) ? oneOf : Array.isArray(anyOf) ? anyOf : null;
+  if (!variants) return [];
+  const out: unknown[] = [];
+  for (const branch of variants) {
+    if (!isRecord(branch)) continue;
+    if (Object.hasOwn(branch, "const") && branch["const"] !== undefined) out.push(branch["const"]);
+    else if (Array.isArray(getOwnRecordValue(branch, "enum"))) {
+      out.push(...(branch["enum"] as unknown[]));
+    }
+  }
+  return out;
+}
+
+function extractPayloadArgs(payload: Record<string, unknown>): readonly string[] | null {
+  const raw = getOwnRecordValue(payload, "args") ?? getOwnRecordValue(payload, "argv");
+  return Array.isArray(raw) && raw.length > 0 && raw.every((x): x is string => typeof x === "string")
+    ? raw
+    : null;
+}
+
+function buildSpec(
+  mode: PermissionDialogMode,
+  title: string,
+  overrides: Partial<PermissionDialogSpec> = {},
+): PermissionDialogSpec {
+  return {
+    mode,
+    secretBlocked: false,
+    canUseRawJson: false,
+    fingerprint: null,
+    title,
+    description: null,
+    command: null,
+    args: null,
+    cwd: null,
+    permissionsPayload: null,
+    options: [],
+    emptyDecisionList: false,
+    hasDiscrepancy: false,
+    discrepancyNote: null,
+    ...overrides,
+  };
+}
+
+function resolveHeading(
+  reason: string | null,
+  summary: string | null,
+  fallback: string,
+): { readonly title: string; readonly description: string | null } {
+  const title = reason ?? summary ?? fallback;
+  const description =
+    reason !== null && summary !== null && summary.trim() !== reason.trim()
+      ? summary
+      : null;
+  return { title, description };
+}
+
+/**
+ * Inspects any non-user_input, non-MCP dialog and produces a strictly typed
+ * specification for `PermissionDock`.
+ */
+export function inspectPermissionDialog(dialog: Dialog): PermissionDialogSpec {
+  if (isPermissionSecretBlocked(dialog)) {
+    return buildSpec("blocked", "Запрос содержит скрытые поля", { secretBlocked: true });
+  }
+  const fingerprint = computeDialogProposalFingerprint(dialog);
+  if (fingerprint === null) {
+    return buildSpec("blocked", "Запрос содержит некорректные данные JSON", {
+      hasDiscrepancy: true,
+      discrepancyNote: "Не удалось однозначно проверить данные запроса, отправка отключена",
+    });
+  }
+
+  const payload = isRecord(dialog.payloadJson) ? dialog.payloadJson : {};
+
+  // 1. Strict contract: exact `kind === "confirm"` with PermissionSchema.
+  //    Damaged extensions never fall back to legacy/raw.
+  if (dialog.kind === "confirm") {
+    const verifiedSchema = parsePermissionSchema(dialog.schemaJson);
+    if (verifiedSchema) {
+      const meta = verifiedSchema["x-zavod-permission"];
+      const ctx = reconcileActionContext(meta, payload);
+      const reconciled = reconcileVerifiedDecisions(verifiedSchema, payload);
+      const options = disambiguateOptionLabels(
+        reconciled.matches.map((m, idx) =>
+          makeVerifiedOption(m.decision, m.meta, idx, ctx.conflictNote !== null),
+        ),
+      );
+      const summary = nonEmptyString(meta.summary);
+      const heading = resolveHeading(
+        ctx.agentReason,
+        summary,
+        ctx.command ? "Разрешить выполнение команды?" : "Разрешить действие?",
+      );
+      const notes = [ctx.conflictNote, reconciled.discrepancyNote].filter(Boolean);
+      const hasDiscrepancy = reconciled.hasDiscrepancy || ctx.conflictNote !== null;
+
+      return buildSpec("verified_confirm", heading.title, {
+        fingerprint,
+        // Exhaustive verified const schema: read-only JSON inspection only, no arbitrary JSON bypass.
+        canUseRawJson: false,
+        description: heading.description,
+        command: ctx.command,
+        args: ctx.command ? null : extractPayloadArgs(payload),
+        cwd: ctx.cwd,
+        options,
+        emptyDecisionList: reconciled.emptyDecisionList,
+        hasDiscrepancy,
+        discrepancyNote: notes.length > 0 ? notes.join(". ") : null,
+      });
+    }
+    if (hasPermissionSchemaExtension(dialog.schemaJson)) {
+      return buildSpec("blocked", "Схема разрешения повреждена", {
+        fingerprint,
+        hasDiscrepancy: true,
+        discrepancyNote:
+          "Расширение схемы разрешения повреждено, откат к упрощённой форме и ручному обходу отключён",
+      });
+    }
+  }
+
+  // 2. Structured `permissions` dialog (`{ permissions, scope }`)
+  if (dialog.kind === "permissions") {
+    const req = extractPermissionsRequest(dialog);
+    const options: PermissionActionOption[] = STRUCTURED_OPTIONS.map((item) => ({
+      key: item.key,
+      kind: item.kind,
+      verified: false,
+      requiresConfirmation: item.copy.requiresConfirmation,
+      label: item.copy.label,
+      tone: item.copy.tone,
+      answer: Object.freeze(buildPermissionsAnswer(req.permissions, item.action)),
+      disclosure: item.copy.disclosure,
+    }));
+    const reason = nonEmptyString(req.reason);
+    return buildSpec("structured_permissions", reason ?? "Запрос дополнительных прав", {
+      fingerprint,
+      canUseRawJson: true,
+      cwd: nonEmptyString(getOwnRecordValue(payload, "cwd")),
+      permissionsPayload: req.permissions,
+      options,
+    });
+  }
+
+  // 3. Legacy confirm without PermissionSchema extension, or unknown raw dialog
+  const command = nonEmptyString(getOwnRecordValue(payload, "command"));
+  const rawDesc =
+    nonEmptyString(getOwnRecordValue(payload, "description")) ??
+    nonEmptyString(getOwnRecordValue(payload, "message")) ??
+    nonEmptyString(getOwnRecordValue(payload, "prompt"));
+  const rawReason = nonEmptyString(getOwnRecordValue(payload, "reason"));
+  const baseContext = {
+    fingerprint,
+    command,
+    args: command ? null : extractPayloadArgs(payload),
+    cwd: nonEmptyString(getOwnRecordValue(payload, "cwd")),
+  };
+
+  if (classifyDialog(dialog) === "confirm") {
+    const hasAvailable = Object.hasOwn(payload, "availableDecisions");
+    const rawAvailable = hasAvailable ? payload["availableDecisions"] : undefined;
+    if (hasAvailable && !Array.isArray(rawAvailable)) {
+      return buildSpec("blocked", "Запрос подтверждения повреждён", {
+        fingerprint,
+        hasDiscrepancy: true,
+        discrepancyNote: "Список допустимых решений повреждён, ручной обход отключён",
+      });
+    }
+    const rawList = hasAvailable
+      ? (rawAvailable as unknown[])
+      : extractLegacySchemaDecisions(isRecord(dialog.schemaJson) ? dialog.schemaJson : {});
+    const emptyDecisionList = hasAvailable && rawList.length === 0;
+
+    const seen = new Set<string>();
+    const options: PermissionActionOption[] = [];
+    for (const entry of rawList) {
+      const key = canonicalJson(entry);
+      if (key === null || seen.has(key)) continue;
+      seen.add(key);
+      options.push({
+        key: `opt-${options.length}`,
+        kind: "unknown",
+        verified: false,
+        requiresConfirmation: true,
+        label: compactValueSnippet(entry),
+        tone: "secondary",
+        answer: Object.freeze({ decision: entry }),
+        disclosure: LEGACY_DISCLOSURE,
+      });
+    }
+    const heading = resolveHeading(
+      rawReason,
+      rawDesc,
+      "Запрос подтверждения без проверенной схемы",
+    );
+    return buildSpec("legacy_confirm", heading.title, {
+      ...baseContext,
+      description: heading.description,
+      // Legacy confirm excludes submitting decisions outside the explicit list.
+      canUseRawJson: false,
+      options: disambiguateOptionLabels(options),
+      emptyDecisionList,
+      discrepancyNote:
+        "Срок и область действия не подтверждены схемой, любой вариант требует отдельного подтверждения",
+    });
+  }
+
+  const rawHeading = resolveHeading(
+    rawReason,
+    rawDesc,
+    "Запрос с неизвестным форматом ответа",
+  );
+  return buildSpec("raw_fallback", rawHeading.title, {
+    ...baseContext,
+    description: rawHeading.description,
+    canUseRawJson: true,
+    discrepancyNote:
+      "Формат этого запроса не проверен, отправка доступна только через JSON с отдельным подтверждением",
+  });
+}

@@ -147,7 +147,7 @@ export class DialogStore {
     nodeId: string,
     sessionId: string,
   ): readonly { readonly requestId: string; readonly operation: DialogOperation }[] {
-    const prefix = `${nodeId}\u0000${sessionId}\u0000`;
+    const prefix = makeDialogKey(nodeId, sessionId, "");
     const out: Array<{ readonly requestId: string; readonly operation: DialogOperation }> =
       [];
     for (const [key, operation] of Object.entries(this.operations)) {
@@ -159,7 +159,7 @@ export class DialogStore {
   }
 
   hasVisibleOperations(nodeId: string, sessionId: string): boolean {
-    const prefix = `${nodeId}\u0000${sessionId}\u0000`;
+    const prefix = makeDialogKey(nodeId, sessionId, "");
     for (const [key, op] of Object.entries(this.operations)) {
       if (!key.startsWith(prefix)) continue;
       if (op.kind === "recovered_uncertain" || op.kind === "network_uncertain") {
@@ -299,6 +299,22 @@ export class DialogStore {
     return this.drafts.getActiveQuestionId(sessionAddressKey(nodeId, sessionId));
   }
 
+  getOpenedPermissionId(nodeId: string, sessionId: string): string | null {
+    return this.drafts.getOpenedPermissionId(sessionAddressKey(nodeId, sessionId));
+  }
+
+  openPermission(nodeId: string, sessionId: string, requestId: string): void {
+    this.drafts.openPermission(sessionAddressKey(nodeId, sessionId), requestId);
+  }
+
+  collapsePermission(
+    nodeId: string,
+    sessionId: string,
+    force = false,
+  ): void {
+    this.drafts.collapsePermission(sessionAddressKey(nodeId, sessionId), force);
+  }
+
   selectQuestion(
     nodeId: string,
     sessionId: string,
@@ -363,15 +379,17 @@ export class DialogStore {
     dialogs: readonly Dialog[],
     events: readonly StreamEvent[],
     isFreshSnapshot = false,
+    hasAuthoritativeSnapshot = true,
   ): void {
-    const prefix = `${nodeId}\u0000${sessionId}\u0000`;
+    const prefix = makeDialogKey(nodeId, sessionId, "");
     const sessionKey = sessionAddressKey(nodeId, sessionId);
     const hasTrackedState =
       hasKeyWithPrefix(this.operations, prefix) ||
       hasKeyWithPrefix(this.drafts.edits, prefix) ||
       hasKeyWithPrefix(this.lastKnownServerState, prefix) ||
-      Object.hasOwn(this.drafts.sessionUi, sessionKey);
-    if (dialogs.length === 0 && !hasTrackedState) return;
+      Object.hasOwn(this.drafts.sessionUi, sessionKey) ||
+      Object.hasOwn(this.drafts.permissionUi, sessionKey);
+    if (dialogs.length === 0 && !hasTrackedState && !isFreshSnapshot) return;
 
     const eventIndex =
       events.length > 0 ? indexDialogEvents(events, sessionId) : null;
@@ -419,6 +437,13 @@ export class DialogStore {
     }
 
     this.drafts.reconcileSessionUi(nodeId, sessionId, dialogs, this.operations);
+    this.drafts.reconcilePermissionUi(
+      nodeId,
+      sessionId,
+      dialogs,
+      this.operations,
+      hasAuthoritativeSnapshot,
+    );
   }
 
   clearSessions(nodeId: string, removedIds: readonly string[]): void {
@@ -434,7 +459,7 @@ export class DialogStore {
       this.sessionGenerations[sessionKey] =
         (this.sessionGenerations[sessionKey] ?? 0) + 1;
       sessionKeys.push(sessionKey);
-      prefixes.push(`${nodeId}\u0000${sessionId}\u0000`);
+      prefixes.push(makeDialogKey(nodeId, sessionId, ""));
     }
 
     for (const key of Object.keys(this.lastKnownServerState)) {

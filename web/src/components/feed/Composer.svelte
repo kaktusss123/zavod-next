@@ -750,7 +750,7 @@
   data-testid="composer-footer"
   data-centered={centered ? "true" : "false"}
   data-mode={mode}
-  class="zavod-column-track shrink-0 bg-bg-canvas {centered ? 'py-4' : 'pt-2 pb-[22px]'}"
+  class="zavod-column-track shrink-0 bg-bg-canvas {centered ? 'py-4' : 'composer-footer-docked pt-2 pb-[22px]'}"
 >
   <div
     bind:this={columnEl}
@@ -891,7 +891,7 @@
       ondragover={(e) => fileDrop.onDragOver(e, attachDisabled)}
       ondragleave={(e) => fileDrop.onDragLeave(e)}
       ondrop={(e) => fileDrop.onDrop(e, ingestFiles)}
-      class="relative rounded-[22px] border bg-bg-field px-[11px] pt-[10px] pb-[9px] transition-colors focus-within:border-border-strong {fileDrop.dragging
+      class="composer-field-box relative rounded-[22px] border bg-bg-field px-[11px] pt-[10px] pb-[9px] transition-colors focus-within:border-border-strong {fileDrop.dragging
         ? 'border-accent bg-bg-surface'
         : 'border-border-default'}"
     >
@@ -954,14 +954,14 @@
           ? `${popupListId}-option-${popup.activeIndex}`
           : undefined}
         placeholder={modeView.placeholder}
-        class="block w-full [field-sizing:content] {centered
+        class="composer-textarea block w-full [field-sizing:content] {centered
           ? 'min-h-[52px]'
           : 'min-h-[30px]'} max-h-[28dvh] overflow-y-auto resize-none bg-transparent px-1.5 pt-[6px] pb-0 text-[16px] leading-[23.68px] text-text-primary placeholder:text-text-secondary focus:outline-none read-only:opacity-60"
       ></textarea>
 
       <div
         data-testid="composer-controls-row"
-        class="flex items-center justify-between pt-3 {isPhone
+        class="composer-controls-row flex items-center justify-between pt-3 {isPhone
           ? 'flex-nowrap gap-1'
           : 'flex-wrap gap-2'}"
       >
@@ -1128,6 +1128,27 @@
     .zavod-draft-bar-exit {
       animation: none;
       opacity: 0;
+    }
+  }
+
+  @container zavod-permission-pane (max-height: 480px) {
+    .composer-footer-docked {
+      padding-top: 6px;
+      padding-bottom: 8px;
+    }
+
+    .composer-field-box {
+      padding-top: 6px;
+      padding-bottom: 6px;
+    }
+
+    .composer-textarea {
+      min-height: 30px;
+      max-height: 32px;
+    }
+
+    .composer-controls-row {
+      padding-top: 6px;
     }
   }
 </style>

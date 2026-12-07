@@ -1000,7 +1000,11 @@ describe("QuestionDock forms, gesture guards, JSON mode, and secret blocking", (
     try {
       await flushAll();
       const region = host.querySelector<HTMLElement>("[data-dialogs-scroll-region]")!;
-      const denyBtn = Array.from(host.querySelectorAll("button")).find((b) => b.textContent?.trim() === "Deny")!;
+      const denyBtn = host.querySelector<HTMLButtonElement>(
+        '[data-testid="permission-option-permissions_deny"]',
+      )!;
+      expect(denyBtn).not.toBeNull();
+      expect(denyBtn.textContent?.trim()).toBe("Отклонить");
 
       // Initial arrival while focused in peer dialog keeps scroll and focus
       region.scrollTop = 160;

@@ -1,0 +1,332 @@
+import type { Dialog, Schemas } from "../gen/client.js";
+import { getOwnRecordValue } from "./dialogs.js";
+
+export type PermissionOptionKind = Schemas["PermissionOptionKind"];
+export type PermissionOptionMetadata = Schemas["PermissionOptionMetadata"];
+export type PermissionMetadata = Schemas["PermissionMetadata"];
+export type PermissionSchema = Schemas["PermissionSchema"];
+
+export interface VerifiedDecisionMatch {
+  readonly decision: unknown;
+  readonly meta: PermissionOptionMetadata;
+}
+
+export interface ReconciledDecisions {
+  readonly matches: readonly VerifiedDecisionMatch[];
+  readonly emptyDecisionList: boolean;
+  readonly hasDiscrepancy: boolean;
+  readonly discrepancyNote: string | null;
+}
+
+export interface ReconciledActionContext {
+  readonly command: string | null;
+  readonly cwd: string | null;
+  readonly agentReason: string | null;
+  readonly conflictNote: string | null;
+}
+
+const VALID_OPTION_KINDS = new Set<string>([
+  "allow_once",
+  "deny_once",
+  "cancel",
+  "allow_session",
+  "allow_rule",
+  "unknown",
+]);
+
+const VALID_ACK_MODES = new Set<string>(["written_to_stdin", "protocol_acked"]);
+
+export function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+export function nonEmptyString(value: unknown): string | null {
+  return typeof value === "string" && value.trim().length > 0 ? value : null;
+}
+
+function containsSecretFlag(value: unknown, seen = new Set<object>()): boolean {
+  if (typeof value !== "object" || value === null || seen.has(value)) return false;
+  seen.add(value);
+  if (Array.isArray(value)) return value.some((item) => containsSecretFlag(item, seen));
+  const rec = value as Record<string, unknown>;
+  if (Boolean(getOwnRecordValue(rec, "isSecret")) || Boolean(getOwnRecordValue(rec, "is_secret"))) {
+    return true;
+  }
+  return Object.keys(rec).some((key) => containsSecretFlag(rec[key], seen));
+}
+
+/**
+ * Produces a canonical JSON string where own object keys are sorted recursively
+ * while array element order and exact string whitespace are preserved.
+ * Returns null for any non-JSON value (undefined, functions, symbols, NaN/Infinity, cycles).
+ */
+export function canonicalJson(value: unknown, seen = new Set<object>()): string | null {
+  if (value === null) return "null";
+  if (typeof value === "boolean") return value ? "true" : "false";
+  if (typeof value === "number") return Number.isFinite(value) ? JSON.stringify(value) : null;
+  if (typeof value === "string") return JSON.stringify(value);
+  if (typeof value !== "object" || seen.has(value)) return null;
+  seen.add(value);
+
+  try {
+    if (Array.isArray(value)) {
+      const parts: string[] = [];
+      for (const item of value) {
+        const encoded = canonicalJson(item, seen);
+        if (encoded === null) return null;
+        parts.push(encoded);
+      }
+      return `[${parts.join(",")}]`;
+    }
+    const rec = value as Record<string, unknown>;
+    const parts: string[] = [];
+    for (const key of Object.keys(rec).sort()) {
+      const encoded = canonicalJson(rec[key], seen);
+      if (encoded === null) return null;
+      parts.push(`${JSON.stringify(key)}:${encoded}`);
+    }
+    return `{${parts.join(",")}}`;
+  } finally {
+    seen.delete(value);
+  }
+}
+
+/**
+ * Indexes items by canonical JSON, storing `null` for duplicate keys so callers
+ * can require exact 1-to-1 matches in a single pass.
+ */
+function indexUniqueByJson<T>(
+  items: readonly T[],
+  getValue: (item: T) => unknown,
+): { readonly entries: ReadonlyMap<string, T | null>; readonly hasIssues: boolean } {
+  const entries = new Map<string, T | null>();
+  let hasIssues = false;
+
+  for (const item of items) {
+    const key = canonicalJson(getValue(item));
+    if (key === null) {
+      hasIssues = true;
+      continue;
+    }
+    if (!entries.has(key)) {
+      entries.set(key, item);
+    } else {
+      entries.set(key, null);
+      hasIssues = true;
+    }
+  }
+  return { entries, hasIssues };
+}
+
+export function isPermissionSecretBlocked(dialog: Dialog): boolean {
+  return containsSecretFlag(dialog.payloadJson) || containsSecretFlag(dialog.schemaJson);
+}
+
+export function computeDialogProposalFingerprint(dialog: Dialog): string | null {
+  if (isPermissionSecretBlocked(dialog)) return null;
+  return canonicalJson({
+    requestId: dialog.requestId,
+    sessionId: dialog.sessionId,
+    streamId: dialog.streamId,
+    kind: dialog.kind,
+    schemaJson: dialog.schemaJson,
+    payloadJson: dialog.payloadJson,
+  });
+}
+
+function validateOptionalStrings(record: Record<string, unknown>, fields: readonly string[]): boolean {
+  return fields.every(
+    (field) =>
+      !Object.hasOwn(record, field) || record[field] === undefined || typeof record[field] === "string",
+  );
+}
+
+function validatePermissionMetadata(raw: unknown): PermissionMetadata | null {
+  if (!isRecord(raw)) return null;
+  if (!validateOptionalStrings(raw, ["command", "cwd", "reason", "summary", "turnId", "toolCallId"])) {
+    return null;
+  }
+  const ack = getOwnRecordValue(raw, "answerMode");
+  if (ack !== undefined && (typeof ack !== "string" || !VALID_ACK_MODES.has(ack))) return null;
+  return raw as PermissionMetadata;
+}
+
+function validateOptionMetadata(raw: unknown): PermissionOptionMetadata | null {
+  if (!isRecord(raw)) return null;
+  const kind = getOwnRecordValue(raw, "kind");
+  if (typeof kind !== "string" || !VALID_OPTION_KINDS.has(kind)) return null;
+  if (!validateOptionalStrings(raw, ["optionId", "name", "nativeKind"])) return null;
+  const prefix = getOwnRecordValue(raw, "prefix");
+  if (prefix !== undefined) {
+    if (
+      !Array.isArray(prefix) ||
+      prefix.length === 0 ||
+      !prefix.every((item): item is string => typeof item === "string") ||
+      prefix[0].trim().length === 0
+    ) {
+      return null;
+    }
+  }
+  return raw as PermissionOptionMetadata;
+}
+
+export function hasPermissionSchemaExtension(schemaJson: unknown): boolean {
+  if (!isRecord(schemaJson)) return false;
+  if (Object.hasOwn(schemaJson, "x-zavod-permission")) return true;
+  const props = getOwnRecordValue(schemaJson, "properties");
+  const decision = isRecord(props) ? getOwnRecordValue(props, "decision") : undefined;
+  const anyOf = isRecord(decision) ? getOwnRecordValue(decision, "anyOf") : undefined;
+  return (
+    Array.isArray(anyOf) &&
+    anyOf.some((branch) => isRecord(branch) && Object.hasOwn(branch, "x-zavod-option"))
+  );
+}
+
+/**
+ * Validates unknown JSON against the OpenAPI `PermissionSchema` contract in one
+ * boundary function. Callers use the validated structure only when non-null.
+ */
+export function parsePermissionSchema(schemaJson: unknown): PermissionSchema | null {
+  if (!isRecord(schemaJson) || getOwnRecordValue(schemaJson, "type") !== "object") return null;
+  const required = getOwnRecordValue(schemaJson, "required");
+  if (
+    !Array.isArray(required) ||
+    !required.every((item): item is string => typeof item === "string") ||
+    !required.includes("decision")
+  ) {
+    return null;
+  }
+  const props = getOwnRecordValue(schemaJson, "properties");
+  const decision = isRecord(props) ? getOwnRecordValue(props, "decision") : undefined;
+  const anyOfRaw = isRecord(decision) ? getOwnRecordValue(decision, "anyOf") : undefined;
+  if (!Array.isArray(anyOfRaw) || anyOfRaw.length === 0) return null;
+
+  const permissionMeta = validatePermissionMetadata(
+    getOwnRecordValue(schemaJson, "x-zavod-permission"),
+  );
+  if (!permissionMeta) return null;
+
+  const anyOf: PermissionSchema["properties"]["decision"]["anyOf"] = [];
+  for (const branch of anyOfRaw) {
+    if (!isRecord(branch) || !Object.hasOwn(branch, "const") || branch["const"] === undefined) {
+      return null;
+    }
+    if (canonicalJson(branch["const"]) === null) return null;
+    const optionMeta = validateOptionMetadata(getOwnRecordValue(branch, "x-zavod-option"));
+    if (!optionMeta) return null;
+    anyOf.push({ const: branch["const"], "x-zavod-option": optionMeta });
+  }
+
+  return {
+    type: "object",
+    required,
+    properties: { decision: { anyOf } },
+    "x-zavod-permission": permissionMeta,
+  };
+}
+
+export function reconcileActionContext(
+  meta: PermissionMetadata,
+  payload: Record<string, unknown>,
+): ReconciledActionContext {
+  const conflicts: string[] = [];
+  const resolve = (field: "command" | "cwd" | "reason"): string | null => {
+    const metaVal = nonEmptyString(meta[field]);
+    const hasPayload =
+      Object.hasOwn(payload, field) && payload[field] !== undefined && payload[field] !== null;
+    const payloadRaw = hasPayload ? payload[field] : undefined;
+    const payloadVal = nonEmptyString(payloadRaw);
+    if (
+      (metaVal !== null && hasPayload && payloadRaw !== metaVal) ||
+      (metaVal === null && payloadVal !== null)
+    ) {
+      conflicts.push(field);
+      return null;
+    }
+    return metaVal;
+  };
+  return {
+    command: resolve("command"),
+    cwd: resolve("cwd"),
+    agentReason: resolve("reason"),
+    conflictNote:
+      conflicts.length > 0
+        ? `Сведения о действии в схеме и исходном запросе расходятся (${conflicts.join(", ")})`
+        : null,
+  };
+}
+
+export function reconcileVerifiedDecisions(
+  schema: PermissionSchema,
+  payloadJson: Record<string, unknown>,
+): ReconciledDecisions {
+  const branches = schema.properties.decision.anyOf;
+  const schemaIdx = indexUniqueByJson(branches, (b) => b.const);
+  const matches: VerifiedDecisionMatch[] = [];
+
+  if (Object.hasOwn(payloadJson, "availableDecisions")) {
+    const available = payloadJson["availableDecisions"];
+    if (!Array.isArray(available)) {
+      return {
+        matches,
+        emptyDecisionList: false,
+        hasDiscrepancy: true,
+        discrepancyNote: "Список допустимых решений повреждён и не совпадает со схемой",
+      };
+    }
+    if (available.length === 0) {
+      return {
+        matches,
+        emptyDecisionList: true,
+        hasDiscrepancy: branches.length > 0,
+        discrepancyNote:
+          branches.length > 0
+            ? "Сервер передал пустой список решений, варианты схемы не применяются"
+            : null,
+      };
+    }
+
+    const availIdx = indexUniqueByJson(available, (entry) => entry);
+    let skipped = 0;
+    for (const entry of available) {
+      const key = canonicalJson(entry);
+      const branch =
+        key !== null && availIdx.entries.get(key) !== null ? schemaIdx.entries.get(key) : null;
+      if (!branch) {
+        skipped += 1;
+        continue;
+      }
+      matches.push({ decision: entry, meta: branch["x-zavod-option"] });
+    }
+
+    const hasDiscrepancy = skipped > 0 || matches.length !== branches.length || schemaIdx.hasIssues;
+    return {
+      matches,
+      emptyDecisionList: false,
+      hasDiscrepancy,
+      discrepancyNote:
+        matches.length === 0
+          ? "Ни один вариант не совпал однозначно между схемой и списком сервера, отправка заблокирована"
+          : hasDiscrepancy
+            ? "Часть вариантов пропущена из-за дубликатов или расхождения со схемой, показаны только однозначно совпавшие"
+            : null,
+    };
+  }
+
+  for (const branch of branches) {
+    const key = canonicalJson(branch.const);
+    if (key === null || schemaIdx.entries.get(key) === null) continue;
+    matches.push({ decision: branch.const, meta: branch["x-zavod-option"] });
+  }
+  return {
+    matches,
+    emptyDecisionList: false,
+    hasDiscrepancy: schemaIdx.hasIssues,
+    discrepancyNote:
+      matches.length === 0
+        ? "В схеме не осталось однозначных вариантов решения, отправка заблокирована"
+        : schemaIdx.hasIssues
+          ? "Дублирующиеся варианты схемы пропущены, показаны только однозначные"
+          : null,
+  };
+}

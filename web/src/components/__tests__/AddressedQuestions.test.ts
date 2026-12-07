@@ -569,21 +569,29 @@ describe("Addressed questions UI, series, keyboard/IME, recovery, secrets, and h
       stores.dialogs.reconcileWithSession(
         "node-local",
         "sess-1",
-        [qUncertain],
+        [qUncertain, permDialog],
         historyEvents,
       );
       await flushAll();
       expect(host.querySelector('[data-testid="question-owner-uncertain"]')).toBeNull();
 
-      // Existing permissions dialog still works untouched
-      const denyBtn = Array.from(host.querySelectorAll("button")).find(
-        (b) => b.textContent?.trim() === "Deny",
+      // Existing permissions dialog opens as the sole first permission and requires confirmation before sending
+      const denyBtn = host.querySelector<HTMLButtonElement>(
+        '[data-testid="permission-option-permissions_deny"]',
       )!;
       expect(denyBtn).not.toBeNull();
+      expect(denyBtn.textContent?.trim()).toBe("Отклонить");
       denyBtn.click();
+      await flushAll();
+      expect(respondDialog).toHaveBeenCalledTimes(2);
+      expect(host.querySelector('[data-testid="permission-confirm-step"]')).not.toBeNull();
+      host
+        .querySelector<HTMLButtonElement>('[data-testid="permission-confirm-submit-btn"]')!
+        .click();
       await flushAll();
       expect(respondDialog).toHaveBeenCalledTimes(3);
       expect(respondDialog.mock.calls[2][2]).toBe("perm-1");
+      expect(respondDialog.mock.calls[2][4]).toEqual({ permissions: {}, scope: "turn" });
 
       // Secret question blocks plaintext input
       stores.session.dialogs = [qSecret];

@@ -380,18 +380,30 @@ describe("Pi uncertain banner, Mac<->Linux unreachable draft/selection, retry wo
     )!;
     expect(qAlert.textContent).toContain("впервые");
 
-    // Trigger 502 on permissions dialog
-    const denyBtn = Array.from(host.querySelectorAll("button")).find(
-      (b) => b.textContent?.trim() === "Deny",
+    // Trigger 502 on permissions dialog (structured permissions requires explicit confirmation)
+    const denyBtn = host.querySelector<HTMLButtonElement>(
+      '[data-testid="permission-option-permissions_deny"]',
     )!;
+    expect(denyBtn).not.toBeNull();
     denyBtn.click();
     await flushAll();
+    expect(host.querySelector('[data-testid="permission-confirm-step"]')).not.toBeNull();
+    host
+      .querySelector<HTMLButtonElement>('[data-testid="permission-confirm-submit-btn"]')!
+      .click();
+    await flushAll();
 
-    const permRetryBtn = host.querySelector<HTMLButtonElement>(
-      '[data-testid="dialog-retry-same-key-btn"]',
+    const permAlert = host.querySelector<HTMLElement>(
+      '[data-testid="question-network-uncertain"][data-dialog-id="perm-wording"]',
+    )!;
+    expect(permAlert).not.toBeNull();
+    expect(permAlert.textContent).toContain("впервые");
+    const permRetryBtn = permAlert.querySelector<HTMLButtonElement>(
+      '[data-testid="question-retry-same-key-btn"]',
     )!;
     expect(permRetryBtn).not.toBeNull();
     expect(permRetryBtn.textContent).toContain("Повторить ответ тем же ключом");
+    expect(permRetryBtn.textContent).not.toContain("Сверить");
   });
 
   it("stacks alerts vertically on 390x720, shows single restart action near input, keeps alerts scrollable, and keeps primary action available in DOM", async () => {

@@ -1,9 +1,12 @@
 import type { Dialog } from "../gen/client.js";
 import { isAddressedQuestionDialog } from "./dialogAnswers.js";
 import {
+  CLOSED_PERMISSION_UI,
   isDialogOperationInFlightOrSettled,
   makeDialogKey,
+  resolveNextPermissionSelection,
   type DialogOperation,
+  type SessionPermissionSelection,
 } from "./dialogReconciliation.js";
 import type { DialogEditDraft } from "./dialogRecoveryText.js";
 import {
@@ -17,6 +20,8 @@ import type {
   ClarificationResult,
   PendingSubmission,
 } from "./sessionSubmission.js";
+
+export type { SessionPermissionSelection };
 
 export interface ClarificationDraft {
   readonly open: boolean;
@@ -87,6 +92,7 @@ export class DialogDraftState {
   clarifications = $state<Record<string, ClarificationDraft>>({});
   dismissedNotices = $state<Record<string, true>>({});
   sessionUi = $state<Record<string, SessionDialogUiState>>({});
+  permissionUi = $state<Record<string, SessionPermissionSelection>>({});
 
   getEdit(key: string): DialogEditDraft {
     return this.edits[key] ?? EMPTY_EDIT;
@@ -230,6 +236,30 @@ export class DialogDraftState {
     return this.sessionUi[sessionKey]?.activeRequestId ?? null;
   }
 
+  getOpenedPermissionId(sessionKey: string): string | null {
+    const selection = this.permissionUi[sessionKey];
+    return selection?.kind === "open" ? selection.requestId : null;
+  }
+
+  openPermission(sessionKey: string, requestId: string): void {
+    const current = this.permissionUi[sessionKey];
+    if (current?.kind === "open" && current.requestId === requestId) return;
+    this.permissionUi = {
+      ...this.permissionUi,
+      [sessionKey]: { kind: "open", requestId },
+    };
+  }
+
+  collapsePermission(sessionKey: string, force = false): void {
+    const current = this.permissionUi[sessionKey];
+    if (current?.kind === "closed") return;
+    if (!force && current?.kind !== "open") return;
+    this.permissionUi = {
+      ...this.permissionUi,
+      [sessionKey]: CLOSED_PERMISSION_UI,
+    };
+  }
+
   selectQuestion(sessionKey: string, requestId: string | null): void {
     const current = this.sessionUi[sessionKey] ?? EMPTY_SESSION_UI;
     this.sessionUi = {
@@ -261,16 +291,51 @@ export class DialogDraftState {
     }
   }
 
+  reconcilePermissionUi(
+    nodeId: string,
+    sessionId: string,
+    dialogs: readonly Dialog[],
+    operations: Record<string, DialogOperation>,
+    snapshotReady: boolean,
+  ): void {
+    const sessionKey = sessionAddressKey(nodeId, sessionId);
+    const prev = this.permissionUi[sessionKey];
+    const next = resolveNextPermissionSelection(
+      prev,
+      nodeId,
+      sessionId,
+      dialogs,
+      operations,
+      snapshotReady,
+    );
+    if (next === undefined) return;
+    if (
+      prev &&
+      prev.kind === next.kind &&
+      (prev.kind !== "open" ||
+        (next.kind === "open" && prev.requestId === next.requestId))
+    ) {
+      return;
+    }
+    this.permissionUi = { ...this.permissionUi, [sessionKey]: next };
+  }
+
   clearSessions(
     sessionKeys: readonly string[],
     prefixes: readonly string[],
   ): void {
     let uiChanged = false;
+    let permUiChanged = false;
     const nextUi = { ...this.sessionUi };
+    const nextPermUi = { ...this.permissionUi };
     for (const sessionKey of sessionKeys) {
       if (Object.hasOwn(nextUi, sessionKey)) {
         delete nextUi[sessionKey];
         uiChanged = true;
+      }
+      if (Object.hasOwn(nextPermUi, sessionKey)) {
+        delete nextPermUi[sessionKey];
+        permUiChanged = true;
       }
     }
     const editsRes = deleteEntriesByPrefix(this.edits, prefixes);
@@ -281,5 +346,6 @@ export class DialogDraftState {
     if (clarRes.changed) this.clarifications = clarRes.next;
     if (dismissedRes.changed) this.dismissedNotices = dismissedRes.next;
     if (uiChanged) this.sessionUi = nextUi;
+    if (permUiChanged) this.permissionUi = nextPermUi;
   }
 }

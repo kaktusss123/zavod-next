@@ -14,6 +14,10 @@ import {
   type DialogEditDraft,
 } from "./dialogRecoveryText.js";
 import { isUserInputSecretBlocked } from "./dialogs.js";
+import {
+  isPermissionDialog,
+  isPermissionSecretBlocked,
+} from "./permissionDialogs.js";
 import type { SessionCommandRecoveryStatus } from "./sessionCommandRecoveryStorage.js";
 
 export { buildRecoveryCopyText, extractUnsentText, type DialogEditDraft };
@@ -91,6 +95,8 @@ const NO_CHANGE: DialogTransition = Object.freeze({});
 const OWNER_UNCERTAIN_MESSAGE =
   "Неизвестно, получил ли исполнитель ответ. Автоматический повтор не выполняется.";
 const OTHER_CLIENT_ANSWERED_REASON = "На вопрос уже ответили в другом окне.";
+const OTHER_CLIENT_PERMISSION_ANSWERED_REASON =
+  "На запрос разрешения уже ответили в другом окне.";
 const LEGACY_DISPATCH_ANSWERED_REASON =
   "Вопрос отмечен как отвеченный, но узел не вернул идентификатор команды — проверьте ответ в истории.";
 const DELIVERY_FAILED_MESSAGE =
@@ -139,6 +145,109 @@ export function isDialogOperationInFlightOrSettled(
     op.kind === "recovered_uncertain" ||
     op.kind === "owner_uncertain"
   );
+}
+
+export function isDialogReadyForDecision(
+  dialog: Dialog,
+  op: DialogOperation | null | undefined,
+): boolean {
+  if (dialog.state !== "pending" && dialog.state !== "failed") return false;
+  return !isDialogOperationInFlightOrSettled(op) && op?.kind !== "closed";
+}
+
+export function isDialogInFlight(
+  dialog: Dialog,
+  op: DialogOperation | null | undefined,
+): boolean {
+  if (op?.kind === "submitting" || op?.kind === "dispatching") return true;
+  return dialog.state === "answering" && op?.kind !== "recovered_uncertain";
+}
+
+/**
+ * Returns true when at least one permission dialog is currently rendered by
+ * `PermissionDock` (either ready for a decision or in-flight).
+ */
+export function hasActivePermissionSurface(
+  dialogs: readonly Dialog[],
+  getOperation: (requestId: string) => DialogOperation | null,
+): boolean {
+  return dialogs.some((d) => {
+    if (!isPermissionDialog(d)) return false;
+    const op = getOperation(d.requestId);
+    return isDialogInFlight(d, op) || isDialogReadyForDecision(d, op);
+  });
+}
+
+export type SessionPermissionSelection =
+  | { readonly kind: "open"; readonly requestId: string }
+  | { readonly kind: "closed" };
+
+export const CLOSED_PERMISSION_UI: SessionPermissionSelection = Object.freeze({
+  kind: "closed",
+});
+
+export function resolveNextPermissionSelection(
+  prev: SessionPermissionSelection | undefined,
+  nodeId: string,
+  sessionId: string,
+  dialogs: readonly Dialog[],
+  operations: Record<string, DialogOperation>,
+  snapshotReady: boolean,
+): SessionPermissionSelection | undefined {
+  if (prev?.kind === "closed") return prev;
+
+  if (prev?.kind === "open") {
+    const op = operations[makeDialogKey(nodeId, sessionId, prev.requestId)];
+    const stillReady = dialogs.some(
+      (d) =>
+        d.sessionId === sessionId &&
+        d.requestId === prev.requestId &&
+        isPermissionDialog(d) &&
+        isDialogReadyForDecision(d, op),
+    );
+    return stillReady ? prev : CLOSED_PERMISSION_UI;
+  }
+
+  if (!snapshotReady) return undefined;
+
+  let totalPermissions = 0;
+  let singleReadyId: string | null = null;
+  for (const d of dialogs) {
+    if (d.sessionId !== sessionId || !isPermissionDialog(d)) continue;
+    totalPermissions += 1;
+    if (totalPermissions > 1) return CLOSED_PERMISSION_UI;
+    const op = operations[makeDialogKey(nodeId, sessionId, d.requestId)];
+    if (isDialogReadyForDecision(d, op)) {
+      singleReadyId = d.requestId;
+    }
+  }
+
+  if (totalPermissions === 1 && singleReadyId === null) {
+    return CLOSED_PERMISSION_UI;
+  }
+
+  const prefix = makeDialogKey(nodeId, sessionId, "");
+  const allowedKey =
+    singleReadyId !== null
+      ? makeDialogKey(nodeId, sessionId, singleReadyId)
+      : null;
+  let nonPermissionKeys: Set<string> | null = null;
+  for (const key of Object.keys(operations)) {
+    if (!key.startsWith(prefix) || key === allowedKey) continue;
+    if (nonPermissionKeys === null) {
+      nonPermissionKeys = new Set<string>();
+      for (const d of dialogs) {
+        if (d.sessionId === sessionId && !isPermissionDialog(d)) {
+          nonPermissionKeys.add(makeDialogKey(nodeId, sessionId, d.requestId));
+        }
+      }
+    }
+    if (!nonPermissionKeys.has(key)) return CLOSED_PERMISSION_UI;
+  }
+
+  return singleReadyId !== null
+    ? { kind: "open", requestId: singleReadyId }
+    : undefined;
 }
 
 function makeClosedTransition(
@@ -314,7 +423,12 @@ export function reconcileDialogWithServer(
   evInfo: DialogEventEvidence | undefined,
   isFreshSnapshot: boolean,
 ): DialogTransition {
-  const isSecret = isUserInputSecretBlocked(dialog);
+  const isSecret =
+    isUserInputSecretBlocked(dialog) || isPermissionSecretBlocked(dialog);
+  const isPerm = isPermissionDialog(dialog);
+  const otherClientReason = isPerm
+    ? OTHER_CLIENT_PERMISSION_ANSWERED_REASON
+    : OTHER_CLIENT_ANSWERED_REASON;
 
   if (dialog.state === "uncertain") {
     if (op?.kind === "owner_uncertain") return NO_CHANGE;
@@ -349,7 +463,7 @@ export function reconcileDialogWithServer(
           edit,
           isSecret,
         );
-        return makeClosedTransition(OTHER_CLIENT_ANSWERED_REASON, text, secret);
+        return makeClosedTransition(otherClientReason, text, secret);
       }
       if (op.kind === "accepted") {
         // HTTP already confirmed our exact commandId was accepted; evict cleanly
@@ -379,7 +493,7 @@ export function reconcileDialogWithServer(
 
     if (op?.kind === "recovered_uncertain") {
       if (answeredCommandId && answeredCommandId !== op.commandId) {
-        return makeClosedTransition(OTHER_CLIENT_ANSWERED_REASON, null, isSecret);
+        return makeClosedTransition(otherClientReason, null, isSecret);
       }
       const matchedOurs =
         answeredCommandId === op.commandId ||
@@ -401,7 +515,7 @@ export function reconcileDialogWithServer(
     if (op?.kind === "failed" || edit) {
       const unsent = isSecret ? null : extractUnsentText(dialog, edit);
       if (unsent) {
-        return makeClosedTransition(OTHER_CLIENT_ANSWERED_REASON, unsent, isSecret);
+        return makeClosedTransition(otherClientReason, unsent, isSecret);
       }
       return {
         ...(op?.kind === "failed" ? { operation: null } : {}),
@@ -412,8 +526,11 @@ export function reconcileDialogWithServer(
   }
 
   if (dialog.state === "cancelled" || dialog.state === "expired") {
-    const reason =
-      dialog.state === "cancelled"
+    const reason = isPerm
+      ? dialog.state === "cancelled"
+        ? "Запрос разрешения отменён."
+        : "Срок действия запроса разрешения истёк."
+      : dialog.state === "cancelled"
         ? "Вопрос отменён."
         : "Срок действия вопроса истёк.";
     if (op?.kind === "network_uncertain") {
@@ -564,7 +681,17 @@ export function hasVisibleDialogSurface(input: {
     input.openDialogs.some((d) => {
       if (isAddressedQuestionDialog(d)) return false;
       const op = input.getOperation(d.requestId);
-      return op?.kind !== "accepted";
+      if (op?.kind === "accepted") return false;
+      if (
+        isPermissionDialog(d) &&
+        d.state === "uncertain" &&
+        op?.kind !== "network_uncertain" &&
+        op?.kind !== "recovered_uncertain" &&
+        input.isNoticeDismissed(d.requestId)
+      ) {
+        return false;
+      }
+      return true;
     })
   ) {
     return true;

@@ -1,0 +1,750 @@
+import { mount, unmount } from "svelte";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import App from "../../App.svelte";
+import type { Dialog, Schemas, Session, StreamEvent } from "../../gen/client.js";
+import { ApiError, type ZavodApi } from "../../lib/api.js";
+import type { AppStores } from "../../stores/app.svelte.js";
+import { LayoutStore } from "../../stores/layout.svelte.js";
+import {
+  createTestStores,
+  flushAll,
+  makeRootStream,
+  makeSession,
+} from "./shellFixtures.js";
+
+function makeVerifiedPermission(overrides: Partial<Dialog> = {}): Dialog {
+  return {
+    requestId: "perm-1",
+    sessionId: "sess-1",
+    streamId: "stream-root",
+    kind: "confirm",
+    schemaJson: {
+      type: "object",
+      required: ["decision"],
+      properties: {
+        decision: {
+          anyOf: [
+            { const: "accept", "x-zavod-option": { kind: "allow_once" } },
+            { const: "acceptForSession", "x-zavod-option": { kind: "allow_session" } },
+            {
+              const: { acceptWithExecpolicyAmendment: { execpolicy_amendment: ["git", "status"] } },
+              "x-zavod-option": {
+                kind: "allow_rule",
+                optionId: "rule-git",
+                prefix: ["git", "status"],
+              },
+            },
+            { const: "decline", "x-zavod-option": { kind: "deny_once" } },
+            { const: "cancel", "x-zavod-option": { kind: "cancel" } },
+          ],
+        },
+      },
+      "x-zavod-permission": {
+        command: "git status --short",
+        cwd: "/repo/app",
+        reason: "Check modified files",
+        summary: "Разрешить чтение состояния проекта?",
+      },
+    },
+    payloadJson: {
+      availableDecisions: [
+        "accept",
+        "acceptForSession",
+        { acceptWithExecpolicyAmendment: { execpolicy_amendment: ["git", "status"] } },
+        "decline",
+        "cancel",
+      ],
+    },
+    state: "pending",
+    createdAt: "2026-12-07T00:00:00Z",
+    ...overrides,
+  };
+}
+
+function makeQuestion(requestId = "q-1"): Dialog {
+  return {
+    requestId,
+    sessionId: "sess-1",
+    streamId: "stream-root",
+    kind: "user_input",
+    schemaJson: {
+      type: "object",
+      required: ["answers"],
+      properties: { answers: { type: "object" } },
+    },
+    payloadJson: {
+      questions: [
+        {
+          id: "env",
+          question: "Выберите стенд",
+          options: [{ label: "staging" }],
+        },
+      ],
+    },
+    state: "pending",
+    createdAt: "2026-12-07T00:00:00Z",
+  };
+}
+
+async function openSnapshot(
+  stores: AppStores,
+  opts: {
+    session?: Partial<Session>;
+    dialogs?: Dialog[];
+    events?: StreamEvent[];
+    seq?: number;
+  } = {},
+): Promise<string> {
+  const session = makeSession(opts.session);
+  const subId = stores.session.open("node-local", session.id);
+  stores.session.handleFrame({
+    type: "session.snapshot",
+    subId,
+    nodeId: "node-local",
+    sessionId: session.id,
+    nodeEpoch: "epoch-1",
+    seq: opts.seq ?? 1,
+    state: {
+      session,
+      streams: [makeRootStream({ sessionId: session.id })],
+      events: opts.events ?? [],
+      queue: [],
+      dialogs: opts.dialogs ?? [],
+      projects: [],
+      sandboxRestartRequired: false,
+    },
+  });
+  await flushAll();
+  return subId;
+}
+
+describe("PermissionDock sequencing, confirmation, gestures, and recovery", () => {
+  let host: HTMLDivElement;
+
+  beforeEach(() => {
+    host = document.createElement("div");
+    document.body.appendChild(host);
+    window.history.replaceState(null, "", "/");
+  });
+
+  afterEach(() => {
+    host.remove();
+    vi.restoreAllMocks();
+  });
+
+  it("auto-opens only the first sole permission without stealing composer focus, and requires explicit open for subsequent, batch, reload-after-history, or return cases", async () => {
+    const respondDialog = vi
+      .fn<ZavodApi["respondDialog"]>()
+      .mockImplementation(async (_n, _s, requestId, commandId) => ({
+        commandId,
+        requestId,
+        replayed: false,
+        state: "answered",
+        deliveryState: "delivered",
+      }));
+
+    const stores = createTestStores({ respondDialog });
+    vi.spyOn(stores.ws, "send").mockReturnValue(true);
+    const component = mount(App, {
+      target: host,
+      props: { stores, layout: new LayoutStore({ viewportWidth: 1340, storage: null }), autoStart: false },
+    });
+
+    try {
+      const subId = await openSnapshot(stores, { dialogs: [] });
+      const composer = host.querySelector<HTMLTextAreaElement>(
+        'textarea[aria-label="Message to agent"]',
+      )!;
+      composer.focus();
+      expect(document.activeElement).toBe(composer);
+
+      // First live permission after clean baseline auto-opens without stealing focus and has no "Позже"
+      const p1 = makeVerifiedPermission({ requestId: "perm-1" });
+      stores.session.handleFrame({
+        type: "session.events",
+        subId,
+        nodeId: "node-local",
+        sessionId: "sess-1",
+        nodeEpoch: "epoch-1",
+        events: [
+          {
+            seq: 2,
+            sessionId: "sess-1",
+            streamId: "stream-root",
+            createdAt: "2026-12-07T00:00:02Z",
+            payload: { kind: "dialog", dialog: p1 },
+          },
+        ],
+      });
+      await flushAll();
+
+      expect(document.activeElement).toBe(composer);
+      const dock = host.querySelector<HTMLElement>('[data-testid="permission-dock"]');
+      expect(dock?.dataset.dialogId).toBe("perm-1");
+      expect(dock?.textContent).not.toContain("Позже");
+      expect(host.querySelector('[data-testid="permission-cwd"]')?.textContent).toContain("/repo/app");
+
+      // Second permission arrives while first is open; after approving first, second must NOT auto-open
+      const p2 = makeVerifiedPermission({ requestId: "perm-2" });
+      stores.session.handleFrame({
+        type: "session.events",
+        subId,
+        nodeId: "node-local",
+        sessionId: "sess-1",
+        nodeEpoch: "epoch-1",
+        events: [
+          {
+            seq: 3,
+            sessionId: "sess-1",
+            streamId: "stream-root",
+            createdAt: "2026-12-07T00:00:03Z",
+            payload: { kind: "dialog", dialog: p2 },
+          },
+        ],
+      });
+      await flushAll();
+      expect(host.querySelector('[data-testid="permission-remaining-btn"]')?.textContent).toContain("Ещё 1");
+
+      host.querySelector<HTMLButtonElement>('[data-testid="permission-option-allow_once"]')!.click();
+      await flushAll();
+      expect(respondDialog).toHaveBeenCalledTimes(1);
+      expect(respondDialog.mock.calls[0][2]).toBe("perm-1");
+      expect(respondDialog.mock.calls[0][4]).toEqual({ decision: "accept" });
+
+      // Gate bar is shown for p2 instead of auto-opening
+      expect(host.querySelector('[data-testid="permission-dock"]')).toBeNull();
+      expect(host.querySelector('[data-testid="permission-gate-bar"]')).not.toBeNull();
+
+      // Selecting a task with an already-waiting sole first permission opens it immediately
+      await openSnapshot(stores, {
+        session: { id: "sess-2" },
+        dialogs: [makeVerifiedPermission({ requestId: "perm-first", sessionId: "sess-2" })],
+      });
+      expect(
+        host.querySelector<HTMLElement>('[data-testid="permission-dock"]')?.dataset.dialogId,
+      ).toBe("perm-first");
+      expect(host.querySelector('[data-testid="permission-gate-bar"]')).toBeNull();
+
+      // Switching away and returning to sess-2 requires explicit open
+      await openSnapshot(stores, {
+        session: { id: "sess-3" },
+        dialogs: [
+          makeVerifiedPermission({ requestId: "perm-prev", sessionId: "sess-3", state: "answered" }),
+          makeVerifiedPermission({ requestId: "perm-after-reload", sessionId: "sess-3" }),
+        ],
+      });
+      expect(host.querySelector('[data-testid="permission-dock"]')).toBeNull();
+      expect(host.querySelector('[data-testid="permission-gate-bar"]')).not.toBeNull();
+
+      await openSnapshot(stores, {
+        session: { id: "sess-2" },
+        dialogs: [makeVerifiedPermission({ requestId: "perm-first", sessionId: "sess-2" })],
+      });
+      expect(host.querySelector('[data-testid="permission-dock"]')).toBeNull();
+      expect(host.querySelector('[data-testid="permission-gate-bar"]')).not.toBeNull();
+    } finally {
+      unmount(component);
+    }
+  });
+
+  it("requires explicit confirmation for extended options and raw JSON, resets on content change, restores focus on cancel, and keeps questions accessible simultaneously", async () => {
+    const respondDialog = vi
+      .fn<ZavodApi["respondDialog"]>()
+      .mockImplementation(async (_n, _s, requestId, commandId) => ({
+        commandId,
+        requestId,
+        replayed: false,
+        state: "answered",
+        deliveryState: "delivered",
+      }));
+
+    const stores = createTestStores({ respondDialog });
+    vi.spyOn(stores.ws, "send").mockReturnValue(true);
+    const component = mount(App, {
+      target: host,
+      props: { stores, layout: new LayoutStore({ viewportWidth: 1340, storage: null }), autoStart: false },
+    });
+
+    try {
+      const p1 = makeVerifiedPermission({ requestId: "perm-ext" });
+      await openSnapshot(stores, { dialogs: [p1, makeQuestion("q-alongside")] });
+
+      // Both question and sole first permission are visible simultaneously
+      expect(host.querySelector('[data-testid="question-dock"]')).not.toBeNull();
+      expect(host.querySelector('[data-testid="permission-dock"]')).not.toBeNull();
+
+      // Click allow_rule -> opens confirmation panel without sending yet
+      const ruleBtn = host.querySelector<HTMLButtonElement>(
+        '[data-testid="permission-option-allow_rule"]',
+      )!;
+      ruleBtn.focus();
+      ruleBtn.click();
+      await flushAll();
+      expect(respondDialog).not.toHaveBeenCalled();
+      expect(host.querySelector('[data-testid="permission-confirm-step"]')?.textContent).toContain(
+        '["git","status"]',
+      );
+
+      // Local cancel leaves request open and returns focus to trigger button
+      host.querySelector<HTMLButtonElement>('[data-testid="permission-confirm-cancel-btn"]')!.click();
+      await flushAll();
+      expect(respondDialog).not.toHaveBeenCalled();
+      expect(host.querySelector('[data-testid="permission-confirm-step"]')).toBeNull();
+      expect(host.querySelector('[data-testid="permission-dock"]')).not.toBeNull();
+      expect(document.activeElement).toBe(
+        host.querySelector('[data-testid="permission-option-allow_rule"]'),
+      );
+
+      // Re-open confirmation and mutate dialog command -> confirmation resets automatically
+      host.querySelector<HTMLButtonElement>('[data-testid="permission-option-allow_rule"]')!.click();
+      await flushAll();
+      expect(host.querySelector('[data-testid="permission-confirm-step"]')).not.toBeNull();
+      stores.session.dialogs = [
+        makeVerifiedPermission({
+          requestId: "perm-ext",
+          schemaJson: {
+            ...p1.schemaJson,
+            "x-zavod-permission": { command: "rm -rf /tmp/changed" },
+          },
+        }),
+        makeQuestion("q-alongside"),
+      ];
+      await flushAll();
+      expect(host.querySelector('[data-testid="permission-confirm-step"]')).toBeNull();
+
+      // Verified exhaustive const schema has no editable JSON bypass; read-only exact JSON stays inspectable
+      expect(host.querySelector('[data-testid="permission-mode-toggle-btn"]')).toBeNull();
+      host.querySelector<HTMLButtonElement>('[data-testid="permission-raw-view-btn"]')!.click();
+      await flushAll();
+      const rawProposal = host.querySelector('[data-testid="permission-raw-proposal"]');
+      expect(rawProposal?.textContent).toContain("rm -rf /tmp/changed");
+      expect(rawProposal?.textContent).toContain("execpolicy_amendment");
+      expect(respondDialog).not.toHaveBeenCalled();
+
+      // Structured permissions still allow editable subset JSON with explicit confirmation
+      await openSnapshot(stores, {
+        session: { id: "sess-struct" },
+        dialogs: [
+          {
+            requestId: "perm-struct",
+            sessionId: "sess-struct",
+            streamId: "stream-root",
+            kind: "permissions",
+            schemaJson: {},
+            payloadJson: { reason: "Allow file write", permissions: { fs: true, net: true } },
+            state: "pending",
+            createdAt: "2026-12-07T00:00:00Z",
+          },
+        ],
+      });
+      host.querySelector<HTMLButtonElement>('[data-testid="permission-mode-toggle-btn"]')!.click();
+      await flushAll();
+      host.querySelector<HTMLButtonElement>('[data-testid="permission-json-review-btn"]')!.click();
+      await flushAll();
+      expect(respondDialog).not.toHaveBeenCalled();
+      expect(host.querySelector('[data-testid="permission-confirm-step"]')).not.toBeNull();
+    } finally {
+      unmount(component);
+    }
+  });
+
+  it("blocks stale double-click and held-key carry-over across gate/confirm transitions, locks in-flight duplicates, and surfaces same-key retry on 320px viewport", async () => {
+    let rejectFirst!: (err: unknown) => void;
+    let resolveRetry!: (res: Schemas["RespondDialogResponse"]) => void;
+    const respondDialog = vi
+      .fn<ZavodApi["respondDialog"]>()
+      .mockImplementationOnce(
+        () =>
+          new Promise((_res, rej) => {
+            rejectFirst = rej;
+          }),
+      )
+      .mockImplementationOnce(
+        () =>
+          new Promise((res) => {
+            resolveRetry = res;
+          }),
+      );
+
+    let now = 50_000;
+    vi.spyOn(Date, "now").mockImplementation(() => now);
+
+    const stores = createTestStores({ respondDialog });
+    vi.spyOn(stores.ws, "send").mockReturnValue(true);
+    const layout = new LayoutStore({ viewportWidth: 320, storage: null });
+    layout.openRight();
+    const component = mount(App, {
+      target: host,
+      props: { stores, layout, autoStart: false },
+    });
+
+    try {
+      await openSnapshot(stores, {
+        dialogs: [
+          makeVerifiedPermission({ requestId: "perm-prev", state: "answered" }),
+          makeVerifiedPermission({ requestId: "perm-g" }),
+        ],
+      });
+
+      // Open from gate bar at (100, 300)
+      const openBtn = host.querySelector<HTMLButtonElement>('[data-testid="permission-open-btn"]')!;
+      openBtn.dispatchEvent(
+        new MouseEvent("click", { bubbles: true, clientX: 100, clientY: 300, detail: 1 }),
+      );
+      await flushAll();
+
+      // Immediate double-click carry-over (detail=2) on allow_once is BLOCKED
+      now += 60;
+      const allowBtn = host.querySelector<HTMLButtonElement>(
+        '[data-testid="permission-option-allow_once"]',
+      )!;
+      allowBtn.dispatchEvent(
+        new MouseEvent("click", { bubbles: true, clientX: 100, clientY: 300, detail: 2 }),
+      );
+      // Repeat Enter keydown is also blocked
+      allowBtn.focus();
+      const repeatEv = new KeyboardEvent("keydown", {
+        key: "Enter",
+        repeat: true,
+        bubbles: true,
+        cancelable: true,
+      });
+      allowBtn.dispatchEvent(repeatEv);
+      expect(repeatEv.defaultPrevented).toBe(true);
+      await flushAll();
+      expect(respondDialog).not.toHaveBeenCalled();
+
+      // Deliberate click at a different coordinate succeeds immediately
+      allowBtn.dispatchEvent(
+        new MouseEvent("click", { bubbles: true, clientX: 200, clientY: 320, detail: 1 }),
+      );
+      await flushAll();
+      expect(respondDialog).toHaveBeenCalledTimes(1);
+      expect(host.querySelector('[data-testid="permission-inflight-status"]')).not.toBeNull();
+
+      // Duplicate submission while in-flight is rejected by store
+      expect(
+        await stores.dialogs.submitDialogAnswer("node-local", "sess-1", "perm-g", {
+          decision: "accept",
+        }),
+      ).toBeNull();
+      expect(respondDialog).toHaveBeenCalledTimes(1);
+
+      // Network drop -> network_uncertain notice with same-key retry
+      rejectFirst(new ApiError(502, "peer_outcome_uncertain", "Lost peer reply"));
+      await flushAll();
+      const retryBtn = host.querySelector<HTMLButtonElement>(
+        '[data-testid="question-retry-same-key-btn"]',
+      )!;
+      expect(retryBtn).not.toBeNull();
+      retryBtn.click();
+      await flushAll();
+      expect(respondDialog).toHaveBeenCalledTimes(2);
+      expect(respondDialog.mock.calls[1][3]).toBe(respondDialog.mock.calls[0][3]);
+
+      resolveRetry({
+        commandId: respondDialog.mock.calls[0][3],
+        requestId: "perm-g",
+        replayed: true,
+        state: "answered",
+        deliveryState: "delivered",
+      });
+      await flushAll();
+      expect(host.querySelector('[data-testid="question-network-uncertain"]')).toBeNull();
+    } finally {
+      unmount(component);
+    }
+  });
+
+  it("applies permission layout classes, shows ACP metadata on all options, keeps simple scope honest, and moves safe focus on confirm open", async () => {
+    const respondDialog = vi.fn<ZavodApi["respondDialog"]>();
+    const stores = createTestStores({ respondDialog });
+    vi.spyOn(stores.ws, "send").mockReturnValue(true);
+    const component = mount(App, {
+      target: host,
+      props: { stores, layout: new LayoutStore({ viewportWidth: 1365, storage: null }), autoStart: false },
+    });
+
+    try {
+      // 1. Simple one-time permission (no ACP metadata, no extended options): exact reference order & layout classes
+      const simplePerm = makeVerifiedPermission({
+        requestId: "perm-simple",
+        schemaJson: {
+          type: "object",
+          required: ["decision"],
+          properties: {
+            decision: {
+              anyOf: [
+                { const: "accept", "x-zavod-option": { kind: "allow_once" } },
+                { const: "decline", "x-zavod-option": { kind: "deny_once" } },
+              ],
+            },
+          },
+          "x-zavod-permission": {
+            command: "git status --short",
+            cwd: "/repo/app",
+            reason: "Разрешить чтение состояния проекта?",
+          },
+        },
+        payloadJson: { availableDecisions: ["accept", "decline"] },
+      });
+      await openSnapshot(stores, {
+        dialogs: [simplePerm],
+        events: [
+          {
+            seq: 1,
+            sessionId: "sess-1",
+            streamId: "stream-root",
+            turnId: "t-1",
+            createdAt: "2026-12-07T00:00:01Z",
+            payload: { kind: "message", role: "user", text: "Check status" },
+          },
+        ],
+      });
+
+      const centerPane = host.querySelector<HTMLElement>('[data-testid="center-pane"]')!;
+      const dialogsRegion = host.querySelector<HTMLElement>('[data-testid="dialogs-region"]')!;
+      const composerRegion = host.querySelector<HTMLElement>('[data-testid="composer-region"]')!;
+      const feedWrapper = host.querySelector<HTMLElement>('[data-testid="stream-feed"]')!.parentElement!;
+      expect(centerPane.dataset.permissionVisible).toBe("true");
+      expect(centerPane.className).toContain("permission-pane");
+      expect(feedWrapper.className).toContain("flex-[0_1_auto]");
+      expect(composerRegion.className).toContain("mt-auto");
+      expect(composerRegion.className.split(/\s+/)).toContain("max-h-[45%]");
+      expect(dialogsRegion.className).toContain("pb-3");
+      expect(dialogsRegion.className).toContain("max-h-[min(54%,calc(55%-90px),360px)]");
+      expect(
+        host.querySelector('[data-testid="permission-scroll-hint"]')?.textContent?.trim(),
+      ).toBe("Внутри запроса есть прокрутка");
+
+      expect(host.querySelector('[data-testid="permission-scope-note"]')?.textContent?.trim()).toBe(
+        "Решение действует только для этой команды.",
+      );
+      expect(host.querySelector('[data-testid="permission-option-meta"]')).toBeNull();
+
+      // 2. ACP permission with two identical Allows + Deny + extended rule: all options show optionId, name, nativeKind
+      const acpPerm = makeVerifiedPermission({
+        requestId: "perm-acp",
+        sessionId: "sess-acp",
+        schemaJson: {
+          type: "object",
+          required: ["decision"],
+          properties: {
+            decision: {
+              anyOf: [
+                {
+                  const: "allow-a",
+                  "x-zavod-option": {
+                    kind: "allow_once",
+                    optionId: "opt-allow-a",
+                    name: "Allow",
+                    nativeKind: "allow_once",
+                  },
+                },
+                {
+                  const: "allow-b",
+                  "x-zavod-option": {
+                    kind: "allow_once",
+                    optionId: "opt-allow-b",
+                    name: "Allow",
+                    nativeKind: "allow_once",
+                  },
+                },
+                {
+                  const: "deny-a",
+                  "x-zavod-option": {
+                    kind: "deny_once",
+                    optionId: "opt-deny-a",
+                    name: "Reject",
+                    nativeKind: "reject_once",
+                  },
+                },
+                {
+                  const: { rule: ["git", "status"] },
+                  "x-zavod-option": {
+                    kind: "allow_rule",
+                    optionId: "opt-rule",
+                    name: "Allow git",
+                    nativeKind: "allow_always",
+                    prefix: ["git", "status"],
+                  },
+                },
+                {
+                  const: "allow-unknown",
+                  "x-zavod-option": {
+                    kind: "unknown",
+                    optionId: "opt-unknown",
+                    name: "Allow",
+                    nativeKind: "allow_always",
+                  },
+                },
+              ],
+            },
+          },
+          "x-zavod-permission": {
+            command: "git status --short",
+            reason: "Inspect tree",
+          },
+        },
+        payloadJson: {
+          availableDecisions: [
+            "allow-a",
+            "allow-b",
+            "deny-a",
+            { rule: ["git", "status"] },
+            "allow-unknown",
+          ],
+        },
+      });
+      await openSnapshot(stores, { session: { id: "sess-acp" }, dialogs: [acpPerm] });
+
+      const dockText = host.querySelector('[data-testid="permission-dock"]')?.textContent ?? "";
+      expect(dockText).toContain("opt-allow-a");
+      expect(dockText).toContain("opt-allow-b");
+      expect(dockText).toContain("opt-deny-a");
+      expect(dockText).toContain("Reject");
+      expect(dockText).toContain("reject_once");
+      // Accessible keyboard link from ACP option buttons to their visible metadata without repeating text
+      const allowBtns = host.querySelectorAll<HTMLButtonElement>(
+        '[data-testid="permission-option-allow_once"]',
+      );
+      expect(allowBtns).toHaveLength(2);
+      const allowDescs = Array.from(allowBtns, (btn) => {
+        const descId = btn.getAttribute("aria-describedby");
+        expect(descId).toBeTruthy();
+        return document.getElementById(descId!)?.textContent ?? "";
+      });
+      expect(allowDescs[0]).toContain("opt-allow-a");
+      expect(allowDescs[1]).toContain("opt-allow-b");
+      const unknownBtn = host.querySelector<HTMLButtonElement>(
+        '[data-testid="permission-option-unknown"]',
+      )!;
+      const unknownDescId = unknownBtn.getAttribute("aria-describedby");
+      expect(unknownDescId).toBeTruthy();
+      const unknownDesc = document.getElementById(unknownDescId!)?.textContent ?? "";
+      expect(unknownDesc).toContain("opt-unknown");
+      expect(unknownDesc).toContain("неизвестная область");
+      expect(unknownDesc).toContain("подтверждение");
+      // Does not claim everything is one-time when extended option is present
+      expect(host.querySelector('[data-testid="permission-scope-note"]')?.textContent).not.toBe(
+        "Решение действует только для этой команды.",
+      );
+
+      // Opening confirm step scrolls into view, moves safe focus (tabindex=-1), and does not repeat prefix 3 times
+      const scrollCalls: Array<{ target: Element; arg: unknown }> = [];
+      const origScrollIntoView = Object.getOwnPropertyDescriptor(
+        HTMLElement.prototype,
+        "scrollIntoView",
+      );
+      Object.defineProperty(HTMLElement.prototype, "scrollIntoView", {
+        configurable: true,
+        writable: true,
+        value(this: Element, arg?: unknown) {
+          scrollCalls.push({ target: this, arg });
+        },
+      });
+      try {
+        const ruleBtn = host.querySelector<HTMLButtonElement>('[data-testid="permission-option-allow_rule"]')!;
+        ruleBtn.click();
+        await flushAll();
+        const confirmStep = host.querySelector<HTMLElement>('[data-testid="permission-confirm-step"]')!;
+        expect(confirmStep).not.toBeNull();
+        expect(confirmStep.getAttribute("tabindex")).toBe("-1");
+        expect(document.activeElement).toBe(confirmStep);
+        expect(scrollCalls).toContainEqual({ target: confirmStep, arg: { block: "start" } });
+        const prefixMatches = (confirmStep.textContent ?? "").match(/\["git","status"\]/g) ?? [];
+        expect(prefixMatches.length).toBe(1);
+
+        // Held Enter on confirm container must not submit
+        confirmStep.dispatchEvent(
+          new KeyboardEvent("keydown", { key: "Enter", repeat: true, bubbles: true, cancelable: true }),
+        );
+        await flushAll();
+        expect(respondDialog).not.toHaveBeenCalled();
+
+        // Escape cancels confirmation, reveals the trigger button, and restores focus to it
+        scrollCalls.length = 0;
+        confirmStep.dispatchEvent(
+          new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }),
+        );
+        await flushAll();
+        expect(host.querySelector('[data-testid="permission-confirm-step"]')).toBeNull();
+        const restoredBtn = host.querySelector<HTMLButtonElement>(
+          '[data-testid="permission-option-allow_rule"]',
+        )!;
+        expect(document.activeElement).toBe(restoredBtn);
+        expect(scrollCalls).toContainEqual({ target: restoredBtn, arg: { block: "nearest" } });
+        expect(respondDialog).not.toHaveBeenCalled();
+      } finally {
+        if (origScrollIntoView) {
+          Object.defineProperty(HTMLElement.prototype, "scrollIntoView", origScrollIntoView);
+        } else {
+          delete (HTMLElement.prototype as { scrollIntoView?: unknown }).scrollIntoView;
+        }
+      }
+    } finally {
+      unmount(component);
+    }
+  });
+
+  it("drops pending confirmation focus/scroll on simultaneous reason change, address switch, or unmount without sending", async () => {
+    const respondDialog = vi.fn<ZavodApi["respondDialog"]>();
+    const stores = createTestStores({ respondDialog });
+    vi.spyOn(stores.ws, "send").mockReturnValue(true);
+    const component = mount(App, {
+      target: host,
+      props: { stores, layout: new LayoutStore({ viewportWidth: 320, storage: null }), autoStart: false },
+    });
+
+    let mounted = true;
+    try {
+      const p1 = makeVerifiedPermission({ requestId: "perm-race" });
+      await openSnapshot(stores, { dialogs: [p1] });
+
+      // Simultaneous reason mutation in the same dialog right after clicking extended option
+      host.querySelector<HTMLButtonElement>('[data-testid="permission-option-allow_rule"]')!.click();
+      stores.session.dialogs = [
+        makeVerifiedPermission({
+          requestId: "perm-race",
+          schemaJson: {
+            ...p1.schemaJson,
+            "x-zavod-permission": {
+              ...(p1.schemaJson["x-zavod-permission"] as Record<string, unknown>),
+              reason: "Mutated reason before tick",
+            },
+          },
+        }),
+      ];
+      await flushAll();
+      expect(host.querySelector('[data-testid="permission-confirm-step"]')).toBeNull();
+      expect(respondDialog).not.toHaveBeenCalled();
+
+      // Address switch while confirmation is open clears confirmation and sends nothing
+      host.querySelector<HTMLButtonElement>('[data-testid="permission-option-allow_rule"]')!.click();
+      await flushAll();
+      expect(host.querySelector('[data-testid="permission-confirm-step"]')).not.toBeNull();
+      await openSnapshot(stores, { session: { id: "sess-other" }, dialogs: [makeQuestion("q-only")] });
+      expect(host.querySelector('[data-testid="permission-confirm-step"]')).toBeNull();
+      expect(
+        host.querySelector<HTMLElement>('[data-testid="center-pane"]')?.dataset.permissionVisible,
+      ).toBe("false");
+      expect(
+        host.querySelector<HTMLElement>('[data-testid="center-pane"]')?.className,
+      ).not.toContain("permission-pane");
+      expect(host.querySelector('[data-testid="permission-scroll-hint"]')).toBeNull();
+      expect(respondDialog).not.toHaveBeenCalled();
+
+      // Unmount right after opening confirmation before tick resolves
+      await openSnapshot(stores, { session: { id: "sess-unmount" }, dialogs: [makeVerifiedPermission({ requestId: "perm-unmount", sessionId: "sess-unmount" })] });
+      host.querySelector<HTMLButtonElement>('[data-testid="permission-option-allow_rule"]')!.click();
+      unmount(component);
+      mounted = false;
+      await flushAll();
+      expect(respondDialog).not.toHaveBeenCalled();
+    } finally {
+      if (mounted) {
+        unmount(component);
+      }
+    }
+  });
+});

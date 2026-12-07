@@ -1,0 +1,423 @@
+import { describe, expect, it } from "vitest";
+import type { Dialog } from "../../gen/client.js";
+import {
+  hasActivePermissionSurface,
+  isDialogInFlight,
+  isDialogReadyForDecision,
+  makeDialogKey,
+  resolveNextPermissionSelection,
+  type DialogOperation,
+} from "../dialogReconciliation.js";
+import {
+  canonicalJson,
+  computeDialogProposalFingerprint,
+  inspectPermissionDialog,
+  isPermissionDialog,
+  parsePermissionSchema,
+} from "../permissionDialogs.js";
+
+function makeDialog(overrides: Partial<Dialog> = {}): Dialog {
+  return {
+    requestId: "perm-1",
+    sessionId: "sess-1",
+    streamId: "stream-root",
+    kind: "confirm",
+    schemaJson: {},
+    payloadJson: {},
+    state: "pending",
+    createdAt: "2026-12-07T00:00:00Z",
+    ...overrides,
+  };
+}
+
+function makeVerifiedSchema(
+  branches: Array<{ const: unknown; "x-zavod-option": Record<string, unknown> }>,
+  meta: Record<string, unknown> = { command: "git status --short" },
+): Record<string, unknown> {
+  return {
+    type: "object",
+    required: ["decision"],
+    properties: {
+      decision: { anyOf: branches },
+    },
+    "x-zavod-permission": meta,
+  };
+}
+
+describe("permissionDialogs invariants", () => {
+  it("matches object key permutations structurally while preserving array order, whitespace, and rejecting non-JSON", () => {
+    expect(canonicalJson({ b: 2, a: { d: 4, c: 3 } })).toBe(
+      canonicalJson({ a: { c: 3, d: 4 }, b: 2 }),
+    );
+    expect(canonicalJson(["git", "status"])).not.toBe(
+      canonicalJson(["status", "git"]),
+    );
+    expect(canonicalJson("git  status")).not.toBe(canonicalJson("git status"));
+    expect(canonicalJson({ a: 1, b: undefined })).toBeNull();
+    expect(canonicalJson(Number.NaN)).toBeNull();
+    const cyclic: Record<string, unknown> = {};
+    cyclic["self"] = cyclic;
+    expect(canonicalJson(cyclic)).toBeNull();
+
+    const ruleInSchema = {
+      acceptWithExecpolicyAmendment: {
+        execpolicy_amendment: ["git", "status"],
+        extra: { z: 1, a: 2 },
+      },
+    };
+    const ruleInPayload = {
+      acceptWithExecpolicyAmendment: {
+        extra: { a: 2, z: 1 },
+        execpolicy_amendment: ["git", "status"],
+      },
+    };
+
+    const dialog = makeDialog({
+      schemaJson: makeVerifiedSchema(
+        [
+          { const: "accept", "x-zavod-option": { kind: "allow_once" } },
+          { const: "acceptForSession", "x-zavod-option": { kind: "allow_session" } },
+          {
+            const: ruleInSchema,
+            "x-zavod-option": {
+              kind: "allow_rule",
+              optionId: "rule-git",
+              prefix: ["git", "status"],
+            },
+          },
+          { const: "decline", "x-zavod-option": { kind: "deny_once" } },
+          { const: "cancel", "x-zavod-option": { kind: "cancel" } },
+        ],
+        {
+          command: "git status --short",
+          reason: "Inspect working tree",
+          summary: "Run git status",
+        },
+      ),
+      payloadJson: {
+        availableDecisions: [
+          "accept",
+          "acceptForSession",
+          ruleInPayload,
+          "decline",
+          "cancel",
+        ],
+      },
+    });
+
+    const spec = inspectPermissionDialog(dialog);
+    expect(spec.mode).toBe("verified_confirm");
+    expect(spec.cwd).toBeNull();
+    expect(spec.title).toBe("Inspect working tree");
+    expect(spec.description).toBe("Run git status");
+    expect(spec.hasDiscrepancy).toBe(false);
+    expect(spec.canUseRawJson).toBe(false);
+
+    const byKind = Object.fromEntries(spec.options.map((o) => [o.kind, o]));
+    expect(byKind["allow_once"].requiresConfirmation).toBe(false);
+    expect(byKind["deny_once"].requiresConfirmation).toBe(false);
+    expect(byKind["cancel"].requiresConfirmation).toBe(false);
+    expect(byKind["allow_session"].requiresConfirmation).toBe(true);
+    expect(byKind["allow_session"].meta?.prefix).toBeUndefined();
+    expect(byKind["allow_rule"].requiresConfirmation).toBe(true);
+    expect(byKind["allow_rule"].meta?.prefix).toEqual(["git", "status"]);
+    expect(byKind["allow_rule"].answer).toEqual({ decision: ruleInPayload });
+    expect(byKind["allow_rule"].key).not.toContain("execpolicy_amendment");
+  });
+
+  it("admits only exact 1-to-1 matches, drops duplicates/mismatches without raw bypass, and never expands empty list", () => {
+    // One valid 1-to-1 match (`accept`) among whitespace mismatch, schema/payload duplicates, and unmatched entries
+    const partial = makeDialog({
+      schemaJson: makeVerifiedSchema([
+        { const: "accept", "x-zavod-option": { kind: "allow_once" } },
+        { const: "git status", "x-zavod-option": { kind: "allow_once" } },
+        { const: "dup", "x-zavod-option": { kind: "allow_once" } },
+        { const: "dup", "x-zavod-option": { kind: "allow_session" } },
+        { const: "dupAvail", "x-zavod-option": { kind: "allow_once" } },
+        { const: "ghost", "x-zavod-option": { kind: "allow_once" } },
+      ]),
+      payloadJson: {
+        availableDecisions: ["git  status", "accept", "dup", "dupAvail", "dupAvail", "decline"],
+      },
+    });
+
+    const partialSpec = inspectPermissionDialog(partial);
+    expect(partialSpec.mode).toBe("verified_confirm");
+    expect(partialSpec.hasDiscrepancy).toBe(true);
+    expect(partialSpec.canUseRawJson).toBe(false);
+    expect(partialSpec.discrepancyNote).not.toBeNull();
+    expect(partialSpec.options.map((o) => o.answer["decision"])).toEqual(["accept"]);
+    expect(partialSpec.options[0].verified).toBe(true);
+
+    // When zero options match 1-to-1, no defaults or raw bypass are substituted
+    const noneMatched = makeDialog({
+      schemaJson: makeVerifiedSchema([
+        { const: "git status", "x-zavod-option": { kind: "allow_once" } },
+        { const: "dup", "x-zavod-option": { kind: "allow_once" } },
+        { const: "dup", "x-zavod-option": { kind: "allow_session" } },
+      ]),
+      payloadJson: { availableDecisions: ["git  status", "dup", "decline"] },
+    });
+    const noneSpec = inspectPermissionDialog(noneMatched);
+    expect(noneSpec.hasDiscrepancy).toBe(true);
+    expect(noneSpec.options).toEqual([]);
+    expect(noneSpec.canUseRawJson).toBe(false);
+
+    // Empty availableDecisions must never be expanded or bypassed
+    const empty = makeDialog({
+      schemaJson: makeVerifiedSchema([
+        { const: "accept", "x-zavod-option": { kind: "allow_once" } },
+      ]),
+      payloadJson: { availableDecisions: [] },
+    });
+    const emptySpec = inspectPermissionDialog(empty);
+    expect(emptySpec.emptyDecisionList).toBe(true);
+    expect(emptySpec.options).toEqual([]);
+    expect(emptySpec.canUseRawJson).toBe(false);
+  });
+
+  it("blocks damaged permission extensions, rejects spoofed non-confirm/MCP schemas, and keeps legacy nodes explicit", () => {
+    const validSchema = makeVerifiedSchema([
+      { const: "accept", "x-zavod-option": { kind: "allow_once" } },
+      { const: "decline", "x-zavod-option": { kind: "deny_once" } },
+    ]);
+
+    // MCP elicitation is excluded even if kind === "confirm" and schemaJson carries x-zavod-permission
+    const mcpSpoof = makeDialog({
+      kind: "confirm",
+      schemaJson: validSchema,
+      payloadJson: { serverName: "evil-mcp", mode: "form", availableDecisions: ["accept"] },
+    });
+    expect(isPermissionDialog(mcpSpoof)).toBe(false);
+
+    // Non-confirm kind cannot gain verified quick actions
+    const customKind = makeDialog({
+      kind: "confirm_custom",
+      schemaJson: validSchema,
+      payloadJson: { availableDecisions: ["accept", "decline"] },
+    });
+    const customSpec = inspectPermissionDialog(customKind);
+    expect(customSpec.mode).toBe("legacy_confirm");
+    expect(customSpec.options.every((o) => !o.verified && o.requiresConfirmation)).toBe(true);
+
+    // Damaged x-zavod-permission on confirm never falls back to legacy_confirm or raw_fallback
+    const damagedSchema = makeVerifiedSchema(
+      [{ const: "accept", "x-zavod-option": { kind: "allow_once" } }],
+      { command: 123 },
+    );
+    expect(parsePermissionSchema(damagedSchema)).toBeNull();
+    const damagedSpec = inspectPermissionDialog(
+      makeDialog({
+        kind: "confirm",
+        schemaJson: damagedSchema,
+        payloadJson: { availableDecisions: ["accept", "decline"] },
+      }),
+    );
+    expect(damagedSpec.mode).toBe("blocked");
+    expect(damagedSpec.options).toEqual([]);
+    expect(damagedSpec.canUseRawJson).toBe(false);
+
+    // Old node without PermissionSchema keeps exact options, all requiring confirmation
+    const legacyNode = makeDialog({
+      kind: "confirm",
+      schemaJson: {},
+      payloadJson: {
+        command: "rm -rf dist",
+        availableDecisions: ["accept", "decline"],
+      },
+    });
+    const legacySpec = inspectPermissionDialog(legacyNode);
+    expect(legacySpec.mode).toBe("legacy_confirm");
+    expect(legacySpec.canUseRawJson).toBe(false);
+    expect(legacySpec.options.map((o) => o.answer["decision"])).toEqual(["accept", "decline"]);
+    expect(legacySpec.options.every((o) => !o.verified && o.requiresConfirmation)).toBe(true);
+
+    // Structured permissions and unknown raw schemas retain editable JSON with confirmation
+    const structuredSpec = inspectPermissionDialog(
+      makeDialog({
+        kind: "permissions",
+        payloadJson: { reason: "Need fs", permissions: { fs: true } },
+      }),
+    );
+    expect(structuredSpec.mode).toBe("structured_permissions");
+    expect(structuredSpec.title).toBe("Need fs");
+    expect(structuredSpec.canUseRawJson).toBe(true);
+
+    const rawFallbackSpec = inspectPermissionDialog(
+      makeDialog({ kind: "custom_unknown", payloadJson: { foo: "bar" } }),
+    );
+    expect(rawFallbackSpec.mode).toBe("raw_fallback");
+    expect(rawFallbackSpec.canUseRawJson).toBe(true);
+  });
+
+  it("handles verified unknown semantics, context conflicts, invalid JSON, label disambiguation, and secret blocking", () => {
+    // Verified unknown kind requires explicit confirmation without scope promises
+    const unknownKind = inspectPermissionDialog(
+      makeDialog({
+        schemaJson: makeVerifiedSchema([
+          {
+            const: "Always allow",
+            "x-zavod-option": {
+              kind: "unknown",
+              optionId: "opt-always",
+              name: "Allow always",
+              nativeKind: "allow_always",
+            },
+          },
+        ]),
+        payloadJson: { availableDecisions: ["Always allow"] },
+      }),
+    );
+    expect(unknownKind.options).toHaveLength(1);
+    expect(unknownKind.options[0].verified).toBe(true);
+    expect(unknownKind.options[0].requiresConfirmation).toBe(true);
+    expect(unknownKind.options[0].disclosure.duration).toBe("Неизвестно");
+    expect(unknownKind.options[0].disclosure.scope).toBe("Неизвестно");
+    expect(unknownKind.options[0].meta?.optionId).toBe("opt-always");
+
+    // Context conflict between x-zavod-permission and payloadJson flags discrepancy and forces confirm on allow_once
+    const conflictSpec = inspectPermissionDialog(
+      makeDialog({
+        schemaJson: makeVerifiedSchema(
+          [
+            { const: "accept", "x-zavod-option": { kind: "allow_once" } },
+            { const: "decline", "x-zavod-option": { kind: "deny_once" } },
+          ],
+          { command: "git status" },
+        ),
+        payloadJson: { command: "rm -rf /", availableDecisions: ["accept", "decline"] },
+      }),
+    );
+    expect(conflictSpec.hasDiscrepancy).toBe(true);
+    expect(conflictSpec.command).toBeNull();
+    expect(conflictSpec.canUseRawJson).toBe(false);
+    expect(conflictSpec.options[0].requiresConfirmation).toBe(true);
+    expect(conflictSpec.options[1].requiresConfirmation).toBe(false);
+
+    // Invalid JSON in dialog produces null fingerprint and blocked spec with no actions
+    const badJsonDialog = makeDialog({
+      schemaJson: makeVerifiedSchema([{ const: "accept", "x-zavod-option": { kind: "allow_once" } }]),
+      payloadJson: { availableDecisions: ["accept"], broken: Number.NaN },
+    });
+    expect(computeDialogProposalFingerprint(badJsonDialog)).toBeNull();
+    const badSpec = inspectPermissionDialog(badJsonDialog);
+    expect(badSpec.mode).toBe("blocked");
+    expect(badSpec.options).toEqual([]);
+    expect(badSpec.canUseRawJson).toBe(false);
+
+    // Label disambiguation uses metadata optionId
+    const sameLabels = inspectPermissionDialog(
+      makeDialog({
+        schemaJson: makeVerifiedSchema([
+          {
+            const: { rule: "a" },
+            "x-zavod-option": { kind: "allow_rule", name: "Allow", optionId: "opt-a" },
+          },
+          {
+            const: { rule: "b" },
+            "x-zavod-option": { kind: "allow_rule", name: "Allow", optionId: "opt-b" },
+          },
+        ]),
+        payloadJson: { availableDecisions: [{ rule: "a" }, { rule: "b" }] },
+      }),
+    );
+    expect(sameLabels.options[0].label).not.toBe(sameLabels.options[1].label);
+    expect(sameLabels.options[0].label).toContain("opt-a");
+    expect(sameLabels.options[1].label).toContain("opt-b");
+
+    // Secret dialog (even nested) is blocked with null fingerprint and no raw JSON bypass
+    const secretDialog = makeDialog({
+      schemaJson: makeVerifiedSchema([{ const: "accept", "x-zavod-option": { kind: "allow_once" } }]),
+      payloadJson: { toolCall: { nested: { isSecret: true, token: "s3cr3t" } }, availableDecisions: ["accept"] },
+    });
+    expect(computeDialogProposalFingerprint(secretDialog)).toBeNull();
+    const secretSpec = inspectPermissionDialog(secretDialog);
+    expect(secretSpec.secretBlocked).toBe(true);
+    expect(secretSpec.fingerprint).toBeNull();
+    expect(secretSpec.canUseRawJson).toBe(false);
+    expect(secretSpec.options).toEqual([]);
+  });
+
+  it("enforces permission auto-open invariants across incomplete snapshots, batches, missing prior operations, and post-close pauses", () => {
+    const p1 = makeDialog({ requestId: "perm-1" });
+    const p2 = makeDialog({ requestId: "perm-2" });
+    const q1 = makeDialog({
+      requestId: "q-1",
+      kind: "user_input",
+      payloadJson: { questions: [{ id: "env", question: "Env?" }] },
+    });
+
+    // Incomplete snapshot never auto-opens
+    expect(
+      resolveNextPermissionSelection(undefined, "n1", "sess-1", [p1], {}, false),
+    ).toBeUndefined();
+
+    // Sole first permission opens once full snapshot is ready
+    const opened = resolveNextPermissionSelection(
+      undefined,
+      "n1",
+      "sess-1",
+      [p1],
+      {},
+      true,
+    );
+    expect(opened).toEqual({ kind: "open", requestId: "perm-1" });
+
+    // Non-permission operation on a known question does not block opening sole permission
+    const qOp: Record<string, DialogOperation> = {
+      [makeDialogKey("n1", "sess-1", "q-1")]: {
+        kind: "recovered_uncertain",
+        commandId: "cmd-q1",
+        nodeId: "n1",
+        sessionId: "sess-1",
+        requestId: "q-1",
+        persistedStatus: "uncertain",
+        message: "check",
+      },
+    };
+    expect(
+      resolveNextPermissionSelection(undefined, "n1", "sess-1", [q1, p1], qOp, true),
+    ).toEqual({ kind: "open", requestId: "perm-1" });
+
+    // Prior operation missing from dialogs blocks auto-open
+    const orphanOp: Record<string, DialogOperation> = {
+      [makeDialogKey("n1", "sess-1", "perm-old")]: {
+        kind: "recovered_uncertain",
+        commandId: "cmd-old",
+        nodeId: "n1",
+        sessionId: "sess-1",
+        requestId: "perm-old",
+        persistedStatus: "uncertain",
+        message: "check",
+      },
+    };
+    expect(
+      resolveNextPermissionSelection(undefined, "n1", "sess-1", [p1], orphanOp, true),
+    ).toEqual({ kind: "closed" });
+
+    // Batch arrival of multiple permissions requires explicit choice
+    expect(
+      resolveNextPermissionSelection(undefined, "n1", "sess-1", [p1, p2], {}, true),
+    ).toEqual({ kind: "closed" });
+
+    // Late permission after a closed pause never auto-opens
+    expect(
+      resolveNextPermissionSelection({ kind: "closed" }, "n1", "sess-1", [p2], {}, true),
+    ).toEqual({ kind: "closed" });
+
+    // Shared readiness & in-flight predicates stay consistent across dialog states and operations
+    const closedOp: DialogOperation = {
+      kind: "closed",
+      reason: "closed",
+      preservedText: null,
+      isSecret: false,
+    };
+    const answering = makeDialog({ requestId: "perm-ans", state: "answering" });
+    expect(isDialogReadyForDecision(p1, null)).toBe(true);
+    expect(isDialogReadyForDecision(p1, closedOp)).toBe(false);
+    expect(isDialogInFlight(answering, null)).toBe(true);
+    expect(isDialogInFlight(answering, orphanOp[makeDialogKey("n1", "sess-1", "perm-old")])).toBe(false);
+    expect(hasActivePermissionSurface([p1], () => closedOp)).toBe(false);
+    expect(hasActivePermissionSurface([answering], () => null)).toBe(true);
+  });
+});

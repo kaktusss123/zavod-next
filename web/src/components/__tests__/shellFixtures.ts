@@ -3,6 +3,7 @@ import { vi } from "vitest";
 import type { Session, Stream, StreamEvent } from "../../gen/client.js";
 import type { ZavodApi } from "../../lib/api.js";
 import type { KeyValueStorage } from "../../lib/firstSendRecoveryStorage.js";
+import { sessionAddressKey } from "../../lib/sessionList.js";
 import { createAppStores, type AppStores } from "../../stores/app.svelte.js";
 
 export function createMemoryStorage(): KeyValueStorage & {
@@ -210,11 +211,14 @@ export function activateSession(
   events: StreamEvent[] = [],
   sessionOverrides: Partial<Session> = {},
 ): void {
+  const sessionId = sessionOverrides.id ?? "sess-1";
   stores.session.activeNodeId = "node-local";
-  stores.session.activeSessionId = sessionOverrides.id ?? "sess-1";
+  stores.session.activeSessionId = sessionId;
   stores.session.session = makeSession(sessionOverrides);
-  stores.session.streams = [makeRootStream({ sessionId: stores.session.activeSessionId })];
+  stores.session.streams = [makeRootStream({ sessionId })];
   stores.session.events = events;
+  stores.session.snapshotAddressKey = sessionAddressKey("node-local", sessionId);
+  stores.session.snapshotRevision = 1;
 }
 
 export async function flushAll(): Promise<void> {
