@@ -1003,8 +1003,11 @@
           <ComposerAccessMenu
             bind:open={() => activeMenu === "access", (v) => setMenuOpen("access", v)}
             modes={modeView.params.activeCapability?.permissionModes ?? []}
+            permissionModeKinds={modeView.params.activeCapability?.permissionModeKinds}
             value={modeView.params.permissionMode}
             hasCapability={Boolean(modeView.params.activeCapability)}
+            metadataChanged={modeView.params.permissionModeMetadataChanged}
+            requireSelection={mode === "draft"}
             disabled={paramsDisabled}
             disabledReason={modeView.paramsDisabledReason}
             fieldState={activeParamEntry.permissionMode}

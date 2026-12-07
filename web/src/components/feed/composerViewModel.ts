@@ -6,6 +6,7 @@ import {
 } from "../../lib/composerTriggers.js";
 import { findContinuationBlocker } from "../../lib/firstSendRecovery.js";
 import { validateLaunchDraft } from "../../lib/firstSendState.js";
+import { hasPermissionModeMetadataConflict } from "../../lib/permissionModes.js";
 import { getIncompleteUploadsBlocker } from "../../lib/sessionUploads.js";
 import type { SessionDraft } from "../../stores/composer.svelte.js";
 import type { FirstSendStore } from "../../stores/firstSend.svelte.js";
@@ -18,6 +19,7 @@ export interface ComposerParamsView {
   readonly modelId: string | null;
   readonly thinkingLevel: string | null;
   readonly permissionMode: string | null;
+  readonly permissionModeMetadataChanged: boolean;
 }
 
 export interface ComposerModeView {
@@ -140,6 +142,11 @@ export function buildDraftComposerView(
       modelId: firstSend.draft.modelId,
       thinkingLevel: firstSend.draft.thinkingLevel,
       permissionMode: firstSend.draft.permissionMode,
+      permissionModeMetadataChanged: hasPermissionModeMetadataConflict(
+        firstSend.draft.permissionMode,
+        firstSend.draft.permissionModeKind,
+        activeCapability,
+      ),
     },
     commandBuildBase: {
       mode: "draft",
@@ -241,6 +248,7 @@ export function buildSessionComposerView(
       modelId: session?.modelId ?? null,
       thinkingLevel: session?.thinkingLevel ?? null,
       permissionMode: session?.permissionMode ?? null,
+      permissionModeMetadataChanged: false,
     },
     commandBuildBase: {
       mode: "session",

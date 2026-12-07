@@ -45,6 +45,7 @@ func (d *Driver) Capabilities(ctx context.Context) (domain.Capabilities, error) 
 		SupportsSubagents:    d.cfg.EnableJournalObserver == nil || *d.cfg.EnableJournalObserver,
 		DialogAnswerMode:     domain.DialogAckModeWrittenToStdin,
 		PermissionModes:      cat.modes,
+		PermissionModeKinds:  permissionModeKinds(cat.modes),
 		Models:               cat.models,
 	}, nil
 }

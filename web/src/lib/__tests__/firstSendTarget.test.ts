@@ -4,18 +4,23 @@ import { getExecutorAccentClass, getExecutorIconUrl } from "../executors.js";
 import {
   createEmptyFirstSendDraft,
   findDraftCapabilityConflicts,
-  isElevatedPermissionMode,
   populateMissingDraftCapabilities,
   reconcileDraftWithCapabilities,
+  validateLaunchDraft,
 } from "../firstSendState.js";
 import {
   formatNodeDisplayName,
   formatProjectsSummary,
-  getPermissionModeMeta,
   hasDuplicateProjectBasename,
   pickInitialDraftNodeId,
   shouldShowNodePicker,
 } from "../firstSendTarget.js";
+import {
+  getPermissionModeKind,
+  getPermissionModeMeta,
+  hasPermissionModeMetadataConflict,
+  pickDefaultPermissionMode,
+} from "../permissionModes.js";
 
 function makeNode(
   nodeId: string,
@@ -42,7 +47,12 @@ const CAP_CODEX: Capabilities = {
   supportsNativeResume: false,
   supportsSubagents: true,
   dialogAnswerMode: "protocol_acked",
-  permissionModes: ["workspace-write", "full-access"],
+  permissionModes: ["on-request", "untrusted", "never"],
+  permissionModeKinds: {
+    "on-request": "workspace_on_request",
+    untrusted: "workspace_untrusted",
+    never: "unrestricted",
+  },
 };
 
 describe("firstSendTarget helpers", () => {
@@ -108,33 +118,119 @@ describe("firstSendTarget helpers", () => {
     }
   });
 
-  it("classifies real permission modes honestly by value and treats never as elevated full access", () => {
-    expect(isElevatedPermissionMode("never")).toBe(true);
-    expect(getPermissionModeMeta("never").elevated).toBe(true);
-    expect(getPermissionModeMeta("never").label).toBe("Полный доступ");
+  it("classifies permission modes strictly from permissionModeKinds with exact keys and safe defaults", () => {
+    const codexKinds = CAP_CODEX.permissionModeKinds;
+    expect(getPermissionModeMeta("never", codexKinds)).toMatchObject({
+      label: "Полный доступ",
+      elevated: true,
+    });
+    const onRequestMeta = getPermissionModeMeta("on-request", codexKinds);
+    const untrustedMeta = getPermissionModeMeta("untrusted", codexKinds);
+    expect(onRequestMeta.elevated).toBe(false);
+    expect(untrustedMeta.elevated).toBe(false);
+    expect(onRequestMeta.description).not.toBe(untrustedMeta.description);
 
-    // on-request and untrusted must not be misrepresented as read-only
-    for (const mode of ["on-request", "untrusted"]) {
-      expect(isElevatedPermissionMode(mode)).toBe(false);
-      expect(getPermissionModeMeta(mode).elevated).toBe(false);
-      expect(getPermissionModeMeta(mode).description.toLowerCase()).not.toContain("только чтение");
-    }
-
-    // agy modes remain non-elevated without invented guarantees
-    for (const mode of ["default", "accept-edits", "auto", "plan"]) {
-      expect(isElevatedPermissionMode(mode)).toBe(false);
-      expect(getPermissionModeMeta(mode).elevated).toBe(false);
-    }
-
-    // Reconcile and initial population never implicitly select "never"
-    const neverOnly: Capabilities = {
+    const agyCap: Capabilities = {
       ...CAP_CODEX,
-      permissionModes: ["never"],
+      harness: "agy",
+      permissionModes: ["auto", "full-readonly", "default", "plan", " auto ", "permissionModeKinds"],
+      permissionModeKinds: {
+        default: "manual",
+        auto: "automatic",
+        plan: "plan",
+        permissionModeKinds: "manual",
+      },
     };
-    const reconciled = reconcileDraftWithCapabilities(createEmptyFirstSendDraft(), [neverOnly]);
-    expect(reconciled.permissionMode).toBeNull();
-    const populated = populateMissingDraftCapabilities(createEmptyFirstSendDraft(), [neverOnly]);
-    expect(populated.permissionMode).toBeNull();
+    expect(getPermissionModeMeta("default", agyCap.permissionModeKinds).description).not.toContain("каждого");
+    const autoMeta = getPermissionModeMeta("auto", agyCap.permissionModeKinds);
+    expect(autoMeta).toMatchObject({ label: "Авто", elevated: true });
+    expect(autoMeta.description.toLowerCase()).not.toContain("полный доступ");
+    expect(getPermissionModeMeta("plan", agyCap.permissionModeKinds)).toMatchObject({
+      label: "План",
+      elevated: false,
+    });
+    // Literal key named "permissionModeKinds" works without breaking lookup of sibling keys
+    expect(getPermissionModeKind(agyCap.permissionModeKinds, "permissionModeKinds")).toBe("manual");
+    expect(getPermissionModeKind(agyCap.permissionModeKinds, "auto")).toBe("automatic");
+
+    // Exact names with spaces, unknown names, and prototype keys never inherit other modes' labels/rights
+    for (const unknown of [" auto ", "full-readonly", "accept-edits", "toString", "constructor", "__proto__"]) {
+      expect(getPermissionModeKind(agyCap.permissionModeKinds, unknown)).toBeNull();
+      const meta = getPermissionModeMeta(unknown, agyCap.permissionModeKinds);
+      expect(meta).toMatchObject({ label: unknown, elevated: false });
+      expect(meta.description).toContain("не переданы");
+    }
+
+    // Confirmed ordinary mode is preferred regardless of catalog ordering
+    expect(pickDefaultPermissionMode(agyCap)).toEqual({ mode: "default", kind: "manual" });
+    expect(reconcileDraftWithCapabilities(createEmptyFirstSendDraft(), [agyCap])).toMatchObject({
+      permissionMode: "default",
+      permissionModeKind: "manual",
+    });
+
+    // Without a confirmed ordinary mode (elevated/plan/unknown only or legacy node), no auto-pick and no empty bypass
+    const noStandardCap: Capabilities = {
+      ...agyCap,
+      permissionModes: ["auto", "full-readonly", "plan"],
+      permissionModeKinds: { auto: "automatic", plan: "plan" },
+    };
+    const legacyCap: Capabilities = { ...CAP_CODEX, permissionModeKinds: undefined };
+    for (const cap of [noStandardCap, legacyCap]) {
+      expect(pickDefaultPermissionMode(cap)).toBeNull();
+      const rec = reconcileDraftWithCapabilities(createEmptyFirstSendDraft(), [cap]);
+      expect(rec).toMatchObject({ permissionMode: null, permissionModeKind: null });
+      expect(populateMissingDraftCapabilities(createEmptyFirstSendDraft(), [cap]).permissionMode).toBeNull();
+      const node: NodeInfo = { ...makeNode("n-1", "Mac"), capabilities: [cap] };
+      expect(validateLaunchDraft({ ...rec, nodeId: "n-1", text: "Hello" }, node, []).ok).toBe(false);
+    }
+
+    // Harness without permissionModes submits cleanly with permissionMode omitted
+    const noModesCap: Capabilities = { ...CAP_CODEX, harness: "pi", permissionModes: [], permissionModeKinds: undefined };
+    const noModesDraft = reconcileDraftWithCapabilities(createEmptyFirstSendDraft(), [noModesCap]);
+    const noModesCheck = validateLaunchDraft(
+      { ...noModesDraft, nodeId: "n-pi", text: "Run" },
+      { ...makeNode("n-pi", "Mac"), capabilities: [noModesCap] },
+      [],
+    );
+    expect(noModesCheck.ok).toBe(true);
+    if (noModesCheck.ok) expect(noModesCheck.request).not.toHaveProperty("permissionMode");
+  });
+
+  it("carries over permission mode only on proven non-elevated match and flags metadata changes both ways", () => {
+    const baseDraft = reconcileDraftWithCapabilities(createEmptyFirstSendDraft(), [CAP_CODEX]);
+    expect(baseDraft).toMatchObject({ permissionMode: "on-request", permissionModeKind: "workspace_on_request" });
+
+    expect(
+      reconcileDraftWithCapabilities(
+        { ...baseDraft, permissionMode: "untrusted", permissionModeKind: "workspace_untrusted" },
+        [CAP_CODEX],
+      ),
+    ).toMatchObject({ permissionMode: "untrusted", permissionModeKind: "workspace_untrusted" });
+
+    // Elevated mode is never carried over across switch
+    expect(
+      reconcileDraftWithCapabilities(
+        { ...baseDraft, permissionMode: "never", permissionModeKind: "unrestricted" },
+        [CAP_CODEX],
+      ),
+    ).toMatchObject({ permissionMode: "on-request", permissionModeKind: "workspace_on_request" });
+
+    // Switch to legacy node without metadata clears selection; same-node metadata loss or gain blocks until re-picked
+    const legacyCodex: Capabilities = { ...CAP_CODEX, permissionModeKinds: undefined };
+    expect(reconcileDraftWithCapabilities(baseDraft, [legacyCodex])).toMatchObject({
+      permissionMode: null,
+      permissionModeKind: null,
+    });
+    expect(hasPermissionModeMetadataConflict("on-request", "workspace_on_request", legacyCodex)).toBe(true);
+    expect(hasPermissionModeMetadataConflict("on-request", null, CAP_CODEX)).toBe(true);
+    expect(findDraftCapabilityConflicts(baseDraft, [legacyCodex]).join(" ")).toContain("on-request");
+    expect(
+      validateLaunchDraft(
+        { ...baseDraft, nodeId: "n-1", text: "Hi" },
+        { ...makeNode("n-1", "Mac"), capabilities: [legacyCodex] },
+        [],
+      ).ok,
+    ).toBe(false);
   });
 
   it("keeps disappeared model/permission selections intact and reports explicit conflicts instead of silent substitution", () => {
@@ -144,12 +240,17 @@ describe("firstSendTarget helpers", () => {
       modelId: "gpt-5.4",
       thinkingLevel: "high",
       permissionMode: "on-request",
+      permissionModeKind: "workspace_on_request" as const,
     };
     const reducedCaps: Capabilities[] = [
       {
         ...CAP_CODEX,
         models: [{ id: "gpt-5.2", displayName: "GPT-5.2", thinkingLevels: ["medium"] }],
         permissionModes: ["untrusted", "never"],
+        permissionModeKinds: {
+          untrusted: "workspace_untrusted",
+          never: "unrestricted",
+        },
       },
     ];
 

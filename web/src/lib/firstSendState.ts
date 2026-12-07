@@ -6,6 +6,12 @@ import type {
 } from "../gen/client.js";
 import type { ApiErrorCode } from "./api.js";
 import type { FirstSendKeyConflict } from "./firstSendRecoveryStorage.js";
+import {
+  canCarryOverPermissionMode,
+  hasPermissionModeMetadataConflict,
+  pickDefaultPermissionMode,
+  type PermissionModeKind,
+} from "./permissionModes.js";
 
 export type { FirstSendKeyConflict };
 
@@ -58,6 +64,7 @@ export interface FirstSendDraft {
   readonly modelId: string | null;
   readonly thinkingLevel: string | null;
   readonly permissionMode: string | null;
+  readonly permissionModeKind: PermissionModeKind | null;
   readonly title: string;
 }
 
@@ -143,13 +150,6 @@ export interface ClassifiedFirstSendError {
   readonly isIntegrityConflict: boolean;
 }
 
-const ELEVATED_PERMISSION_RE =
-  /^(?:never)$|full|danger|bypass|unrestricted|yolo|allow[-_]?all|auto[-_]?approve/i;
-
-export function isElevatedPermissionMode(mode: string): boolean {
-  return ELEVATED_PERMISSION_RE.test(mode.trim());
-}
-
 export function requiresExplicitRemoval(item: FirstSendFile): boolean {
   return (
     item.status === "integrity_conflict" ||
@@ -176,6 +176,7 @@ export function createEmptyFirstSendDraft(): FirstSendDraft {
     modelId: null,
     thinkingLevel: null,
     permissionMode: null,
+    permissionModeKind: null,
     title: "",
   };
 }
@@ -239,7 +240,8 @@ export function resolveThinkingLevelForModel(
 
 /**
  * Reconciles launch parameters against advertised node capabilities using
- * metadata only (no harness-name branching) and never defaults to elevated access.
+ * metadata only (no harness-name branching) and never defaults to elevated or
+ * unknown access.
  */
 export function reconcileDraftWithCapabilities(
   draft: FirstSendDraft,
@@ -252,6 +254,7 @@ export function reconcileDraftWithCapabilities(
       modelId: null,
       thinkingLevel: null,
       permissionMode: null,
+      permissionModeKind: null,
     };
   }
   const cap =
@@ -259,23 +262,30 @@ export function reconcileDraftWithCapabilities(
   const model =
     cap.models.find((entry) => entry.id === draft.modelId) ?? cap.models[0] ?? null;
   const thinkingLevel = resolveThinkingLevelForModel(cap, model, draft.thinkingLevel);
-  const permissionMode =
-    draft.permissionMode && cap.permissionModes.includes(draft.permissionMode)
-      ? draft.permissionMode
-      : (cap.permissionModes.find((mode) => !isElevatedPermissionMode(mode)) ?? null);
+  let permissionMode: string | null;
+  let permissionModeKind: PermissionModeKind | null;
+  if (canCarryOverPermissionMode(draft.permissionMode, draft.permissionModeKind, cap)) {
+    permissionMode = draft.permissionMode;
+    permissionModeKind = draft.permissionModeKind;
+  } else {
+    const picked = pickDefaultPermissionMode(cap);
+    permissionMode = picked?.mode ?? null;
+    permissionModeKind = picked?.kind ?? null;
+  }
   return {
     ...draft,
     harness: cap.harness,
     modelId: model?.id ?? null,
     thinkingLevel,
     permissionMode,
+    permissionModeKind,
   };
 }
 
 /**
  * Populates only unset (null) launch parameters from node capabilities.
- * Never silently replaces a user's existing selection if it disappears from
- * capabilities, and never auto-selects an elevated permission mode.
+ * Never silently replaces a user's existing selection if it disappears or its
+ * metadata changes, and never auto-selects elevated or unknown permission modes.
  */
 export function populateMissingDraftCapabilities(
   draft: FirstSendDraft,
@@ -295,20 +305,56 @@ export function populateMissingDraftCapabilities(
   const levels = getAllowedThinkingLevels(cap, selectedModel);
   const thinkingLevel =
     draft.thinkingLevel === null && levels.length > 0 ? levels[0] : draft.thinkingLevel;
+  const defaultPermission =
+    draft.permissionMode === null ? pickDefaultPermissionMode(cap) : null;
   const permissionMode =
     draft.permissionMode === null
-      ? (cap.permissionModes.find((mode) => !isElevatedPermissionMode(mode)) ?? null)
+      ? (defaultPermission?.mode ?? null)
       : draft.permissionMode;
+  const permissionModeKind =
+    draft.permissionMode === null
+      ? (defaultPermission?.kind ?? null)
+      : draft.permissionModeKind;
 
   if (
     harness === draft.harness &&
     modelId === draft.modelId &&
     thinkingLevel === draft.thinkingLevel &&
-    permissionMode === draft.permissionMode
+    permissionMode === draft.permissionMode &&
+    permissionModeKind === draft.permissionModeKind
   ) {
     return draft;
   }
-  return { ...draft, harness, modelId, thinkingLevel, permissionMode };
+  return {
+    ...draft,
+    harness,
+    modelId,
+    thinkingLevel,
+    permissionMode,
+    permissionModeKind,
+  };
+}
+
+function findPermissionModeConflict(
+  draft: FirstSendDraft,
+  cap: Capabilities,
+): string | null {
+  if (draft.permissionMode === null) return null;
+  if (!cap.permissionModes.includes(draft.permissionMode)) {
+    return cap.permissionModes.length === 0
+      ? `Режим доступа «${draft.permissionMode}» больше не предлагается узлом. Снимите выбор в меню доступа.`
+      : `Режим доступа «${draft.permissionMode}» больше недоступен. Выберите доступный вариант в меню доступа.`;
+  }
+  if (
+    hasPermissionModeMetadataConflict(
+      draft.permissionMode,
+      draft.permissionModeKind,
+      cap,
+    )
+  ) {
+    return `Сведения о режиме доступа «${draft.permissionMode}» изменились. Подтвердите выбор в меню доступа.`;
+  }
+  return null;
 }
 
 /**
@@ -354,21 +400,8 @@ export function findDraftCapabilityConflicts(
     );
   }
 
-  if (
-    draft.permissionMode !== null &&
-    !cap.permissionModes.includes(draft.permissionMode)
-  ) {
-    const hasNonElevated = cap.permissionModes.some(
-      (mode) => !isElevatedPermissionMode(mode),
-    );
-    conflicts.push(
-      cap.permissionModes.length === 0
-        ? `Режим доступа «${draft.permissionMode}» больше не предлагается узлом. Снимите выбор в меню доступа.`
-        : !hasNonElevated
-          ? `Режим доступа «${draft.permissionMode}» больше недоступен. Выберите доступный вариант или снимите выбор в меню доступа.`
-          : `Режим доступа «${draft.permissionMode}» больше недоступен. Выберите другой вариант в меню доступа.`,
-    );
-  }
+  const permissionConflict = findPermissionModeConflict(draft, cap);
+  if (permissionConflict) conflicts.push(permissionConflict);
   return conflicts;
 }
 
@@ -410,11 +443,10 @@ export function validateLaunchDraft(
   ) {
     return { ok: false, reason: "Выбранный уровень рассуждения не поддерживается этой моделью." };
   }
-  if (
-    draft.permissionMode !== null &&
-    !cap.permissionModes.includes(draft.permissionMode)
-  ) {
-    return { ok: false, reason: "Выбранный режим доступа больше недоступен на этой машине." };
+  const permissionConflict = findPermissionModeConflict(draft, cap);
+  if (permissionConflict) return { ok: false, reason: permissionConflict };
+  if (draft.permissionMode === null && cap.permissionModes.length > 0) {
+    return { ok: false, reason: "Выберите режим доступа перед отправкой." };
   }
 
   const activeFiles = files.filter((f) => f.status !== "removed");

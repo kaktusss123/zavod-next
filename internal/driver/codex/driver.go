@@ -48,6 +48,7 @@ func (d *Driver) Capabilities(ctx context.Context) (domain.Capabilities, error) 
 		DialogAnswerMode:     domain.DialogAckModeWrittenToStdin,
 		Models:               d.resolveModels(ctx),
 		PermissionModes:      DefaultPermissionModes(),
+		PermissionModeKinds:  DefaultPermissionModeKinds(),
 	}, nil
 }
 

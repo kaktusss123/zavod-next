@@ -2,6 +2,7 @@ package convert
 
 import (
 	"encoding/json"
+	"slices"
 
 	"github.com/kaktusss123/zavod-next/internal/domain"
 	"github.com/kaktusss123/zavod-next/internal/gen/api"
@@ -78,7 +79,7 @@ func CapabilitiesToAPI(c domain.Capabilities) api.Capabilities {
 	var permModeKinds map[string]api.PermissionModeKind
 	for mode, kind := range c.PermissionModeKinds {
 		apiKind := api.PermissionModeKind(kind)
-		if mode == "" || !apiKind.Valid() {
+		if mode == "" || !apiKind.Valid() || !slices.Contains(c.PermissionModes, mode) {
 			continue
 		}
 		if permModeKinds == nil {

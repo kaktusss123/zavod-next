@@ -432,3 +432,41 @@ func TestNodeInfoAndInputReceiptConversion(t *testing.T) {
 		t.Fatalf("unexpected api.InputReceipt: %+v", receipt)
 	}
 }
+
+func TestCapabilitiesPermissionModeKindsConversion(t *testing.T) {
+	converted := convert.CapabilitiesToAPI(domain.Capabilities{
+		Harness:         "agy",
+		PermissionModes: []string{"auto", "full-readonly", "default", "plan"},
+		PermissionModeKinds: map[string]domain.PermissionModeKind{
+			"default":       domain.PermissionModeKindManual,
+			"auto":          domain.PermissionModeKindAutomatic,
+			"plan":          domain.PermissionModeKindPlan,
+			"full-readonly": domain.PermissionModeKind("invented"),
+			"not-listed":    domain.PermissionModeKindUnrestricted,
+			"":              domain.PermissionModeKindManual,
+		},
+	})
+	got := converted.PermissionModeKinds
+	if len(got) != 3 ||
+		got["default"] != api.PermissionModeKindManual ||
+		got["auto"] != api.PermissionModeKindAutomatic ||
+		got["plan"] != api.PermissionModeKindPlan {
+		t.Fatalf("unexpected converted permissionModeKinds: %+v", got)
+	}
+
+	legacyAPI := convert.CapabilitiesToAPI(domain.Capabilities{
+		Harness:         "codex",
+		PermissionModes: []string{"on-request", "never"},
+	})
+	rawLegacy, err := json.Marshal(legacyAPI)
+	if err != nil {
+		t.Fatalf("marshal legacy api.Capabilities: %v", err)
+	}
+	var obj map[string]any
+	if err := json.Unmarshal(rawLegacy, &obj); err != nil {
+		t.Fatalf("unmarshal legacy api.Capabilities: %v", err)
+	}
+	if _, exists := obj["permissionModeKinds"]; exists {
+		t.Fatalf("expected permissionModeKinds omitted for legacy capabilities, got %s", rawLegacy)
+	}
+}

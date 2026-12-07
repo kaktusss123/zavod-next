@@ -54,6 +54,10 @@ export function createMockApi(overrides: Partial<ZavodApi> = {}): ZavodApi {
               supportsSubagents: true,
               dialogAnswerMode: "protocol_acked",
               permissionModes: ["workspace-write", "full-access"],
+              permissionModeKinds: {
+                "workspace-write": "workspace_on_request",
+                "full-access": "unrestricted",
+              },
             },
           ],
         },
@@ -172,6 +176,10 @@ export function createTestStores(
           supportsSubagents: true,
           dialogAnswerMode: "protocol_acked",
           permissionModes: ["workspace-write", "full-access"],
+          permissionModeKinds: {
+            "workspace-write": "workspace_on_request",
+            "full-access": "unrestricted",
+          },
         },
       ],
     },

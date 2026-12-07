@@ -57,6 +57,7 @@ import {
   type TextSelection,
 } from "../lib/firstSendState.js";
 import { KnownProjectsCatalog } from "../lib/knownProjectsCatalog.svelte.js";
+import { getPermissionModeKind } from "../lib/permissionModes.js";
 import {
   applyCreateFailure,
   applyInputFailure,
@@ -272,7 +273,14 @@ export class FirstSendStore {
     const base: FirstSendDraft = { ...this.draft, nodeId, projectPaths: [] };
     this.draft = node
       ? reconcileDraftWithCapabilities(base, node.capabilities)
-      : { ...base, harness: null, modelId: null, thinkingLevel: null, permissionMode: null };
+      : {
+          ...base,
+          harness: null,
+          modelId: null,
+          thinkingLevel: null,
+          permissionMode: null,
+          permissionModeKind: null,
+        };
     if (nodeId !== null && this.files.length > 0) {
       this.files = this.files.map((item) =>
         item.status === "removed"
@@ -294,7 +302,14 @@ export class FirstSendStore {
     this.draft =
       node && harness
         ? reconcileDraftWithCapabilities({ ...this.draft, harness }, node.capabilities)
-        : { ...this.draft, harness, modelId: null, thinkingLevel: null, permissionMode: null };
+        : {
+            ...this.draft,
+            harness,
+            modelId: null,
+            thinkingLevel: null,
+            permissionMode: null,
+            permissionModeKind: null,
+          };
   }
 
   setModelId(modelId: string | null): void {
@@ -328,11 +343,21 @@ export class FirstSendStore {
 
   setPermissionMode(permissionMode: string | null): void {
     if (this.isLaunchLocked) return;
-    if (permissionMode !== null) {
-      const cap = this.selectedCapability();
-      if (!cap || !cap.permissionModes.includes(permissionMode)) return;
+    if (permissionMode === null) {
+      this.draft = {
+        ...this.draft,
+        permissionMode: null,
+        permissionModeKind: null,
+      };
+      return;
     }
-    this.draft = { ...this.draft, permissionMode };
+    const cap = this.selectedCapability();
+    if (!cap || !cap.permissionModes.includes(permissionMode)) return;
+    this.draft = {
+      ...this.draft,
+      permissionMode,
+      permissionModeKind: getPermissionModeKind(cap.permissionModeKinds, permissionMode),
+    };
   }
 
   syncCapabilities(nodeId: string, capabilities: readonly Capabilities[]): void {

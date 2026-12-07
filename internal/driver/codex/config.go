@@ -135,3 +135,13 @@ func DefaultModels() []domain.ModelInfo {
 func DefaultPermissionModes() []string {
 	return []string{"on-request", "untrusted", "never"}
 }
+
+// DefaultPermissionModeKinds returns semantic kinds for the Codex modes
+// advertised in Capabilities, matching resolveApprovalAndSandbox.
+func DefaultPermissionModeKinds() map[string]domain.PermissionModeKind {
+	return map[string]domain.PermissionModeKind{
+		"on-request": domain.PermissionModeKindWorkspaceOnRequest,
+		"untrusted":  domain.PermissionModeKindWorkspaceUntrusted,
+		"never":      domain.PermissionModeKindUnrestricted,
+	}
+}

@@ -45,6 +45,10 @@ function makeCap(overrides: Partial<Capabilities> = {}): Capabilities {
     dialogAnswerMode: "protocol_acked",
     models: [{ id: "gpt-5.4", displayName: "GPT-5.4", thinkingLevels: ["low", "high"] }],
     permissionModes: ["workspace-write", "full-access"],
+    permissionModeKinds: {
+      "workspace-write": "workspace_on_request",
+      "full-access": "unrestricted",
+    },
     ...overrides,
   };
 }
@@ -307,7 +311,13 @@ describe("FirstSendStore: happy path, guards, node switch, and storage gate", ()
       "node-remote": makeNode(
         "node-remote",
         { name: "Build VM", role: "node" },
-        { permissionModes: ["on-request", "never"] },
+        {
+          permissionModes: ["on-request", "never"],
+          permissionModeKinds: {
+            "on-request": "workspace_on_request",
+            never: "unrestricted",
+          },
+        },
       ),
     };
     const { store } = createStore({
@@ -382,7 +392,7 @@ describe("FirstSendStore: happy path, guards, node switch, and storage gate", ()
       ),
     };
     const createSession = vi.fn<ZavodApi["createSession"]>(async (_n, key, body) => {
-      expect(body.permissionMode).toBeUndefined();
+      expect(body.permissionMode).toBe("full-access");
       expect(body.thinkingLevel).toBeUndefined();
       return { commandId: key, created: true, session: makeSession("sess-b") };
     });
@@ -408,7 +418,12 @@ describe("FirstSendStore: happy path, guards, node switch, and storage gate", ()
     expect((await store.submit()).kind).toBe("invalid");
     expect(createSession).not.toHaveBeenCalled();
 
+    // Even after confirming file, elevated-only node requires explicit access selection
     expect(store.confirmFileForCurrentNode(store.files[0].attachmentId)).toBe(true);
+    expect((await store.submit()).kind).toBe("invalid");
+    expect(createSession).not.toHaveBeenCalled();
+
+    store.setPermissionMode("full-access");
     expect((await store.submit()).kind).toBe("completed");
     expect(createSession).toHaveBeenCalledTimes(1);
   });
@@ -875,7 +890,11 @@ describe("FirstSendStore: reload recovery, legacy nodes, and late-result fencing
 
   it("uses legacy POST on unsupported nodes, never switches protocol on reconnect, and allows explicit exit", async () => {
     const nodes = {
-      "legacy-node": makeNode("legacy-node", { supportsFirstSendRecovery: undefined }),
+      "legacy-node": makeNode(
+        "legacy-node",
+        { supportsFirstSendRecovery: undefined },
+        { permissionModeKinds: undefined },
+      ),
     };
     const createSession = mockCreateSession("sess-old");
     const uploadSessionFile = vi
@@ -897,6 +916,8 @@ describe("FirstSendStore: reload recovery, legacy nodes, and late-result fencing
 
     store.setNodeId("legacy-node");
     expect(store.legacyNodeLimitationNotice).toBeTruthy();
+    expect(store.draft.permissionMode).toBeNull();
+    store.setPermissionMode("workspace-write");
     store.setText("Legacy task");
     store.addFiles([makeFile("data", "a.txt")]);
 
@@ -1612,8 +1633,8 @@ describe("FirstSendStore: reload recovery, legacy nodes, and late-result fencing
     app.firstSend.setThinkingLevel("high");
     app.firstSend.addFiles([makeFile("abc", "note.txt")]);
 
-    // Simultaneous loss of model (to []) and permission (elevated-only): clearing model must not touch permissionMode
-    setCaps([makeCap({ models: [], permissionModes: ["full-access"] })]);
+    // Simultaneous loss of model (to []) and permission (to []): clearing model must not touch permissionMode
+    setCaps([makeCap({ models: [], permissionModes: [] })]);
     expect(app.firstSend.capabilityConflicts).toHaveLength(2);
     expect((await app.firstSend.submit()).kind).toBe("invalid");
 
@@ -1629,12 +1650,12 @@ describe("FirstSendStore: reload recovery, legacy nodes, and late-result fencing
     expect(app.firstSend.files).toHaveLength(1);
     expect(app.firstSend.capabilityConflicts).toHaveLength(1);
 
-    // Clearing stale permissionMode leaves model/thinking untouched and never auto-escalates
+    // Clearing stale permissionMode when no alternatives remain leaves model/thinking untouched
     app.firstSend.setPermissionMode(null);
     expect(app.firstSend.draft.permissionMode).toBeNull();
     expect(app.firstSend.capabilityConflicts).toEqual([]);
 
-    // Selecting a new model must not reset a stale permissionMode
+    // Elevated-only alternatives: selecting a new model preserves stale permissionMode, and clearing cannot bypass explicit choice
     setCaps([makeCap({ models: [{ id: "o3", displayName: "o3", thinkingLevels: ["medium"] }], permissionModes: ["workspace-write"] })]);
     app.firstSend.setModelId("o3");
     app.firstSend.setPermissionMode("workspace-write");
@@ -1642,6 +1663,9 @@ describe("FirstSendStore: reload recovery, legacy nodes, and late-result fencing
     app.firstSend.setModelId("gpt-5.5");
     expect(app.firstSend.draft.modelId).toBe("gpt-5.5");
     expect(app.firstSend.draft.permissionMode).toBe("workspace-write");
+    app.firstSend.setPermissionMode(null);
+    expect(app.firstSend.draft.permissionMode).toBeNull();
+    expect((await app.firstSend.submit()).kind).toBe("invalid");
 
     // Thinking-only disappearance allows clearing only thinkingLevel
     setCaps([makeCap({ models: [{ id: "gpt-5.5", displayName: "GPT-5.5", thinkingLevels: ["high"] }] })]);

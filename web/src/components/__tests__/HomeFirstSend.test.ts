@@ -491,6 +491,11 @@ describe("Home first-send draft, single textarea continuity, and recovery UI", (
           ...stores.shell.nodes["node-local"].capabilities[0],
           models: [{ id: "gpt-5.4", displayName: "GPT-5.4", thinkingLevels: ["low", "high"] }],
           permissionModes: ["on-request", "untrusted", "never"],
+          permissionModeKinds: {
+            "on-request": "workspace_on_request",
+            untrusted: "workspace_untrusted",
+            never: "unrestricted",
+          },
         },
       ],
     };
@@ -536,6 +541,7 @@ describe("Home first-send draft, single textarea continuity, and recovery UI", (
             ...stores.shell.nodes["node-local"].capabilities[0],
             models: [{ id: "gpt-5.2", displayName: "GPT-5.2", thinkingLevels: ["medium"] }],
             permissionModes: ["on-request"],
+            permissionModeKinds: { "on-request": "workspace_on_request" },
           },
         ],
       },
@@ -576,6 +582,10 @@ describe("Home first-send draft, single textarea continuity, and recovery UI", (
         {
           ...stores.shell.nodes["node-local"].capabilities[0],
           permissionModes: ["on-request", "never"],
+          permissionModeKinds: {
+            "on-request": "workspace_on_request",
+            never: "unrestricted",
+          },
         },
       ],
     };
@@ -785,7 +795,13 @@ describe("Home first-send draft, single textarea continuity, and recovery UI", (
         "node-remote-old",
         "Build VM",
         {},
-        { permissionModes: ["on-request", "never"] },
+        {
+          permissionModes: ["on-request", "never"],
+          permissionModeKinds: {
+            "on-request": "workspace_on_request",
+            never: "unrestricted",
+          },
+        },
       ),
     };
     vi.spyOn(stores.ws, "send").mockReturnValue(true);
@@ -1210,7 +1226,14 @@ describe("Home first-send draft, single textarea continuity, and recovery UI", (
     await flushAll();
 
     // Simultaneous loss: models -> [] and permissions -> elevated-only; no global reset button
-    await setLocalCapabilities(stores, [{ ...baseCap, models: [], permissionModes: ["full-access"] }]);
+    await setLocalCapabilities(stores, [
+      {
+        ...baseCap,
+        models: [],
+        permissionModes: ["full-access"],
+        permissionModeKinds: { "full-access": "unrestricted" },
+      },
+    ]);
     expect(host.querySelector('[data-testid="draft-reset-capabilities"]')).toBeNull();
     expect(sendButton(host).disabled).toBe(true);
 
@@ -1228,11 +1251,12 @@ describe("Home first-send draft, single textarea continuity, and recovery UI", (
     });
     expect(stores.firstSend.files).toHaveLength(1);
 
-    // Access menu clears to environment policy without auto-escalating
+    // Access menu refuses empty-value bypass when modes exist; user must pick an offered mode explicitly
     const accessMenu = await openMenu("composer-access", "composer-access-menu");
-    accessMenu.querySelector<HTMLButtonElement>('[data-testid="composer-access-clear"]')!.click();
+    expect(accessMenu.querySelector('[data-testid="composer-access-clear"]')).toBeNull();
+    accessMenu.querySelector<HTMLButtonElement>('[data-permission-mode="full-access"]')!.click();
     await flushAll();
-    expect(stores.firstSend.draft.permissionMode).toBeNull();
+    expect(stores.firstSend.draft.permissionMode).toBe("full-access");
 
     // Disappeared executor with 1 fallback remains selectable; 0 executors avoids "Выберите другую"
     await setLocalCapabilities(stores, [{ ...baseCap, harness: "pi", models: [{ id: "sonnet", displayName: "Sonnet" }] }]);
@@ -1597,6 +1621,10 @@ describe("Home first-send draft, single textarea continuity, and recovery UI", (
           { id: "o3", displayName: "o3", thinkingLevels: ["medium"] },
         ],
         permissionModes: ["on-request", "never"],
+        permissionModeKinds: {
+          "on-request": "workspace_on_request",
+          never: "unrestricted",
+        },
       },
     ]);
     await deliverSessionSnapshot(
@@ -1918,5 +1946,77 @@ describe("Home first-send draft, single textarea continuity, and recovery UI", (
     dismissBtn().click();
     await flushAll();
     expect(alertEl()).toBeNull();
+  });
+
+  it("handles ACP auto-first/unknown modes, legacy nodes, metadata loss, and existing sessions", async () => {
+    const stores = createTestStores();
+    const baseCap = stores.shell.nodes["node-local"].capabilities[0];
+    const acpCap: Capabilities = {
+      ...baseCap,
+      harness: "agy",
+      permissionModes: ["auto", "full-readonly", "default", "plan"],
+      permissionModeKinds: { default: "manual", auto: "automatic", plan: "plan" },
+    };
+    const legacyNode = makeRemoteNode(stores.shell.nodes["node-local"], "node-legacy", "Legacy VM", {}, {
+      models: [
+        { id: "gpt-5.4", displayName: "GPT-5.4", thinkingLevels: ["low", "high"] },
+        { id: "o3", displayName: "o3", thinkingLevels: ["medium"] },
+      ],
+      permissionModes: ["on-request", "never"],
+      permissionModeKinds: undefined,
+    });
+    stores.shell.nodes = {
+      "node-local": { ...stores.shell.nodes["node-local"], capabilities: [acpCap] },
+      "node-legacy": legacyNode,
+    };
+    vi.spyOn(stores.ws, "send").mockReturnValue(true);
+    await mountApp(stores, { viewportWidth: 320 });
+
+    // ACP auto-first picks confirmed ordinary "default" and labels auto/full-readonly honestly
+    expect(stores.firstSend.draft.permissionMode).toBe("default");
+    const menu = await openMenu("composer-access", "composer-access-menu");
+    const autoBtn = menu.querySelector<HTMLButtonElement>('[data-permission-mode="auto"]')!;
+    const fullReadonlyBtn = menu.querySelector<HTMLButtonElement>('[data-permission-mode="full-readonly"]')!;
+    expect(autoBtn.dataset.elevated).toBe("true");
+    expect(autoBtn.textContent).toContain("Авто");
+    expect(autoBtn.textContent?.toLowerCase()).not.toContain("полный доступ");
+    expect(fullReadonlyBtn.dataset.elevated).toBe("false");
+    expect(fullReadonlyBtn.textContent).toContain("full-readonly");
+    expect(fullReadonlyBtn.textContent).toContain("не переданы");
+
+    // Pick elevated "auto", switch to legacy node -> explicit choice required even after changing model
+    autoBtn.click();
+    await flushAll();
+    expect(stores.firstSend.draft.permissionMode).toBe("auto");
+
+    stores.firstSend.setNodeId("node-legacy");
+    stores.firstSend.setText("Run on legacy");
+    stores.firstSend.setModelId("o3");
+    await flushAll();
+    expect(stores.firstSend.draft.modelId).toBe("o3");
+    expect(stores.firstSend.draft.permissionMode).toBeNull();
+    expect(sendButton(host).disabled).toBe(true);
+
+    // Back to local node, lose metadata -> conflict blocks send until 1-click re-confirm
+    stores.firstSend.setNodeId("node-local");
+    await flushAll();
+    expect(stores.firstSend.draft.permissionMode).toBe("default");
+    await setLocalCapabilities(stores, [{ ...acpCap, permissionModeKinds: undefined }]);
+    expect(sendButton(host).disabled).toBe(true);
+    const staleMenu = await openMenu("composer-access", "composer-access-menu");
+    expect(staleMenu.querySelector('[data-testid="composer-access-metadata-changed"]')).not.toBeNull();
+    staleMenu.querySelector<HTMLButtonElement>('[data-permission-mode="default"]')!.click();
+    await flushAll();
+    expect(sendButton(host).disabled).toBe(false);
+
+    // Existing session keeps saved unknown permissionMode without mutating it
+    await deliverSessionSnapshot(
+      stores,
+      makeSession({ id: "sess-existing", harness: "agy", permissionMode: "full-readonly" }),
+    );
+    expect(stores.session.session?.permissionMode).toBe("full-readonly");
+    expect(
+      host.querySelector<HTMLButtonElement>('[data-testid="composer-access"]')?.getAttribute("aria-label"),
+    ).toContain("full-readonly");
   });
 });

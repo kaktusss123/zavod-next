@@ -209,6 +209,10 @@ describe("SessionParamController capability-gated retry", () => {
       { id: "o3", displayName: "o3", thinkingLevels: ["medium"] },
     ],
     permissionModes: ["on-request", "never"],
+    permissionModeKinds: {
+      "on-request": "workspace_on_request",
+      never: "unrestricted",
+    },
   };
 
   it("blocks invalid retries across permissionMode, modelId, thinkingLevel, and missing capabilities, then re-enables when valid again", async () => {
