@@ -4,22 +4,19 @@ import {
   classifyDialogSubmitError,
   classifyDialogSubmitResponse,
   formatUserInputAnswerSummary,
-  formatUserInputDraftSummary,
   isAddressedQuestionDialog,
   type DialogEventEvidence,
   type DialogState,
 } from "./dialogAnswers.js";
 import {
-  extractUserInputQuestions,
-  isUserInputSecretBlocked,
-  type UserInputDraftValue,
-} from "./dialogs.js";
+  buildRecoveryCopyText,
+  extractUnsentText,
+  type DialogEditDraft,
+} from "./dialogRecoveryText.js";
+import { isUserInputSecretBlocked } from "./dialogs.js";
 import type { SessionCommandRecoveryStatus } from "./sessionCommandRecoveryStorage.js";
 
-export interface DialogEditDraft {
-  readonly userInputDraft?: Record<string, UserInputDraftValue>;
-  readonly rawText?: string;
-}
+export { buildRecoveryCopyText, extractUnsentText, type DialogEditDraft };
 
 export interface FrozenDialogAttempt {
   readonly commandId: string;
@@ -144,20 +141,6 @@ export function isDialogOperationInFlightOrSettled(
   );
 }
 
-export function extractUnsentText(
-  dialog: Dialog,
-  edit: DialogEditDraft | undefined,
-): string | null {
-  if (!edit || isUserInputSecretBlocked(dialog)) return null;
-  if (isAddressedQuestionDialog(dialog) && edit.userInputDraft) {
-    const questions = extractUserInputQuestions(dialog);
-    const summary = formatUserInputDraftSummary(questions, edit.userInputDraft);
-    if (summary) return summary;
-  }
-  const raw = edit.rawText?.trim();
-  return raw ? raw : null;
-}
-
 function makeClosedTransition(
   reason: string,
   preservedText: string | null,
@@ -177,18 +160,20 @@ function makeClosedTransition(
 function makeOwnerUncertainTransition(
   message: string,
   preservedText: string | null,
+  seedClarification: string | null,
   isSecret: boolean,
 ): DialogTransition {
-  const safeText = isSecret ? null : preservedText;
+  const safePreserved = isSecret ? null : preservedText;
+  const safeClarification = isSecret ? null : seedClarification;
   return {
     operation: {
       kind: "owner_uncertain",
       message,
-      preservedText: safeText,
+      preservedText: safePreserved,
       isSecret,
     },
     clearEdit: true,
-    seedClarification: safeText,
+    seedClarification: safeClarification,
   };
 }
 
@@ -203,20 +188,43 @@ function preservedFromAttemptOrEdit(
   if (secret) {
     return { secret: true, text: null };
   }
-  const text = attempt?.summaryText ?? extractUnsentText(dialog, edit);
+  const text = buildRecoveryCopyText(attempt?.summaryText, edit, {
+    dialog,
+    isSecret: false,
+  });
   return { secret: false, text };
+}
+
+function hasAlternativeEdit(
+  attempt: FrozenDialogAttempt,
+  edit: DialogEditDraft | undefined,
+): boolean {
+  if (!edit || attempt.isSecret) return false;
+  const sent = attempt.summaryText?.trim() ?? "";
+  const recovery = buildRecoveryCopyText(sent || null, edit, {
+    isSecret: false,
+  });
+  if (!recovery) return false;
+  if (sent) return recovery !== sent;
+  return Boolean(edit.userInputDraft);
 }
 
 export function resolveHttpReceiptTransition(
   attempt: FrozenDialogAttempt,
   res: Schemas["RespondDialogResponse"],
   lastKnownServerState: DialogState | undefined,
+  edit?: DialogEditDraft,
 ): DialogTransition {
+  const recoveryText = (): string | null =>
+    buildRecoveryCopyText(attempt.summaryText, edit, {
+      isSecret: attempt.isSecret,
+    });
+
   // Never accept a receipt for a different request or commandId.
   if (res.requestId !== attempt.requestId || res.commandId !== attempt.commandId) {
     return makeClosedTransition(
       "Получена квитанция от другой команды — проверьте состояние вопроса в истории.",
-      attempt.summaryText,
+      recoveryText(),
       attempt.isSecret,
     );
   }
@@ -228,28 +236,25 @@ export function resolveHttpReceiptTransition(
       // node WS arrived before HTTP or same-key retry after server close), evict
       // immediately. Otherwise keep an addressed "accepted" marker until WS or a
       // fresh snapshot reconciles the dialog out of pending/failed.
-      return {
-        operation:
-          lastKnownServerState === "answered"
-            ? null
-            : { kind: "accepted", attempt },
-        clearEdit: true,
-      };
+      return lastKnownServerState === "answered"
+        ? { operation: null, clearEdit: true }
+        : { operation: { kind: "accepted", attempt }, clearEdit: true };
     case "dispatching":
       return {
         operation: { kind: "dispatching", attempt },
-        clearEdit: true,
+        ...(hasAlternativeEdit(attempt, edit) ? {} : { clearEdit: true }),
       };
     case "owner_uncertain":
       return makeOwnerUncertainTransition(
         outcome.message,
+        recoveryText(),
         attempt.summaryText,
         attempt.isSecret,
       );
     case "closed":
       return makeClosedTransition(
         outcome.reason,
-        attempt.summaryText,
+        recoveryText(),
         attempt.isSecret,
       );
     case "failed":
@@ -268,6 +273,7 @@ export function resolveHttpErrorTransition(
   attempt: FrozenDialogAttempt,
   err: unknown,
   wasUncertain: boolean,
+  edit?: DialogEditDraft,
 ): DialogTransition {
   const parsed = classifyDialogSubmitError(err);
   const isUncertain =
@@ -284,9 +290,12 @@ export function resolveHttpErrorTransition(
     };
   }
   if (parsed.kind === "conflict" || parsed.kind === "closed") {
+    const recoveryText = buildRecoveryCopyText(attempt.summaryText, edit, {
+      isSecret: attempt.isSecret,
+    });
     return makeClosedTransition(
       parsed.message,
-      attempt.summaryText,
+      recoveryText,
       attempt.isSecret,
     );
   }
@@ -310,18 +319,18 @@ export function reconcileDialogWithServer(
 
   if (dialog.state === "uncertain") {
     if (op?.kind === "owner_uncertain") return NO_CHANGE;
-    const { secret, text: fallbackText } = preservedFromAttemptOrEdit(
-      dialog,
-      op,
-      edit,
-      isSecret,
-    );
-    const serverSummary = secret
+    const attempt = op && "attempt" in op ? op.attempt : null;
+    const secret = isSecret || Boolean(attempt?.isSecret);
+    const sentSummary = secret
       ? null
-      : formatUserInputAnswerSummary(dialog) || fallbackText;
+      : formatUserInputAnswerSummary(dialog) || attempt?.summaryText || null;
+    const recoveryText = secret
+      ? null
+      : buildRecoveryCopyText(sentSummary, edit, { dialog, isSecret: false });
     return makeOwnerUncertainTransition(
       OWNER_UNCERTAIN_MESSAGE,
-      serverSummary,
+      recoveryText,
+      sentSummary,
       secret,
     );
   }
@@ -510,6 +519,7 @@ export function reconcileDialogWithServer(
 export function reconcileMissingDialog(
   op: DialogOperation,
   isFreshSnapshot: boolean,
+  edit?: DialogEditDraft,
 ): DialogTransition {
   if (!isFreshSnapshot) return NO_CHANGE;
   switch (op.kind) {
@@ -519,7 +529,9 @@ export function reconcileMissingDialog(
     case "dispatching":
       return makeClosedTransition(
         DIALOG_NOT_FOUND_REASON,
-        op.attempt.summaryText,
+        buildRecoveryCopyText(op.attempt.summaryText, edit, {
+          isSecret: op.attempt.isSecret,
+        }),
         op.attempt.isSecret,
       );
     case "network_uncertain":

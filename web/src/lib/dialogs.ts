@@ -155,6 +155,9 @@ export function extractDialogPrompt(dialog: Dialog): string {
 }
 
 export function extractUserInputQuestions(dialog: Dialog): UserInputQuestion[] {
+  if (!isRecord(dialog.payloadJson)) {
+    return [];
+  }
   const rawQuestions = dialog.payloadJson["questions"];
   if (!Array.isArray(rawQuestions)) {
     return [];
@@ -201,7 +204,7 @@ export function extractUserInputQuestions(dialog: Dialog): UserInputQuestion[] {
       question,
       options,
       isOther: Boolean(item["isOther"]),
-      isSecret: Boolean(item["isSecret"] || item["is_secret"]),
+      isSecret: hasSecretFlag(item),
     });
   }
 
@@ -214,16 +217,18 @@ export function hasSecretUserInputQuestion(
   return questions.some((q) => q.isSecret);
 }
 
-function hasTopLevelSecretFlag(dialog: Dialog): boolean {
-  return Boolean(
-    dialog.payloadJson["isSecret"] || dialog.payloadJson["is_secret"],
-  );
+function hasSecretFlag(record: Record<string, unknown>): boolean {
+  return Boolean(record["isSecret"]) || Boolean(record["is_secret"]);
 }
 
 export function inspectUserInputDialog(dialog: Dialog): UserInputDialogSpec {
   const questions = extractUserInputQuestions(dialog);
+  const payload = isRecord(dialog.payloadJson) ? dialog.payloadJson : null;
+  const rawQuestions = payload?.["questions"];
   const secretBlocked =
-    hasTopLevelSecretFlag(dialog) || hasSecretUserInputQuestion(questions);
+    hasSecretUserInputQuestion(questions) ||
+    Boolean(payload && hasSecretFlag(payload)) ||
+    Boolean(isRecord(rawQuestions) && hasSecretFlag(rawQuestions));
   return {
     questions,
     secretBlocked,
@@ -234,8 +239,7 @@ export function inspectUserInputDialog(dialog: Dialog): UserInputDialogSpec {
 export function isUserInputSecretBlocked(dialog: Dialog): boolean {
   return (
     classifyDialog(dialog) === "user_input" &&
-    (hasTopLevelSecretFlag(dialog) ||
-      hasSecretUserInputQuestion(extractUserInputQuestions(dialog)))
+    inspectUserInputDialog(dialog).secretBlocked
   );
 }
 

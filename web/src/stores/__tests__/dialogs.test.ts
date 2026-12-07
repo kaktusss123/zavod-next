@@ -9,6 +9,7 @@ import {
   shouldGuardQuestionClick,
 } from "../../lib/dialogAnswers.js";
 import { formatDialogSeriesSummary } from "../../lib/dialogHistory.js";
+import { buildRecoveryCopyText } from "../../lib/dialogRecoveryText.js";
 import { projectStreamTurns } from "../../lib/xray.js";
 import { ComposerStore } from "../composer.svelte.js";
 import { DialogStore } from "../dialogs.svelte.js";
@@ -1043,7 +1044,7 @@ describe("DialogStore addressing, reconciliation, and eviction", () => {
     });
     expect(store.getEdit("node-1", "sess-1", "req-secret")).toEqual({});
 
-    // Regular draft stores only userInputDraft without a parallel derived answer copy.
+    // Regular draft stores only userInputDraft and questions without a parallel derived answer copy.
     store.setUserInputDraft("node-1", "sess-1", "req-edit", questions, "env", {
       selected: "staging",
       useOther: false,
@@ -1051,6 +1052,7 @@ describe("DialogStore addressing, reconciliation, and eviction", () => {
     const edit = store.getEdit("node-1", "sess-1", "req-edit");
     expect(edit).toEqual({
       userInputDraft: { env: { selected: "staging", useOther: false } },
+      userInputQuestions: questions,
     });
     expect("answer" in edit).toBe(false);
 
@@ -1075,6 +1077,488 @@ describe("DialogStore addressing, reconciliation, and eviction", () => {
       "cmd-frozen-1",
       { answers: { env: { answers: ["staging"] } } },
     );
+  });
+
+  it("preserves both form and JSON drafts across conflict/close/uncertain in both modes and event orders without mixing clarification or sent body", async () => {
+    let resolveFormWsFirst!: (res: Schemas["RespondDialogResponse"]) => void;
+    const respondDialog = vi
+      .fn<ZavodApi["respondDialog"]>()
+      // 1. JSON sent -> 409 conflict arrives before WS
+      .mockRejectedValueOnce(new ApiError(409, "conflict", "Dialog already answered"))
+      // 2. Form sent -> WS other-client arrives before HTTP receipt
+      .mockImplementationOnce(
+        () =>
+          new Promise((res) => {
+            resolveFormWsFirst = res;
+          }),
+      )
+      // 3. JSON sent -> 502 uncertain -> same-key retry -> 409 conflict
+      .mockRejectedValueOnce(new ApiError(502, "peer_outcome_uncertain", "Lost response"))
+      .mockRejectedValueOnce(new ApiError(409, "conflict", "Dialog already answered"))
+      // 4. JSON sent -> owner_uncertain receipt
+      .mockResolvedValueOnce({
+        commandId: "cmd-mix-4",
+        requestId: "req-owner-unc",
+        replayed: false,
+        state: "uncertain",
+        deliveryState: "uncertain",
+      })
+      // 5. Quick option sent while custom otherText is filled -> 409 conflict
+      .mockRejectedValueOnce(new ApiError(409, "conflict", "Dialog already answered"));
+
+    let seq = 0;
+    const store = new DialogStore(
+      createMockApi({ respondDialog }),
+      () => `cmd-mix-${++seq}`,
+    );
+
+    const questions = [
+      {
+        id: "env",
+        header: "Окружение",
+        question: "Куда выкатывать сборку?",
+        options: [{ label: "staging" }, { label: "prod" }],
+        isOther: true,
+        isSecret: false,
+      },
+    ];
+
+    // 1. Both Form and JSON filled; send JSON -> HTTP 409 before WS
+    store.setUserInputDraft("node-1", "sess-1", "req-json-409", questions, "env", {
+      useOther: true,
+      otherText: "form-draft-alpha",
+    });
+    const json1 = '{"answers":{"env":{"answers":["json-draft-beta"]}}}';
+    store.setRawDraft("node-1", "sess-1", "req-json-409", json1, false);
+    store.setRawMode("node-1", "sess-1", "req-json-409", true, false);
+
+    await store.submitDialogAnswer(
+      "node-1",
+      "sess-1",
+      "req-json-409",
+      JSON.parse(json1) as Record<string, unknown>,
+      { summaryText: json1 },
+    );
+    expect(respondDialog).toHaveBeenNthCalledWith(
+      1,
+      "node-1",
+      "sess-1",
+      "req-json-409",
+      "cmd-mix-1",
+      { answers: { env: { answers: ["json-draft-beta"] } } },
+    );
+    const opJson409 = store.getOperation("node-1", "sess-1", "req-json-409");
+    expect(opJson409?.kind).toBe("closed");
+    if (opJson409?.kind === "closed") {
+      expect(opJson409.preservedText).toContain("json-draft-beta");
+      expect(opJson409.preservedText).toContain("form-draft-alpha");
+    }
+
+    // 2. Symmetric: both Form and JSON filled; send Form -> WS other-client before HTTP
+    store.setUserInputDraft("node-1", "sess-1", "req-form-ws", questions, "env", {
+      useOther: true,
+      otherText: "form-draft-gamma",
+    });
+    const json2 = '{"answers":{"env":{"answers":["json-draft-delta"]}}}';
+    store.setRawDraft("node-1", "sess-1", "req-form-ws", json2, false);
+    store.setRawMode("node-1", "sess-1", "req-form-ws", false, false);
+
+    const pendingForm = store.submitDialogAnswer(
+      "node-1",
+      "sess-1",
+      "req-form-ws",
+      { answers: { env: { answers: ["form-draft-gamma"] } } },
+      { summaryText: "form-draft-gamma" },
+    );
+    const otherAnswered = makeUserInputDialog({
+      requestId: "req-form-ws",
+      state: "answered",
+      answerJson: { answers: { env: { answers: ["prod"] } } },
+    });
+    store.reconcileWithSession(
+      "node-1",
+      "sess-1",
+      [otherAnswered],
+      [
+        {
+          seq: 50,
+          sessionId: "sess-1",
+          streamId: "stream-root",
+          createdAt: "2026-12-07T00:00:50Z",
+          payload: {
+            kind: "dialog",
+            dialog: otherAnswered,
+            commandId: "cmd-other-window",
+          },
+        },
+      ],
+    );
+    resolveFormWsFirst({
+      commandId: "cmd-mix-2",
+      requestId: "req-form-ws",
+      replayed: false,
+      state: "answered",
+      deliveryState: "delivered",
+    });
+    await pendingForm;
+
+    const opFormWs = store.getOperation("node-1", "sess-1", "req-form-ws");
+    expect(opFormWs?.kind).toBe("closed");
+    if (opFormWs?.kind === "closed") {
+      expect(opFormWs.preservedText).toContain("form-draft-gamma");
+      expect(opFormWs.preservedText).toContain("json-draft-delta");
+    }
+
+    // 3. 502 network_uncertain keeps exact frozen body for retry and preserves both drafts on 409
+    store.setUserInputDraft("node-1", "sess-1", "req-502-409", questions, "env", {
+      useOther: true,
+      otherText: "form-kept-across-502",
+    });
+    const json3 = '{"answers":{"env":{"answers":["json-sent-502"]}}}';
+    store.setRawDraft("node-1", "sess-1", "req-502-409", json3, false);
+    store.setRawMode("node-1", "sess-1", "req-502-409", true, false);
+
+    await store.submitDialogAnswer(
+      "node-1",
+      "sess-1",
+      "req-502-409",
+      JSON.parse(json3) as Record<string, unknown>,
+      { summaryText: json3 },
+    );
+    const uncertainOp = store.getOperation("node-1", "sess-1", "req-502-409");
+    expect(uncertainOp?.kind).toBe("network_uncertain");
+    if (uncertainOp?.kind === "network_uncertain") {
+      expect(uncertainOp.attempt.summaryText).toBe(json3);
+    }
+
+    await store.retryDialogAnswer("node-1", "sess-1", "req-502-409");
+    expect(respondDialog).toHaveBeenNthCalledWith(
+      4,
+      "node-1",
+      "sess-1",
+      "req-502-409",
+      "cmd-mix-3",
+      { answers: { env: { answers: ["json-sent-502"] } } },
+    );
+    const opAfterRetry409 = store.getOperation("node-1", "sess-1", "req-502-409");
+    expect(opAfterRetry409?.kind).toBe("closed");
+    if (opAfterRetry409?.kind === "closed") {
+      expect(opAfterRetry409.preservedText).toContain("json-sent-502");
+      expect(opAfterRetry409.preservedText).toContain("form-kept-across-502");
+    }
+
+    // 4. owner_uncertain preserves both drafts for copying, while clarification seeds ONLY the sent summary
+    store.setUserInputDraft("node-1", "sess-1", "req-owner-unc", questions, "env", {
+      useOther: true,
+      otherText: "unsent-form-text",
+    });
+    const json4 = '{"answers":{"env":{"answers":["sent-json-uncertain"]}}}';
+    store.setRawDraft("node-1", "sess-1", "req-owner-unc", json4, false);
+    store.setRawMode("node-1", "sess-1", "req-owner-unc", true, false);
+
+    await store.submitDialogAnswer(
+      "node-1",
+      "sess-1",
+      "req-owner-unc",
+      JSON.parse(json4) as Record<string, unknown>,
+      { summaryText: json4 },
+    );
+    const opOwnerUnc = store.getOperation("node-1", "sess-1", "req-owner-unc");
+    expect(opOwnerUnc?.kind).toBe("owner_uncertain");
+    if (opOwnerUnc?.kind === "owner_uncertain") {
+      expect(opOwnerUnc.preservedText).toContain("sent-json-uncertain");
+      expect(opOwnerUnc.preservedText).toContain("unsent-form-text");
+    }
+    expect(store.getClarification("node-1", "sess-1", "req-owner-unc").text).toBe(json4);
+    expect(store.getClarification("node-1", "sess-1", "req-owner-unc").text).not.toContain(
+      "unsent-form-text",
+    );
+
+    // 5. Quick option sent while custom otherText is typed: sends ONLY option, preserves both on 409
+    store.setUserInputDraft("node-1", "sess-1", "req-quick-409", questions, "env", {
+      useOther: true,
+      otherText: "custom-note-not-sent",
+    });
+    await store.submitDialogAnswer(
+      "node-1",
+      "sess-1",
+      "req-quick-409",
+      { answers: { env: { answers: ["staging"] } } },
+      { summaryText: "staging" },
+    );
+    expect(respondDialog).toHaveBeenNthCalledWith(
+      6,
+      "node-1",
+      "sess-1",
+      "req-quick-409",
+      "cmd-mix-5",
+      { answers: { env: { answers: ["staging"] } } },
+    );
+    const opQuick409 = store.getOperation("node-1", "sess-1", "req-quick-409");
+    expect(opQuick409?.kind).toBe("closed");
+    if (opQuick409?.kind === "closed") {
+      expect(opQuick409.preservedText).toContain("staging");
+      expect(opQuick409.preservedText).toContain("custom-note-not-sent");
+    }
+  });
+
+  it("preserves hidden custom otherText on HTTP 409 without dialog, clears edit on confirmed completion, and orders/deduplicates recovery sections", async () => {
+    const respondDialog = vi
+      .fn<ZavodApi["respondDialog"]>()
+      .mockRejectedValueOnce(new ApiError(409, "conflict", "Dialog already answered"))
+      .mockResolvedValueOnce({
+        commandId: "cmd-hidden-2",
+        requestId: "req-confirmed",
+        replayed: false,
+        state: "answered",
+        deliveryState: "delivered",
+      });
+
+    let seq = 0;
+    const store = new DialogStore(
+      createMockApi({ respondDialog }),
+      () => `cmd-hidden-${++seq}`,
+    );
+
+    const compoundQuestions = [
+      {
+        id: "target",
+        header: "Стенд",
+        question: "Куда выкатить?",
+        options: [{ label: "staging" }, { label: "prod" }],
+        isOther: true,
+        isSecret: false,
+      },
+      {
+        id: "mode",
+        header: "Режим",
+        question: "Как запускать?",
+        options: [{ label: "fast" }, { label: "safe" }],
+        isOther: false,
+        isSecret: false,
+      },
+    ];
+
+    // 1. User types custom text, then switches back to "staging" -> hidden otherText is NOT sent, but IS preserved on 409
+    store.setUserInputDraft("node-1", "sess-1", "req-hidden-409", compoundQuestions, "target", {
+      useOther: true,
+      otherText: "hidden-canary-eu",
+    });
+    store.setUserInputDraft("node-1", "sess-1", "req-hidden-409", compoundQuestions, "target", {
+      selected: "staging",
+      useOther: false,
+    });
+    store.setUserInputDraft("node-1", "sess-1", "req-hidden-409", compoundQuestions, "mode", {
+      selected: "fast",
+      useOther: false,
+    });
+
+    await store.submitDialogAnswer(
+      "node-1",
+      "sess-1",
+      "req-hidden-409",
+      {
+        answers: {
+          target: { answers: ["staging"] },
+          mode: { answers: ["fast"] },
+        },
+      },
+      { summaryText: "Стенд: staging\nРежим: fast" },
+    );
+
+    expect(respondDialog).toHaveBeenNthCalledWith(
+      1,
+      "node-1",
+      "sess-1",
+      "req-hidden-409",
+      "cmd-hidden-1",
+      {
+        answers: {
+          target: { answers: ["staging"] },
+          mode: { answers: ["fast"] },
+        },
+      },
+    );
+    const opHidden409 = store.getOperation("node-1", "sess-1", "req-hidden-409");
+    expect(opHidden409?.kind).toBe("closed");
+    if (opHidden409?.kind === "closed") {
+      expect(opHidden409.preservedText).toBe(
+        "Форма:\nСтенд: staging\nРежим: fast\n\nСвой ответ:\nСтенд: hidden-canary-eu",
+      );
+    }
+    expect(store.getEdit("node-1", "sess-1", "req-hidden-409")).toEqual({});
+
+    // 2. Confirmed command completion clears the entire edit draft including userInputQuestions
+    store.setUserInputDraft("node-1", "sess-1", "req-confirmed", compoundQuestions, "target", {
+      selected: "prod",
+      useOther: false,
+    });
+    store.setRawDraft("node-1", "sess-1", "req-confirmed", '{"answers":{}}', false);
+
+    await store.submitDialogAnswer(
+      "node-1",
+      "sess-1",
+      "req-confirmed",
+      { answers: { target: { answers: ["prod"] } } },
+      { summaryText: "Стенд: prod" },
+    );
+    expect(store.getOperation("node-1", "sess-1", "req-confirmed")?.kind).toBe("accepted");
+    expect(store.getEdit("node-1", "sess-1", "req-confirmed")).toEqual({});
+
+    const confirmedDialog = makeUserInputDialog({
+      requestId: "req-confirmed",
+      state: "answered",
+    });
+    store.reconcileWithSession(
+      "node-1",
+      "sess-1",
+      [confirmedDialog],
+      [
+        {
+          seq: 60,
+          sessionId: "sess-1",
+          streamId: "stream-root",
+          createdAt: "2026-12-07T00:01:00Z",
+          payload: {
+            kind: "dialog",
+            dialog: confirmedDialog,
+            commandId: "cmd-hidden-2",
+          },
+        },
+      ],
+    );
+    expect(store.getOperation("node-1", "sess-1", "req-confirmed")).toBeNull();
+    expect(store.getEdit("node-1", "sess-1", "req-confirmed")).toEqual({});
+
+    // 3. Pure recovery text helper: unsent prefers active mode, deduplicates, and blocks secrets
+    const rawOnly = '{"answers":{"target":{"answers":["json-val"]}}}';
+    expect(
+      buildRecoveryCopyText(null, {
+        userInputDraft: { target: { selected: "staging", useOther: false } },
+        userInputQuestions: compoundQuestions,
+        rawText: rawOnly,
+        rawMode: true,
+      }),
+    ).toBe(`JSON:\n${rawOnly}\n\nФорма:\nСтенд: staging`);
+
+    expect(
+      buildRecoveryCopyText(
+        "Стенд: staging",
+        {
+          userInputDraft: { target: { selected: "staging", useOther: false } },
+          userInputQuestions: compoundQuestions,
+          rawText: "Стенд: staging",
+          rawMode: false,
+        },
+      ),
+    ).toBe("Стенд: staging");
+
+    expect(
+      buildRecoveryCopyText(
+        "should-not-leak",
+        {
+          userInputDraft: { tok: { otherText: "secret-val" } },
+          userInputQuestions: [
+            {
+              id: "tok",
+              question: "Token",
+              options: [],
+              isOther: true,
+              isSecret: true,
+            },
+          ],
+          rawText: '{"answers":{"tok":{"answers":["secret-val"]}}}',
+        },
+        { isSecret: true },
+      ),
+    ).toBeNull();
+  });
+
+  it("preserves alternative question drafts on dispatching while clearing plain dialog drafts", async () => {
+    const respondDialog = vi
+      .fn<ZavodApi["respondDialog"]>()
+      .mockResolvedValueOnce({
+        commandId: "cmd-disp-1",
+        requestId: "req-q-dispatch",
+        replayed: false,
+        state: "answering",
+        deliveryState: "dispatching",
+      })
+      .mockResolvedValueOnce({
+        commandId: "cmd-disp-2",
+        requestId: "req-plain-dispatch",
+        replayed: false,
+        state: "answering",
+        deliveryState: "dispatching",
+      });
+
+    let seq = 0;
+    const store = new DialogStore(
+      createMockApi({ respondDialog }),
+      () => `cmd-disp-${++seq}`,
+    );
+
+    const questions = [
+      {
+        id: "env",
+        header: "Окружение",
+        question: "Куда выкатывать сборку?",
+        options: [{ label: "staging" }, { label: "prod" }],
+        isOther: true,
+        isSecret: false,
+      },
+    ];
+
+    // Question dialog with an alternative JSON draft keeps its edit during dispatching
+    store.setUserInputDraft("node-1", "sess-1", "req-q-dispatch", questions, "env", {
+      selected: "staging",
+      useOther: false,
+    });
+    store.setRawDraft(
+      "node-1",
+      "sess-1",
+      "req-q-dispatch",
+      '{"answers":{"env":{"answers":["alt-json"]}}}',
+      false,
+    );
+
+    await store.submitDialogAnswer(
+      "node-1",
+      "sess-1",
+      "req-q-dispatch",
+      { answers: { env: { answers: ["staging"] } } },
+      { summaryText: "staging" },
+    );
+    expect(store.getOperation("node-1", "sess-1", "req-q-dispatch")?.kind).toBe("dispatching");
+    expect(store.getEdit("node-1", "sess-1", "req-q-dispatch").rawText).toBe(
+      '{"answers":{"env":{"answers":["alt-json"]}}}',
+    );
+
+    // If a legacy node answers without commandId, both sent text and alternative draft are preserved
+    store.reconcileWithSession(
+      "node-1",
+      "sess-1",
+      [makeUserInputDialog({ requestId: "req-q-dispatch", state: "answered" })],
+      [],
+    );
+    const closedOp = store.getOperation("node-1", "sess-1", "req-q-dispatch");
+    expect(closedOp?.kind).toBe("closed");
+    if (closedOp?.kind === "closed") {
+      expect(closedOp.preservedText).toContain("staging");
+      expect(closedOp.preservedText).toContain("alt-json");
+    }
+    expect(store.getEdit("node-1", "sess-1", "req-q-dispatch")).toEqual({});
+
+    // Other dialog without alternative edits clears its draft immediately on dispatching
+    store.setRawDraft("node-1", "sess-1", "req-plain-dispatch", '{"approved":true}', false);
+    await store.submitDialogAnswer(
+      "node-1",
+      "sess-1",
+      "req-plain-dispatch",
+      { approved: true },
+    );
+    expect(store.getOperation("node-1", "sess-1", "req-plain-dispatch")?.kind).toBe("dispatching");
+    expect(store.getEdit("node-1", "sess-1", "req-plain-dispatch")).toEqual({});
   });
 });
 

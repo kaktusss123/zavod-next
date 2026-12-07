@@ -23,6 +23,23 @@
     readonly targetKey: string;
   }
 
+  interface PointerGesture {
+    readonly pointerId: number;
+    readonly x: number;
+    readonly y: number;
+    readonly snapshot: ActionSnapshot;
+    phase: "down" | "up";
+    cancelled: boolean;
+  }
+
+  interface KeyGesture {
+    readonly key: "Enter" | " ";
+    readonly snapshot: ActionSnapshot;
+    phase: "down" | "released";
+    used: boolean;
+    cancelled: boolean;
+  }
+
   let {
     actions,
     targetKey,
@@ -42,47 +59,65 @@
 
   let openedTargetKey = "";
   let lastTargetKey = "";
+  let lastPrimaryKind: ComposerActionKind | null = null;
   let lastEditVersion = 0;
-  let suppressNextClick = false;
-  let lastPointerPress: ActionSnapshot | null = null;
-  let activePress: {
-    pointerId: number;
-    x: number;
-    y: number;
-    snapshot: ActionSnapshot;
-    cleanup: () => void;
-  } | null = null;
-  let activeKeyPress: {
-    key: string;
-    kind: ComposerActionKind;
-    targetKey: string;
-    used: boolean;
-  } | null = null;
+  let suppressMenuOpenClick = false;
+  let longPressTimer: ReturnType<typeof setTimeout> | null = null;
+  let cleanupPointerListeners: (() => void) | null = null;
+  let pointerGesture: PointerGesture | null = null;
+  let keyGesture: KeyGesture | null = null;
   let lastExecution: (ActionSnapshot & { at: number }) | null = null;
 
-  function clearActivePress(): void {
-    const press = activePress;
-    activePress = null;
-    press?.cleanup();
+  function currentSnapshot(): ActionSnapshot {
+    return { kind: actions.primary.kind, targetKey };
   }
 
-  onDestroy(clearActivePress);
+  function matchesCurrent(snapshot: ActionSnapshot): boolean {
+    return (
+      snapshot.kind === actions.primary.kind && snapshot.targetKey === targetKey
+    );
+  }
+
+  function clearLongPressTimer(): void {
+    if (longPressTimer !== null) {
+      clearTimeout(longPressTimer);
+      longPressTimer = null;
+    }
+  }
+
+  function clearPointerListeners(): void {
+    clearLongPressTimer();
+    const cleanup = cleanupPointerListeners;
+    cleanupPointerListeners = null;
+    cleanup?.();
+  }
+
+  function clearPointerGesture(): void {
+    clearPointerListeners();
+    pointerGesture = null;
+  }
+
+  onDestroy(clearPointerGesture);
 
   $effect(() => {
-    if (targetKey !== lastTargetKey) {
-      const hadTarget = lastTargetKey !== "";
-      const hadPendingGesture =
-        activePress !== null ||
-        lastPointerPress !== null ||
-        activeKeyPress !== null;
-      lastTargetKey = targetKey;
+    const primaryKind = actions.primary.kind;
+    const targetChanged = targetKey !== lastTargetKey;
+    const actionChanged =
+      lastPrimaryKind !== null && primaryKind !== lastPrimaryKind;
+    if (!targetChanged && !actionChanged) return;
+
+    const hadPrevious = lastTargetKey !== "" && lastPrimaryKind !== null;
+    lastTargetKey = targetKey;
+    lastPrimaryKind = primaryKind;
+    if (targetChanged) {
       menuOpen = false;
       openedTargetKey = "";
-      suppressNextClick = hadTarget && (hadPendingGesture || suppressNextClick);
-      lastPointerPress = null;
-      activeKeyPress = null;
-      clearActivePress();
     }
+    if (!hadPrevious) return;
+
+    clearLongPressTimer();
+    if (pointerGesture) pointerGesture.cancelled = true;
+    if (keyGesture) keyGesture.cancelled = true;
   });
 
   $effect(() => {
@@ -96,7 +131,7 @@
     if (!actions.canOpenMenu && menuOpen) {
       menuOpen = false;
       openedTargetKey = "";
-      clearActivePress();
+      clearLongPressTimer();
     }
   });
 
@@ -129,93 +164,112 @@
   }
 
   function handlePointerDown(event: PointerEvent): void {
-    suppressNextClick = false;
-    lastPointerPress = null;
     if (event.pointerType !== "touch" && event.button !== 0) return;
+    suppressMenuOpenClick = false;
+    keyGesture = null;
+    clearPointerGesture();
     if (menuOpen) return;
 
-    const snapshot: ActionSnapshot = { kind: actions.primary.kind, targetKey };
-    if (!actions.canOpenMenu) {
-      lastPointerPress = snapshot;
-      return;
-    }
-
-    clearActivePress();
     const pointerId = event.pointerId;
+    const snapshot = currentSnapshot();
     const onEnd = (ev: PointerEvent): void => {
-      if (activePress?.pointerId !== ev.pointerId) return;
-      const captured = activePress.snapshot;
-      clearActivePress();
-      lastPointerPress = ev.type === "pointercancel" ? null : captured;
-    };
-    const onScroll = (): void => {
-      clearActivePress();
-      lastPointerPress = null;
-    };
-    const timer = setTimeout(() => {
-      if (activePress?.pointerId !== pointerId) return;
-      clearActivePress();
-      suppressNextClick = true;
-      openMenu();
-    }, LONG_PRESS_MS);
-
-    const cleanup = (): void => {
-      clearTimeout(timer);
-      if (typeof window !== "undefined") {
-        window.removeEventListener("pointerup", onEnd, true);
-        window.removeEventListener("pointercancel", onEnd, true);
-        window.removeEventListener("scroll", onScroll, true);
+      if (pointerGesture?.pointerId !== ev.pointerId) return;
+      clearPointerListeners();
+      if (ev.type === "pointercancel") {
+        pointerGesture = null;
+      } else {
+        pointerGesture.phase = "up";
       }
     };
+    const onScroll = (): void => {
+      clearLongPressTimer();
+    };
+
     if (typeof window !== "undefined") {
       window.addEventListener("pointerup", onEnd, true);
       window.addEventListener("pointercancel", onEnd, true);
       window.addEventListener("scroll", onScroll, true);
+      cleanupPointerListeners = () => {
+        window.removeEventListener("pointerup", onEnd, true);
+        window.removeEventListener("pointercancel", onEnd, true);
+        window.removeEventListener("scroll", onScroll, true);
+      };
     }
-    activePress = { pointerId, x: event.clientX, y: event.clientY, snapshot, cleanup };
+
+    if (actions.canOpenMenu) {
+      longPressTimer = setTimeout(() => {
+        if (pointerGesture?.pointerId !== pointerId || pointerGesture.cancelled) {
+          return;
+        }
+        clearPointerGesture();
+        suppressMenuOpenClick = true;
+        openMenu();
+      }, LONG_PRESS_MS);
+    }
+
+    pointerGesture = {
+      pointerId,
+      x: event.clientX,
+      y: event.clientY,
+      snapshot,
+      phase: "down",
+      cancelled: false,
+    };
   }
 
   function handlePointerMove(event: PointerEvent): void {
-    if (!activePress || event.pointerId !== activePress.pointerId) return;
     if (
-      Math.hypot(event.clientX - activePress.x, event.clientY - activePress.y) >
-      MOVE_CANCEL_PX
+      !pointerGesture ||
+      pointerGesture.phase !== "down" ||
+      event.pointerId !== pointerGesture.pointerId
     ) {
-      clearActivePress();
-      lastPointerPress = null;
+      return;
+    }
+    if (
+      Math.hypot(
+        event.clientX - pointerGesture.x,
+        event.clientY - pointerGesture.y,
+      ) > MOVE_CANCEL_PX
+    ) {
+      // Cancel long-press menu only; keep the pointer snapshot until click.
+      clearLongPressTimer();
     }
   }
 
   function handlePointerLeave(event: PointerEvent): void {
-    if (activePress && event.pointerId === activePress.pointerId) {
-      clearActivePress();
-      lastPointerPress = null;
+    if (
+      pointerGesture?.phase === "down" &&
+      event.pointerId === pointerGesture.pointerId
+    ) {
+      clearLongPressTimer();
     }
   }
 
   function handleContextMenu(event: MouseEvent): void {
     if (!actions.canOpenMenu) return;
     event.preventDefault();
-    if (activePress) {
-      clearActivePress();
-      suppressNextClick = true;
+    if (pointerGesture?.phase === "down") {
+      clearPointerGesture();
+      suppressMenuOpenClick = true;
     }
     openMenu();
   }
 
   function handleButtonKeydown(event: KeyboardEvent): void {
-    suppressNextClick = false;
     if (event.key === "Enter" || event.key === " ") {
       if (event.repeat) {
         event.preventDefault();
         event.stopPropagation();
         return;
       }
-      activeKeyPress = {
+      suppressMenuOpenClick = false;
+      clearPointerGesture();
+      keyGesture = {
         key: event.key,
-        kind: actions.primary.kind,
-        targetKey,
+        snapshot: currentSnapshot(),
+        phase: "down",
         used: false,
+        cancelled: false,
       };
       return;
     }
@@ -228,60 +282,73 @@
     }
   }
 
+  function handleButtonKeyup(event: KeyboardEvent): void {
+    if (!keyGesture || event.key !== keyGesture.key) return;
+    if (keyGesture.key === " ") {
+      keyGesture.phase = "released";
+    } else {
+      keyGesture = null;
+    }
+  }
+
   function handlePrimaryClick(event: MouseEvent): void {
-    if (suppressNextClick) {
-      suppressNextClick = false;
-      lastPointerPress = null;
+    if (suppressMenuOpenClick) {
+      suppressMenuOpenClick = false;
+      clearPointerGesture();
+      keyGesture = null;
       event.preventDefault();
       event.stopPropagation();
       return;
     }
-    if (activePress) {
-      lastPointerPress = activePress.snapshot;
-      clearActivePress();
-    }
     if (menuOpen) {
       menuOpen = false;
       openedTargetKey = "";
-      lastPointerPress = null;
+      clearPointerGesture();
+      keyGesture = null;
       return;
     }
     if (event.detail > 1) {
-      lastPointerPress = null;
+      clearPointerGesture();
+      keyGesture = null;
       event.preventDefault();
       return;
     }
-    if (event.detail === 0 && activeKeyPress) {
-      if (
-        activeKeyPress.used ||
-        activeKeyPress.kind !== actions.primary.kind ||
-        activeKeyPress.targetKey !== targetKey
-      ) {
+    if (event.detail === 0) {
+      if (pointerGesture?.phase === "up") {
+        pointerGesture = null;
+      }
+      if (keyGesture) {
+        const kg = keyGesture;
+        if (kg.phase === "released") {
+          keyGesture = null;
+        }
+        if (kg.cancelled || kg.used || !matchesCurrent(kg.snapshot)) {
+          event.preventDefault();
+          return;
+        }
+        if (kg.phase === "down") {
+          kg.used = true;
+        }
+      }
+    } else {
+      keyGesture = null;
+      const ptr = pointerGesture;
+      clearPointerGesture();
+      if (ptr && (ptr.cancelled || !matchesCurrent(ptr.snapshot))) {
         event.preventDefault();
         return;
       }
-      activeKeyPress.used = true;
-    }
-    const press = lastPointerPress;
-    lastPointerPress = null;
-    if (
-      press &&
-      (press.kind !== actions.primary.kind || press.targetKey !== targetKey)
-    ) {
-      event.preventDefault();
-      return;
     }
     if (
       lastExecution &&
-      (lastExecution.kind !== actions.primary.kind ||
-        lastExecution.targetKey !== targetKey) &&
+      !matchesCurrent(lastExecution) &&
       Date.now() - lastExecution.at < ACTION_CHANGE_GUARD_MS
     ) {
       event.preventDefault();
       return;
     }
     if (actions.primary.disabled || actions.primary.busy) return;
-    lastExecution = { kind: actions.primary.kind, targetKey, at: Date.now() };
+    lastExecution = { ...currentSnapshot(), at: Date.now() };
     onExecute(actions.primary.kind);
   }
 
@@ -289,9 +356,9 @@
     const capturedTarget = openedTargetKey;
     menuOpen = false;
     openedTargetKey = "";
-    suppressNextClick = false;
-    lastPointerPress = null;
-    clearActivePress();
+    suppressMenuOpenClick = false;
+    keyGesture = null;
+    clearPointerGesture();
 
     if (capturedTarget !== targetKey) return;
     const live = actions.menuItems.find((item) => item.kind === kind);
@@ -401,11 +468,9 @@
     onpointermove={handlePointerMove}
     onpointerleave={handlePointerLeave}
     onkeydown={handleButtonKeydown}
-    onkeyup={(e) => {
-      if (activeKeyPress && e.key === activeKeyPress.key) activeKeyPress = null;
-    }}
+    onkeyup={handleButtonKeyup}
     onblur={() => {
-      activeKeyPress = null;
+      keyGesture = null;
     }}
     class="inline-flex shrink-0 items-center justify-center rounded-full transition-colors cursor-pointer disabled:cursor-not-allowed {!actions.primary.disabled
       ? 'bg-primary-bg text-primary-fg hover:opacity-90'

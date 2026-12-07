@@ -3,6 +3,7 @@
   import type { Dialog } from "../../gen/client.js";
   import { DIALOG_UNCERTAIN_STOP_HINT } from "../../lib/dialogAnswers.js";
   import { makeDialogKey } from "../../lib/dialogReconciliation.js";
+  import { buildRecoveryCopyText } from "../../lib/dialogRecoveryText.js";
   import {
     extractDialogPrompt,
     isUserInputSecretBlocked,
@@ -244,6 +245,11 @@
             </Button>
           </div>
         {:else if item.kind === "network_uncertain" && op?.kind === "network_uncertain"}
+          {@const copyableNetworkText = buildRecoveryCopyText(
+            op.attempt.summaryText,
+            dialogStore.getEdit(nodeId, sessionId, reqId),
+            { dialog: item.dialog, isSecret },
+          )}
           <div
             role="alert"
             data-testid="question-network-uncertain"
@@ -283,14 +289,14 @@
                   <Icon name="rotate-ccw" size={12} />
                   Повторить ответ тем же ключом
                 </Button>
-                {#if !isSecret && op.attempt.summaryText}
+                {#if !isSecret && copyableNetworkText}
                   <Button
                     variant="ghost"
                     size="xs"
                     data-testid="question-copy-unaccepted-btn"
                     class={touchBtnClass}
                     onclick={() =>
-                      void copyText(reqId, op.attempt.summaryText ?? "")}
+                      void copyText(reqId, copyableNetworkText)}
                   >
                     <Icon name={copyStatus === "copied" ? "check" : "copy"} size={12} />
                     {copyStatus === "copied"

@@ -3,9 +3,9 @@ import { isAddressedQuestionDialog } from "./dialogAnswers.js";
 import {
   isDialogOperationInFlightOrSettled,
   makeDialogKey,
-  type DialogEditDraft,
   type DialogOperation,
 } from "./dialogReconciliation.js";
+import type { DialogEditDraft } from "./dialogRecoveryText.js";
 import {
   hasSecretUserInputQuestion,
   type UserInputDraftValue,
@@ -110,6 +110,7 @@ export class DialogDraftState {
       [key]: {
         ...current,
         userInputDraft: nextMap,
+        userInputQuestions: questions,
       },
     };
     return true;

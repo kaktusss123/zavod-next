@@ -23,7 +23,10 @@
       optionLabel: string,
       event: MouseEvent,
     ) => void;
-    onSubmitSingleCustom: (question: UserInputQuestion) => void;
+    onSubmitSingleCustom: (
+      question: UserInputQuestion,
+      event?: MouseEvent,
+    ) => void;
     onSubmitCompound: () => void;
   }
 
@@ -147,7 +150,7 @@
             data-testid="question-submit-btn"
             class={touchBtnClass}
             disabled={!canWrite || !(qDraft.otherText ?? "").trim()}
-            onclick={() => onSubmitSingleCustom(q)}
+            onclick={(e) => onSubmitSingleCustom(q, e)}
           >
             Ответить
           </Button>
@@ -172,80 +175,127 @@
 
     {#each questions as q (q.id)}
       {@const qDraft = getQuestionDraft(q.id)}
-      <fieldset class="{isPhone ? 'space-y-0.5' : 'space-y-1'} border-0 p-0">
-        {#if q.header && q.header !== q.question}
-          <legend class="text-[11px] font-medium text-text-secondary">
-            {q.header}
-          </legend>
-        {/if}
-        <label
-          for={`q-field-${dialog.requestId}-${q.id}`}
-          class="block text-[13px] font-medium leading-snug text-text-primary"
-        >
-          {q.question}
-        </label>
-
+      {@const radioName = `q-radio-${dialog.requestId}-${q.id}`}
+      <fieldset class="{isPhone ? 'space-y-1' : 'space-y-1.5'} border-0 p-0">
         {#if q.options.length > 0}
-          <div class="space-y-1" role="radiogroup" aria-label={q.question}>
-            {#each q.options as opt (opt.label)}
+          <legend class="mb-1 block space-y-0.5 p-0">
+            {#if q.header && q.header !== q.question}
+              <span class="block text-[11px] font-medium text-text-secondary">
+                {q.header}
+              </span>
+            {/if}
+            <span class="block text-[13px] font-medium leading-snug text-text-primary">
+              {q.question}
+            </span>
+          </legend>
+
+          <div class="space-y-1">
+            {#each q.options as opt, idx (opt.label)}
               {@const selected = !qDraft.useOther && qDraft.selected === opt.label}
-              <button
-                type="button"
-                role="radio"
-                aria-checked={selected}
+              {@const descId = opt.description
+                ? `q-opt-desc-${dialog.requestId}-${q.id}-${idx}`
+                : undefined}
+              <label
                 data-question-option={opt.label}
-                disabled={!canWrite}
-                onkeydown={handleOptionKeydown}
-                onclick={() =>
-                  onUpdateDraft(q.id, {
-                    selected: opt.label,
-                    useOther: false,
-                  })}
-                class="w-full rounded-lg border px-3 py-1.5 text-left transition-colors focus-visible:outline-2 focus-visible:outline-focus-ring disabled:cursor-not-allowed disabled:opacity-50 cursor-pointer {selected
+                class="flex w-full items-start gap-2.5 rounded-lg border px-3 py-1.5 text-left transition-colors has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-focus-ring {selected
                   ? 'border-focus-ring bg-bg-active'
                   : 'border-border-default bg-bg-elevated/75 hover:bg-bg-hover'} {isPhone
                   ? 'min-h-[44px] py-2'
-                  : ''}"
+                  : ''} {!canWrite ? 'cursor-not-allowed opacity-50' : 'cursor-pointer'}"
               >
-                <span class="block text-[13px] font-medium text-text-primary">
-                  {opt.label}
-                </span>
-                {#if opt.description}
-                  <span class="mt-0.5 block text-[12px] leading-snug text-text-secondary">
-                    {opt.description}
+                <input
+                  type="radio"
+                  name={radioName}
+                  value={opt.label}
+                  checked={selected}
+                  disabled={!canWrite}
+                  aria-describedby={descId}
+                  onkeydown={handleOptionKeydown}
+                  onchange={() =>
+                    onUpdateDraft(q.id, {
+                      selected: opt.label,
+                      useOther: false,
+                    })}
+                  class="mt-0.5 h-3.5 w-3.5 shrink-0 accent-[var(--color-focus-ring)] cursor-pointer disabled:cursor-not-allowed"
+                />
+                <span class="min-w-0 flex-1">
+                  <span class="block text-[13px] font-medium text-text-primary">
+                    {opt.label}
                   </span>
-                {/if}
-              </button>
+                  {#if opt.description}
+                    <span
+                      id={descId}
+                      class="mt-0.5 block text-[12px] leading-snug text-text-secondary"
+                    >
+                      {opt.description}
+                    </span>
+                  {/if}
+                </span>
+              </label>
             {/each}
 
             {#if q.isOther}
-              <textarea
-                id={`q-field-${dialog.requestId}-${q.id}`}
-                rows="1"
-                aria-label={`Свой ответ: ${q.header ?? q.question}`}
-                placeholder="Свой ответ…"
-                value={qDraft.otherText ?? ""}
-                disabled={!canWrite}
-                onfocus={() => onUpdateDraft(q.id, { useOther: true })}
-                oncompositionstart={() => {
-                  isComposing = true;
-                }}
-                oncompositionend={() => {
-                  isComposing = false;
-                }}
-                oninput={(e) =>
-                  onUpdateDraft(q.id, {
-                    useOther: true,
-                    otherText: e.currentTarget.value,
-                  })}
-                onkeydown={(e) => handleTextareaKeydown(e, onSubmitCompound)}
-                class="{textareaBaseClass} {qDraft.useOther
-                  ? 'border-focus-ring'
-                  : 'border-border-default'}"
-              ></textarea>
+              <div class="space-y-1">
+                <label
+                  data-question-option-other="true"
+                  class="flex w-full items-center gap-2.5 rounded-lg border px-3 py-1.5 text-left transition-colors has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-focus-ring {qDraft.useOther
+                    ? 'border-focus-ring bg-bg-active'
+                    : 'border-border-default bg-bg-elevated/75 hover:bg-bg-hover'} {isPhone
+                    ? 'min-h-[44px] py-2'
+                    : ''} {!canWrite ? 'cursor-not-allowed opacity-50' : 'cursor-pointer'}"
+                >
+                  <input
+                    type="radio"
+                    name={radioName}
+                    value="__other__"
+                    checked={Boolean(qDraft.useOther)}
+                    disabled={!canWrite}
+                    onkeydown={handleOptionKeydown}
+                    onchange={() => onUpdateDraft(q.id, { useOther: true })}
+                    class="h-3.5 w-3.5 shrink-0 accent-[var(--color-focus-ring)] cursor-pointer disabled:cursor-not-allowed"
+                  />
+                  <span class="text-[13px] font-medium text-text-primary">
+                    Свой ответ
+                  </span>
+                </label>
+                <textarea
+                  id={`q-field-${dialog.requestId}-${q.id}`}
+                  rows="1"
+                  aria-label={`Свой ответ: ${q.header ?? q.question}`}
+                  placeholder="Свой ответ…"
+                  value={qDraft.otherText ?? ""}
+                  disabled={!canWrite}
+                  oncompositionstart={() => {
+                    isComposing = true;
+                  }}
+                  oncompositionend={() => {
+                    isComposing = false;
+                  }}
+                  oninput={(e) =>
+                    onUpdateDraft(q.id, {
+                      useOther: true,
+                      otherText: e.currentTarget.value,
+                    })}
+                  onkeydown={(e) => handleTextareaKeydown(e, onSubmitCompound)}
+                  class="{textareaBaseClass} {qDraft.useOther
+                    ? 'border-focus-ring'
+                    : 'border-border-default'}"
+                ></textarea>
+              </div>
             {/if}
           </div>
         {:else}
+          {#if q.header && q.header !== q.question}
+            <legend class="text-[11px] font-medium text-text-secondary">
+              {q.header}
+            </legend>
+          {/if}
+          <label
+            for={`q-field-${dialog.requestId}-${q.id}`}
+            class="block text-[13px] font-medium leading-snug text-text-primary"
+          >
+            {q.question}
+          </label>
           <textarea
             id={`q-field-${dialog.requestId}-${q.id}`}
             rows="1"

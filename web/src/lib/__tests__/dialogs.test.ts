@@ -163,6 +163,39 @@ describe("dialogs helpers", () => {
       );
       expect(buildDefaultRawDialogAnswer(dialog)).toEqual({});
     });
+
+    it("enforces conservative isSecret and is_secret flags on payload and questions without blocking unrelated metadata", () => {
+      const payloadFlag = makeDialog({
+        kind: "user_input",
+        payloadJson: { prompt: "Token", is_secret: true, questions: [] },
+      });
+      const partialQuestion = makeDialog({
+        kind: "user_input",
+        payloadJson: { questions: [{ isSecret: "false" }] },
+      });
+      const snakeStringFlag = makeDialog({
+        kind: "user_input",
+        payloadJson: { questions: [{ id: "k", is_secret: "0" }] },
+      });
+      const malformedQuestionObj = makeDialog({
+        kind: "user_input",
+        payloadJson: { questions: { id: "tok", isSecret: true } as unknown },
+      });
+      const normalWithMetadata = makeDialog({
+        kind: "user_input",
+        schemaJson: { properties: { note: { format: "password", writeOnly: true } } },
+        payloadJson: {
+          meta: { secret: "non-flag-metadata" },
+          questions: [{ id: "env", question: "Environment?", options: [{ label: "staging" }] }],
+        },
+      });
+
+      expect(isUserInputSecretBlocked(payloadFlag)).toBe(true);
+      expect(isUserInputSecretBlocked(partialQuestion)).toBe(true);
+      expect(isUserInputSecretBlocked(snakeStringFlag)).toBe(true);
+      expect(isUserInputSecretBlocked(malformedQuestionObj)).toBe(true);
+      expect(isUserInputSecretBlocked(normalWithMetadata)).toBe(false);
+    });
   });
 
   describe("permissions dialogs", () => {

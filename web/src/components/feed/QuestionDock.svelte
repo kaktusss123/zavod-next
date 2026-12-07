@@ -1,10 +1,9 @@
 <script lang="ts">
+  import { onDestroy } from "svelte";
   import type { Dialog } from "../../gen/client.js";
   import {
     canSubmitSingleClickOption,
     formatUserInputAnswerSummary,
-    shouldGuardQuestionClick,
-    type QuestionAdvanceGuard,
   } from "../../lib/dialogAnswers.js";
   import { makeDialogKey } from "../../lib/dialogReconciliation.js";
   import {
@@ -21,6 +20,10 @@
     type UserInputDraftValue,
     type UserInputQuestion,
   } from "../../lib/dialogs.js";
+  import {
+    QuestionGestureGuard,
+    type ClickCoords,
+  } from "../../lib/questionGestureGuard.js";
   import { sessionAddressKey } from "../../lib/sessionList.js";
   import { formatJsonSafe } from "../../lib/xray.js";
   import type { DialogStore } from "../../stores/dialogs.svelte.js";
@@ -50,11 +53,29 @@
   }: Props = $props();
 
   let formErrorByKey = $state<Record<string, string | null>>({});
-  let lastAdvance: (QuestionAdvanceGuard & { readonly sessionKey: string }) | null =
-    null;
+  let dockEl = $state<HTMLElement | null>(null);
+  const gestureGuard = new QuestionGestureGuard();
+
+  $effect(() => {
+    const el = dockEl;
+    if (!el) return;
+    const onPointerDown = (e: PointerEvent) => gestureGuard.onPointerDown(e);
+    const onKeyDown = (e: KeyboardEvent) => gestureGuard.onKeyDown(e);
+    el.addEventListener("pointerdown", onPointerDown, true);
+    el.addEventListener("keydown", onKeyDown, true);
+    return () => {
+      el.removeEventListener("pointerdown", onPointerDown, true);
+      el.removeEventListener("keydown", onKeyDown, true);
+    };
+  });
+
+  onDestroy(() => {
+    gestureGuard.dispose();
+  });
 
   const deferred = $derived(dialogStore.isDeferred(nodeId, sessionId));
   const storedActiveId = $derived(dialogStore.getActiveQuestionId(nodeId, sessionId));
+  const sessionKey = $derived(sessionAddressKey(nodeId, sessionId));
 
   const activeIndex = $derived.by(() => {
     if (readyQuestions.length === 0) return -1;
@@ -68,6 +89,31 @@
   const activeDialog = $derived<Dialog | null>(
     activeIndex >= 0 ? (readyQuestions[activeIndex] ?? null) : null,
   );
+  const activeSpec = $derived(
+    activeDialog ? inspectUserInputDialog(activeDialog) : null,
+  );
+  const activeEdit = $derived(
+    activeDialog
+      ? dialogStore.getEdit(nodeId, sessionId, activeDialog.requestId)
+      : undefined,
+  );
+  const activeIsJsonMode = $derived(
+    Boolean(
+      activeDialog &&
+        activeSpec &&
+        !activeSpec.secretBlocked &&
+        (activeSpec.questions.length === 0 || activeEdit?.rawMode),
+    ),
+  );
+  const activeAddressKey = $derived(
+    activeDialog && !deferred
+      ? `${makeDialogKey(nodeId, sessionId, activeDialog.requestId)}:${activeIsJsonMode ? "json" : "form"}`
+      : null,
+  );
+
+  $effect(() => {
+    gestureGuard.syncAddress(activeAddressKey);
+  });
 
   const touchBtnClass = $derived(
     isPhone
@@ -79,9 +125,18 @@
       ? "h-11 w-11 min-h-[44px] min-w-[44px]"
       : "h-6 w-6 [@media(pointer:coarse)]:h-11 [@media(pointer:coarse)]:w-11 [@media(pointer:coarse)]:min-h-[44px] [@media(pointer:coarse)]:min-w-[44px]",
   );
+  const payloadSummaryClass = $derived(
+    isPhone
+      ? "min-h-[44px] py-3 leading-5"
+      : "min-h-[24px] py-1 leading-4 [@media(pointer:coarse)]:min-h-[44px] [@media(pointer:coarse)]:py-3 [@media(pointer:coarse)]:leading-5",
+  );
 
   function dialogKey(requestId: string): string {
     return makeDialogKey(nodeId, sessionId, requestId);
+  }
+
+  function addressFor(requestId: string, jsonMode: boolean): string {
+    return `${dialogKey(requestId)}:${jsonMode ? "json" : "form"}`;
   }
 
   function setFormError(requestId: string, error: string | null): void {
@@ -90,15 +145,22 @@
     formErrorByKey = { ...formErrorByKey, [key]: error };
   }
 
-  function getQuestionDraft(
-    requestId: string,
-    questionId: string,
-  ): UserInputDraftValue {
+  function getQuestionDraft(requestId: string, questionId: string): UserInputDraftValue {
     return (
-      dialogStore.getEdit(nodeId, sessionId, requestId).userInputDraft?.[
-        questionId
-      ] ?? {}
+      dialogStore.getEdit(nodeId, sessionId, requestId).userInputDraft?.[questionId] ?? {}
     );
+  }
+
+  function buildInitialRawJson(
+    dialog: Dialog,
+    questions: readonly UserInputQuestion[],
+  ): string {
+    if (questions.length > 0) {
+      const draft =
+        dialogStore.getEdit(nodeId, sessionId, dialog.requestId).userInputDraft ?? {};
+      return formatJsonSafe(buildUserInputAnswer(questions, draft));
+    }
+    return formatJsonSafe(buildDefaultRawDialogAnswer(dialog));
   }
 
   function updateDraft(
@@ -107,9 +169,7 @@
     questionId: string,
     patch: Partial<UserInputDraftValue>,
   ): void {
-    if (isUserInputSecretBlocked(dialog) || hasSecretUserInputQuestion(questions)) {
-      return;
-    }
+    if (isUserInputSecretBlocked(dialog) || hasSecretUserInputQuestion(questions)) return;
     dialogStore.setUserInputDraft(
       nodeId,
       sessionId,
@@ -121,19 +181,31 @@
     setFormError(dialog.requestId, null);
   }
 
-  function advanceToNextAfter(
-    requestId: string,
-    coords: { x: number | null; y: number | null },
+  function toggleJsonMode(dialog: Dialog, secretBlocked: boolean): void {
+    if (secretBlocked || isUserInputSecretBlocked(dialog)) return;
+    const current = Boolean(
+      dialogStore.getEdit(nodeId, sessionId, dialog.requestId).rawMode,
+    );
+    dialogStore.setRawMode(nodeId, sessionId, dialog.requestId, !current, false);
+    setFormError(dialog.requestId, null);
+  }
+
+  function commitAnswer(
+    dialog: Dialog,
+    answer: Record<string, unknown>,
+    summaryText: string,
+    coords: ClickCoords,
   ): void {
-    lastAdvance = {
-      sessionKey: sessionAddressKey(nodeId, sessionId),
-      at: Date.now(),
-      fromRequestId: requestId,
-      x: coords.x,
-      y: coords.y,
-    };
-    const next = readyQuestions.find((d) => d.requestId !== requestId);
+    setFormError(dialog.requestId, null);
+    gestureGuard.recordAdvance(sessionKey, dialog.requestId, coords);
+    gestureGuard.invalidateActiveGestures();
+    const next = readyQuestions.find((d) => d.requestId !== dialog.requestId);
     dialogStore.selectQuestion(nodeId, sessionId, next ? next.requestId : null);
+    void dialogStore.submitDialogAnswer(nodeId, sessionId, dialog.requestId, answer, {
+      streamId: dialog.streamId,
+      summaryText,
+      isSecret: false,
+    });
   }
 
   function submitSingleOption(
@@ -143,44 +215,32 @@
     event: MouseEvent,
   ): void {
     if (!canWrite || question.isSecret || isUserInputSecretBlocked(dialog)) return;
-    const coords = {
-      x: typeof event.clientX === "number" ? event.clientX : null,
-      y: typeof event.clientY === "number" ? event.clientY : null,
-    };
-    const scopedAdvance =
-      lastAdvance && lastAdvance.sessionKey === sessionAddressKey(nodeId, sessionId)
-        ? lastAdvance
-        : null;
-    if (
-      shouldGuardQuestionClick(
-        scopedAdvance,
-        dialog.requestId,
-        coords,
-        Date.now(),
-        event.detail,
-      )
-    ) {
-      return;
-    }
+    const guard = gestureGuard.authorizeSubmit(
+      addressFor(dialog.requestId, false),
+      dialog.requestId,
+      sessionKey,
+      event,
+    );
+    if (!guard.allowed) return;
     const answer = buildUserInputAnswer([question], {
       [question.id]: { selected: optionLabel, useOther: false },
     });
-    setFormError(dialog.requestId, null);
-    advanceToNextAfter(dialog.requestId, coords);
-    void dialogStore.submitDialogAnswer(
-      nodeId,
-      sessionId,
-      dialog.requestId,
-      answer,
-      { streamId: dialog.streamId, summaryText: optionLabel, isSecret: false },
-    );
+    commitAnswer(dialog, answer, optionLabel, guard.coords);
   }
 
   function submitSingleCustom(
     dialog: Dialog,
     question: UserInputQuestion,
+    event?: MouseEvent,
   ): void {
     if (!canWrite || question.isSecret || isUserInputSecretBlocked(dialog)) return;
+    const guard = gestureGuard.authorizeSubmit(
+      addressFor(dialog.requestId, false),
+      dialog.requestId,
+      sessionKey,
+      event,
+    );
+    if (!guard.allowed) return;
     const qDraft = getQuestionDraft(dialog.requestId, question.id);
     const text = (qDraft.otherText ?? "").trim();
     if (!text) {
@@ -194,22 +254,22 @@
         otherText: qDraft.otherText ?? "",
       },
     });
-    setFormError(dialog.requestId, null);
-    advanceToNextAfter(dialog.requestId, { x: null, y: null });
-    void dialogStore.submitDialogAnswer(
-      nodeId,
-      sessionId,
-      dialog.requestId,
-      answer,
-      { streamId: dialog.streamId, summaryText: text, isSecret: false },
-    );
+    commitAnswer(dialog, answer, text, guard.coords);
   }
 
   function submitCompoundForm(
     dialog: Dialog,
     questions: readonly UserInputQuestion[],
+    event?: MouseEvent,
   ): void {
     if (!canWrite) return;
+    const guard = gestureGuard.authorizeSubmit(
+      addressFor(dialog.requestId, false),
+      dialog.requestId,
+      sessionKey,
+      event,
+    );
+    if (!guard.allowed) return;
     if (isUserInputSecretBlocked(dialog) || hasSecretUserInputQuestion(questions)) {
       setFormError(dialog.requestId, SECRET_INPUT_BLOCKED_MESSAGE);
       return;
@@ -231,49 +291,45 @@
     }
     const answer = buildUserInputAnswer(questions, userInputDraft);
     const summaryText = formatUserInputAnswerSummary(dialog, answer);
-    setFormError(dialog.requestId, null);
-    advanceToNextAfter(dialog.requestId, { x: null, y: null });
-    void dialogStore.submitDialogAnswer(
-      nodeId,
-      sessionId,
-      dialog.requestId,
-      answer,
-      { streamId: dialog.streamId, summaryText, isSecret: false },
-    );
+    commitAnswer(dialog, answer, summaryText, guard.coords);
   }
 
-  function submitRawFallback(dialog: Dialog): void {
+  function submitRawAnswer(
+    dialog: Dialog,
+    questions: readonly UserInputQuestion[],
+    event: MouseEvent,
+  ): void {
     if (!canWrite || isUserInputSecretBlocked(dialog)) return;
+    const guard = gestureGuard.authorizeSubmit(
+      addressFor(dialog.requestId, true),
+      dialog.requestId,
+      sessionKey,
+      event,
+    );
+    if (!guard.allowed) return;
     const raw =
       dialogStore.getEdit(nodeId, sessionId, dialog.requestId).rawText ??
-      formatJsonSafe(buildDefaultRawDialogAnswer(dialog));
+      buildInitialRawJson(dialog, questions);
     const parsed = parseRawDialogAnswer(raw);
     if (!parsed.ok) {
       setFormError(dialog.requestId, parsed.error);
       return;
     }
-    setFormError(dialog.requestId, null);
-    advanceToNextAfter(dialog.requestId, { x: null, y: null });
-    void dialogStore.submitDialogAnswer(
-      nodeId,
-      sessionId,
-      dialog.requestId,
-      parsed.value,
-      { streamId: dialog.streamId, summaryText: raw, isSecret: false },
-    );
+    commitAnswer(dialog, parsed.value, raw, guard.coords);
   }
 
   function stepQuestion(delta: -1 | 1): void {
     if (readyQuestions.length <= 1 || activeIndex < 0) return;
-    const nextIdx =
-      (activeIndex + delta + readyQuestions.length) % readyQuestions.length;
-    dialogStore.selectQuestion(
-      nodeId,
-      sessionId,
-      readyQuestions[nextIdx].requestId,
-    );
+    gestureGuard.invalidateActiveGestures();
+    const nextIdx = (activeIndex + delta + readyQuestions.length) % readyQuestions.length;
+    dialogStore.selectQuestion(nodeId, sessionId, readyQuestions[nextIdx].requestId);
   }
 </script>
+
+<svelte:window
+  onkeyup={(e) => gestureGuard.onKeyUp(e)}
+  onblur={() => gestureGuard.onWindowBlur()}
+/>
 
 {#if readyQuestions.length > 0}
   <div class="zavod-column-track pt-1.5">
@@ -306,22 +362,21 @@
             Вернуться к вопросу
           </Button>
         </div>
-      {:else if activeDialog}
+      {:else if activeDialog && activeSpec}
         {@const activeKey = dialogKey(activeDialog.requestId)}
-        {@const op = dialogStore.getOperation(
-          nodeId,
-          sessionId,
-          activeDialog.requestId,
-        )}
-        {@const spec = inspectUserInputDialog(activeDialog)}
+        {@const op = dialogStore.getOperation(nodeId, sessionId, activeDialog.requestId)}
+        {@const spec = activeSpec}
         {@const questions = spec.questions}
         {@const isSingleQuickChoice = canSubmitSingleClickOption(questions)}
         {@const inlineError =
-          formErrorByKey[activeKey] ??
-          (op?.kind === "failed" ? op.message : null)}
-        {@const rawDraft =
-          dialogStore.getEdit(nodeId, sessionId, activeDialog.requestId).rawText}
+          formErrorByKey[activeKey] ?? (op?.kind === "failed" ? op.message : null)}
+        {@const hasPayload =
+          !spec.secretBlocked &&
+          typeof activeDialog.payloadJson === "object" &&
+          activeDialog.payloadJson !== null &&
+          Object.keys(activeDialog.payloadJson).length > 0}
         <section
+          bind:this={dockEl}
           aria-label="Вопрос исполнителя"
           data-testid="question-dock"
           data-dialog-id={activeDialog.requestId}
@@ -360,26 +415,37 @@
                   </button>
                 </div>
               {:else}
-                <span class="text-[12px] font-medium text-focus-ring">
-                  Вопрос
-                </span>
+                <span class="text-[12px] font-medium text-focus-ring">Вопрос</span>
               {/if}
             </div>
 
-            <button
-              type="button"
-              data-testid="question-defer-btn"
-              onclick={() => dialogStore.setDeferred(nodeId, sessionId, true)}
-              class="shrink-0 rounded-lg px-2.5 py-1 text-xs font-medium text-text-secondary transition-colors hover:bg-bg-hover hover:text-text-primary focus-visible:outline-2 focus-visible:outline-focus-ring cursor-pointer {touchBtnClass}"
-            >
-              Позже
-            </button>
+            <div class="flex shrink-0 items-center gap-1">
+              {#if !spec.secretBlocked && questions.length > 0}
+                <button
+                  type="button"
+                  data-testid="question-mode-toggle-btn"
+                  aria-pressed={activeIsJsonMode}
+                  aria-label={activeIsJsonMode
+                    ? "Вернуться к форме ответа"
+                    : "Переключиться на ответ в JSON"}
+                  onclick={() => toggleJsonMode(activeDialog, spec.secretBlocked)}
+                  class="shrink-0 rounded-lg border border-border-subtle px-2 py-0.5 font-mono text-[11px] text-text-secondary transition-colors hover:bg-bg-hover hover:text-text-primary focus-visible:outline-2 focus-visible:outline-focus-ring cursor-pointer {touchBtnClass}"
+                >
+                  {activeIsJsonMode ? "Форма" : "JSON"}
+                </button>
+              {/if}
+              <button
+                type="button"
+                data-testid="question-defer-btn"
+                onclick={() => dialogStore.setDeferred(nodeId, sessionId, true)}
+                class="shrink-0 rounded-lg px-2.5 py-1 text-xs font-medium text-text-secondary transition-colors hover:bg-bg-hover hover:text-text-primary focus-visible:outline-2 focus-visible:outline-focus-ring cursor-pointer {touchBtnClass}"
+              >
+                Позже
+              </button>
+            </div>
           </div>
 
-          <div
-            data-testid="question-dock-body"
-            class="px-3 {isPhone ? 'py-1.5' : 'py-2'}"
-          >
+          <div data-testid="question-dock-body" class="px-3 {isPhone ? 'py-1.5' : 'py-2'}">
             {#if spec.secretBlocked}
               <div
                 role="alert"
@@ -413,17 +479,21 @@
                   </ul>
                 {/if}
               </div>
-            {:else if questions.length === 0}
-              {#key activeKey}
+            {:else if activeIsJsonMode}
+              {#key activeAddressKey}
                 <div class="space-y-2">
                   <p class="text-[13px] text-text-primary">
                     {extractDialogPrompt(activeDialog)}
                   </p>
+                  {#if questions.length > 0}
+                    <p class="text-[11px] text-text-secondary">
+                      Режим JSON — будет отправлен этот объект вместо формы.
+                    </p>
+                  {/if}
                   <textarea
-                    rows="2"
+                    rows={questions.length > 0 ? 3 : 2}
                     aria-label="JSON-ответ"
-                    value={rawDraft ??
-                      formatJsonSafe(buildDefaultRawDialogAnswer(activeDialog))}
+                    value={activeEdit?.rawText ?? buildInitialRawJson(activeDialog, questions)}
                     oninput={(e) => {
                       dialogStore.setRawDraft(
                         nodeId,
@@ -437,20 +507,10 @@
                     disabled={!canWrite}
                     class="w-full rounded-lg border border-border-default bg-bg-code p-2 font-mono text-xs text-text-primary focus:border-focus-ring focus:outline-none focus-visible:outline-2 focus-visible:outline-focus-ring"
                   ></textarea>
-                  <Button
-                    variant="secondary"
-                    size="sm"
-                    data-testid="question-submit-btn"
-                    class={touchBtnClass}
-                    disabled={!canWrite}
-                    onclick={() => submitRawFallback(activeDialog)}
-                  >
-                    Ответить
-                  </Button>
                 </div>
               {/key}
             {:else}
-              {#key activeKey}
+              {#key activeAddressKey}
                 <QuestionFieldForm
                   dialog={activeDialog}
                   {questions}
@@ -458,13 +518,10 @@
                   {canWrite}
                   {isPhone}
                   {touchBtnClass}
-                  getQuestionDraft={(qId) =>
-                    getQuestionDraft(activeDialog.requestId, qId)}
-                  onUpdateDraft={(qId, patch) =>
-                    updateDraft(activeDialog, questions, qId, patch)}
-                  onSubmitSingleOption={(q, label, e) =>
-                    submitSingleOption(activeDialog, q, label, e)}
-                  onSubmitSingleCustom={(q) => submitSingleCustom(activeDialog, q)}
+                  getQuestionDraft={(qId) => getQuestionDraft(activeDialog.requestId, qId)}
+                  onUpdateDraft={(qId, patch) => updateDraft(activeDialog, questions, qId, patch)}
+                  onSubmitSingleOption={(q, label, e) => submitSingleOption(activeDialog, q, label, e)}
+                  onSubmitSingleCustom={(q, e) => submitSingleCustom(activeDialog, q, e)}
                   onSubmitCompound={() => submitCompoundForm(activeDialog, questions)}
                 />
               {/key}
@@ -492,27 +549,47 @@
                 {writeDisabledReason}
               </p>
             {/if}
-          </div>
 
-          {#if !spec.secretBlocked && questions.length > 0 && !isSingleQuickChoice}
-            <div
-              class="flex items-center justify-between gap-2 border-t border-border-subtle/80 px-3 {isPhone
-                ? 'py-1'
-                : 'py-1.5'}"
-            >
-              <Button
-                type="submit"
-                form={`q-form-${activeDialog.requestId}`}
-                variant="secondary"
-                size="sm"
-                data-testid="question-submit-btn"
-                class={touchBtnClass}
-                disabled={!canWrite}
-              >
-                Ответить
-              </Button>
-            </div>
-          {/if}
+            {#if !spec.secretBlocked && (activeIsJsonMode || (questions.length > 0 && !isSingleQuickChoice))}
+              {#key activeAddressKey}
+                <div class={isPhone ? "mt-1.5" : "mt-2"}>
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    size="sm"
+                    data-testid="question-submit-btn"
+                    class={touchBtnClass}
+                    disabled={!canWrite}
+                    onclick={(e) =>
+                      activeIsJsonMode
+                        ? submitRawAnswer(activeDialog, questions, e)
+                        : submitCompoundForm(activeDialog, questions, e)}
+                  >
+                    {activeIsJsonMode && questions.length > 0 ? "Отправить JSON" : "Ответить"}
+                  </Button>
+                </div>
+              {/key}
+            {/if}
+
+            {#if hasPayload}
+              {#key activeKey}
+                <details
+                  data-testid="question-payload-details"
+                  class="{isPhone ? 'mt-1.5' : 'mt-2 pt-1'} border-t border-border-subtle/70"
+                >
+                  <summary
+                    class="cursor-pointer select-none rounded text-[11px] text-text-secondary hover:text-text-primary focus-visible:outline-2 focus-visible:outline-focus-ring {payloadSummaryClass}"
+                  >
+                    Исходные данные запроса (JSON)
+                  </summary>
+                  <pre
+                    data-testid="question-payload-json"
+                    class="mt-1 max-h-36 overflow-auto rounded-lg border border-border-subtle bg-bg-code p-2 font-mono text-[10px] leading-relaxed text-text-secondary"
+                  >{formatJsonSafe(activeDialog.payloadJson)}</pre>
+                </details>
+              {/key}
+            {/if}
+          </div>
         </section>
       {/if}
     </div>

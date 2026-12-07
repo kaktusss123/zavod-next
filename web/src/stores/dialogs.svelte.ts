@@ -1,6 +1,9 @@
 import type { Dialog, Schemas, StreamEvent } from "../gen/client.js";
 import type { ZavodApi } from "../lib/api.js";
-import { indexDialogEvents, type DialogState } from "../lib/dialogAnswers.js";
+import {
+  indexDialogEvents,
+  type DialogState,
+} from "../lib/dialogAnswers.js";
 import {
   deleteEntriesByPrefix,
   DialogDraftState,
@@ -22,7 +25,10 @@ import {
   type DialogTransition,
   type FrozenDialogAttempt,
 } from "../lib/dialogReconciliation.js";
-import type { UserInputDraftValue, UserInputQuestion } from "../lib/dialogs.js";
+import type {
+  UserInputDraftValue,
+  UserInputQuestion,
+} from "../lib/dialogs.js";
 import type { KeyValueStorage } from "../lib/firstSendRecoveryStorage.js";
 import { SessionCommandRecoveryLedger } from "../lib/sessionCommandRecoveryLedger.svelte.js";
 import type { SessionCommandRecoveryStatus } from "../lib/sessionCommandRecoveryStorage.js";
@@ -207,6 +213,18 @@ export class DialogStore {
     this.clearFailedOperation(key);
   }
 
+  setRawMode(
+    nodeId: string,
+    sessionId: string,
+    requestId: string,
+    rawMode: boolean,
+    isSecret = false,
+  ): void {
+    if (isSecret) return;
+    const key = makeDialogKey(nodeId, sessionId, requestId);
+    this.drafts.patchEdit(key, { rawMode });
+  }
+
   setUserInputDraft(
     nodeId: string,
     sessionId: string,
@@ -363,9 +381,17 @@ export class DialogStore {
         if (!key.startsWith(prefix) || presentKeys[key]) continue;
         const op = this.operations[key];
         if (op) {
-          this.applyTransition(key, reconcileMissingDialog(op, true), {
-            fromServer: true,
-          });
+          this.applyTransition(
+            key,
+            reconcileMissingDialog(
+              op,
+              true,
+              this.drafts.edits[key],
+            ),
+            {
+              fromServer: true,
+            },
+          );
         }
       }
     }
@@ -535,7 +561,12 @@ export class DialogStore {
           : undefined;
       this.applyTransition(
         key,
-        resolveHttpReceiptTransition(attempt, res, this.lastKnownServerState[key]),
+        resolveHttpReceiptTransition(
+          attempt,
+          res,
+          this.lastKnownServerState[key],
+          this.drafts.edits[key],
+        ),
         { deliveryAttemptId },
       );
       return res;
@@ -543,7 +574,12 @@ export class DialogStore {
       if (!isStillActiveAttempt()) return null;
       this.applyTransition(
         key,
-        resolveHttpErrorTransition(attempt, err, wasUncertain),
+        resolveHttpErrorTransition(
+          attempt,
+          err,
+          wasUncertain,
+          this.drafts.edits[key],
+        ),
       );
       return null;
     }
