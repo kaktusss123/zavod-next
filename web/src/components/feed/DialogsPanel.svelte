@@ -182,7 +182,7 @@
       nodeId,
       sessionId,
       dialog.requestId,
-      answer as unknown as Record<string, unknown>,
+      answer,
       { streamId: dialog.streamId },
     );
   }
@@ -199,7 +199,7 @@
       nodeId,
       sessionId,
       dialog.requestId,
-      answer as unknown as Record<string, unknown>,
+      answer,
       { streamId: dialog.streamId },
     );
   }
@@ -230,14 +230,9 @@
     rawModeByKey = { ...rawModeByKey, [key]: next };
     formErrorByKey = { ...formErrorByKey, [key]: null };
     if (next && rawTextByKey[key] === undefined) {
-      const edit = dialogStore.getEdit(nodeId, sessionId, reqId);
-      const initial =
-        edit.answer && Object.keys(edit.answer).length > 0
-          ? edit.answer
-          : buildDefaultRawDialogAnswer(dialog);
       rawTextByKey = {
         ...rawTextByKey,
-        [key]: formatJsonSafe(initial),
+        [key]: formatJsonSafe(buildDefaultRawDialogAnswer(dialog)),
       };
     }
   }

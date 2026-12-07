@@ -6,6 +6,7 @@ import {
   RESTART_PROCESS_HINT,
   resolveUserMessageDeliveryView,
 } from "../deliveryPresentation.js";
+import { isDeliveryConfirmedForTurnStart } from "../deliveryProjection.js";
 import { uuidv7 } from "../uuidv7.js";
 import {
   formatToolSummary,
@@ -1977,6 +1978,315 @@ describe("projectStreamTurns (Inline X-Ray)", () => {
       const renderedText = [steerView.headline ?? "", ...steerView.details].join(" ");
       expect(renderedText).not.toContain(code);
       expect(renderedText).not.toContain("internal raw stderr");
+    }
+  });
+
+  it("folds legacy user deltas without deliveryAttemptId into one projection in all dispatching/delivered/uncertain orders without merging unrelated attempts", () => {
+    const orders = [
+      ["dispatching", "uncertain"],
+      ["uncertain", "dispatching"],
+      ["delivered", "uncertain"],
+      ["uncertain", "delivered"],
+    ] as const;
+
+    for (const [firstState, secondState] of orders) {
+      const events: StreamEvent[] = [
+        {
+          seq: 1,
+          sessionId: "s1",
+          streamId: "root",
+          turnId: "t-delta",
+          createdAt: "2026-01-01T00:00:01Z",
+          payload: {
+            kind: "message",
+            role: "user",
+            text: "Part 1 ",
+            delta: true,
+            inputMode: "send",
+            deliveryState: firstState,
+          },
+        },
+        {
+          seq: 2,
+          sessionId: "s1",
+          streamId: "root",
+          turnId: "t-delta",
+          createdAt: "2026-01-01T00:00:02Z",
+          payload: {
+            kind: "message",
+            role: "user",
+            text: "Part 2",
+            delta: true,
+            inputMode: "send",
+            deliveryState: secondState,
+          },
+        },
+      ];
+
+      const turns = projectStreamTurns(events, "root", { sessionId: "s1" });
+      expect(turns).toHaveLength(1);
+      expect(turns[0].userMessages).toHaveLength(1);
+      const msg = turns[0].userMessages[0];
+      expect(msg.text).toBe("Part 1 Part 2");
+      expect(msg.deliveryState).toBe("uncertain");
+      expect(msg.delivery).toMatchObject({
+        inputMode: "send",
+        receiptState: "uncertain",
+        ownerUncertain: true,
+        outcome: "uncertain",
+        isProblem: true,
+      });
+
+      const view = resolveUserMessageDeliveryView(msg, turns[0].status);
+      expect(view).toMatchObject({
+        showNotice: true,
+        boxed: true,
+        role: "alert",
+        tone: "uncertain",
+        bubbleVariant: "uncertain",
+        headline: "Неизвестно, дошло ли сообщение",
+      });
+      expect(isTurnActiveInFeed(turns[0], true, "running")).toBe(false);
+    }
+
+    // Unrelated legacy delta attempts (distinct commandId or inputMode) stay separate.
+    const unrelatedEvents: StreamEvent[] = [
+      {
+        seq: 1,
+        sessionId: "s1",
+        streamId: "root",
+        turnId: "t-sep",
+        createdAt: "2026-01-01T00:00:01Z",
+        payload: {
+          kind: "message",
+          role: "user",
+          text: "First attempt",
+          delta: true,
+          inputMode: "send",
+          commandId: "cmd-a",
+          deliveryState: "delivered",
+        },
+      },
+      {
+        seq: 2,
+        sessionId: "s1",
+        streamId: "root",
+        turnId: "t-sep",
+        createdAt: "2026-01-01T00:00:02Z",
+        payload: {
+          kind: "message",
+          role: "user",
+          text: "Second attempt",
+          delta: true,
+          inputMode: "send",
+          commandId: "cmd-b",
+          deliveryState: "uncertain",
+        },
+      },
+    ];
+    const [sepTurn] = projectStreamTurns(unrelatedEvents, "root", { sessionId: "s1" });
+    expect(sepTurn.userMessages).toHaveLength(2);
+    expect(sepTurn.userMessages[0]).toMatchObject({
+      text: "First attempt",
+      deliveryState: "delivered",
+      delivery: { outcome: "delivered", isProblem: false },
+    });
+    expect(sepTurn.userMessages[1]).toMatchObject({
+      text: "Second attempt",
+      deliveryState: "uncertain",
+      delivery: { outcome: "uncertain", isProblem: true },
+    });
+  });
+
+  it("merges compatible inline user deltas across an interleaved steer registration receipt without duplicating the message or uncertainty", () => {
+    for (const receiptStreamId of ["root", ""] as const) {
+      const events: StreamEvent[] = [
+        {
+          seq: 1,
+          sessionId: "s1",
+          streamId: "root",
+          turnId: "t1",
+          createdAt: "2026-01-01T00:00:01Z",
+          payload: {
+            kind: "message",
+            role: "user",
+            text: "Steer clarification",
+            inputMode: "steer",
+            deliveryAttemptId: "att-steer-1",
+            deliveryState: "dispatching",
+          },
+        },
+        {
+          seq: 2,
+          sessionId: "s1",
+          streamId: "root",
+          turnId: "t1",
+          createdAt: "2026-01-01T00:00:02Z",
+          payload: {
+            kind: "message",
+            role: "user",
+            text: "part2",
+            delta: true,
+            inputMode: "send",
+            deliveryState: "dispatching",
+          },
+        },
+        {
+          seq: 3,
+          sessionId: "s1",
+          streamId: receiptStreamId,
+          turnId: "t1",
+          createdAt: "2026-01-01T00:00:03Z",
+          payload: {
+            kind: "turn",
+            status: "started",
+            deliveryAttemptId: "att-steer-1",
+            deliveryEvidence: "registered",
+          },
+        },
+        {
+          seq: 4,
+          sessionId: "s1",
+          streamId: "root",
+          turnId: "t1",
+          createdAt: "2026-01-01T00:00:04Z",
+          payload: {
+            kind: "message",
+            role: "user",
+            text: "part4",
+            delta: true,
+            inputMode: "send",
+            deliveryState: "uncertain",
+          },
+        },
+      ];
+
+      const turns = projectStreamTurns(events, "root", { sessionId: "s1" });
+      expect(turns).toHaveLength(1);
+      const turn = turns[0];
+      expect(turn.userMessages).toHaveLength(2);
+      expect(turn.segments.map((seg) => seg.id)).toEqual([
+        "msg-2",
+        "attempt-att-steer-1",
+      ]);
+
+      const inlineSeg = turn.segments[0];
+      expect(inlineSeg.kind).toBe("user_message");
+      if (inlineSeg.kind === "user_message") {
+        expect(inlineSeg.message).toMatchObject({
+          id: "msg-2",
+          text: "part2part4",
+          deliveryState: "uncertain",
+          delivery: {
+            inputMode: "send",
+            receiptState: "uncertain",
+            ownerUncertain: true,
+            outcome: "uncertain",
+            isProblem: true,
+          },
+        });
+      }
+
+      const steerSeg = turn.segments[1];
+      expect(steerSeg.kind).toBe("user_message");
+      if (steerSeg.kind === "user_message") {
+        expect(steerSeg.message).toMatchObject({
+          id: "attempt-att-steer-1",
+          text: "Steer clarification",
+          delivery: {
+            inputMode: "steer",
+            firstRegisteredSeq: 3,
+            outcome: "registered",
+            isProblem: false,
+          },
+        });
+      }
+
+      const uncertainMessages = turn.userMessages.filter(
+        (msg) => msg.delivery?.outcome === "uncertain",
+      );
+      expect(uncertainMessages).toHaveLength(1);
+    }
+  });
+
+  it("signals an honest conflict without guessing a turn, fabricating an owner receipt, or admitting a turn when a turnless attempt receives receipts with conflicting turnIds in either order", () => {
+    for (const firstTurnFirst of [true, false]) {
+      const receiptA: StreamEvent = {
+        seq: firstTurnFirst ? 2 : 3,
+        sessionId: "s1",
+        streamId: "root",
+        turnId: "t1",
+        createdAt: "2026-01-01T00:00:02Z",
+        payload: {
+          kind: "turn",
+          status: "started",
+          deliveryAttemptId: "att-ambig",
+          deliveryState: "delivered",
+        },
+      };
+      const receiptB: StreamEvent = {
+        seq: firstTurnFirst ? 3 : 2,
+        sessionId: "s1",
+        streamId: "root",
+        turnId: "t2",
+        createdAt: "2026-01-01T00:00:03Z",
+        payload: {
+          kind: "turn",
+          status: "started",
+          deliveryAttemptId: "att-ambig",
+          deliveryState: "delivered",
+        },
+      };
+      const events: StreamEvent[] = [
+        {
+          seq: 1,
+          sessionId: "s1",
+          streamId: "root",
+          createdAt: "2026-01-01T00:00:01Z",
+          payload: {
+            kind: "message",
+            role: "user",
+            text: "Turnless prompt",
+            inputMode: "send",
+            deliveryAttemptId: "att-ambig",
+            deliveryState: "dispatching",
+          },
+        },
+        receiptA,
+        receiptB,
+      ];
+
+      const turns = projectStreamTurns(events, "root", { sessionId: "s1" });
+      expect(turns).toHaveLength(1);
+      expect(turns[0].turnId).toBeUndefined();
+      const msg = turns[0].userMessages[0];
+      expect(msg).toMatchObject({
+        text: "Turnless prompt",
+        deliveryState: "dispatching",
+        delivery: {
+          outcome: "dispatching",
+          receiptState: "dispatching",
+          ownerUncertain: false,
+          hasConflict: true,
+          isProblem: true,
+          lateEvidence: [],
+        },
+      });
+      expect(isDeliveryConfirmedForTurnStart(msg.delivery!)).toBe(false);
+      expect(isTurnActiveInFeed(turns[0], true, "running")).toBe(false);
+
+      const view = resolveUserMessageDeliveryView(msg, turns[0].status);
+      expect(view).toMatchObject({
+        showNotice: true,
+        boxed: true,
+        role: "alert",
+        tone: "uncertain",
+        bubbleVariant: "uncertain",
+        headline: "Противоречивые сведения о доставке",
+      });
+      expect(view.details).toContain("Сведения о доставке противоречат друг другу.");
+      expect(view.details).toContain("Проверьте журнал перед повторной отправкой.");
+      expect(view.details).toContain(NO_AUTO_RETRY_NOTE);
     }
   });
 });

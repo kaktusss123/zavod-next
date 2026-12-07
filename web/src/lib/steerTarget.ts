@@ -5,7 +5,11 @@ import type {
   Stream,
   StreamEvent,
 } from "../gen/client.js";
-import { normalizeScopedEvents } from "./deliveryProjection.js";
+import {
+  indexStreamDeliveries,
+  isDeliveryConfirmedForTurnStart,
+  normalizeScopedEvents,
+} from "./deliveryProjection.js";
 
 export type SteerUnavailableReasonCode =
   | "not_busy"
@@ -37,35 +41,6 @@ const TERMINAL_TURN_STATUSES: ReadonlySet<string> = new Set([
   "interrupted",
   "uncertain",
 ]);
-
-const NEGATIVE_DELIVERY_STATES: ReadonlySet<string> = new Set([
-  "not_sent",
-  "uncertain",
-]);
-
-const NEGATIVE_DELIVERY_EVIDENCE: ReadonlySet<string> = new Set([
-  "rejected",
-  "failed",
-  "left_pending",
-  "uncertain",
-]);
-
-const CONFIRMED_DELIVERY_EVIDENCE: ReadonlySet<string> = new Set([
-  "acknowledged",
-  "registered",
-  "completed",
-]);
-
-interface AttemptCandidate {
-  readonly streamId: string;
-  readonly turnId?: string;
-  readonly isRegularRootUser: boolean;
-}
-
-interface AttemptOutcome {
-  confirmed: boolean;
-  rejected: boolean;
-}
 
 function isTurnLifecycleEvent(
   payload: Extract<StreamEvent["payload"], { kind: "turn" }>,
@@ -128,112 +103,11 @@ export function resolveActiveRootTurnId(
   if (!rootStreamId) return null;
 
   const scoped = normalizeScopedEvents(events, session.id);
+  const deliveries = indexStreamDeliveries(scoped, rootStreamId, {
+    includeContent: false,
+  });
 
-  // Lightweight pass 1: track delivery confirmation/rejection for regular root user attempts
-  // without building a full delivery projection.
-  const candidatesByAttemptId = new Map<string, AttemptCandidate[]>();
-  const outcomeByKey = new Map<string, AttemptOutcome>();
-
-  const getOrCreateOutcome = (attemptId: string, turnId: string): AttemptOutcome => {
-    const key = `${attemptId}\u0000${turnId}`;
-    let state = outcomeByKey.get(key);
-    if (!state) {
-      state = { confirmed: false, rejected: false };
-      outcomeByKey.set(key, state);
-    }
-    return state;
-  };
-
-  for (const ev of scoped) {
-    const payload = ev.payload;
-    if (
-      payload.kind !== "message" ||
-      payload.role !== "user" ||
-      !payload.deliveryAttemptId
-    ) {
-      continue;
-    }
-    const attemptId = payload.deliveryAttemptId;
-    const turnId = ev.turnId?.trim() || undefined;
-    let list = candidatesByAttemptId.get(attemptId);
-    if (!list) {
-      list = [];
-      candidatesByAttemptId.set(attemptId, list);
-    }
-    const isRegularRootUser =
-      ev.streamId === rootStreamId &&
-      payload.inputMode !== "steer" &&
-      turnId !== undefined;
-    const exists = list.some(
-      (c) => c.streamId === ev.streamId && c.turnId === turnId,
-    );
-    if (!exists) {
-      list.push({
-        streamId: ev.streamId,
-        ...(turnId ? { turnId } : {}),
-        isRegularRootUser,
-      });
-    }
-    if (isRegularRootUser && turnId) {
-      const state = getOrCreateOutcome(attemptId, turnId);
-      if (
-        payload.deliveryState !== undefined &&
-        NEGATIVE_DELIVERY_STATES.has(payload.deliveryState)
-      ) {
-        state.rejected = true;
-      } else if (payload.deliveryState === "delivered") {
-        state.confirmed = true;
-      }
-    }
-  }
-
-  if (candidatesByAttemptId.size > 0) {
-    for (const ev of scoped) {
-      const payload = ev.payload;
-      if (payload.kind !== "turn" || !payload.deliveryAttemptId) continue;
-      if (ev.streamId !== rootStreamId && ev.streamId !== "") continue;
-
-      const candidates = candidatesByAttemptId.get(payload.deliveryAttemptId);
-      if (!candidates) continue;
-
-      const evTurnId = ev.turnId?.trim() || undefined;
-      const pool =
-        ev.streamId === rootStreamId
-          ? candidates.filter((c) => c.streamId === rootStreamId)
-          : candidates;
-      let matched: AttemptCandidate | null = null;
-      if (evTurnId) {
-        const exact = pool.filter((c) => c.turnId === evTurnId);
-        if (exact.length === 1) {
-          matched = exact[0];
-        }
-      } else if (pool.length === 1) {
-        matched = pool[0];
-      }
-
-      if (!matched || !matched.isRegularRootUser || !matched.turnId) continue;
-      const state = getOrCreateOutcome(payload.deliveryAttemptId, matched.turnId);
-      if (
-        (payload.deliveryState !== undefined &&
-          NEGATIVE_DELIVERY_STATES.has(payload.deliveryState)) ||
-        (payload.deliveryEvidence !== undefined &&
-          NEGATIVE_DELIVERY_EVIDENCE.has(payload.deliveryEvidence)) ||
-        (payload.deliveryState === undefined &&
-          payload.deliveryEvidence === undefined &&
-          payload.status === "uncertain")
-      ) {
-        state.rejected = true;
-      } else if (
-        payload.deliveryState === "delivered" ||
-        (payload.deliveryEvidence !== undefined &&
-          CONFIRMED_DELIVERY_EVIDENCE.has(payload.deliveryEvidence))
-      ) {
-        state.confirmed = true;
-      }
-    }
-  }
-
-  // Pass 2: walk authoritative root-stream events in seq order.
+  // Walk authoritative root-stream events in seq order.
   const endedTurnIds = new Set<string>();
   let activeTurnId: string | null = null;
 
@@ -264,15 +138,31 @@ export function resolveActiveRootTurnId(
     if (payload.kind === "message" && payload.role === "user") {
       if (payload.inputMode === "steer") continue;
       if (payload.deliveryAttemptId) {
-        const outcome = outcomeByKey.get(`${payload.deliveryAttemptId}\u0000${turnId}`);
-        if (!outcome || !outcome.confirmed || outcome.rejected) {
+        const attempt = deliveries.byInitialSeq.get(ev.seq);
+        if (
+          !attempt ||
+          !attempt.hasExplicitTurnId ||
+          attempt.turnId !== turnId ||
+          attempt.delivery.inputMode === "steer" ||
+          !isDeliveryConfirmedForTurnStart(attempt.delivery)
+        ) {
           continue;
         }
-      } else if (
-        payload.deliveryState !== undefined &&
-        payload.deliveryState !== "delivered"
-      ) {
-        continue;
+      } else {
+        if (deliveries.mergedInlineSeqs.has(ev.seq)) {
+          continue;
+        }
+        const inlineDelivery = deliveries.inlineByInitialSeq.get(ev.seq);
+        if (inlineDelivery) {
+          if (inlineDelivery.inputMode === "steer") continue;
+          if (
+            (inlineDelivery.receiptState !== undefined ||
+              inlineDelivery.isProblem) &&
+            !isDeliveryConfirmedForTurnStart(inlineDelivery)
+          ) {
+            continue;
+          }
+        }
       }
       activeTurnId = turnId;
     }

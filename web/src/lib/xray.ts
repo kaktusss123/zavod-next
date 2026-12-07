@@ -8,7 +8,6 @@ import type {
 import {
   indexStreamDeliveries,
   normalizeScopedEvents,
-  projectInlineMessageDelivery,
   type DeliveryEvidence,
   type DeliveryState,
   type InputMode,
@@ -288,6 +287,7 @@ export function projectStreamTurns(
     string,
     { turn: XRayTurn; msg: XRayMessage; emitted: boolean }
   >();
+  const inlineMessagesByInitialSeq = new Map<number, XRayMessage>();
   const pendingSteersByTurn = new WeakMap<XRayTurn, XRayMessage[]>();
   const toolByIdByTurn = new WeakMap<XRayTurn, Map<string, XRayToolCall>>();
   const dialogFirstSeq = new Map<string, number>();
@@ -463,49 +463,47 @@ export function projectStreamTurns(
           }
 
           // Legacy or child-stream user message without deliveryAttemptId.
+          const mergedIntoSeq = deliveries.mergedInlineTargetBySeq.get(ev.seq);
+          if (mergedIntoSeq !== undefined) {
+            const targetMsg = inlineMessagesByInitialSeq.get(mergedIntoSeq);
+            if (targetMsg) {
+              targetMsg.text += payload.text;
+              targetMsg.streaming = true;
+            }
+            break;
+          }
+
           const shouldStartNew = !payload.delta && hasTurnContent();
           const turn = resolveTurn(ev, shouldStartNew);
-          const lastSeg = turn.segments[turn.segments.length - 1];
-          if (
-            payload.delta &&
-            lastSeg &&
-            lastSeg.kind === "user_message" &&
-            lastSeg.message.streaming &&
-            !lastSeg.message.deliveryAttemptId
-          ) {
-            lastSeg.message.text += payload.text;
-            lastSeg.message.streaming = true;
-            if (payload.deliveryState) {
-              lastSeg.message.deliveryState = payload.deliveryState;
-            }
-          } else {
-            closeOpenAssistant(turn);
-            const legacyDelivery = projectInlineMessageDelivery(payload, ev.seq);
-            const msg: XRayMessage = {
-              id: `msg-${ev.seq}`,
-              seq: ev.seq,
-              role: "user",
-              text: payload.text,
-              createdAt: ev.createdAt,
-              attachments: payload.attachments ? [...payload.attachments] : [],
-              ...(payload.inputMode ? { inputMode: payload.inputMode } : {}),
-              ...(payload.commandId ? { commandId: payload.commandId } : {}),
-              ...(payload.queueMessageId
-                ? { queueMessageId: payload.queueMessageId }
-                : {}),
-              ...(payload.deliveryState
-                ? { deliveryState: payload.deliveryState }
-                : {}),
-              ...(legacyDelivery ? { delivery: legacyDelivery } : {}),
-              streaming: Boolean(payload.delta),
-            };
-            turn.userMessages.push(msg);
-            turn.segments.push({
-              kind: "user_message",
-              id: msg.id,
-              message: msg,
-            });
-          }
+          closeOpenAssistant(turn);
+          const legacyDelivery = deliveries.inlineByInitialSeq.get(ev.seq);
+          const inputMode = legacyDelivery?.inputMode ?? payload.inputMode;
+          const commandId = legacyDelivery?.commandId ?? payload.commandId;
+          const queueMessageId =
+            legacyDelivery?.queueMessageId ?? payload.queueMessageId;
+          const deliveryState =
+            legacyDelivery?.receiptState ?? payload.deliveryState;
+          const msg: XRayMessage = {
+            id: `msg-${ev.seq}`,
+            seq: ev.seq,
+            role: "user",
+            text: payload.text,
+            createdAt: ev.createdAt,
+            attachments: payload.attachments ? [...payload.attachments] : [],
+            ...(inputMode ? { inputMode } : {}),
+            ...(commandId ? { commandId } : {}),
+            ...(queueMessageId ? { queueMessageId } : {}),
+            ...(deliveryState ? { deliveryState } : {}),
+            ...(legacyDelivery ? { delivery: legacyDelivery } : {}),
+            streaming: Boolean(payload.delta),
+          };
+          inlineMessagesByInitialSeq.set(ev.seq, msg);
+          turn.userMessages.push(msg);
+          turn.segments.push({
+            kind: "user_message",
+            id: msg.id,
+            message: msg,
+          });
         } else {
           const turn = resolveTurn(ev, false);
           const lastSeg = turn.segments[turn.segments.length - 1];

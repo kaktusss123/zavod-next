@@ -1444,18 +1444,20 @@ describe("ComposerStore idempotency & dialog addressing", () => {
     );
 
     // Populate drafts for two simultaneous dialogs on the same session
-    dialogs.setDialogAnswer("work-mac", "sess-1", "requestId-A", {
-      approved: true,
-    });
-    dialogs.setDialogAnswer("work-mac", "sess-1", "requestId-B", {
-      value: "keep-my-draft-B",
-    });
+    dialogs.setRawDraft("work-mac", "sess-1", "requestId-A", '{"approved":true}');
+    dialogs.setRawDraft(
+      "work-mac",
+      "sess-1",
+      "requestId-B",
+      '{"value":"keep-my-draft-B"}',
+    );
 
     // Submit only requestId-A
     const resA = await dialogs.submitDialogAnswer(
       "work-mac",
       "sess-1",
       "requestId-A",
+      { approved: true },
     );
 
     expect(resA?.requestId).toBe("requestId-A");
@@ -1474,9 +1476,9 @@ describe("ComposerStore idempotency & dialog addressing", () => {
     }
     expect(dialogs.getEdit("work-mac", "sess-1", "requestId-A")).toEqual({});
     expect(dialogs.getOperation("work-mac", "sess-1", "requestId-B")).toBeNull();
-    expect(dialogs.getEdit("work-mac", "sess-1", "requestId-B").answer).toEqual({
-      value: "keep-my-draft-B",
-    });
+    expect(dialogs.getEdit("work-mac", "sess-1", "requestId-B").rawText).toBe(
+      '{"value":"keep-my-draft-B"}',
+    );
   });
 });
 

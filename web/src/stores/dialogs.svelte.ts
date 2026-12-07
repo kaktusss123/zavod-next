@@ -44,7 +44,9 @@ export interface DialogSubmitOptions {
   readonly isSecret?: boolean;
 }
 
-function cloneRecord(value: Record<string, unknown>): Record<string, unknown> {
+function cloneRecord(
+  value: Readonly<Record<string, unknown>>,
+): Record<string, unknown> {
   try {
     return JSON.parse(JSON.stringify(value)) as Record<string, unknown>;
   } catch {
@@ -192,17 +194,6 @@ export class DialogStore {
     this.drafts.dismissNotice(makeDialogKey(nodeId, sessionId, requestId));
   }
 
-  setDialogAnswer(
-    nodeId: string,
-    sessionId: string,
-    requestId: string,
-    answer: Record<string, unknown>,
-  ): void {
-    const key = makeDialogKey(nodeId, sessionId, requestId);
-    this.drafts.patchEdit(key, { answer });
-    this.clearFailedOperation(key);
-  }
-
   setRawDraft(
     nodeId: string,
     sessionId: string,
@@ -284,7 +275,7 @@ export class DialogStore {
     nodeId: string,
     sessionId: string,
     requestId: string,
-    answerOverride?: Record<string, unknown>,
+    answer: Readonly<Record<string, unknown>>,
     options?: DialogSubmitOptions,
   ): Promise<Schemas["RespondDialogResponse"] | null> {
     const key = makeDialogKey(nodeId, sessionId, requestId);
@@ -292,9 +283,7 @@ export class DialogStore {
       return null;
     }
 
-    const answer = Object.freeze(
-      cloneRecord(answerOverride ?? this.drafts.edits[key]?.answer ?? {}),
-    );
+    const frozenAnswer = Object.freeze(cloneRecord(answer));
     const isSecret = Boolean(options?.isSecret);
     const summaryText = isSecret ? null : (options?.summaryText?.trim() || null);
     const attempt: FrozenDialogAttempt = Object.freeze({
@@ -303,7 +292,7 @@ export class DialogStore {
       sessionId,
       requestId,
       streamId: options?.streamId ?? null,
-      answer,
+      answer: frozenAnswer,
       summaryText,
       isSecret,
     });
@@ -537,7 +526,7 @@ export class DialogStore {
         attempt.sessionId,
         attempt.requestId,
         attempt.commandId,
-        cloneRecord({ ...attempt.answer }),
+        cloneRecord(attempt.answer),
       );
       if (!isStillActiveAttempt()) return res;
       const deliveryAttemptId =

@@ -883,4 +883,256 @@ describe("Feed delivery rendering and steer placement", () => {
       unmount(component);
     }
   });
+
+  it("renders merged text and visible uncertainty alert for legacy user delta frames without deliveryAttemptId", () => {
+    for (const firstState of ["dispatching", "delivered"] as const) {
+      const events: StreamEvent[] = [
+        {
+          seq: 1,
+          sessionId: "sess-1",
+          streamId: "stream-root",
+          turnId: "t-delta",
+          createdAt: "2026-06-01T10:15:00Z",
+          payload: {
+            kind: "message",
+            role: "user",
+            text: "First chunk ",
+            delta: true,
+            inputMode: "send",
+            deliveryState: firstState,
+          },
+        },
+        {
+          seq: 2,
+          sessionId: "sess-1",
+          streamId: "stream-root",
+          turnId: "t-delta",
+          createdAt: "2026-06-01T10:15:01Z",
+          payload: {
+            kind: "message",
+            role: "user",
+            text: "second chunk",
+            delta: true,
+            inputMode: "send",
+            deliveryState: "uncertain",
+          },
+        },
+      ];
+
+      const component = mount(StreamFeed, {
+        target: host,
+        props: {
+          nodeId: "node-local",
+          sessionId: "sess-1",
+          streamId: "stream-root",
+          events,
+          streams: [makeStream()],
+          sessionStatus: "running",
+          nested: true,
+        },
+      });
+
+      try {
+        flushSync();
+        const userSeg = host.querySelector<HTMLElement>(
+          '[data-segment-kind="user_message"]',
+        )!;
+        expect(userSeg).not.toBeNull();
+        expect(userSeg.textContent).toContain("First chunk second chunk");
+
+        const notice = userSeg.querySelector<HTMLElement>(
+          '[data-delivery-notice="true"]',
+        )!;
+        expect(notice).not.toBeNull();
+        expect(notice.getAttribute("role")).toBe("alert");
+        expect(notice.textContent).toContain("Неизвестно, дошло ли сообщение");
+        expect(notice.textContent).not.toContain("Отправляется...");
+        expect(host.textContent).not.toContain("Выполняется...");
+      } finally {
+        unmount(component);
+      }
+    }
+  });
+
+  it("renders a single merged inline user message and one uncertainty alert when a steer registration receipt interleaves between deltas", () => {
+    const events: StreamEvent[] = [
+      {
+        seq: 1,
+        sessionId: "sess-1",
+        streamId: "stream-root",
+        turnId: "t-interleave",
+        createdAt: "2026-06-01T10:15:00Z",
+        payload: {
+          kind: "message",
+          role: "user",
+          text: "Steer note",
+          inputMode: "steer",
+          deliveryAttemptId: "att-steer-1",
+          deliveryState: "dispatching",
+        },
+      },
+      {
+        seq: 2,
+        sessionId: "sess-1",
+        streamId: "stream-root",
+        turnId: "t-interleave",
+        createdAt: "2026-06-01T10:15:01Z",
+        payload: {
+          kind: "message",
+          role: "user",
+          text: "part2",
+          delta: true,
+          inputMode: "send",
+          deliveryState: "dispatching",
+        },
+      },
+      {
+        seq: 3,
+        sessionId: "sess-1",
+        streamId: "stream-root",
+        turnId: "t-interleave",
+        createdAt: "2026-06-01T10:15:02Z",
+        payload: {
+          kind: "turn",
+          status: "started",
+          deliveryAttemptId: "att-steer-1",
+          deliveryEvidence: "registered",
+        },
+      },
+      {
+        seq: 4,
+        sessionId: "sess-1",
+        streamId: "stream-root",
+        turnId: "t-interleave",
+        createdAt: "2026-06-01T10:15:03Z",
+        payload: {
+          kind: "message",
+          role: "user",
+          text: "part4",
+          delta: true,
+          inputMode: "send",
+          deliveryState: "uncertain",
+        },
+      },
+    ];
+
+    const component = mount(StreamFeed, {
+      target: host,
+      props: {
+        nodeId: "node-local",
+        sessionId: "sess-1",
+        streamId: "stream-root",
+        events,
+        streams: [makeStream()],
+        sessionStatus: "running",
+        nested: true,
+      },
+    });
+
+    try {
+      flushSync();
+      const userSegs = Array.from(
+        host.querySelectorAll<HTMLElement>('[data-segment-kind="user_message"]'),
+      );
+      expect(userSegs.map((el) => el.dataset.messageId)).toEqual([
+        "msg-2",
+        "attempt-att-steer-1",
+      ]);
+      expect(userSegs[0].textContent).toContain("part2part4");
+      expect(userSegs[1].textContent).toContain("Steer note");
+      expect(userSegs[1].textContent).toContain(
+        "Уточнение зарегистрировано в ходе",
+      );
+
+      const alerts = host.querySelectorAll<HTMLElement>(
+        '[data-delivery-notice="true"][role="alert"]',
+      );
+      expect(alerts).toHaveLength(1);
+      expect(alerts[0].textContent).toContain("Неизвестно, дошло ли сообщение");
+    } finally {
+      unmount(component);
+    }
+  });
+
+  it("renders a conflict alert instead of endless dispatching when a turnless attempt gets receipts for different turnIds in either order", () => {
+    for (const firstTurnFirst of [true, false]) {
+      const events: StreamEvent[] = [
+        {
+          seq: 1,
+          sessionId: "sess-1",
+          streamId: "stream-root",
+          createdAt: "2026-06-01T10:15:00Z",
+          payload: {
+            kind: "message",
+            role: "user",
+            text: "Ambiguous turnless send",
+            inputMode: "send",
+            deliveryAttemptId: "att-ambig",
+            deliveryState: "dispatching",
+          },
+        },
+        {
+          seq: firstTurnFirst ? 2 : 3,
+          sessionId: "sess-1",
+          streamId: "stream-root",
+          turnId: "t-1",
+          createdAt: "2026-06-01T10:15:01Z",
+          payload: {
+            kind: "turn",
+            status: "started",
+            deliveryAttemptId: "att-ambig",
+            deliveryState: "delivered",
+          },
+        },
+        {
+          seq: firstTurnFirst ? 3 : 2,
+          sessionId: "sess-1",
+          streamId: "stream-root",
+          turnId: "t-2",
+          createdAt: "2026-06-01T10:15:02Z",
+          payload: {
+            kind: "turn",
+            status: "started",
+            deliveryAttemptId: "att-ambig",
+            deliveryState: "delivered",
+          },
+        },
+      ];
+
+      const component = mount(StreamFeed, {
+        target: host,
+        props: {
+          nodeId: "node-local",
+          sessionId: "sess-1",
+          streamId: "stream-root",
+          events,
+          streams: [makeStream()],
+          sessionStatus: "running",
+          nested: true,
+        },
+      });
+
+      try {
+        flushSync();
+        const notice = host.querySelector<HTMLElement>(
+          '[data-delivery-notice="true"]',
+        )!;
+        expect(notice).not.toBeNull();
+        expect(notice.getAttribute("role")).toBe("alert");
+        expect(notice.textContent).toContain(
+          "Противоречивые сведения о доставке",
+        );
+        expect(notice.textContent).toContain(
+          "Сведения о доставке противоречат друг другу.",
+        );
+        expect(notice.textContent).toContain(NO_AUTO_RETRY_NOTE);
+        expect(notice.textContent).not.toContain("Отправляется...");
+        expect(notice.textContent).not.toContain("Сообщение не отправлено");
+        expect(notice.textContent).not.toContain("Неизвестно, дошло ли сообщение");
+        expect(host.textContent).not.toContain("Выполняется...");
+      } finally {
+        unmount(component);
+      }
+    }
+  });
 });

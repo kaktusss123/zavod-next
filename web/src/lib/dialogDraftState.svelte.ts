@@ -7,7 +7,6 @@ import {
   type DialogOperation,
 } from "./dialogReconciliation.js";
 import {
-  buildUserInputAnswer,
   hasSecretUserInputQuestion,
   type UserInputDraftValue,
   type UserInputQuestion,
@@ -106,13 +105,11 @@ export class DialogDraftState {
         ...patch,
       },
     };
-    const built = buildUserInputAnswer(questions, nextMap);
     this.edits = {
       ...this.edits,
       [key]: {
         ...current,
         userInputDraft: nextMap,
-        answer: built as unknown as Record<string, unknown>,
       },
     };
     return true;

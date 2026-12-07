@@ -403,6 +403,303 @@ describe("supportsGuardedDelivery and canonical root turnId resolution", () => {
     ).toBeNull();
   });
 
+  it("rejects legacy user delta fragments with uncertain state in all four orders while preserving independent turn started", () => {
+    const running = { id: "sess-1", status: "running" as const };
+    const orders = [
+      ["dispatching", "uncertain"],
+      ["uncertain", "dispatching"],
+      ["delivered", "uncertain"],
+      ["uncertain", "delivered"],
+    ] as const;
+
+    for (const [firstState, secondState] of orders) {
+      const deltaEvents: StreamEvent[] = [
+        ev(1, {
+          turnId: "turn-delta",
+          payload: {
+            kind: "message",
+            role: "user",
+            text: "Hello ",
+            delta: true,
+            inputMode: "send",
+            deliveryState: firstState,
+          },
+        }),
+        ev(2, {
+          turnId: "turn-delta",
+          payload: {
+            kind: "message",
+            role: "user",
+            text: "world",
+            delta: true,
+            inputMode: "send",
+            deliveryState: secondState,
+          },
+        }),
+      ];
+
+      expect(
+        resolveActiveRootTurnId(running, [rootStream], deltaEvents),
+      ).toBeNull();
+
+      // Independent authoritative turn(started) remains an independent source of activity.
+      const withTurnStarted: StreamEvent[] = [
+        ...deltaEvents,
+        ev(3, {
+          turnId: "turn-delta",
+          payload: { kind: "turn", status: "started" },
+        }),
+      ];
+      expect(
+        resolveActiveRootTurnId(running, [rootStream], withTurnStarted),
+      ).toBe("turn-delta");
+    }
+
+    // Interleaved steer registration receipt between inline user delta frames still blocks turn admission when uncertain.
+    const interleavedSteerReg: StreamEvent[] = [
+      ev(1, {
+        turnId: "turn-interleave",
+        payload: {
+          kind: "message",
+          role: "user",
+          text: "Steer note",
+          inputMode: "steer",
+          deliveryAttemptId: "att-steer-1",
+          deliveryState: "dispatching",
+        },
+      }),
+      ev(2, {
+        turnId: "turn-interleave",
+        payload: {
+          kind: "message",
+          role: "user",
+          text: "part2",
+          delta: true,
+          inputMode: "send",
+          deliveryState: "dispatching",
+        },
+      }),
+      ev(3, {
+        turnId: "turn-interleave",
+        payload: {
+          kind: "turn",
+          status: "started",
+          deliveryAttemptId: "att-steer-1",
+          deliveryEvidence: "registered",
+        },
+      }),
+      ev(4, {
+        turnId: "turn-interleave",
+        payload: {
+          kind: "message",
+          role: "user",
+          text: "part4",
+          delta: true,
+          inputMode: "send",
+          deliveryState: "uncertain",
+        },
+      }),
+    ];
+    expect(
+      resolveActiveRootTurnId(running, [rootStream], interleavedSteerReg),
+    ).toBeNull();
+  });
+
+  it("enforces strict admission for turnless attempts, conflicting receipt turnIds, early/late receipts, evidence conflicts, and foreign negative receipts", () => {
+    const running = { id: "sess-1", status: "running" as const };
+
+    // 1. Single turnless user message + receipt with turnId must NOT authorize steering that turnId.
+    const turnlessWithSingleReceipt: StreamEvent[] = [
+      ev(1, {
+        payload: {
+          kind: "message",
+          role: "user",
+          text: "No turnId on message",
+          inputMode: "send",
+          deliveryAttemptId: "att-turnless",
+          deliveryState: "dispatching",
+        },
+      }),
+      ev(2, {
+        turnId: "turn-from-receipt",
+        payload: {
+          kind: "turn",
+          status: "started",
+          deliveryAttemptId: "att-turnless",
+          deliveryState: "delivered",
+        },
+      }),
+    ];
+    expect(
+      resolveActiveRootTurnId(running, [rootStream], turnlessWithSingleReceipt),
+    ).toBeNull();
+
+    // 2. Single turnless user message + two receipts with different turnIds in either order.
+    for (const t1First of [true, false]) {
+      const conflictingReceipts: StreamEvent[] = [
+        ev(1, {
+          payload: {
+            kind: "message",
+            role: "user",
+            text: "Ambiguous turnless",
+            inputMode: "send",
+            deliveryAttemptId: "att-ambig",
+            deliveryState: "dispatching",
+          },
+        }),
+        ev(t1First ? 2 : 3, {
+          turnId: "turn-1",
+          payload: {
+            kind: "turn",
+            status: "started",
+            deliveryAttemptId: "att-ambig",
+            deliveryState: "delivered",
+          },
+        }),
+        ev(t1First ? 3 : 2, {
+          turnId: "turn-2",
+          payload: {
+            kind: "turn",
+            status: "started",
+            deliveryAttemptId: "att-ambig",
+            deliveryState: "delivered",
+          },
+        }),
+      ];
+      expect(
+        resolveActiveRootTurnId(running, [rootStream], conflictingReceipts),
+      ).toBeNull();
+    }
+
+    // 3. Late negative outcome and conflicting evidence block turn admission.
+    const lateNegative: StreamEvent[] = [
+      ev(1, {
+        turnId: "turn-late-neg",
+        payload: {
+          kind: "message",
+          role: "user",
+          text: "Initially delivered",
+          inputMode: "send",
+          deliveryAttemptId: "att-late-neg",
+          deliveryState: "delivered",
+        },
+      }),
+      ev(2, {
+        streamId: "",
+        turnId: "turn-late-neg",
+        payload: {
+          kind: "turn",
+          status: "started",
+          deliveryAttemptId: "att-late-neg",
+          deliveryEvidence: "rejected",
+        },
+      }),
+    ];
+    expect(
+      resolveActiveRootTurnId(running, [rootStream], lateNegative),
+    ).toBeNull();
+
+    const evidenceConflict: StreamEvent[] = [
+      ev(1, {
+        turnId: "turn-conflict",
+        payload: {
+          kind: "message",
+          role: "user",
+          text: "Conflicting evidence",
+          inputMode: "send",
+          deliveryAttemptId: "att-conflict",
+          deliveryState: "dispatching",
+        },
+      }),
+      ev(2, {
+        turnId: "turn-conflict",
+        payload: {
+          kind: "turn",
+          status: "started",
+          deliveryAttemptId: "att-conflict",
+          deliveryEvidence: "completed",
+        },
+      }),
+      ev(3, {
+        turnId: "turn-conflict",
+        payload: {
+          kind: "turn",
+          status: "started",
+          deliveryAttemptId: "att-conflict",
+          deliveryEvidence: "failed",
+        },
+      }),
+    ];
+    expect(
+      resolveActiveRootTurnId(running, [rootStream], evidenceConflict),
+    ).toBeNull();
+
+    // 4. Early receipt (smaller seq than user message) confirms a regular root user attempt.
+    const earlyReceipt: StreamEvent[] = [
+      ev(1, {
+        streamId: "",
+        turnId: "turn-early",
+        payload: {
+          kind: "turn",
+          status: "started",
+          deliveryAttemptId: "att-early",
+          deliveryState: "delivered",
+        },
+      }),
+      ev(2, {
+        turnId: "turn-early",
+        payload: {
+          kind: "message",
+          role: "user",
+          text: "Early receipt send",
+          inputMode: "send",
+          deliveryAttemptId: "att-early",
+          deliveryState: "dispatching",
+        },
+      }),
+    ];
+    expect(
+      resolveActiveRootTurnId(running, [rootStream], earlyReceipt),
+    ).toBe("turn-early");
+
+    // 5. Foreign explicitly-addressed negative receipt must NOT poison a valid confirmed attempt.
+    const foreignNegative: StreamEvent[] = [
+      ev(1, {
+        turnId: "turn-valid",
+        payload: {
+          kind: "message",
+          role: "user",
+          text: "Valid send",
+          inputMode: "send",
+          deliveryAttemptId: "att-shared",
+          deliveryState: "delivered",
+        },
+      }),
+      ev(2, {
+        turnId: "turn-foreign",
+        payload: {
+          kind: "turn",
+          status: "failed",
+          deliveryAttemptId: "att-shared",
+          deliveryState: "not_sent",
+        },
+      }),
+      ev(3, {
+        streamId: "stream-sub",
+        turnId: "turn-valid",
+        payload: {
+          kind: "turn",
+          status: "failed",
+          deliveryAttemptId: "att-shared",
+          deliveryState: "not_sent",
+        },
+      }),
+    ];
+    expect(
+      resolveActiveRootTurnId(running, [rootStream, subagentStream], foreignNegative),
+    ).toBe("turn-valid");
+  });
+
   it("derives confirmed Stop strictly from authoritative stopping+queuePaused -> interrupted history", () => {
     const baseSession = {
       id: "sess-1",

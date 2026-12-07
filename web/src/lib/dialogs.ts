@@ -32,9 +32,9 @@ export interface UserInputDraftValue {
   useOther?: boolean;
 }
 
-export interface UserInputAnswer {
+export type UserInputAnswer = {
   answers: Record<string, { answers: string[] }>;
-}
+};
 
 export interface PermissionsRequest {
   permissions: Record<string, unknown>;
@@ -43,10 +43,10 @@ export interface PermissionsRequest {
 
 export type PermissionsDecisionAction = "allow_turn" | "allow_session" | "deny";
 
-export interface PermissionsAnswer {
+export type PermissionsAnswer = {
   permissions: Record<string, unknown>;
   scope: "turn" | "session";
-}
+};
 
 export type ConfirmDecisionValue = string | Record<string, unknown>;
 
@@ -58,9 +58,9 @@ export interface ConfirmDecisionOption {
   value: ConfirmDecisionValue;
 }
 
-export interface ConfirmAnswer {
+export type ConfirmAnswer = {
   decision: ConfirmDecisionValue;
-}
+};
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -514,15 +514,15 @@ export function buildDefaultRawDialogAnswer(dialog: Dialog): Record<string, unkn
       if (spec.secretBlocked) {
         return {};
       }
-      return buildUserInputAnswer(spec.questions, {}) as unknown as Record<string, unknown>;
+      return buildUserInputAnswer(spec.questions, {});
     }
     case "permissions": {
       const req = extractPermissionsRequest(dialog);
-      return buildPermissionsAnswer(req.permissions, "allow_turn") as unknown as Record<string, unknown>;
+      return buildPermissionsAnswer(req.permissions, "allow_turn");
     }
     case "confirm": {
       const decisions = extractConfirmDecisions(dialog);
-      return decisions[0] ? buildConfirmAnswer(decisions[0].value) as unknown as Record<string, unknown> : {};
+      return decisions[0] ? buildConfirmAnswer(decisions[0].value) : {};
     }
     case "mcp_elicitation":
       return { action: "decline" };

@@ -17,7 +17,6 @@ import {
 import type { SessionCommandRecoveryStatus } from "./sessionCommandRecoveryStorage.js";
 
 export interface DialogEditDraft {
-  readonly answer?: Record<string, unknown>;
   readonly userInputDraft?: Record<string, UserInputDraftValue>;
   readonly rawText?: string;
 }

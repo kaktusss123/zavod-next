@@ -171,7 +171,7 @@
       nodeId,
       sessionId,
       dialog.requestId,
-      answer as unknown as Record<string, unknown>,
+      answer,
       { streamId: dialog.streamId, summaryText: optionLabel, isSecret: false },
     );
   }
@@ -200,7 +200,7 @@
       nodeId,
       sessionId,
       dialog.requestId,
-      answer as unknown as Record<string, unknown>,
+      answer,
       { streamId: dialog.streamId, summaryText: text, isSecret: false },
     );
   }
@@ -230,15 +230,14 @@
       return;
     }
     const answer = buildUserInputAnswer(questions, userInputDraft);
-    const answerRecord = answer as unknown as Record<string, unknown>;
-    const summaryText = formatUserInputAnswerSummary(dialog, answerRecord);
+    const summaryText = formatUserInputAnswerSummary(dialog, answer);
     setFormError(dialog.requestId, null);
     advanceToNextAfter(dialog.requestId, { x: null, y: null });
     void dialogStore.submitDialogAnswer(
       nodeId,
       sessionId,
       dialog.requestId,
-      answerRecord,
+      answer,
       { streamId: dialog.streamId, summaryText, isSecret: false },
     );
   }

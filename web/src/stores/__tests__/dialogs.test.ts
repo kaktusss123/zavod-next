@@ -999,6 +999,83 @@ describe("DialogStore addressing, reconciliation, and eviction", () => {
     }
     expect(store.getEdit("node-b", "sess-1", "req-1").rawText).toBe('{"note":"from-node-b"}');
   });
+
+  it("keeps userInputDraft without derived answer copy, blocks secret drafts, and replays exact frozen body after editing", async () => {
+    const respondDialog = vi
+      .fn<ZavodApi["respondDialog"]>()
+      .mockRejectedValueOnce(new ApiError(502, "peer_outcome_uncertain", "Lost response"))
+      .mockResolvedValueOnce({
+        commandId: "cmd-frozen-1",
+        requestId: "req-edit",
+        replayed: true,
+        state: "answered",
+        deliveryState: "delivered",
+      });
+
+    const store = new DialogStore(
+      createMockApi({ respondDialog }),
+      () => "cmd-frozen-1",
+    );
+    const questions = [
+      {
+        id: "env",
+        header: "Окружение",
+        question: "Куда выкатывать сборку?",
+        options: [{ label: "staging" }, { label: "prod" }],
+        isOther: true,
+        isSecret: false,
+      },
+    ];
+    const secretQuestions = [
+      {
+        id: "token",
+        header: "Токен",
+        question: "Введите токен",
+        options: [],
+        isOther: true,
+        isSecret: true,
+      },
+    ];
+
+    // Secret form draft is blocked and never stored.
+    store.setUserInputDraft("node-1", "sess-1", "req-secret", secretQuestions, "token", {
+      otherText: "s3cr3t",
+    });
+    expect(store.getEdit("node-1", "sess-1", "req-secret")).toEqual({});
+
+    // Regular draft stores only userInputDraft without a parallel derived answer copy.
+    store.setUserInputDraft("node-1", "sess-1", "req-edit", questions, "env", {
+      selected: "staging",
+      useOther: false,
+    });
+    const edit = store.getEdit("node-1", "sess-1", "req-edit");
+    expect(edit).toEqual({
+      userInputDraft: { env: { selected: "staging", useOther: false } },
+    });
+    expect("answer" in edit).toBe(false);
+
+    const submittedBody = { answers: { env: { answers: ["staging"] } } };
+    await store.submitDialogAnswer("node-1", "sess-1", "req-edit", submittedBody, {
+      summaryText: "staging",
+    });
+
+    // Mutate both the caller object and the stored draft after 502.
+    submittedBody.answers.env.answers[0] = "mutated";
+    store.setUserInputDraft("node-1", "sess-1", "req-edit", questions, "env", {
+      selected: "prod",
+      useOther: false,
+    });
+
+    await store.retryDialogAnswer("node-1", "sess-1", "req-edit");
+    expect(respondDialog).toHaveBeenNthCalledWith(
+      2,
+      "node-1",
+      "sess-1",
+      "req-edit",
+      "cmd-frozen-1",
+      { answers: { env: { answers: ["staging"] } } },
+    );
+  });
 });
 
 describe("ComposerStore.submitClarification unified delivery", () => {

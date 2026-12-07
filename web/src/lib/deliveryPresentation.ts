@@ -1,4 +1,7 @@
-import type { XRayDeliveryProjection } from "./deliveryProjection.js";
+import {
+  projectInlineMessageDelivery,
+  type XRayDeliveryProjection,
+} from "./deliveryProjection.js";
 import type { TurnStatus, XRayMessage } from "./xray.js";
 
 export const RESTART_PROCESS_HINT =
@@ -180,51 +183,14 @@ export function resolveUserMessageDeliveryView(
   turnStatus?: TurnStatus,
 ): UserMessageDeliveryView {
   const turnEnded = isTerminalTurnStatus(turnStatus);
-  const delivery = message.delivery;
+  const delivery =
+    message.delivery ??
+    (message.deliveryState
+      ? projectInlineMessageDelivery(message, 0)
+      : undefined);
 
   if (!delivery) {
-    if (!message.deliveryState || message.deliveryState === "delivered") {
-      return CLEAN_VIEW;
-    }
-    if (message.deliveryState === "not_sent") {
-      return makeView({
-        showNotice: true,
-        boxed: true,
-        bubbleVariant: "danger",
-        tone: "danger",
-        role: "alert",
-        headline: "Сообщение не отправлено",
-        details: [NO_AUTO_RETRY_NOTE],
-      });
-    }
-    if (message.deliveryState === "uncertain") {
-      return makeView({
-        showNotice: true,
-        boxed: true,
-        bubbleVariant: "uncertain",
-        tone: "uncertain",
-        role: "alert",
-        headline: "Неизвестно, дошло ли сообщение",
-        details: ["Проверьте журнал перед повторной отправкой.", NO_AUTO_RETRY_NOTE],
-      });
-    }
-    if (turnEnded) {
-      return makeView({
-        showNotice: true,
-        boxed: true,
-        tone: "warning",
-        headline: "Передача не подтверждена",
-        details: [NO_AUTO_RETRY_NOTE],
-      });
-    }
-    const isSteer = message.inputMode === "steer";
-    return makeView({
-      showNotice: true,
-      isPendingSteer: isSteer,
-      bubbleVariant: isSteer ? "pending_steer" : "normal",
-      tone: isSteer ? "neutral" : "running",
-      headline: isSteer ? "Уточнение отправляется..." : "Отправляется...",
-    });
+    return CLEAN_VIEW;
   }
 
   if (delivery.isProblem) {
