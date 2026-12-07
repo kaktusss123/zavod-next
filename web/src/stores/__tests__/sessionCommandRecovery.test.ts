@@ -2,18 +2,28 @@ import { describe, expect, it, vi } from "vitest";
 import {
   createMemoryStorage,
   createMockApi,
+  createTestStores,
 } from "../../components/__tests__/shellFixtures.js";
-import type { Dialog, QueuedMessage, Schemas, StreamEvent } from "../../gen/client.js";
+import type {
+  Dialog,
+  QueuedMessage,
+  Schemas,
+  StreamEvent,
+} from "../../gen/client.js";
 import { ApiError, type ZavodApi } from "../../lib/api.js";
 import type { KeyValueStorage } from "../../lib/firstSendRecoveryStorage.js";
 import {
   SessionCommandRecoveryLedger,
   STORAGE_UNAVAILABLE_RECOVERY_WARNING,
 } from "../../lib/sessionCommandRecoveryLedger.svelte.js";
-import { SESSION_COMMAND_RECOVERY_STORAGE_KEY } from "../../lib/sessionCommandRecoveryStorage.js";
+import {
+  SESSION_COMMAND_RECOVERY_STORAGE_KEY,
+  type SessionCommandRecoveryRecord,
+} from "../../lib/sessionCommandRecoveryStorage.js";
 import { ComposerStore } from "../composer.svelte.js";
 import { DialogStore } from "../dialogs.svelte.js";
 import { QueueStore } from "../queue.svelte.js";
+import { QueuePromoteStore } from "../queuePromote.svelte.js";
 
 function deferred<T>() {
   let resolve!: (value: T) => void;
@@ -690,5 +700,136 @@ describe("Addressed session command recovery across reload, late HTTP, and stora
       true,
     );
     expect(reloaded.getOperation("node-1", "sess-1", "req-2")?.kind).toBe("closed");
+  });
+
+  it("clears shared app ledger once on confirmed deletion and leaves it intact on ordinary list removal", () => {
+    const storage = createMemoryStorage();
+    const stores = createTestStores({}, undefined, storage);
+    vi.spyOn(stores.ws, "send").mockReturnValue(true);
+
+    try {
+      stores.commandRecovery.upsert({
+        version: 1,
+        kind: "send",
+        nodeId: "node-local",
+        sessionId: "sess-1",
+        commandId: "cmd-app-1",
+        status: "uncertain",
+      });
+      const subId = stores.session.open("node-local", "sess-1");
+      const clearLedgerSpy = vi.spyOn(stores.commandRecovery, "clearSessions");
+
+      // Ordinary hiding (archive or partial shell list) must not clear recovery records.
+      stores.shell.handleFrame({
+        type: "shell.snapshot",
+        nodeId: "node-local",
+        nodeEpoch: "epoch-1",
+        seq: 1,
+        items: stores.shell.sessionsByNode["node-local"],
+      });
+      stores.shell.handleFrame({
+        type: "shell.delta",
+        nodeId: "node-local",
+        nodeEpoch: "epoch-1",
+        seq: 2,
+        upserts: [],
+        removedIds: ["sess-1"],
+      });
+      expect(clearLedgerSpy).not.toHaveBeenCalled();
+      expect(stores.commandRecovery.get("cmd-app-1")).toBeDefined();
+
+      // Confirmed deletion clears the shared ledger once via app ownership.
+      stores.session.handleFrame({
+        type: "session.subscription_error",
+        subId,
+        nodeId: "node-local",
+        sessionId: "sess-1",
+        code: "not_found",
+      });
+      expect(clearLedgerSpy).toHaveBeenCalledTimes(1);
+      expect(clearLedgerSpy).toHaveBeenCalledWith("node-local", ["sess-1"]);
+      expect(stores.commandRecovery.getAll()).toEqual([]);
+      expect(storage.data.has(SESSION_COMMAND_RECOVERY_STORAGE_KEY)).toBe(false);
+    } finally {
+      stores.destroy();
+    }
+  });
+
+  it("clears private storage ledgers in standalone stores, including QueueStore without local entries", () => {
+    const api = createMockApi();
+    const queueStorage = createMemoryStorage();
+    new SessionCommandRecoveryLedger(queueStorage).upsert({
+      version: 1,
+      kind: "queue_edit",
+      nodeId: "node-1",
+      sessionId: "sess-1",
+      msgId: "q-1",
+      msgVersion: 1,
+      status: "uncertain",
+    });
+    const queue = new QueueStore(api, { storage: queueStorage });
+    expect(queue.bySession).toEqual({});
+    expect(queue.promote.bySession).toEqual({});
+    expect(queue.getMutationRisks("node-1", "sess-1")).toHaveLength(1);
+
+    const queueLedgerSpy = vi.spyOn(queue.promote.ledger, "clearSessions");
+    queue.clearSessions("node-1", ["sess-1"]);
+    expect(queueLedgerSpy).toHaveBeenCalledTimes(1);
+    expect(queueStorage.data.has(SESSION_COMMAND_RECOVERY_STORAGE_KEY)).toBe(false);
+    expect(
+      new QueueStore(api, { storage: queueStorage }).getMutationRisks("node-1", "sess-1"),
+    ).toEqual([]);
+
+    const standaloneCases: ReadonlyArray<{
+      record: SessionCommandRecoveryRecord;
+      create: (
+        storage: KeyValueStorage,
+      ) => { clearSessions(nodeId: string, ids: readonly string[]): void };
+    }> = [
+      {
+        record: {
+          version: 1,
+          kind: "queue_promote",
+          nodeId: "node-1",
+          sessionId: "sess-1",
+          commandId: "cmd-p-1",
+          expectedTurnId: "turn-1",
+          msgId: "q-1",
+          msgVersion: 1,
+          status: "uncertain",
+        },
+        create: (storage) => new QueuePromoteStore(api, { storage }),
+      },
+      {
+        record: {
+          version: 1,
+          kind: "send",
+          nodeId: "node-1",
+          sessionId: "sess-1",
+          commandId: "cmd-c-1",
+          status: "uncertain",
+        },
+        create: (storage) => new ComposerStore(api, undefined, { storage }),
+      },
+      {
+        record: {
+          version: 1,
+          kind: "dialog_respond",
+          nodeId: "node-1",
+          sessionId: "sess-1",
+          requestId: "req-1",
+          commandId: "cmd-d-1",
+          status: "uncertain",
+        },
+        create: (storage) => new DialogStore(api, undefined, { storage }),
+      },
+    ];
+
+    for (const { record, create } of standaloneCases) {
+      const storage = createMemoryStorage();
+      new SessionCommandRecoveryLedger(storage).upsert(record);
+      create(storage).clearSessions("node-1", ["sess-1"]);
+      expect(storage.data.has(SESSION_COMMAND_RECOVERY_STORAGE_KEY)).toBe(false);
+    }
   });
 });

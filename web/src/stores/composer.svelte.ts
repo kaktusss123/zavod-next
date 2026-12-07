@@ -53,6 +53,7 @@ export class ComposerStore {
   readonly ledger: SessionCommandRecoveryLedger | null;
 
   private readonly recovered: RecoveredInputController;
+  private readonly ownsLedger: boolean;
   private readonly api: ZavodApi;
   private readonly generateId: () => string;
   private readonly sessionGenerations: Record<string, number> = Object.create(null);
@@ -74,6 +75,7 @@ export class ComposerStore {
   ) {
     this.api = api;
     this.generateId = generateId;
+    this.ownsLedger = !options?.ledger;
     this.ledger =
       options?.ledger ??
       (options && "storage" in options
@@ -165,7 +167,9 @@ export class ComposerStore {
     if (removedIds.length === 0) return;
     this.sessionParams.clearSessions(nodeId, removedIds);
     this.recovered.clearSessions(nodeId, removedIds);
-    this.ledger?.clearSessions(nodeId, removedIds);
+    if (this.ownsLedger) {
+      this.ledger?.clearSessions(nodeId, removedIds);
+    }
     let draftsChanged = false;
     const nextDrafts = { ...this.sessionDrafts };
     for (const sessionId of removedIds) {

@@ -53,6 +53,7 @@ export class QueuePromoteStore {
   readonly ledger: SessionCommandRecoveryLedger;
 
   private readonly api: ZavodApi;
+  private readonly ownsLedger: boolean;
   private readonly generateId: () => string;
   private readonly getRestartEpoch: (nodeId: string, sessionId: string) => number;
   private nextAttemptSeq = 0;
@@ -69,6 +70,7 @@ export class QueuePromoteStore {
     this.api = api;
     this.generateId = options?.generateId ?? uuidv7;
     this.getRestartEpoch = options?.getRestartEpoch ?? (() => 0);
+    this.ownsLedger = !options?.ledger;
     this.ledger =
       options?.ledger ?? new SessionCommandRecoveryLedger(options?.storage);
     this.hydrateFromLedger();
@@ -105,15 +107,13 @@ export class QueuePromoteStore {
 
   clearSessions(nodeId: string, removedIds: readonly string[]): void {
     if (removedIds.length === 0) return;
-    let changed = false;
     for (const sessionId of removedIds) {
       const key = sessionAddressKey(nodeId, sessionId);
       if (key in this.bySession) {
         delete this.bySession[key];
-        changed = true;
       }
     }
-    if (changed) {
+    if (this.ownsLedger) {
       this.ledger.clearSessions(nodeId, removedIds);
     }
   }

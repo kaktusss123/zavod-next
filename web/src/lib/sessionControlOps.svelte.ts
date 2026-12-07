@@ -196,7 +196,6 @@ export class SessionControlOps {
 
   clearSessions(nodeId: string, removedIds: readonly string[]): void {
     if (removedIds.length === 0) return;
-    this.ledger?.clearSessions(nodeId, removedIds);
     for (const sessionId of removedIds) {
       const key = sessionAddressKey(nodeId, sessionId);
       this.generations[key] = (this.generations[key] ?? 0) + 1;

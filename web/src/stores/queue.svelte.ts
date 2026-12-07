@@ -164,7 +164,6 @@ export class QueueStore {
   clearSessions(nodeId: string, removedIds: readonly string[]): void {
     if (removedIds.length === 0) return;
     this.promote.clearSessions(nodeId, removedIds);
-    this.promote.ledger.clearSessions(nodeId, removedIds);
     for (const sessionId of removedIds) {
       const key = sessionAddressKey(nodeId, sessionId);
       this.sessionGenerations[key] = (this.sessionGenerations[key] ?? 0) + 1;

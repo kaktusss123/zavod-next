@@ -86,6 +86,7 @@ export class DialogStore {
   readonly ledger: SessionCommandRecoveryLedger | null;
 
   private readonly drafts = new DialogDraftState();
+  private readonly ownsLedger: boolean;
   private readonly api: ZavodApi;
   private readonly generateId: () => string;
   private readonly sessionGenerations: Record<string, number> = Object.create(null);
@@ -102,6 +103,7 @@ export class DialogStore {
   ) {
     this.api = api;
     this.generateId = generateId;
+    this.ownsLedger = !options?.ledger;
     this.ledger =
       options?.ledger ??
       (options && "storage" in options
@@ -421,7 +423,9 @@ export class DialogStore {
 
   clearSessions(nodeId: string, removedIds: readonly string[]): void {
     if (removedIds.length === 0) return;
-    this.ledger?.clearSessions(nodeId, removedIds);
+    if (this.ownsLedger) {
+      this.ledger?.clearSessions(nodeId, removedIds);
+    }
     const prefixes: string[] = [];
     const sessionKeys: string[] = [];
 

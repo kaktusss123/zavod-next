@@ -105,6 +105,9 @@ export function createAppStores(options?: {
     readingState.clearSessions(nodeId, removedIds);
     inspector.clearSessions(nodeId, removedIds);
     if (confirmedDeleted) {
+      // App created the shared command recovery ledger and owns clearing it once;
+      // individual stores clear only their local state and cancel late responses.
+      commandRecovery.clearSessions(nodeId, removedIds);
       session.clearControlSessions(nodeId, removedIds);
       composer.clearSessions(nodeId, removedIds);
       dialogs.clearSessions(nodeId, removedIds);

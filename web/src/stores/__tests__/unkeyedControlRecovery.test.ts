@@ -613,6 +613,7 @@ describe("Unkeyed session-control recovery (Stop, Restart, Resume) across races,
       { node: { supportsGuardedResume: true } },
     );
 
+    ledger.clearSessions("node-1", ["sess-del"]);
     session.clearControlSessions("node-1", ["sess-del"]);
     queue.clearSessions("node-1", ["sess-del"]);
 
