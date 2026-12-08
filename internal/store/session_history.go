@@ -78,7 +78,11 @@ func (s *Store) captureHistoryBaseline(ctx context.Context, sessionID, afterEpoc
 	if err != nil {
 		return header, 0, err
 	}
-	if afterEpoch == "" || afterEpoch != meta.NodeEpoch || afterSeq < 0 || afterSeq > meta.LastSeq {
+	secrets, err := s.loadSecretToolCallsTx(ctx, q, sessionID)
+	if err != nil {
+		return header, 0, err
+	}
+	if afterEpoch == "" || afterEpoch != meta.NodeEpoch || afterSeq < 0 || afterSeq > meta.LastSeq || secrets.requiresBaseline(afterSeq) {
 		afterSeq = 0
 	}
 	header = domain.SessionHistoryPage{
@@ -86,11 +90,6 @@ func (s *Store) captureHistoryBaseline(ctx context.Context, sessionID, afterEpoc
 	}
 	var tip int64
 	if err := tx.QueryRowContext(ctx, historyEventTipSQL, sessionID, meta.LastSeq).Scan(&tip); err != nil {
-		return header, 0, err
-	}
-
-	secrets, err := loadSecretToolCallsTx(ctx, q, sessionID)
-	if err != nil {
 		return header, 0, err
 	}
 
@@ -106,7 +105,7 @@ func (s *Store) captureHistoryBaseline(ctx context.Context, sessionID, afterEpoc
 		return header, 0, err
 	}
 	if err := streamHistoryRows(ctx, tx, historyDialogsSQL, []any{sessionID}, func(rows *sql.Rows) (domain.Dialog, error) {
-		return scanHistoryDialog(rows, secrets)
+		return scanHistoryDialog(rows, secrets.keys)
 	}, func(items []domain.Dialog) error {
 		return encoder.Encode(domain.SessionHistoryPage{Dialogs: items})
 	}); err != nil {
@@ -158,7 +157,7 @@ func (s *Store) readHistoryEventPage(ctx context.Context, sessionID string, afte
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	secrets, err := loadSecretToolCallsTx(ctx, db.New(tx), sessionID)
+	secrets, err := s.loadSecretToolCallsTx(ctx, db.New(tx), sessionID)
 	if err != nil {
 		return nil, err
 	}
@@ -169,7 +168,7 @@ func (s *Store) readHistoryEventPage(ctx context.Context, sessionID string, afte
 	defer func() { err = errors.Join(err, rows.Close()) }()
 	size := 0
 	for rows.Next() {
-		event, err := scanHistoryEvent(rows, secrets)
+		event, err := scanHistoryEvent(rows, secrets.keys)
 		if err != nil {
 			return nil, err
 		}

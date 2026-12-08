@@ -855,6 +855,154 @@ describe("ShellStore & SessionStore cursor isolation and WS lifecycle", () => {
       { type: "session.history_ack", subId: secondId, index: 0 },
     ]);
   });
+
+  it("clears stale events and dialogs immediately on seq_gap or baseSeq=0 baseline while preserving draft, other session cursor, and normal backpressure", () => {
+    const transport = createFakeTransport();
+    let nextSub = 0;
+    const session = new SessionStore(transport, undefined, () => `sub-${++nextSub}`);
+    const composer = new ComposerStore(createZavodApi());
+    const nodeId = "work-mac";
+    const createdAt = "2026-01-01T00:00:00Z";
+    const makeEv = (sessionId: string, seq: number, text: string): StreamEvent => ({
+      seq,
+      sessionId,
+      streamId: `stream-${sessionId}`,
+      createdAt,
+      payload: { kind: "message", role: "assistant", text },
+    });
+    const makeDlg = (sessionId: string, requestId: string) => ({
+      requestId,
+      sessionId,
+      streamId: `stream-${sessionId}`,
+      kind: "confirm",
+      schemaJson: {},
+      payloadJson: { command: "secret-cmd", availableDecisions: ["accept"] },
+      state: "pending" as const,
+      createdAt,
+    });
+
+    // Seed neighbor session cursor to verify isolation.
+    const neighborSub = session.open(nodeId, "sess-neighbor");
+    session.handleFrame({
+      type: "session.snapshot",
+      subId: neighborSub,
+      nodeId,
+      sessionId: "sess-neighbor",
+      nodeEpoch: "epoch-1",
+      seq: 7,
+      state: makeSnapshotState("sess-neighbor", [makeEv("sess-neighbor", 7, "neighbor")]),
+    });
+
+    // Open target session with events, a pending dialog, and a local composer draft.
+    const sub1 = session.open(nodeId, "sess-target");
+    composer.setDraftText(nodeId, "sess-target", "Keep my unsent draft");
+    session.handleFrame({
+      type: "session.snapshot",
+      subId: sub1,
+      nodeId,
+      sessionId: "sess-target",
+      nodeEpoch: "epoch-1",
+      seq: 10,
+      state: {
+        ...makeSnapshotState("sess-target", [makeEv("sess-target", 10, "before-mark")]),
+        dialogs: [makeDlg("sess-target", "dlg-1")],
+      },
+    });
+
+    // Normal backpressure keeps existing events/dialogs and reuses cursor.
+    session.handleFrame({
+      type: "session.resync_required",
+      subId: sub1,
+      nodeId,
+      sessionId: "sess-target",
+      reason: "backpressure",
+    });
+    expect(session.events).toHaveLength(1);
+    expect(session.dialogs).toHaveLength(1);
+    expect(session.getCursor(nodeId, "sess-target")).toEqual({ nodeEpoch: "epoch-1", seq: 10 });
+    const subAfterBackpressure = session.activeSubId!;
+
+    // seq_gap clears stale events, dialogs, and cursor immediately even if the next snapshot fails or lags.
+    session.handleFrame({
+      type: "session.resync_required",
+      subId: subAfterBackpressure,
+      nodeId,
+      sessionId: "sess-target",
+      reason: "seq_gap",
+    });
+    expect(session.resyncing).toBe(true);
+    expect(session.events).toEqual([]);
+    expect(session.dialogs).toEqual([]);
+    expect(session.getCursor(nodeId, "sess-target")).toBeUndefined();
+    expect(composer.getDraft(nodeId, "sess-target").text).toBe("Keep my unsent draft");
+    expect(session.getCursor(nodeId, "sess-neighbor")).toEqual({ nodeEpoch: "epoch-1", seq: 7 });
+
+    // Subscription error before replacement snapshot leaves stale events/dialogs cleared.
+    const subAfterGap = session.activeSubId!;
+    session.handleFrame({
+      type: "session.subscription_error",
+      subId: subAfterGap,
+      nodeId,
+      sessionId: "sess-target",
+      code: "internal_error",
+    });
+    expect(session.events).toEqual([]);
+    expect(session.dialogs).toEqual([]);
+
+    // Fresh snapshot restores state, then a forced baseSeq=0 history baseline after a prior cursor also clears immediately before done.
+    const subAfterRetry = session.resubscribe(true)!;
+    session.handleFrame({
+      type: "session.snapshot",
+      subId: subAfterRetry,
+      nodeId,
+      sessionId: "sess-target",
+      nodeEpoch: "epoch-1",
+      seq: 20,
+      state: {
+        ...makeSnapshotState("sess-target", [makeEv("sess-target", 20, "stale-before-baseline")]),
+        dialogs: [makeDlg("sess-target", "dlg-2")],
+      },
+    });
+    session.handleFrame({
+      type: "session.resync_required",
+      subId: subAfterRetry,
+      nodeId,
+      sessionId: "sess-target",
+      reason: "node_reconnected",
+    });
+    const subBaseline = session.activeSubId!;
+    session.handleFrame({
+      type: "session.history",
+      subId: subBaseline,
+      nodeId,
+      sessionId: "sess-target",
+      nodeEpoch: "epoch-1",
+      baseSeq: 0,
+      seq: 25,
+      index: 0,
+      done: false,
+      session: makeSession("sess-target"),
+    });
+    expect(session.events).toEqual([]);
+    expect(session.dialogs).toEqual([]);
+    expect(session.getCursor(nodeId, "sess-target")).toBeUndefined();
+    expect(composer.getDraft(nodeId, "sess-target").text).toBe("Keep my unsent draft");
+
+    session.handleFrame({
+      type: "session.history",
+      subId: subBaseline,
+      nodeId,
+      sessionId: "sess-target",
+      nodeEpoch: "epoch-1",
+      baseSeq: 0,
+      seq: 25,
+      index: 1,
+      done: true,
+      events: [makeEv("sess-target", 25, "redacted-fresh")],
+    });
+    expect(session.events.map((e) => e.seq)).toEqual([25]);
+    expect(session.getCursor(nodeId, "sess-target")).toEqual({ nodeEpoch: "epoch-1", seq: 25 });
+  });
 });
 
 describe("ComposerStore idempotency & dialog addressing", () => {

@@ -1109,19 +1109,27 @@ describe("PermissionDock sequencing, confirmation, gestures, and recovery", () =
         host.querySelector<HTMLTextAreaElement>('textarea[aria-label="Причина отказа"]')?.value,
       ).toBe(draft);
 
-      // Confirm submits the exact composed snapshot once
+      // Confirm submits the exact composed snapshot once and returns focus to session composer when queue is empty
       Array.from(
         host.querySelectorAll<HTMLButtonElement>('[data-testid="permission-option-unknown"]'),
       )
         .find((b) => b.textContent?.trim() === "Отклонить")!
         .click();
       await flushAll();
-      host.querySelector<HTMLButtonElement>('[data-testid="permission-confirm-submit-btn"]')!.click();
+      const confirmSubmitBtn = host.querySelector<HTMLButtonElement>(
+        '[data-testid="permission-confirm-submit-btn"]',
+      )!;
+      confirmSubmitBtn.focus();
+      confirmSubmitBtn.click();
       await flushAll();
       expect(respondDialog).toHaveBeenCalledTimes(1);
       expect(respondDialog.mock.calls[0][4]).toEqual({
         decision: { denied: { rejection: draft } },
       });
+      expect(host.querySelector('[data-testid="dialogs-region"]')).toBeNull();
+      expect(document.activeElement).toBe(
+        host.querySelector('textarea[aria-label="Message to agent"]'),
+      );
 
       // Opaque const control does not render editable rejection input
       await openSnapshot(stores, {
@@ -1153,8 +1161,16 @@ describe("PermissionDock sequencing, confirmation, gestures, and recovery", () =
     }
   });
 
-  it("moves safe focus into the opened permission card and restores exact gate button focus on collapse", async () => {
-    const respondDialog = vi.fn<ZavodApi["respondDialog"]>();
+  it("moves safe focus into the opened permission card, restores gate button on collapse, and restores focus after submission", async () => {
+    const respondDialog = vi
+      .fn<ZavodApi["respondDialog"]>()
+      .mockImplementation(async (_n, _s, requestId, commandId) => ({
+        commandId,
+        requestId,
+        replayed: false,
+        state: "answered",
+        deliveryState: "delivered",
+      }));
     const stores = createTestStores({ respondDialog });
     vi.spyOn(stores.ws, "send").mockReturnValue(true);
     const component = mount(App, {
@@ -1191,6 +1207,41 @@ describe("PermissionDock sequencing, confirmation, gestures, and recovery", () =
         '[data-testid="permission-gate-item"][data-dialog-id="perm-f4-2"] [data-testid="permission-open-btn"]',
       )!;
       expect(document.activeElement).toBe(restoredSecondBtn);
+
+      // Submitting a one-click cancel while another permission remains focuses the waiting list without opening the next card
+      restoredSecondBtn.click();
+      await flushAll();
+      const cancelBtn = host.querySelector<HTMLButtonElement>(
+        '[data-testid="permission-option-cancel"]',
+      )!;
+      cancelBtn.focus();
+      cancelBtn.click();
+      await flushAll();
+      expect(respondDialog).toHaveBeenCalledTimes(1);
+      expect(host.querySelector('[data-testid="permission-dock"]')).toBeNull();
+      const gateBar = host.querySelector<HTMLElement>('[data-testid="permission-gate-bar"]')!;
+      expect(document.activeElement).toBe(gateBar);
+      gateBar.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+      await flushAll();
+      expect(host.querySelector('[data-testid="permission-dock"]')).toBeNull();
+      expect(respondDialog).toHaveBeenCalledTimes(1);
+
+      // Switching sessions immediately after submit never steals focus in the target session
+      const remainingOpenBtn = host.querySelector<HTMLButtonElement>(
+        '[data-testid="permission-open-btn"]',
+      )!;
+      remainingOpenBtn.focus();
+      remainingOpenBtn.click();
+      await flushAll();
+      const lastCancelBtn = host.querySelector<HTMLButtonElement>(
+        '[data-testid="permission-option-cancel"]',
+      )!;
+      lastCancelBtn.focus();
+      lastCancelBtn.click();
+      await openSnapshot(stores, { session: { id: "sess-f4-other" }, dialogs: [] });
+      expect(document.activeElement).not.toBe(
+        host.querySelector('textarea[aria-label="Message to agent"]'),
+      );
     } finally {
       unmount(component);
     }

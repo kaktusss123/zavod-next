@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -88,6 +89,9 @@ type Store struct {
 	historyReaders    *sql.DB
 	historySpoolBytes atomic.Int64
 	clock             func() time.Time
+
+	secretMu        sync.Mutex
+	volatileSecrets map[string]secretToolCallSet
 }
 
 // Open opens a SQLite WAL database with separated 1-writer and N-reader pools,
@@ -233,6 +237,12 @@ func (s *Store) now() time.Time {
 }
 
 func (s *Store) withWriterTx(ctx context.Context, fn func(q *db.Queries) error) error {
+	return s.withWriterTxSQL(ctx, func(_ *sql.Tx, q *db.Queries) error {
+		return fn(q)
+	})
+}
+
+func (s *Store) withWriterTxSQL(ctx context.Context, fn func(tx *sql.Tx, q *db.Queries) error) error {
 	tx, err := s.writer.BeginTx(ctx, nil)
 	if err != nil {
 		return fmt.Errorf("begin write tx: %w", err)
@@ -241,7 +251,7 @@ func (s *Store) withWriterTx(ctx context.Context, fn func(q *db.Queries) error) 
 		_ = tx.Rollback()
 	}()
 
-	if err := fn(db.New(tx)); err != nil {
+	if err := fn(tx, db.New(tx)); err != nil {
 		return err
 	}
 	if err := tx.Commit(); err != nil {

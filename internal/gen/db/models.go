@@ -111,10 +111,11 @@ type RuntimeLease struct {
 }
 
 type SecretToolCall struct {
-	SessionID  string
-	StreamID   string
-	TurnID     string
-	ToolCallID string
+	SessionID            string
+	StreamID             string
+	TurnID               string
+	ToolCallID           string
+	InvalidateThroughSeq int64
 }
 
 type Session struct {

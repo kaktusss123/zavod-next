@@ -139,7 +139,7 @@ func (s *Store) BeginDialogAnswer(
 		if err != nil {
 			return err
 		}
-		existingSecret, err := isDialogSecretTx(ctx, q, existingRaw.SessionID, existingRaw)
+		existingSecret, err := s.isDialogSecretTx(ctx, q, existingRaw.SessionID, existingRaw)
 		if err != nil {
 			return err
 		}
@@ -341,7 +341,7 @@ func (s *Store) FinishDialogAnswer(
 		if err != nil {
 			return mapSQLiteErr(err, "reload finished dialog")
 		}
-		dlg, err := dialogFromRowTx(ctx, q, updatedRow)
+		dlg, err := s.dialogFromRowTx(ctx, q, updatedRow)
 		if err != nil {
 			return err
 		}
@@ -384,7 +384,7 @@ func (s *Store) cancelPendingDialogTx(ctx context.Context, q *db.Queries, sessio
 		return domain.StreamEvent{}, nil
 	}
 
-	dlg, err := dialogFromRowTx(ctx, q, dlgRow)
+	dlg, err := s.dialogFromRowTx(ctx, q, dlgRow)
 	if err != nil {
 		return domain.StreamEvent{}, err
 	}
@@ -444,7 +444,7 @@ func (s *Store) dialogReceiptStateTx(
 	if saved.Dialog.RequestID != "" {
 		row, err := q.GetDialogByRequestID(ctx, saved.Dialog.RequestID)
 		if err == nil {
-			reloaded, convErr := dialogFromRowTx(ctx, q, row)
+			reloaded, convErr := s.dialogFromRowTx(ctx, q, row)
 			if convErr != nil {
 				return domain.Dialog{}, domain.DeliveryAttempt{}, convErr
 			}
@@ -455,7 +455,7 @@ func (s *Store) dialogReceiptStateTx(
 		}
 	}
 	if !loaded {
-		redacted, err := redactDialogIfSecretTx(ctx, q, receipt.SessionID, saved.Dialog)
+		redacted, err := s.redactDialogIfSecretTx(ctx, q, receipt.SessionID, saved.Dialog)
 		if err != nil {
 			return domain.Dialog{}, domain.DeliveryAttempt{}, err
 		}

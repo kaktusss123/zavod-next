@@ -191,15 +191,19 @@ func (s *Session) handleServerRequest(req transport.IncomingRequest) {
 	dialog.CreatedAt = time.Now().UTC()
 	if err := s.sink.OnDialogOpen(ctx, dialog); err != nil {
 		s.mu.Lock()
-		s.removeDialogLocked(pending)
+		pending.cancelled = true
 		s.mu.Unlock()
 		s.refuseDialog(pending)
 		return
 	}
+	// Wait for any in-flight secret mark emission under eventMu before
+	// cancelling the opened dialog in Store.
+	s.eventMu.Lock()
 	s.mu.Lock()
 	pending.opened = true
 	cancelled := pending.cancelled
 	s.mu.Unlock()
+	s.eventMu.Unlock()
 	if cancelled {
 		s.cancelOpenedDialog(ctx, pending)
 	}
@@ -463,6 +467,9 @@ func (s *Session) RespondDialog(ctx context.Context, requestID string, answer []
 	}
 	s.mu.Lock()
 	dlg := s.dialogs[requestID]
+	if dlg != nil && dlg.cancelled {
+		dlg = nil
+	}
 	s.mu.Unlock()
 	if dlg == nil {
 		return dialogNotFound()
@@ -498,7 +505,7 @@ func (s *Session) RespondDialog(ctx context.Context, requestID string, answer []
 	guard.WithWriteAttempt = func(write func()) error {
 		s.mu.Lock()
 		defer s.mu.Unlock()
-		if s.closed || s.dialogs[requestID] != dlg || dlg.turn.stopping {
+		if s.closed || s.dialogs[requestID] != dlg || dlg.cancelled || dlg.turn.stopping {
 			return domain.ErrLaunchSuperseded
 		}
 		if withAttempt != nil {
@@ -552,9 +559,8 @@ func (s *Session) abortDuplicateRequestLocked() []*pendingDialog {
 func (s *Session) removeTurnDialogsLocked(turn *activeTurn) []*pendingDialog {
 	var dialogs []*pendingDialog
 	for _, dlg := range s.dialogs {
-		if dlg.turn == turn {
+		if dlg.turn == turn && !dlg.cancelled {
 			dlg.cancelled = true
-			s.removeDialogLocked(dlg)
 			dialogs = append(dialogs, dlg)
 		}
 	}
@@ -568,9 +574,8 @@ func (s *Session) markToolCallSecretLocked(turn *activeTurn, toolCallID string) 
 	turn.tools[toolCallID] = toolSnapshot{secret: true}
 	var dialogs []*pendingDialog
 	for _, dlg := range s.dialogs {
-		if dlg.turn == turn && dlg.request.Method == permissionMethod && dlg.toolCallID == toolCallID {
+		if dlg.turn == turn && dlg.request.Method == permissionMethod && dlg.toolCallID == toolCallID && !dlg.cancelled {
 			dlg.cancelled = true
-			s.removeDialogLocked(dlg)
 			dialogs = append(dialogs, dlg)
 		}
 	}
@@ -609,8 +614,25 @@ func (s *Session) refuseDialog(dlg *pendingDialog) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), s.cfg.InterruptTimeout)
 	defer cancel()
-	written, err := tr.Respond(ctx, dlg.request.RawID, dlg.refusal(), nil)
-	dlg.answered = written
+	guard := domain.DeliveryGuard{
+		WithWriteAttempt: func(write func()) error {
+			s.mu.Lock()
+			defer s.mu.Unlock()
+			if s.closed {
+				return transport.ErrTransportClosed
+			}
+			write()
+			return nil
+		},
+		OnWriteComplete: func() {
+			dlg.answered = true
+			s.removeDialogLocked(dlg)
+		},
+	}
+	written, err := tr.RespondGuarded(ctx, dlg.request.RawID, dlg.refusal(), guard)
+	if written {
+		dlg.answered = true
+	}
 	s.closeOnRefusalError(tr, err)
 }
 

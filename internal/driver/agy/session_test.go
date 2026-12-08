@@ -1202,6 +1202,130 @@ func TestLateSecretMarkPreemptsRespondDialogBeforeWrite(t *testing.T) {
 	}
 }
 
+func TestLateSecretCancelHoldsRPCIDUntilWriteCompletes(t *testing.T) {
+	t.Run("duplicate RPC ID while refusal write is suspended closes ambiguous channel", func(t *testing.T) {
+		cfg, log := fakeConfig(t, "normal")
+		sink := recordingSink()
+		var markOnce sync.Once
+		markSeen := make(chan struct{})
+		sink.beforeEvent = func(_ context.Context, ev domain.NewStreamEvent) {
+			if ev.SecretToolCallID == "tc-late" {
+				markOnce.Do(func() { close(markSeen) })
+			}
+		}
+		session := startSession(t, New(cfg), domain.LaunchSpec{}, sink).(*Session)
+		send(t, session, t.Context(), "late-dup-turn", "secret-late-pending")
+
+		lateDlg := receive(t, sink.dialogs)
+		_ = receive(t, sink.dialogs) // neighborDlg
+
+		dir := t.TempDir()
+		markFile := filepath.Join(dir, "mark")
+		dupFile := filepath.Join(dir, "dup")
+		if _, err := session.tr.Load().Notify(t.Context(), "test/late-secret-dup", map[string]string{
+			"markFile": markFile,
+			"dupFile":  dupFile,
+		}, nil); err != nil {
+			t.Fatal(err)
+		}
+
+		writeHeld := make(chan struct{})
+		releaseWrite := make(chan struct{})
+		notifyDone := make(chan struct{})
+		go func() {
+			defer close(notifyDone)
+			_, _ = session.tr.Load().Notify(t.Context(), "test/noop", nil, func() error {
+				close(writeHeld)
+				<-releaseWrite
+				return errors.New("abort test hold")
+			})
+		}()
+		<-writeHeld
+		defer func() {
+			select {
+			case <-releaseWrite:
+			default:
+				close(releaseWrite)
+			}
+			<-notifyDone
+		}()
+
+		if err := os.WriteFile(markFile, []byte("1"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case <-markSeen:
+		case <-time.After(5 * time.Second):
+			t.Fatal("timed out waiting for late secret mark")
+		}
+
+		// User answer must be rejected while the dialog is locally cancelled and awaiting refusal write.
+		if late := session.RespondDialog(t.Context(), lateDlg.RequestID, []byte(`{"decision":"approved"}`), domain.DeliveryGuard{}); late.State != domain.DeliveryStateNotSent || !errors.Is(late.Err, domain.ErrNotFound) {
+			t.Fatalf("RespondDialog on locally cancelled dialog = %+v, want NotSent/ErrNotFound", late)
+		}
+
+		// Send a second native request with the same RPC ID while refusal write is still suspended.
+		if err := os.WriteFile(dupFile, []byte("1"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		exitErr := receive(t, sink.exits)
+		if !errors.Is(exitErr, errAmbiguousServerRequestID) {
+			t.Fatalf("process exit err = %v, want %v", exitErr, errAmbiguousServerRequestID)
+		}
+		close(releaseWrite)
+		<-notifyDone
+
+		if len(sink.dialogs) != 0 {
+			t.Fatalf("duplicate active RPC ID opened a second dialog: %d", len(sink.dialogs))
+		}
+		if responses := responseFramesByID(t, log); len(responses[`"late-perm-1"`]) != 0 {
+			t.Fatalf("unexpected wire response written for ambiguous RPC ID: %v", responses)
+		}
+	})
+
+	t.Run("reusing same RPC ID after full refusal write succeeds", func(t *testing.T) {
+		cfg, log := fakeConfig(t, "normal")
+		sink := recordingSink()
+		session := startSession(t, New(cfg), domain.LaunchSpec{}, sink).(*Session)
+		send(t, session, t.Context(), "late-reuse-turn", "secret-late-pending")
+
+		lateDlg := receive(t, sink.dialogs)
+		neighborDlg := receive(t, sink.dialogs)
+		if _, err := session.tr.Load().Notify(t.Context(), "test/late-secret-reuse", nil, nil); err != nil {
+			t.Fatal(err)
+		}
+
+		if canceledID := receive(t, sink.canceled); canceledID != lateDlg.RequestID {
+			t.Fatalf("canceled dialog = %q, want %q", canceledID, lateDlg.RequestID)
+		}
+		reusedDlg := receive(t, sink.dialogs)
+		if reusedDlg.RequestID == lateDlg.RequestID {
+			t.Fatalf("reused RPC ID collided on RequestID %q", reusedDlg.RequestID)
+		}
+		if out := session.RespondDialog(t.Context(), reusedDlg.RequestID, []byte(`{"decision":"approved"}`), domain.DeliveryGuard{}); out.State != domain.DeliveryStateDelivered || out.Err != nil {
+			t.Fatalf("reused RespondDialog = %+v", out)
+		}
+		if out := session.RespondDialog(t.Context(), neighborDlg.RequestID, []byte(`{"decision":"denied"}`), domain.DeliveryGuard{}); out.State != domain.DeliveryStateDelivered || out.Err != nil {
+			t.Fatalf("neighbor RespondDialog = %+v", out)
+		}
+
+		if end, _ := terminal(t, sink, "late-reuse-turn"); end.Status != domain.TurnStatusCompleted {
+			t.Fatalf("unexpected terminal: %+v", end)
+		}
+		got := responseFramesByID(t, log)
+		want := map[string][]string{
+			`"late-perm-1"`: {
+				`{"outcome":{"outcome":"cancelled"}}`,
+				`{"outcome":{"outcome":"selected","optionId":"option-A"}}`,
+			},
+			`"neighbor-perm-1"`: {`{"outcome":{"outcome":"selected","optionId":"option-B"}}`},
+		}
+		if !reflect.DeepEqual(got, want) {
+			t.Fatalf("native RPC responses = %v, want %v", got, want)
+		}
+	})
+}
+
 func responseFramesByID(t *testing.T, log string) map[string][]string {
 	t.Helper()
 	responses := make(map[string][]string)

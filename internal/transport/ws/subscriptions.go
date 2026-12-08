@@ -463,6 +463,12 @@ func (c *client) launchSessionSub(subCtx context.Context, entry *activeSessionSu
 		init := sub.Initial()
 		nodeEpoch := init.NodeEpoch
 		switch {
+		case init.ResyncReason != "":
+			raw, encErr := encodeSessionResync(entry.subID, entry.clientNodeID, entry.sessionID, init.ResyncReason)
+			if encErr == nil {
+				c.enqueueSubscription(subCtx, raw, hint)
+			}
+			return
 		case streamed:
 			// The completed pages already initialized this subscription.
 		case init.Snapshot != nil:
@@ -473,12 +479,6 @@ func (c *client) launchSessionSub(subCtx context.Context, entry *activeSessionSu
 			if encErr != nil || !c.enqueueSubscription(subCtx, raw, hint) {
 				return
 			}
-		case init.ResyncReason != "":
-			raw, encErr := encodeSessionResync(entry.subID, entry.clientNodeID, entry.sessionID, init.ResyncReason)
-			if encErr == nil {
-				c.enqueueSubscription(subCtx, raw, hint)
-			}
-			return
 		default:
 			// A batch with no new events still acknowledges successful catch-up.
 			raw, encErr := encodeSessionEvents(entry.subID, entry.clientNodeID, entry.sessionID, nodeEpoch, init.Events)

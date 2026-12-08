@@ -73,6 +73,7 @@
     app.session,
     app.readingState,
   );
+  let dialogsRegionEl = $state<HTMLDivElement | null>(null);
   let composerRegionEl = $state<HTMLDivElement | null>(null);
   let composerTextareaEl = $state<HTMLTextAreaElement | null>(null);
   let composerGliding = $state(false);
@@ -609,6 +610,44 @@
     );
   }
 
+  function handlePermissionDecisionSubmitted(target: {
+    nodeId: string;
+    sessionId: string;
+  }): void {
+    const expectedGeneration = app.session.openGeneration;
+    void tick().then(() => {
+      if (
+        app.session.activeNodeId !== target.nodeId ||
+        app.session.activeSessionId !== target.sessionId ||
+        app.session.openGeneration !== expectedGeneration ||
+        app.session.subscriptionError === "not_found"
+      ) {
+        return;
+      }
+      if (hasOpenModal() || (layout.isOverlay && layout.overlayPanel !== null)) {
+        return;
+      }
+      if (isUsableFocusTarget(document.activeElement)) {
+        return;
+      }
+      if (dialogsRegionEl?.querySelector('[data-testid="permission-dock"]')) {
+        return;
+      }
+      const gateBar =
+        dialogsRegionEl?.querySelector<HTMLElement>(
+          '[data-testid="permission-gate-bar"]',
+        ) ?? null;
+      if (gateBar && isFocusableElement(gateBar)) {
+        gateBar.scrollIntoView?.({ block: "nearest" });
+        restoreFocusWithoutTooltip(gateBar);
+        return;
+      }
+      if (isFocusableElement(composerTextareaEl)) {
+        restoreFocusWithoutTooltip(composerTextareaEl);
+      }
+    });
+  }
+
   function handleFirstSendCompleted(
     target: { nodeId: string; sessionId: string },
     shouldNavigate: boolean,
@@ -819,6 +858,7 @@
 
     {#if isSessionRoute && app.session.activeNodeId && app.session.session && hasDialogSurface}
       <div
+        bind:this={dialogsRegionEl}
         data-testid="dialogs-region"
         data-dialogs-scroll-region
         class="dialogs-region shrink-0 overflow-y-auto overscroll-contain {hasVisiblePermission
@@ -839,6 +879,7 @@
           resyncing={app.session.resyncing}
           clarificationTarget={dialogClarificationTarget}
           isPhone={layout.isPhone}
+          onPermissionDecisionSubmitted={handlePermissionDecisionSubmitted}
           onReconcileSession={() => {
             if (app.session.activeNodeId && app.session.activeSessionId) {
               app.session.resubscribe(true);

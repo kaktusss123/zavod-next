@@ -217,6 +217,62 @@ describe("permissionDialogs invariants", () => {
     expect(damagedSpec.options).toEqual([]);
     expect(damagedSpec.canUseRawJson).toBe(false);
 
+    // Conflicting decision/branch keywords and null const match Store grammar and stay blocked
+    const conflictingSchemas: Record<string, unknown>[] = [
+      {
+        type: "object",
+        required: ["decision"],
+        properties: {
+          decision: {
+            enum: ["decline"],
+            anyOf: [{ const: "accept", "x-zavod-option": { kind: "allow_once" } }],
+          },
+        },
+        "x-zavod-permission": { command: "git status" },
+      },
+      {
+        type: "object",
+        required: ["decision"],
+        properties: {
+          decision: {
+            anyOf: [
+              {
+                const: "accept",
+                oneOf: [{ const: "decline" }],
+                "x-zavod-option": { kind: "allow_once" },
+              },
+            ],
+          },
+        },
+        "x-zavod-permission": { command: "git status" },
+      },
+      makeVerifiedSchema([{ const: null, "x-zavod-option": { kind: "allow_once" } }]),
+      {
+        type: "object",
+        required: ["decision", "reason"],
+        properties: {
+          decision: {
+            anyOf: [{ const: "accept", "x-zavod-option": { kind: "allow_once" } }],
+          },
+          reason: { type: "string" },
+        },
+        "x-zavod-permission": { command: "git status" },
+      },
+    ];
+    for (const badSchema of conflictingSchemas) {
+      expect(parsePermissionSchema(badSchema)).toBeNull();
+      const spec = inspectPermissionDialog(
+        makeDialog({
+          kind: "confirm",
+          schemaJson: badSchema,
+          payloadJson: { availableDecisions: ["accept"] },
+        }),
+      );
+      expect(spec.mode).toBe("blocked");
+      expect(spec.options).toEqual([]);
+      expect(spec.canUseRawJson).toBe(false);
+    }
+
     // Old node without PermissionSchema keeps exact options, all requiring confirmation
     const legacyNode = makeDialog({
       kind: "confirm",
@@ -497,7 +553,8 @@ describe("permissionDialogs invariants", () => {
     expect(sameLabels.options[0].label).toContain("opt-a");
     expect(sameLabels.options[1].label).toContain("opt-b");
 
-    // Secret dialog (even nested) is blocked with null fingerprint and no raw JSON bypass
+    // Secret dialog (even nested) is blocked with null fingerprint and no raw JSON bypass;
+    // string markers like "false" or "true" are not boolean secret flags.
     const secretDialog = makeDialog({
       schemaJson: makeVerifiedSchema([{ const: "accept", "x-zavod-option": { kind: "allow_once" } }]),
       payloadJson: { toolCall: { nested: { isSecret: true, token: "s3cr3t" } }, availableDecisions: ["accept"] },
@@ -508,6 +565,18 @@ describe("permissionDialogs invariants", () => {
     expect(secretSpec.fingerprint).toBeNull();
     expect(secretSpec.canUseRawJson).toBe(false);
     expect(secretSpec.options).toEqual([]);
+
+    const stringMarkerDialog = makeDialog({
+      schemaJson: makeVerifiedSchema([{ const: "accept", "x-zavod-option": { kind: "allow_once" } }]),
+      payloadJson: {
+        toolCall: { nested: { isSecret: "false", is_secret: "true" } },
+        availableDecisions: ["accept"],
+      },
+    });
+    const stringMarkerSpec = inspectPermissionDialog(stringMarkerDialog);
+    expect(stringMarkerSpec.mode).toBe("verified_confirm");
+    expect(stringMarkerSpec.secretBlocked).toBe(false);
+    expect(stringMarkerSpec.options).toHaveLength(1);
   });
 
   it("projects opaque remaining action details, deduplicates equal rawInput/args, preserves __proto__, and keeps confirmation rules", () => {

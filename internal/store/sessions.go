@@ -467,6 +467,9 @@ func (s *Store) DeleteSession(ctx context.Context, sessionID string) (domain.Del
 		}
 		return nil
 	})
+	if err == nil {
+		s.clearSessionVolatileSecrets(sessionID)
+	}
 	return res, err
 }
 

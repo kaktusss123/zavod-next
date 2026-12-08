@@ -442,17 +442,41 @@ func TestSecretToolCallsBackfillRunsOnce(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// First open runs the one-time Goose backfill.
+	// First open runs the one-time Goose backfill (v9) and threshold migration (v10).
 	s1, err := Open(ctx, path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	var count int
-	if err := s1.readers.QueryRowContext(ctx, `SELECT COUNT(*) FROM secret_tool_calls WHERE session_id = 'sess-once'`).Scan(&count); err != nil {
+	var (
+		count             int
+		invalidateThrough int64
+		nodeLastSeq       int64
+	)
+	if err := s1.readers.QueryRowContext(ctx, `SELECT last_seq FROM node_meta WHERE id = 1`).Scan(&nodeLastSeq); err != nil {
+		t.Fatal(err)
+	}
+	if err := s1.readers.QueryRowContext(ctx, `SELECT COUNT(*), COALESCE(MAX(invalidate_through_seq), 0) FROM secret_tool_calls WHERE session_id = 'sess-once'`).Scan(&count, &invalidateThrough); err != nil {
 		t.Fatal(err)
 	}
 	if count != 1 {
 		t.Fatalf("first open secret_tool_calls count = %d, want 1", count)
+	}
+	if invalidateThrough != nodeLastSeq || nodeLastSeq == 0 {
+		t.Fatalf("migrated invalidate_through_seq = %d, want current node_meta.last_seq (%d)", invalidateThrough, nodeLastSeq)
+	}
+	// Migrated cursor at historical boundary conservatively forces baseline; next real event yields a replayable cursor.
+	if _, hasMore, err := s1.ReadEventsAfter(ctx, "sess-once", nodeLastSeq, 100); err != nil || !hasMore {
+		t.Fatalf("ReadEventsAfter at migrated boundary = (hasMore=%v, err=%v), want (true, nil)", hasMore, err)
+	}
+	msgRaw, _ := json.Marshal(domain.MessageEventPayload{Kind: domain.StreamEventKindMessage, Role: "assistant", Text: "after-migration"})
+	afterEvs, err := s1.AppendEvents(ctx, "sess-once", []domain.NewStreamEvent{{
+		StreamID: "root", TurnID: "t-after", Kind: domain.StreamEventKindMessage, PayloadJSON: msgRaw,
+	}})
+	if err != nil || len(afterEvs) != 1 {
+		t.Fatalf("AppendEvents after migration = (%d, %v), want 1 event", len(afterEvs), err)
+	}
+	if evs, hasMore, err := s1.ReadEventsAfter(ctx, "sess-once", afterEvs[0].Seq, 100); err != nil || hasMore || len(evs) != 0 {
+		t.Fatalf("ReadEventsAfter with post-migration cursor = (%d, hasMore=%v, err=%v), want (0, false, nil)", len(evs), hasMore, err)
 	}
 	// Clear table manually to prove a subsequent Open does not re-scan stream_events/dialogs.
 	if _, err := s1.writer.ExecContext(ctx, `DELETE FROM secret_tool_calls`); err != nil {
@@ -472,5 +496,246 @@ func TestSecretToolCallsBackfillRunsOnce(t *testing.T) {
 	}
 	if count != 0 {
 		t.Fatalf("second open unexpectedly re-ran backfill: count = %d, want 0", count)
+	}
+}
+
+func TestSecretToolCallVolatileBarrierAndCursorForcedBaseline(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "volatile-secret.sqlite")
+	const (
+		sessionID = "sess-volatile"
+		sentinel  = "SYNTHETIC_VOLATILE_SECRET_112233"
+	)
+
+	s, err := Open(ctx, path, WithNodeID("node-1"), WithNodeEpoch("epoch-1"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.CreateSession(ctx, domain.CreateSessionCmd{
+		SessionID: sessionID, Title: "Volatile Barrier", Harness: "agy",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	permSchema := func(turnID, toolCallID string) json.RawMessage {
+		raw, _, err := domain.BuildPermissionDialog(
+			domain.PermissionMetadata{TurnID: turnID, ToolCallID: toolCallID, AnswerMode: domain.DialogAckModeWrittenToStdin},
+			[]domain.PermissionDecisionOption{
+				{Const: "approved", Option: domain.PermissionOptionMetadata{Kind: domain.PermissionOptionKindAllowOnce}},
+				{Const: "cancel", Option: domain.PermissionOptionMetadata{Kind: domain.PermissionOptionKindCancel}},
+			},
+		)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return raw
+	}
+	toolRaw, err := json.Marshal(domain.ToolCallEventPayload{
+		Kind:         domain.StreamEventKindToolCall,
+		ToolCallID:   "tc-late",
+		Name:         "run_command",
+		Category:     domain.ToolCallCategoryBash,
+		Status:       domain.ToolCallStatusRunning,
+		Summary:      "Run " + sentinel,
+		RawArguments: `{"cmd":"` + sentinel + `"}`,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.AppendEvents(ctx, sessionID, []domain.NewStreamEvent{{
+		StreamID: "root", TurnID: "t1", Kind: domain.StreamEventKindToolCall, PayloadJSON: toolRaw,
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	openEv, err := s.OpenDialog(ctx, domain.Dialog{
+		RequestID:   "dlg-late",
+		SessionID:   sessionID,
+		Kind:        "confirm",
+		SchemaJSON:  permSchema("t1", "tc-late"),
+		PayloadJSON: json.RawMessage(`{"title":"Pending ` + sentinel + `","availableDecisions":["approved","cancel"]}`),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.OpenDialog(ctx, domain.Dialog{
+		RequestID:   "dlg-neighbor",
+		SessionID:   sessionID,
+		Kind:        "confirm",
+		SchemaJSON:  permSchema("t1", "tc-neighbor"),
+		PayloadJSON: json.RawMessage(`{"title":"Neighbor command","availableDecisions":["approved","cancel"]}`),
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Inject a persistent SQLite failure on secret_tool_calls insert so the
+	// entire AppendEvents transaction rolls back.
+	if _, err := s.writer.ExecContext(ctx, `
+		CREATE TRIGGER fail_secret_insert
+		BEFORE INSERT ON secret_tool_calls
+		BEGIN
+			SELECT RAISE(ABORT, 'injected secret_tool_calls failure');
+		END;
+	`); err != nil {
+		t.Fatal(err)
+	}
+
+	safeRaw, _ := json.Marshal(domain.ToolCallEventPayload{
+		Kind: domain.StreamEventKindToolCall, ToolCallID: "tc-late", Name: "tool", Category: domain.ToolCallCategoryOther, Status: domain.ToolCallStatusFailed,
+	})
+	if _, err := s.AppendEvents(ctx, sessionID, []domain.NewStreamEvent{{
+		StreamID: "root", TurnID: "t1", Kind: domain.StreamEventKindToolCall, PayloadJSON: safeRaw, SecretToolCallID: "tc-late",
+	}}); err == nil {
+		t.Fatal("expected injected AppendEvents failure")
+	}
+
+	// Verify DB rolled back (no secret_tool_calls row persisted).
+	var persisted int
+	if err := s.readers.QueryRowContext(ctx, `SELECT COUNT(*) FROM secret_tool_calls WHERE session_id = ?`, sessionID).Scan(&persisted); err != nil {
+		t.Fatal(err)
+	}
+	if persisted != 0 {
+		t.Fatalf("persisted secret_tool_calls = %d, want 0 after rollback", persisted)
+	}
+
+	// Process-local barrier must protect all store paths while this Store is alive:
+	// 1. BeginDialogAnswer rejects tc-late before receipt; neighbor still works.
+	if _, err := s.BeginDialogAnswer(ctx, domain.BeginDialogAnswerReq{
+		CommandID: "cmd-late", BodyHash: "h-late", SessionID: sessionID, RequestID: "dlg-late",
+		AnswerJSON: json.RawMessage(`{"decision":"approved"}`),
+	}); !errors.Is(err, domain.ErrForbidden) {
+		t.Fatalf("BeginDialogAnswer(dlg-late) = %v, want ErrForbidden", err)
+	}
+	if _, err := s.BeginDialogAnswer(ctx, domain.BeginDialogAnswerReq{
+		CommandID: "cmd-neighbor", BodyHash: "h-neighbor", SessionID: sessionID, RequestID: "dlg-neighbor",
+		AnswerJSON: json.RawMessage(`{"decision":"approved"}`),
+	}); err != nil {
+		t.Fatalf("BeginDialogAnswer(dlg-neighbor) = %v, want nil", err)
+	}
+
+	// 2. CancelDialog emits redacted payload instead of republishing sentinel.
+	cancelEv, err := s.CancelDialog(ctx, "dlg-late")
+	if err != nil || strings.Contains(string(cancelEv.PayloadJSON), sentinel) || !strings.Contains(string(cancelEv.PayloadJSON), `"isSecret":true`) {
+		t.Fatalf("CancelDialog leaked or failed: ev=%s err=%v", cancelEv.PayloadJSON, err)
+	}
+
+	// 3. Snapshot, cursor ReadEventsAfter, and cursor ReadSessionHistory redact and force baseline.
+	snap, err := s.ReadSessionSnapshot(ctx, sessionID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, ev := range snap.Events {
+		if strings.Contains(string(ev.PayloadJSON), sentinel) {
+			t.Fatalf("sentinel leaked in snapshot event seq=%d: %s", ev.Seq, ev.PayloadJSON)
+		}
+	}
+	if _, hasMore, err := s.ReadEventsAfter(ctx, sessionID, openEv.Seq, 100); err != nil || !hasMore {
+		t.Fatalf("ReadEventsAfter with volatile secret = (hasMore=%v, err=%v), want (true, nil)", hasMore, err)
+	}
+	var gotBaseSeq int64 = -1
+	if err := s.ReadSessionHistory(ctx, sessionID, "epoch-1", openEv.Seq, func(page domain.SessionHistoryPage) error {
+		if gotBaseSeq == -1 {
+			gotBaseSeq = page.BaseSeq
+		}
+		for _, ev := range page.Events {
+			if strings.Contains(string(ev.PayloadJSON), sentinel) {
+				t.Fatalf("sentinel leaked in history page: %s", ev.PayloadJSON)
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if gotBaseSeq != 0 {
+		t.Fatalf("ReadSessionHistory BaseSeq = %d, want 0 (forced baseline)", gotBaseSeq)
+	}
+
+	// Restart (reopen) must not fabricate durability when DB never recorded the row.
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	reopened, err := Open(ctx, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = reopened.Close() }()
+	if err := reopened.readers.QueryRowContext(ctx, `SELECT COUNT(*) FROM secret_tool_calls WHERE session_id = ?`, sessionID).Scan(&persisted); err != nil {
+		t.Fatal(err)
+	}
+	if persisted != 0 {
+		t.Fatalf("persisted secret_tool_calls after reopen = %d, want 0", persisted)
+	}
+
+	// Drop trigger, commit the secret mark, and confirm old cursor forces baseline while fresh cursor replays normally.
+	if _, err := reopened.writer.ExecContext(ctx, `DROP TRIGGER fail_secret_insert`); err != nil {
+		t.Fatal(err)
+	}
+	committed, err := reopened.AppendEvents(ctx, sessionID, []domain.NewStreamEvent{{
+		StreamID: "root", TurnID: "t1", Kind: domain.StreamEventKindToolCall, PayloadJSON: safeRaw, SecretToolCallID: "tc-late",
+	}})
+	if err != nil || len(committed) != 1 {
+		t.Fatalf("AppendEvents(first secret) = (%d, %v), want 1 event", len(committed), err)
+	}
+	freshSeq := committed[0].Seq
+
+	if _, hasMore, err := reopened.ReadEventsAfter(ctx, sessionID, openEv.Seq, 100); err != nil || !hasMore {
+		t.Fatalf("ReadEventsAfter(old cursor) = (hasMore=%v, err=%v), want (true, nil)", hasMore, err)
+	}
+	// Fresh cursor at the safe committed event is immediately replayable.
+	if evs, hasMore, err := reopened.ReadEventsAfter(ctx, sessionID, freshSeq, 100); err != nil || hasMore || len(evs) != 0 {
+		t.Fatalf("ReadEventsAfter(fresh cursor) = (%d, hasMore=%v, err=%v), want (0, false, nil)", len(evs), hasMore, err)
+	}
+	gotBaseSeq = -1
+	if err := reopened.ReadSessionHistory(ctx, sessionID, "epoch-1", openEv.Seq, func(page domain.SessionHistoryPage) error {
+		if gotBaseSeq == -1 {
+			gotBaseSeq = page.BaseSeq
+		}
+		for _, ev := range page.Events {
+			if strings.Contains(string(ev.PayloadJSON), sentinel) {
+				t.Fatalf("sentinel leaked in committed history page: %s", ev.PayloadJSON)
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if gotBaseSeq != 0 {
+		t.Fatalf("committed ReadSessionHistory(old cursor) BaseSeq = %d, want 0", gotBaseSeq)
+	}
+	gotBaseSeq = -1
+	if err := reopened.ReadSessionHistory(ctx, sessionID, "epoch-1", freshSeq, func(page domain.SessionHistoryPage) error {
+		if gotBaseSeq == -1 {
+			gotBaseSeq = page.BaseSeq
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if gotBaseSeq != freshSeq {
+		t.Fatalf("committed ReadSessionHistory(fresh cursor) BaseSeq = %d, want %d", gotBaseSeq, freshSeq)
+	}
+
+	// Repeated secret mark for the same key preserves the original threshold (INSERT OR IGNORE).
+	if _, err := reopened.AppendEvents(ctx, sessionID, []domain.NewStreamEvent{{
+		StreamID: "root", TurnID: "t1", Kind: domain.StreamEventKindToolCall, PayloadJSON: safeRaw, SecretToolCallID: "tc-late",
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	if evs, hasMore, err := reopened.ReadEventsAfter(ctx, sessionID, freshSeq, 100); err != nil || hasMore || len(evs) != 1 {
+		t.Fatalf("ReadEventsAfter after repeat secret mark = (%d, hasMore=%v, err=%v), want (1, false, nil)", len(evs), hasMore, err)
+	}
+
+	// Failed SQLite lookup for SecretMarkExistingOnly must not record an unverified address
+	// in volatileSecrets, while normal active marks still keep the volatile barrier.
+	cancelledCtx, cancel := context.WithCancel(ctx)
+	cancel()
+	if _, err := reopened.AppendEvents(cancelledCtx, sessionID, []domain.NewStreamEvent{{
+		StreamID: "root", TurnID: "t-unverified", Kind: domain.StreamEventKindToolCall,
+		SecretToolCallID: "tc-unverified", SecretMarkExistingOnly: true,
+	}}); err == nil {
+		t.Fatal("expected cancelled SecretMarkExistingOnly AppendEvents to fail")
+	}
+	if reopened.hasVolatileSecretToolCall(sessionID, rootStreamID(sessionID), "t-unverified", "tc-unverified") {
+		t.Fatal("failed SQLite lookup unexpectedly recorded unverified address in volatileSecrets")
 	}
 }

@@ -199,7 +199,10 @@ func (s *Store) AppendEvents(
 	}
 
 	out := make([]domain.StreamEvent, 0, len(events))
-	err := s.withWriterTx(ctx, func(q *db.Queries) error {
+	var provenVolatile []domain.NewStreamEvent
+	err := s.withWriterTxSQL(ctx, func(tx *sql.Tx, q *db.Queries) error {
+		out = out[:0]
+		provenVolatile = provenVolatile[:0]
 		if _, err := q.GetSessionActiveLaunch(ctx, sessionID); err != nil {
 			return mapSQLiteErr(err, "append events session lookup")
 		}
@@ -207,6 +210,23 @@ func (s *Store) AppendEvents(
 		now := s.now()
 		for _, ne := range events {
 			resolvedStream := resolveStreamID(sessionID, ne.StreamID)
+			createdAt := ne.CreatedAt
+			if createdAt.IsZero() {
+				createdAt = now
+			}
+			if ne.SecretMarkExistingOnly {
+				ev, proven, err := s.applyExistingSecretMarkTx(ctx, tx, q, sessionID, resolvedStream, ne, createdAt)
+				if proven {
+					provenVolatile = append(provenVolatile, ne)
+				}
+				if err != nil {
+					return err
+				}
+				if ev != nil {
+					out = append(out, *ev)
+				}
+				continue
+			}
 			skip, err := prepareTurnEventForAppendTx(ctx, q, sessionID, resolvedStream, ne)
 			if err != nil {
 				return err
@@ -214,20 +234,17 @@ func (s *Store) AppendEvents(
 			if skip {
 				continue
 			}
-			createdAt := ne.CreatedAt
-			if createdAt.IsZero() {
-				createdAt = now
-			}
 			ev, err := s.appendEventTx(ctx, q, sessionID, resolvedStream, ne.TurnID, ne.Kind, ne.PayloadJSON, createdAt)
 			if err != nil {
 				return err
 			}
 			if strings.TrimSpace(ne.SecretToolCallID) != "" && strings.TrimSpace(ne.TurnID) != "" {
 				if err := q.InsertSecretToolCall(ctx, db.InsertSecretToolCallParams{
-					SessionID:  sessionID,
-					StreamID:   resolvedStream,
-					TurnID:     ne.TurnID,
-					ToolCallID: ne.SecretToolCallID,
+					SessionID:            sessionID,
+					StreamID:             resolvedStream,
+					TurnID:               ne.TurnID,
+					ToolCallID:           ne.SecretToolCallID,
+					InvalidateThroughSeq: max(ev.Seq-1, 0),
 				}); err != nil {
 					return mapSQLiteErr(err, "insert secret tool call")
 				}
@@ -251,8 +268,19 @@ func (s *Store) AppendEvents(
 		}), "touch session updated_at")
 	})
 	if err != nil {
+		if !errors.Is(err, domain.ErrNotFound) {
+			toRecord := make([]domain.NewStreamEvent, 0, len(events))
+			for _, ne := range events {
+				if !ne.SecretMarkExistingOnly {
+					toRecord = append(toRecord, ne)
+				}
+			}
+			toRecord = append(toRecord, provenVolatile...)
+			s.recordVolatileSecretToolCalls(sessionID, toRecord)
+		}
 		return nil, err
 	}
+	s.clearVolatileSecretToolCalls(sessionID, events)
 	return out, nil
 }
 
@@ -283,7 +311,7 @@ func (s *Store) ReadSessionSnapshot(ctx context.Context, sessionID string) (doma
 			streams = append(streams, st)
 		}
 
-		secrets, err := loadSecretToolCallsTx(ctx, q, sessionID)
+		secrets, err := s.loadSecretToolCallsTx(ctx, q, sessionID)
 		if err != nil {
 			return err
 		}
@@ -294,7 +322,7 @@ func (s *Store) ReadSessionSnapshot(ctx context.Context, sessionID string) (doma
 		}
 		events := make([]domain.StreamEvent, 0, len(eventRows))
 		for _, r := range eventRows {
-			ev, err := streamEventFromRow(r, secrets)
+			ev, err := streamEventFromRow(r, secrets.keys)
 			if err != nil {
 				return err
 			}
@@ -320,7 +348,7 @@ func (s *Store) ReadSessionSnapshot(ctx context.Context, sessionID string) (doma
 		}
 		dialogs := make([]domain.Dialog, 0, len(dialogRows))
 		for _, r := range dialogRows {
-			dlg, err := dialogFromRow(r, secrets)
+			dlg, err := dialogFromRow(r, secrets.keys)
 			if err != nil {
 				return err
 			}
@@ -378,9 +406,19 @@ func (s *Store) ReadEventsAfter(
 			return mapSQLiteErr(err, "read events after session lookup")
 		}
 
+		secrets, err := s.loadSecretToolCallsTx(ctx, q, sessionID)
+		if err != nil {
+			return err
+		}
+		if limit > 0 && secrets.requiresBaseline(afterSeq) {
+			// A secret mark may have retroactively redacted events at or before
+			// afterSeq, so bounded cursor replay must force an authoritative snapshot.
+			hasMore = true
+			return nil
+		}
+
 		var (
 			rows []db.StreamEvent
-			err  error
 		)
 		if limit > 0 {
 			rows, err = q.ListStreamEventsAfterLimit(ctx, db.ListStreamEventsAfterLimitParams{
@@ -403,14 +441,9 @@ func (s *Store) ReadEventsAfter(
 			rows = rows[:limit]
 		}
 
-		secrets, err := loadSecretToolCallsTx(ctx, q, sessionID)
-		if err != nil {
-			return err
-		}
-
 		events = make([]domain.StreamEvent, 0, len(rows))
 		for _, r := range rows {
-			ev, err := streamEventFromRow(r, secrets)
+			ev, err := streamEventFromRow(r, secrets.keys)
 			if err != nil {
 				return err
 			}
@@ -504,18 +537,7 @@ func redactStreamEventPayloadIfSecret(
 			!domain.HasSecretMarkerJSON([]byte(payload.Output)) {
 			return raw, nil
 		}
-		redacted, err := json.Marshal(domain.ToolCallEventPayload{
-			Kind:          payload.Kind,
-			ToolCallID:    payload.ToolCallID,
-			Name:          "tool",
-			Category:      payload.Category,
-			Status:        payload.Status,
-			ChildStreamID: payload.ChildStreamID,
-		})
-		if err != nil {
-			return nil, fmt.Errorf("marshal redacted tool_call event: %w", err)
-		}
-		return redacted, nil
+		return marshalRedactedToolCallPayload(payload)
 	default:
 		return raw, nil
 	}

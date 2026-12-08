@@ -45,6 +45,10 @@
     clarificationTarget?: ClarificationTarget;
     isPhone?: boolean;
     onReconcileSession?: () => void;
+    onPermissionDecisionSubmitted?: (target: {
+      nodeId: string;
+      sessionId: string;
+    }) => void;
   }
 
   let {
@@ -60,6 +64,7 @@
     clarificationTarget = { kind: "send" },
     isPhone = false,
     onReconcileSession,
+    onPermissionDecisionSubmitted,
   }: Props = $props();
 
   let noticesEl = $state<HTMLElement | null>(null);
@@ -202,6 +207,7 @@
   canWrite={nodeOnline}
   {writeDisabledReason}
   {isPhone}
+  onDecisionSubmitted={onPermissionDecisionSubmitted}
 />
 
 <QuestionDock

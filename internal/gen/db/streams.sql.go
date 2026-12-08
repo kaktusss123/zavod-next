@@ -245,17 +245,18 @@ func (q *Queries) HasSessionOrQueueEventsAfter(ctx context.Context, arg HasSessi
 
 const insertSecretToolCall = `-- name: InsertSecretToolCall :exec
 INSERT OR IGNORE INTO secret_tool_calls (
-    session_id, stream_id, turn_id, tool_call_id
+    session_id, stream_id, turn_id, tool_call_id, invalidate_through_seq
 ) VALUES (
-    ?, ?, ?, ?
+    ?, ?, ?, ?, ?
 )
 `
 
 type InsertSecretToolCallParams struct {
-	SessionID  string
-	StreamID   string
-	TurnID     string
-	ToolCallID string
+	SessionID            string
+	StreamID             string
+	TurnID               string
+	ToolCallID           string
+	InvalidateThroughSeq int64
 }
 
 func (q *Queries) InsertSecretToolCall(ctx context.Context, arg InsertSecretToolCallParams) error {
@@ -264,6 +265,7 @@ func (q *Queries) InsertSecretToolCall(ctx context.Context, arg InsertSecretTool
 		arg.StreamID,
 		arg.TurnID,
 		arg.ToolCallID,
+		arg.InvalidateThroughSeq,
 	)
 	return err
 }
@@ -374,15 +376,16 @@ func (q *Queries) InterruptSubagentStream(ctx context.Context, arg InterruptSuba
 }
 
 const listSecretToolCallsBySession = `-- name: ListSecretToolCallsBySession :many
-SELECT stream_id, turn_id, tool_call_id
+SELECT stream_id, turn_id, tool_call_id, invalidate_through_seq
 FROM secret_tool_calls
 WHERE session_id = ?
 `
 
 type ListSecretToolCallsBySessionRow struct {
-	StreamID   string
-	TurnID     string
-	ToolCallID string
+	StreamID             string
+	TurnID               string
+	ToolCallID           string
+	InvalidateThroughSeq int64
 }
 
 func (q *Queries) ListSecretToolCallsBySession(ctx context.Context, sessionID string) ([]ListSecretToolCallsBySessionRow, error) {
@@ -394,7 +397,12 @@ func (q *Queries) ListSecretToolCallsBySession(ctx context.Context, sessionID st
 	items := []ListSecretToolCallsBySessionRow{}
 	for rows.Next() {
 		var i ListSecretToolCallsBySessionRow
-		if err := rows.Scan(&i.StreamID, &i.TurnID, &i.ToolCallID); err != nil {
+		if err := rows.Scan(
+			&i.StreamID,
+			&i.TurnID,
+			&i.ToolCallID,
+			&i.InvalidateThroughSeq,
+		); err != nil {
 			return nil, err
 		}
 		items = append(items, i)

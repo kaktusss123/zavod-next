@@ -37,6 +37,7 @@
     canWrite: boolean;
     writeDisabledReason: string | null;
     isPhone?: boolean;
+    onDecisionSubmitted?: (target: { nodeId: string; sessionId: string }) => void;
   }
 
   let {
@@ -48,6 +49,7 @@
     canWrite,
     writeDisabledReason,
     isPhone = false,
+    onDecisionSubmitted,
   }: Props = $props();
 
   let dockEl = $state<HTMLElement | null>(null);
@@ -275,16 +277,19 @@
       ) {
         return;
       }
-      let targetBtn: HTMLElement | null = null;
+      let target: HTMLElement | null = null;
       for (const item of dockEl.querySelectorAll<HTMLElement>('[data-testid="permission-gate-item"]')) {
         if (item.dataset.dialogId === returnTarget.requestId) {
-          targetBtn = item.querySelector<HTMLElement>('[data-testid="permission-open-btn"]');
+          target = item.querySelector<HTMLElement>('[data-testid="permission-open-btn"]');
           break;
         }
       }
-      if (!targetBtn || !targetBtn.isConnected) return;
-      targetBtn.scrollIntoView?.({ block: "nearest" });
-      restoreFocusWithoutTooltip(targetBtn);
+      if (!target || !target.isConnected) {
+        target = dockEl.querySelector<HTMLElement>('[data-testid="permission-gate-bar"]');
+      }
+      if (!target || !target.isConnected) return;
+      target.scrollIntoView?.({ block: "nearest" });
+      restoreFocusWithoutTooltip(target);
     });
   }
 
@@ -325,6 +330,7 @@
       answer,
       { streamId: dialog.streamId, summaryText, isSecret: false },
     );
+    onDecisionSubmitted?.({ nodeId, sessionId });
   }
 
   function handleOptionClick(
@@ -510,9 +516,10 @@
       {#if readyPermissions.length > 0}
         {#if !openedDialog || !activeSpec}
           <section
+            tabindex="-1"
             aria-label="Ожидающие запросы разрешений"
             data-testid="permission-gate-bar"
-            class="permission-gate-bar rounded-[12px] border border-focus-ring/45 bg-bg-canvas p-[15px]"
+            class="permission-gate-bar rounded-[12px] border border-focus-ring/45 bg-bg-canvas p-[15px] focus:outline-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
           >
             <div class="flex min-w-0 items-center gap-2 text-xs font-medium text-text-primary">
               <Icon name="shield" size={14} class="shrink-0 text-focus-ring" />

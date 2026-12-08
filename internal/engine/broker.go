@@ -2,11 +2,14 @@ package engine
 
 import (
 	"context"
+	"errors"
 	"sort"
 	"sync"
 
 	"github.com/kaktusss123/zavod-next/internal/domain"
 )
+
+var errHistoryResync = errors.New("session history resync required")
 
 var (
 	_ domain.ShellSubscription   = (*shellSubscription)(nil)
@@ -71,17 +74,18 @@ func (s *shellSubscription) Close() {
 }
 
 type sessionSubscription struct {
-	id         uint64
-	sessionID  string
-	broker     *EventBroker
-	initial    domain.SessionSyncInit
-	events     chan domain.StreamEvent
-	resync     chan domain.ResyncReason
-	ready      bool
-	closed     bool
-	overflowed bool
-	lastSeq    int64
-	pending    []domain.StreamEvent
+	id                uint64
+	sessionID         string
+	broker            *EventBroker
+	initial           domain.SessionSyncInit
+	events            chan domain.StreamEvent
+	resync            chan domain.ResyncReason
+	ready             bool
+	closed            bool
+	overflowed        bool
+	invalidatedReason domain.ResyncReason
+	lastSeq           int64
+	pending           []domain.StreamEvent
 
 	cancelHistory context.CancelCauseFunc
 	err           error
@@ -229,8 +233,22 @@ func (b *EventBroker) activateSessionSub(sub *sessionSubscription, lastSeq int64
 	}
 	sub.ready = true
 
+	if sub.invalidatedReason != "" {
+		reason := sub.invalidatedReason
+		sub.initial = domain.SessionSyncInit{
+			NodeID:       init.NodeID,
+			NodeEpoch:    init.NodeEpoch,
+			ResyncReason: reason,
+		}
+		if init.Snapshot != nil || len(init.Events) > 0 {
+			b.closeSessionSubLocked(sub)
+			return
+		}
+		b.triggerResyncLocked(sub, reason)
+		return
+	}
 	if sub.overflowed {
-		b.triggerBackpressureLocked(sub)
+		b.triggerResyncLocked(sub, domain.ResyncReasonBackpressure)
 		return
 	}
 	pending := sub.pending
@@ -248,7 +266,7 @@ func (b *EventBroker) activateSessionSub(sub *sessionSubscription, lastSeq int64
 				sub.lastSeq = ev.Seq
 			}
 		default:
-			b.triggerBackpressureLocked(sub)
+			b.triggerResyncLocked(sub, domain.ResyncReasonBackpressure)
 			return
 		}
 	}
@@ -297,15 +315,40 @@ func (b *EventBroker) closeSessionSubLocked(sub *sessionSubscription) {
 	close(sub.resync)
 }
 
-func (b *EventBroker) triggerBackpressureLocked(sub *sessionSubscription) {
+func (b *EventBroker) triggerResyncLocked(sub *sessionSubscription, reason domain.ResyncReason) {
 	if sub.closed {
 		return
 	}
 	select {
-	case sub.resync <- domain.ResyncReasonBackpressure:
+	case sub.resync <- reason:
 	default:
 	}
 	b.closeSessionSubLocked(sub)
+}
+
+// InvalidateSession forces all active and activating subscribers for sessionID
+// to resync with the given reason without affecting other sessions or NodeEpoch.
+func (b *EventBroker) InvalidateSession(sessionID string, reason domain.ResyncReason) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+
+	if b.brokerClosed {
+		return
+	}
+	for _, sub := range b.sessionSubs[sessionID] {
+		if sub.closed {
+			continue
+		}
+		if !sub.ready {
+			sub.invalidatedReason = reason
+			sub.pending = nil
+			if sub.cancelHistory != nil {
+				sub.cancelHistory(errHistoryResync)
+			}
+			continue
+		}
+		b.triggerResyncLocked(sub, reason)
+	}
 }
 
 // HasShellSubscribers reports whether any active or activating shell subscription
@@ -385,7 +428,7 @@ func (b *EventBroker) PublishSessionEvent(ev domain.StreamEvent) {
 				sub.lastSeq = ev.Seq
 			}
 		default:
-			b.triggerBackpressureLocked(sub)
+			b.triggerResyncLocked(sub, domain.ResyncReasonBackpressure)
 		}
 	}
 }
@@ -416,6 +459,9 @@ func (b *EventBroker) CloseAll() {
 	}
 	for _, subs := range b.sessionSubs {
 		for _, sub := range subs {
+			if sub.cancelHistory != nil {
+				sub.cancelHistory(context.Canceled)
+			}
 			b.closeSessionSubLocked(sub)
 		}
 	}

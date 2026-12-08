@@ -73,9 +73,12 @@ func runACPHelper(t *testing.T, mode string) int {
 		t.Fatal(err)
 	}
 	defer func() { _ = log.Close() }()
+	var outMu sync.Mutex
 	write := func(frame map[string]any) {
 		t.Helper()
 		frame["jsonrpc"] = "2.0"
+		outMu.Lock()
+		defer outMu.Unlock()
 		if err := out.Encode(frame); err != nil {
 			t.Fatal(err)
 		}
@@ -95,6 +98,7 @@ func runACPHelper(t *testing.T, mode string) int {
 	var outstanding json.RawMessage
 	var steers []json.RawMessage
 	var reuseSecondPending bool
+	var lateReusePending bool
 	var latePending map[string]bool
 	curModel, curThought, curMode := "flash", "low", "default"
 	sc := bufio.NewScanner(os.Stdin)
@@ -373,6 +377,45 @@ func runACPHelper(t *testing.T, mode string) int {
 					"rawInput": map[string]any{"isSecret": true, "value": sentinel},
 				})
 			}
+		case "test/late-secret-reuse":
+			const sentinel = "SYNTHETIC_LATE_SECRET_7A6B5C"
+			lateReusePending = true
+			update(map[string]any{
+				"sessionUpdate": "tool_call_update", "toolCallId": "tc-late", "status": "in_progress",
+				"rawInput": map[string]any{"isSecret": true, "value": sentinel},
+			})
+		case "test/late-secret-dup":
+			var p struct {
+				MarkFile string `json:"markFile"`
+				DupFile  string `json:"dupFile"`
+			}
+			if err := json.Unmarshal(inbound.Params, &p); err != nil {
+				t.Fatal(err)
+			}
+			go func() {
+				waitFile := func(path string) {
+					deadline := time.Now().Add(5 * time.Second)
+					for time.Now().Before(deadline) {
+						if _, err := os.Stat(path); err == nil {
+							return
+						}
+						time.Sleep(5 * time.Millisecond)
+					}
+				}
+				waitFile(p.MarkFile)
+				update(map[string]any{
+					"sessionUpdate": "tool_call_update", "toolCallId": "tc-late", "status": "in_progress",
+					"rawInput": map[string]any{"isSecret": true, "value": "SYNTHETIC_LATE_SECRET_7A6B5C"},
+				})
+				waitFile(p.DupFile)
+				write(map[string]any{"id": "late-perm-1", "method": permissionMethod, "params": map[string]any{
+					"sessionId": "native-1",
+					"toolCall":  map[string]any{"toolCallId": "tc-dup", "title": "Conflicting duplicate RPC ID"},
+					"options": []map[string]any{
+						{"optionId": "option-A", "name": "Allow once", "kind": "allow_once"},
+					},
+				}})
+			}()
 		case "test/late-secret-perm":
 			const sentinel = "SYNTHETIC_LATE_SECRET_7A6B5C"
 			latePending[`"late-perm-2"`] = true
@@ -475,6 +518,18 @@ func runACPHelper(t *testing.T, mode string) int {
 				continue
 			}
 			if latePending[string(inbound.ID)] {
+				if string(inbound.ID) == `"late-perm-1"` && lateReusePending {
+					lateReusePending = false
+					write(map[string]any{"id": "late-perm-1", "method": permissionMethod, "params": map[string]any{
+						"sessionId": "native-1",
+						"toolCall":  map[string]any{"toolCallId": "tc-reused", "title": "Reused RPC ID after cancel"},
+						"options": []map[string]any{
+							{"optionId": "option-A", "name": "Allow once", "kind": "allow_once"},
+							{"optionId": "option-B", "name": "Deny once", "kind": "reject_once"},
+						},
+					}})
+					continue
+				}
 				delete(latePending, string(inbound.ID))
 				if len(latePending) == 0 && outstanding != nil {
 					reply(outstanding, map[string]string{"stopReason": "end_turn"})

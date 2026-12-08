@@ -59,7 +59,7 @@ function containsSecretFlag(value: unknown, seen = new Set<object>()): boolean {
   seen.add(value);
   if (Array.isArray(value)) return value.some((item) => containsSecretFlag(item, seen));
   const rec = value as Record<string, unknown>;
-  if (Boolean(getOwnRecordValue(rec, "isSecret")) || Boolean(getOwnRecordValue(rec, "is_secret"))) {
+  if (getOwnRecordValue(rec, "isSecret") === true || getOwnRecordValue(rec, "is_secret") === true) {
     return true;
   }
   return Object.keys(rec).some((key) => containsSecretFlag(rec[key], seen));
@@ -196,6 +196,9 @@ export function hasPermissionSchemaExtension(schemaJson: unknown): boolean {
   );
 }
 
+const DECISION_CONFLICTING_KEYWORDS = ["const", "enum", "oneOf"] as const;
+const BRANCH_CONFLICTING_KEYWORDS = ["enum", "oneOf", "anyOf"] as const;
+
 /**
  * Validates unknown JSON against the OpenAPI `PermissionSchema` contract in one
  * boundary function. Callers use the validated structure only when non-null.
@@ -205,14 +208,16 @@ export function parsePermissionSchema(schemaJson: unknown): PermissionSchema | n
   const required = getOwnRecordValue(schemaJson, "required");
   if (
     !Array.isArray(required) ||
-    !required.every((item): item is string => typeof item === "string") ||
-    !required.includes("decision")
+    required.length !== 1 ||
+    required[0] !== "decision"
   ) {
     return null;
   }
   const props = getOwnRecordValue(schemaJson, "properties");
   const decision = isRecord(props) ? getOwnRecordValue(props, "decision") : undefined;
-  const anyOfRaw = isRecord(decision) ? getOwnRecordValue(decision, "anyOf") : undefined;
+  if (!isRecord(decision)) return null;
+  if (DECISION_CONFLICTING_KEYWORDS.some((kw) => Object.hasOwn(decision, kw))) return null;
+  const anyOfRaw = getOwnRecordValue(decision, "anyOf");
   if (!Array.isArray(anyOfRaw) || anyOfRaw.length === 0) return null;
 
   const permissionMeta = validatePermissionMetadata(
@@ -222,7 +227,13 @@ export function parsePermissionSchema(schemaJson: unknown): PermissionSchema | n
 
   const anyOf: PermissionSchema["properties"]["decision"]["anyOf"] = [];
   for (const branch of anyOfRaw) {
-    if (!isRecord(branch) || !Object.hasOwn(branch, "const") || branch["const"] === undefined) {
+    if (!isRecord(branch)) return null;
+    if (BRANCH_CONFLICTING_KEYWORDS.some((kw) => Object.hasOwn(branch, kw))) return null;
+    if (
+      !Object.hasOwn(branch, "const") ||
+      branch["const"] === undefined ||
+      branch["const"] === null
+    ) {
       return null;
     }
     if (canonicalJson(branch["const"]) === null) return null;
@@ -233,7 +244,7 @@ export function parsePermissionSchema(schemaJson: unknown): PermissionSchema | n
 
   return {
     type: "object",
-    required,
+    required: ["decision"],
     properties: { decision: { anyOf } },
     "x-zavod-permission": permissionMeta,
   };

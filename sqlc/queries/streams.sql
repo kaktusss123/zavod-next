@@ -65,13 +65,13 @@ INSERT INTO stream_events (
 
 -- name: InsertSecretToolCall :exec
 INSERT OR IGNORE INTO secret_tool_calls (
-    session_id, stream_id, turn_id, tool_call_id
+    session_id, stream_id, turn_id, tool_call_id, invalidate_through_seq
 ) VALUES (
-    ?, ?, ?, ?
+    ?, ?, ?, ?, ?
 );
 
 -- name: ListSecretToolCallsBySession :many
-SELECT stream_id, turn_id, tool_call_id
+SELECT stream_id, turn_id, tool_call_id, invalidate_through_seq
 FROM secret_tool_calls
 WHERE session_id = ?;
 

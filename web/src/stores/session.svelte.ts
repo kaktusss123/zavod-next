@@ -411,6 +411,9 @@ export class SessionStore {
 
       case "session.resync_required": {
         this.lastResyncReason = frame.reason;
+        if (frame.reason === "seq_gap") {
+          this.clearStaleHistoryProjection(frame.nodeId, frame.sessionId);
+        }
         this.resubscribe(frame.reason === "epoch_changed" || frame.reason === "seq_gap");
         return;
       }
@@ -426,6 +429,9 @@ export class SessionStore {
            cursor.seq !== frame.baseSeq)) {
         this.resubscribe(true);
         return;
+      }
+      if (frame.baseSeq === 0 && cursor !== undefined) {
+        this.clearStaleHistoryProjection(frame.nodeId, frame.sessionId);
       }
       this.history = {
         nextIndex: 0,
@@ -711,6 +717,12 @@ export class SessionStore {
       ...byNode,
       [sessionId]: cursor,
     };
+  }
+
+  private clearStaleHistoryProjection(nodeId: string, sessionId: string): void {
+    this.events = [];
+    this.dialogs = [];
+    this.clearCursor(nodeId, sessionId);
   }
 
   private clearCursor(nodeId: string, sessionId: string): void {
