@@ -11,7 +11,6 @@ export const PHONE_MAX_WIDTH = 960;
 export const READING_COLUMN_MAX_WIDTH = 740;
 export const DESKTOP_GUTTER = 24;
 export const PHONE_GUTTER = 12;
-export const DEFAULT_SCROLLBAR_WIDTH = 6;
 
 export const LAYOUT_STORAGE_KEY = "zavod.layout.v1";
 

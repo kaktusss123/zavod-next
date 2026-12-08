@@ -72,28 +72,14 @@ INSERT INTO stream_events (
 );
 
 -- name: ListSecretMarksBySession :many
-SELECT CAST(marks.stream_id AS TEXT) AS stream_id,
-       CAST(marks.turn_id AS TEXT) AS turn_id,
-       CAST(marks.tool_call_id AS TEXT) AS tool_call_id,
-       CAST(MAX(marks.invalidate_through_seq) AS INTEGER) AS invalidate_through_seq
-FROM (
-    SELECT stc.stream_id AS stream_id,
-           stc.turn_id AS turn_id,
-           stc.tool_call_id AS tool_call_id,
-           stc.invalidate_through_seq AS invalidate_through_seq
-    FROM secret_tool_calls stc
-    WHERE stc.session_id = sqlc.arg(session_id)
-    UNION ALL
-    SELECT se.stream_id AS stream_id,
-           se.turn_id AS turn_id,
-           se.secret_tool_call_id AS tool_call_id,
-           CASE WHEN MIN(se.seq) > 0 THEN MIN(se.seq) - 1 ELSE 0 END AS invalidate_through_seq
-    FROM stream_events se
-    WHERE se.session_id = sqlc.arg(session_id)
-      AND se.secret_tool_call_id <> ''
-    GROUP BY se.stream_id, se.turn_id, se.secret_tool_call_id
-) marks
-GROUP BY marks.stream_id, marks.turn_id, marks.tool_call_id;
+SELECT se.stream_id AS stream_id,
+       se.turn_id AS turn_id,
+       se.secret_tool_call_id AS tool_call_id,
+       CAST(CASE WHEN MIN(se.seq) > 0 THEN MIN(se.seq) - 1 ELSE 0 END AS INTEGER) AS invalidate_through_seq
+FROM stream_events se
+WHERE se.session_id = sqlc.arg(session_id)
+  AND se.secret_tool_call_id <> ''
+GROUP BY se.stream_id, se.turn_id, se.secret_tool_call_id;
 
 -- name: ListSecretUncertainWindowsBySession :many
 SELECT secret_uncertain_after_seq, seq, payload_json
@@ -105,13 +91,6 @@ ORDER BY seq ASC;
 -- name: HasSecretToolCall :one
 SELECT CAST(
     CASE WHEN EXISTS (
-        SELECT 1
-        FROM secret_tool_calls stc
-        WHERE stc.session_id = sqlc.arg(session_id)
-          AND stc.stream_id = sqlc.arg(stream_id)
-          AND stc.turn_id = sqlc.arg(turn_id)
-          AND stc.tool_call_id = sqlc.arg(tool_call_id)
-    ) OR EXISTS (
         SELECT 1
         FROM stream_events se
         WHERE se.session_id = sqlc.arg(session_id)

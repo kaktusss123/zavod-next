@@ -10,8 +10,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/go-chi/chi/v5"
-
 	"github.com/kaktusss123/zavod-next/internal/domain"
 	"github.com/kaktusss123/zavod-next/internal/transport/convert"
 )
@@ -283,16 +281,6 @@ func (h *Handlers) HandleCreatePeerInvite(w http.ResponseWriter, r *http.Request
 		Token:     rawToken,
 		ExpiresAt: inv.ExpiresAt,
 	})
-}
-
-// HandleRevokePeer revokes a paired peer and drops its active tunnel (operator-authenticated).
-func (h *Handlers) HandleRevokePeer(w http.ResponseWriter, r *http.Request) {
-	peerID := chi.URLParam(r, "peerId")
-	if err := h.svc.RevokePeer(r.Context(), peerID); err != nil {
-		convert.WriteError(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 
 func writeJSON(w http.ResponseWriter, status int, v any) {

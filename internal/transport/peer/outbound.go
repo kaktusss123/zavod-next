@@ -405,10 +405,6 @@ func (m *OutboundManager) DisconnectBinding(_ context.Context, id, bindingID str
 	target := m.entries[idx]
 	targetCfg := target.cfg
 	hubNodeID := entryHubNodeIDLocked(target)
-	if bindingID != "" && target.ephemeral {
-		m.mu.Unlock()
-		return domain.ErrUnsupportedCapability
-	}
 	if m.dataDir != "" && !target.ephemeral {
 		toPersist := make([]OutboundPeerConfig, 0, len(m.entries)-1)
 		for _, entry := range m.entries {
@@ -435,7 +431,7 @@ func (m *OutboundManager) DisconnectBinding(_ context.Context, id, bindingID str
 		m.hub.DisconnectPeer(hubNodeID)
 	}
 
-	if m.dataDir != "" {
+	if m.dataDir != "" && !target.ephemeral {
 		m.removeMatchingLegacyConfig(targetCfg, hubNodeID)
 	}
 

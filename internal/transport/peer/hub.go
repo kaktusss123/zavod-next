@@ -244,6 +244,7 @@ func (h *Hub) ListPeerNodes(ctx context.Context) ([]domain.NodeInfo, error) {
 		}
 		if prev, ok := cached[p.PeerID]; ok {
 			info.NodeEpoch = prev.NodeEpoch
+			info.SupportsCommandIntake = prev.SupportsCommandIntake
 			info.SupportsFirstSendRecovery = prev.SupportsFirstSendRecovery
 			info.SupportsGuardedDelivery = prev.SupportsGuardedDelivery
 			info.SupportsGuardedResume = prev.SupportsGuardedResume
@@ -291,6 +292,9 @@ func (h *Hub) ListPeerNodes(ctx context.Context) ([]domain.NodeInfo, error) {
 				}
 				if len(prev.Capabilities) > 0 && len(info.Capabilities) == 0 {
 					info.Capabilities = prev.Capabilities
+				}
+				if prev.SupportsCommandIntake {
+					info.SupportsCommandIntake = true
 				}
 				if prev.SupportsFirstSendRecovery {
 					info.SupportsFirstSendRecovery = true
@@ -608,20 +612,6 @@ func (h *Hub) servePeerConn(ctx context.Context, conn *websocket.Conn, peerRecor
 	pc.closeWithReason(websocket.StatusNormalClosure, "tunnel closed", true)
 	<-pingDone
 	pc.responderWG.Wait()
-}
-
-// ServeOutboundConn attaches an authenticated, bidirectional outbound WebSocket tunnel
-// into this Hub so local clients can invoke RPCs and subscribe to shell/session streams
-// on the remote Hub while simultaneously serving local engine requests over the same socket.
-func (h *Hub) ServeOutboundConn(
-	ctx context.Context,
-	conn *websocket.Conn,
-	remoteInfo domain.NodeInfo,
-	binaryFrames bool,
-	historyPages bool,
-	onReady func(),
-) error {
-	return h.serveOutboundConn(ctx, conn, remoteInfo, binaryFrames, historyPages, h.engine, onReady)
 }
 
 func (h *Hub) serveOutboundConn(

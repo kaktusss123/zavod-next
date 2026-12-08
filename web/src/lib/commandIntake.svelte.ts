@@ -74,7 +74,7 @@ interface CommandEntry {
   readonly recovering: boolean;
   readonly hidden: boolean;
   readonly inflight?: AwaitingReceipt;
-  readonly checkToken?: symbol;
+  readonly check?: { readonly token: symbol; readonly promise: Promise<IntakeReceipt | undefined> };
 }
 
 const prefix = INTAKE_STORAGE_PREFIX;
@@ -88,8 +88,11 @@ export class CommandIntake {
   private transport: IntakeTransport | undefined;
   /** Single reactive registry owning every unresolved command, its in-flight waiter, reconcile guard, and local visibility. */
   private readonly entries = new SvelteMap<string, CommandEntry>();
-  /** Bounded cache of settled (nodeId, commandId) -> IntakeAddress so getCreationReceipt/getInputReceipt/replays stay addressed across epoch changes. */
-  private readonly completed = new SvelteMap<string, IntakeAddress>();
+  /** Bounded cache of settled (nodeId, commandId) -> address + terminal receipt. */
+  private readonly completed = new SvelteMap<
+    string,
+    { readonly address: IntakeAddress; readonly receipt: IntakeReceipt }
+  >();
   private interval: number | undefined;
 
   constructor(
@@ -227,20 +230,14 @@ export class CommandIntake {
 
   async lookupKnown(nodeId: string, commandId: string): Promise<IntakeReceipt | undefined> {
     const existing = this.findAddress(nodeId, commandId);
-    if (!existing || !this.transport) return undefined;
-    const entry = this.entries.get(keyOf(existing));
-    return validateIntakeReceipt(existing, await this.transport.lookup(existing), {
-      operation: entry?.descriptor?.operation ?? entry?.receipt?.operation,
-      descriptor: entry?.descriptor,
-      fromLookup: true,
-    });
+    return existing ? this.lookup(existing) : undefined;
   }
 
   async lookup(address: IntakeAddress): Promise<IntakeReceipt | undefined> {
     if (!this.transport) return undefined;
     const entry = this.entries.get(keyOf(address));
     return validateIntakeReceipt(address, await this.transport.lookup(address), {
-      operation: entry?.descriptor?.operation ?? entry?.receipt?.operation,
+      operation: entry?.command?.operation ?? entry?.descriptor?.operation ?? entry?.receipt?.operation,
       descriptor: entry?.descriptor,
       fromLookup: true,
     });
@@ -248,19 +245,15 @@ export class CommandIntake {
 
   async waitForResult(receipt: IntakeReceipt): Promise<IntakeReceipt> {
     const key = keyOf(receipt);
-    for (let delay = 50; receipt.state === "accepted" && delay <= 1600; delay *= 2) {
+    let current = this.settledReceipt(receipt) ?? receipt;
+    for (let delay = 50; current.state === "accepted" && delay <= 1600; delay *= 2) {
+      const before = this.entries.get(key);
+      if (!before || isFinalCloseStatus(before.status)) break;
       await new Promise<void>((resolve) => setTimeout(resolve, delay));
-      const next = await this.lookup(receipt);
-      const current = this.entries.get(key);
-      if (current && isFinalCloseStatus(current.status) && current.receipt) {
-        return current.receipt;
-      }
-      if (next && current && !isFinalCloseStatus(current.status)) {
-        this.observe(receipt, next);
-      }
-      receipt = next ?? receipt;
+      if (!this.entries.has(key)) break;
+      current = (await this.reconcile(receipt)) ?? current;
     }
-    return receipt;
+    return this.settledReceipt(receipt) ?? this.entries.get(key)?.receipt ?? current;
   }
 
   /** Polls only active transient states; uncertain and stale_epoch never auto-poll. */
@@ -272,57 +265,53 @@ export class CommandIntake {
     }
   };
 
-  async reconcile(address: IntakeAddress): Promise<void> {
-    if (!this.transport) return;
+  reconcile(address: IntakeAddress): Promise<IntakeReceipt | undefined> {
+    if (!this.transport) return Promise.resolve(undefined);
     const key = keyOf(address);
     const startEntry = this.entries.get(key);
-    if (!startEntry || startEntry.checkToken !== undefined) return;
-    const checkToken = Symbol("reconcile");
-    this.entries.set(key, { ...startEntry, checkToken });
-    try {
-      const receipt = validateIntakeReceipt(address, await this.transport.lookup(address), {
-        operation: startEntry.command?.operation ?? startEntry.receipt?.operation,
-        descriptor: startEntry.descriptor,
-        fromLookup: true,
-      });
-      const current = this.entries.get(key);
-      if (!current || current.checkToken !== checkToken) return;
-      // Only the original POST can deliver an invitation's one-time token.
-      if (current.inflight && isLostInvite(receipt)) return;
-      const waiter = current.inflight;
-      this.observe(address, receipt);
-      waiter?.resolve(receipt);
-    } catch (error) {
-      const current = this.entries.get(key);
-      if (!current || current.checkToken !== checkToken) return;
-      // While the original POST/PUT is in flight, it owns negative transitions.
-      if (current.inflight) return;
+    if (!startEntry) return Promise.resolve(this.settledReceipt(address));
+    if (startEntry.check !== undefined) return startEntry.check.promise;
 
-      const status = this.transport.errorStatus(error);
-      // A missing receipt on a superseded nodeEpoch returns 409 from the owner/hub.
-      if (status === 409) {
-        this.entries.set(key, { ...current, status: "stale_epoch", checkToken: undefined });
-        return;
+    const transport = this.transport;
+    const token = Symbol("reconcile");
+    const lookupPromise = transport.lookup(address);
+    const promise = (async (): Promise<IntakeReceipt | undefined> => {
+      try {
+        const receipt = validateIntakeReceipt(address, await lookupPromise, {
+          operation: startEntry.command?.operation ?? startEntry.receipt?.operation,
+          descriptor: startEntry.descriptor,
+          fromLookup: true,
+        });
+        const current = this.entries.get(key);
+        if (!current || current.check?.token !== token) return this.settledReceipt(address);
+        // Only the original POST can deliver an invitation's one-time token.
+        if (current.inflight && isLostInvite(receipt)) return undefined;
+        const waiter = current.inflight;
+        this.observe(address, receipt);
+        waiter?.resolve(receipt);
+        return this.settledReceipt(address) ?? this.entries.get(key)?.receipt ?? receipt;
+      } catch (error) {
+        const current = this.entries.get(key);
+        if (!current || current.check?.token !== token || current.inflight) return undefined;
+        const status = transport.errorStatus(error);
+        // A missing receipt on a superseded nodeEpoch returns 409 from the owner/hub.
+        const nextStatus: RecoveryStatus =
+          status === 409 || (status === 404 && this.isStaleEpoch(address))
+            ? "stale_epoch"
+            : status === 404 && current.receipt === undefined
+              ? "missing"
+              : current.status === "uncertain"
+                ? "uncertain"
+                : "unavailable";
+        this.entries.set(key, { ...current, status: nextStatus, check: undefined });
+        return undefined;
+      } finally {
+        const after = this.entries.get(key);
+        if (after?.check?.token === token) this.entries.set(key, { ...after, check: undefined });
       }
-      if (status === 404) {
-        if (this.isStaleEpoch(address)) {
-          this.entries.set(key, { ...current, status: "stale_epoch", checkToken: undefined });
-          return;
-        }
-        if (current.receipt === undefined) {
-          this.entries.set(key, { ...current, status: "missing", checkToken: undefined });
-          return;
-        }
-      }
-      if (current.status === "uncertain") {
-        this.entries.set(key, { ...current, checkToken: undefined });
-        return;
-      }
-      this.entries.set(key, { ...current, status: "unavailable", checkToken: undefined });
-    } finally {
-      const after = this.entries.get(key);
-      if (after?.checkToken === checkToken) this.entries.set(key, { ...after, checkToken: undefined });
-    }
+    })();
+    this.entries.set(key, { ...startEntry, check: { token, promise } });
+    return promise;
   }
 
   async repeat(address: IntakeAddress): Promise<void> {
@@ -388,13 +377,9 @@ export class CommandIntake {
     }
     if (original?.inflight) return original.inflight.promise;
     if (original?.receipt) {
-      const receipt = validateIntakeReceipt(address, await transport.lookup(address), {
-        operation: original.receipt.operation,
-        descriptor: original.descriptor,
-        fromLookup: true,
-      });
+      const receipt = (await this.lookup(address))!;
       this.observe(address, receipt);
-      return receipt;
+      return this.settledReceipt(address) ?? receipt;
     }
 
     const frozen = original?.command ?? command;
@@ -457,7 +442,7 @@ export class CommandIntake {
             status: nextStatus,
             recovering: true,
             inflight: undefined,
-            checkToken: undefined,
+            check: undefined,
           });
         }
       }
@@ -479,10 +464,17 @@ export class CommandIntake {
   private observe(address: IntakeAddress, receipt: IntakeReceipt): void {
     const key = keyOf(address);
     const existing = this.entries.get(key);
+    if (
+      existing?.receipt?.state === "applied" ||
+      existing?.receipt?.state === "failed" ||
+      this.settledReceipt(address) !== undefined
+    ) {
+      return;
+    }
     const lostInvite = isLostInvite(receipt);
     const recovering = (existing?.recovering ?? false) || lostInvite;
     if (receipt.state === "applied" || receipt.state === "failed") {
-      this.remember(address);
+      this.remember(address, receipt);
       if (!lostInvite) this.clearPersisted(address);
       if ((receipt.state === "failed" || recovering) && !(existing?.hidden ?? false)) {
         this.entries.set(key, {
@@ -531,11 +523,16 @@ export class CommandIntake {
     for (const { address } of this.entries.values()) {
       if (address.commandId === commandId && address.nodeId === nodeId) return address;
     }
-    return this.completed.get(JSON.stringify([nodeId, commandId]));
+    return this.completed.get(JSON.stringify([nodeId, commandId]))?.address;
   }
 
-  private remember(address: IntakeAddress): void {
-    this.completed.set(JSON.stringify([address.nodeId, address.commandId]), address);
+  private settledReceipt(address: IntakeAddress): IntakeReceipt | undefined {
+    const settled = this.completed.get(JSON.stringify([address.nodeId, address.commandId]));
+    return settled && settled.address.nodeEpoch === address.nodeEpoch ? settled.receipt : undefined;
+  }
+
+  private remember(address: IntakeAddress, receipt: IntakeReceipt): void {
+    this.completed.set(JSON.stringify([address.nodeId, address.commandId]), { address, receipt });
     if (this.completed.size > 128) {
       const oldest = this.completed.keys().next().value;
       if (oldest !== undefined) this.completed.delete(oldest);

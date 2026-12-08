@@ -183,8 +183,6 @@ func (h *peerHandlers) removeAcceptedOutbound(ctx context.Context, mgr *peer.Out
 	}
 	if err == nil || errors.Is(err, domain.ErrNotFound) {
 		h.finishPeerCommand(address, domain.IntakeApplied, "")
-	} else if errors.Is(err, domain.ErrUnsupportedCapability) {
-		h.finishPeerCommand(address, domain.IntakeFailed, "configuration_managed_outside_app")
 	}
 	// Any other failure leaves the durable request for restart recovery.
 }

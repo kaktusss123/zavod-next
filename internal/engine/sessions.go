@@ -227,6 +227,26 @@ func (e *Engine) deleteSession(ctx context.Context, sessionID string, intake *do
 		e.commitPublishMu.Unlock()
 		return domain.ErrLaunchSuperseded
 	}
+
+	// Close write eligibility before the SQLite delete transaction so no concurrent
+	// driver write can race past deletion.
+	var (
+		preRT       *sessionRuntime
+		wasDeleted  bool
+		wasStopping bool
+	)
+	e.sessionsMu.Lock()
+	if rt := e.sessions[sessionID]; rt != nil {
+		preRT = rt
+		rt.lockWriteState()
+		wasDeleted, wasStopping = rt.deleted, rt.stopping
+		rt.deleted = true
+		rt.stopping = true
+		rt.stopGen++
+		rt.unlockWriteState()
+	}
+	e.sessionsMu.Unlock()
+
 	var res domain.DeleteResult
 	var err error
 	if intake == nil {
@@ -235,6 +255,13 @@ func (e *Engine) deleteSession(ctx context.Context, sessionID string, intake *do
 		res, err = e.intakeCommands.DeleteSessionCommand(ctx, sessionID, intake)
 	}
 	if err != nil {
+		if preRT != nil {
+			preRT.lockWriteState()
+			preRT.deleted = wasDeleted
+			preRT.stopping = wasStopping
+			preRT.stopGen--
+			preRT.unlockWriteState()
+		}
 		e.commitPublishMu.Unlock()
 		return err
 	}

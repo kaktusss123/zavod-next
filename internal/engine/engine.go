@@ -422,6 +422,10 @@ func (e *Engine) hitFailpoint(ctx context.Context, point FailpointPoint, session
 	return e.cfg.Failpoint(ctx, point, sessionID)
 }
 
+func (e *Engine) NodeMeta(ctx context.Context) (domain.NodeMeta, error) {
+	return e.nodeMeta(ctx)
+}
+
 func (e *Engine) nodeMeta(ctx context.Context) (domain.NodeMeta, error) {
 	e.metaMu.RLock()
 	if e.metaLoaded {

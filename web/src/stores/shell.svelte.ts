@@ -93,29 +93,34 @@ export class ShellStore {
         nextNodes[node.nodeId] = node;
         nextCatalogNodes[node.nodeId] = true;
       }
-      // REST supplies catalog metadata, while newer WS frames own liveness and epoch.
+      // REST supplies catalog metadata, while observed WS frames own liveness and epoch.
       for (const [nodeId, current] of Object.entries(this.nodes)) {
         const listed = nextNodes[nodeId];
-        if ((this.nodeRevisions.get(nodeId) ?? 0) > revision) {
-          if (listed) {
-            nextNodes[nodeId] = { ...listed, state: current.state, nodeEpoch: current.nodeEpoch };
-            const epochDiverged =
-              listed.nodeEpoch !== undefined &&
-              current.nodeEpoch !== undefined &&
-              listed.nodeEpoch !== current.nodeEpoch;
-            if (epochDiverged) {
-              delete nextCatalogNodes[nodeId];
-            }
-          } else {
+        const nodeRev = this.nodeRevisions.get(nodeId) ?? 0;
+        if (!listed) {
+          if (nodeRev > revision) {
             nextNodes[nodeId] = current;
+          } else {
+            delete this.sessionsByNode[nodeId];
+            delete this.shellCursor[nodeId];
+            delete this.nodeSnapshotSeq[nodeId];
+            delete this.nodeLastSyncedAt[nodeId];
+            delete this.nodeSummarySynced[nodeId];
+            this.nodeRevisions.delete(nodeId);
           }
-        } else if (!listed) {
-          delete this.sessionsByNode[nodeId];
-          delete this.shellCursor[nodeId];
-          delete this.nodeSnapshotSeq[nodeId];
-          delete this.nodeLastSyncedAt[nodeId];
-          delete this.nodeSummarySynced[nodeId];
-          this.nodeRevisions.delete(nodeId);
+        } else if (nodeRev > 0) {
+          nextNodes[nodeId] = {
+            ...listed,
+            state: current.state,
+            nodeEpoch: current.nodeEpoch ?? listed.nodeEpoch,
+          };
+          const epochDiverged =
+            listed.nodeEpoch !== undefined &&
+            current.nodeEpoch !== undefined &&
+            listed.nodeEpoch !== current.nodeEpoch;
+          if (epochDiverged) {
+            delete nextCatalogNodes[nodeId];
+          }
         } else {
           const prevEpoch =
             current.nodeEpoch ?? this.shellCursor[nodeId]?.nodeEpoch;
@@ -149,6 +154,7 @@ export class ShellStore {
    */
   handleConnectionOpen(): void {
     this.nodeSummarySynced = {};
+    this.nodeRevisions.clear();
   }
 
   subscribe(): boolean {

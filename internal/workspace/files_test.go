@@ -8,7 +8,9 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 	"unicode/utf8"
 
 	"github.com/kaktusss123/zavod-next/internal/domain"
@@ -323,5 +325,49 @@ func TestReadAuthorizedFileLimitsAndBinaryDetection(t *testing.T) {
 	}
 	if fcUTF8.Binary || fcUTF8.Content != utf8Straddle || !utf8.ValidString(fcUTF8.Content) {
 		t.Fatalf("Cyrillic UTF-8 straddling 8 KiB was misclassified: binary=%v len=%d", fcUTF8.Binary, len(fcUTF8.Content))
+	}
+}
+
+func TestReadAuthorizedFileRejectsFIFOWithoutBlockingAndAllowsInternalSymlink(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+
+	dataDir := t.TempDir()
+	ins := workspace.New(dataDir)
+	sessionDir, err := ins.EnsureSessionDir("sess-fifo")
+	if err != nil {
+		t.Fatalf("EnsureSessionDir: %v", err)
+	}
+
+	fifoPath := filepath.Join(sessionDir, "pipe.fifo")
+	if err := syscall.Mkfifo(fifoPath, 0o600); err != nil {
+		t.Fatalf("Mkfifo: %v", err)
+	}
+
+	done := make(chan error, 1)
+	go func() {
+		_, err := ins.ReadAuthorizedFile(ctx, sessionDir, nil, "pipe.fifo")
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		if !errors.Is(err, domain.ErrForbidden) {
+			t.Fatalf("ReadAuthorizedFile(fifo) = %v, want ErrForbidden", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("ReadAuthorizedFile blocked on FIFO")
+	}
+
+	// Internal symlink to a regular file within the same root remains allowed.
+	targetPath := filepath.Join(sessionDir, "real.txt")
+	if err := os.WriteFile(targetPath, []byte("inside"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("real.txt", filepath.Join(sessionDir, "alias.txt")); err != nil {
+		t.Fatal(err)
+	}
+	fc, err := ins.ReadAuthorizedFile(ctx, sessionDir, nil, "alias.txt")
+	if err != nil || fc.Content != "inside" {
+		t.Fatalf("ReadAuthorizedFile(internal symlink) = (%+v, %v), want content 'inside'", fc, err)
 	}
 }

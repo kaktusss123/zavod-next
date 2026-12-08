@@ -792,3 +792,59 @@ func TestReplacementWaitsForAcceptedShellRemoval(t *testing.T) {
 		t.Fatal("replaced tunnel delivered a removal")
 	}
 }
+
+func TestListPeerNodesPreservesSupportsCommandIntakeWhenOffline(t *testing.T) {
+	ctx := t.Context()
+	st, err := store.Open(ctx, filepath.Join(t.TempDir(), "hub.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	authSvc := auth.NewService(auth.Config{Store: st})
+	_, token, err := authSvc.CreatePeerInvite(ctx, "Work Mac", 5*time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := authSvc.JoinPeer(ctx, token, "inbound-peer", "Work Mac"); err != nil {
+		t.Fatal(err)
+	}
+
+	hub := NewHub(HubConfig{
+		Auth: authSvc,
+		OutboundLister: func() []domain.NodeInfo {
+			return []domain.NodeInfo{{NodeID: "outbound-hub", Name: "Outbound Hub"}}
+		},
+	})
+	t.Cleanup(func() { _ = hub.Close() })
+
+	hub.mu.Lock()
+	hub.lastInfo["inbound-peer"] = domain.NodeInfo{
+		NodeID:                "inbound-peer",
+		NodeEpoch:             "e-in",
+		SupportsCommandIntake: true,
+	}
+	hub.lastInfo["outbound-hub"] = domain.NodeInfo{
+		NodeID:                "outbound-hub",
+		NodeEpoch:             "e-out",
+		SupportsCommandIntake: true,
+	}
+	hub.mu.Unlock()
+
+	nodes, err := hub.ListPeerNodes(ctx)
+	if err != nil {
+		t.Fatalf("ListPeerNodes: %v", err)
+	}
+	byID := make(map[string]domain.NodeInfo, len(nodes))
+	for _, n := range nodes {
+		byID[n.NodeID] = n
+	}
+	for _, id := range []string{"inbound-peer", "outbound-hub"} {
+		n, ok := byID[id]
+		if !ok {
+			t.Fatalf("missing offline peer %q in %+v", id, nodes)
+		}
+		if n.State != domain.NodeStateOffline || !n.SupportsCommandIntake {
+			t.Fatalf("offline peer %q = %+v, want offline with SupportsCommandIntake=true", id, n)
+		}
+	}
+}

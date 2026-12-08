@@ -33,6 +33,7 @@ jobs:
       - run: npm --prefix web run lint
       - run: npm --prefix web run build
       - run: go vet ./...
+      - run: make lint
       - run: make check-gen
       - run: go test -race -count=1 ./...
       - run: bash scripts/test-zavod-update.sh

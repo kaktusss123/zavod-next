@@ -76,9 +76,20 @@ func NewServer(cfg ServerConfig) (*Server, error) {
 	}, nil
 }
 
+type nodeMetaProvider interface {
+	NodeMeta(ctx context.Context) (domain.NodeMeta, error)
+}
+
 func (s *Server) isLocalNode(ctx context.Context, nodeID string) (bool, error) {
 	if nodeID == "local" {
 		return true, nil
+	}
+	if metaProvider, ok := s.engine.(nodeMetaProvider); ok {
+		meta, err := metaProvider.NodeMeta(ctx)
+		if err != nil {
+			return false, err
+		}
+		return nodeID == meta.NodeID, nil
 	}
 	info, err := s.engine.NodeInfo(ctx)
 	if err != nil {

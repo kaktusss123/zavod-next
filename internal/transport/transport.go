@@ -58,6 +58,15 @@ func NewServer(cfg Config) (*Server, error) {
 	}
 
 	localNodeIDFn := func(ctx context.Context) (string, error) {
+		if metaProvider, ok := cfg.Engine.(interface {
+			NodeMeta(context.Context) (domain.NodeMeta, error)
+		}); ok {
+			meta, err := metaProvider.NodeMeta(ctx)
+			if err != nil {
+				return "", err
+			}
+			return meta.NodeID, nil
+		}
 		info, err := cfg.Engine.NodeInfo(ctx)
 		if err != nil {
 			return "", err

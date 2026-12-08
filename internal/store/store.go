@@ -387,7 +387,6 @@ func newMigrationProvider(writerDB *sql.DB) (*goose.Provider, error) {
 		goose.DialectSQLite3,
 		writerDB,
 		migrations.FS,
-		goose.WithGoMigrations(backfillSecretToolCallsMigration()),
 	)
 }
 

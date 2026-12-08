@@ -347,3 +347,85 @@ func TestCommandIntakeReceiptLookupSurvivesEpochChangeOnOwnerAndHub(t *testing.T
 		}
 	})
 }
+
+type slowCapDriver struct {
+	domain.HarnessDriver
+	unblock <-chan struct{}
+}
+
+func (d *slowCapDriver) Capabilities(ctx context.Context) (domain.Capabilities, error) {
+	select {
+	case <-d.unblock:
+		return d.HarnessDriver.Capabilities(ctx)
+	case <-ctx.Done():
+		return domain.Capabilities{}, ctx.Err()
+	}
+}
+
+func TestStopAndReceiptLookupDoNotProbeDriverCapabilities(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+
+	dir := t.TempDir()
+	st, err := store.Open(ctx, filepath.Join(dir, "node.db"), store.WithNodeID("fast-node"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+
+	unblock := make(chan struct{})
+	t.Cleanup(func() { close(unblock) })
+
+	eng, err := engine.New(engine.Config{
+		Store:     st,
+		Workspace: workspace.New(dir),
+		Drivers:   map[string]domain.HarnessDriver{"codex": &slowCapDriver{HarnessDriver: &fakeDriver{name: "codex"}, unblock: unblock}},
+		NodeName:  "Fast Node",
+		NodeRole:  domain.NodeRoleHub,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := eng.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = eng.Shutdown(context.Background()) })
+
+	created, err := eng.CreateSession(ctx, domain.CreateSessionCmd{Harness: "codex", Title: "Stop Target"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	meta, err := st.NodeMeta(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	service, err := transport.NewServer(transport.Config{Engine: eng, AuthStore: st})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = service.Close() })
+	server := httptest.NewServer(service)
+	t.Cleanup(server.Close)
+
+	cmdID := uuid.NewString()
+	cmdURL := server.URL + "/api/nodes/" + meta.NodeID + "/commands/" + meta.NodeEpoch + "/" + cmdID
+	status, raw := httpJSON(t, http.MethodPost, cmdURL, nil, map[string]any{
+		"operation": "stop_session",
+		"sessionId": created.Session.ID,
+	})
+	if status != http.StatusOK {
+		t.Fatalf("addressed stop_session with blocked Capabilities = %d %s, want 200", status, raw)
+	}
+
+	status, _, raw = httpGetWithHeaders(t, cmdURL)
+	if status != http.StatusOK {
+		t.Fatalf("GET receipt with blocked Capabilities = %d %s, want 200", status, raw)
+	}
+
+	legacyStopURL := server.URL + "/api/nodes/" + meta.NodeID + "/sessions/" + created.Session.ID + "/stop"
+	status, raw = httpJSON(t, http.MethodPost, legacyStopURL, nil, nil)
+	if status != http.StatusOK {
+		t.Fatalf("legacy stop_session with blocked Capabilities = %d %s, want 200", status, raw)
+	}
+}

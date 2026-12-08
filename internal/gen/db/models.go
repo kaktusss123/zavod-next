@@ -137,14 +137,6 @@ type RuntimeLease struct {
 	SafeThroughSeq  int64
 }
 
-type SecretToolCall struct {
-	SessionID            string
-	StreamID             string
-	TurnID               string
-	ToolCallID           string
-	InvalidateThroughSeq int64
-}
-
 type Session struct {
 	ID                     string
 	Title                  string

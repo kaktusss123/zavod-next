@@ -1431,14 +1431,14 @@ describe("CommandIntake active reconcile token and waitForResult stale-close gua
     expect(intake2.notices[0]?.status).toBe("applied");
   });
 
-  it("waitForResult late stale response does not reopen an entry already closed by reconcile", async () => {
+  it("waitForResult shares single-flight reconcile, honors settled finality, and stops on 409 stale_epoch", async () => {
     vi.useFakeTimers();
     try {
+      // 1. Concurrent reconcile joins waitForResult's in-flight GET instead of issuing a second lookup.
       const intake = new CommandIntake(() => node);
       const { submit, lookup } = attachTransport(intake);
 
-      const accepted = receipt("accepted");
-      submit.mockResolvedValueOnce(accepted);
+      submit.mockResolvedValueOnce(receipt("accepted"));
       const first = await intake.submit(
         node.nodeId,
         { operation: "submit_input", sessionId: "session-1", body: { mode: "send", text: "hello" } },
@@ -1447,34 +1447,58 @@ describe("CommandIntake active reconcile token and waitForResult stale-close gua
       expect(first?.state).toBe("accepted");
       expect(intake.notices).toHaveLength(1);
 
-      let resolveWaitLookup!: (r: IntakeReceipt) => void;
-      lookup
-        .mockReturnValueOnce(new Promise((resolve) => { resolveWaitLookup = resolve; }))
-        .mockResolvedValueOnce(receipt("applied"));
+      let resolveLookup!: (r: IntakeReceipt) => void;
+      lookup.mockReturnValueOnce(new Promise((resolve) => { resolveLookup = resolve; }));
 
       const waitPromise = intake.waitForResult(first!);
       await vi.advanceTimersByTimeAsync(50);
       expect(lookup).toHaveBeenCalledTimes(1);
 
-      // Shared reconcile settles and closes the entry while waitForResult's lookup is still in flight.
-      await intake.reconcile(address);
+      const reconcilePromise = intake.reconcile(address);
+      expect(lookup).toHaveBeenCalledTimes(1);
+
+      resolveLookup(receipt("applied"));
+      await reconcilePromise;
+      await expect(waitPromise).resolves.toMatchObject({ state: "applied" });
       expect(intake.notices).toEqual([]);
       expect(window.localStorage.length).toBe(0);
 
-      // Late stale "accepted" response for waitForResult must NOT reopen the closed entry
-      // even immediately before any subsequent poll completes.
-      lookup.mockResolvedValue(receipt("applied"));
-      resolveWaitLookup(receipt("accepted"));
-      await Promise.resolve();
-      await Promise.resolve();
-      expect(intake.notices).toEqual([]);
+      // 2. If reconcile settles and closes the entry during waitForResult's sleep,
+      //    waitForResult returns the applied receipt without extra GETs or reopening.
+      const intake2 = new CommandIntake(() => node);
+      const t2 = attachTransport(intake2);
+      t2.submit.mockResolvedValueOnce(receipt("accepted"));
+      const second = await intake2.submit(
+        node.nodeId,
+        { operation: "submit_input", sessionId: "session-1", body: { mode: "send", text: "world" } },
+        address.commandId,
+      );
+      t2.lookup.mockResolvedValueOnce(receipt("applied"));
+      const wait2 = intake2.waitForResult(second!);
+      await intake2.reconcile(address);
+      expect(intake2.notices).toEqual([]);
       expect(window.localStorage.length).toBe(0);
 
       await vi.runAllTimersAsync();
-      await waitPromise;
+      await expect(wait2).resolves.toMatchObject({ state: "applied" });
+      expect(t2.lookup).toHaveBeenCalledTimes(1);
+      expect(intake2.notices).toEqual([]);
 
-      expect(intake.notices).toEqual([]);
-      expect(window.localStorage.length).toBe(0);
+      // 3. 409 stale_epoch during waitForResult transitions to stale_epoch and stops polling immediately.
+      const intake3 = new CommandIntake(() => node);
+      const t3 = attachTransport(intake3);
+      t3.submit.mockResolvedValueOnce(receipt("accepted"));
+      const third = await intake3.submit(
+        node.nodeId,
+        { operation: "submit_input", sessionId: "session-1", body: { mode: "send", text: "stale" } },
+        address.commandId,
+      );
+      t3.lookup.mockRejectedValue(new StatusError(409, "stale epoch"));
+      const wait3 = intake3.waitForResult(third!);
+      await vi.runAllTimersAsync();
+      await expect(wait3).resolves.toMatchObject({ state: "accepted" });
+      expect(t3.lookup).toHaveBeenCalledTimes(1);
+      expect(intake3.notices[0]?.status).toBe("stale_epoch");
     } finally {
       vi.useRealTimers();
     }

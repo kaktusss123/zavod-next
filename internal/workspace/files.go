@@ -5,9 +5,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"path"
 	"path/filepath"
 	"strings"
+	"syscall"
 
 	"github.com/kaktusss123/zavod-next/internal/domain"
 )
@@ -155,7 +157,7 @@ func readFileFromRoot(
 	}
 	defer func() { _ = root.Close() }()
 
-	f, err := root.Open(relPath)
+	f, err := root.OpenFile(relPath, os.O_RDONLY|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		return domain.FileContent{}, mapRootError(err)
 	}

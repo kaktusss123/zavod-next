@@ -1726,6 +1726,46 @@ describe("Pilot session recovery", () => {
     expect(shell.shellCursor.office).toBeUndefined();
   });
 
+  it("does not roll back live WS epoch or clear nodeSummarySynced when REST catalog returns a stale epoch", async () => {
+    type Catalog = Schemas["ListNodesResponse"];
+    let remoteEpoch = "vm-e1";
+    const listNodes = vi.fn<ZavodApi["listNodes"]>(async (): Promise<Catalog> => ({
+      localNodeId: "mac",
+      nodes: [
+        { nodeId: "mac", name: "Mac", role: "local", state: "online", nodeEpoch: "mac-e1", capabilities: [] },
+        { nodeId: "vm", name: "VM Renamed", role: "node", state: "online", nodeEpoch: remoteEpoch, supportsCommandIntake: true, capabilities: [] },
+      ],
+    }));
+    const shell = new ShellStore(createFakeTransport(), createMockApi({ listNodes }));
+    await shell.loadNodes();
+
+    shell.handleFrame({ type: "shell.snapshot", nodeId: "vm", nodeEpoch: "vm-e1", seq: 10, items: [] });
+    expect(shell.isNodeSummarySynced("vm")).toBe(true);
+    expect(shell.isNodeCatalogConfirmed("vm")).toBe(true);
+
+    // WS reports a newer epoch while REST still returns stale vm-e1.
+    shell.handleFrame({ type: "node.status", nodeId: "vm", state: "online", nodeEpoch: "vm-e2" });
+    await vi.waitFor(() => expect(listNodes).toHaveBeenCalledTimes(2));
+    await Promise.resolve();
+    expect(shell.getNode("vm")).toMatchObject({ name: "VM Renamed", state: "online", nodeEpoch: "vm-e2", supportsCommandIntake: true });
+    expect(shell.isNodeCatalogConfirmed("vm")).toBe(false);
+    expect(shell.isNodeSummarySynced("vm")).toBe(false);
+
+    // New epoch snapshot reconciles summary; another stale REST refresh must NOT clear nodeSummarySynced.
+    shell.handleFrame({ type: "shell.snapshot", nodeId: "vm", nodeEpoch: "vm-e2", seq: 1, items: [] });
+    expect(shell.isNodeSummarySynced("vm")).toBe(true);
+    await shell.loadNodes();
+    expect(shell.getNode("vm")?.nodeEpoch).toBe("vm-e2");
+    expect(shell.isNodeSummarySynced("vm")).toBe(true);
+    expect(shell.isNodeCatalogConfirmed("vm")).toBe(false);
+
+    // Once REST catches up to vm-e2, catalog confirmation succeeds without disturbing sync state.
+    remoteEpoch = "vm-e2";
+    await shell.loadNodes();
+    expect(shell.isNodeSummarySynced("vm")).toBe(true);
+    expect(shell.isNodeCatalogConfirmed("vm")).toBe(true);
+  });
+
   it("tracks workspaceRevision on terminal turns, terminal tool calls, and project mutations", () => {
     const transport = createFakeTransport();
     const session = new SessionStore(transport);
