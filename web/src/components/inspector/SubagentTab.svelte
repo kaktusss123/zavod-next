@@ -132,27 +132,6 @@
     if (verdict) return verdict;
     return label;
   }
-
-  function lampColor(
-    state: ChildOutcomeState,
-    verdict: ChildVerdict | null,
-  ): string {
-    const tone = outcomeTone(state, verdict);
-    switch (tone) {
-      case "running":
-        return "#4fd69c";
-      case "online":
-        return verdict === "PASS" ? "#4fd69c" : "#94c7f2";
-      case "danger":
-        return "#e69a90";
-      case "warning":
-        return "#e3a33b";
-      case "uncertain":
-        return "#d6b996";
-      case "neutral":
-        return "#6f6d66";
-    }
-  }
 </script>
 
 <div class="zavod-agents-root flex h-full flex-col overflow-hidden" data-testid="agents-tab">
@@ -240,15 +219,15 @@
       <div class="flex items-center justify-between gap-2">
         <div class="min-w-0">
           <Tooltip text={selectedRun.stream.id} placement="bottom">
-            <span class="block truncate text-[13px] font-[550] text-[#ecebe6]">
-              {selectedRun.stream.title || selectedRun.shortId}
-              <span class="ml-1 font-mono text-[11px] font-normal text-[#aaa9a2]">
-                #{selectedRun.shortId}
+            <span class="flex min-w-0 items-center gap-1.5 text-[13px] font-medium text-[#ecebe6]">
+              <span class="truncate">{selectedRun.stream.title || selectedRun.shortId}</span>
+              <span class="shrink-0 rounded-[4px] bg-[#222320] px-1.5 py-[1px] font-mono text-[11px] font-normal text-[#b4b2aa]">
+                {selectedRun.shortId}
               </span>
             </span>
           </Tooltip>
-          {#if selectedRun.parentLabel}
-            <div class="truncate text-[11px] text-[#aaa9a2]">
+          {#if selectedRun.parentLabel && selectedRun.parentLabel !== "основной поток"}
+            <div class="mt-0.5 truncate text-[11px] text-[#8e8e88]">
               родитель: {selectedRun.parentLabel}
             </div>
           {/if}
@@ -341,6 +320,7 @@
             {#each activeRuns as run (run.stream.id)}
               {@const outcome = run.latestOutcome}
               {@const tone = outcomeTone(outcome.state, outcome.verdict)}
+              {@const taskSnippet = run.turns[0]?.userMessages[0]?.text?.trim()}
               <button
                 type="button"
                 data-testid="agent-row"
@@ -351,16 +331,12 @@
               >
                 <div class="flex items-center justify-between gap-2">
                   <Tooltip text={run.stream.id} placement="top" class="min-w-0 flex-1">
-                    <span class="flex min-w-0 items-center">
-                      <span
-                        class="zavod-rl-lamp"
-                        style="background: {lampColor(outcome.state, outcome.verdict)};"
-                      ></span>
-                      <strong class="truncate font-[550] text-[#ecebe6]">
+                    <span class="flex min-w-0 items-center gap-1.5">
+                      <strong class="truncate font-medium text-[#ecebe6]">
                         {run.stream.title || run.shortId}
                       </strong>
-                      <span class="zavod-clock-k ml-1.5 shrink-0 font-mono">
-                        #{run.shortId}
+                      <span class="shrink-0 rounded-[4px] bg-[#222320] px-1.5 py-[1px] font-mono text-[11px] text-[#b4b2aa]">
+                        {run.shortId}
                       </span>
                     </span>
                   </Tooltip>
@@ -368,13 +344,18 @@
                     {outcomeBadgeText(outcome.label, outcome.verdict)}
                   </span>
                 </div>
-                {#if run.parentLabel}
+                {#if run.parentLabel && run.parentLabel !== "основной поток"}
                   <div class="zavod-sub-k truncate">
                     родитель: {run.parentLabel}
                   </div>
                 {/if}
+                {#if taskSnippet}
+                  <p class="mt-0.5 line-clamp-2 text-[12px] leading-[17px] text-[#9c9b95]">
+                    {taskSnippet}
+                  </p>
+                {/if}
                 {#if run.activeActionLabel}
-                  <div class="mt-0.5 ml-[15px] truncate font-mono text-[12px] leading-[18px] text-[#4fd69c]">
+                  <div class="mt-0.5 truncate font-mono text-[12px] leading-[18px] text-[#4fd69c]">
                     {run.activeActionLabel}
                   </div>
                 {/if}
@@ -405,16 +386,12 @@
               >
                 <div class="flex items-center justify-between gap-2">
                   <Tooltip text={run.stream.id} placement="top" class="min-w-0 flex-1">
-                    <span class="flex min-w-0 items-center">
-                      <span
-                        class="zavod-rl-lamp"
-                        style="background: {lampColor(outcome.state, outcome.verdict)};"
-                      ></span>
-                      <strong class="truncate font-[550] text-[#ecebe6]">
+                    <span class="flex min-w-0 items-center gap-1.5">
+                      <strong class="truncate font-medium text-[#ecebe6]">
                         {run.stream.title || run.shortId}
                       </strong>
-                      <span class="zavod-clock-k ml-1.5 shrink-0 font-mono">
-                        #{run.shortId}
+                      <span class="shrink-0 rounded-[4px] bg-[#222320] px-1.5 py-[1px] font-mono text-[11px] text-[#b4b2aa]">
+                        {run.shortId}
                       </span>
                     </span>
                   </Tooltip>
@@ -426,7 +403,7 @@
                     {outcomeBadgeText(outcome.label, outcome.verdict)}
                   </span>
                 </div>
-                {#if run.parentLabel}
+                {#if run.parentLabel && run.parentLabel !== "основной поток"}
                   <div class="zavod-sub-k truncate">
                     родитель: {run.parentLabel}
                   </div>
@@ -452,11 +429,11 @@
   }
 
   .zavod-rl-sec {
-    background: #1c1c1a;
-    border: 0;
-    border-radius: 11px;
-    padding: 12px 9px;
-    margin: 0 0 12px;
+    background: #161715;
+    border: 1px solid rgba(240, 236, 224, 0.06);
+    border-radius: 10px;
+    padding: 12px 11px;
+    margin: 0 0 10px;
   }
 
   .zavod-rl-sec-head {
@@ -503,33 +480,17 @@
   }
 
   .zavod-who-k + .zavod-who-k {
-    border-top: 1px solid rgba(240, 236, 224, 0.13);
+    border-top: 1px solid rgba(240, 236, 224, 0.08);
     border-top-left-radius: 0;
     border-top-right-radius: 0;
   }
 
-  .zavod-rl-lamp {
-    display: inline-block;
-    width: 7px;
-    height: 7px;
-    flex: none;
-    border-radius: 999px;
-    margin-right: 8px;
-  }
-
-  .zavod-clock-k {
-    color: #aaa9a2;
-    font-size: 11px;
-    line-height: 16px;
-    font-variant-numeric: tabular-nums;
-  }
-
   .zavod-sub-k {
     display: block;
-    margin: 2px 0 0 15px;
+    margin: 2px 0 0;
     font-size: 12px;
-    line-height: 18px;
-    color: #aaa9a2;
+    line-height: 17px;
+    color: #9c9b95;
     overflow-wrap: anywhere;
   }
 
@@ -537,31 +498,31 @@
     display: inline-flex;
     align-items: center;
     border-radius: 4px;
-    padding: 0 5px;
+    padding: 1px 6px;
     font-size: 11px;
-    line-height: 17px;
+    line-height: 16px;
     font-weight: 600;
     white-space: nowrap;
   }
 
   .zavod-outcome-k[data-tone="running"] {
-    background: rgba(79, 214, 156, 0.16);
+    background: rgba(79, 214, 156, 0.14);
     color: #4fd69c;
   }
 
   .zavod-outcome-k[data-tone="online"] {
-    background: rgba(148, 199, 242, 0.14);
-    color: #94c7f2;
+    background: rgba(79, 214, 156, 0.14);
+    color: #4fd69c;
   }
 
   .zavod-outcome-k[data-tone="danger"] {
-    background: rgba(230, 154, 144, 0.16);
-    color: #e69a90;
+    background: rgba(255, 118, 110, 0.16);
+    color: #ff766e;
   }
 
   .zavod-outcome-k[data-tone="warning"] {
-    background: rgba(227, 163, 59, 0.16);
-    color: #e3a33b;
+    background: rgba(255, 198, 88, 0.16);
+    color: #ffc658;
   }
 
   .zavod-outcome-k[data-tone="uncertain"] {

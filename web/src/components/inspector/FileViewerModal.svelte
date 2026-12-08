@@ -423,17 +423,12 @@
           </div>
 
           <div class="flex items-center justify-between gap-2 px-1.5">
-            <Dialog.Title class="min-w-0 flex-1 font-mono text-[13px] [overflow-wrap:anywhere]">
-              {#if displayPath.dir}
-                <span class="text-[#999992]">{displayPath.dir}</span>
-              {/if}
-              <span class="font-[550] text-[#ecebe6]">{displayPath.name}</span>
-            </Dialog.Title>
+            <Dialog.Title class="min-w-0 flex-1 font-mono text-[13px] [overflow-wrap:anywhere]">{#if displayPath.dir}<span class="text-[#8e8e88]">{displayPath.dir}</span>{/if}<strong class="font-semibold text-[#ecebe6]">{displayPath.name}</strong></Dialog.Title>
             {#if onOpenChanges}
               <button
                 type="button"
                 onclick={onOpenChanges}
-                class="shrink-0 rounded-[6px] bg-[#20201e] px-2.5 py-1 text-[12px] text-[#ecece7] hover:bg-[#30302d] cursor-pointer"
+                class="shrink-0 rounded-[6px] px-2 py-1 text-[12px] text-[#9c9b95] transition-colors hover:bg-[#1c1d1b] hover:text-[#ecebe6] cursor-pointer"
               >
                 Изменения
               </button>
@@ -541,19 +536,39 @@
               text={displayPath.full}
               disabled={displayPath.full === displayPath.relative}
               placement="bottom"
-              class="min-w-0 flex-1"
+              class="min-w-0"
             >
-              <Dialog.Title class="min-w-0 truncate font-mono text-[13px]">
-                {#if displayPath.dir}
-                  <span class="text-[#999992]">{displayPath.dir}</span>
-                {/if}
-                <span class="font-[550] text-[#ecebe6]">{displayPath.name}</span>
-              </Dialog.Title>
+              <Dialog.Title class="min-w-0 truncate font-mono text-[13px]">{#if displayPath.dir}<span class="text-[#8e8e88]">{displayPath.dir}</span>{/if}<strong class="font-semibold text-[#ecebe6]">{displayPath.name}</strong></Dialog.Title>
             </Tooltip>
+
+            {#if onOpenChanges}
+              <button
+                type="button"
+                onclick={onOpenChanges}
+                class="shrink-0 rounded-[6px] px-2 py-1 text-[13px] text-[#9c9b95] transition-colors hover:bg-[#1c1d1b] hover:text-[#ecebe6] cursor-pointer"
+              >
+                Изменения
+              </button>
+            {/if}
+
+            {#if file && !file.binary}
+              <button
+                type="button"
+                data-testid="file-viewer-search-btn"
+                aria-label="Поиск в файле"
+                aria-expanded={searchOpen}
+                onclick={() => (searchOpen ? closeInFileSearch() : void openInFileSearch())}
+                class="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-[6px] transition-colors cursor-pointer [@media(pointer:coarse)]:h-11 [@media(pointer:coarse)]:w-11 {searchOpen
+                  ? 'border border-[rgba(240,236,224,0.12)] bg-[#222320] text-[#ecebe6]'
+                  : 'text-[#9c9b95] hover:bg-[#1c1d1b] hover:text-[#ecebe6]'}"
+              >
+                <Search class="h-3.5 w-3.5" />
+              </button>
+            {/if}
 
             <div class="flex shrink-0 items-center gap-1.5">
               {#if root}
-                <span data-testid="file-viewer-root-badge" class="hidden sm:inline font-mono text-[11px] text-[#aaa9a2]">
+                <span data-testid="file-viewer-root-badge" class="hidden sm:inline font-mono text-[11px] text-[#8e8e88]">
                   {root.rootKind === "project" ? (root.projectName ?? "project") : "session"}
                 </span>
               {/if}
@@ -571,30 +586,7 @@
             </div>
           </div>
 
-          <div class="flex shrink-0 items-center gap-1.5">
-            {#if onOpenChanges}
-              <button
-                type="button"
-                onclick={onOpenChanges}
-                class="rounded-[6px] bg-[#20201e] px-2.5 py-[5px] text-[12px] text-[#ecece7] transition-colors hover:bg-[#30302d] cursor-pointer"
-              >
-                Изменения
-              </button>
-            {/if}
-            {#if file && !file.binary}
-              <button
-                type="button"
-                data-testid="file-viewer-search-btn"
-                aria-label="Поиск в файле"
-                aria-expanded={searchOpen}
-                onclick={() => (searchOpen ? closeInFileSearch() : void openInFileSearch())}
-                class="inline-flex h-7 w-7 items-center justify-center rounded-[6px] transition-colors cursor-pointer [@media(pointer:coarse)]:h-11 [@media(pointer:coarse)]:w-11 {searchOpen
-                  ? 'bg-[#21382f] text-[#82dfb3]'
-                  : 'bg-[#20201e] text-[#ecece7] hover:bg-[#30302d]'}"
-              >
-                <Search class="h-3.5 w-3.5" />
-              </button>
-            {/if}
+          <div class="flex shrink-0 items-center gap-1">
             {#if onRefresh && !ambiguousCandidates}
               <button
                 type="button"
@@ -602,14 +594,14 @@
                 aria-label="Обновить файл"
                 disabled={loading}
                 onclick={onRefresh}
-                class="inline-flex h-7 w-7 items-center justify-center rounded-[6px] bg-[#20201e] text-[#ecece7] transition-colors hover:bg-[#30302d] disabled:opacity-45 cursor-pointer [@media(pointer:coarse)]:h-11 [@media(pointer:coarse)]:w-11"
+                class="inline-flex h-7 w-7 items-center justify-center rounded-[6px] text-[#9c9b95] transition-colors hover:bg-[#1c1d1b] hover:text-[#ecebe6] disabled:opacity-45 cursor-pointer [@media(pointer:coarse)]:h-11 [@media(pointer:coarse)]:w-11"
               >
                 <RefreshCw class="h-3.5 w-3.5 {loading ? 'animate-spin' : ''}" />
               </button>
             {/if}
             <Dialog.Close
               bind:ref={closeButtonEl}
-              class="inline-flex h-7 w-7 items-center justify-center rounded-[6px] bg-[#20201e] text-[#ecece7] transition-colors hover:bg-[#30302d] cursor-pointer [@media(pointer:coarse)]:h-11 [@media(pointer:coarse)]:w-11"
+              class="inline-flex h-7 w-7 items-center justify-center rounded-[6px] text-[#9c9b95] transition-colors hover:bg-[#1c1d1b] hover:text-[#ecebe6] cursor-pointer [@media(pointer:coarse)]:h-11 [@media(pointer:coarse)]:w-11"
               aria-label="Close file viewer"
             >
               <X class="h-4 w-4" />
@@ -624,60 +616,62 @@
           data-testid="file-viewer-search-bar"
           class="flex flex-wrap items-center gap-2 border-b border-[rgba(255,255,255,0.095)] bg-[#10100f] px-4 py-2 text-xs"
         >
-          <div class="relative flex min-w-[160px] flex-1 items-center">
-            <Search class="pointer-events-none absolute left-2.5 h-3.5 w-3.5 text-[#aaa9a2]" />
-            <input
-              bind:this={searchInputEl}
-              type="text"
-              data-testid="file-viewer-search-input"
-              aria-label="Поиск в файле"
-              value={localQuery}
-              oninput={(event) => updateSearch(event.currentTarget.value, 0)}
-              onkeydown={(event) => {
-                if (event.isComposing || event.keyCode === 229) return;
-                if (event.key === "Enter") {
-                  event.preventDefault();
-                  stepMatch(event.shiftKey ? -1 : 1);
-                } else if (event.key === "Escape") {
-                  event.preventDefault();
-                  event.stopPropagation();
-                  closeInFileSearch();
-                }
-              }}
-              placeholder="Найти в файле..."
-              class="w-full rounded-[6px] border border-[rgba(255,255,255,0.12)] bg-[#171716] pl-8 pr-8 text-[#ecebe6] placeholder:text-[#5a5852] focus:border-[#4fd69c] focus:outline-none {isPhone
-                ? 'min-h-[44px] py-2 text-sm'
-                : 'py-1.5 text-[13px] [@media(pointer:coarse)]:min-h-[44px]'}"
-            />
-            {#if localQuery.length > 0}
-              <button
-                type="button"
-                aria-label="Очистить поиск"
-                onclick={() => {
-                  updateSearch("", 0);
-                  searchInputEl?.focus();
+          <div class="relative flex min-w-[160px] flex-1 items-center gap-2">
+            <Search class="h-3.5 w-3.5 shrink-0 text-[#8e8e88]" />
+            <div class="relative flex flex-1 items-center">
+              <input
+                bind:this={searchInputEl}
+                type="text"
+                data-testid="file-viewer-search-input"
+                aria-label="Поиск в файле"
+                value={localQuery}
+                oninput={(event) => updateSearch(event.currentTarget.value, 0)}
+                onkeydown={(event) => {
+                  if (event.isComposing || event.keyCode === 229) return;
+                  if (event.key === "Enter") {
+                    event.preventDefault();
+                    stepMatch(event.shiftKey ? -1 : 1);
+                  } else if (event.key === "Escape") {
+                    event.preventDefault();
+                    event.stopPropagation();
+                    closeInFileSearch();
+                  }
                 }}
-                class="absolute right-1.5 inline-flex h-6 w-6 items-center justify-center rounded-[4px] text-[#aaa9a2] hover:bg-[#30302d] hover:text-[#ecebe6] cursor-pointer"
-              >
-                <X class="h-3.5 w-3.5" />
-              </button>
-            {/if}
+                placeholder="Найти в файле..."
+                class="w-full rounded-[6px] border border-[#4fd69c] bg-[#0e0f0e] pl-2.5 pr-8 text-[#ecebe6] placeholder:text-[#5a5852] focus:border-[#4fd69c] focus:outline-none {isPhone
+                  ? 'min-h-[44px] py-2 text-sm'
+                  : 'py-1 text-[13px] [@media(pointer:coarse)]:min-h-[44px]'}"
+              />
+              {#if localQuery.length > 0}
+                <button
+                  type="button"
+                  aria-label="Очистить поиск"
+                  onclick={() => {
+                    updateSearch("", 0);
+                    searchInputEl?.focus();
+                  }}
+                  class="absolute right-1.5 inline-flex h-5 w-5 items-center justify-center rounded-[4px] text-[#9c9b95] hover:bg-[#222320] hover:text-[#ecebe6] cursor-pointer"
+                >
+                  <X class="h-3.5 w-3.5" />
+                </button>
+              {/if}
+            </div>
           </div>
 
           <span
             data-testid="file-viewer-search-count"
-            class="text-[12px] text-[#aaa9a2] tabular-nums"
+            class="text-[12px] text-[#9c9b95] tabular-nums"
           >
             {inFileMatches.length > 0 ? `${activeMatchIdx + 1} / ${inFileMatches.length}` : "0"}
           </span>
 
-          <div class="flex items-center gap-1">
+          <div class="flex items-center gap-0.5">
             <button
               type="button"
               aria-label="Предыдущее совпадение"
               disabled={inFileMatches.length === 0}
               onclick={() => stepMatch(-1)}
-              class="inline-flex items-center justify-center rounded-[6px] bg-[#20201e] text-[#ecece7] transition-colors hover:bg-[#30302d] disabled:opacity-35 cursor-pointer {isPhone
+              class="inline-flex items-center justify-center rounded-[6px] text-[#9c9b95] transition-colors hover:bg-[#1c1d1b] hover:text-[#ecebe6] disabled:opacity-35 cursor-pointer {isPhone
                 ? 'h-11 w-11'
                 : 'h-7 w-7 [@media(pointer:coarse)]:h-11 [@media(pointer:coarse)]:w-11'}"
             >
@@ -688,7 +682,7 @@
               aria-label="Следующее совпадение"
               disabled={inFileMatches.length === 0}
               onclick={() => stepMatch(1)}
-              class="inline-flex items-center justify-center rounded-[6px] bg-[#20201e] text-[#ecece7] transition-colors hover:bg-[#30302d] disabled:opacity-35 cursor-pointer {isPhone
+              class="inline-flex items-center justify-center rounded-[6px] text-[#9c9b95] transition-colors hover:bg-[#1c1d1b] hover:text-[#ecebe6] disabled:opacity-35 cursor-pointer {isPhone
                 ? 'h-11 w-11'
                 : 'h-7 w-7 [@media(pointer:coarse)]:h-11 [@media(pointer:coarse)]:w-11'}"
             >
@@ -712,7 +706,7 @@
             type="button"
             aria-label="Закрыть поиск в файле"
             onclick={closeInFileSearch}
-            class="inline-flex items-center justify-center rounded-[6px] bg-[#20201e] text-[#ecece7] transition-colors hover:bg-[#30302d] cursor-pointer {isPhone
+            class="inline-flex items-center justify-center rounded-[6px] text-[#9c9b95] transition-colors hover:bg-[#1c1d1b] hover:text-[#ecebe6] cursor-pointer {isPhone
               ? 'h-11 w-11'
               : 'h-7 w-7 [@media(pointer:coarse)]:h-11 [@media(pointer:coarse)]:w-11'}"
           >
