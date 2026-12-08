@@ -54,6 +54,7 @@ func (e *Engine) AcceptCommandUpload(ctx context.Context, req domain.IntakeUploa
 		e.commitPublishMu.Lock()
 		defer e.commitPublishMu.Unlock()
 		if e.isShuttingDown() {
+			_ = work.DiscardIntakeUpload(session.WorkspaceDir, req.Address.CommandID)
 			return domain.ErrLaunchSuperseded
 		}
 		if err := store.BeginIntakeUpload(ctx, identity, session.ID, req.AttachmentID); err != nil {

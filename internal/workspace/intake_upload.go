@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path"
 	"path/filepath"
@@ -165,6 +166,75 @@ func (i *Inspector) DiscardIntakeUpload(sessionDir, commandID string) error {
 	}
 	defer func() { _ = registry.Close() }()
 	return registry.RemoveAll(intakeUploadStage(commandID))
+}
+
+// PruneIntakeUploadStages runs before live requests or recovery workers start.
+// Only prepared files with a durable pending receipt can still be published.
+func (i *Inspector) PruneIntakeUploadStages(ctx context.Context, pending []domain.PendingIntake) error {
+	dataDir, err := filepath.Abs(i.dataDir)
+	if err != nil {
+		return err
+	}
+	dataDir, err = filepath.EvalSymlinks(dataDir)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	root, err := openVerifiedRoot(dataDir)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = root.Close() }()
+	sessions, err := fs.ReadDir(root.FS(), uploadRegistrySubdir)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+
+	retained := make(map[string]struct{}, len(pending))
+	for _, command := range pending {
+		if command.Operation == domain.IntakeUpload {
+			retained[filepath.Join(command.SessionID, intakeUploadStage(command.Address.CommandID))] = struct{}{}
+		}
+	}
+	var failures error
+	for _, session := range sessions {
+		if err := ctx.Err(); err != nil {
+			return errors.Join(failures, err)
+		}
+		if !session.IsDir() || validateSessionID(session.Name()) != nil {
+			continue
+		}
+		failures = errors.Join(failures, pruneSessionUploadStages(dataDir, session.Name(), retained))
+	}
+	return failures
+}
+
+func pruneSessionUploadStages(dataDir, sessionID string, retained map[string]struct{}) error {
+	registry, err := openUploadRegistryRootReadOnly(dataDir, sessionID, true)
+	if err != nil || registry == nil {
+		return err
+	}
+	defer func() { _ = registry.Close() }()
+	stages, err := fs.ReadDir(registry.FS(), ".")
+	if err != nil {
+		return err
+	}
+	var failures error
+	for _, stage := range stages {
+		commandID, couldBeStage := strings.CutPrefix(stage.Name(), "command-")
+		if !stage.IsDir() || !couldBeStage || validateCanonicalAttachmentID(commandID) != nil {
+			continue
+		}
+		if _, keep := retained[filepath.Join(sessionID, stage.Name())]; !keep {
+			failures = errors.Join(failures, registry.RemoveAll(stage.Name()))
+		}
+	}
+	return failures
 }
 
 func intakeUploadStage(commandID string) string {

@@ -10,6 +10,42 @@ import (
 	"database/sql"
 )
 
+const bindQueuedCommandAttempt = `-- name: BindQueuedCommandAttempt :one
+UPDATE command_intake
+SET attempt_id = ?1, write_possible = 0,
+    fence = (SELECT intake_fence FROM sessions WHERE sessions.id = command_intake.session_id)
+WHERE command_id = ?2 AND operation = 'submit_input' AND state = 'applied'
+  AND session_id = ?3 AND result_id = ?4 AND target_deleted = 0
+  AND EXISTS (
+    SELECT 1 FROM node_meta AS n WHERE n.node_id = command_intake.node_id AND n.node_epoch = command_intake.node_epoch
+  )
+RETURNING node_id, node_epoch
+`
+
+type BindQueuedCommandAttemptParams struct {
+	AttemptID string
+	CommandID string
+	SessionID string
+	MessageID string
+}
+
+type BindQueuedCommandAttemptRow struct {
+	NodeID    string
+	NodeEpoch string
+}
+
+func (q *Queries) BindQueuedCommandAttempt(ctx context.Context, arg BindQueuedCommandAttemptParams) (BindQueuedCommandAttemptRow, error) {
+	row := q.db.QueryRowContext(ctx, bindQueuedCommandAttempt,
+		arg.AttemptID,
+		arg.CommandID,
+		arg.SessionID,
+		arg.MessageID,
+	)
+	var i BindQueuedCommandAttemptRow
+	err := row.Scan(&i.NodeID, &i.NodeEpoch)
+	return i, err
+}
+
 const completeStandaloneIntake = `-- name: CompleteStandaloneIntake :execrows
 UPDATE command_intake SET state = ?1, reason = ?2
 WHERE command_id = ?3 AND state = 'accepted' AND attempt_id = '' AND target_deleted = 0
@@ -85,6 +121,40 @@ func (q *Queries) GetSessionIntakeFence(ctx context.Context, id string) (int64, 
 	return intake_fence, err
 }
 
+const getUnwrittenQueuedCommand = `-- name: GetUnwrittenQueuedCommand :one
+SELECT c.command_id, c.node_id, c.node_epoch, a.attempt_id, q.id AS message_id
+FROM queued_messages AS q
+JOIN command_intake AS c ON q.intake_command_id = c.command_id AND c.session_id = q.session_id AND c.result_id = q.id
+JOIN delivery_attempts AS a ON a.attempt_id = c.attempt_id AND a.session_id = q.session_id AND a.source_id = q.id
+JOIN sessions AS s ON s.id = q.session_id
+JOIN node_meta AS n ON n.node_id = c.node_id AND n.node_epoch = c.node_epoch
+WHERE q.session_id = ? AND q.state = 'dispatching' AND a.source_kind = 'queue' AND a.state = 'dispatching'
+  AND c.operation = 'submit_input' AND c.write_possible = 0 AND c.fence = s.intake_fence AND c.target_deleted = 0
+ORDER BY q.position, q.created_at
+LIMIT 1
+`
+
+type GetUnwrittenQueuedCommandRow struct {
+	CommandID string
+	NodeID    string
+	NodeEpoch string
+	AttemptID string
+	MessageID string
+}
+
+func (q *Queries) GetUnwrittenQueuedCommand(ctx context.Context, sessionID string) (GetUnwrittenQueuedCommandRow, error) {
+	row := q.db.QueryRowContext(ctx, getUnwrittenQueuedCommand, sessionID)
+	var i GetUnwrittenQueuedCommandRow
+	err := row.Scan(
+		&i.CommandID,
+		&i.NodeID,
+		&i.NodeEpoch,
+		&i.AttemptID,
+		&i.MessageID,
+	)
+	return i, err
+}
+
 const hasOldCommandKey = `-- name: HasOldCommandKey :one
 SELECT EXISTS(SELECT 1 FROM command_receipts WHERE command_receipts.command_id = ?1)
     OR EXISTS(SELECT 1 FROM deleted_command_keys WHERE deleted_command_keys.command_id = ?1)
@@ -146,12 +216,12 @@ func (q *Queries) InsertCommandIntake(ctx context.Context, arg InsertCommandInta
 
 const listPendingCommandWork = `-- name: ListPendingCommandWork :many
 SELECT command_id, node_id, node_epoch, operation, session_id, fingerprint, state, result_id, attempt_id, delivery_state, seq, target_deleted, reason, write_possible, created_at, fence FROM command_intake
-WHERE state = 'accepted' AND target_deleted = 0
-  AND (operation IN ('restart_session', 'upload_attachment') OR (
-    operation = 'submit_input' AND EXISTS (
+WHERE target_deleted = 0 AND (
+    (state = 'accepted' AND operation IN ('restart_session', 'upload_attachment'))
+    OR (operation = 'submit_input' AND state IN ('accepted', 'applied') AND EXISTS (
         SELECT 1 FROM delivery_attempts a WHERE a.attempt_id = command_intake.attempt_id AND a.state = 'dispatching'
-    )
-  ))
+    ))
+  )
 ORDER BY created_at, command_id
 `
 
@@ -245,7 +315,7 @@ JOIN sessions AS s ON s.id = q.session_id
 JOIN command_intake AS c
   ON q.intake_command_id = c.command_id AND c.session_id = q.session_id AND c.result_id = q.id
 JOIN node_meta AS n ON n.node_id <> c.node_id OR n.node_epoch <> c.node_epoch
-WHERE q.state IN ('queued', 'paused') AND s.queue_paused = 0 AND s.deleted_at IS NULL AND c.operation = 'submit_input'
+WHERE q.state IN ('queued', 'paused', 'dispatching') AND s.queue_paused = 0 AND s.deleted_at IS NULL AND c.operation = 'submit_input'
   AND NOT EXISTS (
     SELECT 1 FROM command_intake AS resumed
     WHERE resumed.session_id = q.session_id AND resumed.node_id = n.node_id AND resumed.node_epoch = n.node_epoch
@@ -280,7 +350,7 @@ const listRunnableIntakeQueues = `-- name: ListRunnableIntakeQueues :many
 SELECT DISTINCT q.session_id FROM queued_messages AS q
 JOIN sessions AS s ON s.id = q.session_id
 JOIN node_meta AS n
-WHERE q.state = 'queued' AND s.queue_paused = 0 AND s.deleted_at IS NULL
+WHERE q.state IN ('queued', 'dispatching') AND s.queue_paused = 0 AND s.deleted_at IS NULL
   AND EXISTS (
     SELECT 1 FROM command_intake AS c
     WHERE c.session_id = q.session_id AND c.node_id = n.node_id AND c.node_epoch = n.node_epoch
@@ -329,7 +399,8 @@ func (q *Queries) MarkCommandTargetsDeleted(ctx context.Context, sessionID strin
 const markCommandWritePossible = `-- name: MarkCommandWritePossible :execrows
 UPDATE command_intake
 SET write_possible = 1
-WHERE command_id = ? AND write_possible = 0 AND target_deleted = 0 AND state = 'accepted'
+WHERE command_id = ? AND write_possible = 0 AND target_deleted = 0
+  AND (state = 'accepted' OR (state = 'applied' AND operation = 'submit_input' AND attempt_id <> '' AND result_id <> ''))
   AND (session_id = '' OR fence = (
     SELECT intake_fence FROM sessions WHERE id = command_intake.session_id AND deleted_at IS NULL
   ))

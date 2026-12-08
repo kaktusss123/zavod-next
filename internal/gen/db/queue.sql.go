@@ -200,7 +200,12 @@ func (q *Queries) ListQueuedMessagesBySession(ctx context.Context, sessionID str
 const markDispatchingQueuedUncertain = `-- name: MarkDispatchingQueuedUncertain :execrows
 UPDATE queued_messages
 SET state = 'uncertain', updated_at = ?
-WHERE state = 'dispatching'
+WHERE state = 'dispatching' AND NOT EXISTS (
+    SELECT 1 FROM delivery_attempts AS a
+    JOIN command_intake AS c ON c.attempt_id = a.attempt_id
+    WHERE a.session_id = queued_messages.session_id AND a.source_id = queued_messages.id
+      AND a.source_kind = 'queue' AND a.state = 'dispatching' AND c.write_possible = 0
+)
 `
 
 func (q *Queries) MarkDispatchingQueuedUncertain(ctx context.Context, updatedAt string) (int64, error) {

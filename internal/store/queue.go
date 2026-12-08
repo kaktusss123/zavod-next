@@ -493,7 +493,6 @@ func (s *Store) ClaimNextQueuedForDispatch(
 		if queuePaused {
 			return nil
 		}
-
 		row, err := q.GetFirstQueuedForDispatch(ctx, sessionID)
 		if err != nil {
 			if errors.Is(err, sql.ErrNoRows) {
@@ -579,7 +578,12 @@ func (s *Store) ClaimNextQueuedForDispatch(
 			}
 		}
 
+		intake, err := bindQueuedCommandAttemptTx(ctx, q, msg, attemptID)
+		if err != nil {
+			return err
+		}
 		lease = &domain.QueuedDispatchLease{
+			Intake:       intake,
 			Message:      msg,
 			AttemptID:    attemptID,
 			TurnID:       turnID,

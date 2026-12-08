@@ -57,10 +57,19 @@ func (e *Engine) recoverIntakeWork(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	if uploads, ok := e.workspace.(domain.IntakeUploadWorkspace); ok {
+		if err := uploads.PruneIntakeUploadStages(ctx, pending); err != nil {
+			e.cfg.Logger.Warn("prune unused upload stages", "err", err)
+		}
+	}
 	for _, p := range pending {
 		switch p.Operation {
 		case domain.IntakeInput:
-			e.recoverIntakeInput(ctx, store, p)
+			if p.ResultID == "" {
+				e.recoverIntakeInput(ctx, store, p)
+			} else if err := e.reconcileClaimedQueue(ctx, p); err != nil {
+				return err
+			}
 		case domain.IntakeUpload:
 			if err := e.recoverIntakeUpload(ctx, store, p); err != nil {
 				return err
@@ -76,7 +85,7 @@ func (e *Engine) recoverIntakeWork(ctx context.Context) error {
 		return err
 	}
 	for _, sessionID := range queues {
-		e.triggerQueueDispatch(sessionID)
+		e.startQueueDispatch(sessionID, true)
 	}
 	return nil
 }
@@ -157,4 +166,21 @@ func (e *Engine) recoverIntakeOnStart(ctx context.Context) error {
 		return fmt.Errorf("recover accepted commands: %w", err)
 	}
 	return nil
+}
+
+func (e *Engine) reconcileClaimedQueue(ctx context.Context, command domain.PendingIntake) error {
+	meta, err := e.nodeMeta(ctx)
+	if err != nil {
+		return err
+	}
+	session, err := e.store.GetSession(ctx, command.SessionID)
+	if err != nil {
+		return err
+	}
+	if command.TargetCurrent && !session.QueuePaused &&
+		meta.NodeID == command.Address.NodeID && meta.NodeEpoch == command.Address.NodeEpoch {
+		return nil
+	}
+	_, err = e.store.FinishDelivery(ctx, command.AttemptID, domain.DeliveryStateNotSent, "target_superseded")
+	return err
 }

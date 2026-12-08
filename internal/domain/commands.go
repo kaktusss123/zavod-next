@@ -133,6 +133,7 @@ type EnqueueCmd struct {
 }
 
 type QueuedDispatchLease struct {
+	Intake       *IntakeIdentity
 	Message      QueuedMessage
 	AttemptID    string
 	TurnID       string

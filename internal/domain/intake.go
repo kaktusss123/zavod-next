@@ -107,6 +107,7 @@ type IntakeStore interface {
 	MarkIntakeWritePossible(context.Context, IntakeAddress) (bool, error)
 	PendingIntakeWork(context.Context) ([]PendingIntake, error)
 	GetAcceptedInput(context.Context, string, string) (AcceptedInput, error)
+	GetUnwrittenQueuedLease(context.Context, string) (*QueuedDispatchLease, error)
 	ListRunnableIntakeQueues(context.Context) ([]string, error)
 	PauseRestoredIntakeQueues(context.Context) error
 	BeginIntakeUpload(context.Context, IntakeIdentity, string, string) error
@@ -133,6 +134,7 @@ type IntakeUploadWorkspace interface {
 	PrepareIntakeUpload(context.Context, string, IntakeUploadRequest, []byte) error
 	ApplyIntakeUpload(context.Context, string, string, string) error
 	DiscardIntakeUpload(string, string) error
+	PruneIntakeUploadStages(context.Context, []PendingIntake) error
 }
 
 type LocalIntakeService interface {

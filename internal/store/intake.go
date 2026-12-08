@@ -45,6 +45,11 @@ func (s *Store) GetIntakeReceipt(ctx context.Context, address domain.IntakeAddre
 			receipt.DeliveryState = domain.DeliveryState(attempt.State)
 			receipt.Reason = attempt.ErrorCode
 		}
+		if row.Operation == string(domain.IntakeInput) && row.ResultID != "" {
+			// The receipt for an enqueue proves that the item entered the
+			// queue. The associated dispatch attempt is a separate fact.
+			return nil
+		}
 		switch receipt.DeliveryState {
 		case domain.DeliveryStateDispatching:
 			receipt.State = domain.IntakeAccepted
@@ -224,4 +229,60 @@ func (s *Store) BeginIntakeUpload(ctx context.Context, identity domain.IntakeIde
 	}, func() domain.IntakeResult {
 		return domain.IntakeResult{SessionID: sessionID, ResultID: attachmentID, State: domain.IntakeAccepted}
 	})
+}
+
+func bindQueuedCommandAttemptTx(ctx context.Context, q *db.Queries, message domain.QueuedMessage, attemptID string) (*domain.IntakeIdentity, error) {
+	owner, err := q.BindQueuedCommandAttempt(ctx, db.BindQueuedCommandAttemptParams{
+		AttemptID: attemptID, CommandID: message.IntakeCommandID, SessionID: message.SessionID, MessageID: message.ID,
+	})
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, mapSQLiteErr(err, "bind queued command to delivery attempt")
+	}
+	return &domain.IntakeIdentity{
+		Address:   domain.IntakeAddress{CommandID: message.IntakeCommandID, NodeID: owner.NodeID, NodeEpoch: owner.NodeEpoch},
+		Operation: domain.IntakeInput,
+	}, nil
+}
+
+func (s *Store) GetUnwrittenQueuedLease(ctx context.Context, sessionID string) (*domain.QueuedDispatchLease, error) {
+	var lease *domain.QueuedDispatchLease
+	err := s.withReaderTx(ctx, func(q *db.Queries) error {
+		var err error
+		lease, err = getUnwrittenQueuedLeaseTx(ctx, q, sessionID)
+		return err
+	})
+	return lease, err
+}
+
+func getUnwrittenQueuedLeaseTx(ctx context.Context, q *db.Queries, sessionID string) (*domain.QueuedDispatchLease, error) {
+	address, err := q.GetUnwrittenQueuedCommand(ctx, sessionID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, mapSQLiteErr(err, "find unwritten queued command")
+	}
+	message, err := loadOptionalQueuedMessageTx(ctx, q, sessionID, address.MessageID)
+	if err != nil {
+		return nil, err
+	}
+	if message == nil {
+		return nil, fmt.Errorf("load claimed queue message: %w", domain.ErrNotFound)
+	}
+	event, err := q.GetMessageEventTurnByAttempt(ctx, db.GetMessageEventTurnByAttemptParams{
+		SessionID: sessionID, AttemptID: address.AttemptID,
+	})
+	if err != nil {
+		return nil, mapSQLiteErr(err, "load accepted queue dispatch message")
+	}
+	return &domain.QueuedDispatchLease{
+		Intake: &domain.IntakeIdentity{
+			Address:   domain.IntakeAddress{NodeID: address.NodeID, NodeEpoch: address.NodeEpoch, CommandID: address.CommandID},
+			Operation: domain.IntakeInput,
+		},
+		Message: *message, AttemptID: address.AttemptID, TurnID: event.TurnID,
+	}, nil
 }

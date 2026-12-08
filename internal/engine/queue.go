@@ -169,6 +169,10 @@ func (e *Engine) sessionDriverNeedsRestart(sessionID string) bool {
 }
 
 func (e *Engine) triggerQueueDispatch(sessionID string) {
+	e.startQueueDispatch(sessionID, false)
+}
+
+func (e *Engine) startQueueDispatch(sessionID string, recovering bool) {
 	if e.isShuttingDown() {
 		return
 	}
@@ -193,13 +197,14 @@ func (e *Engine) triggerQueueDispatch(sessionID string) {
 	rt.mu.Unlock()
 	go func() {
 		defer e.wg.Done()
-		e.runQueueDispatch(rt)
+		e.runQueueDispatch(rt, recovering)
 	}()
 }
 
-func (e *Engine) runQueueDispatch(rt *sessionRuntime) {
+func (e *Engine) runQueueDispatch(rt *sessionRuntime, recovering bool) {
 	for {
-		e.dispatchOneQueued(rt)
+		e.dispatchOneQueued(rt, recovering)
+		recovering = false
 
 		rt.mu.Lock()
 		if !rt.queuePending || rt.deleted || rt.stopping || rt.restarting || rt.unconfirmedExit || rt.queuePaused || rt.turnActive || driverNeedsRestart(rt.driverSession) || e.isShuttingDown() {
@@ -213,7 +218,7 @@ func (e *Engine) runQueueDispatch(rt *sessionRuntime) {
 	}
 }
 
-func (e *Engine) dispatchOneQueued(rt *sessionRuntime) {
+func (e *Engine) dispatchOneQueued(rt *sessionRuntime, recovering bool) {
 	ctx := e.baseCtx
 	if e.isShuttingDown() {
 		return
@@ -224,7 +229,7 @@ func (e *Engine) dispatchOneQueued(rt *sessionRuntime) {
 		return
 	}
 
-	lease, stopGen, turnID := e.claimQueuedForDispatch(ctx, rt, sess)
+	lease, stopGen, turnID := e.claimQueuedForDispatch(ctx, rt, sess, recovering)
 	if lease == nil {
 		return
 	}
@@ -282,6 +287,13 @@ func (e *Engine) dispatchOneQueued(rt *sessionRuntime) {
 		return nil
 	})
 
+	if err := e.markIntakeWritePossible(ctx, lease.Intake); err != nil {
+		finCtx, cancelFin := newFinalizationContext()
+		e.finishAndPublishQueuedDelivery(finCtx, rt, lease.AttemptID, domain.DeliveryStateNotSent, "write_not_authorized")
+		cancelFin()
+		return
+	}
+
 	releaseTurn = false
 	outcome := ds.SendInput(ctx, domain.TurnInput{
 		TurnID:      turnID,
@@ -310,6 +322,7 @@ func (e *Engine) claimQueuedForDispatch(
 	ctx context.Context,
 	rt *sessionRuntime,
 	sess domain.Session,
+	recovering bool,
 ) (*domain.QueuedDispatchLease, uint64, string) {
 	e.commitPublishMu.Lock()
 	defer e.commitPublishMu.Unlock()
@@ -328,7 +341,16 @@ func (e *Engine) claimQueuedForDispatch(
 	stopGen := rt.stopGen
 	rt.mu.Unlock()
 
-	lease, err := e.store.ClaimNextQueuedForDispatch(ctx, rt.sessionID)
+	var lease *domain.QueuedDispatchLease
+	var err error
+	if recovering {
+		if intake, ok := e.store.(domain.IntakeStore); ok {
+			lease, err = intake.GetUnwrittenQueuedLease(ctx, rt.sessionID)
+		}
+	}
+	if lease == nil && err == nil {
+		lease, err = e.store.ClaimNextQueuedForDispatch(ctx, rt.sessionID)
+	}
 	if err != nil || lease == nil {
 		return nil, 0, ""
 	}
@@ -353,7 +375,7 @@ func (e *Engine) claimQueuedForDispatch(
 		} else {
 			e.publishSessionAndShell(lease.Event, *lease.MessageEvent)
 		}
-	} else {
+	} else if lease.Event.Seq > 0 {
 		e.publishSessionAndShell(lease.Event)
 	}
 	return lease, stopGen, turnID
