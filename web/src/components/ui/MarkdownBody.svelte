@@ -95,23 +95,24 @@
   }
 
   .markdown-body :global(a) {
-    color: var(--zavod-accent);
-    text-decoration: underline;
-    text-underline-offset: 2px;
-    text-decoration-color: color-mix(in srgb, var(--zavod-accent) 45%, transparent);
+    color: #4fd69c;
+    text-decoration: none;
+    text-underline-offset: 3px;
+    transition: text-decoration-color 120ms ease;
   }
 
   .markdown-body :global(a:hover) {
-    text-decoration-color: var(--zavod-accent);
+    text-decoration: underline;
+    text-decoration-color: color-mix(in srgb, #4fd69c 65%, transparent);
   }
 
   .markdown-body :global(:not(pre) > code) {
     font-family: var(--font-mono);
-    font-size: 0.85em;
-    padding: 0.1rem 0.35rem;
-    border-radius: 0.25rem;
-    background-color: var(--zavod-bg-code);
-    border: 1px solid var(--zavod-border-subtle);
+    font-size: 0.875em;
+    padding: 0.12rem 0.4rem;
+    border-radius: 0.35rem;
+    background-color: #171715;
+    border: 1px solid rgba(240, 236, 224, 0.08);
     color: var(--zavod-text-primary);
     overflow-wrap: anywhere;
   }

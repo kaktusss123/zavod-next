@@ -32,9 +32,9 @@
   role="separator"
   aria-label={accessibleLabel}
   data-testid="turn-settings-divider"
-  class="flex w-full min-w-0 items-center gap-3 py-2 text-[13px] leading-[1.35] text-text-secondary"
+  class="flex w-full min-w-0 items-center gap-3.5 py-3 text-[13px] leading-[1.35] text-text-secondary"
 >
-  <span aria-hidden="true" class="h-px min-w-4 flex-1 bg-border-subtle"></span>
+  <span aria-hidden="true" class="h-px min-w-4 flex-1 bg-[rgba(240,236,224,0.09)]"></span>
 
   <span class="flex min-w-0 flex-wrap items-center justify-center gap-x-2 gap-y-1 text-center">
     <span
@@ -46,7 +46,7 @@
         aria-label={transition.from.harness}
         class="inline-flex shrink-0 items-center {fromAccentClass}"
       >
-        <ExecutorIcon harness={transition.from.harness} size={17} />
+        <ExecutorIcon harness={transition.from.harness} size={16} />
       </span>
       <span class="min-w-0 break-words [overflow-wrap:anywhere]">
         {fromModel} · {transition.from.thinkingLevel}
@@ -66,7 +66,7 @@
         aria-label={transition.to.harness}
         class="inline-flex shrink-0 items-center {toAccentClass}"
       >
-        <ExecutorIcon harness={transition.to.harness} size={17} />
+        <ExecutorIcon harness={transition.to.harness} size={16} />
       </span>
       <span class="min-w-0 break-words [overflow-wrap:anywhere]">
         {toModel} · {transition.to.thinkingLevel}
@@ -74,5 +74,5 @@
     </span>
   </span>
 
-  <span aria-hidden="true" class="h-px min-w-4 flex-1 bg-border-subtle"></span>
+  <span aria-hidden="true" class="h-px min-w-4 flex-1 bg-[rgba(240,236,224,0.09)]"></span>
 </div>

@@ -319,7 +319,10 @@ describe("Home first-send draft, single textarea continuity, and recovery UI", (
     findPathBtn("/Users/demo/repos/zavod-next").click();
     await flushAll();
 
-    // Unsafe and Windows manual paths are rejected; valid POSIX folder is added
+    // Expand manual path input via "Добавить" toggle; unsafe/Windows paths are rejected and valid POSIX folder is added
+    expect(menu.querySelector('input[aria-label="Путь к каталогу проекта"]')).toBeNull();
+    menu.querySelector<HTMLButtonElement>('[data-testid="projects-add-toggle"]')!.click();
+    await flushAll();
     const manualInput = menu.querySelector<HTMLInputElement>(
       'input[aria-label="Путь к каталогу проекта"]',
     )!;
@@ -377,7 +380,9 @@ describe("Home first-send draft, single textarea continuity, and recovery UI", (
     await flushAll();
     findButtonByText(reopened, "Без проекта").click();
     await flushAll();
-    findButtonByText(reopened, "Отмена").click();
+    reopened
+      .querySelector<HTMLButtonElement>('button[aria-label="Закрыть выбор проектов"]')!
+      .click();
     await flushAll();
     expect(stores.firstSend.draft.projectPaths).toEqual([
       "/Users/demo/repos/zavod-next",

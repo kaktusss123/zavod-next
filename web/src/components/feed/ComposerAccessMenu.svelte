@@ -69,8 +69,31 @@
   const canClearUnavailable = $derived(
     valueUnavailable && modes.length === 0 && canClear,
   );
+  function formatFallbackPermissionLabel(
+    rawMode: string,
+    metaLabel: string,
+  ): string {
+    if (metaLabel !== rawMode) return metaLabel;
+    const normalized = rawMode.trim().toLowerCase();
+    if (
+      normalized === "workspace" ||
+      normalized === "workspace-write" ||
+      normalized === "workspace_write"
+    ) {
+      return "Workspace Write";
+    }
+    if (normalized === "default") {
+      return "По умолчанию";
+    }
+    return metaLabel;
+  }
+
   const label = $derived(
-    activeMeta ? activeMeta.label : needsExplicitChoice ? "Выбрать доступ" : "Доступ",
+    activeMeta && value
+      ? formatFallbackPermissionLabel(value, activeMeta.label)
+      : needsExplicitChoice
+        ? "Выбрать доступ"
+        : "Доступ",
   );
   const isDisabled = $derived(
     disabled || saving || (modes.length === 0 && !canClearUnavailable),
@@ -144,11 +167,9 @@
                 : ''}"
             class="inline-flex items-center justify-center rounded-lg text-[14px] leading-[20.3px] transition-colors hover:bg-bg-hover data-[state=open]:bg-bg-hover disabled:cursor-not-allowed disabled:opacity-45 cursor-pointer {isPhone
               ? 'h-11 w-11 shrink-0 p-0'
-              : 'h-8 min-w-0 max-w-[200px] gap-1.5 px-2'} {valueUnavailable
-              ? 'text-status-danger hover:text-status-danger'
-              : isElevated || metadataChanged || needsExplicitChoice
-                ? 'text-status-warning hover:text-status-warning'
-                : 'text-text-secondary hover:text-text-primary'}"
+              : 'h-8 min-w-0 max-w-[200px] gap-1.5 px-2'} {isElevated || metadataChanged || needsExplicitChoice || (canClear && valueUnavailable)
+              ? 'text-status-warning hover:text-status-warning'
+              : 'text-text-secondary hover:text-text-primary'}"
           >
             <Icon name={iconName} size={isPhone ? 16 : 14} class="shrink-0" />
             {#if !isPhone}
@@ -175,109 +196,112 @@
           }}
           data-testid="composer-access-menu"
           style="z-index: var(--zavod-z-menu);"
-          class="z-[var(--zavod-z-menu)] w-[min(296px,calc(100vw-16px))] max-h-[min(320px,calc(100dvh-24px))] overflow-y-auto overscroll-contain rounded-xl border border-border-default bg-bg-elevated p-1.5 shadow-xl focus:outline-none"
+          class="z-[var(--zavod-z-menu)] flex w-[min(296px,calc(100vw-16px))] max-h-[min(320px,var(--bits-popover-content-available-height,calc(100dvh-24px)))] flex-col overflow-hidden rounded-xl border border-white/10 bg-[#141413] shadow-2xl focus:outline-none"
         >
-          <div class="px-2 py-1 text-[11px] font-medium text-text-secondary">
+          <div class="shrink-0 px-3 pt-2 pb-1 text-[11px] font-medium text-text-muted">
             Режим доступа
           </div>
 
-          {#if savedText}
-            <div
-              data-testid="composer-access-saved-note"
-              class="mx-1.5 mb-1.5 rounded-md border border-border-subtle bg-bg-surface px-2 py-1.5 text-[11px] leading-snug text-text-secondary whitespace-pre-wrap [overflow-wrap:anywhere]"
-            >{savedText}</div>
-          {/if}
+          <div class="min-h-0 flex-1 overflow-y-auto overscroll-contain px-1.5 pb-1.5">
+            {#if savedText}
+              <div
+                data-testid="composer-access-saved-note"
+                class="mx-1 mb-1.5 rounded-md border border-border-subtle bg-bg-surface px-2 py-1.5 text-[11px] leading-snug text-text-secondary whitespace-pre-wrap [overflow-wrap:anywhere]"
+              >{savedText}</div>
+            {/if}
 
-          {#if valueUnavailable && value}
-            <div
-              role="alert"
-              class="mx-1.5 mb-1.5 space-y-1.5 rounded-md border border-status-warning/35 bg-status-warning-soft px-2 py-1.5 text-[11px] leading-snug text-status-warning [overflow-wrap:anywhere]"
-            >
-              <div class="whitespace-pre-wrap">{modes.length === 0
-                ? canClearUnavailable
-                  ? `Режим «${value}» больше не предлагается узлом. Снимите выбор, чтобы использовать политику среды.`
-                  : `Режим «${value}» больше не предлагается узлом.`
-                : `Режим «${value}» больше недоступен. Выберите вариант ниже.`}</div>
-              {#if canClearUnavailable}
+            {#if valueUnavailable && value}
+              <div
+                role="alert"
+                class="mx-1 mb-1.5 space-y-1.5 rounded-md border border-status-warning/35 bg-status-warning-soft px-2 py-1.5 text-[11px] leading-snug text-status-warning [overflow-wrap:anywhere]"
+              >
+                <div class="whitespace-pre-wrap">{modes.length === 0
+                  ? canClearUnavailable
+                    ? `Режим «${value}» больше не предлагается узлом. Снимите выбор, чтобы использовать политику среды.`
+                    : `Режим «${value}» больше не предлагается узлом.`
+                  : `Режим «${value}» больше недоступен. Выберите вариант ниже.`}</div>
+                {#if canClearUnavailable}
+                  <button
+                    type="button"
+                    data-testid="composer-access-clear"
+                    disabled={disabled || saving}
+                    onclick={handleClear}
+                    class="inline-flex max-w-full items-center rounded-md border border-status-warning/45 bg-bg-elevated px-2 py-1 text-left text-[11px] font-medium text-status-warning transition-colors hover:bg-bg-hover disabled:opacity-45 cursor-pointer {isPhone
+                      ? 'min-h-[44px] px-3 text-xs'
+                      : ''}"
+                  >
+                    Снять выбор (политика среды)
+                  </button>
+                {/if}
+              </div>
+            {:else if metadataChanged && value}
+              <div
+                role="alert"
+                data-testid="composer-access-metadata-changed"
+                class="mx-1 mb-1.5 rounded-md border border-status-warning/35 bg-status-warning-soft px-2 py-1.5 text-[11px] leading-snug text-status-warning whitespace-pre-wrap [overflow-wrap:anywhere]"
+              >{`Сведения о режиме «${value}» изменились. Выберите режим ниже, чтобы подтвердить выбор.`}</div>
+            {:else if needsExplicitChoice}
+              <div
+                data-testid="composer-access-required-note"
+                class="mx-1 mb-1.5 rounded-md border border-status-warning/35 bg-status-warning-soft px-2 py-1.5 text-[11px] leading-snug text-status-warning [overflow-wrap:anywhere]"
+              >
+                Выберите режим доступа перед отправкой.
+              </div>
+            {/if}
+
+            <div class="space-y-0.5">
+              {#each modes as mode (mode)}
+                {@const meta = getPermissionModeMeta(mode, permissionModeKinds)}
+                {@const modeDisplayLabel = formatFallbackPermissionLabel(mode, meta.label)}
+                {@const active = mode === value && !metadataChanged}
+                {@const attempted = mode === failedAttemptValue && mode !== value}
                 <button
                   type="button"
-                  data-testid="composer-access-clear"
+                  aria-pressed={active}
                   disabled={disabled || saving}
-                  onclick={handleClear}
-                  class="inline-flex max-w-full items-center rounded-md border border-status-warning/45 bg-bg-elevated px-2 py-1 text-left text-[11px] font-medium text-status-warning transition-colors hover:bg-bg-hover disabled:opacity-45 cursor-pointer {isPhone
-                    ? 'min-h-[44px] px-3 text-xs'
-                    : ''}"
+                  data-permission-mode={mode}
+                  data-elevated={meta.elevated ? "true" : "false"}
+                  onclick={() => void handleSelect(mode)}
+                  class="flex w-full min-w-0 items-start gap-2 rounded-lg px-2 py-1.5 text-left transition-colors hover:bg-bg-hover disabled:opacity-45 cursor-pointer {isPhone
+                    ? 'min-h-[44px] py-2'
+                    : ''} {active
+                    ? 'bg-bg-active'
+                    : attempted
+                      ? failedAttemptUncertain
+                        ? 'border border-status-uncertain/40 bg-status-uncertain-soft/35'
+                        : 'border border-status-danger/35 bg-status-danger-soft/40'
+                      : ''}"
                 >
-                  Снять выбор (политика среды)
-                </button>
-              {/if}
-            </div>
-          {:else if metadataChanged && value}
-            <div
-              role="alert"
-              data-testid="composer-access-metadata-changed"
-              class="mx-1.5 mb-1.5 rounded-md border border-status-warning/35 bg-status-warning-soft px-2 py-1.5 text-[11px] leading-snug text-status-warning whitespace-pre-wrap [overflow-wrap:anywhere]"
-            >{`Сведения о режиме «${value}» изменились. Выберите режим ниже, чтобы подтвердить выбор.`}</div>
-          {:else if needsExplicitChoice}
-            <div
-              data-testid="composer-access-required-note"
-              class="mx-1.5 mb-1.5 rounded-md border border-status-warning/35 bg-status-warning-soft px-2 py-1.5 text-[11px] leading-snug text-status-warning [overflow-wrap:anywhere]"
-            >
-              Выберите режим доступа перед отправкой.
-            </div>
-          {/if}
-
-          <div class="space-y-0.5">
-            {#each modes as mode (mode)}
-              {@const meta = getPermissionModeMeta(mode, permissionModeKinds)}
-              {@const active = mode === value && !metadataChanged}
-              {@const attempted = mode === failedAttemptValue && mode !== value}
-              <button
-                type="button"
-                aria-pressed={active}
-                disabled={disabled || saving}
-                data-permission-mode={mode}
-                data-elevated={meta.elevated ? "true" : "false"}
-                onclick={() => void handleSelect(mode)}
-                class="flex w-full min-w-0 items-start gap-2 rounded-lg px-2 py-1.5 text-left transition-colors hover:bg-bg-hover disabled:opacity-45 cursor-pointer {isPhone
-                  ? 'min-h-[44px] py-2'
-                  : ''} {active
-                  ? 'bg-bg-active'
-                  : attempted
-                    ? failedAttemptUncertain
-                      ? 'border border-status-uncertain/40 bg-status-uncertain-soft/35'
-                      : 'border border-status-danger/35 bg-status-danger-soft/40'
-                    : ''}"
-              >
-                <Icon
-                  name={meta.icon}
-                  size={14}
-                  class="mt-0.5 shrink-0 {meta.elevated
-                    ? 'text-status-warning'
-                    : 'text-text-secondary'}"
-                />
-                <span class="min-w-0 flex-1">
-                  <span class="flex min-w-0 flex-wrap items-baseline gap-x-1.5 gap-y-0.5">
-                    <span
-                      class="min-w-0 max-w-full whitespace-pre-wrap [overflow-wrap:anywhere] text-[13px] leading-[18px] font-medium {meta.elevated
-                        ? 'text-status-warning'
-                        : 'text-text-primary'}"
-                    >{meta.label}</span>
-                    {#if attempted}
+                  <Icon
+                    name={meta.icon}
+                    size={14}
+                    class="mt-0.5 shrink-0 {meta.elevated
+                      ? 'text-status-warning'
+                      : 'text-text-secondary'}"
+                  />
+                  <span class="min-w-0 flex-1">
+                    <span class="flex min-w-0 flex-wrap items-baseline gap-x-1.5 gap-y-0.5">
                       <span
-                        class="shrink-0 text-[10px] leading-[14px] {failedAttemptUncertain
-                          ? 'text-status-uncertain'
-                          : 'text-status-danger'}"
-                      >{failedAttemptUncertain ? "исход неизвестен" : "отклонено"}</span>
-                    {/if}
+                        class="min-w-0 max-w-full whitespace-pre-wrap [overflow-wrap:anywhere] text-[13px] leading-[18px] font-medium {meta.elevated
+                          ? 'text-status-warning'
+                          : 'text-text-primary'}"
+                      >{modeDisplayLabel}</span>
+                      {#if attempted}
+                        <span
+                          class="shrink-0 text-[10px] leading-[14px] {failedAttemptUncertain
+                            ? 'text-status-uncertain'
+                            : 'text-status-danger'}"
+                        >{failedAttemptUncertain ? "исход неизвестен" : "отклонено"}</span>
+                      {/if}
+                    </span>
+                    <span class="block min-w-0 whitespace-pre-wrap [overflow-wrap:anywhere] text-[11px] leading-[15px] text-text-secondary">{meta.description}</span>
                   </span>
-                  <span class="block min-w-0 whitespace-pre-wrap [overflow-wrap:anywhere] text-[11px] leading-[15px] text-text-secondary">{meta.description}</span>
-                </span>
-                {#if active}
-                  <Icon name="check" size={14} class="mt-0.5 shrink-0 text-accent" />
-                {/if}
-              </button>
-            {/each}
+                  {#if active}
+                    <Icon name="check" size={14} class="mt-0.5 shrink-0 text-accent" />
+                  {/if}
+                </button>
+              {/each}
+            </div>
           </div>
         </Popover.Content>
       </Popover.Portal>

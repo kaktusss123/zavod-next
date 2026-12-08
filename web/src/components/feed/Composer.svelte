@@ -1101,6 +1101,22 @@
             </button>
           </Tooltip>
 
+          <ComposerAccessMenu
+            bind:open={() => activeMenu === "access", (v) => setMenuOpen("access", v)}
+            modes={modeView.params.activeCapability?.permissionModes ?? []}
+            permissionModeKinds={modeView.params.activeCapability?.permissionModeKinds}
+            value={modeView.params.permissionMode}
+            hasCapability={Boolean(modeView.params.activeCapability)}
+            metadataChanged={modeView.params.permissionModeMetadataChanged}
+            requireSelection={mode === "draft"}
+            disabled={paramsDisabled}
+            disabledReason={modeView.paramsDisabledReason}
+            fieldState={activeParamEntry.permissionMode}
+            canClear={mode === "draft"}
+            {isPhone}
+            onChange={(nextMode) => handleParamChange("permissionMode", nextMode)}
+          />
+
           {#if mode === "session" && nodeId && activeSessionId}
             {@const selectedSecretCount = sessionDraft.selectedSecretFileIds.length}
             {@const secretsDisabledReason = sessionWriteDisabledReason ?? undefined}
@@ -1141,12 +1157,12 @@
                       });
                   }
                 }}
-                class="relative inline-flex shrink-0 items-center justify-center rounded-full text-text-secondary transition-colors hover:bg-bg-hover hover:text-text-primary disabled:cursor-not-allowed disabled:opacity-45 cursor-pointer {secretPanelOpen ||
+                class="relative inline-flex shrink-0 items-center justify-center rounded-full transition-colors hover:bg-bg-hover hover:text-text-primary disabled:cursor-not-allowed disabled:opacity-40 cursor-pointer {secretPanelOpen ||
                 selectedSecretCount > 0
                   ? 'bg-bg-hover text-text-primary'
-                  : ''} {isPhone ? 'h-11 w-11' : 'h-8 w-8'}"
+                  : 'text-text-faint'} {isPhone ? 'h-11 w-11' : 'h-8 w-8'}"
               >
-                <Icon name="lock-keyhole" size={15} />
+                <Icon name="lock-keyhole" size={14} />
                 {#if selectedSecretCount > 0}
                   <span
                     data-testid="composer-secrets-count"
@@ -1158,22 +1174,6 @@
               </button>
             </Tooltip>
           {/if}
-
-          <ComposerAccessMenu
-            bind:open={() => activeMenu === "access", (v) => setMenuOpen("access", v)}
-            modes={modeView.params.activeCapability?.permissionModes ?? []}
-            permissionModeKinds={modeView.params.activeCapability?.permissionModeKinds}
-            value={modeView.params.permissionMode}
-            hasCapability={Boolean(modeView.params.activeCapability)}
-            metadataChanged={modeView.params.permissionModeMetadataChanged}
-            requireSelection={mode === "draft"}
-            disabled={paramsDisabled}
-            disabledReason={modeView.paramsDisabledReason}
-            fieldState={activeParamEntry.permissionMode}
-            canClear={mode === "draft"}
-            {isPhone}
-            onChange={(nextMode) => handleParamChange("permissionMode", nextMode)}
-          />
         </div>
 
         <div

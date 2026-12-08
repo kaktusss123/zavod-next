@@ -177,6 +177,14 @@ describe("Adaptive inspector regressions (1148<->1147, phone, close/reopen, nest
     openSession(app, "node-A", "sess-A", [project]);
     await flushAll();
 
+    const openAttachForm = async () => {
+      if (!document.getElementById("attach-project-path")) {
+        document
+          .querySelector<HTMLButtonElement>('[data-testid="workspace-attach-toggle"]')!
+          .click();
+        await flushAll();
+      }
+    };
     const getInput = () =>
       document.getElementById("attach-project-path") as HTMLInputElement | null;
     const getAttachBtn = () =>
@@ -185,6 +193,7 @@ describe("Adaptive inspector regressions (1148<->1147, phone, close/reopen, nest
       ) ?? null;
 
     // Enter draft at 1148 (pinned).
+    await openAttachForm();
     const inputPinned = getInput();
     expect(inputPinned).not.toBeNull();
     inputPinned!.value = "/repo/new-proj";
@@ -271,9 +280,18 @@ describe("Adaptive inspector regressions (1148<->1147, phone, close/reopen, nest
     openSession(app, "node-A", "shared-id");
     await flushAll();
 
+    const openAttachForm = async () => {
+      if (!document.getElementById("attach-project-path")) {
+        document
+          .querySelector<HTMLButtonElement>('[data-testid="workspace-attach-toggle"]')!
+          .click();
+        await flushAll();
+      }
+    };
     const getInput = () =>
       document.getElementById("attach-project-path") as HTMLInputElement | null;
 
+    await openAttachForm();
     getInput()!.value = "/repo/only-node-a";
     getInput()!.dispatchEvent(new Event("input", { bubbles: true }));
     await flushAll();
@@ -287,6 +305,7 @@ describe("Adaptive inspector regressions (1148<->1147, phone, close/reopen, nest
     // Switch to same sessionId on node-B: clean form, not locked.
     openSession(app, "node-B", "shared-id");
     await flushAll();
+    await openAttachForm();
     expect(getInput()?.value).toBe("");
     expect(getInput()?.disabled).toBe(false);
 
@@ -307,6 +326,7 @@ describe("Adaptive inspector regressions (1148<->1147, phone, close/reopen, nest
     rejectNodeA(new Error("Denied on node-A"));
     await flushAll();
     expect(document.body.textContent).not.toContain("Denied on node-A");
+    await openAttachForm();
     expect(getInput()?.value).toBe("");
 
     // Return to node-A/shared-id: late rejection is shown on its owning session.
@@ -351,11 +371,11 @@ describe("Adaptive inspector regressions (1148<->1147, phone, close/reopen, nest
     openSession(app, "node-A", "sess-A", [project]);
     await flushAll();
 
-    const changesTabBtn = Array.from(
-      document.querySelectorAll<HTMLButtonElement>('[role="tab"]'),
-    ).find((el) => el.textContent?.includes("Changes"));
-    expect(changesTabBtn).not.toBeNull();
-    changesTabBtn!.click();
+    const openChangesBtn = document.querySelector<HTMLButtonElement>(
+      '[data-testid="workspace-open-changes-btn"]',
+    );
+    expect(openChangesBtn).not.toBeNull();
+    openChangesBtn!.click();
     await flushAll();
 
     const getFileBtn = () =>
@@ -473,10 +493,11 @@ describe("Adaptive inspector regressions (1148<->1147, phone, close/reopen, nest
     const subId = openSession(app, "node-A", "sess-A", [project]);
     await flushAll();
 
-    const changesTabBtn = Array.from(
-      document.querySelectorAll<HTMLButtonElement>('[role="tab"]'),
-    ).find((el) => el.textContent?.includes("Changes"))!;
-    changesTabBtn.click();
+    const openChangesBtn = document.querySelector<HTMLButtonElement>(
+      '[data-testid="workspace-open-changes-btn"]',
+    )!;
+    expect(openChangesBtn).not.toBeNull();
+    openChangesBtn.click();
     await flushAll();
     expect(getLocalDiff).toHaveBeenCalledTimes(1);
 
@@ -580,15 +601,22 @@ describe("Adaptive inspector regressions (1148<->1147, phone, close/reopen, nest
     openSession(app, "node-A", "sess-A", [project]);
     await flushAll();
 
-    const clickTab = (label: string) => {
-      const btn = Array.from(
-        document.querySelectorAll<HTMLButtonElement>('[role="tab"]'),
-      ).find((el) => el.textContent?.includes(label));
+    const openChanges = () => {
+      const btn = document.querySelector<HTMLButtonElement>(
+        '[data-testid="workspace-open-changes-btn"]',
+      );
+      expect(btn).not.toBeNull();
+      btn!.click();
+    };
+    const closeChanges = () => {
+      const btn = document.querySelector<HTMLButtonElement>(
+        '[data-testid="changes-back-btn"]',
+      );
       expect(btn).not.toBeNull();
       btn!.click();
     };
 
-    clickTab("Changes");
+    openChanges();
     await flushAll();
     expect(getLocalDiff).toHaveBeenCalledTimes(1);
 
@@ -656,12 +684,12 @@ describe("Adaptive inspector regressions (1148<->1147, phone, close/reopen, nest
       document.querySelector('button[aria-label="Open file src/file-52.ts"]'),
     );
 
-    // Deliberate tab return (Workspace -> Changes) refreshes both pages from disk without WS events.
+    // Deliberate overlay return (Work -> Changes) refreshes both pages from disk without WS events.
     phase = "diskUpdated";
     const callsBeforeTabReturn = getLocalDiff.mock.calls.length;
-    clickTab("Workspace");
+    closeChanges();
     await flushAll();
-    clickTab("Changes");
+    openChanges();
     await flushAll();
     expect(getLocalDiff.mock.calls.length).toBe(callsBeforeTabReturn + 2);
     expect(document.body.textContent).toContain("src/file-52.ts");
@@ -738,9 +766,9 @@ describe("Adaptive inspector regressions (1148<->1147, phone, close/reopen, nest
     await flushAll();
 
     const clickChangesTab = () => {
-      const btn = Array.from(
-        document.querySelectorAll<HTMLButtonElement>('[role="tab"]'),
-      ).find((el) => el.textContent?.includes("Changes"));
+      const btn = document.querySelector<HTMLButtonElement>(
+        '[data-testid="workspace-open-changes-btn"]',
+      );
       expect(btn).not.toBeNull();
       btn!.click();
     };
@@ -910,5 +938,74 @@ describe("Adaptive inspector regressions (1148<->1147, phone, close/reopen, nest
     await flushAll();
     await resolveAllPending();
     expect(getList().scrollTop).toBe(220);
+  });
+
+  it("renders 3 inspector tabs without Changes tab, toggles inline attach input via +, opens wide Changes overlay from project row, and strips root prefix in FileViewerModal", async () => {
+    const project = makeProject("zavod", "/private/var/tmp/work/zavod");
+    const diffFile = {
+      ...makeDiffFile("src/stores/composer.ts", "@@ -1 +1 @@\n-old\n+new"),
+      projectName: "zavod",
+    };
+    const fileContent: FileContent = {
+      path: "/private/var/tmp/work/zavod/src/stores/composer.ts",
+      content: "export const draft = 1;\n",
+      sizeBytes: 24,
+      truncated: false,
+      binary: false,
+    };
+
+    const { stores: app } = await mountShell(
+      {
+        getLocalDiff: async () => ({ files: [diffFile], truncated: false }),
+        readSessionFile: async () => fileContent,
+      },
+      1365,
+    );
+    openSession(app, "node-A", "sess-A", [project]);
+    await flushAll();
+
+    // Exactly 3 clean text tabs: Work, Agents, Usage (no 4th Changes tab).
+    const tabs = Array.from(
+      document.querySelectorAll<HTMLButtonElement>('#zavod-details [role="tab"]'),
+    ).map((el) => el.textContent?.trim());
+    expect(tabs).toEqual(["Work", "Agents", "Usage"]);
+
+    // Inline attach input is hidden until the + toggle button is clicked.
+    expect(document.getElementById("attach-project-path")).toBeNull();
+    document
+      .querySelector<HTMLButtonElement>('[data-testid="workspace-attach-toggle"]')!
+      .click();
+    await flushAll();
+    expect(document.getElementById("attach-project-path")).not.toBeNull();
+
+    // Clicking the git project row opens the wide Changes overlay.
+    document
+      .querySelector<HTMLButtonElement>('[data-testid="workspace-open-changes-btn"]')!
+      .click();
+    await flushAll();
+    expect(document.querySelector('[data-testid="changes-overlay"]')).not.toBeNull();
+
+    // Opening a file strips the system root prefix and displays the clean relative path.
+    document
+      .querySelector<HTMLButtonElement>('button[aria-label="Open file src/stores/composer.ts"]')!
+      .click();
+    await flushAll();
+    const modal = document.querySelector<HTMLElement>('[data-testid="file-viewer-modal"]')!;
+    expect(modal).not.toBeNull();
+    const titleEl = modal.querySelector<HTMLElement>("[data-dialog-title]")!;
+    expect(titleEl).not.toBeNull();
+    expect(titleEl.textContent?.replace(/\s+/g, "")).toBe("src/stores/composer.ts");
+    expect(titleEl.textContent).not.toContain("/private/var/tmp/work/zavod/");
+
+    // Closing file viewer and clicking Changes back button returns to Work.
+    document
+      .querySelector<HTMLButtonElement>('button[aria-label="Close file viewer"]')!
+      .click();
+    await flushAll();
+    document
+      .querySelector<HTMLButtonElement>('[data-testid="changes-back-btn"]')!
+      .click();
+    await flushAll();
+    expect(document.querySelector('[data-testid="changes-overlay"]')).toBeNull();
   });
 });

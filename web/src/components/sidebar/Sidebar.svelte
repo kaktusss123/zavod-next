@@ -29,7 +29,6 @@
   import NodeSwitcher from "./NodeSwitcher.svelte";
   import SessionCardList from "./SessionCardList.svelte";
   import SidebarFilterBar from "./SidebarFilterBar.svelte";
-  import SidebarNodesFooter from "./SidebarNodesFooter.svelte";
   import UndoToast from "./UndoToast.svelte";
 
   interface Props {
@@ -69,6 +68,13 @@
     peersButtonEl = $bindable(null),
     settingsButtonEl = $bindable(null),
   }: Props = $props();
+
+  $effect(() => {
+    // Keep peersButtonEl synced to null while footer shows only Settings.
+    if (peersButtonEl !== null) {
+      peersButtonEl = null;
+    }
+  });
 
   let sidebarEl = $state<HTMLElement | null>(null);
   let mainScrollEl = $state<HTMLDivElement | null>(null);
@@ -609,19 +615,27 @@
   {/if}
   </div>
 
-  <!-- Bottom Nodes & connection status footer (replaces header clutter) -->
-  <SidebarNodesFooter
-    wsStatus={ws.status}
-    nodes={shell.nodeList}
-    localNodeId={shell.localNodeId}
-    shellCursor={shell.shellCursor}
-    offlineNodeCount={signals.offlineNodeCount}
-    {isPhone}
-    {onOpenPeers}
-    {onOpenSettings}
-    bind:peersButtonEl
-    bind:settingsButtonEl
-  />
+  <!-- Clean single Settings footer matching draft.png & history.png -->
+  {#if onOpenSettings}
+    <div
+      data-testid="sidebar-nodes-footer"
+      class="zavod-sidebar-footer shrink-0 border-t border-border-subtle px-2 py-1.5"
+    >
+      <button
+        bind:this={settingsButtonEl}
+        type="button"
+        onclick={(e) => onOpenSettings(e.currentTarget)}
+        aria-label="Настройки"
+        data-testid="sidebar-settings-btn"
+        class="flex w-full items-center gap-2 rounded-md px-1.5 text-left text-[13px] leading-[20px] text-text-secondary transition-colors hover:bg-bg-hover hover:text-text-primary cursor-pointer {isPhone
+          ? 'min-h-[44px] py-2'
+          : 'h-8 py-1'}"
+      >
+        <Icon name="settings" size={14} class="shrink-0 text-text-muted" />
+        <span class="truncate">Настройки</span>
+      </button>
+    </div>
+  {/if}
 </aside>
 
 <style>
@@ -642,6 +656,10 @@
       min-height: 72px;
       padding-top: 4px;
       padding-bottom: 4px;
+    }
+    .zavod-sidebar-footer {
+      padding-top: 0px;
+      padding-bottom: 0px;
     }
   }
 </style>

@@ -1,13 +1,59 @@
 import type { NodeInfo, ProjectRef, SessionSummary } from "../gen/client.js";
 import { isArchivedGroupItem } from "./archivePolicy.js";
 import type { DiffFile } from "./diffFiles.js";
-import { searchSessionTurns } from "./sessionSearch.js";
+import type { IconName } from "./icons.js";
+import { searchSessionTurns, type SessionSearchArea } from "./sessionSearch.js";
 import {
   findSettingsMatches,
   type SettingsSectionId,
 } from "./settingsCatalog.js";
-import { sessionAddressKey } from "./sessionList.js";
+import {
+  classifySessionTone,
+  computeActivityBars,
+  sessionAddressKey,
+  type ActivityBarsView,
+  type SessionTone,
+} from "./sessionList.js";
 import type { XRayTurn } from "./xray.js";
+
+export interface HighlightSegment {
+  readonly text: string;
+  readonly match: boolean;
+}
+
+/**
+ * Splits `text` into literal case-insensitive match segments for safe rendering
+ * without HTML injection or regex metacharacter hazards.
+ */
+export function splitHighlightSegments(
+  text: string,
+  query: string,
+): readonly HighlightSegment[] {
+  const trimmed = query.trim();
+  if (!trimmed || !text) {
+    return [{ text, match: false }];
+  }
+  const needle = trimmed.toLowerCase();
+  const hay = text.toLowerCase();
+  const segments: HighlightSegment[] = [];
+  let cursor = 0;
+
+  while (cursor < text.length) {
+    const found = hay.indexOf(needle, cursor);
+    if (found < 0) {
+      segments.push({ text: text.slice(cursor), match: false });
+      break;
+    }
+    if (found > cursor) {
+      segments.push({ text: text.slice(cursor, found), match: false });
+    }
+    const end = found + needle.length;
+    segments.push({ text: text.slice(found, end), match: true });
+    cursor = end;
+  }
+
+  return segments.length > 0 ? segments : [{ text, match: false }];
+}
 
 export interface PaletteActiveSessionContext {
   readonly nodeId: string;
@@ -34,6 +80,7 @@ export interface PalettePhraseJump {
   readonly matchKey: string;
   readonly includeTools: boolean;
   readonly snippet: string;
+  readonly area: SessionSearchArea;
 }
 
 export type PaletteItem =
@@ -43,12 +90,16 @@ export type PaletteItem =
       readonly nodeId: string;
       readonly sessionId: string;
       readonly title: string;
+      readonly harness: string;
+      readonly tone: SessionTone;
+      readonly isLocalNode: boolean;
       readonly nodeLabel: string;
       readonly projectLabel: string | null;
       readonly matchReason: string | null;
       readonly archived: boolean;
       readonly offline: boolean;
       readonly disambiguator: string | null;
+      readonly activityBars: ActivityBarsView;
       readonly phraseJump: PalettePhraseJump | null;
     }
   | {
@@ -70,6 +121,7 @@ export type PaletteItem =
       readonly kind: "setting";
       readonly sectionId: SettingsSectionId;
       readonly fieldId: string;
+      readonly icon: IconName;
       readonly label: string;
       readonly description: string;
       readonly scopeLabel: string;
@@ -80,6 +132,7 @@ export interface SearchPaletteResult {
   readonly offlineNodes: readonly NodeInfo[];
   readonly awaitingSyncNodes: readonly NodeInfo[];
   readonly activeNodeFilterName: string | null;
+  readonly wsDisconnected?: boolean;
   readonly scopeNotice: string;
   readonly isEmptyQuery: boolean;
 }
@@ -175,6 +228,7 @@ export function buildSearchPaletteResults(
     readonly matchKey: string;
     readonly includeTools: boolean;
     readonly snippet: string;
+    readonly area: SessionSearchArea;
   } | null = null;
   if (
     !isEmptyQuery &&
@@ -190,6 +244,7 @@ export function buildSearchPaletteResults(
         matchKey: first.key,
         includeTools: false,
         snippet: first.snippet,
+        area: first.area,
       };
     } else {
       const toolMatches = searchSessionTurns(input.activeSession.rootTurns, trimmed, {
@@ -201,6 +256,7 @@ export function buildSearchPaletteResults(
           matchKey: first.key,
           includeTools: true,
           snippet: first.snippet,
+          area: first.area,
         };
       }
     }
@@ -222,6 +278,7 @@ export function buildSearchPaletteResults(
     const nodeLabel = duplicateNodeNames.has(rawNodeName.trim().toLowerCase())
       ? `${rawNodeName} · ${shortId(summary.nodeId)}`
       : rawNodeName;
+    const isLocalNode = node?.role === "local";
     const title = summary.title?.trim() || summary.id;
     const projectName = projectDisplayName(summary.firstProjectName);
     const extraProjects = Math.max(0, (summary.projectCount ?? 0) - 1);
@@ -232,6 +289,10 @@ export function buildSearchPaletteResults(
       : null;
     const archived = isArchivedGroupItem(summary);
     const offline = !input.wsConnected || node?.state === "offline";
+    const summarySynced = Boolean(input.nodeSummarySynced[summary.nodeId]);
+    const stale = offline || !summarySynced;
+    const tone = classifySessionTone(summary);
+    const activityBars = computeActivityBars(summary, null, stale);
     const isActive = Boolean(
       input.activeSession &&
         input.activeSession.nodeId === summary.nodeId &&
@@ -257,12 +318,16 @@ export function buildSearchPaletteResults(
           nodeId: summary.nodeId,
           sessionId: summary.id,
           title,
+          harness: summary.harness,
+          tone,
+          isLocalNode,
           nodeLabel,
           projectLabel,
           matchReason: recentOrder < Number.MAX_SAFE_INTEGER ? "Недавняя" : null,
           archived,
           offline,
           disambiguator,
+          activityBars,
           phraseJump: null,
         },
       });
@@ -283,6 +348,7 @@ export function buildSearchPaletteResults(
         matchKey: activeMessageMatch.matchKey,
         includeTools: activeMessageMatch.includeTools,
         snippet: activeMessageMatch.snippet,
+        area: activeMessageMatch.area,
       };
       if (tier < 0) {
         tier = 1;
@@ -336,12 +402,16 @@ export function buildSearchPaletteResults(
           nodeId: summary.nodeId,
           sessionId: summary.id,
           title,
+          harness: summary.harness,
+          tone,
+          isLocalNode,
           nodeLabel,
           projectLabel,
           matchReason,
           archived,
           offline,
           disambiguator,
+          activityBars,
           phraseJump,
         },
       });
@@ -405,17 +475,48 @@ export function buildSearchPaletteResults(
   }
 
   // Settings catalog entries always appear below sessions and files.
+  const hasNodes = input.nodes.length > 0;
   const settingMatches = findSettingsMatches(trimmed, Boolean(input.activeSession));
   for (const field of settingMatches) {
+    if (hasNodes && field.id === "nodes.connections") continue;
     items.push({
       id: `setting:${field.id}`,
       kind: "setting",
       sectionId: field.sectionId,
       fieldId: field.id,
+      icon: field.icon,
       label: field.label,
       description: field.description,
       scopeLabel: field.scopeLabel,
     });
+  }
+
+  if (hasNodes) {
+    for (const node of input.nodes) {
+      const nodeLabel = duplicateNodeNames.has(node.name.trim().toLowerCase())
+        ? `${node.name} (${shortId(node.nodeId)})`
+        : node.name;
+      const label = `Подключение · ${nodeLabel}`;
+      const haystack = [
+        label,
+        node.nodeId,
+        node.role,
+        "подключение подключения узлы узел машины peers nodes",
+      ]
+        .join(" ")
+        .toLowerCase();
+      if (!isEmptyQuery && !haystack.includes(needle)) continue;
+      items.push({
+        id: `setting:node:${node.nodeId}`,
+        kind: "setting",
+        sectionId: "nodes",
+        fieldId: `node:${node.nodeId}`,
+        icon: node.role === "local" ? "laptop" : "server",
+        label,
+        description: node.state === "online" ? "Узел в сети" : "Узел недоступен",
+        scopeLabel: "Узел",
+      });
+    }
   }
 
   const scopeParts: string[] = [
@@ -434,6 +535,7 @@ export function buildSearchPaletteResults(
     offlineNodes,
     awaitingSyncNodes,
     activeNodeFilterName,
+    wsDisconnected: !input.wsConnected,
     scopeNotice: scopeParts.join(" "),
     isEmptyQuery,
   };

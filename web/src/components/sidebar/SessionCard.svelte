@@ -95,8 +95,38 @@
     computeActivityBars(item, openSessionStreams, stale),
   );
 
+  function sanitizeResultPreview(raw: string): string {
+    return raw
+      .replace(/!?\[([^\]]+)\]\((?:[^()\s]+|\([^()]*\))*\)/g, "$1")
+      .replace(/\[([^\]]+)\]\[[^\]]*\]/g, "$1")
+      .replace(/```[^\n]*\n?([\s\S]*?)```/g, "$1")
+      .replace(/`([^`]+)`/g, "$1")
+      .replace(/(\*\*|__|~~)(.*?)\1/g, "$2")
+      .replace(/^\s*(?:#{1,6}\s+|>\s*|[-*+]\s+)/gm, "")
+      .replace(/\s+/g, " ")
+      .trim();
+  }
+
+  function sanitizeTooltipPreview(raw: string): string {
+    return raw
+      .replace(/!?\[([^\]]+)\]\((?:[^()\s]+|\([^()]*\))*\)/g, "$1")
+      .replace(/\[([^\]]+)\]\[[^\]]*\]/g, "$1")
+      .replace(/```[^\n]*\n?([\s\S]*?)```/g, "$1")
+      .replace(/`([^`]+)`/g, "$1")
+      .replace(/(\*\*|__|~~)(.*?)\1/g, "$2")
+      .replace(/[ \t]+/g, " ")
+      .trim();
+  }
+
+  const sanitizedPreview = $derived(
+    item.result?.text ? sanitizeResultPreview(item.result.text) : "",
+  );
+  const sanitizedTooltipPreview = $derived(
+    item.result?.text ? sanitizeTooltipPreview(item.result.text) : "",
+  );
+
   const showPreview = $derived(
-    tone !== "running" && Boolean(item.result?.text.trim()),
+    tone !== "running" && sanitizedPreview.length > 0,
   );
 
   const archiveBlock = $derived(
@@ -133,23 +163,23 @@
     switch (tone) {
       case "attention":
         return active
-          ? "border-card-active-border bg-status-waiting/[0.14]"
-          : "border-transparent bg-status-waiting/[0.08] hover:bg-status-waiting/[0.12]";
+          ? "border-card-active-border bg-[#211b12]"
+          : "border-status-waiting/25 bg-[#1d1810] hover:border-status-waiting/40 hover:bg-[#231d13]";
       case "error":
         return active
-          ? "border-card-active-border bg-status-danger/[0.14]"
-          : "border-transparent bg-status-danger/[0.08] hover:bg-status-danger/[0.12]";
+          ? "border-card-active-border bg-[#221515]"
+          : "border-status-danger/25 bg-[#1e1313] hover:border-status-danger/40 hover:bg-[#241616]";
       case "running":
         return active
-          ? "border-card-active-border bg-status-running/[0.14]"
-          : "border-transparent bg-status-running/[0.09] hover:bg-status-running/[0.13]";
+          ? "border-card-active-border bg-[#122019]"
+          : "border-[#264636]/80 bg-[#122019] hover:border-[#2e5743] hover:bg-[#15261e]";
       case "result":
         return active
-          ? "border-card-active-border bg-accent/[0.13]"
-          : "border-transparent bg-accent/[0.08] hover:bg-accent/[0.11]";
+          ? "border-card-active-border bg-[#151a1f]"
+          : "border-[#24323f]/85 bg-[#151a1f] hover:border-[#2e4050] hover:bg-[#181f26]";
       case "calm":
         return active
-          ? "border-card-active-border bg-bg-active/75"
+          ? "border-card-active-border bg-bg-active/65"
           : "border-transparent bg-transparent hover:border-border-subtle hover:bg-bg-hover/70";
     }
   });
@@ -192,7 +222,7 @@
   data-stale={stale ? "true" : "false"}
   data-freshness={freshness}
   data-phone={isPhone ? "true" : undefined}
-  class="zavod-session-card relative rounded-[10px] border transition-colors {cardSurfaceClass}"
+  class="zavod-session-card relative rounded-xl border transition-colors {cardSurfaceClass}"
 >
   <BitsTooltip.Provider delayDuration={450} disableHoverableContent={false}>
     <BitsTooltip.Root disabled={isPhone}>
@@ -204,7 +234,7 @@
             data-session-select-btn="true"
             aria-current={active ? "true" : undefined}
             onclick={() => onSelect(item.nodeId, item.id)}
-            class="block w-full rounded-[9px] py-[8px] pl-[10px] text-left cursor-pointer {isPhone
+            class="block w-full rounded-[11px] py-[8px] pl-[10px] text-left cursor-pointer {isPhone
               ? 'pr-[50px]'
               : 'pr-[10px]'}"
           >
@@ -224,7 +254,7 @@
             <!-- Line 2: up to 2 lines of confirmed result or error (never reserved while running) -->
             {#if showPreview}
               <p class="mt-[4px] line-clamp-2 text-[13px] leading-[17px] text-text-secondary">
-                {item.result?.text}
+                {sanitizedPreview}
               </p>
             {/if}
 
@@ -391,9 +421,9 @@
                     Сведения о проектах недоступны (старый узел)
                   {/if}
                 </div>
-                {#if item.result?.text}
+                {#if sanitizedTooltipPreview}
                   <p class="mt-1.5 border-t border-border-subtle pt-1.5 text-[11px] whitespace-pre-wrap text-text-secondary [overflow-wrap:anywhere]">
-                    {item.result.text}
+                    {sanitizedTooltipPreview}
                   </p>
                 {/if}
                 {#if legacyPinnedByQueue}

@@ -1,3 +1,5 @@
+import type { IconName } from "./icons.js";
+
 export type SettingsScopeKind = "browser" | "session" | "node";
 
 export type SettingsSectionId = "delivery" | "display" | "session" | "nodes";
@@ -9,6 +11,7 @@ export interface SettingCatalogField {
   readonly sectionId: SettingsSectionId;
   readonly scope: SettingsScopeKind;
   readonly scopeLabel: string;
+  readonly icon: IconName;
   readonly label: string;
   readonly description: string;
   readonly keywords: readonly string[];
@@ -21,6 +24,7 @@ export interface SettingCatalogSection {
   readonly title: string;
   readonly scope: SettingsScopeKind;
   readonly scopeLabel: string;
+  readonly icon: IconName;
   readonly resettable: boolean;
   readonly description: string;
 }
@@ -28,39 +32,43 @@ export interface SettingCatalogSection {
 export const SETTINGS_SECTIONS: readonly SettingCatalogSection[] = Object.freeze([
   {
     id: "delivery",
-    title: "Отправка",
+    title: "Общие",
     scope: "browser",
     scopeLabel: "Этот браузер",
+    icon: "sliders-horizontal",
     resettable: true,
     description:
-      "Обычный способ отправки сообщений во время работы агента. Разовый выбор в поле ввода не меняет настройку.",
+      "Обычный способ отправки сообщений во время работы агента и раскрытие действий в ленте для этого браузера.",
   },
   {
     id: "display",
-    title: "Отображение и лента",
+    title: "Оформление",
     scope: "browser",
     scopeLabel: "Этот браузер",
+    icon: "type",
     resettable: true,
     description:
-      "Локальные предпочтения показа ленты в этом браузере. Явное раскрытие или сворачивание в разговоре имеет приоритет.",
+      "Параметры оформления, плотности интерфейса и отображения ленты в этом браузере.",
   },
   {
     id: "session",
-    title: "Текущая сессия",
+    title: "Доступ",
     scope: "session",
-    scopeLabel: "Сессия",
+    scopeLabel: "Этот браузер",
+    icon: "shield-check",
     resettable: false,
     description:
-      "Параметры активной задачи на её узле: модель, глубина рассуждения и режим доступа.",
+      "Режим доступа и параметры активной задачи на её узле: модель, глубина рассуждения и права.",
   },
   {
     id: "nodes",
-    title: "Машины и подключения",
+    title: "Узлы",
     scope: "node",
     scopeLabel: "Узел",
+    icon: "server",
     resettable: false,
     description:
-      "Подтверждённые узлы, их состояние, возможности и управление подключениями. Редактирование глобальной конфигурации узла в пилоте отсутствует.",
+      "Подтверждённые узлы, их состояние, возможности и управление подключениями.",
   },
 ]);
 
@@ -70,19 +78,32 @@ export const SETTINGS_FIELDS: readonly SettingCatalogField[] = Object.freeze([
     sectionId: "delivery",
     scope: "browser",
     scopeLabel: "Этот браузер",
+    icon: "corner-down-left",
     label: "Отправка во время работы",
     description: "Уточнить текущий ход (steer) или поставить сообщение в очередь (queue).",
-    keywords: ["steer", "queue", "отправка", "очередь", "уточнить", "delivery", "busy"],
+    keywords: ["steer", "queue", "отправка", "очередь", "уточнить", "delivery", "busy", "общие"],
     localField: "busySubmitMode",
   },
   {
     id: "actionGroupDefault",
-    sectionId: "display",
+    sectionId: "delivery",
     scope: "browser",
     scopeLabel: "Этот браузер",
-    label: "Раскрытие групп действий по умолчанию",
+    icon: "settings",
+    label: "Действия в ленте",
     description: "Показывать группы шагов исполнителя свёрнутыми или развёрнутыми по умолчанию.",
-    keywords: ["лента", "раскрытие", "шаги", "действия", "x-ray", "collapsed", "expanded", "display"],
+    keywords: [
+      "лента",
+      "раскрытие",
+      "шаги",
+      "действия",
+      "x-ray",
+      "collapsed",
+      "expanded",
+      "display",
+      "оформление",
+      "общие",
+    ],
     localField: "actionGroupDefault",
   },
   {
@@ -90,9 +111,10 @@ export const SETTINGS_FIELDS: readonly SettingCatalogField[] = Object.freeze([
     sectionId: "session",
     scope: "session",
     scopeLabel: "Сессия",
+    icon: "sparkles",
     label: "Модель сессии",
     description: "Модель, сохранённая для текущей открытой сессии.",
-    keywords: ["model", "модель", "сессия", "llm"],
+    keywords: ["model", "модель", "сессия", "llm", "оформление"],
     requiresActiveSession: true,
   },
   {
@@ -100,6 +122,7 @@ export const SETTINGS_FIELDS: readonly SettingCatalogField[] = Object.freeze([
     sectionId: "session",
     scope: "session",
     scopeLabel: "Сессия",
+    icon: "sliders-horizontal",
     label: "Глубина рассуждения",
     description: "Уровень рассуждения (thinking), сохранённый для текущей сессии.",
     keywords: ["thinking", "глубина", "рассуждение", "reasoning", "low", "medium", "high"],
@@ -110,6 +133,7 @@ export const SETTINGS_FIELDS: readonly SettingCatalogField[] = Object.freeze([
     sectionId: "session",
     scope: "session",
     scopeLabel: "Сессия",
+    icon: "shield-check",
     label: "Режим доступа сессии",
     description: "Политика доступа текущей сессии на узле-владельце.",
     keywords: ["permission", "доступ", "режим", "sandbox", "авто"],
@@ -120,9 +144,10 @@ export const SETTINGS_FIELDS: readonly SettingCatalogField[] = Object.freeze([
     sectionId: "nodes",
     scope: "node",
     scopeLabel: "Узел",
-    label: "Машины, возможности и подключения",
+    icon: "server",
+    label: "Подключение узлов",
     description: "Список известных узлов с ID, возможностями, актуальностью и переходом к подключениям.",
-    keywords: ["nodes", "peers", "машины", "узлы", "подключения", "capabilities"],
+    keywords: ["nodes", "peers", "машины", "узлы", "подключение", "подключения", "capabilities"],
   },
 ]);
 

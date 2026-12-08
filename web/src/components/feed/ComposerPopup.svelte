@@ -88,7 +88,7 @@
       onInteractOutside={handleInteractOutside}
       data-testid="composer-suggestion-popup"
       style="z-index: var(--zavod-z-menu);"
-      class="z-[var(--zavod-z-menu)] flex w-[min(420px,calc(100vw-16px))] max-h-[min(320px,var(--bits-popover-content-available-height,calc(100dvh-24px)))] flex-col overflow-hidden rounded-xl border border-border-default bg-bg-elevated p-1.5 shadow-xl focus:outline-none"
+      class="z-[var(--zavod-z-menu)] flex w-[min(420px,calc(100vw-16px))] max-h-[min(320px,var(--bits-popover-content-available-height,calc(100dvh-24px)))] flex-col overflow-hidden rounded-xl border border-white/10 bg-[#141413] p-1.5 shadow-2xl focus:outline-none"
     >
       <div class="flex shrink-0 items-center justify-between gap-2 px-2 py-1 text-[11px] font-medium text-text-muted">
         <span>{title}</span>

@@ -10,7 +10,10 @@ import {
   PreferencesStore,
   type PreferencesStorage,
 } from "../../stores/preferences.svelte.js";
+import { buildSearchPaletteResults } from "../../lib/searchPalette.js";
+import { projectStreamTurns } from "../../lib/xray.js";
 import FileViewerModal from "../inspector/FileViewerModal.svelte";
+import CommandPalette from "../search/CommandPalette.svelte";
 import SettingsModal from "../sidebar/SettingsModal.svelte";
 import SidebarFilterBar from "../sidebar/SidebarFilterBar.svelte";
 import CommandIntakeStatus from "../ui/CommandIntakeStatus.svelte";
@@ -249,7 +252,7 @@ describe("Inspector, search palette, local search, settings reset, filter touch 
       await flushAll();
       expect(
         document.querySelector('[data-testid="session-search-counter"]')?.textContent?.trim(),
-      ).toBe("1 из 1");
+      ).toBe("1 / 1");
       const addr = { nodeId: "node-mac", sessionId: "sess-1", streamId: "root" };
       expect(Object.keys(stores.readingState.getDisclosures(addr).expandedGroups).length).toBe(1);
     } finally {
@@ -808,6 +811,19 @@ describe("Inspector, search palette, local search, settings reset, filter touch 
       expect(document.querySelector('[data-testid="settings-reset-undo-toast"]')).toBeNull();
       expect(document.querySelector('[data-testid="settings-undo-conflict-alert"]')).not.toBeNull();
       expect(prefs.busySubmitMode).toBe("queue");
+
+      // Two-column settings rail uses <nav> (no <aside>), shows feed preview reacting to actionGroupDefault, and supports '/' rail search.
+      const modal = document.querySelector<HTMLElement>('[data-testid="settings-modal"]')!;
+      expect(modal.querySelector("aside")).toBeNull();
+      expect(modal.querySelector('[data-testid="settings-nav-rail"]')?.tagName).toBe("NAV");
+      const feedPreview = modal.querySelector<HTMLElement>('[data-testid="pref-feed-preview"]');
+      expect(feedPreview).not.toBeNull();
+      expect(feedPreview?.dataset.groupMode).toBe("expanded");
+
+      modal.dispatchEvent(new KeyboardEvent("keydown", { key: "/", bubbles: true, cancelable: true }));
+      await flushAll();
+      const railSearch = modal.querySelector<HTMLInputElement>('[data-testid="settings-rail-search"]')!;
+      expect(document.activeElement).toBe(railSearch);
     } finally {
       await unmount(mounted);
       prefs.destroy();
@@ -919,6 +935,120 @@ describe("Inspector, search palette, local search, settings reset, filter touch 
     } finally {
       await unmount(mounted);
       intake.destroy();
+    }
+  });
+
+  it("renders CommandPalette with valid ARIA combobox/listbox semantics, executor icons, activity bars, green match highlights, and no verbose footer", async () => {
+    const nodes: NodeInfo[] = [
+      { nodeId: "node-mac", name: "Рабочий Мак", role: "local", state: "online", capabilities: [] },
+    ];
+    const result = buildSearchPaletteResults({
+      query: "во в",
+      nodeFilter: "all",
+      nodes,
+      sessionsByNode: {
+        "node-mac": [
+          {
+            id: "sess-run",
+            nodeId: "node-mac",
+            title: "Доставка уточнений во время длинного хода",
+            harness: "codex",
+            status: "running",
+            runningSubagentCount: 3,
+            queuePaused: false,
+            hasUncertain: false,
+            pendingDialogsCount: 0,
+            queuedCount: 0,
+            firstProjectName: "zavod",
+            projectCount: 2,
+            createdAt: "2026-01-01T00:00:00Z",
+            updatedAt: "2026-01-02T00:00:00Z",
+          },
+        ],
+      },
+      wsConnected: true,
+      nodeSummarySynced: { "node-mac": true },
+      recentSessionKeys: [],
+      activeSession: {
+        nodeId: "node-mac",
+        sessionId: "sess-run",
+        rootStreamId: "root",
+        rootTurns: projectStreamTurns(
+          [
+            {
+              seq: 1,
+              sessionId: "sess-run",
+              streamId: "root",
+              createdAt: "2026-01-01T00:00:00Z",
+              payload: { kind: "message", role: "user", text: "Проверь" },
+            },
+            {
+              seq: 2,
+              sessionId: "sess-run",
+              streamId: "root",
+              createdAt: "2026-01-01T00:00:01Z",
+              payload: {
+                kind: "message",
+                role: "assistant",
+                text: "Во всех прогонах текст сохранился.",
+              },
+            },
+          ],
+          "root",
+        ),
+        projects: [],
+        diffFiles: [],
+      },
+    });
+
+    const onJumpToPhrase = vi.fn();
+    const mounted = mount(CommandPalette, {
+      target: host,
+      props: {
+        open: true,
+        query: "во в",
+        selectedIndex: 0,
+        result,
+        onQueryChange: vi.fn(),
+        onSelectedIndexChange: vi.fn(),
+        onClearNodeFilter: vi.fn(),
+        onSelectItem: vi.fn(),
+        onJumpToPhrase,
+        onClose: vi.fn(),
+      },
+    });
+
+    try {
+      await flushAll();
+      const palette = document.querySelector<HTMLElement>('[data-testid="command-palette"]')!;
+      const input = palette.querySelector<HTMLInputElement>('[data-testid="command-palette-input"]')!;
+      const listbox = palette.querySelector<HTMLElement>('[data-testid="command-palette-list"]')!;
+      expect(input.getAttribute("role")).toBe("combobox");
+      expect(input.getAttribute("aria-controls")).toBe(listbox.id);
+      const activeDesc = input.getAttribute("aria-activedescendant");
+      expect(activeDesc).toBeTruthy();
+      expect(document.getElementById(activeDesc!)?.getAttribute("role")).toBe("option");
+
+      // No nested interactive <button> inside any role="option".
+      const options = Array.from(palette.querySelectorAll<HTMLElement>('[role="option"]'));
+      expect(options.length).toBeGreaterThanOrEqual(2);
+      for (const opt of options) {
+        expect(opt.querySelector("button")).toBeNull();
+      }
+
+      // Executor icon, activity ticks, green highlight marks, and К фразе button outside option.
+      expect(palette.querySelector('[data-executor-icon="codex"]')).not.toBeNull();
+      expect(palette.querySelector('[data-testid="palette-activity-bars"]')).not.toBeNull();
+      expect(palette.querySelectorAll("mark").length).toBeGreaterThanOrEqual(2);
+      expect(palette.querySelector('[data-testid="command-palette-scope"]')).toBeNull();
+
+      const phraseBtn = palette.querySelector<HTMLButtonElement>('[data-testid="command-palette-phrase-btn"]')!;
+      expect(phraseBtn).not.toBeNull();
+      expect(phraseBtn.closest('[role="option"]')).toBeNull();
+      phraseBtn.click();
+      expect(onJumpToPhrase).toHaveBeenCalledTimes(1);
+    } finally {
+      await unmount(mounted);
     }
   });
 });

@@ -282,7 +282,7 @@ describe("Sidebar compact-height accessibility, node switcher keyboard/focus, an
     }
   });
 
-  it("exposes full nodeEpoch and seq on keyboard focus for a single local node and restores focus to peers button in pinned mode", async () => {
+  it("hides node switcher for a single local node, renders clean Settings footer, and restores focus to settings button in pinned mode", async () => {
     const longEpoch =
       "epoch-local-0194f0ab-7c1d-7a99-9a00-superlongidentifier1234567890";
     const stores = createTestStores({
@@ -309,26 +309,17 @@ describe("Sidebar compact-height accessibility, node switcher keyboard/focus, an
 
     try {
       await flushAll();
-      // Single node hides node switcher; diagnostics live on the Nodes footer button
+      // Single node hides node switcher; bottom footer shows clean single Settings button without duplicate Nodes row
       expect(host.querySelector('[data-testid="node-switcher-region"]')).toBeNull();
+      expect(host.querySelector('[data-testid="sidebar-peers-btn"]')).toBeNull();
 
-      const peersBtn = host.querySelector<HTMLButtonElement>(
-        '[data-testid="sidebar-peers-btn"]',
+      const settingsBtn = host.querySelector<HTMLButtonElement>(
+        '[data-testid="sidebar-settings-btn"]',
       )!;
-      expect(peersBtn).not.toBeNull();
+      expect(settingsBtn).not.toBeNull();
 
-      peersBtn.focus();
-      await flushAll();
-
-      const tooltip = document.body.querySelector<HTMLElement>('[role="tooltip"]');
-      expect(tooltip).not.toBeNull();
-      expect(tooltip?.textContent).toContain("WebSocket: connected");
-      expect(tooltip?.textContent).toContain("work-mac (локальный)");
-      expect(tooltip?.textContent).toContain(`nodeEpoch: ${longEpoch}`);
-      expect(tooltip?.textContent).toContain("seq: 73");
-
-      // Opening and closing PeersModal restores focus to the bound peersButtonEl
-      peersBtn.click();
+      // Opening and closing SettingsModal restores focus to the bound settingsButtonEl
+      settingsBtn.click();
       await flushAll();
       const dialog = document.body.querySelector<HTMLElement>('[role="dialog"]')!;
       expect(dialog).not.toBeNull();
@@ -338,7 +329,7 @@ describe("Sidebar compact-height accessibility, node switcher keyboard/focus, an
       );
       await flushAll();
       expect(document.body.querySelector('[role="dialog"]')).toBeNull();
-      expect(document.activeElement).toBe(peersBtn);
+      expect(document.activeElement).toBe(settingsBtn);
     } finally {
       unmount(component);
     }
@@ -401,8 +392,8 @@ describe("Sidebar compact-height accessibility, node switcher keyboard/focus, an
       const expandBtn = leftDrawer.querySelector<HTMLButtonElement>(
         '[data-testid="archive-expand-toggle"]',
       )!;
-      const peersBtn = leftDrawer.querySelector<HTMLButtonElement>(
-        '[data-testid="sidebar-peers-btn"]',
+      const settingsBtn = leftDrawer.querySelector<HTMLButtonElement>(
+        '[data-testid="sidebar-settings-btn"]',
       )!;
 
       expect(body).not.toBeNull();
@@ -413,9 +404,9 @@ describe("Sidebar compact-height accessibility, node switcher keyboard/focus, an
       expect(archiveScroll.dataset.expanded).toBe("false");
       expect(expandBtn).not.toBeNull();
       expect(expandBtn.getAttribute("aria-pressed")).toBe("false");
-      expect(peersBtn).not.toBeNull();
+      expect(settingsBtn).not.toBeNull();
 
-      // Expand archive -> hides main list, expands archive, keeps Nodes footer mounted
+      // Expand archive -> hides main list, expands archive, keeps Settings footer mounted
       expandBtn.click();
       await flushAll();
       expect(leftDrawer.querySelector('[data-testid="sidebar-main-list"]')).toBeNull();
@@ -423,7 +414,7 @@ describe("Sidebar compact-height accessibility, node switcher keyboard/focus, an
         leftDrawer.querySelector<HTMLElement>('[data-testid="archive-scroll-list"]')
           ?.dataset.expanded,
       ).toBe("true");
-      expect(leftDrawer.querySelector('[data-testid="sidebar-peers-btn"]')).not.toBeNull();
+      expect(leftDrawer.querySelector('[data-testid="sidebar-settings-btn"]')).not.toBeNull();
 
       // Collapse archive back -> restores main list
       expandBtn.click();
@@ -789,6 +780,44 @@ describe("Sidebar compact-height accessibility, node switcher keyboard/focus, an
     } finally {
       unmount(component);
       stores.destroy();
+    }
+  });
+
+  it("sanitizes markdown links and inline code in SessionCard result preview", async () => {
+    const stores = createTestStores();
+    stores.shell.sessionsByNode = {
+      "node-local": [
+        makeSummary("node-local", "sess-md", {
+          title: "Preview check",
+          status: "idle",
+          result: {
+            turnId: "t-1",
+            status: "completed",
+            text: "Updated [src/stores/composer.ts](/private/var/folders/xx/composer.ts) and `saveDraft()` in **Composer**.",
+          },
+        }),
+      ],
+    };
+
+    const layout = new LayoutStore({ viewportWidth: 1365, storage: null });
+    const component = mount(App, {
+      target: host,
+      props: { stores, layout, autoStart: false },
+    });
+
+    try {
+      await flushAll();
+      const card = host.querySelector<HTMLElement>(
+        '[data-testid="session-card-node-local-sess-md"]',
+      )!;
+      const preview = card.querySelector("p");
+      expect(preview?.textContent?.trim()).toBe(
+        "Updated src/stores/composer.ts and saveDraft() in Composer.",
+      );
+      expect(preview?.textContent).not.toContain("/private/var/folders");
+      expect(preview?.textContent).not.toContain("`");
+    } finally {
+      unmount(component);
     }
   });
 });

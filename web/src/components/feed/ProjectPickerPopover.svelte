@@ -50,6 +50,7 @@
 
   let triggerEl = $state<HTMLButtonElement | null>(null);
   let searchInputEl = $state<HTMLInputElement | null>(null);
+  let manualInputEl = $state<HTMLInputElement | null>(null);
   let selectedDrawerEl = $state<HTMLDivElement | null>(null);
   let pendingSelected = $state<string[]>([]);
   let manualPaths = $state<string[]>([]);
@@ -57,6 +58,8 @@
   let manualPathInput = $state("");
   let manualPathError = $state<string | null>(null);
   let expandedSelected = $state(false);
+  let activeTab = $state<"projects" | "folders">("projects");
+  let showManualAdd = $state(false);
   let lastNodeId = $state<string | null>(null);
 
   const projectsLabel = $derived(formatProjectsSummary(selectedPaths));
@@ -73,6 +76,8 @@
       manualPathInput = "";
       manualPathError = null;
       expandedSelected = false;
+      activeTab = "projects";
+      showManualAdd = false;
     }
   });
 
@@ -87,6 +92,8 @@
       manualPathInput = "";
       manualPathError = null;
       expandedSelected = false;
+      activeTab = "projects";
+      showManualAdd = false;
       if (nodeId && knownProjects.length === 0 && !loading) {
         onLoadKnownProjects(nodeId);
       }
@@ -100,8 +107,19 @@
   const allPaths = $derived(
     deduplicatePaths([...knownProjects, ...manualPaths, ...pendingSelected]),
   );
+  const tabPaths = $derived(
+    activeTab === "folders"
+      ? deduplicatePaths([
+          ...manualPaths,
+          ...pendingSelected.filter((p) => !knownProjects.includes(p)),
+        ])
+      : allPaths,
+  );
   const filteredPaths = $derived(
-    allPaths.filter((path) => matchesProjectQuery(path, searchQuery)),
+    tabPaths.filter((path) => matchesProjectQuery(path, searchQuery)),
+  );
+  const manualFormVisible = $derived(
+    showManualAdd || activeTab === "folders" || manualPathError !== null,
   );
   const reduced = $derived(reduceCoveredProjectPaths(pendingSelected));
   const coveredMap = $derived(
@@ -177,6 +195,25 @@
     restoreFocusWithoutTooltip(triggerEl);
   }
 
+  function toggleManualAdd(): void {
+    const next = !showManualAdd;
+    showManualAdd = next;
+    if (next) {
+      void tick().then(() => {
+        manualInputEl?.focus();
+      });
+    }
+  }
+
+  function selectTab(tab: "projects" | "folders"): void {
+    activeTab = tab;
+    if (tab === "folders") {
+      void tick().then(() => {
+        manualInputEl?.focus();
+      });
+    }
+  }
+
   function handleOpenAutoFocus(event: Event): void {
     event.preventDefault();
     searchInputEl?.focus();
@@ -206,163 +243,211 @@
 {#snippet pickerBody()}
   <div class="picker-main flex min-h-0 flex-auto flex-col">
     <!-- Header -->
-    <div class="flex shrink-0 items-center justify-between gap-2 border-b border-border-subtle px-3.5 py-2.5">
-    <div class="flex min-w-0 items-baseline gap-2">
-      <span class="shrink-0 text-[14px] font-semibold text-text-primary">
-        Проекты
-      </span>
-      {#if nodeDisplayName}
-        <span class="truncate text-[13px] text-text-muted">
-          {nodeDisplayName}
+    <div class="flex shrink-0 items-center justify-between gap-2 px-3.5 pt-3 pb-1.5">
+      <div class="flex min-w-0 items-baseline gap-2">
+        <span class="shrink-0 text-[15px] font-semibold text-text-primary">
+          Проекты
         </span>
-      {/if}
-    </div>
-    <div class="flex shrink-0 items-center gap-1">
-      {#if nodeId}
+        {#if nodeDisplayName}
+          <span class="truncate text-[13px] text-text-muted">
+            {nodeDisplayName}
+          </span>
+        {/if}
+      </div>
+      <div class="flex shrink-0 items-center gap-0.5">
+        {#if nodeId}
+          <button
+            type="button"
+            disabled={loading}
+            onclick={() => onLoadKnownProjects(nodeId)}
+            aria-label="Обновить список проектов"
+            class="inline-flex items-center justify-center rounded-md text-text-faint transition-colors hover:bg-bg-hover hover:text-text-primary disabled:opacity-40 cursor-pointer {isPhone
+              ? 'h-11 w-11'
+              : 'h-7 w-7'}"
+          >
+            <Icon
+              name="refresh-cw"
+              size={13}
+              class={loading ? "animate-spin" : ""}
+            />
+          </button>
+        {/if}
         <button
           type="button"
-          disabled={loading}
-          onclick={() => onLoadKnownProjects(nodeId)}
-          aria-label="Обновить список проектов"
-          class="inline-flex items-center justify-center rounded-md text-text-muted transition-colors hover:bg-bg-hover hover:text-text-primary disabled:opacity-40 cursor-pointer {isPhone
+          onclick={closeAndCancel}
+          aria-label="Закрыть выбор проектов"
+          class="inline-flex items-center justify-center rounded-md text-text-muted transition-colors hover:bg-bg-hover hover:text-text-primary cursor-pointer {isPhone
             ? 'h-11 w-11'
             : 'h-7 w-7'}"
         >
-          <Icon
-            name="refresh-cw"
-            size={13}
-            class={loading ? "animate-spin" : ""}
-          />
+          <Icon name="x" size={14} />
         </button>
-      {/if}
-      <button
-        type="button"
-        onclick={closeAndCancel}
-        aria-label="Закрыть выбор проектов"
-        class="inline-flex items-center justify-center rounded-md text-text-muted transition-colors hover:bg-bg-hover hover:text-text-primary cursor-pointer {isPhone
-          ? 'h-11 w-11'
-          : 'h-7 w-7'}"
-      >
-        <Icon name="x" size={14} />
-      </button>
+      </div>
     </div>
-  </div>
 
-  <!-- Search & manual path -->
-  <div class="shrink-0 space-y-2 border-b border-border-subtle px-3.5 py-2.5">
-    <div class="relative flex items-center">
-      <Icon
-        name="search"
-        size={13}
-        class="pointer-events-none absolute left-2.5 text-text-muted"
-      />
-      <input
-        autocomplete="off"
-        bind:this={searchInputEl}
-        type="text"
-        bind:value={searchQuery}
-        placeholder="Найти по имени или пути"
-        aria-label="Поиск проекта по имени или пути"
-        class="w-full min-w-0 rounded-lg border border-border-default bg-bg-field pl-8 text-[13px] text-text-primary placeholder:text-text-muted focus:border-accent focus:outline-none {isPhone
-          ? 'min-h-[44px] py-2 pr-11'
-          : 'py-1.5 pr-7'}"
-      />
-      {#if searchQuery}
+    <!-- Mode bar & search -->
+    <div class="shrink-0 space-y-2.5 px-3.5 pt-1 pb-2.5">
+      <div class="flex items-center justify-between gap-2">
+        <div class="inline-flex items-center gap-1" role="tablist" aria-label="Режим выбора проектов">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === "projects"}
+            onclick={() => selectTab("projects")}
+            class="rounded-lg px-2.5 text-[13px] transition-colors cursor-pointer {isPhone
+              ? 'min-h-[38px] py-1.5'
+              : 'py-1'} {activeTab === 'projects'
+              ? 'bg-bg-active font-medium text-text-primary'
+              : 'text-text-secondary hover:bg-bg-hover hover:text-text-primary'}"
+          >
+            Проекты
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === "folders"}
+            onclick={() => selectTab("folders")}
+            class="rounded-lg px-2.5 text-[13px] transition-colors cursor-pointer {isPhone
+              ? 'min-h-[38px] py-1.5'
+              : 'py-1'} {activeTab === 'folders'
+              ? 'bg-bg-active font-medium text-text-primary'
+              : 'text-text-secondary hover:bg-bg-hover hover:text-text-primary'}"
+          >
+            Папки
+          </button>
+        </div>
+
         <button
           type="button"
-          onclick={() => {
-            searchQuery = "";
-            searchInputEl?.focus();
-          }}
-          aria-label="Очистить поиск"
-          class="absolute inline-flex items-center justify-center rounded text-text-muted hover:text-text-primary cursor-pointer {isPhone
-            ? 'right-0 h-11 w-11'
-            : 'right-1.5 h-6 w-6'}"
+          data-testid="projects-add-toggle"
+          aria-expanded={manualFormVisible}
+          onclick={toggleManualAdd}
+          class="inline-flex items-center gap-1 rounded-lg px-2 text-[13px] transition-colors hover:bg-bg-hover hover:text-text-primary cursor-pointer {isPhone
+            ? 'min-h-[38px] py-1.5'
+            : 'py-1'} {manualFormVisible ? 'bg-bg-hover text-text-primary' : 'text-text-secondary'}"
         >
-          <Icon name="x" size={12} />
+          <span>Добавить</span>
+          <Icon
+            name={manualFormVisible ? "chevron-up" : "chevron-down"}
+            size={12}
+            class="opacity-75"
+          />
         </button>
+      </div>
+
+      <div class="relative flex items-center">
+        <input
+          autocomplete="off"
+          bind:this={searchInputEl}
+          type="text"
+          bind:value={searchQuery}
+          placeholder="Найти по имени или пути"
+          aria-label="Поиск проекта по имени или пути"
+          class="w-full min-w-0 rounded-lg border border-border-default bg-bg-field px-3 text-[13px] text-text-primary placeholder:text-text-muted focus:border-accent focus:outline-none {isPhone
+            ? 'min-h-[44px] py-2 pr-11'
+            : 'py-1.5 pr-7'}"
+        />
+        {#if searchQuery}
+          <button
+            type="button"
+            onclick={() => {
+              searchQuery = "";
+              searchInputEl?.focus();
+            }}
+            aria-label="Очистить поиск"
+            class="absolute inline-flex items-center justify-center rounded text-text-muted hover:text-text-primary cursor-pointer {isPhone
+              ? 'right-0 h-11 w-11'
+              : 'right-1.5 h-6 w-6'}"
+          >
+            <Icon name="x" size={12} />
+          </button>
+        {/if}
+      </div>
+
+      {#if manualFormVisible}
+        <form
+          autocomplete="off"
+          onsubmit={(e) => {
+            e.preventDefault();
+            tryAddManualPath();
+          }}
+          class="flex items-center gap-1.5"
+        >
+          <input
+            autocomplete="off"
+            bind:this={manualInputEl}
+            type="text"
+            bind:value={manualPathInput}
+            oninput={() => {
+              if (manualPathError) manualPathError = null;
+            }}
+            placeholder="/абсолютный/путь/к/папке"
+            aria-label="Путь к каталогу проекта"
+            aria-invalid={manualPathError ? "true" : undefined}
+            class="min-w-0 flex-1 rounded-lg border {manualPathError
+              ? 'border-status-danger'
+              : 'border-border-default'} bg-bg-field px-2.5 text-[12px] leading-[16px] text-text-primary placeholder:text-text-faint focus:border-border-strong focus:outline-none {isPhone
+              ? 'min-h-[44px] py-2'
+              : 'py-1.5'}"
+          />
+          <Button
+            type="submit"
+            variant="secondary"
+            size="xs"
+            class={isPhone ? "min-h-[44px] shrink-0 px-3" : "shrink-0"}
+            disabled={manualPathInput.length === 0}
+          >
+            Добавить
+          </Button>
+        </form>
+      {/if}
+
+      {#if manualPathError}
+        <div
+          role="alert"
+          data-testid="project-path-error"
+          class="rounded-md border border-status-danger/35 bg-status-danger-soft px-2.5 py-1.5 text-[11px] leading-snug text-status-danger"
+        >
+          {manualPathError}
+        </div>
+      {/if}
+
+      {#if error}
+        <div
+          role="alert"
+          data-testid="projects-load-error"
+          class="flex items-center justify-between gap-2 rounded-md border border-status-warning/30 bg-status-warning-soft px-2.5 py-1.5 text-[11px] leading-snug text-status-warning"
+        >
+          <span class="min-w-0 flex-1 break-words">{error}</span>
+          {#if nodeId}
+            <Button
+              variant="ghost"
+              size="xs"
+              class={isPhone ? "min-h-[44px] shrink-0 px-2.5" : "shrink-0"}
+              disabled={loading}
+              onclick={() => onLoadKnownProjects(nodeId)}
+            >
+              Повторить
+            </Button>
+          {/if}
+        </div>
       {/if}
     </div>
 
-    <form
-      autocomplete="off"
-      onsubmit={(e) => {
-        e.preventDefault();
-        tryAddManualPath();
-      }}
-      class="flex items-center gap-1.5"
+    <!-- Scrollable list -->
+    <div
+      data-testid="projects-list"
+      class="picker-list min-h-0 flex-1 overflow-y-auto overscroll-contain px-2 pb-1.5"
     >
-      <input
-        autocomplete="off"
-        type="text"
-        bind:value={manualPathInput}
-        oninput={() => {
-          if (manualPathError) manualPathError = null;
-        }}
-        placeholder="/абсолютный/путь/к/папке"
-        aria-label="Путь к каталогу проекта"
-        aria-invalid={manualPathError ? "true" : undefined}
-        class="min-w-0 flex-1 rounded-lg border {manualPathError
-          ? 'border-status-danger'
-          : 'border-border-default'} bg-bg-field px-2.5 text-[12px] leading-[16px] text-text-primary placeholder:text-text-faint focus:border-border-strong focus:outline-none {isPhone
-          ? 'min-h-[44px] py-2'
-          : 'py-1.5'}"
-      />
-      <Button
-        type="submit"
-        variant="secondary"
-        size="xs"
-        class={isPhone ? "min-h-[44px] shrink-0 px-3" : "shrink-0"}
-        disabled={manualPathInput.length === 0}
-      >
-        Добавить
-      </Button>
-    </form>
-
-    {#if manualPathError}
-      <div
-        role="alert"
-        data-testid="project-path-error"
-        class="rounded-md border border-status-danger/35 bg-status-danger-soft px-2.5 py-1.5 text-[11px] leading-snug text-status-danger"
-      >
-        {manualPathError}
-      </div>
-    {/if}
-
-    {#if error}
-      <div
-        role="alert"
-        data-testid="projects-load-error"
-        class="flex items-center justify-between gap-2 rounded-md border border-status-warning/30 bg-status-warning-soft px-2.5 py-1.5 text-[11px] leading-snug text-status-warning"
-      >
-        <span class="min-w-0 flex-1 break-words">{error}</span>
-        {#if nodeId}
-          <Button
-            variant="ghost"
-            size="xs"
-            class={isPhone ? "min-h-[44px] shrink-0 px-2.5" : "shrink-0"}
-            disabled={loading}
-            onclick={() => onLoadKnownProjects(nodeId)}
-          >
-            Повторить
-          </Button>
-        {/if}
-      </div>
-    {/if}
-  </div>
-
-  <!-- Scrollable list -->
-  <div
-    data-testid="projects-list"
-    class="picker-list min-h-0 flex-1 overflow-y-auto overscroll-contain px-2 py-1.5"
-  >
-    {#if loading && allPaths.length === 0}
-      <div class="px-2 py-3 text-xs text-text-muted">Загрузка проектов…</div>
-    {:else if allPaths.length === 0}
-      <div class="px-2 py-2.5 text-xs leading-relaxed text-text-muted">
-        По умолчанию сессия запускается без проекта. Введите абсолютный путь к обычной папке или репозиторию выше.
-      </div>
-    {:else if filteredPaths.length === 0}
+      {#if loading && tabPaths.length === 0}
+        <div class="px-2 py-3 text-xs text-text-muted">Загрузка проектов…</div>
+      {:else if tabPaths.length === 0}
+        <div class="px-2 py-2.5 text-xs leading-relaxed text-text-muted">
+          {activeTab === "folders"
+            ? "Введите абсолютный путь к обычной папке или репозиторию выше."
+            : "По умолчанию сессия запускается без проекта. Нажмите «Добавить», чтобы указать путь к папке."}
+        </div>
+      {:else if filteredPaths.length === 0}
       <div class="px-2 py-3 text-xs text-text-muted">
         Ничего не найдено по запросу «{searchQuery.trim()}».
       </div>
@@ -517,17 +602,9 @@
 
     <div class="flex shrink-0 items-center gap-1.5">
       <Button
-        variant="ghost"
-        size="xs"
-        class={isPhone ? "min-h-[44px] px-3" : ""}
-        onclick={closeAndCancel}
-      >
-        Отмена
-      </Button>
-      <Button
         variant="primary"
-        size="xs"
-        class={isPhone ? "min-h-[44px] px-3.5" : "px-3"}
+        size="sm"
+        class={isPhone ? "min-h-[44px] rounded-lg px-4" : "rounded-lg px-3.5 py-1.5 text-[13px]"}
         onclick={handleApply}
       >
         Применить
@@ -560,7 +637,7 @@
           onOpenAutoFocus={handleOpenAutoFocus}
           onCloseAutoFocus={handleCloseAutoFocus}
           style="z-index: var(--zavod-z-menu);"
-          class="zavod-project-picker-sheet fixed inset-x-0 bottom-0 z-[var(--zavod-z-menu)] flex max-h-[min(86dvh,calc(100dvh-16px))] w-full flex-col overflow-hidden rounded-t-[14px] border-t border-border-default bg-bg-surface shadow-2xl focus:outline-none"
+          class="zavod-project-picker-sheet fixed inset-x-0 bottom-0 z-[var(--zavod-z-menu)] flex max-h-[min(86dvh,calc(100dvh-16px))] w-full flex-col overflow-hidden rounded-t-[14px] border-t border-white/10 bg-[#141413] shadow-2xl focus:outline-none"
         >
           {@render pickerBody()}
         </Dialog.Content>
@@ -586,7 +663,7 @@
           onOpenAutoFocus={handleOpenAutoFocus}
           onCloseAutoFocus={handleCloseAutoFocus}
           style="z-index: var(--zavod-z-menu);"
-          class="z-[var(--zavod-z-menu)] flex w-[min(416px,calc(100vw-24px))] max-h-[min(432px,var(--bits-popover-content-available-height,calc(100dvh-16px)))] flex-col overflow-hidden rounded-[14px] border border-border-default bg-bg-surface shadow-2xl focus:outline-none"
+          class="z-[var(--zavod-z-menu)] flex w-[min(416px,calc(100vw-24px))] max-h-[min(432px,var(--bits-popover-content-available-height,calc(100dvh-16px)))] flex-col overflow-hidden rounded-[14px] border border-white/10 bg-[#141413] shadow-2xl focus:outline-none"
         >
           {@render pickerBody()}
         </Popover.Content>
