@@ -1,33 +1,15 @@
-const nodeClockOffsetMs = new Map<string, number>();
-
 /**
- * Records the wall-clock offset (`serverMs - browserNowMs`) for a node from an
+ * Computes the wall-clock offset (`serverMs - browserNowMs`) from an
  * authoritative `serverTime` field on a snapshot or history frame.
  */
-export function recordNodeServerTime(
-  nodeId: string,
+export function computeServerClockOffsetMs(
   serverTime?: string | null,
   nowMs: number = Date.now(),
 ): number | null {
-  if (!nodeId || !serverTime) return null;
+  if (!serverTime) return null;
   const serverMs = Date.parse(serverTime);
   if (!Number.isFinite(serverMs) || !Number.isFinite(nowMs)) return null;
-  const offset = serverMs - nowMs;
-  nodeClockOffsetMs.set(nodeId, offset);
-  return offset;
-}
-
-export function getNodeClockOffsetMs(nodeId?: string | null): number {
-  if (!nodeId) return 0;
-  return nodeClockOffsetMs.get(nodeId) ?? 0;
-}
-
-export function clearNodeClockOffsets(nodeId?: string): void {
-  if (nodeId === undefined) {
-    nodeClockOffsetMs.clear();
-  } else {
-    nodeClockOffsetMs.delete(nodeId);
-  }
+  return serverMs - nowMs;
 }
 
 /**

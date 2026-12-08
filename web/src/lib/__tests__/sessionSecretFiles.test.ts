@@ -195,4 +195,100 @@ describe("ComposerStore + SecretFilesStore integration", () => {
     expect(removed).toBe(true);
     expect(composer.secretFiles.getState("node-1", "sess-1").items).toHaveLength(0);
   });
+
+  it("drops stale in-flight refresh responses after remove or clearSession and supports idempotent retry IDs", async () => {
+    let resolveStaleRefresh!: (items: SecretFile[]) => void;
+    let resolveClearRefresh!: (items: SecretFile[]) => void;
+    const itemA = makeSecret({ id: "sec-a", name: "token-a", expiresAt: "2099-06-02T10:00:00Z" });
+    const createCalls: Array<{ secretId?: string; commandId?: string }> = [];
+
+    const api = {
+      listSecretFiles: vi
+        .fn()
+        .mockResolvedValueOnce([itemA])
+        .mockImplementationOnce(
+          () =>
+            new Promise<SecretFile[]>((resolve) => {
+              resolveStaleRefresh = resolve;
+            }),
+        )
+        .mockImplementationOnce(
+          () =>
+            new Promise<SecretFile[]>((resolve) => {
+              resolveClearRefresh = resolve;
+            }),
+        )
+        .mockResolvedValue([itemA]),
+      deleteSecretFile: vi.fn(async () => ({
+        nodeId: "node-1",
+        nodeEpoch: "ep-1",
+        commandId: "cmd-del",
+        operation: "delete_secret_file",
+        state: "applied",
+        replayed: false,
+      })),
+      createSecretFile: vi.fn(async (_nodeId, _sessionId, body, commandId) => {
+        createCalls.push({ secretId: body.secretId, commandId });
+        if (createCalls.length === 1) {
+          throw new Error("network timeout");
+        }
+        return {
+          nodeId: "node-1",
+          nodeEpoch: "ep-1",
+          commandId,
+          operation: "create_secret_file",
+          state: "applied",
+          replayed: false,
+          resultId: body.secretId,
+        };
+      }),
+    } as unknown as ZavodApi;
+
+    const composer = new ComposerStore(api);
+    await composer.secretFiles.refresh("node-1", "sess-1");
+    expect(composer.secretFiles.getState("node-1", "sess-1").items.map((i) => i.id)).toEqual([
+      "sec-a",
+    ]);
+
+    // Start refresh while removing sec-a -> remove completes first, then stale refresh settles.
+    const staleRefreshPromise = composer.secretFiles.refresh("node-1", "sess-1");
+    const removed = await composer.secretFiles.remove("node-1", "sess-1", "sec-a");
+    expect(removed).toBe(true);
+    expect(composer.secretFiles.getState("node-1", "sess-1").items).toEqual([]);
+
+    resolveStaleRefresh([itemA]);
+    const staleResult = await staleRefreshPromise;
+    expect(staleResult).toBeNull();
+    expect(composer.secretFiles.getState("node-1", "sess-1").items).toEqual([]);
+
+    // In-flight refresh settling after clearSession must never resurrect session state.
+    const clearRefreshPromise = composer.secretFiles.refresh("node-1", "sess-1");
+    composer.secretFiles.clearSession("node-1", "sess-1");
+    resolveClearRefresh([itemA]);
+    expect(await clearRefreshPromise).toBeNull();
+    expect(composer.secretFiles.getState("node-1", "sess-1").loaded).toBe(false);
+    expect(composer.secretFiles.getState("node-1", "sess-1").items).toEqual([]);
+
+    // Explicit (secretId, commandId) allows idempotent retry across failure.
+    const failed = await composer.secretFiles.create("node-1", "sess-1", {
+      name: "retry-key",
+      value: "s3cr3t",
+      keepUntilDeleted: true,
+      secretId: "sec-fixed",
+      commandId: "cmd-fixed",
+    });
+    expect(failed).toBeNull();
+    const succeeded = await composer.secretFiles.create("node-1", "sess-1", {
+      name: "retry-key",
+      value: "s3cr3t",
+      keepUntilDeleted: true,
+      secretId: "sec-fixed",
+      commandId: "cmd-fixed",
+    });
+    expect(succeeded).toBe("sec-fixed");
+    expect(createCalls).toEqual([
+      { secretId: "sec-fixed", commandId: "cmd-fixed" },
+      { secretId: "sec-fixed", commandId: "cmd-fixed" },
+    ]);
+  });
 });

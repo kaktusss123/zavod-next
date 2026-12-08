@@ -71,8 +71,9 @@
     onOpenFileLink,
   }: Props = $props();
 
-  // Collapsed by default unless browser preference overrides it.
-  let localExpandedGroups = $state<Record<string, boolean>>({});
+  // Explicit per-group overrides (true = expanded, false = collapsed) so
+  // changing defaultActionGroupExpanded preserves explicit user choices.
+  let localGroupOverrides = $state<Record<string, boolean>>({});
   let nowMs = $state(Date.now());
   const seriesTracker = new ActiveSeriesLabelTracker();
   let displayedSeriesTool = $state<ActiveSeriesToolRef | null>(null);
@@ -189,21 +190,26 @@
   }
 
   function isGroupExpanded(groupId: string): boolean {
-    const toggled =
-      readingState && streamAddress
-        ? readingState.isGroupExpanded(streamAddress, groupId)
-        : Boolean(localExpandedGroups[groupId]);
-    return defaultActionGroupExpanded ? !toggled : toggled;
+    if (readingState && streamAddress) {
+      return readingState.isGroupExpanded(
+        streamAddress,
+        groupId,
+        defaultActionGroupExpanded,
+      );
+    }
+    const override = localGroupOverrides[groupId];
+    return override !== undefined ? override : defaultActionGroupExpanded;
   }
 
   function toggleGroup(groupId: string): void {
+    const next = !isGroupExpanded(groupId);
     if (readingState && streamAddress) {
-      readingState.toggleGroup(streamAddress, groupId);
+      readingState.setGroupExpanded(streamAddress, groupId, next);
       return;
     }
-    localExpandedGroups = {
-      ...localExpandedGroups,
-      [groupId]: !localExpandedGroups[groupId],
+    localGroupOverrides = {
+      ...localGroupOverrides,
+      [groupId]: next,
     };
   }
 

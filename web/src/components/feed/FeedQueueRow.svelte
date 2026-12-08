@@ -92,7 +92,8 @@
       promoteBusy,
   );
   const allowsEmptySave = $derived(
-    message.state === "oversized" && (message.attachments?.length ?? 0) > 0,
+    message.state === "oversized" &&
+      ((message.attachments?.length ?? 0) > 0 || (message.secretFiles?.length ?? 0) > 0),
   );
   const canSaveEdit = $derived(
     Boolean(
@@ -384,6 +385,17 @@
                 <Badge tone="neutral" mono class="max-w-full whitespace-normal break-all">
                   <Icon name="paperclip" size={11} class="shrink-0" />
                   <span>{att.name}</span>
+                </Badge>
+              {/each}
+            </div>
+          {/if}
+
+          {#if message.secretFiles && message.secretFiles.length > 0}
+            <div data-testid="queue-item-secret-files" class="flex flex-wrap gap-1.5 pt-0.5">
+              {#each message.secretFiles as secret (secret.id)}
+                <Badge tone="neutral" mono class="max-w-full whitespace-normal break-all">
+                  <Icon name="lock-keyhole" size={11} class="shrink-0" />
+                  <span data-testid="queue-item-secret-chip" data-secret-id={secret.id}>{secret.name}</span>
                 </Badge>
               {/each}
             </div>

@@ -49,6 +49,7 @@
   import { computeSidebarSignals, sessionAddressKey } from "./lib/sessionList.js";
   import {
     SessionNavigationController,
+    type NavFileSnapshot,
     type NavStepSnapshot,
     type NavigationReturnSummary,
   } from "./lib/sessionNavigation.js";
@@ -114,6 +115,10 @@
   let localSearchActiveMatchIndex = $state(0);
   let localSearchJumpSeq = $state(0);
   let navigationNotice = $state<string | null>(null);
+  let pendingFileRestore = $state<{
+    readonly restoreToken: number;
+    readonly file: NavFileSnapshot;
+  } | null>(null);
 
   let fileViewerRef = $state<{ openInFileSearch(): Promise<void> } | null>(null);
   let sessionSearchRef = $state<{ focusInput(selectAll?: boolean): Promise<void> } | null>(
@@ -315,6 +320,66 @@
     }
   }
 
+  function tryOpenRestoredFile(
+    file: NavFileSnapshot,
+    restoreToken: number,
+  ): void {
+    if (navigation.currentRestoreToken !== restoreToken) {
+      if (pendingFileRestore?.restoreToken === restoreToken) {
+        pendingFileRestore = null;
+      }
+      return;
+    }
+    if (
+      app.session.activeNodeId !== file.root.nodeId ||
+      app.session.activeSessionId !== file.root.sessionId
+    ) {
+      pendingFileRestore = null;
+      return;
+    }
+    if (app.session.subscriptionError !== null) {
+      pendingFileRestore = null;
+      app.inspector.closeFile({ clearFocusTarget: true });
+      if (app.session.subscriptionError === "not_found") {
+        navigation.invalidateRoot(file.root);
+      }
+      return;
+    }
+    if (
+      app.session.session === null ||
+      app.session.session.id !== file.root.sessionId ||
+      app.session.loading
+    ) {
+      if (pendingFileRestore?.restoreToken !== restoreToken) {
+        pendingFileRestore = { restoreToken, file };
+      }
+      return;
+    }
+    pendingFileRestore = null;
+    if (!isFileRootStillAuthorized(file.root, app.session, activeNodeEpoch)) {
+      app.inspector.closeFile({ clearFocusTarget: true });
+      navigation.invalidateRoot(file.root);
+      navigationNotice =
+        "Прежний корень файла был отвязан или изменился — файл больше недоступен.";
+      return;
+    }
+    void app.inspector.openFile(
+      file.root.nodeId,
+      file.root.sessionId,
+      file.fileKey,
+      file.requestedPath,
+      null,
+      file.filePath,
+      {
+        root: file.root,
+        targetLine: file.targetLine,
+        inFileQuery: file.inFileQuery,
+        inFileMatchIndex: file.inFileMatchIndex,
+        scrollTop: file.scrollTop,
+      },
+    );
+  }
+
   onMount(() => {
     if (autoStart) {
       app.start();
@@ -382,8 +447,9 @@
         }
         return patch;
       },
-      onRestoreStep: (step, { selectPaletteQuery }) => {
+      onRestoreStep: (step, { selectPaletteQuery, restoreToken }) => {
         navigationNotice = null;
+        pendingFileRestore = null;
         if (step.revokedReason) {
           app.inspector.closeFile({ clearFocusTarget: true });
           paletteOpen = false;
@@ -426,29 +492,7 @@
         settingsModalOpen = false;
 
         if (step.kind === "file" && step.file) {
-          if (
-            !isFileRootStillAuthorized(step.file.root, app.session, activeNodeEpoch)
-          ) {
-            app.inspector.closeFile({ clearFocusTarget: true });
-            navigationNotice =
-              "Прежний корень файла был отвязан или изменился — файл больше недоступен.";
-            return;
-          }
-          void app.inspector.openFile(
-            step.file.root.nodeId,
-            step.file.root.sessionId,
-            step.file.fileKey,
-            step.file.requestedPath,
-            null,
-            step.file.filePath,
-            {
-              root: step.file.root,
-              targetLine: step.file.targetLine,
-              inFileQuery: step.file.inFileQuery,
-              inFileMatchIndex: step.file.inFileMatchIndex,
-              scrollTop: step.file.scrollTop,
-            },
-          );
+          tryOpenRestoredFile(step.file, restoreToken);
           return;
         }
 
@@ -532,11 +576,29 @@
   });
 
   $effect(() => {
-    navigation.syncEffect(
-      app.session.activeNodeId,
-      app.session.activeSessionId,
-      app.session.subscriptionError === "not_found",
-    );
+    const nodeId = app.session.activeNodeId;
+    const sessionId = app.session.activeSessionId;
+    const isNotFound = app.session.subscriptionError === "not_found";
+    if (isNotFound && nodeId && sessionId) {
+      navigation.clearSessions(nodeId, [sessionId]);
+    }
+    navigation.syncEffect(nodeId, sessionId, isNotFound);
+  });
+
+  // Complete a deferred file restore once the target session's snapshot & projects arrive.
+  $effect(() => {
+    const pending = pendingFileRestore;
+    if (!pending) return;
+    void app.session.activeNodeId;
+    void app.session.activeSessionId;
+    void app.session.session;
+    void app.session.loading;
+    void app.session.projects;
+    void app.session.subscriptionError;
+    void activeNodeEpoch;
+    untrack(() => {
+      tryOpenRestoredFile(pending.file, pending.restoreToken);
+    });
   });
 
   $effect(() => {
@@ -1780,6 +1842,7 @@
   ambiguousCandidates={app.inspector.viewer.ambiguousCandidates}
   inFileQuery={app.inspector.viewer.inFileQuery}
   inFileMatchIndex={app.inspector.viewer.inFileMatchIndex}
+  scrollTop={app.inspector.viewer.scrollTop}
   isPhone={layout.isPhone}
   canGoBack={navReturn.canGoBack}
   canReturnToMessage={navReturn.canReturnToMessage}

@@ -115,8 +115,8 @@
         onclick={() => onStatusChange(opt.value)}
         aria-pressed={statusFilter === opt.value}
         class="truncate rounded text-center leading-none transition-colors cursor-pointer {isPhone
-          ? 'min-h-[36px] px-2 py-2 text-xs'
-          : 'min-h-[26px] px-1.5 py-1 text-[11px] [@media(pointer:coarse)]:min-h-[36px]'} {statusFilter ===
+          ? 'min-h-[44px] px-2 py-2 text-xs'
+          : 'min-h-[26px] px-1.5 py-1 text-[11px] [@media(pointer:coarse)]:min-h-[44px]'} {statusFilter ===
         opt.value
           ? 'bg-bg-active text-text-primary font-medium'
           : 'bg-bg-surface/60 text-text-muted hover:bg-bg-hover hover:text-text-secondary'}"

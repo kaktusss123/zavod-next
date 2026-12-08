@@ -11,7 +11,7 @@
     Search,
     X,
   } from "lucide-svelte";
-  import { tick } from "svelte";
+  import { tick, untrack } from "svelte";
   import type { FileContent } from "../../gen/client.js";
   import type { LineResolution } from "../../lib/diffFiles.js";
   import { restoreFocusWithoutTooltip } from "../../lib/focus.js";
@@ -32,6 +32,7 @@
     ambiguousCandidates?: readonly FileLinkCandidate[] | null;
     inFileQuery?: string;
     inFileMatchIndex?: number;
+    scrollTop?: number;
     isPhone?: boolean;
     canGoBack?: boolean;
     canReturnToMessage?: boolean;
@@ -60,6 +61,7 @@
     ambiguousCandidates = null,
     inFileQuery = "",
     inFileMatchIndex = 0,
+    scrollTop = 0,
     isPhone = false,
     canGoBack = false,
     canReturnToMessage = false,
@@ -94,6 +96,7 @@
   let searchOpen = $state(false);
   let localQuery = $state("");
   let localMatchIndex = $state(0);
+  let appliedScrollFile: FileContent | null = null;
 
   let lines = $derived(file?.content ? file.content.split("\n") : []);
 
@@ -209,6 +212,34 @@
     updateSearch("", 0);
     void tick().then(() => restoreFocusWithoutTooltip(closeButtonEl ?? dialogEl));
   }
+
+  // Restore saved scrollTop once file content renders when no explicit line or
+  // active in-file search match takes precedence.
+  $effect(() => {
+    const currentFile = file;
+    const container = scrollEl;
+    if (!open || !currentFile || loading || !container) {
+      if (!open || !currentFile) {
+        appliedScrollFile = null;
+      }
+      return;
+    }
+    if (appliedScrollFile === currentFile) return;
+    appliedScrollFile = currentFile;
+    if (resolvedTargetLine !== null || activeMatchIdx >= 0) return;
+    const targetTop = untrack(() => scrollTop);
+    if (targetTop <= 0) return;
+    void tick().then(() => {
+      if (
+        open &&
+        scrollEl === container &&
+        file === currentFile &&
+        container.isConnected
+      ) {
+        container.scrollTop = targetTop;
+      }
+    });
+  });
 
   // Scroll to resolved target line when file loads.
   $effect(() => {
@@ -338,7 +369,7 @@
               size="xs"
               data-testid="file-viewer-back-btn"
               onclick={onGoBack}
-              class={isPhone ? "min-h-[36px] px-2" : ""}
+              class={isPhone ? "min-h-[44px] min-w-[44px] px-2.5" : "[@media(pointer:coarse)]:min-h-[44px]"}
             >
               <ArrowLeft class="h-3.5 w-3.5" />
               Назад
@@ -350,7 +381,7 @@
               size="xs"
               data-testid="file-viewer-return-message-btn"
               onclick={onReturnToMessage}
-              class={isPhone ? "min-h-[36px] px-2" : ""}
+              class={isPhone ? "min-h-[44px] px-2.5" : "[@media(pointer:coarse)]:min-h-[44px]"}
             >
               К сообщению
             </Button>
@@ -361,7 +392,7 @@
               size="xs"
               data-testid="file-viewer-return-search-btn"
               onclick={onReturnToSearch}
-              class={isPhone ? "min-h-[36px] px-2" : ""}
+              class={isPhone ? "min-h-[44px] px-2.5" : "[@media(pointer:coarse)]:min-h-[44px]"}
             >
               К поиску
             </Button>
@@ -374,8 +405,8 @@
               aria-expanded={searchOpen}
               onclick={() => (searchOpen ? closeInFileSearch() : void openInFileSearch())}
               class="inline-flex items-center justify-center rounded text-text-muted hover:bg-bg-hover hover:text-text-primary cursor-pointer {isPhone
-                ? 'h-9 w-9'
-                : 'h-7 w-7'}"
+                ? 'h-11 w-11'
+                : 'h-7 w-7 [@media(pointer:coarse)]:h-11 [@media(pointer:coarse)]:w-11'}"
             >
               <Search class="h-3.5 w-3.5" />
             </button>
@@ -388,8 +419,8 @@
               disabled={loading}
               onclick={onRefresh}
               class="inline-flex items-center justify-center rounded text-text-muted hover:bg-bg-hover hover:text-text-primary disabled:opacity-45 cursor-pointer {isPhone
-                ? 'h-9 w-9'
-                : 'h-7 w-7'}"
+                ? 'h-11 w-11'
+                : 'h-7 w-7 [@media(pointer:coarse)]:h-11 [@media(pointer:coarse)]:w-11'}"
             >
               <RefreshCw class="h-3.5 w-3.5 {loading ? 'animate-spin' : ''}" />
             </button>
@@ -397,8 +428,8 @@
           <Dialog.Close
             bind:ref={closeButtonEl}
             class="inline-flex items-center justify-center rounded text-text-muted hover:bg-bg-hover hover:text-text-primary cursor-pointer {isPhone
-              ? 'h-10 w-10'
-              : 'h-7 w-7'}"
+              ? 'h-11 w-11'
+              : 'h-7 w-7 [@media(pointer:coarse)]:h-11 [@media(pointer:coarse)]:w-11'}"
             aria-label="Close file viewer"
           >
             <X class="h-4 w-4" />
@@ -430,7 +461,9 @@
               }
             }}
             placeholder="Найти в файле..."
-            class="min-w-[140px] flex-1 rounded-md border border-border-default bg-bg-field px-2.5 py-1 text-xs text-text-primary placeholder:text-text-faint focus:border-accent focus:outline-none"
+            class="min-w-[140px] flex-1 rounded-md border border-border-default bg-bg-field px-2.5 text-text-primary placeholder:text-text-faint focus:border-accent focus:outline-none {isPhone
+              ? 'min-h-[44px] py-2 text-sm'
+              : 'py-1 text-xs [@media(pointer:coarse)]:min-h-[44px]'}"
           />
           <span
             data-testid="file-viewer-search-count"
@@ -443,7 +476,9 @@
             aria-label="Предыдущее совпадение"
             disabled={inFileMatches.length === 0}
             onclick={() => stepMatch(-1)}
-            class="inline-flex h-7 w-7 items-center justify-center rounded text-text-secondary hover:bg-bg-hover hover:text-text-primary disabled:opacity-40 cursor-pointer"
+            class="inline-flex items-center justify-center rounded text-text-secondary hover:bg-bg-hover hover:text-text-primary disabled:opacity-40 cursor-pointer {isPhone
+              ? 'h-11 w-11'
+              : 'h-7 w-7 [@media(pointer:coarse)]:h-11 [@media(pointer:coarse)]:w-11'}"
           >
             <ChevronUp class="h-3.5 w-3.5" />
           </button>
@@ -452,7 +487,9 @@
             aria-label="Следующее совпадение"
             disabled={inFileMatches.length === 0}
             onclick={() => stepMatch(1)}
-            class="inline-flex h-7 w-7 items-center justify-center rounded text-text-secondary hover:bg-bg-hover hover:text-text-primary disabled:opacity-40 cursor-pointer"
+            class="inline-flex items-center justify-center rounded text-text-secondary hover:bg-bg-hover hover:text-text-primary disabled:opacity-40 cursor-pointer {isPhone
+              ? 'h-11 w-11'
+              : 'h-7 w-7 [@media(pointer:coarse)]:h-11 [@media(pointer:coarse)]:w-11'}"
           >
             <ChevronDown class="h-3.5 w-3.5" />
           </button>
@@ -461,6 +498,7 @@
               variant="ghost"
               size="xs"
               data-testid="file-viewer-to-global-search-btn"
+              class={isPhone ? "min-h-[44px] px-2.5" : "[@media(pointer:coarse)]:min-h-[44px]"}
               onclick={() => onOpenGlobalSearch(localQuery)}
             >
               Общий поиск
@@ -470,7 +508,9 @@
             type="button"
             aria-label="Закрыть поиск в файле"
             onclick={closeInFileSearch}
-            class="inline-flex h-7 w-7 items-center justify-center rounded text-text-muted hover:bg-bg-hover hover:text-text-primary cursor-pointer"
+            class="inline-flex items-center justify-center rounded text-text-muted hover:bg-bg-hover hover:text-text-primary cursor-pointer {isPhone
+              ? 'h-11 w-11'
+              : 'h-7 w-7 [@media(pointer:coarse)]:h-11 [@media(pointer:coarse)]:w-11'}"
           >
             <X class="h-3.5 w-3.5" />
           </button>
@@ -496,7 +536,12 @@
         >
           <span>Показана ранее загруженная копия; обновите файл для проверки актуальности и прав доступа.</span>
           {#if onRefresh}
-            <Button variant="ghost" size="xs" onclick={onRefresh}>
+            <Button
+              variant="ghost"
+              size="xs"
+              class={isPhone ? "min-h-[44px] px-3" : "[@media(pointer:coarse)]:min-h-[44px]"}
+              onclick={onRefresh}
+            >
               Обновить
             </Button>
           {/if}
@@ -524,7 +569,9 @@
                   type="button"
                   data-testid="file-viewer-candidate-btn"
                   onclick={() => onSelectAmbiguousCandidate?.(candidate)}
-                  class="flex w-full items-center gap-2 rounded-md border border-border-default bg-bg-surface px-3 py-2 text-left transition-colors hover:border-accent hover:bg-bg-hover cursor-pointer"
+                  class="flex w-full items-center gap-2 rounded-md border border-border-default bg-bg-surface px-3 py-2 text-left transition-colors hover:border-accent hover:bg-bg-hover cursor-pointer {isPhone
+                    ? 'min-h-[44px]'
+                    : '[@media(pointer:coarse)]:min-h-[44px]'}"
                 >
                   <FolderOpen class="h-4 w-4 shrink-0 text-accent" />
                   <div class="min-w-0 flex-1">

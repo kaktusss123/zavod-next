@@ -2,6 +2,7 @@ import type {
   AttachmentRef,
   ExecutionSettings,
   RuntimeSettings,
+  Schemas,
   StreamEvent,
 } from "../gen/client.js";
 import {
@@ -44,6 +45,7 @@ export interface ProjectedUserAttempt {
   readonly hasExplicitTurnId: boolean;
   readonly text: string;
   readonly attachments: readonly AttachmentRef[];
+  readonly secretFiles: readonly Schemas["SecretFileRef"][];
   readonly streaming: boolean;
   readonly delivery: XRayDeliveryProjection;
   readonly savedSettings?: ExecutionSettings;
@@ -83,6 +85,7 @@ interface AttemptCandidate {
   hasExplicitTurnId: boolean;
   text: string;
   attachments: AttachmentRef[];
+  secretFiles: Schemas["SecretFileRef"][];
   streaming: boolean;
   readonly acc?: DeliveryAccumulator;
   savedSettings?: ExecutionSettings;
@@ -233,6 +236,8 @@ function indexAttemptUserMessage(
       text: isOwnStream ? payload.text : "",
       attachments:
         isOwnStream && payload.attachments ? [...payload.attachments] : [],
+      secretFiles:
+        isOwnStream && payload.secretFiles ? [...payload.secretFiles] : [],
       streaming: isOwnStream ? Boolean(payload.delta) : false,
       ...(acc ? { acc } : {}),
       ...(isOwnStream && payload.savedSettings
@@ -269,6 +274,9 @@ function indexAttemptUserMessage(
     existing.streaming = false;
     if (payload.attachments?.length) {
       existing.attachments = [...payload.attachments];
+    }
+    if (payload.secretFiles?.length) {
+      existing.secretFiles = [...payload.secretFiles];
     }
   }
 }
@@ -394,6 +402,7 @@ function buildProjectedAttempt(
     hasExplicitTurnId: draft.hasExplicitTurnId,
     text: draft.text,
     attachments: draft.attachments,
+    secretFiles: draft.secretFiles,
     streaming: draft.streaming,
     delivery,
     ...(draft.savedSettings ? { savedSettings: draft.savedSettings } : {}),

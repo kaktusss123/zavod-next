@@ -69,6 +69,7 @@ export type TokenUsage = Schemas["TokenUsage"];
 export type MessagePhase = Schemas["MessagePhase"];
 export type ChildOutcome = Schemas["ChildOutcome"];
 export type PlanEntryStatus = Schemas["PlanEntryStatus"];
+export type SecretFileRef = Schemas["SecretFileRef"];
 
 export interface ProjectStreamTurnsOptions {
   readonly sessionId?: string;
@@ -108,6 +109,7 @@ export interface XRayMessage {
   phase?: MessagePhase;
   createdAt: string;
   attachments: AttachmentRef[];
+  secretFiles?: SecretFileRef[];
   inputMode?: InputMode;
   commandId?: string;
   queueMessageId?: string;
@@ -146,6 +148,7 @@ export interface XRayToolCall {
   error?: string;
   childStreamId?: string;
   childOutcomes?: ChildOutcome[];
+  secretFile?: SecretFileRef;
   createdAt: string;
   canonical: ToolCallEventPayload;
 }
@@ -528,6 +531,9 @@ export function projectStreamTurns(
       text: attempt.text,
       createdAt: attempt.createdAt,
       attachments: [...attempt.attachments],
+      ...(attempt.secretFiles.length > 0
+        ? { secretFiles: [...attempt.secretFiles] }
+        : {}),
       ...(delivery.inputMode ? { inputMode: delivery.inputMode } : {}),
       ...(delivery.commandId ? { commandId: delivery.commandId } : {}),
       ...(delivery.queueMessageId
@@ -622,6 +628,9 @@ export function projectStreamTurns(
               if (!targetMsg.savedSettings && hasExecutionSettings(payload.savedSettings)) {
                 targetMsg.savedSettings = payload.savedSettings;
               }
+              if (payload.secretFiles?.length) {
+                targetMsg.secretFiles = [...payload.secretFiles];
+              }
             }
             break;
           }
@@ -646,6 +655,9 @@ export function projectStreamTurns(
             text: payload.text,
             createdAt: ev.createdAt,
             attachments: payload.attachments ? [...payload.attachments] : [],
+            ...(payload.secretFiles?.length
+              ? { secretFiles: [...payload.secretFiles] }
+              : {}),
             ...(inputMode ? { inputMode } : {}),
             ...(commandId ? { commandId } : {}),
             ...(queueMessageId ? { queueMessageId } : {}),
@@ -858,10 +870,14 @@ export function projectStreamTurns(
           if (payload.childOutcomes !== undefined) {
             tool.childOutcomes = [...payload.childOutcomes];
           }
+          if (payload.secretFile !== undefined) {
+            tool.secretFile = payload.secretFile;
+          }
           tool.canonical = {
             ...tool.canonical,
             ...payload,
             ...(tool.startedAt !== undefined ? { startedAt: tool.startedAt } : {}),
+            ...(tool.secretFile !== undefined ? { secretFile: tool.secretFile } : {}),
             category: tool.category,
           };
           if (
@@ -894,6 +910,7 @@ export function projectStreamTurns(
             ...(payload.childOutcomes
               ? { childOutcomes: [...payload.childOutcomes] }
               : {}),
+            ...(payload.secretFile ? { secretFile: payload.secretFile } : {}),
             createdAt: ev.createdAt,
             canonical: { ...payload, category },
           };

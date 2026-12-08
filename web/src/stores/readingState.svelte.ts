@@ -65,7 +65,7 @@ export interface ReadingSnapshot {
 export type ToolDisclosureSection = "more" | "technical" | "subagent";
 
 export interface StreamDisclosures {
-  readonly expandedGroups: Readonly<Record<string, true>>;
+  readonly expandedGroups: Readonly<Record<string, boolean>>;
   readonly expandedToolMore: Readonly<Record<string, true>>;
   readonly expandedToolTechnical: Readonly<Record<string, true>>;
   readonly expandedToolSubagent: Readonly<Record<string, true>>;
@@ -213,17 +213,43 @@ export class ReadingStateStore {
     return this.disclosuresByKey[makeReadingStreamKey(address)] ?? EMPTY_DISCLOSURES;
   }
 
-  isGroupExpanded(address: ReadingStreamAddress, groupId: string): boolean {
-    return Boolean(this.getDisclosures(address).expandedGroups[groupId]);
+  getGroupOverride(
+    address: ReadingStreamAddress,
+    groupId: string,
+  ): boolean | undefined {
+    return this.getDisclosures(address).expandedGroups[groupId];
   }
 
-  toggleGroup(address: ReadingStreamAddress, groupId: string): void {
+  isGroupExpanded(
+    address: ReadingStreamAddress,
+    groupId: string,
+    defaultExpanded = false,
+  ): boolean {
+    const override = this.getGroupOverride(address, groupId);
+    return override !== undefined ? override : defaultExpanded;
+  }
+
+  setGroupExpanded(
+    address: ReadingStreamAddress,
+    groupId: string,
+    expanded: boolean,
+  ): void {
     const key = makeReadingStreamKey(address);
     const current = this.disclosuresByKey[key] ?? EMPTY_DISCLOSURES;
+    if (current.expandedGroups[groupId] === expanded) return;
     this.setDisclosures(key, {
       ...current,
-      expandedGroups: toggleKey(current.expandedGroups, groupId),
+      expandedGroups: { ...current.expandedGroups, [groupId]: expanded },
     });
+  }
+
+  toggleGroup(
+    address: ReadingStreamAddress,
+    groupId: string,
+    defaultExpanded = false,
+  ): void {
+    const next = !this.isGroupExpanded(address, groupId, defaultExpanded);
+    this.setGroupExpanded(address, groupId, next);
   }
 
   isToolExpanded(

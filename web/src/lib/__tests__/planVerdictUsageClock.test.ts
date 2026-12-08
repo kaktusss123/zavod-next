@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { Session, SessionSummary, Stream, StreamEvent } from "../../gen/client.js";
 import type { ZavodApi } from "../api.js";
 import { ActiveSeriesLabelTracker, toolBarHeightPx } from "../activeToolSeries.js";
@@ -11,11 +11,9 @@ import {
 } from "../childVerdict.js";
 import { ClipboardCopyController } from "../clipboardCopy.svelte.js";
 import {
-  clearNodeClockOffsets,
   computeConfirmedElapsedMs,
+  computeServerClockOffsetMs,
   formatElapsedClock,
-  getNodeClockOffsetMs,
-  recordNodeServerTime,
 } from "../serverClock.js";
 import { computeActivityBars } from "../sessionList.js";
 import { projectRootStreamState } from "../steerTarget.js";
@@ -294,6 +292,48 @@ describe("Child verdict matrix, multi-turn child, missing target, and cycle guar
     expect(hasAncestorCycle(new Set(["sess-1:root", "sess-1:sub-a"]), "sess-1:sub-a")).toBe(true);
     expect(hasAncestorCycle(new Set(["sess-1:root"]), "sess-1:sub-b")).toBe(false);
   });
+
+  it("never lets a stale turn-1 parent PASS override a newer turn-2 FAIL when no turn-2 parent outcome exists", () => {
+    const child = makeStream({
+      id: "sess-1:sub-regression",
+      role: "subagent",
+      parentStreamId: "sess-1:root",
+      title: "reviewer",
+      status: "completed",
+    });
+    const events: StreamEvent[] = [
+      ev(1, { kind: "turn", status: "started" }, { streamId: child.id, turnId: "ct-1" }),
+      ev(2, { kind: "message", role: "assistant", text: "**PASS — first check ok**", phase: "final_answer" }, { streamId: child.id, turnId: "ct-1" }),
+      ev(3, { kind: "turn", status: "completed", outcomeConfidence: "confirmed" }, { streamId: child.id, turnId: "ct-1" }),
+      // Parent tool call reports turn-1 PASS after turn 1 finishes.
+      ev(4, {
+        kind: "tool_call",
+        toolCallId: "tc-parent-1",
+        name: "subagent",
+        status: "completed",
+        childStreamId: child.id,
+        childOutcomes: [
+          {
+            childStreamId: child.id,
+            status: "completed",
+            message: "**PASS — first check ok**",
+          },
+        ],
+      }),
+      // Later turn 2 runs on the same child stream and finishes with FAIL (no parent outcome for turn 2 yet).
+      ev(10, { kind: "turn", status: "started" }, { streamId: child.id, turnId: "ct-2" }),
+      ev(11, { kind: "message", role: "assistant", text: "**FAIL — regression found**", phase: "final_answer" }, { streamId: child.id, turnId: "ct-2" }),
+      ev(12, { kind: "turn", status: "completed", outcomeConfidence: "confirmed" }, { streamId: child.id, turnId: "ct-2" }),
+    ];
+
+    const summary = resolveChildRunSummary(child, events, [makeStream(), child], { sessionId: "sess-1" });
+    expect(summary.turnOutcomes).toHaveLength(2);
+    expect(summary.turnOutcomes[0].verdict).toBe("PASS");
+    expect(summary.turnOutcomes[1].verdict).toBe("FAIL");
+    expect(summary.turnOutcomes[1].verdictDetail).toBe("regression found");
+    expect(summary.latestOutcome.verdict).toBe("FAIL");
+    expect(summary.latestOutcome.fullReport).toContain("**FAIL — regression found**");
+  });
 });
 
 describe("Usage metrics and context occupancy thresholds", () => {
@@ -350,17 +390,13 @@ describe("Usage metrics and context occupancy thresholds", () => {
 });
 
 describe("Confirmed clocks, serverTime offset, and 5s active tool series", () => {
-  afterEach(() => {
-    clearNodeClockOffsets();
-  });
-
   it("adjusts confirmed startedAt by serverTime offset and shows clock only at >=60s", () => {
     // Browser clock is 30s behind server clock -> offset = +30_000ms.
     const browserNow = Date.parse("2026-12-08T10:00:30.000Z");
     const serverNow = "2026-12-08T10:01:00.000Z";
-    const offset = recordNodeServerTime("node-1", serverNow, browserNow);
+    const offset = computeServerClockOffsetMs(serverNow, browserNow);
     expect(offset).toBe(30_000);
-    expect(getNodeClockOffsetMs("node-1")).toBe(30_000);
+    expect(computeServerClockOffsetMs(undefined, browserNow)).toBeNull();
 
     // Tool started at 10:00:01Z on server -> 59s elapsed -> null (no clock).
     const elapsed59 = computeConfirmedElapsedMs("2026-12-08T10:00:01.000Z", browserNow, offset!);

@@ -81,11 +81,11 @@
       onValueChange={(v) => onTabChange(v as InspectorTab)}
       class="flex min-h-0 flex-1 flex-col"
     >
-      <div class="border-b border-border-subtle px-3.5">
-        <Tabs.List class="flex items-center gap-4">
+      <div class="border-b border-border-subtle">
+        <Tabs.List class="flex items-center gap-3 overflow-x-auto px-3.5 sm:gap-4">
           <Tabs.Trigger
             value="workspace"
-            class="relative inline-flex items-center gap-1.5 border-b-2 border-transparent py-2.5 text-xs whitespace-nowrap text-text-secondary transition-colors cursor-pointer hover:text-text-primary data-[state=active]:border-text-primary data-[state=active]:font-medium data-[state=active]:text-text-primary"
+            class="relative inline-flex shrink-0 items-center gap-1.5 border-b-2 border-transparent py-2.5 text-xs whitespace-nowrap text-text-secondary transition-colors cursor-pointer hover:text-text-primary data-[state=active]:border-text-primary data-[state=active]:font-medium data-[state=active]:text-text-primary"
           >
             <Icon name="folder" size={13} />
             Workspace
@@ -99,7 +99,7 @@
 
           <Tabs.Trigger
             value="changes"
-            class="relative inline-flex items-center gap-1.5 border-b-2 border-transparent py-2.5 text-xs whitespace-nowrap text-text-secondary transition-colors cursor-pointer hover:text-text-primary data-[state=active]:border-text-primary data-[state=active]:font-medium data-[state=active]:text-text-primary"
+            class="relative inline-flex shrink-0 items-center gap-1.5 border-b-2 border-transparent py-2.5 text-xs whitespace-nowrap text-text-secondary transition-colors cursor-pointer hover:text-text-primary data-[state=active]:border-text-primary data-[state=active]:font-medium data-[state=active]:text-text-primary"
           >
             <Icon name="diff" size={13} />
             Changes
@@ -107,7 +107,7 @@
 
           <Tabs.Trigger
             value="subagent"
-            class="relative inline-flex items-center gap-1.5 border-b-2 border-transparent py-2.5 text-xs whitespace-nowrap text-text-secondary transition-colors cursor-pointer hover:text-text-primary data-[state=active]:border-text-primary data-[state=active]:font-medium data-[state=active]:text-text-primary"
+            class="relative inline-flex shrink-0 items-center gap-1.5 border-b-2 border-transparent py-2.5 text-xs whitespace-nowrap text-text-secondary transition-colors cursor-pointer hover:text-text-primary data-[state=active]:border-text-primary data-[state=active]:font-medium data-[state=active]:text-text-primary"
           >
             <Icon name="list-tree" size={13} />
             Agents
@@ -118,7 +118,7 @@
 
           <Tabs.Trigger
             value="usage"
-            class="relative inline-flex items-center gap-1.5 border-b-2 border-transparent py-2.5 text-xs whitespace-nowrap text-text-secondary transition-colors cursor-pointer hover:text-text-primary data-[state=active]:border-text-primary data-[state=active]:font-medium data-[state=active]:text-text-primary"
+            class="relative inline-flex shrink-0 items-center gap-1.5 border-b-2 border-transparent py-2.5 text-xs whitespace-nowrap text-text-secondary transition-colors cursor-pointer hover:text-text-primary data-[state=active]:border-text-primary data-[state=active]:font-medium data-[state=active]:text-text-primary"
           >
             <Icon name="clock" size={13} />
             Usage

@@ -323,7 +323,7 @@
               size="xs"
               data-testid="settings-return-search-btn"
               onclick={() => requestLeaveOrRun(onReturnToSearch)}
-              class={isPhone ? "min-h-[36px] px-2" : ""}
+              class={isPhone ? "min-h-[44px] px-3" : "[@media(pointer:coarse)]:min-h-[44px]"}
             >
               К поиску
             </Button>
@@ -332,7 +332,7 @@
             bind:ref={closeButtonEl}
             class="inline-flex shrink-0 items-center justify-center rounded-md text-text-muted transition-colors hover:bg-bg-hover hover:text-text-primary cursor-pointer {isPhone
               ? 'h-11 w-11'
-              : 'h-7 w-7'}"
+              : 'h-7 w-7 [@media(pointer:coarse)]:h-11 [@media(pointer:coarse)]:w-11'}"
             aria-label="Закрыть настройки"
           >
             <Icon name="x" size={16} />
@@ -357,8 +357,8 @@
             class="inline-flex shrink-0 items-center gap-1.5 rounded-md px-2.5 py-1.5 text-xs transition-colors cursor-pointer {selected
               ? 'bg-bg-active font-medium text-text-primary'
               : 'text-text-secondary hover:bg-bg-hover hover:text-text-primary'} {isPhone
-              ? 'min-h-[36px]'
-              : ''}"
+              ? 'min-h-[44px]'
+              : '[@media(pointer:coarse)]:min-h-[44px]'}"
           >
             <span>{section.title}</span>
           </button>
@@ -377,6 +377,7 @@
               <Button
                 variant="ghost"
                 size="xs"
+                class={isPhone ? "min-h-[44px] px-3" : "[@media(pointer:coarse)]:min-h-[44px]"}
                 onclick={() => (pendingLeaveAction = null)}
               >
                 Продолжить
@@ -384,6 +385,7 @@
               <Button
                 variant="warning"
                 size="xs"
+                class={isPhone ? "min-h-[44px] px-3" : "[@media(pointer:coarse)]:min-h-[44px]"}
                 onclick={() => {
                   const fn = pendingLeaveAction;
                   confirmingResetSection = null;
@@ -417,6 +419,7 @@
             <Button
               variant="ghost"
               size="xs"
+              class={isPhone ? "min-h-[44px] px-3" : "[@media(pointer:coarse)]:min-h-[44px]"}
               onclick={() => (undoConflictNotice = null)}
             >
               Понятно
@@ -443,6 +446,7 @@
                   variant="ghost"
                   size="xs"
                   data-testid="settings-reset-section-btn"
+                  class={isPhone ? "min-h-[44px] px-3" : "[@media(pointer:coarse)]:min-h-[44px]"}
                   onclick={startResetPreview}
                 >
                   Сбросить раздел
@@ -515,6 +519,7 @@
                   variant="ghost"
                   size="xs"
                   data-testid="settings-reset-section-btn"
+                  class={isPhone ? "min-h-[44px] px-3" : "[@media(pointer:coarse)]:min-h-[44px]"}
                   onclick={startResetPreview}
                 >
                   Сбросить раздел
@@ -667,6 +672,7 @@
                   variant="secondary"
                   size="xs"
                   data-testid="settings-open-peers-btn"
+                  class={isPhone ? "min-h-[44px] px-3" : "[@media(pointer:coarse)]:min-h-[44px]"}
                   onclick={() => {
                     onClose();
                     onOpenPeers();
@@ -745,6 +751,7 @@
                 variant="ghost"
                 size="xs"
                 data-testid="settings-reset-cancel-btn"
+                class={isPhone ? "min-h-[44px] px-3" : "[@media(pointer:coarse)]:min-h-[44px]"}
                 onclick={() => (confirmingResetSection = null)}
               >
                 Отмена
@@ -753,6 +760,7 @@
                 variant="warning"
                 size="xs"
                 data-testid="settings-reset-confirm-btn"
+                class={isPhone ? "min-h-[44px] px-3" : "[@media(pointer:coarse)]:min-h-[44px]"}
                 onclick={confirmSectionReset}
               >
                 Сбросить
@@ -790,8 +798,8 @@
                 data-testid="settings-reset-undo-btn"
                 onclick={handleUndoSectionReset}
                 class="rounded px-2 py-1 font-medium text-accent hover:bg-bg-hover cursor-pointer {isPhone
-                  ? 'min-h-[40px]'
-                  : ''}"
+                  ? 'min-h-[44px] px-3'
+                  : '[@media(pointer:coarse)]:min-h-[44px]'}"
               >
                 Отменить
               </button>
@@ -801,8 +809,8 @@
                 aria-label="Скрыть уведомление"
                 onclick={() => resetUndoTimer.dismiss(undoEntry.id)}
                 class="inline-flex items-center justify-center rounded text-text-muted hover:bg-bg-hover hover:text-text-primary cursor-pointer {isPhone
-                  ? 'h-10 w-10'
-                  : 'h-6 w-6'}"
+                  ? 'h-11 w-11'
+                  : 'h-6 w-6 [@media(pointer:coarse)]:h-11 [@media(pointer:coarse)]:w-11'}"
               >
                 <Icon name="x" size={12} />
               </button>

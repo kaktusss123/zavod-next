@@ -15,6 +15,7 @@ import {
   readNavHistoryKey,
   syncSessionHash,
 } from "./sessionRoute.js";
+import { uuidv7 } from "./uuidv7.js";
 
 export type NavSurfaceKind =
   | "home"
@@ -124,6 +125,16 @@ function matchesRevokedRoot(
   return candidate.canonicalPath === revoked.canonicalPath;
 }
 
+function stepMatchesRoute(
+  step: NavStepSnapshot,
+  route: { readonly nodeId: string; readonly sessionId: string } | null,
+): boolean {
+  if (route) {
+    return step.nodeId === route.nodeId && step.sessionId === route.sessionId;
+  }
+  return step.nodeId === null && step.sessionId === null;
+}
+
 /**
  * Unified browser history + in-tab navigation controller.
  *
@@ -138,7 +149,6 @@ export class SessionNavigationController {
   private callbacks: NavigationCallbacks;
   private ready = false;
 
-  private seq = 0;
   private restoreToken = 0;
   private readonly steps = new Map<string, NavStepSnapshot>();
   private currentKey: string | null = null;
@@ -637,18 +647,15 @@ export class SessionNavigationController {
     }
     this.lastLocationSig = sig;
 
+    const route = parseSessionHash(window.location.hash);
     const navKey = readNavHistoryKey(window.history.state);
     let savedStep = navKey ? this.steps.get(navKey) : undefined;
+    if (savedStep && !stepMatchesRoute(savedStep, route)) {
+      savedStep = undefined;
+    }
     if (!savedStep && !navKey && this.initialStepKey) {
       const candidate = this.steps.get(this.initialStepKey);
-      const route = parseSessionHash(window.location.hash);
-      if (
-        candidate &&
-        ((route &&
-          candidate.nodeId === route.nodeId &&
-          candidate.sessionId === route.sessionId) ||
-          (!route && candidate.nodeId === null && candidate.sessionId === null))
-      ) {
+      if (candidate && stepMatchesRoute(candidate, route)) {
         savedStep = candidate;
       }
     }
@@ -668,10 +675,9 @@ export class SessionNavigationController {
       return;
     }
 
-    // Fallback when tab memory has no record for this history entry (e.g., reload or manual hash).
-    const route = parseSessionHash(window.location.hash);
+    // Fallback when tab memory has no matching record for this history entry (e.g., reload or manual hash).
     this.captureBeforeTransition();
-    const key = navKey ?? this.nextKey();
+    const key = navKey && !this.steps.has(navKey) ? navKey : this.nextKey();
     const fallbackStep: NavStepSnapshot = route
       ? {
           key,
@@ -714,8 +720,7 @@ export class SessionNavigationController {
   }
 
   private nextKey(): string {
-    this.seq += 1;
-    return `nav-${this.seq}`;
+    return `nav-${uuidv7()}`;
   }
 
   private nextOrder(): number {

@@ -40,12 +40,39 @@ function formatSecretError(err: unknown, fallback: string): string {
 
 export class SecretFilesStore {
   private readonly states = new SvelteMap<string, SessionSecretsState>();
+  private readonly sessionGenerations: Record<string, number> = Object.create(
+    null,
+  ) as Record<string, number>;
+  private readonly listRevisions: Record<string, number> = Object.create(
+    null,
+  ) as Record<string, number>;
   private readonly api: ZavodApi;
   private readonly generateId: () => string;
 
   constructor(api: ZavodApi, generateId: () => string = uuidv7) {
     this.api = api;
     this.generateId = generateId;
+  }
+
+  private getSessionGen(key: string): number {
+    return this.sessionGenerations[key] ?? 0;
+  }
+
+  private getListRev(key: string): number {
+    return this.listRevisions[key] ?? 0;
+  }
+
+  private bumpListRev(key: string): number {
+    const next = this.getListRev(key) + 1;
+    this.listRevisions[key] = next;
+    return next;
+  }
+
+  private bumpSessionGen(key: string): number {
+    const next = this.getSessionGen(key) + 1;
+    this.sessionGenerations[key] = next;
+    this.bumpListRev(key);
+    return next;
   }
 
   getState(nodeId: string, sessionId: string): SessionSecretsState {
@@ -62,10 +89,13 @@ export class SecretFilesStore {
     this.states.set(key, updater(prev));
   }
 
-  async refresh(nodeId: string, sessionId: string): Promise<readonly SecretFile[]> {
+  async refresh(nodeId: string, sessionId: string): Promise<readonly SecretFile[] | null> {
     if (!this.api.listSecretFiles) {
       return [];
     }
+    const key = sessionAddressKey(nodeId, sessionId);
+    const gen = this.getSessionGen(key);
+    const rev = this.bumpListRev(key);
     this.patch(nodeId, sessionId, (prev) => ({
       ...prev,
       loading: true,
@@ -73,6 +103,9 @@ export class SecretFilesStore {
     }));
     try {
       const raw = await this.api.listSecretFiles(nodeId, sessionId);
+      if (this.getSessionGen(key) !== gen || this.getListRev(key) !== rev) {
+        return null;
+      }
       const now = Date.now();
       const items = raw.filter((item) => !isSecretFileExpired(item, now));
       this.patch(nodeId, sessionId, (prev) => ({
@@ -84,12 +117,15 @@ export class SecretFilesStore {
       }));
       return items;
     } catch (err) {
+      if (this.getSessionGen(key) !== gen || this.getListRev(key) !== rev) {
+        return null;
+      }
       this.patch(nodeId, sessionId, (prev) => ({
         ...prev,
         loading: false,
         error: formatSecretError(err, "Не удалось загрузить секретные файлы."),
       }));
-      return this.getState(nodeId, sessionId).items;
+      return null;
     }
   }
 
@@ -100,18 +136,23 @@ export class SecretFilesStore {
       readonly name: string;
       readonly value: string;
       readonly keepUntilDeleted: boolean;
+      readonly secretId?: string;
+      readonly commandId?: string;
     },
   ): Promise<string | null> {
     if (!this.api.createSecretFile) {
       return null;
     }
+    const key = sessionAddressKey(nodeId, sessionId);
+    const gen = this.getSessionGen(key);
+    this.bumpListRev(key);
     this.patch(nodeId, sessionId, (prev) => ({
       ...prev,
       saving: true,
       error: null,
     }));
-    const secretId = this.generateId();
-    const commandId = this.generateId();
+    const secretId = params.secretId ?? this.generateId();
+    const commandId = params.commandId ?? this.generateId();
     try {
       const receipt = await this.api.createSecretFile(
         nodeId,
@@ -124,7 +165,13 @@ export class SecretFilesStore {
         },
         commandId,
       );
+      if (this.getSessionGen(key) !== gen) {
+        return null;
+      }
       await this.refresh(nodeId, sessionId);
+      if (this.getSessionGen(key) !== gen) {
+        return null;
+      }
       this.patch(nodeId, sessionId, (prev) => ({
         ...prev,
         saving: false,
@@ -132,6 +179,9 @@ export class SecretFilesStore {
       }));
       return receipt.resultId ?? secretId;
     } catch (err) {
+      if (this.getSessionGen(key) !== gen) {
+        return null;
+      }
       this.patch(nodeId, sessionId, (prev) => ({
         ...prev,
         saving: false,
@@ -150,6 +200,9 @@ export class SecretFilesStore {
     if (!this.api.updateSecretFileRetention) {
       return false;
     }
+    const key = sessionAddressKey(nodeId, sessionId);
+    const gen = this.getSessionGen(key);
+    this.bumpListRev(key);
     this.patch(nodeId, sessionId, (prev) => ({
       ...prev,
       busyId: secretId,
@@ -157,13 +210,22 @@ export class SecretFilesStore {
     }));
     try {
       await this.api.updateSecretFileRetention(nodeId, sessionId, secretId, keepUntilDeleted);
+      if (this.getSessionGen(key) !== gen) {
+        return false;
+      }
       await this.refresh(nodeId, sessionId);
+      if (this.getSessionGen(key) !== gen) {
+        return false;
+      }
       this.patch(nodeId, sessionId, (prev) => ({
         ...prev,
         busyId: null,
       }));
       return true;
     } catch (err) {
+      if (this.getSessionGen(key) !== gen) {
+        return false;
+      }
       this.patch(nodeId, sessionId, (prev) => ({
         ...prev,
         busyId: null,
@@ -182,6 +244,9 @@ export class SecretFilesStore {
     if (!this.api.deleteSecretFile) {
       return false;
     }
+    const key = sessionAddressKey(nodeId, sessionId);
+    const gen = this.getSessionGen(key);
+    this.bumpListRev(key);
     this.patch(nodeId, sessionId, (prev) => ({
       ...prev,
       busyId: secretId,
@@ -189,6 +254,10 @@ export class SecretFilesStore {
     }));
     try {
       await this.api.deleteSecretFile(nodeId, sessionId, secretId);
+      if (this.getSessionGen(key) !== gen) {
+        return false;
+      }
+      this.bumpListRev(key);
       this.patch(nodeId, sessionId, (prev) => ({
         ...prev,
         items: prev.items.filter((item) => item.id !== secretId),
@@ -196,6 +265,9 @@ export class SecretFilesStore {
       }));
       return true;
     } catch (err) {
+      if (this.getSessionGen(key) !== gen) {
+        return false;
+      }
       this.patch(nodeId, sessionId, (prev) => ({
         ...prev,
         busyId: null,
@@ -207,6 +279,8 @@ export class SecretFilesStore {
   }
 
   clearSession(nodeId: string, sessionId: string): void {
-    this.states.delete(sessionAddressKey(nodeId, sessionId));
+    const key = sessionAddressKey(nodeId, sessionId);
+    this.bumpSessionGen(key);
+    this.states.delete(key);
   }
 }

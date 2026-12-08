@@ -20,6 +20,7 @@
     contentClass?: string;
     onPinnedChange?: (pinned: boolean) => void;
     onScrollElementChange?: (el: HTMLDivElement | null) => void;
+    onVisibleItemsChange?: () => void;
     onLayoutChange?: () => void;
     onUserScroll?: () => void;
     row: Snippet<[T, number]>;
@@ -36,6 +37,7 @@
     contentClass = "",
     onPinnedChange,
     onScrollElementChange,
+    onVisibleItemsChange,
     onLayoutChange,
     onUserScroll,
     row,
@@ -68,6 +70,7 @@
   let lastClientHeight = 0;
   let jumpTimer: ReturnType<typeof setTimeout> | null = null;
   let followRafId: number | null = null;
+  let lastVisibleKeysSig = "";
 
   function updatePinned(next: boolean): void {
     if (pinnedToBottom === next) return;
@@ -175,8 +178,14 @@
   }
 
   function syncSnapshot(instance: Virtualizer<HTMLDivElement, HTMLElement>): void {
-    virtualItems = instance.getVirtualItems();
+    const nextItems = instance.getVirtualItems();
+    virtualItems = nextItems;
     totalSize = instance.getTotalSize();
+    const sig = nextItems.map((item) => item.key).join("\u0000");
+    if (sig !== lastVisibleKeysSig) {
+      lastVisibleKeysSig = sig;
+      onVisibleItemsChange?.();
+    }
     onLayoutChange?.();
   }
 

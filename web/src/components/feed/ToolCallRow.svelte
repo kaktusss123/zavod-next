@@ -6,6 +6,7 @@
     Clock,
     Code2,
     Loader2,
+    LockKeyhole,
     Network,
     PanelRightOpen,
     XCircle,
@@ -205,6 +206,17 @@
         <Badge tone="neutral" mono>
           {tool.lineCount} {tool.lineCount === 1 ? "line" : "lines"}
         </Badge>
+      {/if}
+
+      {#if tool.secretFile}
+        <Tooltip text="Закрытый файл задачи: {tool.secretFile.name}" placement="top">
+          <span data-testid="tool-secret-file-chip" data-secret-id={tool.secretFile.id}>
+            <Badge tone="neutral" mono>
+              <LockKeyhole class="h-2.5 w-2.5 shrink-0" />
+              <span class="max-w-[160px] truncate">{tool.secretFile.name}</span>
+            </Badge>
+          </span>
+        </Tooltip>
       {/if}
 
       {#if tool.childStreamId}

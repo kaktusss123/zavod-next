@@ -35,7 +35,7 @@
     onOpenLine,
   }: Props = $props();
 
-  let preEl = $state<HTMLPreElement | null>(null);
+  let preEl = $state<HTMLElement | null>(null);
   let restoring = false;
 
   const parsedLines = $derived(
@@ -145,13 +145,53 @@
   {#if file.binary}
     <div class="px-3 py-2 text-[11px] text-text-muted">Binary file changed.</div>
   {:else if file.patch}
-    <pre
+    <div
       bind:this={preEl}
       data-horizontal-scroll
       data-testid="changes-patch-pre"
       onscroll={handleScroll}
       class="max-h-80 overflow-auto p-2 font-mono text-[11px] leading-4.5"
-    >{#each parsedLines as line, idx (idx)}{@const canOpenLine = Boolean(onOpenLine && line.newLine !== null && file.status !== "deleted")}<span class="flex items-start gap-1.5 px-1 {unifiedDiffLineClass(line.kind)}"><span class="w-8 shrink-0 select-none text-right text-[10px] text-text-faint tabular-nums" data-old-line={line.oldLine ?? ""}>{line.oldLine ?? ""}</span>{#if canOpenLine}<button type="button" data-new-line={line.newLine ?? ""} aria-label="Open {file.path} at line {line.newLine}" onclick={(event) => { const target = buildLineTarget(idx, line); if (target) onOpenLine?.(file, target, event.currentTarget); }} class="w-8 shrink-0 select-none text-right text-[10px] text-text-muted tabular-nums hover:text-accent hover:underline cursor-pointer">{line.newLine}</button>{:else}<span class="w-8 shrink-0 select-none text-right text-[10px] text-text-faint tabular-nums" data-new-line={line.newLine ?? ""}>{line.newLine ?? ""}</span>{/if}<span class="min-w-0 flex-1 whitespace-pre-wrap break-all {line.kind === 'del' ? 'line-through decoration-current/45' : ''}">{line.text}</span></span>{/each}</pre>
+    >
+      {#each parsedLines as line, idx (idx)}
+        {@const canOpenLine = Boolean(
+          onOpenLine && line.newLine !== null && file.status !== "deleted",
+        )}
+        <div class="flex items-start gap-1.5 px-1 {unifiedDiffLineClass(line.kind)}">
+          <span
+            class="w-8 shrink-0 select-none text-right text-[10px] text-text-faint tabular-nums"
+            data-old-line={line.oldLine ?? ""}
+          >
+            {line.oldLine ?? ""}
+          </span>
+          {#if canOpenLine}
+            <button
+              type="button"
+              data-new-line={line.newLine ?? ""}
+              aria-label="Open {file.path} at line {line.newLine}"
+              onclick={(event) => {
+                const target = buildLineTarget(idx, line);
+                if (target) onOpenLine?.(file, target, event.currentTarget);
+              }}
+              class="w-8 shrink-0 select-none text-right text-[10px] text-text-muted tabular-nums hover:text-accent hover:underline cursor-pointer"
+            >
+              {line.newLine}
+            </button>
+          {:else}
+            <span
+              class="w-8 shrink-0 select-none text-right text-[10px] text-text-faint tabular-nums"
+              data-new-line={line.newLine ?? ""}
+            >
+              {line.newLine ?? ""}
+            </span>
+          {/if}
+          <span
+            class="min-w-0 flex-1 whitespace-pre-wrap break-all {line.kind === 'del'
+              ? 'line-through decoration-current/45'
+              : ''}"
+          >{line.text}</span>
+        </div>
+      {/each}
+    </div>
   {:else}
     <div class="px-3 py-2 text-[11px] text-text-muted">No patch body available.</div>
   {/if}

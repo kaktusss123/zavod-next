@@ -218,12 +218,17 @@ export function collectChildOutcomes(
   return byChild;
 }
 
-function latestTurnSeq(turn: XRayTurn): number {
-  let maxSeq = 0;
-  for (const m of turn.userMessages) if (m.seq > maxSeq) maxSeq = m.seq;
-  for (const a of turn.actions) if (a.seq > maxSeq) maxSeq = a.seq;
-  for (const m of turn.assistantMessages) if (m.seq > maxSeq) maxSeq = m.seq;
-  return maxSeq;
+function earliestTurnSeq(
+  turn: XRayTurn,
+  turnStartSeqById: ReadonlyMap<string, number>,
+): number {
+  let minSeq = turn.turnId
+    ? (turnStartSeqById.get(turn.turnId) ?? Infinity)
+    : Infinity;
+  for (const m of turn.userMessages) if (m.seq < minSeq) minSeq = m.seq;
+  for (const a of turn.actions) if (a.seq < minSeq) minSeq = a.seq;
+  for (const m of turn.assistantMessages) if (m.seq < minSeq) minSeq = m.seq;
+  return minSeq;
 }
 
 function evaluateOutcome(input: {
@@ -398,12 +403,25 @@ export function resolveChildRunSummary(
   },
 ): ChildRunSummary {
   const isStale = Boolean(options?.isStale);
+  const scopedEvents = normalizeScopedEvents(events, options?.sessionId);
   const outcomesMap =
-    options?.childOutcomes ?? collectChildOutcomes(events, options?.sessionId);
+    options?.childOutcomes ?? collectChildOutcomes(scopedEvents, options?.sessionId);
   const ownerRecord = outcomesMap.get(stream.id) ?? null;
-  const turns = projectStreamTurns(events, stream.id, {
+  const turns = projectStreamTurns(scopedEvents, stream.id, {
     ...(options?.sessionId ? { sessionId: options.sessionId } : {}),
   });
+
+  const turnStartSeqById = new Map<string, number>();
+  for (const ev of scopedEvents) {
+    if (ev.streamId !== stream.id || !ev.turnId) continue;
+    const prev = turnStartSeqById.get(ev.turnId);
+    if (prev === undefined || ev.seq < prev) {
+      turnStartSeqById.set(ev.turnId, ev.seq);
+    }
+  }
+  const turnStartSeqs = turns.map((turn) =>
+    earliestTurnSeq(turn, turnStartSeqById),
+  );
 
   const parentStream = stream.parentStreamId
     ? allStreams.find((s) => s.id === stream.parentStreamId)
@@ -418,12 +436,16 @@ export function resolveChildRunSummary(
 
   const turnOutcomes: ChildTurnOutcome[] = turns.map((turn, index) => {
     const isLastTurn = index === turns.length - 1;
-    // Only bind the latest structured ChildOutcome to the latest turn if it was
-    // not superseded by a newer turn that started after the owner report.
+    // Bind a parent ChildOutcome strictly to the turn active at ownerRecord.seq
+    // so an older turn's outcome (e.g. turn-1 PASS) can never override a newer
+    // turn's verdict (e.g. turn-2 FAIL) that started after that parent report.
+    const startSeq = turnStartSeqs[index];
+    const nextStartSeq =
+      index + 1 < turnStartSeqs.length ? turnStartSeqs[index + 1] : Infinity;
     const ownerApplies =
-      isLastTurn &&
       ownerRecord !== null &&
-      (turns.length === 1 || ownerRecord.seq >= latestTurnSeq(turns[index - 1]));
+      ownerRecord.seq >= startSeq &&
+      ownerRecord.seq < nextStartSeq;
     const finalMsg = pickFinalPublicAssistantMessage(turn);
     const turnError =
       turn.errorMessage || (turn.errorCode ? `Код: ${turn.errorCode}` : undefined);

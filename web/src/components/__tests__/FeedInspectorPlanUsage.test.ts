@@ -10,12 +10,14 @@ import type {
   WSClientFrame,
 } from "../../gen/client.js";
 import type { ZavodApi } from "../../lib/api.js";
-import { clearNodeClockOffsets } from "../../lib/serverClock.js";
 import { projectStreamTurns } from "../../lib/xray.js";
 import { InspectorStore } from "../../stores/inspector.svelte.js";
+import { PreferencesStore } from "../../stores/preferences.svelte.js";
+import { ReadingStateStore } from "../../stores/readingState.svelte.js";
 import { SessionStore } from "../../stores/session.svelte.js";
 import FeedQueueNotices from "../feed/FeedQueueNotices.svelte";
 import FeedQueueRow from "../feed/FeedQueueRow.svelte";
+import SessionSecretFilesPanel from "../feed/SessionSecretFilesPanel.svelte";
 import StreamFeed from "../feed/StreamFeed.svelte";
 import TurnCard from "../feed/TurnCard.svelte";
 import RightInspector, { type InspectorTab } from "../inspector/RightInspector.svelte";
@@ -106,7 +108,6 @@ describe("Feed, inspector plan/usage/subagents, and SessionStore offline cache",
 
   afterEach(() => {
     target.remove();
-    clearNodeClockOffsets();
     vi.useRealTimers();
     vi.restoreAllMocks();
   });
@@ -571,5 +572,282 @@ describe("Feed, inspector plan/usage/subagents, and SessionStore offline cache",
 
     unmount(noticesComp);
     unmount(rowComp);
+  });
+
+  it("projects and renders safe secretFiles chips in user messages, queue rows, and captured tool calls", () => {
+    const events: StreamEvent[] = [
+      makeEvent(1, { kind: "turn", status: "started" }),
+      makeEvent(2, {
+        kind: "message",
+        role: "user",
+        text: "",
+        deliveryAttemptId: "att-sec-1",
+        deliveryState: "delivered",
+        secretFiles: [{ id: "sec-user-1", name: "prod-api-token", sourceKind: "manual" }],
+      }),
+      makeEvent(3, {
+        kind: "tool_call",
+        toolCallId: "tc-sec-cap",
+        name: "bash",
+        category: "bash",
+        status: "completed",
+        summary: "printenv",
+        secretFile: { id: "sec-tool-1", name: "captured-env-output", sourceKind: "tool_output" },
+      }),
+      makeEvent(4, { kind: "turn", status: "completed" }),
+    ];
+
+    const turns = projectStreamTurns(events, "sess-1:root", { sessionId: "sess-1" });
+    expect(turns).toHaveLength(1);
+    expect(turns[0].userMessages[0].secretFiles).toEqual([
+      { id: "sec-user-1", name: "prod-api-token", sourceKind: "manual" },
+    ]);
+    const toolAct = turns[0].actions[0];
+    expect(toolAct.kind).toBe("tool_call");
+    if (toolAct.kind === "tool_call") {
+      expect(toolAct.secretFile).toEqual({
+        id: "sec-tool-1",
+        name: "captured-env-output",
+        sourceKind: "tool_output",
+      });
+    }
+
+    const turnComp = mount(TurnCard, {
+      target,
+      props: {
+        turn: turns[0],
+        streams: [makeStream()],
+        allEvents: events,
+        defaultActionGroupExpanded: true,
+      },
+    });
+    flushSync();
+
+    const userSecretChip = target.querySelector('[data-testid="user-message-secret-chip"]');
+    expect(userSecretChip?.textContent?.trim()).toBe("prod-api-token");
+    expect(userSecretChip?.getAttribute("data-secret-id")).toBe("sec-user-1");
+
+    const toolSecretChip = target.querySelector('[data-testid="tool-secret-file-chip"]');
+    expect(toolSecretChip?.textContent).toContain("captured-env-output");
+    expect(toolSecretChip?.getAttribute("data-secret-id")).toBe("sec-tool-1");
+
+    const queueTarget = document.createElement("div");
+    target.appendChild(queueTarget);
+    const secretOnlyQueued: QueuedMessage = {
+      id: "q-sec-1",
+      sessionId: "sess-1",
+      position: 1,
+      intakeCommandId: "cmd-q-sec",
+      version: 1,
+      text: "",
+      secretFiles: [{ id: "sec-q-1", name: "deploy-key", sourceKind: "manual" }],
+      state: "queued",
+      createdAt: "2026-12-08T10:00:00.000Z",
+      updatedAt: "2026-12-08T10:00:00.000Z",
+    };
+    const queueComp = mount(FeedQueueRow, {
+      target: queueTarget,
+      props: {
+        addressKey: "node-1\u0000sess-1",
+        activeRootTurnId: null,
+        message: secretOnlyQueued,
+        canWrite: true,
+        writeDisabledReason: null,
+        canPromote: false,
+        onStartEdit: () => {},
+        onChangeEditText: () => {},
+        onSaveEdit: () => {},
+        onCancelEdit: () => {},
+        onRebaseEdit: () => {},
+        onDelete: () => {},
+        onPromote: () => {},
+      },
+    });
+    flushSync();
+
+    const queueChip = queueTarget.querySelector('[data-testid="queue-item-secret-chip"]');
+    expect(queueChip?.textContent?.trim()).toBe("deploy-key");
+    expect(queueChip?.getAttribute("data-secret-id")).toBe("sec-q-1");
+
+    unmount(turnComp);
+    unmount(queueComp);
+  });
+
+  it("preserves pending (secretId, commandId) across failed retries in SessionSecretFilesPanel until edited or cancelled", async () => {
+    const attempts: Array<{ secretId: string; commandId: string; name: string }> = [];
+    let shouldSucceed = false;
+    const panelComp = mount(SessionSecretFilesPanel, {
+      target,
+      props: {
+        open: true,
+        items: [],
+        selectedIds: [],
+        loading: false,
+        saving: false,
+        busyId: null,
+        error: null,
+        canWrite: true,
+        onClose: () => {},
+        onRefresh: () => {},
+        onCreate: async (params) => {
+          attempts.push({
+            secretId: params.secretId,
+            commandId: params.commandId,
+            name: params.name,
+          });
+          return shouldSucceed;
+        },
+        onToggleSelect: () => {},
+        onToggleKeepUntilDeleted: () => {},
+        onDelete: () => {},
+      },
+    });
+    flushSync();
+
+    // Open add form and fill credentials.
+    const addBtn = Array.from(target.querySelectorAll<HTMLButtonElement>("button")).find((b) =>
+      b.textContent?.includes("Добавить секрет"),
+    )!;
+    addBtn.click();
+    flushSync();
+
+    const nameInput = target.querySelector<HTMLInputElement>('[data-testid="secret-name-input"]')!;
+    const valueInput = target.querySelector<HTMLInputElement>('[data-testid="secret-value-input"]')!;
+    nameInput.value = "prod-token";
+    nameInput.dispatchEvent(new Event("input", { bubbles: true }));
+    valueInput.value = "super-secret-value";
+    valueInput.dispatchEvent(new Event("input", { bubbles: true }));
+    flushSync();
+
+    const form = target.querySelector<HTMLFormElement>('[data-testid="add-secret-file-form"]')!;
+    // First submit fails (uncertain / network error).
+    form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    await Promise.resolve();
+    flushSync();
+
+    // Second submit retries idempotently with identical (secretId, commandId).
+    form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    await Promise.resolve();
+    flushSync();
+
+    expect(attempts).toHaveLength(2);
+    expect(attempts[1].secretId).toBe(attempts[0].secretId);
+    expect(attempts[1].commandId).toBe(attempts[0].commandId);
+
+    // Editing input invalidates pending IDs so next submit allocates fresh ones.
+    nameInput.value = "prod-token-v2";
+    nameInput.dispatchEvent(new Event("input", { bubbles: true }));
+    flushSync();
+    shouldSucceed = true;
+    form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    await Promise.resolve();
+    flushSync();
+
+    expect(attempts).toHaveLength(3);
+    expect(attempts[2].secretId).not.toBe(attempts[0].secretId);
+    expect(attempts[2].commandId).not.toBe(attempts[0].commandId);
+
+    unmount(panelComp);
+  });
+
+  it("preserves explicit TurnCard action-group expand/collapse choices when defaultActionGroupExpanded changes", () => {
+    const events: StreamEvent[] = [
+      makeEvent(1, { kind: "turn", status: "started" }),
+      makeEvent(2, {
+        kind: "tool_call",
+        toolCallId: "tc-1",
+        name: "read",
+        category: "read",
+        status: "completed",
+      }),
+      makeEvent(3, { kind: "message", role: "assistant", text: "mid" }),
+      makeEvent(4, {
+        kind: "tool_call",
+        toolCallId: "tc-2",
+        name: "bash",
+        category: "bash",
+        status: "completed",
+      }),
+      makeEvent(5, { kind: "turn", status: "completed" }),
+    ];
+    const [turn] = projectStreamTurns(events, "sess-1:root", { sessionId: "sess-1" });
+    const readingState = new ReadingStateStore();
+    const addr = { nodeId: "node-1", sessionId: "sess-1", streamId: "sess-1:root" };
+    const prefs = new PreferencesStore({ storage: null });
+
+    // Mount with default collapsed (false), explicitly expand group 0, leave group 1 at default.
+    const comp = mount(TurnCard, {
+      target,
+      props: {
+        turn,
+        streams: [makeStream()],
+        allEvents: events,
+        readingState,
+        streamAddress: addr,
+        get defaultActionGroupExpanded() {
+          return prefs.actionGroupDefault === "expanded";
+        },
+      },
+    });
+    flushSync();
+
+    const toggles = () =>
+      Array.from(target.querySelectorAll<HTMLButtonElement>('[data-action-group-toggle="true"]'));
+    expect(toggles()).toHaveLength(2);
+    expect(toggles()[0].getAttribute("aria-expanded")).toBe("false");
+    expect(toggles()[1].getAttribute("aria-expanded")).toBe("false");
+
+    // Explicitly open group 0.
+    toggles()[0].click();
+    flushSync();
+    expect(toggles()[0].getAttribute("aria-expanded")).toBe("true");
+    expect(toggles()[1].getAttribute("aria-expanded")).toBe("false");
+
+    // Switch default to expanded -> group 0 MUST stay expanded (not inverted!), group 1 opens.
+    prefs.setActionGroupDefault("expanded");
+    flushSync();
+    expect(toggles()[0].getAttribute("aria-expanded")).toBe("true");
+    expect(toggles()[1].getAttribute("aria-expanded")).toBe("true");
+
+    // Explicitly collapse group 0, then switch default back to collapsed -> group 0 MUST stay collapsed!
+    toggles()[0].click();
+    flushSync();
+    expect(toggles()[0].getAttribute("aria-expanded")).toBe("false");
+
+    prefs.setActionGroupDefault("collapsed");
+    flushSync();
+    expect(toggles()[0].getAttribute("aria-expanded")).toBe("false");
+    expect(toggles()[1].getAttribute("aria-expanded")).toBe("false");
+
+    unmount(comp);
+
+    // Also verify standalone TurnCard (without ReadingStateStore) preserves explicit local overrides.
+    const localTarget = document.createElement("div");
+    target.appendChild(localTarget);
+    const localComp = mount(TurnCard, {
+      target: localTarget,
+      props: {
+        turn,
+        streams: [makeStream()],
+        allEvents: events,
+        get defaultActionGroupExpanded() {
+          return prefs.actionGroupDefault === "expanded";
+        },
+      },
+    });
+    flushSync();
+
+    const localToggles = () =>
+      Array.from(localTarget.querySelectorAll<HTMLButtonElement>('[data-action-group-toggle="true"]'));
+    localToggles()[0].click();
+    flushSync();
+    expect(localToggles()[0].getAttribute("aria-expanded")).toBe("true");
+    prefs.setActionGroupDefault("expanded");
+    flushSync();
+    expect(localToggles()[0].getAttribute("aria-expanded")).toBe("true");
+    expect(localToggles()[1].getAttribute("aria-expanded")).toBe("true");
+
+    unmount(localComp);
+    prefs.destroy();
   });
 });

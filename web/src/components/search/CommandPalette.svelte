@@ -167,8 +167,8 @@
               inputEl?.focus();
             }}
             class="inline-flex items-center justify-center rounded-md text-text-muted hover:bg-bg-hover hover:text-text-primary cursor-pointer {isPhone
-              ? 'h-10 w-10'
-              : 'h-7 w-7'}"
+              ? 'h-11 w-11'
+              : 'h-7 w-7 [@media(pointer:coarse)]:h-11 [@media(pointer:coarse)]:w-11'}"
           >
             <X class="h-3.5 w-3.5" />
           </button>
@@ -176,8 +176,8 @@
         <Dialog.Close
           aria-label="Закрыть палитру"
           class="inline-flex items-center justify-center rounded-md text-text-muted hover:bg-bg-hover hover:text-text-primary cursor-pointer {isPhone
-            ? 'h-10 w-10'
-            : 'h-7 w-7'}"
+            ? 'h-11 w-11'
+            : 'h-7 w-7 [@media(pointer:coarse)]:h-11 [@media(pointer:coarse)]:w-11'}"
         >
           <X class="h-4 w-4" />
         </Dialog.Close>
@@ -194,7 +194,9 @@
               type="button"
               data-testid="command-palette-remove-node-filter"
               onclick={onClearNodeFilter}
-              class="inline-flex items-center gap-1 rounded-full border border-accent/40 bg-accent-soft px-2 py-0.5 text-text-primary hover:bg-accent/20 cursor-pointer"
+              class="inline-flex items-center gap-1 rounded-full border border-accent/40 bg-accent-soft px-2 py-0.5 text-text-primary hover:bg-accent/20 cursor-pointer {isPhone
+                ? 'min-h-[44px] px-3'
+                : '[@media(pointer:coarse)]:min-h-[44px]'}"
             >
               <span>Узел: {result.activeNodeFilterName}</span>
               <X class="h-3 w-3" />
@@ -246,7 +248,9 @@
                 type="button"
                 onclick={() => onSelectItem(item)}
                 onmouseenter={() => onSelectedIndexChange(idx)}
-                class="flex min-w-0 flex-1 items-start gap-2.5 text-left cursor-pointer"
+                class="flex min-w-0 flex-1 items-start gap-2.5 text-left cursor-pointer {isPhone
+                  ? 'min-h-[44px] py-1'
+                  : '[@media(pointer:coarse)]:min-h-[44px]'}"
               >
                 {#if item.kind === "session"}
                   {#if item.archived}
@@ -317,8 +321,8 @@
                     onJumpToPhrase(item);
                   }}
                   class="shrink-0 rounded-md border border-border-default bg-bg-surface px-2 py-1 text-[11px] font-medium text-accent transition-colors hover:border-accent hover:bg-bg-hover cursor-pointer {isPhone
-                    ? 'min-h-[36px]'
-                    : ''}"
+                    ? 'min-h-[44px] px-3'
+                    : '[@media(pointer:coarse)]:min-h-[44px]'}"
                 >
                   К фразе
                 </button>

@@ -917,35 +917,49 @@
           secretPanelOpen = false;
         }}
         onRefresh={() => {
-          void composer.secretFiles.refresh(nodeId, activeSessionId).then((items) => {
-            composer.pruneSecretFiles(
-              nodeId,
-              activeSessionId,
-              items.map((item) => item.id),
-            );
+          const targetNodeId = nodeId;
+          const targetSessionId = activeSessionId;
+          void composer.secretFiles.refresh(targetNodeId, targetSessionId).then((items) => {
+            if (items !== null) {
+              composer.pruneSecretFiles(
+                targetNodeId,
+                targetSessionId,
+                items.map((item) => item.id),
+              );
+            }
           });
         }}
         onCreate={async (params) => {
-          const createdId = await composer.secretFiles.create(nodeId, activeSessionId, params);
+          const targetNodeId = nodeId;
+          const targetSessionId = activeSessionId;
+          const createdId = await composer.secretFiles.create(targetNodeId, targetSessionId, params);
           if (createdId) {
-            composer.toggleSecretFile(nodeId, activeSessionId, createdId);
+            composer.toggleSecretFile(targetNodeId, targetSessionId, createdId);
             return true;
           }
           return false;
         }}
-        onToggleSelect={(secretId) =>
-          composer.toggleSecretFile(nodeId, activeSessionId, secretId)}
-        onToggleKeepUntilDeleted={(secretId, nextValue) =>
+        onToggleSelect={(secretId) => {
+          const targetNodeId = nodeId;
+          const targetSessionId = activeSessionId;
+          composer.toggleSecretFile(targetNodeId, targetSessionId, secretId);
+        }}
+        onToggleKeepUntilDeleted={(secretId, nextValue) => {
+          const targetNodeId = nodeId;
+          const targetSessionId = activeSessionId;
           void composer.secretFiles.setKeepUntilDeleted(
-            nodeId,
-            activeSessionId,
+            targetNodeId,
+            targetSessionId,
             secretId,
             nextValue,
-          )}
+          );
+        }}
         onDelete={(secretId) => {
-          void composer.secretFiles.remove(nodeId, activeSessionId, secretId).then((removed) => {
+          const targetNodeId = nodeId;
+          const targetSessionId = activeSessionId;
+          void composer.secretFiles.remove(targetNodeId, targetSessionId, secretId).then((removed) => {
             if (removed) {
-              composer.removeSecretFile(nodeId, activeSessionId, secretId);
+              composer.removeSecretFile(targetNodeId, targetSessionId, secretId);
             }
           });
         }}
@@ -1089,33 +1103,45 @@
 
           {#if mode === "session" && nodeId && activeSessionId}
             {@const selectedSecretCount = sessionDraft.selectedSecretFileIds.length}
+            {@const secretsDisabledReason = sessionWriteDisabledReason ?? undefined}
+            {@const secretsDisabled = secretsDisabledReason !== undefined}
             <Tooltip
               text="Секретные файлы задачи"
-              detail={selectedSecretCount > 0 ? `Выбрано: ${selectedSecretCount}` : undefined}
+              detail={secretsDisabled
+                ? secretsDisabledReason
+                : selectedSecretCount > 0
+                  ? `Выбрано: ${selectedSecretCount}`
+                  : undefined}
               disabled={activePopupOpen}
               placement="top"
             >
               <button
                 type="button"
                 data-testid="composer-secrets-btn"
+                disabled={secretsDisabled}
                 aria-expanded={secretPanelOpen ? "true" : "false"}
                 aria-label="Секретные файлы задачи"
                 onclick={() => {
+                  if (secretsDisabled) return;
+                  const targetNodeId = nodeId;
+                  const targetSessionId = activeSessionId;
                   const nextOpen = !secretPanelOpen;
                   secretPanelOpen = nextOpen;
                   if (nextOpen) {
                     void composer.secretFiles
-                      .refresh(nodeId, activeSessionId)
+                      .refresh(targetNodeId, targetSessionId)
                       .then((items) => {
-                        composer.pruneSecretFiles(
-                          nodeId,
-                          activeSessionId,
-                          items.map((item) => item.id),
-                        );
+                        if (items !== null) {
+                          composer.pruneSecretFiles(
+                            targetNodeId,
+                            targetSessionId,
+                            items.map((item) => item.id),
+                          );
+                        }
                       });
                   }
                 }}
-                class="relative inline-flex shrink-0 items-center justify-center rounded-full text-text-secondary transition-colors hover:bg-bg-hover hover:text-text-primary cursor-pointer {secretPanelOpen ||
+                class="relative inline-flex shrink-0 items-center justify-center rounded-full text-text-secondary transition-colors hover:bg-bg-hover hover:text-text-primary disabled:cursor-not-allowed disabled:opacity-45 cursor-pointer {secretPanelOpen ||
                 selectedSecretCount > 0
                   ? 'bg-bg-hover text-text-primary'
                   : ''} {isPhone ? 'h-11 w-11' : 'h-8 w-8'}"

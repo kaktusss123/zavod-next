@@ -5,6 +5,7 @@
     validateSecretDraft,
     type SecretFile,
   } from "../../lib/sessionSecretFiles.js";
+  import { uuidv7 } from "../../lib/uuidv7.js";
   import Button from "../ui/Button.svelte";
   import Icon from "../ui/Icon.svelte";
 
@@ -24,6 +25,8 @@
       readonly name: string;
       readonly value: string;
       readonly keepUntilDeleted: boolean;
+      readonly secretId: string;
+      readonly commandId: string;
     }) => Promise<boolean>;
     onToggleSelect: (secretId: string) => void;
     onToggleKeepUntilDeleted: (secretId: string, nextValue: boolean) => void;
@@ -53,6 +56,13 @@
   let keepUntilDeleted = $state(false);
   let formError = $state<string | null>(null);
   let showAddForm = $state(false);
+  let pendingCreate = $state<{
+    readonly secretId: string;
+    readonly commandId: string;
+    readonly name: string;
+    readonly value: string;
+    readonly keepUntilDeleted: boolean;
+  } | null>(null);
 
   const selectedSet = $derived(new Set(selectedIds));
   const selectedItems = $derived(
@@ -61,12 +71,24 @@
       .filter((item): item is SecretFile => item !== undefined),
   );
 
+  function clearPendingCreate(): void {
+    pendingCreate = null;
+  }
+
   function clearForm(): void {
     secretName = "";
     secretValue = "";
     keepUntilDeleted = false;
     formError = null;
+    pendingCreate = null;
   }
+
+  $effect(() => {
+    if (!open) {
+      clearForm();
+      showAddForm = false;
+    }
+  });
 
   async function handleSubmit(e: SubmitEvent): Promise<void> {
     e.preventDefault();
@@ -79,10 +101,27 @@
     formError = null;
     const submittedValue = secretValue;
     const submittedKeep = keepUntilDeleted;
+    const reusePending =
+      pendingCreate !== null &&
+      pendingCreate.name === checked.name &&
+      pendingCreate.value === submittedValue &&
+      pendingCreate.keepUntilDeleted === submittedKeep;
+    const attempt = reusePending
+      ? pendingCreate!
+      : {
+          secretId: uuidv7(),
+          commandId: uuidv7(),
+          name: checked.name,
+          value: submittedValue,
+          keepUntilDeleted: submittedKeep,
+        };
+    pendingCreate = attempt;
     const ok = await onCreate({
-      name: checked.name,
-      value: submittedValue,
-      keepUntilDeleted: submittedKeep,
+      name: attempt.name,
+      value: attempt.value,
+      keepUntilDeleted: attempt.keepUntilDeleted,
+      secretId: attempt.secretId,
+      commandId: attempt.commandId,
     });
     if (ok) {
       clearForm();
@@ -116,7 +155,9 @@
           data-testid="remove-selected-secret-btn"
           aria-label="Убрать секрет {item.name} из сообщения"
           onclick={() => onToggleSelect(item.id)}
-          class="inline-flex items-center justify-center rounded-full text-text-muted transition-colors hover:bg-bg-hover hover:text-text-primary cursor-pointer {isPhone ? 'h-9 w-9' : 'h-5 w-5'}"
+          class="inline-flex items-center justify-center rounded-full text-text-muted transition-colors hover:bg-bg-hover hover:text-text-primary cursor-pointer {isPhone
+            ? 'h-11 w-11 -my-1 -mr-1.5'
+            : 'h-5 w-5 [@media(pointer:coarse)]:h-11 [@media(pointer:coarse)]:w-11'}"
         >
           <Icon name="x" size={12} />
         </button>
@@ -146,7 +187,7 @@
         <Button
           variant="secondary"
           size="xs"
-          class={isPhone ? "min-h-[44px] px-3" : ""}
+          class={isPhone ? "min-h-[44px] px-3" : "[@media(pointer:coarse)]:min-h-[44px]"}
           disabled={!canWrite || saving}
           onclick={() => {
             showAddForm = !showAddForm;
@@ -158,7 +199,7 @@
         <Button
           variant="ghost"
           size="xs"
-          class={isPhone ? "min-h-[44px] min-w-[44px]" : ""}
+          class={isPhone ? "min-h-[44px] min-w-[44px]" : "[@media(pointer:coarse)]:min-h-[44px] [@media(pointer:coarse)]:min-w-[44px]"}
           aria-label="Обновить список секретов"
           disabled={loading}
           onclick={onRefresh}
@@ -168,7 +209,7 @@
         <Button
           variant="ghost"
           size="xs"
-          class={isPhone ? "min-h-[44px] min-w-[44px]" : ""}
+          class={isPhone ? "min-h-[44px] min-w-[44px]" : "[@media(pointer:coarse)]:min-h-[44px] [@media(pointer:coarse)]:min-w-[44px]"}
           aria-label="Закрыть панель секретов"
           onclick={onClose}
         >
@@ -209,6 +250,7 @@
             spellcheck={false}
             maxlength={120}
             bind:value={secretName}
+            oninput={clearPendingCreate}
             disabled={!canWrite || saving}
             placeholder="Например: prod-api-token"
             class="w-full rounded-md border border-border-default bg-bg-surface px-2.5 py-1.5 text-text-primary placeholder:text-text-muted focus:border-border-strong focus:outline-none {isPhone ? 'min-h-[44px] text-[15px]' : 'text-xs'}"
@@ -226,6 +268,7 @@
             autocomplete="new-password"
             spellcheck={false}
             bind:value={secretValue}
+            oninput={clearPendingCreate}
             disabled={!canWrite || saving}
             placeholder="Вставьте токен или ключ"
             class="w-full rounded-md border border-border-default bg-bg-surface px-2.5 py-1.5 font-mono text-text-primary placeholder:text-text-muted focus:border-border-strong focus:outline-none {isPhone ? 'min-h-[44px] text-[15px]' : 'text-xs'}"
@@ -238,6 +281,7 @@
               data-testid="secret-keep-checkbox"
               type="checkbox"
               bind:checked={keepUntilDeleted}
+              onchange={clearPendingCreate}
               disabled={!canWrite || saving}
               class="h-4 w-4 rounded border-border-default"
             />
@@ -249,7 +293,7 @@
               type="button"
               variant="ghost"
               size="xs"
-              class={isPhone ? "min-h-[44px] px-3" : ""}
+              class={isPhone ? "min-h-[44px] px-3" : "[@media(pointer:coarse)]:min-h-[44px]"}
               disabled={saving}
               onclick={() => {
                 clearForm();
@@ -263,7 +307,7 @@
               variant="primary"
               size="xs"
               data-testid="secret-save-btn"
-              class={isPhone ? "min-h-[44px] px-3.5" : ""}
+              class={isPhone ? "min-h-[44px] px-3.5" : "[@media(pointer:coarse)]:min-h-[44px]"}
               disabled={!canWrite || saving || !secretName.trim() || secretValue.length === 0}
             >
               {saving ? "Сохранение…" : "Сохранить"}
@@ -315,7 +359,7 @@
                 size="xs"
                 data-testid="secret-select-btn"
                 aria-pressed={selected}
-                class={isPhone ? "min-h-[44px] px-3" : ""}
+                class={isPhone ? "min-h-[44px] px-3" : "[@media(pointer:coarse)]:min-h-[44px]"}
                 disabled={!canWrite || busy}
                 onclick={() => onToggleSelect(item.id)}
               >
@@ -325,7 +369,7 @@
                 variant="ghost"
                 size="xs"
                 data-testid="secret-retention-btn"
-                class={isPhone ? "min-h-[44px] px-2.5" : ""}
+                class={isPhone ? "min-h-[44px] px-2.5" : "[@media(pointer:coarse)]:min-h-[44px]"}
                 disabled={!canWrite || busy}
                 onclick={() => onToggleKeepUntilDeleted(item.id, !item.keepUntilDeleted)}
               >
@@ -336,7 +380,7 @@
                 size="xs"
                 data-testid="secret-delete-btn"
                 aria-label="Удалить секрет {item.name}"
-                class="text-status-danger hover:text-status-danger {isPhone ? 'min-h-[44px] min-w-[44px]' : ''}"
+                class="text-status-danger hover:text-status-danger {isPhone ? 'min-h-[44px] min-w-[44px]' : '[@media(pointer:coarse)]:min-h-[44px] [@media(pointer:coarse)]:min-w-[44px]'}"
                 disabled={!canWrite || busy}
                 onclick={() => onDelete(item.id)}
               >

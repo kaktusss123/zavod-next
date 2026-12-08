@@ -12,7 +12,6 @@
     FeedReadingController,
     type VirtualListHandle,
   } from "../../lib/feedReadingController.js";
-  import { getNodeClockOffsetMs } from "../../lib/serverClock.js";
   import { formatSyncAge } from "../../lib/sessionList.js";
   import {
     clearSearchHighlights,
@@ -87,7 +86,7 @@
     resyncing = false,
     isOffline = false,
     offlineSnapshotAt = null,
-    serverTimeOffsetMs,
+    serverTimeOffsetMs = 0,
     ancestorStreamIds,
     readingState,
     projectedTurns,
@@ -112,6 +111,8 @@
   let scrollEl = $state<HTMLDivElement | null>(null);
   let virtualList = $state<VirtualListHandle | null>(null);
   let restoreNotice = $state<string | null>(null);
+  let visibleRowsVersion = $state(0);
+  let pendingCenterJumpSeq: number | null = null;
 
   const controller = new FeedReadingController((notice) => {
     restoreNotice = notice;
@@ -121,10 +122,6 @@
     if (nested || !streamId) return false;
     return streams.find((s) => s.id === streamId)?.role === "root";
   });
-
-  const effectiveServerTimeOffsetMs = $derived(
-    serverTimeOffsetMs ?? getNodeClockOffsetMs(nodeId),
-  );
 
   const effectiveAncestorStreamIds = $derived(
     withAncestorStreamId(ancestorStreamIds, streamId),
@@ -295,16 +292,57 @@
     };
   });
 
-  // Jump to active local search match (expanding hidden groups) and apply safe text-node highlights.
+  // Expand hidden groups/tools and scroll the virtualized feed to the active search match.
+  $effect(() => {
+    const query = searchQuery;
+    const activeMatch = activeSearchMatch;
+    const seq = searchJumpSeq;
+    const list = virtualList;
+    const addr = streamAddress;
+    if (nested || !query || !activeMatch) {
+      pendingCenterJumpSeq = null;
+      return;
+    }
+    untrack(() => {
+      if (readingState && addr) {
+        if (
+          activeMatch.groupId &&
+          !readingState.isGroupExpanded(
+            addr,
+            activeMatch.groupId,
+            defaultActionGroupExpanded,
+          )
+        ) {
+          readingState.setGroupExpanded(addr, activeMatch.groupId, true);
+        }
+        if (
+          activeMatch.toolId &&
+          activeMatch.area === "tool_output" &&
+          !readingState.isToolExpanded(addr, activeMatch.toolId, "more")
+        ) {
+          readingState.toggleTool(addr, activeMatch.toolId, "more");
+        }
+      }
+      pendingCenterJumpSeq = seq;
+      controller.cancel();
+      list?.setPinnedToBottom(false);
+      list?.scrollToIndex(activeMatch.turnIndex, { align: "center" });
+    });
+  });
+
+  // Apply safe text-node highlights whenever search state, turns, disclosures, or
+  // mounted virtualized rows change, and center the active <mark> once mounted.
   $effect(() => {
     const query = searchQuery;
     const activeMatch = activeSearchMatch;
     const seq = searchJumpSeq;
     const container = scrollEl;
-    const list = virtualList;
     const addr = streamAddress;
+    const disclosures = readingState && addr ? readingState.getDisclosures(addr) : null;
     void seq;
     void turns;
+    void visibleRowsVersion;
+    void disclosures;
     if (nested || !container) return;
 
     if (!query) {
@@ -312,35 +350,11 @@
       return;
     }
 
-    if (activeMatch) {
-      untrack(() => {
-        // Expand collapsed action group or tool output when jumping to a hidden match.
-        if (readingState && addr) {
-          if (activeMatch.groupId) {
-            const currentlyExpanded = defaultActionGroupExpanded
-              ? !readingState.isGroupExpanded(addr, activeMatch.groupId)
-              : readingState.isGroupExpanded(addr, activeMatch.groupId);
-            if (!currentlyExpanded) {
-              readingState.toggleGroup(addr, activeMatch.groupId);
-            }
-          }
-          if (
-            activeMatch.toolId &&
-            activeMatch.area === "tool_output" &&
-            !readingState.isToolExpanded(addr, activeMatch.toolId, "more")
-          ) {
-            readingState.toggleTool(addr, activeMatch.toolId, "more");
-          }
-        }
-        controller.cancel();
-        list?.setPinnedToBottom(false);
-        list?.scrollToIndex(activeMatch.turnIndex, { align: "center" });
-      });
-    }
-
     let cancelled = false;
-    void tick().then(() => {
-      if (cancelled || !container.isConnected) return;
+    let rafId: number | null = null;
+
+    const applyHighlights = (): boolean => {
+      if (cancelled || !container.isConnected) return false;
       clearSearchHighlights(container);
       let activeMark: HTMLElement | null = null;
       const segments = container.querySelectorAll<HTMLElement>("[data-segment-id]");
@@ -360,11 +374,34 @@
         );
         if (found) activeMark = found;
       }
-      activeMark?.scrollIntoView?.({ block: "center" });
+      if (activeMark && pendingCenterJumpSeq === seq) {
+        pendingCenterJumpSeq = null;
+        activeMark.scrollIntoView?.({ block: "center" });
+        return true;
+      }
+      return Boolean(activeMark);
+    };
+
+    void tick().then(() => {
+      const foundActive = applyHighlights();
+      if (
+        !cancelled &&
+        !foundActive &&
+        pendingCenterJumpSeq === seq &&
+        typeof requestAnimationFrame === "function"
+      ) {
+        rafId = requestAnimationFrame(() => {
+          rafId = null;
+          applyHighlights();
+        });
+      }
     });
 
     return () => {
       cancelled = true;
+      if (rafId !== null && typeof cancelAnimationFrame === "function") {
+        cancelAnimationFrame(rafId);
+      }
       clearSearchHighlights(container);
     };
   });
@@ -385,7 +422,7 @@
         allEvents={events}
         isActiveTurn={isTurnActive(turn, index)}
         {isOffline}
-        serverTimeOffsetMs={effectiveServerTimeOffsetMs}
+        serverTimeOffsetMs={serverTimeOffsetMs}
         ancestorStreamIds={effectiveAncestorStreamIds}
         {dialogAnswerMode}
         {readingState}
@@ -449,6 +486,11 @@
         {initialPinnedToBottom}
         onPinnedChange={(pinned) => controller.onPinnedChange(pinned)}
         onScrollElementChange={(el) => (scrollEl = el)}
+        onVisibleItemsChange={() => {
+          if (searchQuery) {
+            visibleRowsVersion += 1;
+          }
+        }}
         onLayoutChange={() => controller.onLayoutChange()}
         onUserScroll={() => controller.onUserScroll()}
         class="h-full px-[var(--zavod-col-gutter,24px)] {reserveScrollbarGutter
@@ -468,7 +510,7 @@
                 allEvents={events}
                 isActiveTurn={isTurnActive(entry.turn, entry.turnIndex)}
                 {isOffline}
-                serverTimeOffsetMs={effectiveServerTimeOffsetMs}
+                serverTimeOffsetMs={serverTimeOffsetMs}
                 ancestorStreamIds={effectiveAncestorStreamIds}
                 {dialogAnswerMode}
                 {readingState}

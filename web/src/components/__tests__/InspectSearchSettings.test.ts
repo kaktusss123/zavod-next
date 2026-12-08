@@ -308,6 +308,446 @@ describe("Inspector, search palette, local search, settings reset, filter touch 
     }
   });
 
+  it("restores saved scrollTop in FileViewerModal when no explicit target line takes precedence", async () => {
+    const lines = Array.from({ length: 120 }, (_, i) => `line ${i + 1}`);
+    const file: FileContent = {
+      path: "/repo/a/src/long.ts",
+      content: lines.join("\n"),
+      sizeBytes: 1200,
+      binary: false,
+      truncated: false,
+    };
+
+    const mounted = mount(FileViewerModal, {
+      target: host,
+      props: {
+        open: true,
+        loading: false,
+        error: null,
+        file,
+        requestedPath: "/repo/a/src/long.ts",
+        scrollTop: 340,
+        onClose: vi.fn(),
+      },
+    });
+
+    try {
+      await flushAll();
+      const modal = document.querySelector<HTMLElement>('[data-testid="file-viewer-modal"]')!;
+      const scrollContainer = modal.querySelector<HTMLDivElement>(".overflow-auto")!;
+      expect(scrollContainer.scrollTop).toBe(340);
+    } finally {
+      await unmount(mounted);
+    }
+  });
+
+  it("preserves session A file step across A -> B -> Back to A and waits for session A snapshot before authorizing root", async () => {
+    vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(600);
+    vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockReturnValue(600);
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue({
+      height: 600,
+      width: 800,
+      top: 0,
+      left: 0,
+      right: 800,
+      bottom: 600,
+      x: 0,
+      y: 0,
+      toJSON: () => ({}),
+    } as DOMRect);
+    const readSessionFile = vi.fn().mockResolvedValue({
+      path: "/repo/a/src/index.ts",
+      content: "export const ok = true;\n".repeat(40),
+      sizeBytes: 960,
+      binary: false,
+      truncated: false,
+    });
+    const stores = createTestStores({ readSessionFile });
+    const sentFrames: Array<{ type: string; subId?: string; sessionId?: string }> = [];
+    vi.spyOn(stores.ws, "send").mockImplementation((frame) => {
+      sentFrames.push(frame as { type: string; subId?: string; sessionId?: string });
+      return true;
+    });
+    stores.ws.status = "connected";
+    stores.shell.nodes = {
+      "node-mac": {
+        nodeId: "node-mac",
+        nodeEpoch: "ep-1",
+        name: "Mac",
+        role: "hub",
+        state: "online",
+        capabilities: [],
+      },
+    };
+    stores.shell.sessionsByNode = {
+      "node-mac": [
+        {
+          id: "sess-a",
+          nodeId: "node-mac",
+          title: "Session A",
+          harness: "codex",
+          status: "idle",
+          queuePaused: false,
+          hasUncertain: false,
+          pendingDialogsCount: 0,
+          queuedCount: 0,
+          createdAt: "2026-04-10T10:00:00Z",
+          updatedAt: "2026-04-10T10:00:00Z",
+        },
+        {
+          id: "sess-b",
+          nodeId: "node-mac",
+          title: "Session B",
+          harness: "codex",
+          status: "idle",
+          queuePaused: false,
+          hasUncertain: false,
+          pendingDialogsCount: 0,
+          queuedCount: 0,
+          createdAt: "2026-04-10T10:01:00Z",
+          updatedAt: "2026-04-10T10:01:00Z",
+        },
+      ],
+    };
+
+    const layout = new LayoutStore({ viewportWidth: 1440 });
+    const mounted = mount(App, {
+      target: host,
+      props: { stores, layout, autoStart: false },
+    });
+
+    const projA = {
+      name: "repo-a",
+      canonicalPath: "/repo/a",
+      kind: "repo" as const,
+      bindingId: "bind-a",
+      addedAt: "2026-01-01T00:00:00Z",
+    };
+
+    try {
+      await flushAll();
+
+      // Open Session A and deliver its snapshot with repo-a attached.
+      const cardA = Array.from(document.querySelectorAll<HTMLButtonElement>("button")).find((b) =>
+        b.textContent?.includes("Session A"),
+      )!;
+      cardA.click();
+      await flushAll();
+
+      const subA1 = [...sentFrames]
+        .reverse()
+        .find((f) => f.type === "subscribe.session" && f.sessionId === "sess-a")!;
+      stores.session.handleFrame({
+        type: "session.snapshot",
+        subId: subA1.subId!,
+        nodeId: "node-mac",
+        sessionId: "sess-a",
+        nodeEpoch: "ep-1",
+        seq: 1,
+        state: {
+          session: makeSession({ id: "sess-a", title: "Session A", status: "idle" }),
+          streams: [
+            {
+              id: "root-a",
+              sessionId: "sess-a",
+              role: "root",
+              title: "Main",
+              harness: "codex",
+              status: "completed",
+              startedAt: "2026-04-10T10:00:00Z",
+            },
+          ],
+          events: [
+            {
+              seq: 1,
+              sessionId: "sess-a",
+              streamId: "root-a",
+              turnId: "t1",
+              createdAt: "2026-04-10T10:00:00Z",
+              payload: {
+                kind: "message",
+                role: "assistant",
+                text: "See [index.ts](/repo/a/src/index.ts) for details.",
+              },
+            },
+          ],
+          queue: [],
+          dialogs: [],
+          projects: [projA],
+          sandboxRestartRequired: false,
+        },
+      });
+      await flushAll();
+
+      // Click markdown file link in Session A -> opens FileViewerModal and pushes file history step.
+      const fileLink = document.querySelector<HTMLAnchorElement>(
+        'a[data-zavod-file-href="/repo/a/src/index.ts"]',
+      )!;
+      expect(fileLink).not.toBeNull();
+      fileLink.click();
+      await flushAll();
+      expect(stores.inspector.viewer.open).toBe(true);
+      expect(stores.inspector.viewer.requestedPath).toBe("/repo/a/src/index.ts");
+      const fileStepState = window.history.state;
+      const fileStepHash = window.location.hash;
+
+      // Switch directly to Session B via Cmd+K while FileViewerModal is open ->
+      // viewer closes WITHOUT revoking Session A's file step or showing revocation notice.
+      window.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "k", metaKey: true, cancelable: true }),
+      );
+      await flushAll();
+      const paletteSessionB = Array.from(
+        document.querySelectorAll<HTMLButtonElement>('[data-testid="command-palette"] button'),
+      ).find((b) => b.textContent?.includes("Session B"))!;
+      expect(paletteSessionB).not.toBeNull();
+      paletteSessionB.click();
+      await flushAll();
+      expect(stores.session.activeSessionId).toBe("sess-b");
+      expect(stores.inspector.viewer.open).toBe(false);
+      expect(document.querySelector('[data-testid="navigation-notice"]')).toBeNull();
+
+      // Simulate browser Back to Session A's file step BEFORE Session A's snapshot arrives.
+      window.history.replaceState(fileStepState, "", fileStepHash);
+      window.dispatchEvent(new PopStateEvent("popstate"));
+      await flushAll();
+
+      // While Session A is still loading, must NOT reject the file root as detached.
+      expect(stores.session.activeSessionId).toBe("sess-a");
+      expect(stores.session.loading).toBe(true);
+      expect(document.querySelector('[data-testid="navigation-notice"]')).toBeNull();
+
+      // Deliver Session A's snapshot with repo-a still attached -> file viewer reopens cleanly!
+      const subA2 = [...sentFrames]
+        .reverse()
+        .find((f) => f.type === "subscribe.session" && f.sessionId === "sess-a")!;
+      expect(subA2.subId).not.toBe(subA1.subId);
+      stores.session.handleFrame({
+        type: "session.snapshot",
+        subId: subA2.subId!,
+        nodeId: "node-mac",
+        sessionId: "sess-a",
+        nodeEpoch: "ep-1",
+        seq: 1,
+        state: {
+          session: makeSession({ id: "sess-a", title: "Session A", status: "idle" }),
+          streams: [
+            {
+              id: "root-a",
+              sessionId: "sess-a",
+              role: "root",
+              title: "Main",
+              harness: "codex",
+              status: "completed",
+              startedAt: "2026-04-10T10:00:00Z",
+            },
+          ],
+          events: [],
+          queue: [],
+          dialogs: [],
+          projects: [projA],
+          sandboxRestartRequired: false,
+        },
+      });
+      await flushAll();
+
+      expect(document.querySelector('[data-testid="navigation-notice"]')).toBeNull();
+      expect(stores.inspector.viewer.open).toBe(true);
+      expect(stores.inspector.viewer.requestedPath).toBe("/repo/a/src/index.ts");
+    } finally {
+      await unmount(mounted);
+      stores.destroy();
+    }
+  });
+
+  it("disables composer secret-files trigger when offline and isolates in-flight secret creation across session switches", async () => {
+    let resolveCreate!: (receipt: {
+      nodeId: string;
+      nodeEpoch: string;
+      commandId: string;
+      operation: "create_secret_file";
+      state: "applied";
+      replayed: boolean;
+      sessionId: string;
+      resultId: string;
+    }) => void;
+    const stores = createTestStores({
+      listSecretFiles: vi.fn().mockResolvedValue([]),
+      createSecretFile: vi.fn().mockImplementation(
+        () =>
+          new Promise((resolve) => {
+            resolveCreate = resolve;
+          }),
+      ),
+    });
+    const sentFrames: Array<{ type: string; subId?: string; sessionId?: string }> = [];
+    vi.spyOn(stores.ws, "send").mockImplementation((frame) => {
+      sentFrames.push(frame as { type: string; subId?: string; sessionId?: string });
+      return true;
+    });
+    stores.ws.status = "connected";
+    stores.shell.nodes = {
+      "node-mac": {
+        nodeId: "node-mac",
+        nodeEpoch: "ep-1",
+        name: "Mac",
+        role: "hub",
+        state: "online",
+        capabilities: [],
+      },
+    };
+    stores.shell.sessionsByNode = {
+      "node-mac": [
+        {
+          id: "sess-a",
+          nodeId: "node-mac",
+          title: "Session A",
+          harness: "codex",
+          status: "idle",
+          queuePaused: false,
+          hasUncertain: false,
+          pendingDialogsCount: 0,
+          queuedCount: 0,
+          createdAt: "2026-04-10T10:00:00Z",
+          updatedAt: "2026-04-10T10:00:00Z",
+        },
+        {
+          id: "sess-b",
+          nodeId: "node-mac",
+          title: "Session B",
+          harness: "codex",
+          status: "idle",
+          queuePaused: false,
+          hasUncertain: false,
+          pendingDialogsCount: 0,
+          queuedCount: 0,
+          createdAt: "2026-04-10T10:01:00Z",
+          updatedAt: "2026-04-10T10:01:00Z",
+        },
+      ],
+    };
+
+    const layout = new LayoutStore({ viewportWidth: 1440 });
+    const mounted = mount(App, {
+      target: host,
+      props: { stores, layout, autoStart: false },
+    });
+
+    try {
+      await flushAll();
+
+      // Open Session A and deliver snapshot.
+      Array.from(document.querySelectorAll<HTMLButtonElement>("button"))
+        .find((b) => b.textContent?.includes("Session A"))!
+        .click();
+      await flushAll();
+      const subA = [...sentFrames]
+        .reverse()
+        .find((f) => f.type === "subscribe.session" && f.sessionId === "sess-a")!;
+      stores.session.handleFrame({
+        type: "session.snapshot",
+        subId: subA.subId!,
+        nodeId: "node-mac",
+        sessionId: "sess-a",
+        nodeEpoch: "ep-1",
+        seq: 1,
+        state: {
+          session: makeSession({ id: "sess-a", title: "Session A", status: "idle" }),
+          streams: [
+            {
+              id: "root-a",
+              sessionId: "sess-a",
+              role: "root",
+              title: "Main",
+              harness: "codex",
+              status: "completed",
+              startedAt: "2026-04-10T10:00:00Z",
+            },
+          ],
+          events: [],
+          queue: [],
+          dialogs: [],
+          projects: [],
+          sandboxRestartRequired: false,
+        },
+      });
+      await flushAll();
+
+      const secretsBtn = document.querySelector<HTMLButtonElement>(
+        '[data-testid="composer-secrets-btn"]',
+      )!;
+      expect(secretsBtn.disabled).toBe(false);
+
+      // Open secret panel, fill form, and start async create on Session A.
+      secretsBtn.click();
+      await flushAll();
+      Array.from(document.querySelectorAll<HTMLButtonElement>("button"))
+        .find((b) => b.textContent?.includes("Добавить секрет"))!
+        .click();
+      await flushAll();
+
+      const nameInput = document.querySelector<HTMLInputElement>(
+        '[data-testid="secret-name-input"]',
+      )!;
+      const valueInput = document.querySelector<HTMLInputElement>(
+        '[data-testid="secret-value-input"]',
+      )!;
+      nameInput.value = "sess-a-key";
+      nameInput.dispatchEvent(new Event("input", { bubbles: true }));
+      valueInput.value = "top-secret";
+      valueInput.dispatchEvent(new Event("input", { bubbles: true }));
+      await flushAll();
+
+      document
+        .querySelector<HTMLFormElement>('[data-testid="add-secret-file-form"]')!
+        .dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+      await flushAll();
+
+      // Switch to Session B BEFORE createSecretFile settles!
+      Array.from(document.querySelectorAll<HTMLButtonElement>("button"))
+        .find((b) => b.textContent?.includes("Session B"))!
+        .click();
+      await flushAll();
+
+      resolveCreate({
+        nodeId: "node-mac",
+        nodeEpoch: "ep-1",
+        commandId: "cmd-sec-a",
+        operation: "create_secret_file",
+        state: "applied",
+        replayed: false,
+        sessionId: "sess-a",
+        resultId: "sec-created-in-a",
+      });
+      await flushAll();
+
+      // Newly created secret MUST be selected ONLY on Session A, NEVER on Session B!
+      expect(stores.composer.getDraft("node-mac", "sess-a").selectedSecretFileIds).toEqual([
+        "sec-created-in-a",
+      ]);
+      expect(stores.composer.getDraft("node-mac", "sess-b").selectedSecretFileIds).toEqual([]);
+
+      // Node goes offline -> secret-files trigger button becomes disabled.
+      stores.shell.nodes = {
+        "node-mac": {
+          nodeId: "node-mac",
+          nodeEpoch: "ep-1",
+          name: "Mac",
+          role: "hub",
+          state: "offline",
+          capabilities: [],
+        },
+      };
+      await flushAll();
+      expect(
+        document.querySelector<HTMLButtonElement>('[data-testid="composer-secrets-btn"]')?.disabled,
+      ).toBe(true);
+    } finally {
+      await unmount(mounted);
+      stores.destroy();
+    }
+  });
+
   it("previews and resets local settings section with 6.5s undo toast and preserves concurrent tab edits on undo", async () => {
     const storage = createMemoryStorage();
     const prefs = new PreferencesStore({ storage });
@@ -409,7 +849,7 @@ describe("Inspector, search palette, local search, settings reset, filter touch 
       );
       expect(chips.length).toBeGreaterThanOrEqual(6);
       for (const chip of chips) {
-        expect(chip.className).toContain("min-h-[36px]");
+        expect(chip.className).toContain("min-h-[44px]");
       }
     } finally {
       await unmount(mounted);

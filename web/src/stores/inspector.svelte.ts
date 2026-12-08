@@ -613,18 +613,28 @@ export class InspectorStore {
 
     if (!this.viewer.open) return;
 
-    const baseMatches =
-      hasSession &&
+    const sameSession =
       this.viewer.nodeId === nodeId &&
       this.viewer.sessionId === sessionId &&
       this.viewer.openGeneration === openGeneration;
 
-    const rootStillValid =
-      baseMatches &&
-      (this.viewer.root === null ||
-        isFileRootStillAuthorized(this.viewer.root, this.session, liveEpoch));
+    if (!sameSession) {
+      // Normal session switch or navigating away: close the open viewer without
+      // revoking the previous session's file history steps.
+      this.closeFile({ clearFocusTarget: true });
+      return;
+    }
 
-    if (!baseMatches || !rootStillValid) {
+    if (!hasSession) {
+      this.closeFile({ clearFocusTarget: true });
+      return;
+    }
+
+    const rootStillValid =
+      this.viewer.root === null ||
+      isFileRootStillAuthorized(this.viewer.root, this.session, liveEpoch);
+
+    if (!rootStillValid) {
       const revokedRoot = this.viewer.root;
       this.closeFile({ clearFocusTarget: true });
       if (revokedRoot) {

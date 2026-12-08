@@ -83,19 +83,27 @@
     data-user-bubble="true"
     class="w-fit max-w-full min-w-0 rounded-[22px] px-3.5 py-2.5 text-user-text {bubbleClasses[view.bubbleVariant]}"
   >
-    <div
-      data-message-body="true"
-      class="whitespace-pre-wrap break-words [overflow-wrap:anywhere] text-[15px] leading-[1.55] text-user-text"
-    >
-      {message.text}
-    </div>
+    {#if message.text || (message.attachments.length === 0 && (message.secretFiles?.length ?? 0) === 0)}
+      <div
+        data-message-body="true"
+        class="whitespace-pre-wrap break-words [overflow-wrap:anywhere] text-[15px] leading-[1.55] text-user-text"
+      >
+        {message.text}
+      </div>
+    {/if}
 
-    {#if message.attachments.length > 0}
-      <div class="mt-2 flex flex-wrap gap-1.5">
+    {#if message.attachments.length > 0 || (message.secretFiles && message.secretFiles.length > 0)}
+      <div class="{message.text ? 'mt-2' : ''} flex flex-wrap gap-1.5">
         {#each message.attachments as att (att.id)}
           <Badge tone="neutral" mono class="max-w-full whitespace-normal break-all">
             <Icon name="paperclip" size={11} class="shrink-0" />
             <span>{att.name}</span>
+          </Badge>
+        {/each}
+        {#each message.secretFiles ?? [] as secret (secret.id)}
+          <Badge tone="neutral" mono class="max-w-full whitespace-normal break-all">
+            <Icon name="lock-keyhole" size={11} class="shrink-0" />
+            <span data-testid="user-message-secret-chip" data-secret-id={secret.id}>{secret.name}</span>
           </Badge>
         {/each}
       </div>

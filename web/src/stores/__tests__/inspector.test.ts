@@ -1259,4 +1259,45 @@ describe("InspectorStore addressing, WS authority, bounded cache, and viewer lif
 
     inspector.destroy();
   });
+
+  it("closes open file viewer on normal session switch WITHOUT calling onRootRevoked", async () => {
+    const api = createMockApi({
+      readSessionFile: vi.fn<ZavodApi["readSessionFile"]>().mockResolvedValue({
+        path: "/repo/a/src/app.ts",
+        content: "hello",
+        sizeBytes: 5,
+        binary: false,
+        truncated: false,
+      }),
+    });
+    const session = new SessionStore(createFakeTransport(), api);
+    const inspector = new InspectorStore(session, api);
+    const onRootRevoked = vi.fn();
+
+    openWithSnapshot(session, "node-A", "sess-A", [makeProject("repo-a", "/repo/a")]);
+    await inspector.openFile(
+      "node-A",
+      "sess-A",
+      "k1",
+      "/repo/a/src/app.ts",
+      null,
+      "src/app.ts",
+    );
+    expect(inspector.viewer.open).toBe(true);
+
+    // Switch normally to sess-B -> viewer closes, but sess-A's root is NOT revoked.
+    openWithSnapshot(session, "node-A", "sess-B", []);
+    inspector.syncActiveSession(
+      session.activeNodeId,
+      session.activeSessionId,
+      session.openGeneration,
+      session.session !== null,
+      { nodeEpoch: "epoch-1", projects: session.projects, onRootRevoked },
+    );
+
+    expect(inspector.viewer.open).toBe(false);
+    expect(onRootRevoked).not.toHaveBeenCalled();
+
+    inspector.destroy();
+  });
 });

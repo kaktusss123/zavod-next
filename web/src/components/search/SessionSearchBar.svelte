@@ -77,7 +77,11 @@
         ? `${activeMatchIndex + 1} из ${totalMatches}`
         : "0",
   );
-  const btnSize = $derived(isPhone ? "h-10 w-10" : "h-7 w-7");
+  const btnSize = $derived(
+    isPhone
+      ? "h-11 w-11"
+      : "h-7 w-7 [@media(pointer:coarse)]:h-11 [@media(pointer:coarse)]:w-11",
+  );
 </script>
 
 {#if open}
@@ -153,9 +157,9 @@
           data-testid="session-search-to-global-btn"
           aria-label="Перейти к общему поиску"
           onclick={() => onOpenGlobalSearch(query)}
-          class="inline-flex items-center gap-1 rounded-md px-2 text-[11px] text-text-secondary transition-colors hover:bg-bg-hover hover:text-text-primary cursor-pointer {isPhone
-            ? 'min-h-[40px]'
-            : 'h-7'}"
+          class="inline-flex items-center justify-center gap-1 rounded-md px-2 text-[11px] text-text-secondary transition-colors hover:bg-bg-hover hover:text-text-primary cursor-pointer {isPhone
+            ? 'min-h-[44px] min-w-[44px]'
+            : 'h-7 [@media(pointer:coarse)]:min-h-[44px] [@media(pointer:coarse)]:min-w-[44px]'}"
         >
           <Globe class="h-3.5 w-3.5" />
           <span class="hidden sm:inline">Общий</span>

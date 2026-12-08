@@ -359,4 +359,73 @@ describe("Authoritative not_found cleanup via SessionStore and hash sync via Ses
       app.destroy();
     }
   });
+
+  it("generates unique uuidv7 keys across reloads and rejects mismatched history route collisions", () => {
+    const app1 = createAppStores({ api: createMockApi() });
+    const nav1 = new SessionNavigationController(app1.session, app1.readingState);
+    const unmount1 = nav1.mount();
+    let keyFromFirstLoad: string;
+    try {
+      nav1.selectSession("node-a", "sess-1");
+      keyFromFirstLoad = nav1.currentStep!.key;
+      expect(keyFromFirstLoad).toMatch(/^nav-[0-9a-f-]{36}$/);
+    } finally {
+      unmount1();
+      app1.destroy();
+    }
+
+    // Simulate a page reload creating a brand-new controller instance.
+    window.history.replaceState(null, "", "");
+    const app2 = createAppStores({ api: createMockApi() });
+    const restored: Array<{ kind: string; sessionId: string | null }> = [];
+    const nav2 = new SessionNavigationController(app2.session, app2.readingState, {
+      onRestoreStep: (step) => {
+        restored.push({ kind: step.kind, sessionId: step.sessionId });
+      },
+    });
+    const unmount2 = nav2.mount();
+    try {
+      nav2.selectSession("node-a", "sess-1");
+      const keyFromSecondLoad = nav2.currentStep!.key;
+      expect(keyFromSecondLoad).toMatch(/^nav-[0-9a-f-]{36}$/);
+      expect(keyFromSecondLoad).not.toBe(keyFromFirstLoad);
+
+      // Push a file step on sess-1, then synthesize a mismatched history state
+      // claiming that same navKey on a DIFFERENT session URL -> must NOT apply sess-1's file step.
+      const fileStep = nav2.pushViewStep({
+        kind: "file",
+        file: {
+          root: {
+            nodeId: "node-a",
+            nodeEpoch: "epoch-1",
+            sessionId: "sess-1",
+            rootKind: "session",
+            projectName: null,
+            bindingId: null,
+            canonicalPath: "/work",
+            addedAt: null,
+          },
+          fileKey: "k1",
+          requestedPath: "/work/a.ts",
+          filePath: "a.ts",
+          targetLine: null,
+          scrollTop: 120,
+          inFileQuery: "",
+          inFileMatchIndex: 0,
+        },
+      });
+
+      window.history.replaceState(
+        { zavodNavKey: fileStep.key },
+        "",
+        formatSessionHash("node-a", "sess-2"),
+      );
+      window.dispatchEvent(new PopStateEvent("popstate"));
+
+      expect(restored.at(-1)).toEqual({ kind: "session", sessionId: "sess-2" });
+    } finally {
+      unmount2();
+      app2.destroy();
+    }
+  });
 });

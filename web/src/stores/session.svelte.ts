@@ -17,7 +17,7 @@ import type {
 } from "../gen/client.js";
 import type { SessionMutationResult, ZavodApi } from "../lib/api.js";
 import type { PreparedStreamHistory } from "../lib/deliveryProjection.js";
-import { recordNodeServerTime } from "../lib/serverClock.js";
+import { computeServerClockOffsetMs } from "../lib/serverClock.js";
 import {
   SessionControlOps,
   type RestartOpState,
@@ -833,7 +833,7 @@ export class SessionStore {
   }
 
   private recordServerTime(nodeId: string, serverTime?: string): void {
-    const offset = recordNodeServerTime(nodeId, serverTime, this.now());
+    const offset = computeServerClockOffsetMs(serverTime, this.now());
     if (offset !== null) {
       this.serverTimeOffsets = {
         ...this.serverTimeOffsets,
