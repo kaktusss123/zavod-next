@@ -53,7 +53,11 @@ export {
   type ValidatedSubmitInputResponse,
 };
 
-export type ApiErrorCode = ErrorCode | "network_error" | "invalid_response";
+export type ApiErrorCode =
+  | ErrorCode
+  | "network_error"
+  | "invalid_response"
+  | "node_catalog_pending";
 
 export interface PeerLocalNode {
   nodeId: string;
@@ -303,7 +307,7 @@ function wrapNetworkError(err: unknown): ApiError {
   }
   if (err instanceof IntakeRouteError) {
     return err.kind === "unknown_node"
-      ? new ApiError(503, "node_offline", err.message)
+      ? new ApiError(0, "node_catalog_pending", err.message)
       : new ApiError(400, "bad_request", err.message);
   }
   const message =

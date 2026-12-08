@@ -227,6 +227,13 @@ export function normalizeSubmissionError(err: unknown): NormalizedSubmitError {
         isUncertain: false,
       };
     }
+    if (err.code === "node_catalog_pending") {
+      return {
+        message: "Сведения о выбранной машине ещё не получены. Сообщение не отправлено.",
+        code: err.code,
+        isUncertain: false,
+      };
+    }
     if (err.isNodeOffline) {
       return {
         message: "Машина не в сети. Сообщение не отправлено.",

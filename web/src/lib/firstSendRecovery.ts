@@ -90,19 +90,27 @@ export function classifyFirstSendError(
     (context === "upload" || context === "upload_reconcile") &&
     (apiErr.isForbidden || apiErr.isConflict);
   const conflictReason = isIntegrityConflict ? null : readConflictReason(apiErr);
+  const isCatalogPending = apiErr.code === "node_catalog_pending";
   const isUncertain =
-    apiErr.isUncertain ||
-    (isWrite &&
-      (apiErr.status === 0 ||
-        apiErr.status === 404 ||
-        apiErr.status === 408 ||
-        apiErr.status >= 500 ||
-        apiErr.code === "internal_error" ||
-        apiErr.code === "node_offline"));
+    !isCatalogPending &&
+    (apiErr.isUncertain ||
+      (isWrite &&
+        (apiErr.status === 0 ||
+          apiErr.status === 404 ||
+          apiErr.status === 408 ||
+          apiErr.status >= 500 ||
+          apiErr.code === "internal_error" ||
+          apiErr.code === "node_offline")));
 
   let message: string;
   if (isIntegrityConflict) {
     message = INTEGRITY_CONFLICT_MESSAGE;
+  } else if (isCatalogPending) {
+    message = hadPriorUncertainty
+      ? "Сведения о выбранной машине ещё не получены. Исход прежней отправки остаётся неизвестным — повторите после загрузки списка машин."
+      : isWrite
+        ? "Сведения о выбранной машине ещё не получены. Сообщение не отправлено."
+        : "Сведения о выбранной машине ещё не получены. Повторите проверку после загрузки списка машин.";
   } else if (apiErr.isNodeOffline) {
     message = isWrite
       ? supportsRecovery

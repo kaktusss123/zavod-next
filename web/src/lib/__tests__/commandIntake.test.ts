@@ -2,6 +2,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createApiClient, type NodeInfo } from "../../gen/client.js";
 import { ApiError, createZavodApi } from "../api.js";
 import { CommandIntake, type IntakeAddress, type IntakeReceipt } from "../commandIntake.svelte.js";
+import { classifyFirstSendError } from "../firstSendRecovery.js";
+import { normalizeSubmissionError } from "../sessionSubmission.js";
+import { ComposerStore } from "../../stores/composer.svelte.js";
 import { ShellStore } from "../../stores/shell.svelte.js";
 
 const address: IntakeAddress = {
@@ -860,7 +863,7 @@ describe("Neon F4 — narrow verified lost-invite revoke and catalog provenance 
       ).rejects.toMatchObject({ status: 400, isUncertain: false });
       await expect(
         api.stopSession("owner-node", "sess-1"),
-      ).rejects.toMatchObject({ status: 503, isUncertain: false });
+      ).rejects.toMatchObject({ code: "node_catalog_pending", isUncertain: false, isNodeOffline: false });
       expect(fetchMock).toHaveBeenCalledTimes(1); // Only the initial GET lookup.
 
       // Positive: verified lost-invite receipt revokes on its exact (owner-node, epoch-1) before catalog.
@@ -983,11 +986,12 @@ describe("Neon F4 — narrow verified lost-invite revoke and catalog provenance 
     const shell: ShellStore = new ShellStore({ send: () => true }, api);
 
     // 1. Before listNodes and listPeers: no legacy mutation may fire.
-    await expect(api.stopSession("local-1", "sess-1")).rejects.toMatchObject({ status: 503, isUncertain: false });
-    await expect(api.detachProject("local-1", "sess-1", "repo-a", "bind-1")).rejects.toMatchObject({ status: 503, isUncertain: false });
-    await expect(api.createPeerInvite({ name: "Laptop" })).rejects.toMatchObject({ status: 503, isUncertain: false });
-    await expect(api.connectPeer({ hubUrl: "https://hub.example", token: "t" })).rejects.toMatchObject({ status: 503, isUncertain: false });
-    await expect(api.removePeer("peer-1", "outbound", "bind-p1")).rejects.toMatchObject({ status: 503, isUncertain: false });
+    const catalogPendingErr = { code: "node_catalog_pending", isUncertain: false, isNodeOffline: false };
+    await expect(api.stopSession("local-1", "sess-1")).rejects.toMatchObject(catalogPendingErr);
+    await expect(api.detachProject("local-1", "sess-1", "repo-a", "bind-1")).rejects.toMatchObject(catalogPendingErr);
+    await expect(api.createPeerInvite({ name: "Laptop" })).rejects.toMatchObject(catalogPendingErr);
+    await expect(api.connectPeer({ hubUrl: "https://hub.example", token: "t" })).rejects.toMatchObject(catalogPendingErr);
+    await expect(api.removePeer("peer-1", "outbound", "bind-p1")).rejects.toMatchObject(catalogPendingErr);
     expect(requests).toEqual([]);
     expect(intake.legacyWarning).toBe(false);
 
@@ -1007,11 +1011,11 @@ describe("Neon F4 — narrow verified lost-invite revoke and catalog provenance 
     expect(shell.isNodeCatalogConfirmed("local-1")).toBe(false);
 
     const beforeBlocked = requests.length;
-    await expect(api.stopSession("local-1", "sess-1")).rejects.toMatchObject({ status: 503, isUncertain: false });
-    await expect(api.detachProject("local-1", "sess-1", "repo-a", "bind-1")).rejects.toMatchObject({ status: 503, isUncertain: false });
-    await expect(api.createPeerInvite({ name: "Laptop" })).rejects.toMatchObject({ status: 503, isUncertain: false });
-    await expect(api.connectPeer({ hubUrl: "https://hub.example", token: "t" })).rejects.toMatchObject({ status: 503, isUncertain: false });
-    await expect(api.removePeer("peer-1", "outbound", "bind-p1")).rejects.toMatchObject({ status: 503, isUncertain: false });
+    await expect(api.stopSession("local-1", "sess-1")).rejects.toMatchObject(catalogPendingErr);
+    await expect(api.detachProject("local-1", "sess-1", "repo-a", "bind-1")).rejects.toMatchObject(catalogPendingErr);
+    await expect(api.createPeerInvite({ name: "Laptop" })).rejects.toMatchObject(catalogPendingErr);
+    await expect(api.connectPeer({ hubUrl: "https://hub.example", token: "t" })).rejects.toMatchObject(catalogPendingErr);
+    await expect(api.removePeer("peer-1", "outbound", "bind-p1")).rejects.toMatchObject(catalogPendingErr);
     expect(requests.length).toBe(beforeBlocked);
     expect(intake.legacyWarning).toBe(false);
 
@@ -1047,7 +1051,7 @@ describe("Neon F4 — narrow verified lost-invite revoke and catalog provenance 
     });
     expect(shell.isNodeCatalogConfirmed("local-1")).toBe(false);
     await vi.waitFor(() => expect(heldCatalogResolvers).toHaveLength(1));
-    await expect(api.stopSession("local-1", "sess-1")).rejects.toMatchObject({ status: 503, isUncertain: false });
+    await expect(api.stopSession("local-1", "sess-1")).rejects.toMatchObject(catalogPendingErr);
 
     // 5. Refreshed catalog confirms upgraded new server on epoch-2: addressed routes succeed.
     heldCatalogResolvers.shift()!(Response.json({
@@ -1125,12 +1129,126 @@ describe("Neon F4 — narrow verified lost-invite revoke and catalog provenance 
     expect(intake.routeFor("local-1")).toEqual({ kind: "unknown" });
     expect(intake.routeFor("empty-epoch")).toEqual({ kind: "unknown" });
 
-    await expect(api.stopSession("local-1", "sess-1")).rejects.toMatchObject({ status: 503, isUncertain: false });
-    await expect(api.detachProject("empty-epoch", "sess-1", "repo-a", "bind-1")).rejects.toMatchObject({ status: 503, isUncertain: false });
-    await expect(api.createPeerInvite({ name: "Laptop" })).rejects.toMatchObject({ status: 503, isUncertain: false });
-    await expect(api.removePeer("peer-1", "outbound", "bind-p1")).rejects.toMatchObject({ status: 503, isUncertain: false });
+    const catalogPendingErr = { code: "node_catalog_pending", isUncertain: false, isNodeOffline: false };
+    await expect(api.stopSession("local-1", "sess-1")).rejects.toMatchObject(catalogPendingErr);
+    await expect(api.detachProject("empty-epoch", "sess-1", "repo-a", "bind-1")).rejects.toMatchObject(catalogPendingErr);
+    await expect(api.createPeerInvite({ name: "Laptop" })).rejects.toMatchObject(catalogPendingErr);
+    await expect(api.removePeer("peer-1", "outbound", "bind-p1")).rejects.toMatchObject(catalogPendingErr);
     expect(legacyCalls).toEqual([]);
     expect(intake.legacyWarning).toBe(false);
+  });
+
+  it("classifies node_catalog_pending distinctly from node_offline in submission/first-send and preserves draft without auto-retry", async () => {
+    const pendingErr = new ApiError(0, "node_catalog_pending", "Сведения о выбранной машине ещё не получены.");
+    const offlineErr = new ApiError(503, "node_offline", "Target node is offline.");
+
+    expect(normalizeSubmissionError(pendingErr)).toEqual({
+      code: "node_catalog_pending",
+      isUncertain: false,
+      message: "Сведения о выбранной машине ещё не получены. Сообщение не отправлено.",
+    });
+    expect(normalizeSubmissionError(offlineErr)).toEqual({
+      code: "node_offline",
+      isUncertain: false,
+      message: "Машина не в сети. Сообщение не отправлено.",
+    });
+
+    const freshCreate = classifyFirstSendError(pendingErr, "create", true, false);
+    expect(freshCreate.isUncertain).toBe(false);
+    expect(freshCreate.issue.message).toBe("Сведения о выбранной машине ещё не получены. Сообщение не отправлено.");
+
+    const priorUncertainInput = classifyFirstSendError(pendingErr, "input", true, true);
+    expect(priorUncertainInput.isUncertain).toBe(false);
+    expect(priorUncertainInput.issue.message).toContain("Исход прежней отправки остаётся неизвестным");
+
+    const offlineWrite = classifyFirstSendError(offlineErr, "create", true, false);
+    expect(offlineWrite.isUncertain).toBe(true);
+    expect(offlineWrite.issue.message).toContain("Машина пропала из сети");
+
+    const catalogResolvers: Array<(res: Response) => void> = [];
+    const postUrls: string[] = [];
+    const fetchMock = vi.fn<typeof fetch>(async (input, init) => {
+      const url = input instanceof Request ? input.url : String(input);
+      const method = (init?.method ?? (input instanceof Request ? input.method : "GET")).toUpperCase();
+      if (url.endsWith("/api/nodes") && method === "GET") {
+        return new Promise<Response>((resolve) => {
+          catalogResolvers.push(resolve);
+        });
+      }
+      if (url.includes("/api/nodes/local-1/commands/epoch-1/") && method === "POST") {
+        postUrls.push(url);
+        const commandId = url.split("/").pop()!;
+        return Response.json({
+          nodeId: "local-1",
+          nodeEpoch: "epoch-1",
+          commandId,
+          operation: "submit_input",
+          sessionId: "sess-1",
+          state: "applied",
+          replayed: false,
+          deliveryAttemptId: "att-1",
+          deliveryState: "delivered",
+        } satisfies IntakeReceipt);
+      }
+      throw new Error(`Unexpected fetch: ${method} ${url}`);
+    });
+
+    const intake = new CommandIntake(
+      (id) => shell.getNode(id),
+      undefined,
+      (id) => shell.isNodeCatalogConfirmed(id),
+    );
+    const api = createZavodApi(
+      createApiClient({ baseUrl: "https://hub.example", fetch: fetchMock }),
+      "https://hub.example",
+      fetchMock,
+      intake,
+    );
+    const shell: ShellStore = new ShellStore({ send: () => true }, api);
+    const composer = new ComposerStore(api);
+
+    const pendingCatalog = shell.loadNodes();
+    await vi.waitFor(() => expect(catalogResolvers).toHaveLength(1));
+    shell.handleFrame({
+      type: "shell.snapshot",
+      nodeId: "local-1",
+      nodeEpoch: "epoch-1",
+      seq: 1,
+      items: [],
+    });
+
+    composer.setDraftText("local-1", "sess-1", "keep my draft");
+    const blocked = await composer.submitInput("local-1", "sess-1", "send");
+    expect(blocked).toBeNull();
+    expect(postUrls).toEqual([]);
+
+    const draftAfterBlock = composer.getDraft("local-1", "sess-1");
+    expect(draftAfterBlock.text).toBe("keep my draft");
+    expect(draftAfterBlock.errorCode).toBe("node_catalog_pending");
+    expect(draftAfterBlock.error).toBe("Сведения о выбранной машине ещё не получены. Сообщение не отправлено.");
+    expect(draftAfterBlock.outcomeUncertain).toBe(false);
+
+    // Catalog resolves: no automatic retry occurs.
+    catalogResolvers.shift()!(Response.json({
+      localNodeId: "local-1",
+      nodes: [{
+        nodeId: "local-1",
+        name: "Local",
+        role: "local",
+        state: "online",
+        nodeEpoch: "epoch-1",
+        supportsCommandIntake: true,
+        capabilities: [],
+      }],
+    }));
+    await pendingCatalog;
+    expect(postUrls).toEqual([]);
+
+    // Manual retry sends exactly 1 addressed POST and clears draft.
+    const sent = await composer.submitInput("local-1", "sess-1", "send");
+    expect(sent?.accepted).toBe(true);
+    expect(postUrls).toHaveLength(1);
+    expect(composer.getDraft("local-1", "sess-1").text).toBe("");
   });
 });
 
