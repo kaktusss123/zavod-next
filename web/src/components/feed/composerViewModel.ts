@@ -181,9 +181,7 @@ export function buildSessionComposerView(
       ? `${opts.rawWriteDisabledReason}. Ввод станет доступен после загрузки сессии.`
       : "Загрузка сессии… Ввод станет доступен после получения снимка.";
   } else if (canWrite) {
-    placeholder = opts.isBusySession
-      ? "Идёт работа — напишите уточнение или сообщение в очередь…"
-      : "Напишите сообщение…";
+    placeholder = "Сообщение агенту";
   } else {
     placeholder = `${effectiveWriteDisabledReason}. Можно редактировать черновик.`;
   }

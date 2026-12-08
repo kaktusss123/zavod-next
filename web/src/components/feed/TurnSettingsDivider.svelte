@@ -1,5 +1,4 @@
 <script lang="ts">
-  import { getExecutorAccentClass } from "../../lib/executors.js";
   import {
     formatExecutionModel,
     type TurnSettingsTransition,
@@ -19,10 +18,6 @@
   const toModel = $derived(
     formatExecutionModel(transition.to) ?? transition.to.modelId,
   );
-  const fromAccentClass = $derived(
-    getExecutorAccentClass(transition.from.harness),
-  );
-  const toAccentClass = $derived(getExecutorAccentClass(transition.to.harness));
   const accessibleLabel = $derived(
     `Смена параметров: ${transition.from.harness} ${fromModel} · ${transition.from.thinkingLevel} → ${transition.to.harness} ${toModel} · ${transition.to.thinkingLevel}`,
   );
@@ -44,7 +39,7 @@
       <span
         role="img"
         aria-label={transition.from.harness}
-        class="inline-flex shrink-0 items-center {fromAccentClass}"
+        class="inline-flex shrink-0 items-center"
       >
         <ExecutorIcon harness={transition.from.harness} size={16} />
       </span>
@@ -64,7 +59,7 @@
       <span
         role="img"
         aria-label={transition.to.harness}
-        class="inline-flex shrink-0 items-center {toAccentClass}"
+        class="inline-flex shrink-0 items-center"
       >
         <ExecutorIcon harness={transition.to.harness} size={16} />
       </span>

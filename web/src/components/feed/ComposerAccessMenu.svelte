@@ -200,10 +200,6 @@
           style="z-index: var(--zavod-z-menu);"
           class="z-[var(--zavod-z-menu)] flex w-[min(310px,calc(100vw-16px))] max-h-[min(360px,var(--bits-popover-content-available-height,calc(100dvh-24px)))] flex-col overflow-hidden rounded-[13px] border border-[#383838] bg-[#151515] p-[5px] text-[#eeeeee] shadow-[0_12px_36px_rgba(0,0,0,0.44),0_2px_6px_rgba(0,0,0,0.31)] focus:outline-none"
         >
-          <div class="shrink-0 px-[11px] pt-1.5 pb-1 text-[13px] font-normal text-[#b7b7b7]">
-            Режим доступа
-          </div>
-
           <div class="min-h-0 flex-1 overflow-y-auto overscroll-contain">
             {#if savedText}
               <div
@@ -251,7 +247,7 @@
               </div>
             {/if}
 
-            <div class="grid gap-[2px]">
+            <div role="group" aria-label="Режим доступа" class="grid gap-[2px]">
               {#each modes as mode (mode)}
                 {@const meta = getPermissionModeMeta(mode, permissionModeKinds)}
                 {@const modeDisplayLabel = formatFallbackPermissionLabel(mode, meta.label)}
@@ -264,7 +260,7 @@
                   data-permission-mode={mode}
                   data-elevated={meta.elevated ? "true" : "false"}
                   onclick={() => void handleSelect(mode)}
-                  class="flex w-full min-w-0 items-start gap-[10px] rounded-[8px] px-[11px] py-[10px] text-left transition-colors hover:bg-[#303030] focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[#9ebce3] disabled:opacity-45 cursor-pointer {isPhone
+                  class="flex w-full min-w-0 items-start gap-[10px] rounded-[8px] px-[11px] py-[9px] text-left transition-colors hover:bg-[#303030] focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[#9ebce3] disabled:opacity-45 cursor-pointer {isPhone
                     ? 'min-h-[44px]'
                     : ''} {active
                     ? 'bg-[#252525]'

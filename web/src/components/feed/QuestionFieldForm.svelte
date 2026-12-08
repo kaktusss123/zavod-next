@@ -47,8 +47,8 @@
   let isComposing = $state(false);
 
   const textareaBaseClass = $derived(
-    `w-full resize-none rounded-[8px] border bg-[#181817] px-2.5 py-[7px] text-[14px] leading-snug text-[#ecebe6] placeholder:text-[#999992] focus:border-[#e3bd7b] focus:outline-none focus-visible:outline-2 focus-visible:outline-[#eabd78] focus-visible:outline-offset-1 disabled:opacity-50 ${
-      isPhone ? "min-h-[44px]" : "min-h-[36px]"
+    `w-full resize-none rounded-[8px] border bg-[#1d1e1a] px-2.5 py-2 text-[14px] leading-snug text-[#ecebe6] placeholder:text-[#7e7f79] focus:border-[#8c7240] focus:outline-none focus-visible:outline-2 focus-visible:outline-[#eabd78] focus-visible:outline-offset-1 disabled:opacity-50 ${
+      isPhone ? "min-h-[44px]" : "min-h-[40px]"
     }`,
   );
 
@@ -105,7 +105,7 @@
           disabled={!canWrite}
           onkeydown={handleOptionKeydown}
           onclick={(e) => onSubmitSingleOption(q, opt.label, e)}
-          class="w-full rounded-[8px] border border-[#413f37] bg-[#24231f] px-3 py-2 text-left transition-colors hover:border-[#625034] hover:bg-[#37352e] hover:text-white focus-visible:outline-2 focus-visible:outline-[#eabd78] disabled:cursor-not-allowed disabled:opacity-50 cursor-pointer {isPhone
+          class="w-full rounded-[8px] border border-[#3a3c36] bg-[#1d1e1a] px-3 py-2 text-left transition-colors hover:border-[#594b2f] hover:bg-[#282924] hover:text-white focus-visible:outline-2 focus-visible:outline-[#eabd78] disabled:cursor-not-allowed disabled:opacity-50 cursor-pointer {isPhone
             ? 'min-h-[44px] py-2'
             : ''}"
         >
@@ -150,14 +150,14 @@
             })}
           onkeydown={(e) =>
             handleTextareaKeydown(e, () => onSubmitSingleCustom(q))}
-          class="{textareaBaseClass} border-[#716752]"
+          class="{textareaBaseClass} border-[#3a3c36]"
         ></textarea>
         <div>
           <Button
             variant="secondary"
             size="sm"
             data-testid="question-submit-btn"
-            class="!border-[#ece9dc] !bg-[#ece9dc] !text-[#181816] hover:!bg-[#f7f4e9] {touchBtnClass}"
+            class="!rounded-[8px] !border-[#3a3c36] !bg-[#222320] !px-3.5 !py-1.5 !font-normal !text-[#ecebe6] hover:!bg-[#2c2d29] hover:!text-white {touchBtnClass}"
             disabled={!canWrite || !(qDraft.otherText ?? "").trim()}
             onclick={(e) => onSubmitSingleCustom(q, e)}
           >
@@ -178,7 +178,7 @@
     class={isPhone ? "space-y-1.5" : "space-y-2"}
   >
     {#if questions.length > 1 && typeof dialog.payloadJson["prompt"] === "string" && dialog.payloadJson["prompt"].trim()}
-      <p class="text-[14px] font-medium leading-snug text-text-primary">
+      <p class="text-[15px] font-normal leading-snug text-[#ecebe6]">
         {dialog.payloadJson["prompt"]}
       </p>
     {/if}
@@ -208,8 +208,8 @@
               <label
                 data-question-option={opt.label}
                 class="flex w-full items-start gap-2.5 rounded-[8px] border px-3 py-2 text-left transition-colors has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-[#eabd78] {selected
-                  ? 'border-[#b38e50] bg-[#302e27]'
-                  : 'border-[#413f37] bg-[#24231f] hover:bg-[#37352e]'} {isPhone
+                  ? 'border-[#8c7240] bg-[#282620]'
+                  : 'border-[#3a3c36] bg-[#1d1e1a] hover:bg-[#282924]'} {isPhone
                   ? 'min-h-[44px] py-2'
                   : ''} {!canWrite ? 'cursor-not-allowed opacity-50' : 'cursor-pointer'}"
               >
@@ -249,8 +249,8 @@
                 <label
                   data-question-option-other="true"
                   class="flex w-full items-center gap-2.5 rounded-[8px] border px-3 py-2 text-left transition-colors has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-[#eabd78] {qDraft.useOther
-                    ? 'border-[#b38e50] bg-[#302e27]'
-                    : 'border-[#413f37] bg-[#24231f] hover:bg-[#37352e]'} {isPhone
+                    ? 'border-[#8c7240] bg-[#282620]'
+                    : 'border-[#3a3c36] bg-[#1d1e1a] hover:bg-[#282924]'} {isPhone
                     ? 'min-h-[44px] py-2'
                     : ''} {!canWrite ? 'cursor-not-allowed opacity-50' : 'cursor-pointer'}"
                 >
@@ -289,8 +289,8 @@
                     })}
                   onkeydown={(e) => handleTextareaKeydown(e, onSubmitCompound)}
                   class="{textareaBaseClass} {qDraft.useOther
-                    ? 'border-[#e3bd7b]'
-                    : 'border-[#716752]'}"
+                    ? 'border-[#8c7240]'
+                    : 'border-[#3a3c36]'}"
                 ></textarea>
               </div>
             {/if}
@@ -303,7 +303,7 @@
           {/if}
           <label
             for={`q-field-${dialog.requestId}-${q.id}`}
-            class="block text-[13px] font-medium leading-snug text-text-primary"
+            class="block text-[15px] font-normal leading-snug text-[#ecebe6]"
           >
             {q.question}
           </label>
@@ -325,7 +325,7 @@
                 otherText: e.currentTarget.value,
               })}
             onkeydown={(e) => handleTextareaKeydown(e, onSubmitCompound)}
-            class="{textareaBaseClass} border-[#716752]"
+            class="{textareaBaseClass} border-[#3a3c36]"
           ></textarea>
         {/if}
       </fieldset>

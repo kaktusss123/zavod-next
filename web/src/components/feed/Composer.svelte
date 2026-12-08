@@ -80,6 +80,8 @@
   import ComposerActionControl from "./ComposerActionControl.svelte";
   import ComposerModelMenu from "./ComposerModelMenu.svelte";
   import ComposerPopup from "./ComposerPopup.svelte";
+  import ComposerRunline from "./ComposerRunline.svelte";
+  import DraftFilesList from "./DraftFilesList.svelte";
   import DraftLaunchBar from "./DraftLaunchBar.svelte";
   import DraftStatusPanel from "./DraftStatusPanel.svelte";
   import SessionAttachmentsList from "./SessionAttachmentsList.svelte";
@@ -275,6 +277,9 @@
   });
 
   // --- Derived view state (draft, session, controls, popup) ---
+  const draftVisibleFiles = $derived(
+    mode === "draft" ? firstSend.files.filter((f) => f.status !== "removed") : [],
+  );
   const draftNodeId = $derived(
     mode === "draft" ? (firstSend.attempt?.nodeId ?? firstSend.draft.nodeId) : null,
   );
@@ -833,14 +838,9 @@
         {nodesLoading}
         {nodesError}
         {validationError}
-        {isPhone}
         onClearValidationError={() => (validationError = null)}
         onContinue={() => void actionRunner.runDraftContinue(getActionContext())}
         onOpenSession={(nId, sId) => onOpenSession?.(nId, sId)}
-        onPreviewFile={(item: FirstSendFile, idx: number, triggerEl: HTMLElement | null) => {
-          previewTriggerEl = triggerEl;
-          previewTarget = buildDraftFilePreviewTarget(item, idx);
-        }}
         {onRetryNodes}
       />
     {:else if nodeId && activeSessionId}
@@ -971,23 +971,6 @@
           });
         }}
       />
-
-      <SessionAttachmentsList
-        uploads={sessionDraft.uploads}
-        canWrite={canWriteSession}
-        {isPhone}
-        onPreview={(item: SessionUploadItem, triggerEl: HTMLElement | null) => {
-          previewTriggerEl = triggerEl;
-          previewTarget = buildSessionUploadPreviewTarget(item);
-        }}
-        onReconcile={(localId) =>
-          void composer.reconcileUpload(nodeId, activeSessionId, localId)}
-        onRetry={(localId) =>
-          void composer.retryUpload(nodeId, activeSessionId, localId)}
-        onReuploadAsNew={(localId) =>
-          void composer.reuploadAsNew(nodeId, activeSessionId, localId)}
-        onRemove={(localId) => composer.removeUpload(nodeId, activeSessionId, localId)}
-      />
     {/if}
 
     <div
@@ -1005,9 +988,7 @@
         : ''}"
     >
       {#if showComposerRunline}
-        <div class="zavod-composer-runline" aria-hidden="true">
-          <div class="zavod-composer-runline-bar"></div>
-        </div>
+        <ComposerRunline />
       {/if}
       <ComposerPopup
         open={activePopupOpen}
@@ -1026,6 +1007,35 @@
         }}
         onClose={() => popup.close({ buttonEl: addButtonEl, textareaEl })}
       />
+
+      {#if mode === "draft" && draftVisibleFiles.length > 0}
+        <DraftFilesList
+          {firstSend}
+          files={draftVisibleFiles}
+          {isPhone}
+          onPreviewFile={(item: FirstSendFile, idx: number, triggerEl: HTMLElement | null) => {
+            previewTriggerEl = triggerEl;
+            previewTarget = buildDraftFilePreviewTarget(item, idx);
+          }}
+        />
+      {:else if mode === "session" && nodeId && activeSessionId}
+        <SessionAttachmentsList
+          uploads={sessionDraft.uploads}
+          canWrite={canWriteSession}
+          {isPhone}
+          onPreview={(item: SessionUploadItem, triggerEl: HTMLElement | null) => {
+            previewTriggerEl = triggerEl;
+            previewTarget = buildSessionUploadPreviewTarget(item);
+          }}
+          onReconcile={(localId) =>
+            void composer.reconcileUpload(nodeId, activeSessionId, localId)}
+          onRetry={(localId) =>
+            void composer.retryUpload(nodeId, activeSessionId, localId)}
+          onReuploadAsNew={(localId) =>
+            void composer.reuploadAsNew(nodeId, activeSessionId, localId)}
+          onRemove={(localId) => composer.removeUpload(nodeId, activeSessionId, localId)}
+        />
+      {/if}
 
       <textarea
         autocomplete="off"
@@ -1169,10 +1179,10 @@
                       });
                   }
                 }}
-                class="relative inline-flex shrink-0 items-center justify-center rounded-[7px] transition-colors hover:bg-[#202020] hover:text-white disabled:cursor-not-allowed disabled:opacity-40 cursor-pointer {secretPanelOpen ||
+                class="relative inline-flex shrink-0 items-center justify-center rounded-[7px] transition-colors hover:bg-[#202020] hover:text-white hover:opacity-100 disabled:cursor-not-allowed disabled:opacity-35 cursor-pointer {secretPanelOpen ||
                 selectedSecretCount > 0
-                  ? 'bg-[#202020] text-white'
-                  : 'text-[#c3c3c3]'} {isPhone ? 'h-11 w-11' : 'h-8 w-8'}"
+                  ? 'bg-[#202020] text-white opacity-100'
+                  : 'text-[#8e8e88] opacity-55'} {isPhone ? 'h-11 w-11' : 'h-8 w-8'}"
               >
                 <Icon name="lock-keyhole" size={14} />
                 {#if selectedSecretCount > 0}
@@ -1309,11 +1319,11 @@
     background: #101010;
     box-shadow: inset 0 0 0 1px #303030;
     overflow: clip;
-    overflow-clip-margin: border-box;
+    overflow-clip-margin: 0;
   }
 
   .composer-field-box:focus-within {
-    box-shadow: inset 0 0 0 1px #545452;
+    box-shadow: inset 0 0 0 1px #585957;
   }
 
   .composer-field-box.is-dragging {

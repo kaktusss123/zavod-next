@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { AlertCircle, ListChecks, X } from "lucide-svelte";
+  import { AlertCircle, X } from "lucide-svelte";
   import { tick, untrack } from "svelte";
   import type { Session, Stream, StreamEvent } from "../../gen/client.js";
   import { withAncestorStreamId } from "../../lib/childVerdict.js";
@@ -536,48 +536,39 @@
         <div
           data-testid="feed-plan-strip"
           data-previous-turn={rootPlan.isFromPreviousTurn ? "true" : "false"}
-          class="zavod-column-shell flex items-center justify-between gap-2.5 rounded-[11px] border border-[rgba(240,236,224,0.07)] bg-[#181816] px-3 py-2 text-[13px] leading-[18px]"
+          class="zavod-column-shell flex flex-col gap-0.5 text-[13px] leading-[19px]"
         >
-          <div class="flex min-w-0 flex-1 items-center gap-2">
-            <ListChecks class="h-3.5 w-3.5 shrink-0 text-accent" />
+          <div class="flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-0.5">
+            {#if rootPlan.explanation}
+              <span class="min-w-0 truncate font-semibold text-[#ecebe6]">
+                {rootPlan.explanation}
+              </span>
+            {/if}
             <span
-              data-testid="feed-plan-current"
-              class="min-w-0 truncate text-text-primary {currentEntry.status === 'cancelled'
-                ? 'line-through text-text-muted'
-                : ''}"
+              data-testid="feed-plan-counter"
+              class="shrink-0 tabular-nums text-[12px] text-[#8e8e88]"
             >
-              {currentEntry.text}
+              {rootPlan.closedCount}/{rootPlan.totalCount}
             </span>
             {#if rootPlan.isFromPreviousTurn}
               <span
                 data-testid="feed-plan-stale-turn"
-                class="shrink-0 rounded bg-status-warning-soft px-1.5 py-0.5 text-[10px] text-status-warning"
+                class="shrink-0 text-[12px] text-[#d7a461]"
               >
                 прошлый ход
               </span>
             {/if}
           </div>
 
-          <div class="flex shrink-0 items-center gap-2">
-            <div class="flex items-center gap-[2px]" aria-hidden="true">
-              {#each rootPlan.entries as entry (entry.stepId ?? entry.index)}
-                <span
-                  data-plan-tick-status={entry.status}
-                  class="h-2 w-2.5 rounded-[2px] {entry.status === 'in_progress'
-                    ? 'bg-status-online'
-                    : entry.status === 'completed'
-                      ? 'bg-text-primary/80'
-                      : entry.status === 'cancelled'
-                        ? 'zavod-plan-cancelled-tick border border-border-strong'
-                        : 'bg-border-strong/50'}"
-                ></span>
-              {/each}
-            </div>
+          <div class="flex min-w-0 items-baseline gap-2">
+            <span class="shrink-0 font-semibold text-[#4fd69c]">Сейчас</span>
             <span
-              data-testid="feed-plan-counter"
-              class="font-mono text-[11px] tabular-nums text-text-secondary"
+              data-testid="feed-plan-current"
+              class="min-w-0 truncate text-[#d6d5d0] {currentEntry.status === 'cancelled'
+                ? 'line-through text-text-muted'
+                : ''}"
             >
-              {rootPlan.closedCount}/{rootPlan.totalCount}
+              {currentEntry.text}
             </span>
           </div>
         </div>
@@ -587,16 +578,6 @@
 {/if}
 
 <style>
-  .zavod-plan-cancelled-tick {
-    background: repeating-linear-gradient(
-      -45deg,
-      transparent,
-      transparent 2px,
-      var(--color-border-strong, #666) 2px,
-      var(--color-border-strong, #666) 3.5px
-    );
-  }
-
   :global([data-testid="stream-feed"] mark[data-zavod-search-mark]) {
     background: #39443b;
     color: #f4f6f3;

@@ -88,15 +88,8 @@
       onInteractOutside={handleInteractOutside}
       data-testid="composer-suggestion-popup"
       style="z-index: var(--zavod-z-menu);"
-      class="z-[var(--zavod-z-menu)] flex w-[min(420px,calc(100vw-16px))] max-h-[min(320px,var(--bits-popover-content-available-height,calc(100dvh-24px)))] flex-col overflow-hidden rounded-[13px] border border-[#383838] bg-[#151515] p-[5px] text-[#eeeeee] shadow-[0_12px_36px_rgba(0,0,0,0.44),0_2px_6px_rgba(0,0,0,0.31)] focus:outline-none"
+      class="z-[var(--zavod-z-menu)] flex w-[min(300px,calc(100vw-16px))] max-h-[min(330px,var(--bits-popover-content-available-height,calc(100dvh-24px)))] flex-col overflow-hidden rounded-[13px] border border-[#383838] bg-[#151515] p-[5px] text-[#eeeeee] shadow-[0_12px_36px_rgba(0,0,0,0.44),0_2px_6px_rgba(0,0,0,0.31)] focus:outline-none"
     >
-      <div class="flex shrink-0 items-center justify-between gap-2 border-b border-[#333333] px-2.5 py-1.5 text-[12px] font-medium text-[#bfbfbf]">
-        <span>{title}</span>
-        <span class="hidden text-[11px] font-normal text-[#aaaaaa] sm:inline">
-          ↑↓ · Tab/Enter · Esc
-        </span>
-      </div>
-
       {#if items.length === 0}
         <div class="px-2.5 py-2 text-[13px] text-[#aaaaaa]">
           {emptyText}
@@ -106,7 +99,7 @@
           id={listId}
           role="listbox"
           aria-label={title}
-          class="mt-1 min-h-0 flex-1 space-y-0.5 overflow-y-auto overscroll-contain"
+          class="min-h-0 flex-1 space-y-0.5 overflow-y-auto overscroll-contain"
         >
           {#each items as item, index (item.id)}
             {@const active = index === activeIndex}
@@ -141,19 +134,12 @@
             >
               <Icon
                 name={item.icon}
-                size={16}
-                class="mt-0.5 shrink-0 {active ? 'text-[#eeeeee]' : 'text-[#cccccc]'}"
+                size={17}
+                class="mt-[2px] shrink-0 text-[#cccccc]"
               />
               <span class="min-w-0 flex-1">
-                <span class="flex items-center justify-between gap-2">
-                  <span class="truncate text-[14px] leading-[19px] font-medium text-[#ededed]">
-                    {item.label}
-                  </span>
-                  {#if item.badge}
-                    <span class="shrink-0 rounded bg-[#232323] px-1.5 py-0.5 text-[11px] text-[#aaaaaa]">
-                      {item.badge}
-                    </span>
-                  {/if}
+                <span class="block truncate text-[14px] leading-[19px] font-[450] text-[#ededed]">
+                  {item.label}
                 </span>
                 {#if item.disabled && item.disabledReason}
                   <span
@@ -168,6 +154,12 @@
                   </span>
                 {/if}
               </span>
+              {#if item.kind !== "local-file"}
+                <span
+                  aria-hidden="true"
+                  class="shrink-0 self-center text-[18px] leading-none text-[#aaaaaa]"
+                >›</span>
+              {/if}
             </button>
           {/each}
         </div>

@@ -102,27 +102,42 @@
   }
 
   .markdown-body :global(a) {
-    color: #4fd69c;
+    color: #53d19a;
     text-decoration: none;
     text-underline-offset: 3px;
-    transition: text-decoration-color 120ms ease;
+    transition: color 120ms ease, text-decoration-color 120ms ease;
   }
 
   .markdown-body :global(a:hover) {
+    color: #72e0b0;
     text-decoration: underline;
-    text-decoration-color: color-mix(in srgb, #4fd69c 65%, transparent);
+    text-decoration-color: color-mix(in srgb, #72e0b0 65%, transparent);
   }
 
   .markdown-body :global(:not(pre) > code) {
     font-family: var(--font-mono);
     font-size: 0.9em;
-    padding: 1px 5px;
-    border-radius: 5px;
-    background-color: rgba(240, 236, 224, 0.06);
-    border: 1px solid rgba(240, 236, 224, 0.07);
-    color: #ecebe6;
+    padding: 2px 6px;
+    border-radius: 4px;
+    background-color: #191a18;
+    border: 0;
+    color: #dcdbd4;
     white-space: normal;
     overflow-wrap: anywhere;
+  }
+
+  .markdown-body :global(a[data-zavod-file-href]),
+  .markdown-body :global(a[data-zavod-file-href] > code) {
+    background-color: transparent;
+    border: 0;
+    padding: 0;
+    border-radius: 0;
+    color: #53d19a;
+  }
+
+  .markdown-body :global(a[data-zavod-file-href]:hover),
+  .markdown-body :global(a[data-zavod-file-href]:hover > code) {
+    color: #72e0b0;
   }
 
   .markdown-body :global(pre) {

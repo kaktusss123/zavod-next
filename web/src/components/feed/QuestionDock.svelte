@@ -395,7 +395,7 @@
       {#if deferred}
         <div
           data-testid="question-deferred-bar"
-          class="mb-[7px] flex flex-wrap items-center justify-between gap-2 rounded-[15px] border border-[#625034] bg-[#1b1a16] px-[15px] py-[9px] text-[13px]"
+          class="mb-[7px] flex flex-wrap items-center justify-between gap-2 rounded-[14px] border border-[#594b2f] bg-[#10100f] px-4 py-2.5 text-[13px]"
         >
           <div class="flex min-w-0 flex-1 items-center gap-2">
             <Icon name="circle-help" size={14} class="shrink-0 text-[#e4bf82]" />
@@ -414,7 +414,7 @@
             variant="secondary"
             size="xs"
             data-testid="question-restore-btn"
-            class="shrink-0 !border-[#413f37] !bg-[#24231f] !text-[#e5e4de] hover:!bg-[#37352e] hover:!text-white {touchBtnClass}"
+            class="shrink-0 !rounded-[8px] !border-[#3a3c36] !bg-[#222320] !text-[#ecebe6] hover:!bg-[#2c2d29] hover:!text-white {touchBtnClass}"
             onclick={() => dialogStore.setDeferred(nodeId, sessionId, false)}
           >
             Вернуться к вопросу
@@ -439,16 +439,16 @@
           aria-label="Вопрос исполнителя"
           data-testid="question-dock"
           data-dialog-id={activeDialog.requestId}
-          class="zavod-request-card mb-[7px] rounded-[15px] border border-[#625034] bg-[#1b1a16] px-[15px] py-[12px] text-[#e5e4de] transition-colors focus-within:border-[#b38e50] focus:outline-none focus-visible:outline-2 focus-visible:outline-[#eabd78] focus-visible:outline-offset-1"
+          class="zavod-request-card mb-[7px] rounded-[14px] border border-[#594b2f] bg-[#10100f] p-4 text-[#ecebe6] transition-colors focus-within:border-[#8c7240] focus:outline-none focus-visible:outline-2 focus-visible:outline-[#eabd78] focus-visible:outline-offset-1"
         >
           <div
-            class="flex flex-wrap items-center justify-between gap-x-2 gap-y-1 pb-2 text-[13px] text-[#e4bf82]"
+            class="flex flex-wrap items-center justify-between gap-x-2 gap-y-1 pb-1.5 text-[12px] text-[#999992]"
           >
             <div class="flex min-w-0 items-center gap-1.5">
               {#if readyQuestions.length > 1}
                 <span
                   data-testid="question-series-counter"
-                  class="inline-flex shrink-0 items-center whitespace-nowrap rounded-[7px] border border-[#625034] bg-[#24231f] px-2 py-0.5 text-[12px] font-medium tabular-nums text-[#e4bf82]"
+                  class="inline-flex shrink-0 items-center whitespace-nowrap rounded-[7px] border border-[#594b2f] bg-[#1d1c18] px-2 py-0.5 text-[12px] font-medium tabular-nums text-[#e4bf82]"
                 >
                   <span class="mr-1 max-[360px]:hidden">Вопрос</span>
                   {activeIndex + 1} из {readyQuestions.length}
@@ -458,7 +458,7 @@
                     type="button"
                     aria-label="Предыдущий вопрос"
                     onclick={() => stepQuestion(-1)}
-                    class="inline-flex shrink-0 items-center justify-center rounded-[7px] p-1 text-[#c6c4ba] hover:bg-[#35332c] hover:text-white focus-visible:outline-2 focus-visible:outline-[#eabd78] cursor-pointer {arrowBtnClass}"
+                    class="inline-flex shrink-0 items-center justify-center rounded-[7px] p-1 text-[#c6c4ba] hover:bg-[#222320] hover:text-white focus-visible:outline-2 focus-visible:outline-[#eabd78] cursor-pointer {arrowBtnClass}"
                   >
                     <Icon name="chevron-left" size={14} />
                   </button>
@@ -466,13 +466,11 @@
                     type="button"
                     aria-label="Следующий вопрос"
                     onclick={() => stepQuestion(1)}
-                    class="inline-flex shrink-0 items-center justify-center rounded-[7px] p-1 text-[#c6c4ba] hover:bg-[#35332c] hover:text-white focus-visible:outline-2 focus-visible:outline-[#eabd78] cursor-pointer {arrowBtnClass}"
+                    class="inline-flex shrink-0 items-center justify-center rounded-[7px] p-1 text-[#c6c4ba] hover:bg-[#222320] hover:text-white focus-visible:outline-2 focus-visible:outline-[#eabd78] cursor-pointer {arrowBtnClass}"
                   >
                     <Icon name="chevron-right" size={14} />
                   </button>
                 </div>
-              {:else}
-                <span class="text-[13px] font-medium text-[#e4bf82]">Вопрос</span>
               {/if}
             </div>
 
@@ -499,7 +497,7 @@
                     ? "Вернуться к форме ответа"
                     : "Переключиться на ответ в JSON"}
                   onclick={() => toggleJsonMode(activeDialog, spec.secretBlocked)}
-                  class="shrink-0 rounded-[7px] border border-[#413f37] bg-[#24231f] px-2 py-0.5 font-mono text-[12px] text-[#c6c4ba] transition-colors hover:bg-[#37352e] hover:text-white focus-visible:outline-2 focus-visible:outline-[#eabd78] cursor-pointer {touchBtnClass}"
+                  class="shrink-0 rounded-[7px] px-1.5 py-0.5 font-mono text-[11px] text-text-muted transition-colors hover:bg-[#222320] hover:text-[#ecebe6] focus-visible:outline-2 focus-visible:outline-[#eabd78] cursor-pointer {touchBtnClass}"
                 >
                   {activeIsJsonMode ? "Форма" : "JSON"}
                 </button>
@@ -508,7 +506,7 @@
                 type="button"
                 data-testid="question-defer-btn"
                 onclick={() => dialogStore.setDeferred(nodeId, sessionId, true)}
-                class="shrink-0 rounded-[7px] px-2.5 py-1 text-[13px] font-normal text-[#cccccc] transition-colors hover:bg-[#35332c] hover:text-white focus-visible:outline-2 focus-visible:outline-[#eabd78] cursor-pointer {touchBtnClass}"
+                class="shrink-0 rounded-[7px] px-2 py-0.5 text-[12px] font-normal text-text-muted transition-colors hover:bg-[#222320] hover:text-[#ecebe6] focus-visible:outline-2 focus-visible:outline-[#eabd78] cursor-pointer {touchBtnClass}"
               >
                 Позже
               </button>
@@ -576,7 +574,7 @@
                       setFormError(activeDialog.requestId, null);
                     }}
                     disabled={!canWrite}
-                    class="w-full rounded-[8px] border border-[#716752] bg-[#181817] p-[7px] font-mono text-xs text-[#ecebe6] focus:border-[#e3bd7b] focus:outline-none focus-visible:outline-2 focus-visible:outline-[#eabd78]"
+                    class="w-full rounded-[8px] border border-[#3a3c36] bg-[#1d1e1a] p-[8px] font-mono text-xs text-[#ecebe6] focus:border-[#8c7240] focus:outline-none focus-visible:outline-2 focus-visible:outline-[#eabd78]"
                   ></textarea>
                 </div>
               {/key}
@@ -623,13 +621,13 @@
 
             {#if !spec.secretBlocked && (activeIsJsonMode || (questions.length > 0 && !isSingleQuickChoice))}
               {#key activeAddressKey}
-                <div class={isPhone ? "mt-1.5" : "mt-2"}>
+                <div class={isPhone ? "mt-2.5" : "mt-3"}>
                   <Button
                     type="button"
                     variant="secondary"
                     size="sm"
                     data-testid="question-submit-btn"
-                    class="!border-[#ece9dc] !bg-[#ece9dc] !text-[#181816] hover:!bg-[#f7f4e9] {touchBtnClass}"
+                    class="!rounded-[8px] !border-[#3a3c36] !bg-[#222320] !px-3.5 !py-1.5 !font-normal !text-[#ecebe6] hover:!bg-[#2c2d29] hover:!text-white {touchBtnClass}"
                     disabled={!canWrite}
                     onclick={(e) =>
                       activeIsJsonMode
@@ -646,16 +644,16 @@
               {#key activeKey}
                 <details
                   data-testid="question-payload-details"
-                  class="{isPhone ? 'mt-1.5' : 'mt-2 pt-1.5'} border-t border-[#413f37]/70"
+                  class={isPhone ? "mt-1.5" : "mt-2"}
                 >
                   <summary
-                    class="cursor-pointer select-none rounded text-[12px] text-[#c6c4ba] hover:text-[#ecebe6] focus-visible:outline-2 focus-visible:outline-[#eabd78] {payloadSummaryClass}"
+                    class="cursor-pointer select-none rounded text-[11px] text-text-muted/75 hover:text-text-secondary focus-visible:outline-2 focus-visible:outline-[#eabd78] {payloadSummaryClass}"
                   >
                     Исходные данные запроса (JSON)
                   </summary>
                   <pre
                     data-testid="question-payload-json"
-                    class="mt-1.5 max-h-36 overflow-auto rounded-[8px] border border-[rgba(240,236,224,0.07)] bg-[#10100f] p-[9px] font-mono text-[11px] leading-relaxed text-[#c6c4ba]"
+                    class="mt-1.5 max-h-36 overflow-auto rounded-[8px] border border-[rgba(240,236,224,0.07)] bg-[#141413] p-[9px] font-mono text-[11px] leading-relaxed text-[#c6c4ba]"
                   >{formatJsonSafe(activeDialog.payloadJson)}</pre>
                 </details>
               {/key}
