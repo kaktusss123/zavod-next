@@ -6,6 +6,7 @@ import (
 	"io/fs"
 	"log/slog"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -125,6 +126,7 @@ func NewServer(cfg Config) (*Server, error) {
 	pHandlers := newPeerHandlers(cfg.Engine, authSvc, cfg.AuthStore != nil, peerHub, cfg.OutboundManager)
 
 	r := chi.NewRouter()
+	r.Use(noStoreAPI)
 
 	// Unauthenticated / credential-specific transport endpoints:
 	r.Get("/api/peer/connect", peerHub.HandlePeerConnect)
@@ -157,6 +159,15 @@ func NewServer(cfg Config) (*Server, error) {
 		WS:           wsHandler,
 		peerHandlers: pHandlers,
 	}, nil
+}
+
+func noStoreAPI(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api" || strings.HasPrefix(r.URL.Path, "/api/") {
+			w.Header().Set("Cache-Control", "no-store")
+		}
+		next.ServeHTTP(w, r)
+	})
 }
 
 // SetOutboundManager wires an OutboundManager into the server's peer management HTTP endpoints

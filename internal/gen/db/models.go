@@ -17,6 +17,24 @@ type AuthSession struct {
 	RevokedAt  sql.NullString
 }
 
+type CommandIntake struct {
+	CommandID     string
+	NodeID        string
+	NodeEpoch     string
+	Operation     string
+	SessionID     string
+	Fingerprint   string
+	State         string
+	ResultID      string
+	AttemptID     string
+	DeliveryState string
+	Seq           int64
+	TargetDeleted int64
+	Reason        string
+	WritePossible int64
+	CreatedAt     string
+}
+
 type CommandReceipt struct {
 	CommandID  string
 	SessionID  string
@@ -25,6 +43,12 @@ type CommandReceipt struct {
 	BodyHash   string
 	ResultJson string
 	CreatedAt  string
+}
+
+type DeletedCommandKey struct {
+	CommandID string
+	Operation string
+	TargetID  string
 }
 
 type DeletedCreateCommand struct {

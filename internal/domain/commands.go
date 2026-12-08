@@ -9,6 +9,7 @@ import (
 )
 
 type CreateSessionCmd struct {
+	Intake         *IntakeIdentity `json:"-"`
 	CommandID      string
 	BodyHash       string
 	SessionID      string
@@ -43,6 +44,7 @@ type GuardedArchiveCmd struct {
 }
 
 type PatchSessionCmd struct {
+	Intake         *IntakeIdentity `json:"-"`
 	SessionID      string
 	Title          *string
 	ModelID        *string

@@ -658,6 +658,18 @@ func findReceiptTx(
 	q *db.Queries,
 	commandID, op, targetID string,
 ) (*domain.CommandReceipt, error) {
+	if err := checkNewCommandKey(ctx, q, commandID); err != nil {
+		return nil, err
+	}
+	if op != opCreateSession && commandID != "" {
+		_, err := q.GetDeletedCommandKey(ctx, db.GetDeletedCommandKeyParams{CommandID: commandID, Operation: op, TargetID: targetID})
+		if err == nil {
+			return nil, fmt.Errorf("command target was deleted: %w", domain.ErrNotFound)
+		}
+		if !errors.Is(err, sql.ErrNoRows) {
+			return nil, fmt.Errorf("check deleted command key: %w", err)
+		}
+	}
 	row, err := q.GetCommandReceipt(ctx, db.GetCommandReceiptParams{
 		CommandID: commandID,
 		Operation: op,

@@ -225,6 +225,7 @@ type NodeInfo struct {
 	State                     NodeState
 	NodeEpoch                 string
 	LastSeenAt                *time.Time
+	SupportsCommandIntake     bool `json:",omitempty"`
 	SupportsFirstSendRecovery bool `json:",omitempty"`
 	SupportsGuardedDelivery   bool `json:",omitempty"`
 	SupportsGuardedResume     bool `json:",omitempty"`

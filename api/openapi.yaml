@@ -33,6 +33,78 @@ paths:
         '401':
           $ref: '#/components/responses/Unauthorized'
 
+  /api/nodes/{nodeId}/commands/{nodeEpoch}/{commandId}:
+    parameters:
+      - $ref: '#/components/parameters/NodeId'
+      - $ref: '#/components/parameters/IntakeNodeEpoch'
+      - $ref: '#/components/parameters/IntakeCommandId'
+    post:
+      operationId: acceptCommand
+      summary: Accept one addressed command at its owning node
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CommandRequest'
+      responses:
+        '200':
+          $ref: '#/components/responses/IntakeReceipt'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        default:
+          $ref: '#/components/responses/Error'
+    get:
+      operationId: getCommandReceipt
+      summary: Get the durable receipt and current outcome by command address
+      responses:
+        '200':
+          $ref: '#/components/responses/IntakeReceipt'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        default:
+          $ref: '#/components/responses/Error'
+
+  /api/nodes/{nodeId}/commands/{nodeEpoch}/{commandId}/uploads/{id}/{attachmentId}:
+    parameters:
+      - $ref: '#/components/parameters/NodeId'
+      - $ref: '#/components/parameters/IntakeNodeEpoch'
+      - $ref: '#/components/parameters/IntakeCommandId'
+    put:
+      operationId: acceptCommandUpload
+      summary: Accept a binary attachment under the same command address
+      parameters:
+        - $ref: '#/components/parameters/SessionId'
+        - $ref: '#/components/parameters/AttachmentId'
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [file]
+              properties:
+                file:
+                  type: string
+                  format: binary
+      responses:
+        '200':
+          $ref: '#/components/responses/IntakeReceipt'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        default:
+          $ref: '#/components/responses/Error'
+
   /api/nodes/{nodeId}/known-projects:
     get:
       operationId: listKnownProjects
@@ -866,6 +938,20 @@ paths:
 
 components:
   parameters:
+    IntakeNodeEpoch:
+      name: nodeEpoch
+      in: path
+      required: true
+      schema:
+        type: string
+        minLength: 1
+    IntakeCommandId:
+      name: commandId
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
     NodeId:
       name: nodeId
       in: path
@@ -933,6 +1019,18 @@ components:
         minLength: 1
 
   responses:
+    IntakeReceipt:
+      description: Durable command receipt. A pending external outcome is reported as accepted.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/CommandIntakeReceipt'
+    Error:
+      description: Request failed. Transport failures may leave the command outcome unknown.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
     BadRequest:
       description: Invalid request parameters, payload, or unsupported capability
       content:
@@ -1182,6 +1280,9 @@ components:
         lastSeenAt:
           type: string
           format: date-time
+        supportsCommandIntake:
+          type: boolean
+          description: The owner and this HTTP entry point support addressed command intake. Omission or false means callers must not send the new operation through this node.
         supportsFirstSendRecovery:
           type: boolean
           description: Explicit confirmation from the owning node that it supports all first-send recovery operations (known projects listing, creation and direct-input receipt lookups, and idempotent attachment upload/lookup by client UUID). Omission or false indicates an older node that does not guarantee these operations.
@@ -1660,6 +1761,278 @@ components:
     # -------------------------------------------------------------------------
     # REST request / response payloads
     # -------------------------------------------------------------------------
+    CommandRequest:
+      description: A typed mutation. Resolve target and guard values only at its owning node.
+      oneOf:
+        - $ref: '#/components/schemas/CreateSessionCommand'
+        - $ref: '#/components/schemas/PatchSessionCommand'
+        - $ref: '#/components/schemas/DeleteSessionCommand'
+        - $ref: '#/components/schemas/SubmitInputCommand'
+        - $ref: '#/components/schemas/SteerSessionCommand'
+        - $ref: '#/components/schemas/EditQueuedMessageCommand'
+        - $ref: '#/components/schemas/DeleteQueuedMessageCommand'
+        - $ref: '#/components/schemas/ResumeQueueCommand'
+        - $ref: '#/components/schemas/StopSessionCommand'
+        - $ref: '#/components/schemas/RestartSessionCommand'
+        - $ref: '#/components/schemas/RespondDialogCommand'
+        - $ref: '#/components/schemas/AttachProjectCommand'
+        - $ref: '#/components/schemas/DetachProjectCommand'
+      discriminator:
+        propertyName: operation
+        mapping:
+          create_session: '#/components/schemas/CreateSessionCommand'
+          patch_session: '#/components/schemas/PatchSessionCommand'
+          delete_session: '#/components/schemas/DeleteSessionCommand'
+          submit_input: '#/components/schemas/SubmitInputCommand'
+          steer_session: '#/components/schemas/SteerSessionCommand'
+          edit_queued_message: '#/components/schemas/EditQueuedMessageCommand'
+          delete_queued_message: '#/components/schemas/DeleteQueuedMessageCommand'
+          resume_queue: '#/components/schemas/ResumeQueueCommand'
+          stop_session: '#/components/schemas/StopSessionCommand'
+          restart_session: '#/components/schemas/RestartSessionCommand'
+          respond_dialog: '#/components/schemas/RespondDialogCommand'
+          attach_project: '#/components/schemas/AttachProjectCommand'
+          detach_project: '#/components/schemas/DetachProjectCommand'
+
+    CreateSessionCommand:
+      type: object
+      additionalProperties: false
+      required: [operation, body]
+      properties:
+        operation:
+          type: string
+          enum: [create_session]
+        body:
+          $ref: '#/components/schemas/CreateSessionRequest'
+
+    PatchSessionCommand:
+      type: object
+      additionalProperties: false
+      required: [operation, sessionId, body]
+      properties:
+        operation:
+          type: string
+          enum: [patch_session]
+        sessionId:
+          type: string
+          minLength: 1
+        body:
+          $ref: '#/components/schemas/PatchSessionRequest'
+
+    DeleteSessionCommand:
+      type: object
+      additionalProperties: false
+      required: [operation, sessionId]
+      properties:
+        operation:
+          type: string
+          enum: [delete_session]
+        sessionId:
+          type: string
+          minLength: 1
+
+    SubmitInputCommand:
+      type: object
+      additionalProperties: false
+      required: [operation, sessionId, body]
+      properties:
+        operation:
+          type: string
+          enum: [submit_input]
+        sessionId:
+          type: string
+          minLength: 1
+        body:
+          $ref: '#/components/schemas/SubmitInputRequest'
+
+    SteerSessionCommand:
+      type: object
+      additionalProperties: false
+      required: [operation, sessionId, body]
+      properties:
+        operation:
+          type: string
+          enum: [steer_session]
+        sessionId:
+          type: string
+          minLength: 1
+        body:
+          $ref: '#/components/schemas/SteerSessionRequest'
+
+    EditQueuedMessageCommand:
+      type: object
+      additionalProperties: false
+      required: [operation, sessionId, body]
+      properties:
+        operation:
+          type: string
+          enum: [edit_queued_message]
+        sessionId:
+          type: string
+          minLength: 1
+        body:
+          $ref: '#/components/schemas/EditCommandQueuedMessage'
+
+    DeleteQueuedMessageCommand:
+      type: object
+      additionalProperties: false
+      required: [operation, sessionId, body]
+      properties:
+        operation:
+          type: string
+          enum: [delete_queued_message]
+        sessionId:
+          type: string
+          minLength: 1
+        body:
+          $ref: '#/components/schemas/SteerQueuedMessageRef'
+
+    ResumeQueueCommand:
+      type: object
+      additionalProperties: false
+      required: [operation, sessionId, body]
+      properties:
+        operation:
+          type: string
+          enum: [resume_queue]
+        sessionId:
+          type: string
+          minLength: 1
+        body:
+          $ref: '#/components/schemas/ResumeQueueGuardedRequest'
+
+    StopSessionCommand:
+      type: object
+      additionalProperties: false
+      required: [operation, sessionId]
+      properties:
+        operation:
+          type: string
+          enum: [stop_session]
+        sessionId:
+          type: string
+          minLength: 1
+
+    RestartSessionCommand:
+      type: object
+      additionalProperties: false
+      required: [operation, sessionId]
+      properties:
+        operation:
+          type: string
+          enum: [restart_session]
+        sessionId:
+          type: string
+          minLength: 1
+
+    RespondDialogCommand:
+      type: object
+      additionalProperties: false
+      required: [operation, sessionId, body]
+      properties:
+        operation:
+          type: string
+          enum: [respond_dialog]
+        sessionId:
+          type: string
+          minLength: 1
+        body:
+          $ref: '#/components/schemas/RespondCommandDialog'
+
+    AttachProjectCommand:
+      type: object
+      additionalProperties: false
+      required: [operation, sessionId, body]
+      properties:
+        operation:
+          type: string
+          enum: [attach_project]
+        sessionId:
+          type: string
+          minLength: 1
+        body:
+          $ref: '#/components/schemas/AttachProjectRequest'
+
+    DetachProjectCommand:
+      type: object
+      additionalProperties: false
+      required: [operation, sessionId, body]
+      properties:
+        operation:
+          type: string
+          enum: [detach_project]
+        sessionId:
+          type: string
+          minLength: 1
+        body:
+          $ref: '#/components/schemas/DetachCommandProject'
+
+    EditCommandQueuedMessage:
+      type: object
+      required: [id, version, text]
+      properties:
+        id:
+          type: string
+          minLength: 1
+        version:
+          type: integer
+          format: int64
+          minimum: 1
+        text:
+          type: string
+    RespondCommandDialog:
+      type: object
+      required: [requestId, answerJson]
+      properties:
+        requestId:
+          type: string
+          minLength: 1
+        answerJson:
+          type: string
+          description: Exact JSON of the answer object.
+    DetachCommandProject:
+      type: object
+      required: [bindingId]
+      properties:
+        bindingId:
+          type: string
+          minLength: 1
+    CommandIntakeReceipt:
+      type: object
+      required: [nodeId, nodeEpoch, commandId, operation, state, replayed]
+      properties:
+        nodeId:
+          type: string
+        nodeEpoch:
+          type: string
+        commandId:
+          type: string
+          format: uuid
+        operation:
+          type: string
+        state:
+          type: string
+          enum: [accepted, applied, failed, uncertain]
+        replayed:
+          type: boolean
+        sessionId:
+          type: string
+        resultId:
+          type: string
+          description: ID of the resulting session, queue entry or attachment, when applicable.
+        deliveryAttemptId:
+          type: string
+        deliveryState:
+          $ref: '#/components/schemas/DeliveryState'
+        seq:
+          type: integer
+          format: int64
+        targetDeleted:
+          type: boolean
+        reason:
+          type: string
+          description: Stable code. It does not include request data.
+
     CreateSessionRequest:
       type: object
       required: [harness]

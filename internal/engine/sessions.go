@@ -214,6 +214,10 @@ func (e *Engine) liveArchiveBlockReasonLocked(sessionID string) (domain.ArchiveB
 }
 
 func (e *Engine) DeleteSession(ctx context.Context, sessionID string) error {
+	return e.deleteSession(ctx, sessionID, nil)
+}
+
+func (e *Engine) deleteSession(ctx context.Context, sessionID string, intake *domain.IntakeIdentity) error {
 	if sessionID == "" {
 		return fmt.Errorf("%w: sessionId is required", domain.ErrBadRequest)
 	}
@@ -223,7 +227,13 @@ func (e *Engine) DeleteSession(ctx context.Context, sessionID string) error {
 		e.commitPublishMu.Unlock()
 		return domain.ErrLaunchSuperseded
 	}
-	res, err := e.store.DeleteSession(ctx, sessionID)
+	var res domain.DeleteResult
+	var err error
+	if intake == nil {
+		res, err = e.store.DeleteSession(ctx, sessionID)
+	} else {
+		res, err = e.store.(domain.IntakeStore).DeleteSessionCommand(ctx, sessionID, intake)
+	}
 	if err != nil {
 		e.commitPublishMu.Unlock()
 		return err

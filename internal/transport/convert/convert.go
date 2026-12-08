@@ -114,6 +114,7 @@ func NodeInfoToAPI(n domain.NodeInfo) api.NodeInfo {
 		State:                     api.NodeState(n.State),
 		NodeEpoch:                 strPtr(n.NodeEpoch),
 		LastSeenAt:                n.LastSeenAt,
+		SupportsCommandIntake:     boolPtr(n.SupportsCommandIntake),
 		SupportsFirstSendRecovery: boolPtr(n.SupportsFirstSendRecovery),
 		SupportsGuardedDelivery:   boolPtr(n.SupportsGuardedDelivery),
 		SupportsGuardedResume:     boolPtr(n.SupportsGuardedResume),

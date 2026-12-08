@@ -147,10 +147,9 @@ func TestHTTPFirstSendRecoveryLocalRemoteAndLegacyPeer(t *testing.T) {
 	}
 	waitHubPeerOnline(t, hubSrv.PeerHub, "legacy-rec")
 
-	// 1. GET /api/nodes exposes supportsFirstSendRecovery=true only for supporting owners
-	// and does not alter unrelated GET Cache-Control headers.
+	// GET /api/nodes advertises capabilities without caching node generations.
 	status, hdr, raw := httpGetWithHeaders(t, hubHTTP.URL+"/api/nodes")
-	if status != http.StatusOK || hdr.Get("Cache-Control") != "" {
+	if status != http.StatusOK || hdr.Get("Cache-Control") != "no-store" {
 		t.Fatalf("GET /api/nodes: status=%d cache=%q body=%s", status, hdr.Get("Cache-Control"), raw)
 	}
 	var nodesResp api.ListNodesResponse

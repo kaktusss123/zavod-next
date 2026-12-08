@@ -371,7 +371,9 @@ func (e *Engine) NodeInfo(ctx context.Context) (domain.NodeInfo, error) {
 		caps = append(caps, c)
 	}
 
+	_, supportsIntake := e.store.(domain.IntakeStore)
 	return domain.NodeInfo{
+		SupportsCommandIntake:     supportsIntake,
 		NodeID:                    meta.NodeID,
 		Name:                      e.nodeName(meta),
 		Role:                      e.cfg.NodeRole,

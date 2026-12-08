@@ -42,6 +42,90 @@ func (e ArchiveBlockReason) Valid() bool {
 	}
 }
 
+// Defines values for AttachProjectCommandOperation.
+const (
+	AttachProjectCommandOperationAttachProject AttachProjectCommandOperation = "attach_project"
+)
+
+// Valid indicates whether the value is a known member of the AttachProjectCommandOperation enum.
+func (e AttachProjectCommandOperation) Valid() bool {
+	switch e {
+	case AttachProjectCommandOperationAttachProject:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for CommandIntakeReceiptState.
+const (
+	CommandIntakeReceiptStateAccepted  CommandIntakeReceiptState = "accepted"
+	CommandIntakeReceiptStateApplied   CommandIntakeReceiptState = "applied"
+	CommandIntakeReceiptStateFailed    CommandIntakeReceiptState = "failed"
+	CommandIntakeReceiptStateUncertain CommandIntakeReceiptState = "uncertain"
+)
+
+// Valid indicates whether the value is a known member of the CommandIntakeReceiptState enum.
+func (e CommandIntakeReceiptState) Valid() bool {
+	switch e {
+	case CommandIntakeReceiptStateAccepted:
+		return true
+	case CommandIntakeReceiptStateApplied:
+		return true
+	case CommandIntakeReceiptStateFailed:
+		return true
+	case CommandIntakeReceiptStateUncertain:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for CreateSessionCommandOperation.
+const (
+	CreateSessionCommandOperationCreateSession CreateSessionCommandOperation = "create_session"
+)
+
+// Valid indicates whether the value is a known member of the CreateSessionCommandOperation enum.
+func (e CreateSessionCommandOperation) Valid() bool {
+	switch e {
+	case CreateSessionCommandOperationCreateSession:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for DeleteQueuedMessageCommandOperation.
+const (
+	DeleteQueuedMessageCommandOperationDeleteQueuedMessage DeleteQueuedMessageCommandOperation = "delete_queued_message"
+)
+
+// Valid indicates whether the value is a known member of the DeleteQueuedMessageCommandOperation enum.
+func (e DeleteQueuedMessageCommandOperation) Valid() bool {
+	switch e {
+	case DeleteQueuedMessageCommandOperationDeleteQueuedMessage:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for DeleteSessionCommandOperation.
+const (
+	DeleteSessionCommandOperationDeleteSession DeleteSessionCommandOperation = "delete_session"
+)
+
+// Valid indicates whether the value is a known member of the DeleteSessionCommandOperation enum.
+func (e DeleteSessionCommandOperation) Valid() bool {
+	switch e {
+	case DeleteSessionCommandOperationDeleteSession:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for DeliveryEvidence.
 const (
 	DeliveryEvidenceAcknowledged DeliveryEvidence = "acknowledged"
@@ -96,6 +180,21 @@ func (e DeliveryState) Valid() bool {
 	case DeliveryStateNotSent:
 		return true
 	case DeliveryStateUncertain:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for DetachProjectCommandOperation.
+const (
+	DetachProjectCommandOperationDetachProject DetachProjectCommandOperation = "detach_project"
+)
+
+// Valid indicates whether the value is a known member of the DetachProjectCommandOperation enum.
+func (e DetachProjectCommandOperation) Valid() bool {
+	switch e {
+	case DetachProjectCommandOperationDetachProject:
 		return true
 	default:
 		return false
@@ -189,6 +288,21 @@ func (e DiffFileStatus) Valid() bool {
 	case DiffFileStatusRenamed:
 		return true
 	case DiffFileStatusUntracked:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for EditQueuedMessageCommandOperation.
+const (
+	EditQueuedMessageCommandOperationEditQueuedMessage EditQueuedMessageCommandOperation = "edit_queued_message"
+)
+
+// Valid indicates whether the value is a known member of the EditQueuedMessageCommandOperation enum.
+func (e EditQueuedMessageCommandOperation) Valid() bool {
+	switch e {
+	case EditQueuedMessageCommandOperationEditQueuedMessage:
 		return true
 	default:
 		return false
@@ -363,6 +477,21 @@ func (e NodeStatusFrameType) Valid() bool {
 	}
 }
 
+// Defines values for PatchSessionCommandOperation.
+const (
+	PatchSessionCommandOperationPatchSession PatchSessionCommandOperation = "patch_session"
+)
+
+// Valid indicates whether the value is a known member of the PatchSessionCommandOperation enum.
+func (e PatchSessionCommandOperation) Valid() bool {
+	switch e {
+	case PatchSessionCommandOperationPatchSession:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for PermissionModeKind.
 const (
 	PermissionModeKindAutomatic          PermissionModeKind = "automatic"
@@ -531,6 +660,51 @@ func (e QueuedMessageState) Valid() bool {
 	case QueuedMessageStateQueued:
 		return true
 	case QueuedMessageStateUncertain:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for RespondDialogCommandOperation.
+const (
+	RespondDialogCommandOperationRespondDialog RespondDialogCommandOperation = "respond_dialog"
+)
+
+// Valid indicates whether the value is a known member of the RespondDialogCommandOperation enum.
+func (e RespondDialogCommandOperation) Valid() bool {
+	switch e {
+	case RespondDialogCommandOperationRespondDialog:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for RestartSessionCommandOperation.
+const (
+	RestartSessionCommandOperationRestartSession RestartSessionCommandOperation = "restart_session"
+)
+
+// Valid indicates whether the value is a known member of the RestartSessionCommandOperation enum.
+func (e RestartSessionCommandOperation) Valid() bool {
+	switch e {
+	case RestartSessionCommandOperationRestartSession:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for ResumeQueueCommandOperation.
+const (
+	ResumeQueueCommandOperationResumeQueue ResumeQueueCommandOperation = "resume_queue"
+)
+
+// Valid indicates whether the value is a known member of the ResumeQueueCommandOperation enum.
+func (e ResumeQueueCommandOperation) Valid() bool {
+	switch e {
+	case ResumeQueueCommandOperationResumeQueue:
 		return true
 	default:
 		return false
@@ -786,6 +960,36 @@ func (e ShellSnapshotFrameType) Valid() bool {
 	}
 }
 
+// Defines values for SteerSessionCommandOperation.
+const (
+	SteerSessionCommandOperationSteerSession SteerSessionCommandOperation = "steer_session"
+)
+
+// Valid indicates whether the value is a known member of the SteerSessionCommandOperation enum.
+func (e SteerSessionCommandOperation) Valid() bool {
+	switch e {
+	case SteerSessionCommandOperationSteerSession:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for StopSessionCommandOperation.
+const (
+	StopSessionCommandOperationStopSession StopSessionCommandOperation = "stop_session"
+)
+
+// Valid indicates whether the value is a known member of the StopSessionCommandOperation enum.
+func (e StopSessionCommandOperation) Valid() bool {
+	switch e {
+	case StopSessionCommandOperationStopSession:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for StreamLifecycleEventPayloadKind.
 const (
 	StreamLifecycleEventPayloadKindStream StreamLifecycleEventPayloadKind = "stream"
@@ -837,6 +1041,21 @@ func (e StreamStatus) Valid() bool {
 	case StreamStatusInterrupted:
 		return true
 	case StreamStatusRunning:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for SubmitInputCommandOperation.
+const (
+	SubmitInputCommandOperationSubmitInput SubmitInputCommandOperation = "submit_input"
+)
+
+// Valid indicates whether the value is a known member of the SubmitInputCommandOperation enum.
+func (e SubmitInputCommandOperation) Valid() bool {
+	switch e {
+	case SubmitInputCommandOperationSubmitInput:
 		return true
 	default:
 		return false
@@ -1041,6 +1260,16 @@ type ArchivePolicy struct {
 	Revision int64 `json:"revision"`
 }
 
+// AttachProjectCommand defines model for AttachProjectCommand.
+type AttachProjectCommand struct {
+	Body      AttachProjectRequest          `json:"body"`
+	Operation AttachProjectCommandOperation `json:"operation"`
+	SessionId string                        `json:"sessionId"`
+}
+
+// AttachProjectCommandOperation defines model for AttachProjectCommand.Operation.
+type AttachProjectCommandOperation string
+
 // AttachProjectRequest defines model for AttachProjectRequest.
 type AttachProjectRequest struct {
 	Path string `json:"path"`
@@ -1071,6 +1300,44 @@ type Capabilities struct {
 	SupportsThinking     bool                          `json:"supportsThinking"`
 }
 
+// CommandIntakeReceipt defines model for CommandIntakeReceipt.
+type CommandIntakeReceipt struct {
+	CommandId         openapi_types.UUID `json:"commandId"`
+	DeliveryAttemptId *string            `json:"deliveryAttemptId,omitempty"`
+	DeliveryState     *DeliveryState     `json:"deliveryState,omitempty"`
+	NodeEpoch         string             `json:"nodeEpoch"`
+	NodeId            string             `json:"nodeId"`
+	Operation         string             `json:"operation"`
+
+	// Reason Stable code. It does not include request data.
+	Reason   *string `json:"reason,omitempty"`
+	Replayed bool    `json:"replayed"`
+
+	// ResultId ID of the resulting session, queue entry or attachment, when applicable.
+	ResultId      *string                   `json:"resultId,omitempty"`
+	Seq           *int64                    `json:"seq,omitempty"`
+	SessionId     *string                   `json:"sessionId,omitempty"`
+	State         CommandIntakeReceiptState `json:"state"`
+	TargetDeleted *bool                     `json:"targetDeleted,omitempty"`
+}
+
+// CommandIntakeReceiptState defines model for CommandIntakeReceipt.State.
+type CommandIntakeReceiptState string
+
+// CommandRequest A typed mutation. Resolve target and guard values only at its owning node.
+type CommandRequest struct {
+	union json.RawMessage
+}
+
+// CreateSessionCommand defines model for CreateSessionCommand.
+type CreateSessionCommand struct {
+	Body      CreateSessionRequest          `json:"body"`
+	Operation CreateSessionCommandOperation `json:"operation"`
+}
+
+// CreateSessionCommandOperation defines model for CreateSessionCommand.Operation.
+type CreateSessionCommandOperation string
+
 // CreateSessionRequest defines model for CreateSessionRequest.
 type CreateSessionRequest struct {
 	Harness        string   `json:"harness"`
@@ -1093,6 +1360,26 @@ type CreationReceipt struct {
 	SessionId string `json:"sessionId"`
 }
 
+// DeleteQueuedMessageCommand defines model for DeleteQueuedMessageCommand.
+type DeleteQueuedMessageCommand struct {
+	// Body Exact pending queued message reference to atomically promote into the active turn.
+	Body      SteerQueuedMessageRef               `json:"body"`
+	Operation DeleteQueuedMessageCommandOperation `json:"operation"`
+	SessionId string                              `json:"sessionId"`
+}
+
+// DeleteQueuedMessageCommandOperation defines model for DeleteQueuedMessageCommand.Operation.
+type DeleteQueuedMessageCommandOperation string
+
+// DeleteSessionCommand defines model for DeleteSessionCommand.
+type DeleteSessionCommand struct {
+	Operation DeleteSessionCommandOperation `json:"operation"`
+	SessionId string                        `json:"sessionId"`
+}
+
+// DeleteSessionCommandOperation defines model for DeleteSessionCommand.Operation.
+type DeleteSessionCommandOperation string
+
 // DeleteSessionResponse defines model for DeleteSessionResponse.
 type DeleteSessionResponse struct {
 	Deleted   bool   `json:"deleted"`
@@ -1105,6 +1392,21 @@ type DeliveryEvidence string
 
 // DeliveryState defines model for DeliveryState.
 type DeliveryState string
+
+// DetachCommandProject defines model for DetachCommandProject.
+type DetachCommandProject struct {
+	BindingId string `json:"bindingId"`
+}
+
+// DetachProjectCommand defines model for DetachProjectCommand.
+type DetachProjectCommand struct {
+	Body      DetachCommandProject          `json:"body"`
+	Operation DetachProjectCommandOperation `json:"operation"`
+	SessionId string                        `json:"sessionId"`
+}
+
+// DetachProjectCommandOperation defines model for DetachProjectCommand.Operation.
+type DetachProjectCommandOperation string
 
 // DetachProjectResponse defines model for DetachProjectResponse.
 type DetachProjectResponse struct {
@@ -1178,6 +1480,23 @@ type DiffFile struct {
 
 // DiffFileStatus defines model for DiffFileStatus.
 type DiffFileStatus string
+
+// EditCommandQueuedMessage defines model for EditCommandQueuedMessage.
+type EditCommandQueuedMessage struct {
+	Id      string `json:"id"`
+	Text    string `json:"text"`
+	Version int64  `json:"version"`
+}
+
+// EditQueuedMessageCommand defines model for EditQueuedMessageCommand.
+type EditQueuedMessageCommand struct {
+	Body      EditCommandQueuedMessage          `json:"body"`
+	Operation EditQueuedMessageCommandOperation `json:"operation"`
+	SessionId string                            `json:"sessionId"`
+}
+
+// EditQueuedMessageCommandOperation defines model for EditQueuedMessageCommand.Operation.
+type EditQueuedMessageCommandOperation string
 
 // ErrorCode defines model for ErrorCode.
 type ErrorCode string
@@ -1305,6 +1624,9 @@ type NodeInfo struct {
 	Role         NodeRole       `json:"role"`
 	State        NodeState      `json:"state"`
 
+	// SupportsCommandIntake The owner and this HTTP entry point support addressed command intake. Omission or false means callers must not send the new operation through this node.
+	SupportsCommandIntake *bool `json:"supportsCommandIntake,omitempty"`
+
 	// SupportsFirstSendRecovery Explicit confirmation from the owning node that it supports all first-send recovery operations (known projects listing, creation and direct-input receipt lookups, and idempotent attachment upload/lookup by client UUID). Omission or false indicates an older node that does not guarantee these operations.
 	SupportsFirstSendRecovery *bool `json:"supportsFirstSendRecovery,omitempty"`
 
@@ -1331,6 +1653,22 @@ type NodeStatusFrame struct {
 
 // NodeStatusFrameType defines model for NodeStatusFrame.Type.
 type NodeStatusFrameType string
+
+// PatchSessionCommand defines model for PatchSessionCommand.
+type PatchSessionCommand struct {
+	// Body Metadata and archive patch payload.
+	// `guardedArchive` must be sent alone: it is mutually exclusive with `archived` and all metadata fields (`title`, `modelId`, `thinkingLevel`, `permissionMode`).
+	// Legacy `archived` remains for older clients and is still validated on write: `archived: true` is rejected with `409 Conflict` whenever the session is blocked or requires warning confirmation (`requiresConfirmation: true`, because legacy `archived` cannot confirm warnings), while `archived: false` remains available for restoring.
+	// Confirming an archive hide that carries a warning (`requiresConfirmation: true`) requires `guardedArchive` with `action: hide`, `expectedRevision`, and `confirm: true`.
+	// Stale `guardedArchive.expectedRevision`, live/blocking state, or missing required `guardedArchive.confirm` returns `409 Conflict`.
+	// Clients issuing `guardedArchive` must verify that the `200` response includes `Session.archiveRevision` and the expected archive state before treating the command as succeeded, and must not automatically retry unconditionally with `archived`.
+	Body      PatchSessionRequest          `json:"body"`
+	Operation PatchSessionCommandOperation `json:"operation"`
+	SessionId string                       `json:"sessionId"`
+}
+
+// PatchSessionCommandOperation defines model for PatchSessionCommand.Operation.
+type PatchSessionCommandOperation string
 
 // PatchSessionRequest Metadata and archive patch payload.
 // `guardedArchive` must be sent alone: it is mutually exclusive with `archived` and all metadata fields (`title`, `modelId`, `thinkingLevel`, `permissionMode`).
@@ -1469,6 +1807,23 @@ type QueuedMessage struct {
 // QueuedMessageState Automatic dispatch skips blocked items with unverified attachments and oversized items exceeding the request size limit. An oversized item can rejoin the queue after its text is edited to fit.
 type QueuedMessageState string
 
+// RespondCommandDialog defines model for RespondCommandDialog.
+type RespondCommandDialog struct {
+	// AnswerJson Exact JSON of the answer object.
+	AnswerJson string `json:"answerJson"`
+	RequestId  string `json:"requestId"`
+}
+
+// RespondDialogCommand defines model for RespondDialogCommand.
+type RespondDialogCommand struct {
+	Body      RespondCommandDialog          `json:"body"`
+	Operation RespondDialogCommandOperation `json:"operation"`
+	SessionId string                        `json:"sessionId"`
+}
+
+// RespondDialogCommandOperation defines model for RespondDialogCommand.Operation.
+type RespondDialogCommandOperation string
+
 // RespondDialogRequest Dialog answer payload. Provide either `answer` (a JSON object) or `answerJson` (a string containing a single JSON object preserving exact numeric tokens); the two fields are mutually exclusive.
 type RespondDialogRequest struct {
 	Answer *json.RawMessage `json:"answer,omitempty"`
@@ -1486,6 +1841,26 @@ type RespondDialogResponse struct {
 	RequestId         string         `json:"requestId"`
 	State             DialogState    `json:"state"`
 }
+
+// RestartSessionCommand defines model for RestartSessionCommand.
+type RestartSessionCommand struct {
+	Operation RestartSessionCommandOperation `json:"operation"`
+	SessionId string                         `json:"sessionId"`
+}
+
+// RestartSessionCommandOperation defines model for RestartSessionCommand.Operation.
+type RestartSessionCommandOperation string
+
+// ResumeQueueCommand defines model for ResumeQueueCommand.
+type ResumeQueueCommand struct {
+	// Body Session subscription cursor required to conditionally unpause the session input queue.
+	Body      ResumeQueueGuardedRequest   `json:"body"`
+	Operation ResumeQueueCommandOperation `json:"operation"`
+	SessionId string                      `json:"sessionId"`
+}
+
+// ResumeQueueCommandOperation defines model for ResumeQueueCommand.Operation.
+type ResumeQueueCommandOperation string
 
 // ResumeQueueGuardedRequest Session subscription cursor required to conditionally unpause the session input queue.
 type ResumeQueueGuardedRequest struct {
@@ -1727,6 +2102,19 @@ type SteerQueuedMessageRef struct {
 	Version int64  `json:"version"`
 }
 
+// SteerSessionCommand defines model for SteerSessionCommand.
+type SteerSessionCommand struct {
+	// Body Turn-guarded steer payload. `expectedTurnId` is required and non-empty.
+	// Provide either non-whitespace `text` and/or `attachments` OR `queuedMessage` (mutually exclusive).
+	// Contradictory `mode` values (anything other than omitted or `steer`) are rejected with `400 Bad Request`.
+	Body      SteerSessionRequest          `json:"body"`
+	Operation SteerSessionCommandOperation `json:"operation"`
+	SessionId string                       `json:"sessionId"`
+}
+
+// SteerSessionCommandOperation defines model for SteerSessionCommand.Operation.
+type SteerSessionCommandOperation string
+
 // SteerSessionRequest Turn-guarded steer payload. `expectedTurnId` is required and non-empty.
 // Provide either non-whitespace `text` and/or `attachments` OR `queuedMessage` (mutually exclusive).
 // Contradictory `mode` values (anything other than omitted or `steer`) are rejected with `400 Bad Request`.
@@ -1738,6 +2126,15 @@ type SteerSessionRequest struct {
 	QueuedMessage *SteerQueuedMessageRef `json:"queuedMessage,omitempty"`
 	Text          *string                `json:"text,omitempty"`
 }
+
+// StopSessionCommand defines model for StopSessionCommand.
+type StopSessionCommand struct {
+	Operation StopSessionCommandOperation `json:"operation"`
+	SessionId string                      `json:"sessionId"`
+}
+
+// StopSessionCommandOperation defines model for StopSessionCommand.Operation.
+type StopSessionCommandOperation string
 
 // Stream defines model for Stream.
 type Stream struct {
@@ -1783,6 +2180,18 @@ type StreamRole string
 
 // StreamStatus defines model for StreamStatus.
 type StreamStatus string
+
+// SubmitInputCommand defines model for SubmitInputCommand.
+type SubmitInputCommand struct {
+	// Body Legacy input submission payload for `send`, `queue`, or unguarded `steer`.
+	// Must not contain `expectedTurnId` or `queuedMessage` (rejected with `400 Bad Request`); use `SteerSessionRequest` on `/steer` for turn-guarded steer or atomic queued-message promotion.
+	Body      SubmitInputRequest          `json:"body"`
+	Operation SubmitInputCommandOperation `json:"operation"`
+	SessionId string                      `json:"sessionId"`
+}
+
+// SubmitInputCommandOperation defines model for SubmitInputCommand.Operation.
+type SubmitInputCommandOperation string
 
 // SubmitInputRequest Legacy input submission payload for `send`, `queue`, or unguarded `steer`.
 // Must not contain `expectedTurnId` or `queuedMessage` (rejected with `400 Bad Request`); use `SteerSessionRequest` on `/steer` for turn-guarded steer or atomic queued-message promotion.
@@ -1956,6 +2365,12 @@ type CommandId = string
 // IdempotencyKey defines model for IdempotencyKey.
 type IdempotencyKey = string
 
+// IntakeCommandId defines model for IntakeCommandId.
+type IntakeCommandId = openapi_types.UUID
+
+// IntakeNodeEpoch defines model for IntakeNodeEpoch.
+type IntakeNodeEpoch = string
+
 // MessageId defines model for MessageId.
 type MessageId = string
 
@@ -1977,8 +2392,14 @@ type BadRequest = ErrorResponse
 // Conflict defines model for Conflict.
 type Conflict = ErrorResponse
 
+// Error defines model for Error.
+type Error = ErrorResponse
+
 // Forbidden defines model for Forbidden.
 type Forbidden = ErrorResponse
+
+// IntakeReceipt defines model for IntakeReceipt.
+type IntakeReceipt = CommandIntakeReceipt
 
 // NodeOffline defines model for NodeOffline.
 type NodeOffline = ErrorResponse
@@ -1994,6 +2415,11 @@ type PeerOutcomeUncertain = ErrorResponse
 
 // Unauthorized defines model for Unauthorized.
 type Unauthorized = ErrorResponse
+
+// AcceptCommandUploadMultipartBody defines body for AcceptCommandUpload for multipart/form-data ContentType.
+type AcceptCommandUploadMultipartBody struct {
+	File openapi_types.File `json:"file"`
+}
 
 // CreateSessionParams defines parameters for CreateSession.
 type CreateSessionParams struct {
@@ -2053,6 +2479,12 @@ type PutSessionUploadMultipartBody struct {
 	File openapi_types.File `json:"file"`
 }
 
+// AcceptCommandJSONRequestBody defines body for AcceptCommand for application/json ContentType.
+type AcceptCommandJSONRequestBody = CommandRequest
+
+// AcceptCommandUploadMultipartRequestBody defines body for AcceptCommandUpload for multipart/form-data ContentType.
+type AcceptCommandUploadMultipartRequestBody AcceptCommandUploadMultipartBody
+
 // CreateSessionJSONRequestBody defines body for CreateSession for application/json ContentType.
 type CreateSessionJSONRequestBody = CreateSessionRequest
 
@@ -2085,6 +2517,503 @@ type UploadSessionFileMultipartRequestBody UploadSessionFileMultipartBody
 
 // PutSessionUploadMultipartRequestBody defines body for PutSessionUpload for multipart/form-data ContentType.
 type PutSessionUploadMultipartRequestBody PutSessionUploadMultipartBody
+
+// AsCreateSessionCommand returns the union data inside the CommandRequest as a CreateSessionCommand
+func (t CommandRequest) AsCreateSessionCommand() (CreateSessionCommand, error) {
+	var body CreateSessionCommand
+	err := runtime.JSONUnmarshal(t.union, &body)
+	return body, err
+}
+
+// FromCreateSessionCommand overwrites any union data inside the CommandRequest as the provided CreateSessionCommand
+func (t *CommandRequest) FromCreateSessionCommand(v CreateSessionCommand) error {
+	b, err := runtime.JSONMarshal(v)
+	if err != nil {
+		return err
+	}
+	b, err = runtime.JSONMerge(b, []byte(`{"operation":"create_session"}`))
+	t.union = b
+	return err
+}
+
+// MergeCreateSessionCommand performs a merge with any union data inside the CommandRequest, using the provided CreateSessionCommand
+func (t *CommandRequest) MergeCreateSessionCommand(v CreateSessionCommand) error {
+	b, err := runtime.JSONMarshal(v)
+	if err != nil {
+		return err
+	}
+	b, err = runtime.JSONMerge(b, []byte(`{"operation":"create_session"}`))
+	if err != nil {
+		return err
+	}
+
+	merged, err := runtime.JSONMerge(t.union, b)
+	t.union = merged
+	return err
+}
+
+// AsPatchSessionCommand returns the union data inside the CommandRequest as a PatchSessionCommand
+func (t CommandRequest) AsPatchSessionCommand() (PatchSessionCommand, error) {
+	var body PatchSessionCommand
+	err := runtime.JSONUnmarshal(t.union, &body)
+	return body, err
+}
+
+// FromPatchSessionCommand overwrites any union data inside the CommandRequest as the provided PatchSessionCommand
+func (t *CommandRequest) FromPatchSessionCommand(v PatchSessionCommand) error {
+	b, err := runtime.JSONMarshal(v)
+	if err != nil {
+		return err
+	}
+	b, err = runtime.JSONMerge(b, []byte(`{"operation":"patch_session"}`))
+	t.union = b
+	return err
+}
+
+// MergePatchSessionCommand performs a merge with any union data inside the CommandRequest, using the provided PatchSessionCommand
+func (t *CommandRequest) MergePatchSessionCommand(v PatchSessionCommand) error {
+	b, err := runtime.JSONMarshal(v)
+	if err != nil {
+		return err
+	}
+	b, err = runtime.JSONMerge(b, []byte(`{"operation":"patch_session"}`))
+	if err != nil {
+		return err
+	}
+
+	merged, err := runtime.JSONMerge(t.union, b)
+	t.union = merged
+	return err
+}
+
+// AsDeleteSessionCommand returns the union data inside the CommandRequest as a DeleteSessionCommand
+func (t CommandRequest) AsDeleteSessionCommand() (DeleteSessionCommand, error) {
+	var body DeleteSessionCommand
+	err := runtime.JSONUnmarshal(t.union, &body)
+	return body, err
+}
+
+// FromDeleteSessionCommand overwrites any union data inside the CommandRequest as the provided DeleteSessionCommand
+func (t *CommandRequest) FromDeleteSessionCommand(v DeleteSessionCommand) error {
+	b, err := runtime.JSONMarshal(v)
+	if err != nil {
+		return err
+	}
+	b, err = runtime.JSONMerge(b, []byte(`{"operation":"delete_session"}`))
+	t.union = b
+	return err
+}
+
+// MergeDeleteSessionCommand performs a merge with any union data inside the CommandRequest, using the provided DeleteSessionCommand
+func (t *CommandRequest) MergeDeleteSessionCommand(v DeleteSessionCommand) error {
+	b, err := runtime.JSONMarshal(v)
+	if err != nil {
+		return err
+	}
+	b, err = runtime.JSONMerge(b, []byte(`{"operation":"delete_session"}`))
+	if err != nil {
+		return err
+	}
+
+	merged, err := runtime.JSONMerge(t.union, b)
+	t.union = merged
+	return err
+}
+
+// AsSubmitInputCommand returns the union data inside the CommandRequest as a SubmitInputCommand
+func (t CommandRequest) AsSubmitInputCommand() (SubmitInputCommand, error) {
+	var body SubmitInputCommand
+	err := runtime.JSONUnmarshal(t.union, &body)
+	return body, err
+}
+
+// FromSubmitInputCommand overwrites any union data inside the CommandRequest as the provided SubmitInputCommand
+func (t *CommandRequest) FromSubmitInputCommand(v SubmitInputCommand) error {
+	b, err := runtime.JSONMarshal(v)
+	if err != nil {
+		return err
+	}
+	b, err = runtime.JSONMerge(b, []byte(`{"operation":"submit_input"}`))
+	t.union = b
+	return err
+}
+
+// MergeSubmitInputCommand performs a merge with any union data inside the CommandRequest, using the provided SubmitInputCommand
+func (t *CommandRequest) MergeSubmitInputCommand(v SubmitInputCommand) error {
+	b, err := runtime.JSONMarshal(v)
+	if err != nil {
+		return err
+	}
+	b, err = runtime.JSONMerge(b, []byte(`{"operation":"submit_input"}`))
+	if err != nil {
+		return err
+	}
+
+	merged, err := runtime.JSONMerge(t.union, b)
+	t.union = merged
+	return err
+}
+
+// AsSteerSessionCommand returns the union data inside the CommandRequest as a SteerSessionCommand
+func (t CommandRequest) AsSteerSessionCommand() (SteerSessionCommand, error) {
+	var body SteerSessionCommand
+	err := runtime.JSONUnmarshal(t.union, &body)
+	return body, err
+}
+
+// FromSteerSessionCommand overwrites any union data inside the CommandRequest as the provided SteerSessionCommand
+func (t *CommandRequest) FromSteerSessionCommand(v SteerSessionCommand) error {
+	b, err := runtime.JSONMarshal(v)
+	if err != nil {
+		return err
+	}
+	b, err = runtime.JSONMerge(b, []byte(`{"operation":"steer_session"}`))
+	t.union = b
+	return err
+}
+
+// MergeSteerSessionCommand performs a merge with any union data inside the CommandRequest, using the provided SteerSessionCommand
+func (t *CommandRequest) MergeSteerSessionCommand(v SteerSessionCommand) error {
+	b, err := runtime.JSONMarshal(v)
+	if err != nil {
+		return err
+	}
+	b, err = runtime.JSONMerge(b, []byte(`{"operation":"steer_session"}`))
+	if err != nil {
+		return err
+	}
+
+	merged, err := runtime.JSONMerge(t.union, b)
+	t.union = merged
+	return err
+}
+
+// AsEditQueuedMessageCommand returns the union data inside the CommandRequest as a EditQueuedMessageCommand
+func (t CommandRequest) AsEditQueuedMessageCommand() (EditQueuedMessageCommand, error) {
+	var body EditQueuedMessageCommand
+	err := runtime.JSONUnmarshal(t.union, &body)
+	return body, err
+}
+
+// FromEditQueuedMessageCommand overwrites any union data inside the CommandRequest as the provided EditQueuedMessageCommand
+func (t *CommandRequest) FromEditQueuedMessageCommand(v EditQueuedMessageCommand) error {
+	b, err := runtime.JSONMarshal(v)
+	if err != nil {
+		return err
+	}
+	b, err = runtime.JSONMerge(b, []byte(`{"operation":"edit_queued_message"}`))
+	t.union = b
+	return err
+}
+
+// MergeEditQueuedMessageCommand performs a merge with any union data inside the CommandRequest, using the provided EditQueuedMessageCommand
+func (t *CommandRequest) MergeEditQueuedMessageCommand(v EditQueuedMessageCommand) error {
+	b, err := runtime.JSONMarshal(v)
+	if err != nil {
+		return err
+	}
+	b, err = runtime.JSONMerge(b, []byte(`{"operation":"edit_queued_message"}`))
+	if err != nil {
+		return err
+	}
+
+	merged, err := runtime.JSONMerge(t.union, b)
+	t.union = merged
+	return err
+}
+
+// AsDeleteQueuedMessageCommand returns the union data inside the CommandRequest as a DeleteQueuedMessageCommand
+func (t CommandRequest) AsDeleteQueuedMessageCommand() (DeleteQueuedMessageCommand, error) {
+	var body DeleteQueuedMessageCommand
+	err := runtime.JSONUnmarshal(t.union, &body)
+	return body, err
+}
+
+// FromDeleteQueuedMessageCommand overwrites any union data inside the CommandRequest as the provided DeleteQueuedMessageCommand
+func (t *CommandRequest) FromDeleteQueuedMessageCommand(v DeleteQueuedMessageCommand) error {
+	b, err := runtime.JSONMarshal(v)
+	if err != nil {
+		return err
+	}
+	b, err = runtime.JSONMerge(b, []byte(`{"operation":"delete_queued_message"}`))
+	t.union = b
+	return err
+}
+
+// MergeDeleteQueuedMessageCommand performs a merge with any union data inside the CommandRequest, using the provided DeleteQueuedMessageCommand
+func (t *CommandRequest) MergeDeleteQueuedMessageCommand(v DeleteQueuedMessageCommand) error {
+	b, err := runtime.JSONMarshal(v)
+	if err != nil {
+		return err
+	}
+	b, err = runtime.JSONMerge(b, []byte(`{"operation":"delete_queued_message"}`))
+	if err != nil {
+		return err
+	}
+
+	merged, err := runtime.JSONMerge(t.union, b)
+	t.union = merged
+	return err
+}
+
+// AsResumeQueueCommand returns the union data inside the CommandRequest as a ResumeQueueCommand
+func (t CommandRequest) AsResumeQueueCommand() (ResumeQueueCommand, error) {
+	var body ResumeQueueCommand
+	err := runtime.JSONUnmarshal(t.union, &body)
+	return body, err
+}
+
+// FromResumeQueueCommand overwrites any union data inside the CommandRequest as the provided ResumeQueueCommand
+func (t *CommandRequest) FromResumeQueueCommand(v ResumeQueueCommand) error {
+	b, err := runtime.JSONMarshal(v)
+	if err != nil {
+		return err
+	}
+	b, err = runtime.JSONMerge(b, []byte(`{"operation":"resume_queue"}`))
+	t.union = b
+	return err
+}
+
+// MergeResumeQueueCommand performs a merge with any union data inside the CommandRequest, using the provided ResumeQueueCommand
+func (t *CommandRequest) MergeResumeQueueCommand(v ResumeQueueCommand) error {
+	b, err := runtime.JSONMarshal(v)
+	if err != nil {
+		return err
+	}
+	b, err = runtime.JSONMerge(b, []byte(`{"operation":"resume_queue"}`))
+	if err != nil {
+		return err
+	}
+
+	merged, err := runtime.JSONMerge(t.union, b)
+	t.union = merged
+	return err
+}
+
+// AsStopSessionCommand returns the union data inside the CommandRequest as a StopSessionCommand
+func (t CommandRequest) AsStopSessionCommand() (StopSessionCommand, error) {
+	var body StopSessionCommand
+	err := runtime.JSONUnmarshal(t.union, &body)
+	return body, err
+}
+
+// FromStopSessionCommand overwrites any union data inside the CommandRequest as the provided StopSessionCommand
+func (t *CommandRequest) FromStopSessionCommand(v StopSessionCommand) error {
+	b, err := runtime.JSONMarshal(v)
+	if err != nil {
+		return err
+	}
+	b, err = runtime.JSONMerge(b, []byte(`{"operation":"stop_session"}`))
+	t.union = b
+	return err
+}
+
+// MergeStopSessionCommand performs a merge with any union data inside the CommandRequest, using the provided StopSessionCommand
+func (t *CommandRequest) MergeStopSessionCommand(v StopSessionCommand) error {
+	b, err := runtime.JSONMarshal(v)
+	if err != nil {
+		return err
+	}
+	b, err = runtime.JSONMerge(b, []byte(`{"operation":"stop_session"}`))
+	if err != nil {
+		return err
+	}
+
+	merged, err := runtime.JSONMerge(t.union, b)
+	t.union = merged
+	return err
+}
+
+// AsRestartSessionCommand returns the union data inside the CommandRequest as a RestartSessionCommand
+func (t CommandRequest) AsRestartSessionCommand() (RestartSessionCommand, error) {
+	var body RestartSessionCommand
+	err := runtime.JSONUnmarshal(t.union, &body)
+	return body, err
+}
+
+// FromRestartSessionCommand overwrites any union data inside the CommandRequest as the provided RestartSessionCommand
+func (t *CommandRequest) FromRestartSessionCommand(v RestartSessionCommand) error {
+	b, err := runtime.JSONMarshal(v)
+	if err != nil {
+		return err
+	}
+	b, err = runtime.JSONMerge(b, []byte(`{"operation":"restart_session"}`))
+	t.union = b
+	return err
+}
+
+// MergeRestartSessionCommand performs a merge with any union data inside the CommandRequest, using the provided RestartSessionCommand
+func (t *CommandRequest) MergeRestartSessionCommand(v RestartSessionCommand) error {
+	b, err := runtime.JSONMarshal(v)
+	if err != nil {
+		return err
+	}
+	b, err = runtime.JSONMerge(b, []byte(`{"operation":"restart_session"}`))
+	if err != nil {
+		return err
+	}
+
+	merged, err := runtime.JSONMerge(t.union, b)
+	t.union = merged
+	return err
+}
+
+// AsRespondDialogCommand returns the union data inside the CommandRequest as a RespondDialogCommand
+func (t CommandRequest) AsRespondDialogCommand() (RespondDialogCommand, error) {
+	var body RespondDialogCommand
+	err := runtime.JSONUnmarshal(t.union, &body)
+	return body, err
+}
+
+// FromRespondDialogCommand overwrites any union data inside the CommandRequest as the provided RespondDialogCommand
+func (t *CommandRequest) FromRespondDialogCommand(v RespondDialogCommand) error {
+	b, err := runtime.JSONMarshal(v)
+	if err != nil {
+		return err
+	}
+	b, err = runtime.JSONMerge(b, []byte(`{"operation":"respond_dialog"}`))
+	t.union = b
+	return err
+}
+
+// MergeRespondDialogCommand performs a merge with any union data inside the CommandRequest, using the provided RespondDialogCommand
+func (t *CommandRequest) MergeRespondDialogCommand(v RespondDialogCommand) error {
+	b, err := runtime.JSONMarshal(v)
+	if err != nil {
+		return err
+	}
+	b, err = runtime.JSONMerge(b, []byte(`{"operation":"respond_dialog"}`))
+	if err != nil {
+		return err
+	}
+
+	merged, err := runtime.JSONMerge(t.union, b)
+	t.union = merged
+	return err
+}
+
+// AsAttachProjectCommand returns the union data inside the CommandRequest as a AttachProjectCommand
+func (t CommandRequest) AsAttachProjectCommand() (AttachProjectCommand, error) {
+	var body AttachProjectCommand
+	err := runtime.JSONUnmarshal(t.union, &body)
+	return body, err
+}
+
+// FromAttachProjectCommand overwrites any union data inside the CommandRequest as the provided AttachProjectCommand
+func (t *CommandRequest) FromAttachProjectCommand(v AttachProjectCommand) error {
+	b, err := runtime.JSONMarshal(v)
+	if err != nil {
+		return err
+	}
+	b, err = runtime.JSONMerge(b, []byte(`{"operation":"attach_project"}`))
+	t.union = b
+	return err
+}
+
+// MergeAttachProjectCommand performs a merge with any union data inside the CommandRequest, using the provided AttachProjectCommand
+func (t *CommandRequest) MergeAttachProjectCommand(v AttachProjectCommand) error {
+	b, err := runtime.JSONMarshal(v)
+	if err != nil {
+		return err
+	}
+	b, err = runtime.JSONMerge(b, []byte(`{"operation":"attach_project"}`))
+	if err != nil {
+		return err
+	}
+
+	merged, err := runtime.JSONMerge(t.union, b)
+	t.union = merged
+	return err
+}
+
+// AsDetachProjectCommand returns the union data inside the CommandRequest as a DetachProjectCommand
+func (t CommandRequest) AsDetachProjectCommand() (DetachProjectCommand, error) {
+	var body DetachProjectCommand
+	err := runtime.JSONUnmarshal(t.union, &body)
+	return body, err
+}
+
+// FromDetachProjectCommand overwrites any union data inside the CommandRequest as the provided DetachProjectCommand
+func (t *CommandRequest) FromDetachProjectCommand(v DetachProjectCommand) error {
+	b, err := runtime.JSONMarshal(v)
+	if err != nil {
+		return err
+	}
+	b, err = runtime.JSONMerge(b, []byte(`{"operation":"detach_project"}`))
+	t.union = b
+	return err
+}
+
+// MergeDetachProjectCommand performs a merge with any union data inside the CommandRequest, using the provided DetachProjectCommand
+func (t *CommandRequest) MergeDetachProjectCommand(v DetachProjectCommand) error {
+	b, err := runtime.JSONMarshal(v)
+	if err != nil {
+		return err
+	}
+	b, err = runtime.JSONMerge(b, []byte(`{"operation":"detach_project"}`))
+	if err != nil {
+		return err
+	}
+
+	merged, err := runtime.JSONMerge(t.union, b)
+	t.union = merged
+	return err
+}
+
+func (t CommandRequest) Discriminator() (string, error) {
+	var discriminator struct {
+		Discriminator string `json:"operation"`
+	}
+	err := runtime.JSONUnmarshal(t.union, &discriminator)
+	return discriminator.Discriminator, err
+}
+
+func (t CommandRequest) ValueByDiscriminator() (any, error) {
+	discriminator, err := t.Discriminator()
+	if err != nil {
+		return nil, err
+	}
+	switch discriminator {
+	case "attach_project":
+		return t.AsAttachProjectCommand()
+	case "create_session":
+		return t.AsCreateSessionCommand()
+	case "delete_queued_message":
+		return t.AsDeleteQueuedMessageCommand()
+	case "delete_session":
+		return t.AsDeleteSessionCommand()
+	case "detach_project":
+		return t.AsDetachProjectCommand()
+	case "edit_queued_message":
+		return t.AsEditQueuedMessageCommand()
+	case "patch_session":
+		return t.AsPatchSessionCommand()
+	case "respond_dialog":
+		return t.AsRespondDialogCommand()
+	case "restart_session":
+		return t.AsRestartSessionCommand()
+	case "resume_queue":
+		return t.AsResumeQueueCommand()
+	case "steer_session":
+		return t.AsSteerSessionCommand()
+	case "stop_session":
+		return t.AsStopSessionCommand()
+	case "submit_input":
+		return t.AsSubmitInputCommand()
+	default:
+		return nil, errors.New("unknown discriminator value: " + discriminator)
+	}
+}
+
+func (t CommandRequest) MarshalJSON() ([]byte, error) {
+	b, err := t.union.MarshalJSON()
+	return b, err
+}
+
+func (t *CommandRequest) UnmarshalJSON(b []byte) error {
+	err := t.union.UnmarshalJSON(b)
+	return err
+}
 
 // AsMessageEventPayload returns the union data inside the StreamEventPayload as a MessageEventPayload
 func (t StreamEventPayload) AsMessageEventPayload() (MessageEventPayload, error) {
@@ -2898,6 +3827,15 @@ type ServerInterface interface {
 	// ListNodes List local node and known peer nodes
 	// (GET /api/nodes)
 	ListNodes(w http.ResponseWriter, r *http.Request)
+	// GetCommandReceipt Get the durable receipt and current outcome by command address
+	// (GET /api/nodes/{nodeId}/commands/{nodeEpoch}/{commandId})
+	GetCommandReceipt(w http.ResponseWriter, r *http.Request, nodeId NodeId, nodeEpoch IntakeNodeEpoch, commandId IntakeCommandId)
+	// AcceptCommand Accept one addressed command at its owning node
+	// (POST /api/nodes/{nodeId}/commands/{nodeEpoch}/{commandId})
+	AcceptCommand(w http.ResponseWriter, r *http.Request, nodeId NodeId, nodeEpoch IntakeNodeEpoch, commandId IntakeCommandId)
+	// AcceptCommandUpload Accept a binary attachment under the same command address
+	// (PUT /api/nodes/{nodeId}/commands/{nodeEpoch}/{commandId}/uploads/{id}/{attachmentId})
+	AcceptCommandUpload(w http.ResponseWriter, r *http.Request, nodeId NodeId, nodeEpoch IntakeNodeEpoch, commandId IntakeCommandId, id SessionId, attachmentId AttachmentId)
 	// GetCreationReceipt Look up an accepted session creation receipt by commandId
 	// (GET /api/nodes/{nodeId}/creation-receipts/{commandId})
 	GetCreationReceipt(w http.ResponseWriter, r *http.Request, nodeId NodeId, commandId CommandId)
@@ -2981,6 +3919,24 @@ type Unimplemented struct{}
 // ListNodes List local node and known peer nodes
 // (GET /api/nodes)
 func (_ Unimplemented) ListNodes(w http.ResponseWriter, r *http.Request) {
+	w.WriteHeader(http.StatusNotImplemented)
+}
+
+// GetCommandReceipt Get the durable receipt and current outcome by command address
+// (GET /api/nodes/{nodeId}/commands/{nodeEpoch}/{commandId})
+func (_ Unimplemented) GetCommandReceipt(w http.ResponseWriter, r *http.Request, nodeId NodeId, nodeEpoch IntakeNodeEpoch, commandId IntakeCommandId) {
+	w.WriteHeader(http.StatusNotImplemented)
+}
+
+// AcceptCommand Accept one addressed command at its owning node
+// (POST /api/nodes/{nodeId}/commands/{nodeEpoch}/{commandId})
+func (_ Unimplemented) AcceptCommand(w http.ResponseWriter, r *http.Request, nodeId NodeId, nodeEpoch IntakeNodeEpoch, commandId IntakeCommandId) {
+	w.WriteHeader(http.StatusNotImplemented)
+}
+
+// AcceptCommandUpload Accept a binary attachment under the same command address
+// (PUT /api/nodes/{nodeId}/commands/{nodeEpoch}/{commandId}/uploads/{id}/{attachmentId})
+func (_ Unimplemented) AcceptCommandUpload(w http.ResponseWriter, r *http.Request, nodeId NodeId, nodeEpoch IntakeNodeEpoch, commandId IntakeCommandId, id SessionId, attachmentId AttachmentId) {
 	w.WriteHeader(http.StatusNotImplemented)
 }
 
@@ -3148,6 +4104,156 @@ func (siw *ServerInterfaceWrapper) ListNodes(w http.ResponseWriter, r *http.Requ
 
 	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		siw.Handler.ListNodes(w, r)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// GetCommandReceipt operation middleware
+func (siw *ServerInterfaceWrapper) GetCommandReceipt(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "nodeId" -------------
+	var nodeId NodeId
+
+	err = runtime.BindStyledParameterWithOptions("simple", "nodeId", chi.URLParam(r, "nodeId"), &nodeId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: r.URL.RawPath == ""})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "nodeId", Err: err})
+		return
+	}
+
+	// ------------- Path parameter "nodeEpoch" -------------
+	var nodeEpoch IntakeNodeEpoch
+
+	err = runtime.BindStyledParameterWithOptions("simple", "nodeEpoch", chi.URLParam(r, "nodeEpoch"), &nodeEpoch, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: r.URL.RawPath == ""})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "nodeEpoch", Err: err})
+		return
+	}
+
+	// ------------- Path parameter "commandId" -------------
+	var commandId IntakeCommandId
+
+	err = runtime.BindStyledParameterWithOptions("simple", "commandId", chi.URLParam(r, "commandId"), &commandId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "uuid", ValueIsUnescaped: r.URL.RawPath == ""})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "commandId", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.GetCommandReceipt(w, r, nodeId, nodeEpoch, commandId)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// AcceptCommand operation middleware
+func (siw *ServerInterfaceWrapper) AcceptCommand(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "nodeId" -------------
+	var nodeId NodeId
+
+	err = runtime.BindStyledParameterWithOptions("simple", "nodeId", chi.URLParam(r, "nodeId"), &nodeId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: r.URL.RawPath == ""})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "nodeId", Err: err})
+		return
+	}
+
+	// ------------- Path parameter "nodeEpoch" -------------
+	var nodeEpoch IntakeNodeEpoch
+
+	err = runtime.BindStyledParameterWithOptions("simple", "nodeEpoch", chi.URLParam(r, "nodeEpoch"), &nodeEpoch, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: r.URL.RawPath == ""})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "nodeEpoch", Err: err})
+		return
+	}
+
+	// ------------- Path parameter "commandId" -------------
+	var commandId IntakeCommandId
+
+	err = runtime.BindStyledParameterWithOptions("simple", "commandId", chi.URLParam(r, "commandId"), &commandId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "uuid", ValueIsUnescaped: r.URL.RawPath == ""})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "commandId", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.AcceptCommand(w, r, nodeId, nodeEpoch, commandId)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// AcceptCommandUpload operation middleware
+func (siw *ServerInterfaceWrapper) AcceptCommandUpload(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "nodeId" -------------
+	var nodeId NodeId
+
+	err = runtime.BindStyledParameterWithOptions("simple", "nodeId", chi.URLParam(r, "nodeId"), &nodeId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: r.URL.RawPath == ""})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "nodeId", Err: err})
+		return
+	}
+
+	// ------------- Path parameter "nodeEpoch" -------------
+	var nodeEpoch IntakeNodeEpoch
+
+	err = runtime.BindStyledParameterWithOptions("simple", "nodeEpoch", chi.URLParam(r, "nodeEpoch"), &nodeEpoch, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: r.URL.RawPath == ""})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "nodeEpoch", Err: err})
+		return
+	}
+
+	// ------------- Path parameter "commandId" -------------
+	var commandId IntakeCommandId
+
+	err = runtime.BindStyledParameterWithOptions("simple", "commandId", chi.URLParam(r, "commandId"), &commandId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "uuid", ValueIsUnescaped: r.URL.RawPath == ""})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "commandId", Err: err})
+		return
+	}
+
+	// ------------- Path parameter "id" -------------
+	var id SessionId
+
+	err = runtime.BindStyledParameterWithOptions("simple", "id", chi.URLParam(r, "id"), &id, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: r.URL.RawPath == ""})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "id", Err: err})
+		return
+	}
+
+	// ------------- Path parameter "attachmentId" -------------
+	var attachmentId AttachmentId
+
+	err = runtime.BindStyledParameterWithOptions("simple", "attachmentId", chi.URLParam(r, "attachmentId"), &attachmentId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: r.URL.RawPath == ""})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "attachmentId", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.AcceptCommandUpload(w, r, nodeId, nodeEpoch, commandId, id, attachmentId)
 	}))
 
 	for _, middleware := range siw.HandlerMiddlewares {
@@ -4408,6 +5514,15 @@ func HandlerWithOptions(si ServerInterface, options ChiServerOptions) http.Handl
 		r.Get(options.BaseURL+"/api/nodes", wrapper.ListNodes)
 	})
 	r.Group(func(r chi.Router) {
+		r.Get(options.BaseURL+"/api/nodes/{nodeId}/commands/{nodeEpoch}/{commandId}", wrapper.GetCommandReceipt)
+	})
+	r.Group(func(r chi.Router) {
+		r.Post(options.BaseURL+"/api/nodes/{nodeId}/commands/{nodeEpoch}/{commandId}", wrapper.AcceptCommand)
+	})
+	r.Group(func(r chi.Router) {
+		r.Put(options.BaseURL+"/api/nodes/{nodeId}/commands/{nodeEpoch}/{commandId}/uploads/{id}/{attachmentId}", wrapper.AcceptCommandUpload)
+	})
+	r.Group(func(r chi.Router) {
 		r.Get(options.BaseURL+"/api/nodes/{nodeId}/known-projects", wrapper.ListKnownProjects)
 	})
 	r.Group(func(r chi.Router) {
@@ -4490,7 +5605,11 @@ type BadRequestJSONResponse ErrorResponse
 
 type ConflictJSONResponse ErrorResponse
 
+type ErrorJSONResponse ErrorResponse
+
 type ForbiddenJSONResponse ErrorResponse
+
+type IntakeReceiptJSONResponse CommandIntakeReceipt
 
 type NodeOfflineJSONResponse ErrorResponse
 
@@ -4533,6 +5652,245 @@ func (response ListNodes401JSONResponse) VisitListNodesResponse(w http.ResponseW
 	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetCommandReceiptRequestObject struct {
+	NodeId    NodeId          `json:"nodeId"`
+	NodeEpoch IntakeNodeEpoch `json:"nodeEpoch"`
+	CommandId IntakeCommandId `json:"commandId"`
+}
+
+type GetCommandReceiptResponseObject interface {
+	VisitGetCommandReceiptResponse(w http.ResponseWriter) error
+}
+
+type GetCommandReceipt200JSONResponse struct{ IntakeReceiptJSONResponse }
+
+func (response GetCommandReceipt200JSONResponse) VisitGetCommandReceiptResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.IntakeReceiptJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetCommandReceipt404JSONResponse struct{ NotFoundJSONResponse }
+
+func (response GetCommandReceipt404JSONResponse) VisitGetCommandReceiptResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.NotFoundJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetCommandReceipt409JSONResponse struct{ ConflictJSONResponse }
+
+func (response GetCommandReceipt409JSONResponse) VisitGetCommandReceiptResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ConflictJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(409)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetCommandReceiptdefaultJSONResponse struct {
+	Body       ErrorResponse
+	StatusCode int
+}
+
+func (response GetCommandReceiptdefaultJSONResponse) VisitGetCommandReceiptResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(response.StatusCode)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type AcceptCommandRequestObject struct {
+	NodeId    NodeId          `json:"nodeId"`
+	NodeEpoch IntakeNodeEpoch `json:"nodeEpoch"`
+	CommandId IntakeCommandId `json:"commandId"`
+	Body      *AcceptCommandJSONRequestBody
+}
+
+type AcceptCommandResponseObject interface {
+	VisitAcceptCommandResponse(w http.ResponseWriter) error
+}
+
+type AcceptCommand200JSONResponse struct{ IntakeReceiptJSONResponse }
+
+func (response AcceptCommand200JSONResponse) VisitAcceptCommandResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.IntakeReceiptJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type AcceptCommand400JSONResponse struct{ BadRequestJSONResponse }
+
+func (response AcceptCommand400JSONResponse) VisitAcceptCommandResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.BadRequestJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(400)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type AcceptCommand404JSONResponse struct{ NotFoundJSONResponse }
+
+func (response AcceptCommand404JSONResponse) VisitAcceptCommandResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.NotFoundJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type AcceptCommand409JSONResponse struct{ ConflictJSONResponse }
+
+func (response AcceptCommand409JSONResponse) VisitAcceptCommandResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ConflictJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(409)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type AcceptCommanddefaultJSONResponse struct {
+	Body       ErrorResponse
+	StatusCode int
+}
+
+func (response AcceptCommanddefaultJSONResponse) VisitAcceptCommandResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(response.StatusCode)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type AcceptCommandUploadRequestObject struct {
+	NodeId       NodeId          `json:"nodeId"`
+	NodeEpoch    IntakeNodeEpoch `json:"nodeEpoch"`
+	CommandId    IntakeCommandId `json:"commandId"`
+	Id           SessionId       `json:"id"`
+	AttachmentId AttachmentId    `json:"attachmentId"`
+	Body         *multipart.Reader
+}
+
+type AcceptCommandUploadResponseObject interface {
+	VisitAcceptCommandUploadResponse(w http.ResponseWriter) error
+}
+
+type AcceptCommandUpload200JSONResponse struct{ IntakeReceiptJSONResponse }
+
+func (response AcceptCommandUpload200JSONResponse) VisitAcceptCommandUploadResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.IntakeReceiptJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type AcceptCommandUpload400JSONResponse struct{ BadRequestJSONResponse }
+
+func (response AcceptCommandUpload400JSONResponse) VisitAcceptCommandUploadResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.BadRequestJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(400)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type AcceptCommandUpload404JSONResponse struct{ NotFoundJSONResponse }
+
+func (response AcceptCommandUpload404JSONResponse) VisitAcceptCommandUploadResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.NotFoundJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type AcceptCommandUpload409JSONResponse struct{ ConflictJSONResponse }
+
+func (response AcceptCommandUpload409JSONResponse) VisitAcceptCommandUploadResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ConflictJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(409)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type AcceptCommandUploaddefaultJSONResponse struct {
+	Body       ErrorResponse
+	StatusCode int
+}
+
+func (response AcceptCommandUploaddefaultJSONResponse) VisitAcceptCommandUploadResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(response.StatusCode)
 	_, err := buf.WriteTo(w)
 	return err
 }
@@ -7223,6 +8581,15 @@ type StrictServerInterface interface {
 	// ListNodes List local node and known peer nodes
 	// (GET /api/nodes)
 	ListNodes(ctx context.Context, request ListNodesRequestObject) (ListNodesResponseObject, error)
+	// GetCommandReceipt Get the durable receipt and current outcome by command address
+	// (GET /api/nodes/{nodeId}/commands/{nodeEpoch}/{commandId})
+	GetCommandReceipt(ctx context.Context, request GetCommandReceiptRequestObject) (GetCommandReceiptResponseObject, error)
+	// AcceptCommand Accept one addressed command at its owning node
+	// (POST /api/nodes/{nodeId}/commands/{nodeEpoch}/{commandId})
+	AcceptCommand(ctx context.Context, request AcceptCommandRequestObject) (AcceptCommandResponseObject, error)
+	// AcceptCommandUpload Accept a binary attachment under the same command address
+	// (PUT /api/nodes/{nodeId}/commands/{nodeEpoch}/{commandId}/uploads/{id}/{attachmentId})
+	AcceptCommandUpload(ctx context.Context, request AcceptCommandUploadRequestObject) (AcceptCommandUploadResponseObject, error)
 	// GetCreationReceipt Look up an accepted session creation receipt by commandId
 	// (GET /api/nodes/{nodeId}/creation-receipts/{commandId})
 	GetCreationReceipt(ctx context.Context, request GetCreationReceiptRequestObject) (GetCreationReceiptResponseObject, error)
@@ -7359,6 +8726,106 @@ func (sh *strictHandler) ListNodes(w http.ResponseWriter, r *http.Request) {
 		sh.options.ResponseErrorHandlerFunc(w, r, err)
 	} else if validResponse, ok := response.(ListNodesResponseObject); ok {
 		if err := validResponse.VisitListNodesResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// GetCommandReceipt operation middleware
+func (sh *strictHandler) GetCommandReceipt(w http.ResponseWriter, r *http.Request, nodeId NodeId, nodeEpoch IntakeNodeEpoch, commandId IntakeCommandId) {
+	var request GetCommandReceiptRequestObject
+
+	request.NodeId = nodeId
+	request.NodeEpoch = nodeEpoch
+	request.CommandId = commandId
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.GetCommandReceipt(ctx, request.(GetCommandReceiptRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "GetCommandReceipt")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(GetCommandReceiptResponseObject); ok {
+		if err := validResponse.VisitGetCommandReceiptResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// AcceptCommand operation middleware
+func (sh *strictHandler) AcceptCommand(w http.ResponseWriter, r *http.Request, nodeId NodeId, nodeEpoch IntakeNodeEpoch, commandId IntakeCommandId) {
+	var request AcceptCommandRequestObject
+
+	request.NodeId = nodeId
+	request.NodeEpoch = nodeEpoch
+	request.CommandId = commandId
+
+	var body AcceptCommandJSONRequestBody
+	if err := runtime.BindJSONBody(r, &body); err != nil {
+		sh.options.RequestErrorHandlerFunc(w, r, fmt.Errorf("can't decode JSON body: %w", err))
+		return
+	}
+	request.Body = &body
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.AcceptCommand(ctx, request.(AcceptCommandRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "AcceptCommand")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(AcceptCommandResponseObject); ok {
+		if err := validResponse.VisitAcceptCommandResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// AcceptCommandUpload operation middleware
+func (sh *strictHandler) AcceptCommandUpload(w http.ResponseWriter, r *http.Request, nodeId NodeId, nodeEpoch IntakeNodeEpoch, commandId IntakeCommandId, id SessionId, attachmentId AttachmentId) {
+	var request AcceptCommandUploadRequestObject
+
+	request.NodeId = nodeId
+	request.NodeEpoch = nodeEpoch
+	request.CommandId = commandId
+	request.Id = id
+	request.AttachmentId = attachmentId
+
+	if reader, err := r.MultipartReader(); err != nil {
+		sh.options.RequestErrorHandlerFunc(w, r, fmt.Errorf("can't decode multipart body: %w", err))
+		return
+	} else {
+		request.Body = reader
+	}
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.AcceptCommandUpload(ctx, request.(AcceptCommandUploadRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "AcceptCommandUpload")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(AcceptCommandUploadResponseObject); ok {
+		if err := validResponse.VisitAcceptCommandUploadResponse(w); err != nil {
 			sh.options.ResponseErrorHandlerFunc(w, r, err)
 		}
 	} else if response != nil {

@@ -182,7 +182,7 @@ type getUploadReq struct {
 
 func isBinaryUploadRPC(header binaryHeader) bool {
 	return header.Type == FrameRPCRequest &&
-		(header.Method == MethodSaveUpload || header.Method == MethodPutUpload) &&
+		(header.Method == MethodSaveUpload || header.Method == MethodPutUpload || header.Method == methodAcceptCommandUpload) &&
 		header.Total == 0 && header.Offset == 0
 }
 

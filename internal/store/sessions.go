@@ -31,7 +31,7 @@ func (s *Store) CountActiveSessions(ctx context.Context) (int, error) {
 func (s *Store) CreateSession(ctx context.Context, cmd domain.CreateSessionCmd) (domain.CreateSessionResult, error) {
 	var res domain.CreateSessionResult
 
-	err := s.withWriterTx(ctx, func(q *db.Queries) error {
+	err := s.withIntakeTx(ctx, cmd.Intake, domain.IntakeCreate, func(q *db.Queries) error {
 		replay, err := lookupCreateReplayTx(ctx, q, cmd.CommandID, cmd.BodyHash)
 		if err != nil {
 			return err
@@ -121,7 +121,7 @@ func (s *Store) CreateSession(ctx context.Context, cmd domain.CreateSessionCmd) 
 			return err
 		}
 
-		if cmd.CommandID != "" {
+		if cmd.Intake == nil && cmd.CommandID != "" {
 			rawSess, err := json.Marshal(sess)
 			if err != nil {
 				return fmt.Errorf("marshal create session receipt: %w", err)
@@ -146,6 +146,8 @@ func (s *Store) CreateSession(ctx context.Context, cmd domain.CreateSessionCmd) 
 			Event:     &ev,
 		}
 		return nil
+	}, func() domain.IntakeResult {
+		return domain.IntakeResult{SessionID: res.Session.ID, ResultID: res.Session.ID, Seq: res.Event.Seq}
 	})
 	return res, err
 }
@@ -211,7 +213,7 @@ func (s *Store) PatchSession(ctx context.Context, cmd domain.PatchSessionCmd) (d
 		ev   domain.StreamEvent
 	)
 
-	err := s.withWriterTx(ctx, func(q *db.Queries) error {
+	err := s.withIntakeTx(ctx, cmd.Intake, domain.IntakePatch, func(q *db.Queries) error {
 		current, err := getSessionTx(ctx, q, cmd.SessionID)
 		if err != nil {
 			return err
@@ -268,6 +270,8 @@ func (s *Store) PatchSession(ctx context.Context, cmd domain.PatchSessionCmd) (d
 			sess.ArchiveRevision = &rev
 		}
 		return nil
+	}, func() domain.IntakeResult {
+		return domain.IntakeResult{SessionID: cmd.SessionID, Seq: ev.Seq}
 	})
 	return sess, ev, err
 }
@@ -441,11 +445,21 @@ func (s *Store) updateSessionRuntime(
 }
 
 func (s *Store) DeleteSession(ctx context.Context, sessionID string) (domain.DeleteResult, error) {
+	return s.DeleteSessionCommand(ctx, sessionID, nil)
+}
+
+func (s *Store) DeleteSessionCommand(ctx context.Context, sessionID string, intake *domain.IntakeIdentity) (domain.DeleteResult, error) {
 	var res domain.DeleteResult
 
-	err := s.withWriterTx(ctx, func(q *db.Queries) error {
+	err := s.withIntakeTx(ctx, intake, domain.IntakeDelete, func(q *db.Queries) error {
 		if err := q.PreserveDeletedCreateCommands(ctx, sessionID); err != nil {
 			return fmt.Errorf("preserve deleted create commands: %w", err)
+		}
+		if err := q.PreserveDeletedCommandKeys(ctx, sessionID); err != nil {
+			return fmt.Errorf("preserve deleted command keys: %w", err)
+		}
+		if err := q.MarkCommandTargetsDeleted(ctx, sessionID); err != nil {
+			return fmt.Errorf("preserve command outcomes on deletion: %w", err)
 		}
 		affected, err := q.DeleteSessionByID(ctx, sessionID)
 		if err != nil {
@@ -466,6 +480,8 @@ func (s *Store) DeleteSession(ctx context.Context, sessionID string) (domain.Del
 			Seq:       seq,
 		}
 		return nil
+	}, func() domain.IntakeResult {
+		return domain.IntakeResult{SessionID: sessionID, Seq: res.Seq, TargetDeleted: true}
 	})
 	if err == nil {
 		s.clearSessionVolatileSecrets(sessionID)

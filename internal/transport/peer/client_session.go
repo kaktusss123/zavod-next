@@ -166,6 +166,8 @@ func (s *localResponder) dispatchRPC(ctx context.Context, method string, raw jso
 	switch method {
 	case MethodNodeInfo:
 		return eng.NodeInfo(ctx)
+	case methodAcceptCommand, methodGetCommandReceipt, methodAcceptCommandUpload:
+		return s.dispatchCommandRPC(ctx, method, raw, uploadData)
 
 	case MethodListProjectPaths:
 		paths, err := eng.ListProjectPaths(ctx)

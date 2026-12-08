@@ -21,6 +21,51 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/nodes/{nodeId}/commands/{nodeEpoch}/{commandId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Target node ID or alias `local` */
+                nodeId: components["parameters"]["NodeId"];
+                nodeEpoch: components["parameters"]["IntakeNodeEpoch"];
+                commandId: components["parameters"]["IntakeCommandId"];
+            };
+            cookie?: never;
+        };
+        /** Get the durable receipt and current outcome by command address */
+        get: operations["getCommandReceipt"];
+        put?: never;
+        /** Accept one addressed command at its owning node */
+        post: operations["acceptCommand"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/nodes/{nodeId}/commands/{nodeEpoch}/{commandId}/uploads/{id}/{attachmentId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Target node ID or alias `local` */
+                nodeId: components["parameters"]["NodeId"];
+                nodeEpoch: components["parameters"]["IntakeNodeEpoch"];
+                commandId: components["parameters"]["IntakeCommandId"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        /** Accept a binary attachment under the same command address */
+        put: operations["acceptCommandUpload"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/nodes/{nodeId}/known-projects": {
         parameters: {
             query?: never;
@@ -508,6 +553,8 @@ export interface components {
             nodeEpoch?: string;
             /** Format: date-time */
             lastSeenAt?: string;
+            /** @description The owner and this HTTP entry point support addressed command intake. Omission or false means callers must not send the new operation through this node. */
+            supportsCommandIntake?: boolean;
             /** @description Explicit confirmation from the owning node that it supports all first-send recovery operations (known projects listing, creation and direct-input receipt lookups, and idempotent attachment upload/lookup by client UUID). Omission or false indicates an older node that does not guarantee these operations. */
             supportsFirstSendRecovery?: boolean;
             /** @description Explicit confirmation from the owning node that it supports guarded delivery operations (versioned queued message edit/delete and turn-guarded steer, including atomic queued-message promotion). Omission or false indicates an older node that does not guarantee these operations. */
@@ -736,6 +783,155 @@ export interface components {
             agentKitTaskRef?: string;
             /** Format: date-time */
             addedAt: string;
+        };
+        /** @description A typed mutation. Resolve target and guard values only at its owning node. */
+        CommandRequest: components["schemas"]["CreateSessionCommand"] | components["schemas"]["PatchSessionCommand"] | components["schemas"]["DeleteSessionCommand"] | components["schemas"]["SubmitInputCommand"] | components["schemas"]["SteerSessionCommand"] | components["schemas"]["EditQueuedMessageCommand"] | components["schemas"]["DeleteQueuedMessageCommand"] | components["schemas"]["ResumeQueueCommand"] | components["schemas"]["StopSessionCommand"] | components["schemas"]["RestartSessionCommand"] | components["schemas"]["RespondDialogCommand"] | components["schemas"]["AttachProjectCommand"] | components["schemas"]["DetachProjectCommand"];
+        CreateSessionCommand: {
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            operation: "create_session";
+            body: components["schemas"]["CreateSessionRequest"];
+        };
+        PatchSessionCommand: {
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            operation: "patch_session";
+            sessionId: string;
+            body: components["schemas"]["PatchSessionRequest"];
+        };
+        DeleteSessionCommand: {
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            operation: "delete_session";
+            sessionId: string;
+        };
+        SubmitInputCommand: {
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            operation: "submit_input";
+            sessionId: string;
+            body: components["schemas"]["SubmitInputRequest"];
+        };
+        SteerSessionCommand: {
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            operation: "steer_session";
+            sessionId: string;
+            body: components["schemas"]["SteerSessionRequest"];
+        };
+        EditQueuedMessageCommand: {
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            operation: "edit_queued_message";
+            sessionId: string;
+            body: components["schemas"]["EditCommandQueuedMessage"];
+        };
+        DeleteQueuedMessageCommand: {
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            operation: "delete_queued_message";
+            sessionId: string;
+            body: components["schemas"]["SteerQueuedMessageRef"];
+        };
+        ResumeQueueCommand: {
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            operation: "resume_queue";
+            sessionId: string;
+            body: components["schemas"]["ResumeQueueGuardedRequest"];
+        };
+        StopSessionCommand: {
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            operation: "stop_session";
+            sessionId: string;
+        };
+        RestartSessionCommand: {
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            operation: "restart_session";
+            sessionId: string;
+        };
+        RespondDialogCommand: {
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            operation: "respond_dialog";
+            sessionId: string;
+            body: components["schemas"]["RespondCommandDialog"];
+        };
+        AttachProjectCommand: {
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            operation: "attach_project";
+            sessionId: string;
+            body: components["schemas"]["AttachProjectRequest"];
+        };
+        DetachProjectCommand: {
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            operation: "detach_project";
+            sessionId: string;
+            body: components["schemas"]["DetachCommandProject"];
+        };
+        EditCommandQueuedMessage: {
+            id: string;
+            /** Format: int64 */
+            version: number;
+            text: string;
+        };
+        RespondCommandDialog: {
+            requestId: string;
+            /** @description Exact JSON of the answer object. */
+            answerJson: string;
+        };
+        DetachCommandProject: {
+            bindingId: string;
+        };
+        CommandIntakeReceipt: {
+            nodeId: string;
+            nodeEpoch: string;
+            /** Format: uuid */
+            commandId: string;
+            operation: string;
+            /** @enum {string} */
+            state: "accepted" | "applied" | "failed" | "uncertain";
+            replayed: boolean;
+            sessionId?: string;
+            /** @description ID of the resulting session, queue entry or attachment, when applicable. */
+            resultId?: string;
+            deliveryAttemptId?: string;
+            deliveryState?: components["schemas"]["DeliveryState"];
+            /** Format: int64 */
+            seq?: number;
+            targetDeleted?: boolean;
+            /** @description Stable code. It does not include request data. */
+            reason?: string;
         };
         CreateSessionRequest: {
             title?: string;
@@ -1271,6 +1467,24 @@ export interface components {
         };
     };
     responses: {
+        /** @description Durable command receipt. A pending external outcome is reported as accepted. */
+        IntakeReceipt: {
+            headers: {
+                [name: string]: unknown;
+            };
+            content: {
+                "application/json": components["schemas"]["CommandIntakeReceipt"];
+            };
+        };
+        /** @description Request failed. Transport failures may leave the command outcome unknown. */
+        Error: {
+            headers: {
+                [name: string]: unknown;
+            };
+            content: {
+                "application/json": components["schemas"]["ErrorResponse"];
+            };
+        };
         /** @description Invalid request parameters, payload, or unsupported capability */
         BadRequest: {
             headers: {
@@ -1345,6 +1559,8 @@ export interface components {
         };
     };
     parameters: {
+        IntakeNodeEpoch: string;
+        IntakeCommandId: string;
         /** @description Target node ID or alias `local` */
         NodeId: string;
         /** @description Session ID */
@@ -1387,6 +1603,83 @@ export interface operations {
                 };
             };
             401: components["responses"]["Unauthorized"];
+        };
+    };
+    getCommandReceipt: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Target node ID or alias `local` */
+                nodeId: components["parameters"]["NodeId"];
+                nodeEpoch: components["parameters"]["IntakeNodeEpoch"];
+                commandId: components["parameters"]["IntakeCommandId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: components["responses"]["IntakeReceipt"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            default: components["responses"]["Error"];
+        };
+    };
+    acceptCommand: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Target node ID or alias `local` */
+                nodeId: components["parameters"]["NodeId"];
+                nodeEpoch: components["parameters"]["IntakeNodeEpoch"];
+                commandId: components["parameters"]["IntakeCommandId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CommandRequest"];
+            };
+        };
+        responses: {
+            200: components["responses"]["IntakeReceipt"];
+            400: components["responses"]["BadRequest"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            default: components["responses"]["Error"];
+        };
+    };
+    acceptCommandUpload: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Target node ID or alias `local` */
+                nodeId: components["parameters"]["NodeId"];
+                nodeEpoch: components["parameters"]["IntakeNodeEpoch"];
+                commandId: components["parameters"]["IntakeCommandId"];
+                /** @description Session ID */
+                id: components["parameters"]["SessionId"];
+                /** @description Client-generated attachment UUID */
+                attachmentId: components["parameters"]["AttachmentId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "multipart/form-data": {
+                    /** Format: binary */
+                    file: string;
+                };
+            };
+        };
+        responses: {
+            200: components["responses"]["IntakeReceipt"];
+            400: components["responses"]["BadRequest"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            default: components["responses"]["Error"];
         };
     };
     listKnownProjects: {

@@ -23,6 +23,12 @@ type inputBodyLimiter struct {
 	maxBytes int64
 }
 
+func (l inputBodyLimiter) AcceptCommand(w http.ResponseWriter, r *http.Request, nodeID api.NodeId, nodeEpoch api.IntakeNodeEpoch, commandID api.IntakeCommandId) {
+	if l.limit(w, r) {
+		l.ServerInterface.AcceptCommand(w, r, nodeID, nodeEpoch, commandID)
+	}
+}
+
 func (l inputBodyLimiter) SubmitInput(w http.ResponseWriter, r *http.Request, nodeID api.NodeId, id api.SessionId, params api.SubmitInputParams) {
 	if l.limit(w, r) {
 		l.ServerInterface.SubmitInput(w, r, nodeID, id, params)
