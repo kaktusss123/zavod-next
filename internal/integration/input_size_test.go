@@ -65,7 +65,7 @@ func TestAttachmentFrameLimitRejectsBeforeAcceptingInput(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(registry, legacy.ID+".meta.json"), metadata, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(registry, legacy.ID+".blob"), pngWithPadding(legacySize), 0o400); err != nil {
+	if err := os.WriteFile(filepath.Join(sess.WorkspaceDir, filepath.FromSlash(legacy.RelativePath)), pngWithPadding(legacySize), 0o600); err != nil {
 		t.Fatal(err)
 	}
 

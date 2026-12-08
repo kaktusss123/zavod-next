@@ -3,7 +3,6 @@ package workspace
 import (
 	"bytes"
 	"context"
-	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -21,17 +20,6 @@ type diffNameStatusEntry struct {
 	oldPath string
 	path    string
 }
-
-type largeTrackedPatchError struct {
-	path   string
-	binary bool
-}
-
-func (e *largeTrackedPatchError) Error() string {
-	return fmt.Sprintf("%s: Git patch for %q exceeds the snapshot copy budget", e.Unwrap(), e.path)
-}
-
-func (*largeTrackedPatchError) Unwrap() error { return domain.ErrPayloadTooLarge }
 
 type diffPaginator struct {
 	offset        int
@@ -256,7 +244,8 @@ func (i *Inspector) collectTrackedDiffStreaming(
 		listArgs = append(listArgs, "--cached")
 		op = "git diff --cached"
 	}
-	listArgs = append(listArgs, "--name-status", "-z", "--find-renames")
+	listArgs = append(listArgs, "--name-status", "-z", "--find-renames", "--ignore-submodules=dirty")
+	listArgs = i.appendProtectedExcludePathspec(listArgs, vp.canonicalPath)
 
 	listRes, listErr := i.runGit(ctx, vp, i.maxDiffBytes, listArgs...)
 	if listErr != nil {
@@ -303,10 +292,11 @@ func (i *Inspector) collectUntrackedDiffStreaming(
 	projectName string,
 	pag *diffPaginator,
 ) error {
-	statusRes, statusErr := i.runGit(
-		ctx, vp, i.maxDiffBytes,
-		"status", "--porcelain=v1", "-z", "--untracked-files=all",
+	statusArgs := i.appendProtectedExcludePathspec(
+		[]string{"status", "--porcelain=v1", "-z", "--untracked-files=all", "--ignore-submodules=dirty"},
+		vp.canonicalPath,
 	)
+	statusRes, statusErr := i.runGit(ctx, vp, i.maxDiffBytes, statusArgs...)
 	if statusErr != nil {
 		return wrapGitError("git status", statusRes, statusErr)
 	}
@@ -314,10 +304,6 @@ func (i *Inspector) collectUntrackedDiffStreaming(
 		pag.truncated = true
 	}
 
-	var workRoot untrackedDiffSource = vp.root
-	if vp.snapshot != nil {
-		workRoot = vp.snapshot
-	}
 	counts := parsePorcelainV1ZFiltered(statusRes.stdout, func(entryPath string) bool {
 		return i.isProtectedRootRel(vp.canonicalPath, filepath.FromSlash(entryPath))
 	})
@@ -330,7 +316,7 @@ func (i *Inspector) collectUntrackedDiffStreaming(
 			continue
 		}
 		// Validate path containment and regular-file eligibility without opening or reading file contents.
-		if !isEligibleUntrackedFile(workRoot, relPath) {
+		if !isEligibleUntrackedFile(vp.root, relPath) {
 			continue
 		}
 		decision := pag.classifyNext()
@@ -343,7 +329,7 @@ func (i *Inspector) collectUntrackedDiffStreaming(
 
 		df, ok, err := buildUntrackedDiffFile(
 			ctx,
-			workRoot,
+			vp.root,
 			projectName,
 			relPath,
 			i.singleFileUntrackedReadLimit(pag),
@@ -401,7 +387,7 @@ func (i *Inspector) fetchSingleFileDiff(
 		args = append(args, "--cached")
 		op = "git diff --cached"
 	}
-	args = append(args, "--no-ext-diff", "--no-textconv", "--find-renames", "--unified=3")
+	args = append(args, "--no-ext-diff", "--no-textconv", "--find-renames", "--ignore-submodules=dirty", "--unified=3")
 	// A literal directory pathspec can match changes to its descendants.
 	// Keep only the requested change kind, including both sections for T.
 	switch entry.status {
@@ -410,23 +396,13 @@ func (i *Inspector) fetchSingleFileDiff(
 	}
 	args = append(args, "--")
 	if (entry.status == 'R' || entry.status == 'C') && entry.oldPath != "" && entry.oldPath != entry.path {
-		args = append(args, entry.oldPath, entry.path)
+		args = append(args, ":(literal)"+entry.oldPath, ":(literal)"+entry.path)
 	} else {
-		args = append(args, entry.path)
+		args = append(args, ":(literal)"+entry.path)
 	}
 
 	res, err := i.runGit(ctx, vp, gitOutLimit, args...)
 	if err != nil {
-		var large *largeTrackedPatchError
-		if !staged && entry.status == 'M' && errors.As(err, &large) && large.path == entry.path {
-			return domain.DiffFile{
-				ProjectName: projectName,
-				Path:        entry.path,
-				Status:      domain.DiffFileStatusModified,
-				Binary:      large.binary,
-				Truncated:   true,
-			}, true, nil
-		}
 		return domain.DiffFile{}, false, wrapGitError(op, res, err)
 	}
 
@@ -490,12 +466,7 @@ func parseNameStatusZ(raw []byte, rawTruncated bool) []diffNameStatusEntry {
 	return entries
 }
 
-type untrackedDiffSource interface {
-	Stat(name string) (os.FileInfo, error)
-	Open(name string) (*os.File, error)
-}
-
-func isEligibleUntrackedFile(root untrackedDiffSource, relPath string) bool {
+func isEligibleUntrackedFile(root *os.Root, relPath string) bool {
 	if relPath == "" || hasTraversalSegment(relPath) {
 		return false
 	}
@@ -508,7 +479,7 @@ func isEligibleUntrackedFile(root untrackedDiffSource, relPath string) bool {
 
 func buildUntrackedDiffFile(
 	ctx context.Context,
-	root untrackedDiffSource,
+	root *os.Root,
 	projectName, relPath string,
 	readLimitBytes, maxPatchBytes int,
 ) (domain.DiffFile, bool, error) {

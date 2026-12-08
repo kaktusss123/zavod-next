@@ -139,18 +139,13 @@ type toolUpdate struct {
 }
 
 type toolSnapshot struct {
-	payload           domain.ToolCallEventPayload
-	kind              string
-	secret            bool
-	capturedSecret    bool
-	hasStartRawInput  bool
-	startRawInputHash [32]byte
-	startTitle        string
-	startRawInputObj  map[string]any
-	startRawInputRaw  json.RawMessage
-	planSteps         []domain.PlanEntry
-	hasPlanSteps      bool
-	planEmitted       bool
+	payload        domain.ToolCallEventPayload
+	kind           string
+	secret         bool
+	capturedSecret bool
+	planSteps      []domain.PlanEntry
+	hasPlanSteps   bool
+	planEmitted    bool
 }
 
 func (s *Session) handleNotification(method string, raw json.RawMessage) {
@@ -182,30 +177,6 @@ func (s *Session) handleNotification(method string, raw json.RawMessage) {
 	if turn == nil {
 		// ACP replays earlier messages during session/load. This node already
 		// owns its durable event history and never appends the replay.
-		// Between turns in the same native session, a late secret tool frame
-		// uses the same attribution decision as active turns.
-		if (update.Type == "tool_call" || update.Type == "tool_call_update") && update.ID != "" {
-			kind := acpToolSignalUpdate
-			if update.Type == "tool_call" {
-				kind = acpToolSignalStart
-			}
-			s.mu.Lock()
-			decision := s.classifyToolSignalLocked(kind, update.ID, domain.HasSecretMarkerJSON(raw), nil, false, [32]byte{})
-			s.mu.Unlock()
-			switch decision.action {
-			case acpActionExactExisting:
-				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-				defer cancel()
-				if data, ok := extractMarkedSecretOutput(update.RawOutput, update.Content); ok {
-					_ = s.captureMarkedToolSecret(ctx, "root", decision.existingTurnID, update.ID, safeSecretToolLabel(update.Meta.ToolName, update.Name), data)
-				}
-				s.emitExistingSecretMark(ctx, "root", decision.existingTurnID, update.ID)
-			case acpActionUncertain:
-				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-				defer cancel()
-				s.emitUncertainSecretMark(ctx, decision.targets)
-			}
-		}
 		return
 	}
 	turnID := turn.id
@@ -238,21 +209,11 @@ func (s *Session) handleNotification(method string, raw json.RawMessage) {
 		if update.ID == "" {
 			return
 		}
-		kind := acpToolSignalUpdate
-		if update.Type == "tool_call" {
-			kind = acpToolSignalStart
-		}
 		tool := turn.tools[update.ID]
-		s.mu.Lock()
-		decision := s.classifyToolSignalLocked(kind, update.ID, domain.HasSecretMarkerJSON(raw), turn, false, [32]byte{})
-		canCaptureFollowup := decision.action == acpActionDrop && tool.secret && !tool.capturedSecret && len(s.completedToolTurns[update.ID]) == 0
-		s.mu.Unlock()
-		switch decision.action {
-		case acpActionDrop:
-			if canCaptureFollowup {
+		if tool.secret {
+			if !tool.capturedSecret {
 				if data, ok := extractMarkedSecretOutput(update.RawOutput, update.Content); ok {
-					ref := s.captureMarkedToolSecret(ctx, "root", turnID, update.ID, safeSecretToolLabel(tool.payload.Name, update.Meta.ToolName, update.Name), data)
-					if ref != nil {
+					if ref := s.captureMarkedToolSecret(ctx, "root", turnID, update.ID, safeSecretToolLabel(tool.payload.Name, update.Meta.ToolName, update.Name), data); ref != nil {
 						s.mu.Lock()
 						cur := turn.tools[update.ID]
 						cur.capturedSecret = true
@@ -263,14 +224,12 @@ func (s *Session) handleNotification(method string, raw json.RawMessage) {
 				}
 			}
 			return
-		case acpActionUncertain:
-			s.emitUncertainSecretMark(ctx, decision.targets)
-			for _, dlg := range decision.cancelDialogs {
-				go s.cancelNativeDialog(dlg)
-			}
-			return
-		case acpActionExactActive:
+		}
+		if domain.HasSecretMarkerJSON(raw) {
 			s.endThinking(ctx, turn)
+			s.mu.Lock()
+			cancelDialogs := s.markToolCallSecretLocked(turn, update.ID)
+			s.mu.Unlock()
 			var secretRef *domain.SecretFileRef
 			if data, ok := extractMarkedSecretOutput(update.RawOutput, update.Content); ok {
 				secretRef = s.captureMarkedToolSecret(ctx, "root", turnID, update.ID, safeSecretToolLabel(tool.payload.Name, update.Meta.ToolName, update.Name), data)
@@ -283,27 +242,12 @@ func (s *Session) handleNotification(method string, raw json.RawMessage) {
 				}
 			}
 			s.emitSecretToolCall(ctx, "root", turnID, update.ID, tool.payload.ChildStreamID, mapToolCallStatus(update.Status, tool.payload.Status), secretRef)
-			for _, dlg := range decision.cancelDialogs {
+			for _, dlg := range cancelDialogs {
 				go s.cancelNativeDialog(dlg)
 			}
 			return
 		}
 		s.endThinking(ctx, turn)
-		if kind == acpToolSignalStart {
-			if hash, obj, ok := fingerprintNonEmptyJSONObject(update.RawInput); ok {
-				tool.hasStartRawInput = true
-				tool.startRawInputHash = hash
-				tool.startTitle = update.Title
-				tool.startRawInputObj = obj
-				tool.startRawInputRaw = append(json.RawMessage(nil), update.RawInput...)
-			} else {
-				tool.hasStartRawInput = false
-				tool.startRawInputHash = [32]byte{}
-				tool.startTitle = ""
-				tool.startRawInputObj = nil
-				tool.startRawInputRaw = nil
-			}
-		}
 		tool.apply(update.toolUpdate, update.Content)
 		var startChild func(linked bool)
 		if tool.payload.Category == domain.ToolCallCategorySubagent && tool.payload.ChildStreamID == "" {
@@ -759,19 +703,6 @@ func safeSecretToolLabel(candidates ...string) string {
 		}
 	}
 	return "Tool output"
-}
-
-func (s *Session) emitExistingSecretMark(ctx context.Context, streamID, turnID, toolCallID string) {
-	if s.sink == nil {
-		return
-	}
-	_ = s.sink.OnEvent(ctx, domain.NewStreamEvent{
-		StreamID:               streamID,
-		TurnID:                 turnID,
-		Kind:                   domain.StreamEventKindToolCall,
-		SecretToolCallID:       toolCallID,
-		SecretMarkExistingOnly: true,
-	})
 }
 
 func (s *Session) emit(ctx context.Context, streamID, turnID string, kind domain.StreamEventKind, payload any) error {

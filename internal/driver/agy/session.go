@@ -22,20 +22,18 @@ type Session struct {
 	ready chan struct{}
 
 	// mu never guards a blocking stdin write or a callback to the engine.
-	mu                 sync.Mutex
-	eventMu            sync.Mutex // orders ACP updates with delivery evidence and terminal events
-	nativeID           string
-	observed           *domain.ExecutionSettings // immutable once stored; replaced wholesale
-	observedSeq        uint64
-	closed             bool
-	closeErr           error
-	turn               *activeTurn
-	turnWG             sync.WaitGroup
-	completedToolTurns map[string][]string          // protected by eventMu; ordered distinct prior turns per toolCallId
-	uncertainToolCalls map[string]toolSecretHistory // protected by eventMu; prior secret/uncertain state per toolCallId
-	dialogs            map[string]*pendingDialog
-	dialogByRPC        map[string]string
-	dialogSeq          uint64
+	mu          sync.Mutex
+	eventMu     sync.Mutex // orders ACP updates with delivery evidence and terminal events
+	nativeID    string
+	observed    *domain.ExecutionSettings // immutable once stored; replaced wholesale
+	observedSeq uint64
+	closed      bool
+	closeErr    error
+	turn        *activeTurn
+	turnWG      sync.WaitGroup
+	dialogs     map[string]*pendingDialog
+	dialogByRPC map[string]string
+	dialogSeq   uint64
 
 	journalDir    string
 	journalCtx    context.Context
@@ -47,26 +45,9 @@ type Session struct {
 
 func newSession(cfg Config, spec domain.LaunchSpec, sink domain.DriverEventSink, journalDir string) *Session {
 	journalCtx, journalCancel := context.WithCancel(context.Background())
-	completedToolTurns := make(map[string][]string)
-	uncertainToolCalls := make(map[string]toolSecretHistory)
-	if spec.NativeSessionID != "" {
-		for toolCallID, turns := range spec.PriorToolCallTurns {
-			for _, turnID := range turns {
-				completedToolTurns[toolCallID] = appendUniqueString(completedToolTurns[toolCallID], turnID)
-			}
-		}
-		for _, toolCallID := range spec.PriorSecretToolCallIDs {
-			if toolCallID != "" {
-				// Preloaded IDs enforce protection only; never grant reuse exception without local launch proof.
-				uncertainToolCalls[toolCallID] = toolSecretHistory{ambiguous: true}
-			}
-		}
-	}
 	return &Session{
 		cfg: cfg, spec: spec, sink: sink, ready: make(chan struct{}),
-		completedToolTurns: completedToolTurns,
-		uncertainToolCalls: uncertainToolCalls,
-		dialogs:            make(map[string]*pendingDialog), dialogByRPC: make(map[string]string),
+		dialogs: make(map[string]*pendingDialog), dialogByRPC: make(map[string]string),
 		journalDir: journalDir, journalCtx: journalCtx, journalCancel: journalCancel,
 		journals: make(map[string]string), drained: make(chan struct{}),
 	}

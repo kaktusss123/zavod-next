@@ -64,6 +64,37 @@
   let draftTitleInput = $state("");
   let draftTitleInputEl = $state<HTMLInputElement | null>(null);
   let draftTitleTriggerEl = $state<HTMLButtonElement | null>(null);
+  let leftToggleKeyboardFocus = $state(false);
+  let lastInputWasTab = false;
+
+  $effect(() => {
+    if (typeof window === "undefined") return;
+    const onKeydown = (e: KeyboardEvent) => {
+      if (e.key === "Tab") {
+        lastInputWasTab = true;
+      }
+    };
+    const clearTabMode = () => {
+      lastInputWasTab = false;
+    };
+    window.addEventListener("keydown", onKeydown, true);
+    window.addEventListener("pointerdown", clearTabMode, true);
+    window.addEventListener("mousedown", clearTabMode, true);
+    window.addEventListener("resize", clearTabMode, true);
+    return () => {
+      window.removeEventListener("keydown", onKeydown, true);
+      window.removeEventListener("pointerdown", clearTabMode, true);
+      window.removeEventListener("mousedown", clearTabMode, true);
+      window.removeEventListener("resize", clearTabMode, true);
+    };
+  });
+
+  // Never leave a focus ring on the menu toggle across viewport/layout transitions.
+  $effect(() => {
+    void layout.isPhone;
+    void layout.isOverlay;
+    leftToggleKeyboardFocus = false;
+  });
 
   $effect(() => {
     if (isSessionRoute || hasActiveSession || firstSend?.isLaunchLocked) {
@@ -170,7 +201,16 @@
           aria-expanded={layout.leftOpen}
           aria-controls="zavod-sidebar"
           data-testid="sidebar-open-btn"
-          class="relative inline-flex items-center justify-center rounded-md text-text-secondary transition-colors hover:bg-bg-hover hover:text-text-primary cursor-pointer {layout.isPhone
+          data-keyboard-focus={leftToggleKeyboardFocus ? "true" : "false"}
+          onfocus={(e) => {
+            leftToggleKeyboardFocus =
+              lastInputWasTab &&
+              !e.currentTarget.hasAttribute("data-suppress-tooltip-focus");
+          }}
+          onblur={() => {
+            leftToggleKeyboardFocus = false;
+          }}
+          class="zavod-header-menu-btn relative inline-flex items-center justify-center rounded-md text-text-secondary transition-colors hover:bg-bg-hover hover:text-text-primary cursor-pointer {layout.isPhone
             ? 'h-11 w-11'
             : 'h-7 w-7'}"
         >
@@ -352,3 +392,15 @@
     </div>
   {/if}
 </header>
+
+<style>
+  button.zavod-header-menu-btn:focus,
+  button.zavod-header-menu-btn:focus-visible {
+    outline: none;
+  }
+
+  button.zavod-header-menu-btn[data-keyboard-focus="true"]:focus-visible {
+    outline: 2px solid var(--zavod-focus-ring);
+    outline-offset: 2px;
+  }
+</style>

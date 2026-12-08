@@ -21,24 +21,14 @@ const (
 	StreamEventKindPlan     StreamEventKind = "plan"
 )
 
-// SecretToolCallAddress identifies one concrete (stream, turn, toolCall) candidate
-// for narrow conservative redaction when a protocol lacks turn attribution.
-type SecretToolCallAddress struct {
-	StreamID   string `json:"streamId"`
-	TurnID     string `json:"turnId"`
-	ToolCallID string `json:"toolCallId"`
-}
-
 // NewStreamEvent is an event ready to be persisted in stream_events.
 type NewStreamEvent struct {
-	StreamID               string
-	TurnID                 string
-	Kind                   StreamEventKind
-	PayloadJSON            json.RawMessage
-	CreatedAt              time.Time
-	SecretToolCallID       string                  `json:"-"`
-	SecretMarkExistingOnly bool                    `json:"-"`
-	SecretUncertainTargets []SecretToolCallAddress `json:"-"`
+	StreamID         string
+	TurnID           string
+	Kind             StreamEventKind
+	PayloadJSON      json.RawMessage
+	CreatedAt        time.Time
+	SecretToolCallID string `json:"-"`
 }
 
 // StreamEvent is a committed, monotonically ordered session event.

@@ -506,11 +506,4 @@ type LaunchSpec struct {
 	ThinkingLevel             string
 	PermissionMode            string
 	Projects                  []ProjectRef
-	// PriorToolCallTurns maps toolCallID -> distinct root-stream turnIDs observed
-	// in prior launches of the same native session. Populated only when resuming
-	// an existing NativeSessionID.
-	PriorToolCallTurns map[string][]string
-	// PriorSecretToolCallIDs lists root-stream toolCallIDs that already had an
-	// exact or uncertain secret signal in prior launches of the same native session.
-	PriorSecretToolCallIDs []string
 }

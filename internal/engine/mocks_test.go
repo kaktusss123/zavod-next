@@ -1411,16 +1411,14 @@ type mockUploadRecord struct {
 }
 
 type mockWorkspace struct {
-	mu                sync.Mutex
-	manifestSync      int
-	lastSynced        []domain.ProjectRef
-	files             map[string]domain.FileContent
-	strictFiles       bool
-	uploads           map[string]mockUploadRecord
-	resolveCalls      atomic.Int32
-	resolveHook       func(ctx context.Context, sessionDir, attachmentID string) (domain.AttachmentRef, []byte, error)
-	verifyPublicCalls atomic.Int32
-	verifyPublicHook  func(ctx context.Context, sessionDir, attachmentID string) error
+	mu           sync.Mutex
+	manifestSync int
+	lastSynced   []domain.ProjectRef
+	files        map[string]domain.FileContent
+	strictFiles  bool
+	uploads      map[string]mockUploadRecord
+	resolveCalls atomic.Int32
+	resolveHook  func(ctx context.Context, sessionDir, attachmentID string) (domain.AttachmentRef, []byte, error)
 }
 
 func (w *mockWorkspace) EnsureSessionDir(sessionID string) (string, error) {
@@ -1524,14 +1522,6 @@ func (w *mockWorkspace) ResolveUpload(ctx context.Context, sessionDir, attachmen
 		}
 	}
 	return rec.ref, append([]byte(nil), rec.data...), nil
-}
-
-func (w *mockWorkspace) VerifyPublicUpload(ctx context.Context, sessionDir, attachmentID string) error {
-	w.verifyPublicCalls.Add(1)
-	if w.verifyPublicHook != nil {
-		return w.verifyPublicHook(ctx, sessionDir, attachmentID)
-	}
-	return nil
 }
 
 type mockKiller struct {

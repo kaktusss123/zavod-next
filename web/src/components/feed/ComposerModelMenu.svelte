@@ -76,6 +76,9 @@
   const selectedModel = $derived(
     models.find((m) => m.id === modelId) ?? null,
   );
+  const fallbackModel = $derived(
+    modelId === null && models.length > 0 ? models[0] : null,
+  );
   const modelSavedText = $derived.by(() => {
     const saved = modelState.saved;
     if (!saved || saved.value !== modelId) return null;
@@ -88,7 +91,7 @@
       : null,
   );
   const thinkingLevels = $derived<readonly string[]>(
-    getAllowedThinkingLevels(activeCapability, selectedModel),
+    getAllowedThinkingLevels(activeCapability, selectedModel ?? fallbackModel),
   );
   const harnessUnavailable = $derived(
     mode === "draft" &&
@@ -148,10 +151,24 @@
   const modelLabel = $derived.by(() => {
     if (selectedModel) return selectedModel.displayName;
     if (modelId) return modelId;
+    if (fallbackModel) return fallbackModel.displayName;
     if (activeCapability && models.length === 0) return "По умолчанию";
     if (harness) return harness;
     return "Модель";
   });
+
+  const hasPinnedHeader = $derived(
+    hasConflict ||
+      (mode === "draft" && capabilitiesList.length > 0) ||
+      (mode === "session" && Boolean(harness)),
+  );
+  const hasRuntimeSection = $derived(
+    mode === "session" &&
+      Boolean(runtimeComparison && restartAvailability && onRequestApplyRestart),
+  );
+  const hasPinnedFooter = $derived(
+    thinkingLevels.length > 0 || hasRuntimeSection,
+  );
 
   const executorTint = $derived(getExecutorAccentClass(harness));
   const triggerAriaLabel = $derived(
@@ -282,224 +299,236 @@
           }}
           data-testid="composer-model-menu"
           style="z-index: var(--zavod-z-menu);"
-          class="z-[var(--zavod-z-menu)] w-[min(300px,calc(100vw-16px))] max-h-[min(360px,calc(100dvh-24px))] overflow-y-auto overscroll-contain rounded-xl border border-border-default bg-bg-elevated p-2 shadow-xl focus:outline-none space-y-2.5"
+          class="z-[var(--zavod-z-menu)] flex w-[min(308px,calc(100vw-16px))] max-h-[min(420px,var(--bits-popover-content-available-height,calc(100dvh-24px)),70vh)] flex-col overflow-hidden rounded-xl border border-white/10 bg-[#141413] shadow-2xl focus:outline-none"
         >
-          {#if hasConflict}
-            <div
-              role="alert"
-              class="space-y-1.5 rounded-md border border-status-warning/35 bg-status-warning-soft px-2.5 py-1.5 text-[11px] leading-snug text-status-warning"
-            >
-              <div>
-                {#if harnessUnavailable}
-                  {#if capabilitiesList.length === 0}
-                    Среда «{harness}» недоступна: на этой машине нет доступных сред.
-                  {:else}
-                    Среда «{harness}» больше недоступна. Выберите доступную ниже.
-                  {/if}
-                {:else if modelUnavailable}
-                  {#if models.length === 0}
-                    Модель «{modelId}» больше не предлагается узлом.
-                  {:else}
-                    Модель «{modelId}» больше не предлагается узлом. Выберите доступную ниже.
-                  {/if}
-                {:else if thinkingUnavailable}
-                  {#if thinkingLevels.length === 0}
-                    Глубина «{thinkingLevel}» не поддерживается выбранной моделью.
-                  {:else}
-                    Глубина «{thinkingLevel}» не поддерживается выбранной моделью. Выберите доступную ниже.
-                  {/if}
-                {/if}
-              </div>
-              {#if canClearModel}
-                <button
-                  type="button"
-                  data-testid="composer-model-clear"
-                  disabled={disabled || modelSaving}
-                  onclick={() => handleClear("modelId")}
-                  class="inline-flex items-center rounded-md border border-status-warning/45 bg-bg-elevated px-2 py-1 text-[11px] font-medium text-status-warning transition-colors hover:bg-bg-hover disabled:opacity-45 cursor-pointer {isPhone
-                    ? 'min-h-[44px] px-3 text-xs'
-                    : ''}"
-                >
-                  Использовать модель среды по умолчанию
-                </button>
-              {:else if canClearThinking}
-                <button
-                  type="button"
-                  data-testid="composer-thinking-clear"
-                  disabled={disabled || thinkingSaving}
-                  onclick={() => handleClear("thinkingLevel")}
-                  class="inline-flex items-center rounded-md border border-status-warning/45 bg-bg-elevated px-2 py-1 text-[11px] font-medium text-status-warning transition-colors hover:bg-bg-hover disabled:opacity-45 cursor-pointer {isPhone
-                    ? 'min-h-[44px] px-3 text-xs'
-                    : ''}"
-                >
-                  Сбросить глубину рассуждения
-                </button>
-              {/if}
-            </div>
-          {/if}
-
-          {#if mode === "draft" && capabilitiesList.length > 0}
-            <div>
-              <div class="px-1.5 pb-1 text-[11px] font-medium text-text-muted">
-                Среда запуска
-              </div>
-              <div class="flex flex-wrap gap-1">
-                {#each capabilitiesList as cap (cap.harness)}
-                  {@const active = cap.harness === harness}
-                  <button
-                    type="button"
-                    aria-pressed={active}
-                    disabled={disabled || (capabilitiesList.length <= 1 && active)}
-                    onclick={() => onSelectHarness?.(cap.harness)}
-                    class="inline-flex items-center gap-1.5 rounded-lg border px-2 py-1 text-xs transition-colors cursor-pointer disabled:cursor-default {isPhone
-                      ? 'min-h-[44px] px-3'
-                      : ''} {active
-                      ? 'border-border-strong bg-bg-active text-text-primary font-medium'
-                      : 'border-border-subtle bg-bg-surface text-text-secondary hover:bg-bg-hover hover:text-text-primary'}"
-                  >
-                    <ExecutorIcon
-                      harness={cap.harness}
-                      size={13}
-                      class={getExecutorAccentClass(cap.harness)}
-                    />
-                    <span>{cap.harness}</span>
-                  </button>
-                {/each}
-              </div>
-            </div>
-          {:else if mode === "session" && harness}
-            <div class="flex items-center justify-between px-1.5 text-[11px] text-text-muted">
-              <span>Среда закреплена</span>
-              <span class="inline-flex items-center gap-1 font-medium text-text-secondary">
-                <ExecutorIcon
-                  {harness}
-                  size={12}
-                  class={getExecutorAccentClass(harness)}
-                />
-                {harness}
-              </span>
-            </div>
-          {/if}
-
-          {#if activeCapability && (models.length > 0 || !modelUnavailable)}
-            <div>
-              <div class="px-1.5 pb-1 text-[11px] font-medium text-text-muted">
-                Модель
-              </div>
-              {#if modelSavedText}
+          {#if hasPinnedHeader}
+            <div class="shrink-0 space-y-2 border-b border-border-subtle px-2.5 py-2">
+              {#if hasConflict}
                 <div
-                  data-testid="composer-model-saved-note"
-                  class="mb-1 rounded-md border border-border-subtle bg-bg-surface px-2.5 py-1.5 text-[11px] leading-snug text-text-secondary"
+                  role="alert"
+                  class="space-y-1.5 rounded-md border border-status-warning/35 bg-status-warning-soft px-2.5 py-1.5 text-[11px] leading-snug text-status-warning"
                 >
-                  {modelSavedText}
-                </div>
-              {/if}
-              {#if models.length === 0}
-                <div class="rounded-lg bg-bg-surface px-2.5 py-2 text-xs text-text-secondary">
-                  Используется модель среды по умолчанию.
-                </div>
-              {:else}
-                <div class="space-y-0.5">
-                  {#each models as model (model.id)}
-                    {@const active = model.id === modelId}
-                    {@const attempted =
-                      modelIssue?.attemptedValue === model.id && !active}
-                    {@const attemptedUncertain = modelIssue?.uncertain ?? false}
+                  <div>
+                    {#if harnessUnavailable}
+                      {#if capabilitiesList.length === 0}
+                        Среда «{harness}» недоступна: на этой машине нет доступных сред.
+                      {:else}
+                        Среда «{harness}» больше недоступна. Выберите доступную ниже.
+                      {/if}
+                    {:else if modelUnavailable}
+                      {#if models.length === 0}
+                        Модель «{modelId}» больше не предлагается узлом.
+                      {:else}
+                        Модель «{modelId}» больше не предлагается узлом. Выберите доступную ниже.
+                      {/if}
+                    {:else if thinkingUnavailable}
+                      {#if thinkingLevels.length === 0}
+                        Глубина «{thinkingLevel}» не поддерживается выбранной моделью.
+                      {:else}
+                        Глубина «{thinkingLevel}» не поддерживается выбранной моделью. Выберите доступную ниже.
+                      {/if}
+                    {/if}
+                  </div>
+                  {#if canClearModel}
                     <button
                       type="button"
-                      aria-pressed={active}
+                      data-testid="composer-model-clear"
                       disabled={disabled || modelSaving}
-                      onclick={() => void handleModelClick(model)}
-                      class="flex w-full items-center justify-between gap-2 rounded-lg px-2 py-1.5 text-left text-[13px] transition-colors hover:bg-bg-hover disabled:opacity-45 cursor-pointer {isPhone
-                        ? 'min-h-[44px] py-2'
-                        : ''} {active
-                        ? 'bg-bg-active text-text-primary font-medium'
-                        : attempted
-                          ? attemptedUncertain
-                            ? 'border border-status-uncertain/40 bg-status-uncertain-soft/35 text-text-primary'
-                            : 'border border-status-danger/35 bg-status-danger-soft/40 text-text-primary'
-                          : 'text-text-secondary hover:text-text-primary'}"
+                      onclick={() => handleClear("modelId")}
+                      class="inline-flex items-center rounded-md border border-status-warning/45 bg-bg-elevated px-2 py-1 text-[11px] font-medium text-status-warning transition-colors hover:bg-bg-hover disabled:opacity-45 cursor-pointer {isPhone
+                        ? 'min-h-[44px] px-3 text-xs'
+                        : ''}"
                     >
-                      <span class="min-w-0 break-words [overflow-wrap:anywhere]">{model.displayName}</span>
-                      {#if active}
-                        <Icon name="check" size={14} class="shrink-0 text-accent" />
-                      {:else if attempted}
-                        <span
-                          class="shrink-0 text-[10px] {attemptedUncertain
-                            ? 'text-status-uncertain'
-                            : 'text-status-danger'}"
-                        >
-                          {attemptedUncertain ? "исход неизвестен" : "отклонено"}
-                        </span>
-                      {/if}
+                      Использовать модель среды по умолчанию
                     </button>
-                  {/each}
+                  {:else if canClearThinking}
+                    <button
+                      type="button"
+                      data-testid="composer-thinking-clear"
+                      disabled={disabled || thinkingSaving}
+                      onclick={() => handleClear("thinkingLevel")}
+                      class="inline-flex items-center rounded-md border border-status-warning/45 bg-bg-elevated px-2 py-1 text-[11px] font-medium text-status-warning transition-colors hover:bg-bg-hover disabled:opacity-45 cursor-pointer {isPhone
+                        ? 'min-h-[44px] px-3 text-xs'
+                        : ''}"
+                    >
+                      Сбросить глубину рассуждения
+                    </button>
+                  {/if}
                 </div>
               {/if}
-            </div>
-          {:else if mode === "session" && !activeCapability}
-            <div class="rounded-lg bg-bg-surface px-2.5 py-2 text-[11px] leading-snug text-text-secondary break-words [overflow-wrap:anywhere]">
-              Каталог моделей недоступен на этом узле.
-              {#if modelId}
-                <div class="mt-0.5 text-text-primary">
-                  Сохранено: {modelId}{thinkingLevel ? ` · ${thinkingLevel}` : ""}
+
+              {#if mode === "draft" && capabilitiesList.length > 0}
+                <div>
+                  <div class="px-0.5 pb-1.5 text-[11px] font-medium text-text-muted">
+                    Среда запуска
+                  </div>
+                  <div class="flex flex-wrap gap-1.5">
+                    {#each capabilitiesList as cap (cap.harness)}
+                      {@const active = cap.harness === harness}
+                      <button
+                        type="button"
+                        aria-pressed={active}
+                        disabled={disabled || (capabilitiesList.length <= 1 && active)}
+                        onclick={() => onSelectHarness?.(cap.harness)}
+                        class="inline-flex items-center gap-1.5 rounded-lg border px-2 py-1 text-xs transition-colors cursor-pointer disabled:cursor-default {isPhone
+                          ? 'min-h-[44px] px-3'
+                          : ''} {active
+                          ? 'border-border-strong bg-bg-active text-text-primary font-medium'
+                          : 'border-border-subtle bg-bg-surface text-text-secondary hover:bg-bg-hover hover:text-text-primary'}"
+                      >
+                        <ExecutorIcon
+                          harness={cap.harness}
+                          size={13}
+                          class={getExecutorAccentClass(cap.harness)}
+                        />
+                        <span>{cap.harness}</span>
+                      </button>
+                    {/each}
+                  </div>
+                </div>
+              {:else if mode === "session" && harness}
+                <div class="flex items-center justify-between px-0.5 text-[11px] text-text-muted">
+                  <span>Среда закреплена</span>
+                  <span class="inline-flex items-center gap-1 font-medium text-text-secondary">
+                    <ExecutorIcon
+                      {harness}
+                      size={12}
+                      class={getExecutorAccentClass(harness)}
+                    />
+                    {harness}
+                  </span>
                 </div>
               {/if}
             </div>
           {/if}
 
-          {#if thinkingLevels.length > 0}
-            <div>
-              <div class="px-1.5 pb-1 text-[11px] font-medium text-text-muted">
-                Глубина рассуждения
-              </div>
-              {#if thinkingSavedText}
-                <div
-                  data-testid="composer-thinking-saved-note"
-                  class="mb-1 rounded-md border border-border-subtle bg-bg-surface px-2.5 py-1.5 text-[11px] leading-snug text-text-secondary"
-                >
-                  {thinkingSavedText}
+          {#if (activeCapability && (models.length > 0 || !modelUnavailable)) || (mode === "session" && !activeCapability)}
+            <div class="min-h-0 flex-1 overflow-y-auto overscroll-contain px-1.5 py-1.5">
+              {#if activeCapability && (models.length > 0 || !modelUnavailable)}
+                <div class="px-2 pt-0.5 pb-1 text-[11px] font-medium text-text-muted">
+                  Модель
                 </div>
-              {/if}
-              <div class="flex flex-wrap gap-1">
-                {#each thinkingLevels as level (level)}
-                  {@const active = level === thinkingLevel}
-                  {@const attempted =
-                    thinkingIssue?.attemptedValue === level && !active}
-                  {@const attemptedUncertain = thinkingIssue?.uncertain ?? false}
-                  <button
-                    type="button"
-                    aria-pressed={active}
-                    disabled={disabled || thinkingSaving}
-                    onclick={() => void handleThinkingClick(level)}
-                    class="rounded-lg border px-2.5 py-1 text-xs transition-colors cursor-pointer disabled:opacity-45 {isPhone
-                      ? 'min-h-[44px] px-3'
-                      : ''} {active
-                      ? 'border-border-strong bg-bg-active text-text-primary font-medium'
-                      : attempted
-                        ? attemptedUncertain
-                          ? 'border-status-uncertain/45 bg-status-uncertain-soft/35 text-text-primary'
-                          : 'border-status-danger/45 bg-status-danger-soft/40 text-text-primary'
-                        : 'border-border-subtle bg-bg-surface text-text-secondary hover:bg-bg-hover hover:text-text-primary'}"
+                {#if modelSavedText}
+                  <div
+                    data-testid="composer-model-saved-note"
+                    class="mx-1 mb-1.5 rounded-md border border-border-subtle bg-bg-surface px-2.5 py-1.5 text-[11px] leading-snug text-text-secondary"
                   >
-                    {level}
-                  </button>
-                {/each}
-              </div>
+                    {modelSavedText}
+                  </div>
+                {/if}
+                {#if models.length === 0}
+                  <div class="mx-1 rounded-lg bg-bg-surface px-2.5 py-2 text-xs text-text-secondary">
+                    Используется модель среды по умолчанию.
+                  </div>
+                {:else}
+                  <div class="space-y-0.5 pb-1">
+                    {#each models as model (model.id)}
+                      {@const active = model.id === modelId}
+                      {@const attempted =
+                        modelIssue?.attemptedValue === model.id && !active}
+                      {@const attemptedUncertain = modelIssue?.uncertain ?? false}
+                      <button
+                        type="button"
+                        aria-pressed={active}
+                        disabled={disabled || modelSaving}
+                        onclick={() => void handleModelClick(model)}
+                        class="flex w-full items-center justify-between gap-2 rounded-lg px-2 py-1.5 text-left text-[13px] transition-colors hover:bg-bg-hover disabled:opacity-45 cursor-pointer {isPhone
+                          ? 'min-h-[44px] py-2'
+                          : ''} {active
+                          ? 'bg-bg-active text-text-primary font-medium'
+                          : attempted
+                            ? attemptedUncertain
+                              ? 'border border-status-uncertain/40 bg-status-uncertain-soft/35 text-text-primary'
+                              : 'border border-status-danger/35 bg-status-danger-soft/40 text-text-primary'
+                            : 'text-text-secondary hover:text-text-primary'}"
+                      >
+                        <span class="min-w-0 break-words [overflow-wrap:anywhere]">{model.displayName}</span>
+                        {#if active}
+                          <Icon name="check" size={14} class="shrink-0 text-accent" />
+                        {:else if attempted}
+                          <span
+                            class="shrink-0 text-[10px] {attemptedUncertain
+                              ? 'text-status-uncertain'
+                              : 'text-status-danger'}"
+                          >
+                            {attemptedUncertain ? "исход неизвестен" : "отклонено"}
+                          </span>
+                        {/if}
+                      </button>
+                    {/each}
+                  </div>
+                {/if}
+              {:else if mode === "session" && !activeCapability}
+                <div class="mx-1 rounded-lg bg-bg-surface px-2.5 py-2 text-[11px] leading-snug text-text-secondary break-words [overflow-wrap:anywhere]">
+                  Каталог моделей недоступен на этом узле.
+                  {#if modelId}
+                    <div class="mt-0.5 text-text-primary">
+                      Сохранено: {modelId}{thinkingLevel ? ` · ${thinkingLevel}` : ""}
+                    </div>
+                  {/if}
+                </div>
+              {/if}
             </div>
           {/if}
 
-          {#if mode === "session" && runtimeComparison && restartAvailability && onRequestApplyRestart}
-            <SessionRuntimeSettingsSection
-              comparison={runtimeComparison}
-              {restartAvailability}
-              {isPhone}
-              onRequestApplyRestart={() => {
-                skipCloseFocusRestore = true;
-                open = false;
-                onRequestApplyRestart(triggerEl);
-              }}
-            />
+          {#if hasPinnedFooter}
+            <div class="shrink-0 space-y-2 border-t border-border-subtle bg-[#121211] px-2.5 py-2">
+              {#if thinkingLevels.length > 0}
+                <div>
+                  <div class="px-0.5 pb-1.5 text-[11px] font-medium text-text-muted">
+                    Глубина рассуждения
+                  </div>
+                  {#if thinkingSavedText}
+                    <div
+                      data-testid="composer-thinking-saved-note"
+                      class="mb-1.5 rounded-md border border-border-subtle bg-bg-surface px-2.5 py-1.5 text-[11px] leading-snug text-text-secondary"
+                    >
+                      {thinkingSavedText}
+                    </div>
+                  {/if}
+                  <div class="flex flex-wrap gap-1.5">
+                    {#each thinkingLevels as level (level)}
+                      {@const active = level === thinkingLevel}
+                      {@const attempted =
+                        thinkingIssue?.attemptedValue === level && !active}
+                      {@const attemptedUncertain = thinkingIssue?.uncertain ?? false}
+                      <button
+                        type="button"
+                        aria-pressed={active}
+                        disabled={disabled || thinkingSaving}
+                        onclick={() => void handleThinkingClick(level)}
+                        class="rounded-lg border px-2.5 py-1 text-xs transition-colors cursor-pointer disabled:opacity-45 {isPhone
+                          ? 'min-h-[44px] px-3'
+                          : ''} {active
+                          ? 'border-border-strong bg-bg-active text-text-primary font-medium'
+                          : attempted
+                            ? attemptedUncertain
+                              ? 'border-status-uncertain/45 bg-status-uncertain-soft/35 text-text-primary'
+                              : 'border-status-danger/45 bg-status-danger-soft/40 text-text-primary'
+                            : 'border-border-subtle bg-bg-surface text-text-secondary hover:bg-bg-hover hover:text-text-primary'}"
+                      >
+                        {level}
+                      </button>
+                    {/each}
+                  </div>
+                </div>
+              {/if}
+
+              {#if hasRuntimeSection && runtimeComparison && restartAvailability && onRequestApplyRestart}
+                <div class={thinkingLevels.length === 0 ? "[&>[data-testid=session-runtime-settings-section]]:mt-0 [&>[data-testid=session-runtime-settings-section]]:border-t-0 [&>[data-testid=session-runtime-settings-section]]:pt-0" : ""}>
+                  <SessionRuntimeSettingsSection
+                    comparison={runtimeComparison}
+                    {restartAvailability}
+                    {isPhone}
+                    onRequestApplyRestart={() => {
+                      skipCloseFocusRestore = true;
+                      open = false;
+                      onRequestApplyRestart(triggerEl);
+                    }}
+                  />
+                </div>
+              {/if}
+            </div>
           {/if}
         </Popover.Content>
       </Popover.Portal>

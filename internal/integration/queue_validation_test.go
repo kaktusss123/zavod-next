@@ -234,11 +234,11 @@ func TestResumeQueueRetriesUnreadablePrivateAttachment(t *testing.T) {
 	if err != nil || result.QueuedMessage == nil {
 		t.Fatalf("enqueue input with attachment: %+v, %v", result, err)
 	}
-	blob := filepath.Join(dataDir, "upload-registry", sess.ID, attachment.ID+".blob")
+	blob := filepath.Join(sess.WorkspaceDir, filepath.FromSlash(attachment.RelativePath))
 	if err := os.Chmod(blob, 0); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = os.Chmod(blob, 0o400) })
+	t.Cleanup(func() { _ = os.Chmod(blob, 0o600) })
 	if f, err := os.Open(blob); err == nil {
 		_ = f.Close()
 		t.Skip("process can read files regardless of permission bits")
@@ -257,7 +257,7 @@ func TestResumeQueueRetriesUnreadablePrivateAttachment(t *testing.T) {
 	if rejected.Text != msg.Text || rejected.Version != msg.Version || drv.sendCount.Load() != 0 {
 		t.Fatalf("failed read changed the message or reached the driver: %+v, sends=%d", rejected, drv.sendCount.Load())
 	}
-	if err := os.Chmod(blob, 0o400); err != nil {
+	if err := os.Chmod(blob, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if err := eng.ResumeQueue(ctx, sess.ID); err != nil {

@@ -107,7 +107,11 @@ func (i *Inspector) inspectSingleProject(ctx context.Context, p domain.ProjectRe
 	}
 
 	// Working tree / index status.
-	statusRes, statusErr := i.runGit(ctx, vp, i.maxDiffBytes, "status", "--porcelain=v1", "-z", "--untracked-files=all")
+	statusArgs := i.appendProtectedExcludePathspec(
+		[]string{"status", "--porcelain=v1", "-z", "--untracked-files=all", "--ignore-submodules=dirty"},
+		vp.canonicalPath,
+	)
+	statusRes, statusErr := i.runGit(ctx, vp, i.maxDiffBytes, statusArgs...)
 	if statusErr != nil {
 		if errors.Is(statusErr, domain.ErrForbidden) {
 			status.Branch = ""
@@ -199,6 +203,35 @@ func (i *Inspector) runGit(ctx context.Context, vp *verifiedProject, maxOutBytes
 	}
 
 	return res, nil
+}
+
+func (i *Inspector) prepareGitCommand(ctx context.Context, vp *verifiedProject, args []string) (*exec.Cmd, error) {
+	fullArgs := make([]string, 0, len(args)+14)
+	fullArgs = append(fullArgs,
+		"-C", vp.canonicalPath,
+		"-c", "core.fsmonitor=false",
+		"-c", "diff.external=",
+		"-c", "core.pager=cat",
+		"-c", "protocol.ext.allow=never",
+		"-c", "core.quotepath=false",
+		"-c", "submodule.recurse=false",
+	)
+	fullArgs = append(fullArgs, args...)
+	cmd := exec.CommandContext(ctx, i.gitBin, fullArgs...)
+	cmd.Env = sanitizedGitEnv()
+	return cmd, nil
+}
+
+func (i *Inspector) appendProtectedExcludePathspec(args []string, repoRoot string) []string {
+	secretDir, err := i.SecretFilesDir()
+	if err != nil || secretDir == "" || repoRoot == "" {
+		return args
+	}
+	rel, err := filepath.Rel(repoRoot, secretDir)
+	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return args
+	}
+	return append(args, "--", ".", ":(exclude,literal)"+filepath.ToSlash(rel))
 }
 
 func sanitizedGitEnv() []string {

@@ -3,7 +3,6 @@
   import {
     diffSideLabel,
     parseUnifiedDiffPatch,
-    unifiedDiffLineClass,
     type DiffFile,
     type FileLineTarget,
     type UnifiedDiffLine,
@@ -42,6 +41,13 @@
     file.patch ? parseUnifiedDiffPatch(file.patch) : [],
   );
   const sideLabel = $derived(diffSideLabel(file));
+  const showMetaBar = $derived(
+    Boolean(
+      file.staged ||
+        file.truncated ||
+        (file.oldPath && file.oldPath !== file.path),
+    ),
+  );
 
   function buildLineTarget(idx: number, line: UnifiedDiffLine): FileLineTarget | null {
     if (line.newLine === null || file.status === "deleted") return null;
@@ -127,72 +133,103 @@
   }
 </script>
 
-<div class="border-t border-border-subtle bg-bg-code">
-  <div class="flex flex-wrap items-center justify-between gap-1.5 border-b border-border-subtle/70 px-2.5 py-1 text-[10px] text-text-muted">
-    <div class="flex min-w-0 flex-wrap items-center gap-1.5">
-      <span class="font-mono">{file.projectName}</span>
-      <Badge tone={file.staged ? "accent" : "neutral"}>{sideLabel}</Badge>
-      {#if file.oldPath && file.oldPath !== file.path}
-        <span class="truncate font-mono text-text-secondary" data-testid="changes-old-path">
-          {file.oldPath} → {file.path}
-        </span>
+<div class="border-t border-white/[0.07] bg-[#0e0e0d]">
+  {#if showMetaBar}
+    <div class="flex flex-wrap items-center justify-between gap-2 border-b border-white/[0.05] bg-[#141413] px-3.5 py-1.5 text-[11px] text-[#999992]">
+      <div class="flex min-w-0 flex-wrap items-center gap-2">
+        {#if file.staged}
+          <Badge tone="accent">{sideLabel}</Badge>
+        {/if}
+        {#if file.oldPath && file.oldPath !== file.path}
+          <span class="truncate font-mono text-[#999992]" data-testid="changes-old-path">
+            {file.oldPath} → {file.path}
+          </span>
+        {/if}
+      </div>
+      {#if file.truncated}
+        <Badge tone="warning">patch truncated</Badge>
       {/if}
     </div>
-    {#if file.truncated}
-      <Badge tone="warning">patch truncated</Badge>
-    {/if}
-  </div>
+  {/if}
+
   {#if file.binary}
-    <div class="px-3 py-2 text-[11px] text-text-muted">Binary file changed.</div>
+    <div class="px-4 py-3 text-[12px] text-[#767670]">Binary file changed.</div>
   {:else if file.patch}
     <div
       bind:this={preEl}
       data-horizontal-scroll
       data-testid="changes-patch-pre"
       onscroll={handleScroll}
-      class="max-h-80 overflow-auto p-2 font-mono text-[11px] leading-4.5"
+      class="max-h-[42rem] overflow-auto py-1 font-mono text-[12.5px] leading-[1.55] zavod-diff-scroll"
     >
       {#each parsedLines as line, idx (idx)}
-        {@const canOpenLine = Boolean(
-          onOpenLine && line.newLine !== null && file.status !== "deleted",
-        )}
-        <div class="flex items-start gap-1.5 px-1 {unifiedDiffLineClass(line.kind)}">
-          <span
-            class="w-8 shrink-0 select-none text-right text-[10px] text-text-faint tabular-nums"
-            data-old-line={line.oldLine ?? ""}
-          >
-            {line.oldLine ?? ""}
-          </span>
-          {#if canOpenLine}
-            <button
-              type="button"
-              data-new-line={line.newLine ?? ""}
-              aria-label="Open {file.path} at line {line.newLine}"
-              onclick={(event) => {
-                const target = buildLineTarget(idx, line);
-                if (target) onOpenLine?.(file, target, event.currentTarget);
-              }}
-              class="w-8 shrink-0 select-none text-right text-[10px] text-text-muted tabular-nums hover:text-accent hover:underline cursor-pointer"
-            >
-              {line.newLine}
-            </button>
-          {:else}
+        {#if line.kind === "hunk"}
+          <div class="my-0.5 border-y border-white/[0.05] bg-[#161614] px-3.5 py-1 text-[11.5px] text-[#767670]">
+            {line.text}
+          </div>
+        {:else if line.kind === "meta"}
+          <div class="px-3.5 py-0.5 text-[11px] text-[#666660]">
+            {line.text}
+          </div>
+        {:else if line.kind === "no_newline"}
+          <div class="px-3.5 py-0.5 text-[11px] italic text-[#666660]">
+            {line.text}
+          </div>
+        {:else}
+          {@const canOpenLine = Boolean(
+            onOpenLine && line.newLine !== null && file.status !== "deleted",
+          )}
+          {@const rowClass =
+            line.kind === "add"
+              ? "bg-[#152c22] text-[#ecebe6]"
+              : line.kind === "del"
+                ? "bg-[#2e1718] text-[#ecebe6]/90"
+                : "text-[#d6d5cf]"}
+          {@const oldNumClass =
+            line.kind === "del" ? "text-[#ff766e]/70" : "text-[#555550]"}
+          {@const newNumClass =
+            line.kind === "add" ? "text-[#4fd69c]/75" : "text-[#555550]"}
+          <div class="flex items-start px-2 {rowClass}">
             <span
-              class="w-8 shrink-0 select-none text-right text-[10px] text-text-faint tabular-nums"
-              data-new-line={line.newLine ?? ""}
+              class="w-9 shrink-0 select-none pr-2 text-right text-[11.5px] tabular-nums {oldNumClass}"
+              data-old-line={line.oldLine ?? ""}
             >
-              {line.newLine ?? ""}
+              {line.oldLine ?? ""}
             </span>
-          {/if}
-          <span
-            class="min-w-0 flex-1 whitespace-pre-wrap break-all {line.kind === 'del'
-              ? 'line-through decoration-current/45'
-              : ''}"
-          >{line.text}</span>
-        </div>
+            {#if canOpenLine}
+              <button
+                type="button"
+                data-new-line={line.newLine ?? ""}
+                aria-label="Open {file.path} at line {line.newLine}"
+                onclick={(event) => {
+                  const target = buildLineTarget(idx, line);
+                  if (target) onOpenLine?.(file, target, event.currentTarget);
+                }}
+                class="w-9 shrink-0 select-none pr-2 text-right text-[11.5px] tabular-nums hover:text-[#4fd69c] hover:underline cursor-pointer {newNumClass}"
+              >
+                {line.newLine}
+              </button>
+            {:else}
+              <span
+                class="w-9 shrink-0 select-none pr-2 text-right text-[11.5px] tabular-nums {newNumClass}"
+                data-new-line={line.newLine ?? ""}
+              >
+                {line.newLine ?? ""}
+              </span>
+            {/if}
+            <span class="min-w-0 flex-1 whitespace-pre-wrap break-words pr-3">{#if line.kind === "add"}<span class="inline-block w-4 select-none text-[#4fd69c]">+</span>{line.content}{:else if line.kind === "del"}<span class="inline-block w-4 select-none text-[#ff766e]">-</span>{line.content}{:else}<span class="inline-block w-4 select-none"> </span>{line.content}{/if}</span>
+          </div>
+        {/if}
       {/each}
     </div>
   {:else}
-    <div class="px-3 py-2 text-[11px] text-text-muted">No patch body available.</div>
+    <div class="px-4 py-3 text-[12px] text-[#767670]">No patch body available.</div>
   {/if}
 </div>
+
+<style>
+  .zavod-diff-scroll {
+    scrollbar-width: thin;
+    scrollbar-color: rgba(240, 236, 224, 0.14) transparent;
+  }
+</style>

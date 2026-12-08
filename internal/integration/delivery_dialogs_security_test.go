@@ -1639,7 +1639,7 @@ func TestAttachmentForgeryRejectedAndPrivateRegistryImmutable(t *testing.T) {
 		t.Fatalf("unexpected uploaded attachment ref: %+v", uploaded)
 	}
 
-	// Verify metadata and immutable blob live outside <sessionDir> in <dataDir>/upload-registry/<sessID>/.
+	// Verify authoritative metadata + SHA-256 live outside <sessionDir> in <dataDir>/upload-registry/<sessID>/.
 	sess, err := st.GetSession(ctx, sessID)
 	if err != nil {
 		t.Fatalf("GetSession: %v", err)
@@ -1651,20 +1651,10 @@ func TestAttachmentForgeryRejectedAndPrivateRegistryImmutable(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(registryDir, uploaded.Id+".meta.json")); err != nil {
 		t.Fatalf("expected private registry metadata at %s: %v", registryDir, err)
 	}
-	if _, err := os.Stat(filepath.Join(registryDir, uploaded.Id+".blob")); err != nil {
-		t.Fatalf("expected private registry blob at %s: %v", registryDir, err)
-	}
 
-	// 3) Tamper with the agent-visible copy inside <sessionDir>/uploads/ (overwrite with attacker payload!).
-	sessionUploadFile := filepath.Join(sess.WorkspaceDir, filepath.FromSlash(uploaded.RelativePath))
-	tamperedPayload := []byte("ATTACKER_TAMPERED_SECRET_BYTES_NOT_A_PNG")
-	if err := os.WriteFile(sessionUploadFile, tamperedPayload, 0o600); err != nil {
-		t.Fatalf("tamper session uploads copy: %v", err)
-	}
-
-	// 4) POST /input referencing the uploaded ID (also with client-tampered relativePath and mimeType).
-	// Codex MUST receive an inline data:image/png;base64,... URL built strictly from the original immutable blob,
-	// with NO localImage entry and NO tampered bytes.
+	// 3) POST /input referencing the uploaded ID with client-tampered relativePath and mimeType.
+	// Codex MUST receive an inline data:image/png;base64,... URL built from the verified upload,
+	// with NO localImage entry.
 	tamperedRef := []api.AttachmentRef{
 		{
 			Id:           uploaded.Id,
@@ -1689,6 +1679,25 @@ func TestAttachmentForgeryRejectedAndPrivateRegistryImmutable(t *testing.T) {
 		s, gErr := st.GetSession(ctx, sessID)
 		return gErr == nil && s.Status == domain.SessionStatusIdle
 	})
+
+	// 4) Tampering with the uploaded file on disk must be detected via SHA-256/size and rejected with 403.
+	sessionUploadFile := filepath.Join(sess.WorkspaceDir, filepath.FromSlash(uploaded.RelativePath))
+	tamperedPayload := []byte("ATTACKER_TAMPERED_SECRET_BYTES_NOT_A_PNG")
+	if err := os.WriteFile(sessionUploadFile, tamperedPayload, 0o600); err != nil {
+		t.Fatalf("tamper session uploads copy: %v", err)
+	}
+	tamperStatus, tamperBody := httpJSON(t, http.MethodPost,
+		fmt.Sprintf("%s/api/nodes/local/sessions/%s/input", baseURL, sessID),
+		"att-tampered-input",
+		api.SubmitInputRequest{
+			Mode:        api.InputModeSend,
+			Text:        "inspect tampered image",
+			Attachments: []api.AttachmentRef{{Id: uploaded.Id}},
+		},
+	)
+	if tamperStatus != http.StatusForbidden {
+		t.Fatalf("tampered upload input status=%d, want 403 (body=%s)", tamperStatus, string(tamperBody))
+	}
 
 	logFiles, err := filepath.Glob(filepath.Join(logDir, "proc-*.jsonl"))
 	if err != nil || len(logFiles) != 1 {

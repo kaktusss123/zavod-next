@@ -19,9 +19,9 @@
     computeConfirmedElapsedMs,
     formatElapsedClock,
   } from "../../lib/serverClock.js";
-  import { formatCostUsd } from "../../lib/usageMetrics.js";
   import {
     formatToolSummary,
+    type ToolCallCategory,
     type XRayActionGroup,
     type XRayToolCall,
     type XRayTurn,
@@ -185,6 +185,24 @@
     withAncestorStreamId(ancestorStreamIds, streamAddress?.streamId),
   );
 
+  const ACTION_VERBS: Readonly<Record<ToolCallCategory, string>> = {
+    bash: "Выполняю",
+    read: "Читаю",
+    edit: "Меняю",
+    write: "Записываю",
+    search: "Ищу",
+    web: "Открываю",
+    subagent: "Запускаю",
+    other: "Выполняю",
+  };
+
+  function getActiveSeriesVerb(toolId: string): string {
+    const match = turn.actions.find(
+      (a): a is XRayToolCall => a.kind === "tool_call" && a.id === toolId,
+    );
+    return match ? ACTION_VERBS[match.category] : "Выполняю";
+  }
+
   function segmentTools(seg: XRayActionGroup): readonly XRayToolCall[] {
     return seg.actions.filter((a): a is XRayToolCall => a.kind === "tool_call");
   }
@@ -242,7 +260,9 @@
       {@const expanded = isGroupExpanded(segment.id)}
       {@const isSeriesActive = activeSeriesSegmentId === segment.id}
       {@const toolsInGroup = segmentTools(segment)}
-      <!-- Inline X-Ray Action Strip (collapsed by default) -->
+      {@const isGroupRunningOnline = segment.hasRunningAction && isActiveTurn && !isOffline}
+      {@const firstFailedToolId = toolsInGroup.find((t) => t.status === "failed")?.id ?? null}
+      <!-- Inline X-Ray Action Strip (borderless ticks + summary directly on canvas) -->
       <div
         data-segment-id={segment.id}
         data-segment-kind="action_group"
@@ -254,78 +274,87 @@
           data-focus-id="group:{segment.id}"
           aria-expanded={expanded}
           onclick={() => toggleGroup(segment.id)}
-          class="inline-flex items-center gap-2 rounded-md border border-border-subtle bg-bg-panel px-2.5 py-1 text-xs text-text-secondary transition-colors hover:border-border-default hover:bg-bg-hover hover:text-text-primary cursor-pointer"
+          class="group/action inline-flex max-w-full items-center gap-2 rounded-md py-0.5 text-left text-[13px] leading-[20px] text-text-secondary transition-colors hover:text-text-primary cursor-pointer"
         >
-          {#if expanded}
-            <ChevronDown class="h-3.5 w-3.5 text-text-muted" />
-          {:else}
-            <ChevronRight class="h-3.5 w-3.5 text-text-muted" />
-          {/if}
-
-          {#if segment.hasRunningAction && isActiveTurn && !isOffline}
-            <Loader2
-              data-testid="action-group-running-indicator"
-              class="h-3 w-3 animate-spin text-status-running"
-            />
-          {/if}
-          {#if segment.hasFailedAction}
-            <AlertTriangle
-              data-testid="action-group-error-indicator"
-              aria-label="Ошибка в действии"
-              class="h-3 w-3 text-status-danger"
-            />
-          {/if}
-
-          <span class="font-mono text-[11px]">{segment.actionSummary}</span>
-        </button>
-
-        {#if isSeriesActive && toolsInGroup.length > 0 && displayedSeriesTool}
-          <div
-            data-testid="active-tool-series"
-            data-stale={isOffline ? "true" : "false"}
-            class="mt-1.5 flex flex-col gap-1 pl-1"
+          <span
+            data-testid={isGroupRunningOnline ? "action-group-running-indicator" : undefined}
+            class="inline-flex h-3.5 shrink-0 items-center gap-[2px]"
+            aria-hidden="true"
           >
-            <div class="flex h-4 items-end gap-[3px]" aria-hidden="true">
-              {#each toolsInGroup as tool (tool.id)}
+            {#if toolsInGroup.length > 0}
+              {#each toolsInGroup as tool, tickIndex (tool.id)}
+                {@const isFailedTick = tool.status === "failed"}
+                {@const tickHeight = toolsInGroup.length === 1 ? 11 : toolBarHeightPx(tool.id)}
                 <span
                   data-series-bar-id={tool.id}
                   data-series-bar-status={tool.status}
-                  style="height: {toolBarHeightPx(tool.id)}px;"
-                  class="w-[3px] rounded-full transition-colors {tool.status === 'failed'
+                  data-testid={isFailedTick && tool.id === firstFailedToolId
+                    ? "action-group-error-indicator"
+                    : undefined}
+                  aria-label={isFailedTick && tool.id === firstFailedToolId
+                    ? "Ошибка в действии"
+                    : undefined}
+                  style="height: {tickHeight}px; --tick-index: {tickIndex};"
+                  class="w-[2px] rounded-full {isFailedTick
                     ? 'bg-status-danger'
-                    : tool.status === 'running'
-                      ? isOffline
-                        ? 'bg-text-muted'
-                        : 'bg-status-running animate-pulse'
-                      : 'bg-text-muted/60'}"
+                    : isGroupRunningOnline
+                      ? 'zavod-action-tick-wave bg-[#5a5852]'
+                      : 'bg-[#5a5852]'}"
                 ></span>
               {/each}
-            </div>
-            <div class="flex items-center gap-2 text-[11px] text-text-secondary">
+            {:else}
               <span
-                data-testid="active-series-label"
-                data-tool-id={displayedSeriesTool.id}
-                class="min-w-0 truncate font-mono"
+                class="h-[11px] w-[2px] rounded-full {segment.hasFailedAction
+                  ? 'bg-status-danger'
+                  : isGroupRunningOnline
+                    ? 'zavod-action-tick-wave bg-[#5a5852]'
+                    : 'bg-[#5a5852]'}"
+                data-testid={segment.hasFailedAction ? "action-group-error-indicator" : undefined}
+              ></span>
+            {/if}
+          </span>
+
+          <span class="min-w-0 truncate">{segment.actionSummary}</span>
+
+          {#if expanded}
+            <ChevronDown class="h-3.5 w-3.5 shrink-0 text-text-muted transition-colors group-hover/action:text-text-secondary" />
+          {:else}
+            <ChevronRight class="h-3.5 w-3.5 shrink-0 text-text-muted transition-colors group-hover/action:text-text-secondary" />
+          {/if}
+        </button>
+
+        {#if isSeriesActive && toolsInGroup.length > 0 && displayedSeriesTool}
+          {@const activeVerb = getActiveSeriesVerb(displayedSeriesTool.id)}
+          <div
+            data-testid="active-tool-series"
+            data-stale={isOffline ? "true" : "false"}
+            class="mt-1 flex min-w-0 items-baseline gap-1.5 text-[14px] leading-[21px]"
+          >
+            <span
+              data-testid="active-series-label"
+              data-tool-id={displayedSeriesTool.id}
+              class="min-w-0 truncate"
+            >
+              <span class="font-normal text-text-secondary">{activeVerb}</span>
+              <span class="ml-1 font-medium text-text-primary">{displayedSeriesTool.label}</span>
+            </span>
+            {#if displayedSeriesClock}
+              <span aria-hidden="true" class="shrink-0 text-text-faint">·</span>
+              <span
+                data-testid="active-series-clock"
+                class="shrink-0 text-[13px] tabular-nums text-text-muted"
               >
-                {displayedSeriesTool.label}
+                {displayedSeriesClock}
               </span>
-              {#if displayedSeriesClock}
-                <span
-                  data-testid="active-series-clock"
-                  class="shrink-0 font-mono text-[10px] tabular-nums text-status-running"
-                >
-                  {displayedSeriesClock}
-                </span>
-              {/if}
-              {#if isOffline}
-                <span
-                  data-testid="active-series-stale"
-                  class="shrink-0 text-[10px] text-status-warning"
-                >
-                  (последнее известное)
-                </span>
-              {/if}
-            </div>
+            {/if}
+            {#if isOffline}
+              <span
+                data-testid="active-series-stale"
+                class="shrink-0 text-[12px] text-status-warning"
+              >
+                (последнее известное)
+              </span>
+            {/if}
           </div>
         {/if}
 
@@ -410,11 +439,8 @@
     </div>
   {/if}
 
-  <!-- Turn footer (errors / interrupted / uncertain / token usage) -->
-  {#if turn.status === "failed" || turn.status === "interrupted" || turn.status === "uncertain" || turn.usage}
-    {@const formattedCost = turn.usage
-      ? formatCostUsd(turn.usage.costUsd, { estimated: turn.usage.costEstimated })
-      : null}
+  <!-- Turn footer (errors / interrupted / uncertain only; usage lives in Usage tab & Work footer) -->
+  {#if turn.status === "failed" || turn.status === "interrupted" || turn.status === "uncertain"}
     <div class="flex flex-wrap items-center gap-2 text-[11px] text-text-muted">
       {#if turn.status === "uncertain"}
         <Badge tone="uncertain">
@@ -432,21 +458,33 @@
       {#if turn.errorMessage}
         <span class="text-status-danger">{turn.errorMessage}</span>
       {/if}
-
-      {#if turn.usage}
-        <span class="ml-auto font-mono text-[10px] text-text-faint">
-          in {turn.usage.inputTokens.toLocaleString()} · out {turn.usage.outputTokens.toLocaleString()}
-          {#if turn.usage.cacheReadTokens !== undefined}
-            · cache {turn.usage.cacheReadTokens.toLocaleString()}
-          {/if}
-          {#if formattedCost}
-            · {formattedCost}
-          {/if}
-          {#if turn.usage.usageScope === "request"}
-            · запрос
-          {/if}
-        </span>
-      {/if}
     </div>
   {/if}
 </article>
+
+<style>
+  @keyframes zavod-action-tick-wave {
+    0% {
+      opacity: 0.4;
+    }
+    5.5% {
+      opacity: 1;
+    }
+    12%,
+    100% {
+      opacity: 0.4;
+    }
+  }
+
+  .zavod-action-tick-wave {
+    animation: zavod-action-tick-wave 6.4s cubic-bezier(0.45, 0, 0.55, 1) infinite;
+    animation-delay: calc(var(--tick-index, 0) * 80ms);
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .zavod-action-tick-wave {
+      animation: none !important;
+      opacity: 0.85;
+    }
+  }
+</style>

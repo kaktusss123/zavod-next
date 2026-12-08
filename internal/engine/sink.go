@@ -78,8 +78,7 @@ func (s *driverSink) trackSubagentStream(stream domain.Stream) {
 }
 
 func isSecretMarkEvent(event domain.NewStreamEvent) bool {
-	return (strings.TrimSpace(event.SecretToolCallID) != "" && strings.TrimSpace(event.TurnID) != "") ||
-		len(event.SecretUncertainTargets) > 0
+	return strings.TrimSpace(event.SecretToolCallID) != "" && strings.TrimSpace(event.TurnID) != ""
 }
 
 func (s *driverSink) OnEvent(ctx context.Context, event domain.NewStreamEvent) error {
@@ -87,9 +86,6 @@ func (s *driverSink) OnEvent(ctx context.Context, event domain.NewStreamEvent) e
 	defer s.engine.commitPublishMu.Unlock()
 	event.StreamID = normalizeStreamID(s.sessionID, event.StreamID)
 	if s.isStale() {
-		if isSecretMarkEvent(event) {
-			return s.recordClosingSecretMarkLocked(ctx, event)
-		}
 		return s.recordClosingTurn(ctx, event)
 	}
 	if event.CreatedAt.IsZero() {
@@ -110,7 +106,7 @@ func (s *driverSink) OnEvent(ctx context.Context, event domain.NewStreamEvent) e
 	}
 
 	isSecretMark := isSecretMarkEvent(event)
-	committed, err := s.appendEventLocked(ctx, event, isSecretMark)
+	committed, err := s.engine.store.AppendEvents(ctx, s.sessionID, []domain.NewStreamEvent{event})
 	if err != nil {
 		if isSecretMark {
 			s.engine.broker.InvalidateSession(s.sessionID, domain.ResyncReasonSeqGap)
@@ -149,84 +145,6 @@ func (s *driverSink) OnEvent(ctx context.Context, event domain.NewStreamEvent) e
 	if !publishedShell && shellSyncSeq > 0 {
 		s.engine.publishShellUpsert(s.sessionID, shellSyncSeq)
 	}
-	return nil
-}
-
-func (s *driverSink) appendEventLocked(ctx context.Context, event domain.NewStreamEvent, retrySecret bool) ([]domain.StreamEvent, error) {
-	attempts := 1
-	if retrySecret {
-		attempts = 3
-	}
-	var err error
-	for attempt := range attempts {
-		var committed []domain.StreamEvent
-		committed, err = s.engine.store.AppendEvents(ctx, s.sessionID, []domain.NewStreamEvent{event})
-		if err == nil || !retrySecret || attempt+1 == attempts ||
-			errors.Is(err, domain.ErrNotFound) || errors.Is(err, domain.ErrBadRequest) {
-			return committed, err
-		}
-		timer := time.NewTimer(time.Duration(attempt+1) * 10 * time.Millisecond)
-		select {
-		case <-ctx.Done():
-			timer.Stop()
-			return nil, err
-		case <-timer.C:
-		}
-	}
-	return nil, err
-}
-
-// A closing launch may still deliver a late secret mark for an address it
-// already persisted before Stop completed. Never relay the stale payload, open
-// new records, or mutate runtime status.
-func (s *driverSink) recordClosingSecretMarkLocked(ctx context.Context, event domain.NewStreamEvent) error {
-	s.rt.mu.Lock()
-	ownsClosing := !s.rt.deleted && s.rt.closingLaunchID == s.launchAttemptID
-	s.rt.mu.Unlock()
-	if !ownsClosing {
-		return nil
-	}
-
-	if len(event.SecretUncertainTargets) > 0 {
-		mark := domain.NewStreamEvent{
-			StreamID:               event.StreamID,
-			Kind:                   domain.StreamEventKindSession,
-			CreatedAt:              event.CreatedAt,
-			SecretUncertainTargets: event.SecretUncertainTargets,
-		}
-		if mark.CreatedAt.IsZero() {
-			mark.CreatedAt = time.Now().UTC()
-		}
-		committed, err := s.appendEventLocked(ctx, mark, true)
-		if err != nil {
-			s.engine.broker.InvalidateSession(s.sessionID, domain.ResyncReasonSeqGap)
-			return err
-		}
-		if len(committed) > 0 {
-			s.engine.broker.InvalidateSession(s.sessionID, domain.ResyncReasonSeqGap)
-		}
-		return nil
-	}
-
-	mark := domain.NewStreamEvent{
-		StreamID:               event.StreamID,
-		TurnID:                 event.TurnID,
-		Kind:                   domain.StreamEventKindToolCall,
-		CreatedAt:              event.CreatedAt,
-		SecretToolCallID:       event.SecretToolCallID,
-		SecretMarkExistingOnly: true,
-	}
-	if mark.CreatedAt.IsZero() {
-		mark.CreatedAt = time.Now().UTC()
-	}
-	if _, err := s.appendEventLocked(ctx, mark, true); err != nil {
-		if errors.Is(err, domain.ErrNotFound) {
-			return nil
-		}
-		s.engine.broker.InvalidateSession(s.sessionID, domain.ResyncReasonSeqGap)
-		return err
-	}
-	s.engine.broker.InvalidateSession(s.sessionID, domain.ResyncReasonSeqGap)
 	return nil
 }
 

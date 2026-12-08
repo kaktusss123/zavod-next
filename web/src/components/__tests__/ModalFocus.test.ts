@@ -9,7 +9,7 @@ import {
   flushAll,
 } from "./shellFixtures.js";
 
-type SidebarModalBtn = "sidebar-peers-btn";
+type SidebarModalBtn = "sidebar-settings-btn";
 type CloseMode = "escape" | "close-btn";
 
 describe("Modal focus retention and restoration across breakpoint transitions", () => {
@@ -59,14 +59,18 @@ describe("Modal focus retention and restoration across breakpoint transitions", 
     if (mode === "escape") {
       dialog.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
     } else {
-      dialog.querySelector<HTMLButtonElement>('button[aria-label="Close"]')!.click();
+      dialog
+        .querySelector<HTMLButtonElement>(
+          'button[aria-label="Закрыть настройки"], button[aria-label="Close"]',
+        )!
+        .click();
     }
     await flushAll();
   }
 
   it.each<[SidebarModalBtn, CloseMode]>([
-    ["sidebar-peers-btn", "escape"],
-    ["sidebar-peers-btn", "close-btn"],
+    ["sidebar-settings-btn", "escape"],
+    ["sidebar-settings-btn", "close-btn"],
   ])(
     "restores focus to pinned %s on %s after widening 390 -> 1365 without tooltip",
     async (btnTestId, closeMode) => {
@@ -101,7 +105,7 @@ describe("Modal focus retention and restoration across breakpoint transitions", 
       layout.setViewportWidth(390);
       await flushAll();
 
-      const dialog = await openFromNarrowDrawer("sidebar-peers-btn");
+      const dialog = await openFromNarrowDrawer("sidebar-settings-btn");
       layout.setViewportWidth(1365);
       await flushAll();
       await closeDialog(dialog, "escape");
@@ -115,7 +119,7 @@ describe("Modal focus retention and restoration across breakpoint transitions", 
     }
   });
 
-  it.each<SidebarModalBtn>(["sidebar-peers-btn"])(
+  it.each<SidebarModalBtn>(["sidebar-settings-btn"])(
     "restores sidebar-open-btn on reverse transition 1365 -> 390 for %s",
     async (btnTestId) => {
       const { layout, component } = setupApp(1365);
@@ -213,7 +217,7 @@ describe("Modal focus retention and restoration across breakpoint transitions", 
     },
   );
 
-  it.each<SidebarModalBtn>(["sidebar-peers-btn"])(
+  it.each<SidebarModalBtn>(["sidebar-settings-btn"])(
     "preserves focus when Escape closes %s right before 390 -> 1365 resize",
     async (btnTestId) => {
       const { layout, component } = setupApp(390);

@@ -1,7 +1,10 @@
 import { describe, expect, it } from "vitest";
 import type { NodeInfo, ProjectRef, SessionSummary, StreamEvent } from "../../gen/client.js";
 import type { DiffFile } from "../diffFiles.js";
-import { buildSearchPaletteResults } from "../searchPalette.js";
+import {
+  buildSearchPaletteResults,
+  splitHighlightSegments,
+} from "../searchPalette.js";
 import {
   clearSearchHighlights,
   highlightLiteralMatchesInElement,
@@ -269,5 +272,83 @@ describe("buildSearchPaletteResults", () => {
       },
     });
     expect(revokedSearch.items.filter((i) => i.kind === "file")).toHaveLength(0);
+
+    // Per-node connection setting entries and executor/activity metadata are surfaced cleanly.
+    const nodeSettingSearch = buildSearchPaletteResults({
+      query: "Подключение",
+      nodeFilter: "all",
+      nodes,
+      sessionsByNode: {
+        "node-mac": [
+          makeSummary({
+            id: "sess-run",
+            nodeId: "node-mac",
+            title: "Running task",
+            harness: "agy",
+            status: "running",
+            runningSubagentCount: 2,
+          }),
+        ],
+      },
+      wsConnected: true,
+      nodeSummarySynced: { "node-mac": true, "node-vm": false },
+      recentSessionKeys: [],
+      activeSession: null,
+    });
+    expect(
+      nodeSettingSearch.items.some(
+        (i) => i.kind === "setting" && i.fieldId === "node:node-mac" && i.label === "Подключение · Mac",
+      ),
+    ).toBe(true);
+    expect(
+      nodeSettingSearch.items.some(
+        (i) => i.kind === "setting" && i.fieldId === "node:node-vm" && i.label === "Подключение · VM",
+      ),
+    ).toBe(true);
+
+    const runningSearch = buildSearchPaletteResults({
+      query: "Running",
+      nodeFilter: "all",
+      nodes,
+      sessionsByNode: {
+        "node-mac": [
+          makeSummary({
+            id: "sess-run",
+            nodeId: "node-mac",
+            title: "Running task",
+            harness: "agy",
+            status: "running",
+            runningSubagentCount: 2,
+          }),
+        ],
+      },
+      wsConnected: true,
+      nodeSummarySynced: { "node-mac": true },
+      recentSessionKeys: [],
+      activeSession: null,
+    });
+    const runItem = runningSearch.items.find((i) => i.kind === "session");
+    expect(runItem?.kind === "session" && runItem.harness).toBe("agy");
+    expect(runItem?.kind === "session" && runItem.activityBars.kind).toBe("active");
+    if (runItem?.kind === "session" && runItem.activityBars.kind === "active") {
+      expect(runItem.activityBars.count).toBe(3);
+    }
+  });
+
+  it("splits literal case-insensitive highlight segments safely including Unicode and regex characters", () => {
+    expect(splitHighlightSegments("Доставка во время работы", "ВО В")).toEqual([
+      { text: "Доставка ", match: false },
+      { text: "во в", match: true },
+      { text: "ремя работы", match: false },
+    ]);
+    expect(splitHighlightSegments("Check [a+b] and [A+B]", "[a+b]")).toEqual([
+      { text: "Check ", match: false },
+      { text: "[a+b]", match: true },
+      { text: " and ", match: false },
+      { text: "[A+B]", match: true },
+    ]);
+    expect(splitHighlightSegments("No query", "   ")).toEqual([
+      { text: "No query", match: false },
+    ]);
   });
 });

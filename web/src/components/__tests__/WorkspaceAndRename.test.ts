@@ -228,6 +228,12 @@ describe("Rename WS authority and WorkspaceTab writeDisabledReason", () => {
 
       try {
         await flushAll();
+        host
+          .querySelector<HTMLButtonElement>(
+            '#zavod-details [data-testid="workspace-attach-toggle"]',
+          )!
+          .click();
+        await flushAll();
 
         for (const [applyState, expectedReason] of blockedCases) {
           applyState();

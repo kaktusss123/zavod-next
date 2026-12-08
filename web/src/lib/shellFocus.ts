@@ -30,13 +30,23 @@ function isVisibleFocusTarget(el: Element | null): el is HTMLElement {
   return isUsableFocusTarget(el) && el.closest("[hidden]") === null;
 }
 
+function getChangesContainers(): HTMLElement[] {
+  if (typeof document === "undefined") return [];
+  const containers: HTMLElement[] = [];
+  const overlay = document.querySelector<HTMLElement>('[data-testid="changes-overlay"]');
+  if (overlay) containers.push(overlay);
+  const details = document.getElementById("zavod-details");
+  if (details) containers.push(details);
+  return containers;
+}
+
 function findFileViewerTrigger(fileKey: string | null): HTMLElement | null {
   if (!fileKey || typeof document === "undefined") return null;
-  const details = document.getElementById("zavod-details");
-  if (!details) return null;
-  for (const el of details.querySelectorAll<HTMLElement>("[data-file-viewer-key]")) {
-    if (el.dataset.fileViewerKey === fileKey && isVisibleFocusTarget(el)) {
-      return el;
+  for (const root of getChangesContainers()) {
+    for (const el of root.querySelectorAll<HTMLElement>("[data-file-viewer-key]")) {
+      if (el.dataset.fileViewerKey === fileKey && isVisibleFocusTarget(el)) {
+        return el;
+      }
     }
   }
   return null;
@@ -44,13 +54,13 @@ function findFileViewerTrigger(fileKey: string | null): HTMLElement | null {
 
 function findChangesPanelFallback(): HTMLElement | null {
   if (typeof document === "undefined") return null;
-  const details = document.getElementById("zavod-details");
-  if (!details) return null;
-  for (const el of details.querySelectorAll<HTMLElement>(
-    "[data-changes-focus-fallback]",
-  )) {
-    if (isVisibleFocusTarget(el) && !isDisabledControl(el)) {
-      return el;
+  for (const root of getChangesContainers()) {
+    for (const el of root.querySelectorAll<HTMLElement>(
+      "[data-changes-focus-fallback]",
+    )) {
+      if (isVisibleFocusTarget(el) && !isDisabledControl(el)) {
+        return el;
+      }
     }
   }
   return null;

@@ -74,12 +74,12 @@
     query.length === 0
       ? ""
       : totalMatches > 0
-        ? `${activeMatchIndex + 1} из ${totalMatches}`
+        ? `${activeMatchIndex + 1} / ${totalMatches}`
         : "0",
   );
   const btnSize = $derived(
     isPhone
-      ? "h-11 w-11"
+      ? "h-11 w-11 min-h-[44px] min-w-[44px]"
       : "h-7 w-7 [@media(pointer:coarse)]:h-11 [@media(pointer:coarse)]:w-11",
   );
 </script>
@@ -89,10 +89,14 @@
     data-testid="session-search-bar"
     role="search"
     aria-label="Поиск в разговоре"
-    class="zavod-column-track shrink-0 border-b border-border-subtle bg-bg-panel/95 py-1.5"
+    class="zavod-column-track shrink-0 py-2"
   >
-    <div class="zavod-column-shell flex flex-wrap items-center gap-1.5">
-      <div class="search-line flex min-w-[160px] flex-1 items-center gap-1.5 border-b border-border-default pb-0.5 focus-within:border-accent">
+    <div
+      class="zavod-column-shell flex flex-wrap items-center gap-1.5 rounded-xl border border-white/10 bg-[#141413] px-2.5 py-1.5 shadow-xl"
+    >
+      <div
+        class="search-line flex min-w-[160px] flex-1 items-center gap-2 rounded-lg border border-white/[0.09] bg-[#0e0e0d] px-2.5 transition-colors focus-within:border-[#4fd69c] focus-within:ring-1 focus-within:ring-[#4fd69c]/30"
+      >
         <Search class="h-3.5 w-3.5 shrink-0 text-text-muted" />
         <input
           bind:this={inputEl}
@@ -103,18 +107,37 @@
           oninput={(event) => onQueryChange(event.currentTarget.value)}
           onkeydown={handleKeydown}
           placeholder="Найти в разговоре..."
-          class="min-w-0 flex-1 bg-transparent py-1 text-xs text-text-primary placeholder:text-text-faint focus:outline-none"
+          class="min-w-0 flex-1 bg-transparent text-[13px] text-text-primary placeholder:text-text-faint focus:outline-none {isPhone
+            ? 'min-h-[44px] py-2'
+            : 'h-7 py-1'}"
         />
-        {#if counterLabel}
-          <span
-            data-testid="session-search-counter"
-            aria-live="polite"
-            class="shrink-0 font-mono text-[11px] text-text-muted tabular-nums"
+        {#if query}
+          <button
+            type="button"
+            data-testid="session-search-clear-btn"
+            aria-label="Очистить поиск"
+            onclick={() => {
+              onQueryChange("");
+              inputEl?.focus();
+            }}
+            class="inline-flex shrink-0 items-center justify-center rounded-md text-text-muted transition-colors hover:bg-white/[0.07] hover:text-text-primary cursor-pointer {isPhone
+              ? 'h-11 w-11'
+              : 'h-5 w-5 [@media(pointer:coarse)]:h-11 [@media(pointer:coarse)]:w-11'}"
           >
-            {counterLabel}
-          </span>
+            <X class="h-3.5 w-3.5" />
+          </button>
         {/if}
       </div>
+
+      {#if counterLabel}
+        <span
+          data-testid="session-search-counter"
+          aria-live="polite"
+          class="shrink-0 px-1.5 font-mono text-[12px] text-text-secondary tabular-nums"
+        >
+          {counterLabel}
+        </span>
+      {/if}
 
       <div class="flex shrink-0 items-center gap-0.5">
         <button
@@ -123,9 +146,9 @@
           aria-label="Искать также в командах и выводе"
           aria-pressed={includeTools}
           onclick={onToggleIncludeTools}
-          class="inline-flex items-center justify-center rounded-md transition-colors cursor-pointer {btnSize} {includeTools
-            ? 'bg-accent-soft text-accent'
-            : 'text-text-muted hover:bg-bg-hover hover:text-text-primary'}"
+          class="inline-flex items-center justify-center rounded-lg border transition-colors cursor-pointer {btnSize} {includeTools
+            ? 'border-[#2c4f3d] bg-[#14231c] text-[#4fd69c]'
+            : 'border-transparent text-text-muted hover:bg-white/[0.07] hover:text-text-primary'}"
         >
           <Terminal class="h-3.5 w-3.5" />
         </button>
@@ -136,7 +159,7 @@
           aria-label="Предыдущее совпадение"
           disabled={totalMatches === 0}
           onclick={() => onStepMatch(-1)}
-          class="inline-flex items-center justify-center rounded-md text-text-secondary transition-colors hover:bg-bg-hover hover:text-text-primary disabled:opacity-40 cursor-pointer {btnSize}"
+          class="inline-flex items-center justify-center rounded-lg text-text-secondary transition-colors hover:bg-white/[0.07] hover:text-text-primary disabled:opacity-35 cursor-pointer {btnSize}"
         >
           <ChevronUp class="h-4 w-4" />
         </button>
@@ -147,7 +170,7 @@
           aria-label="Следующее совпадение"
           disabled={totalMatches === 0}
           onclick={() => onStepMatch(1)}
-          class="inline-flex items-center justify-center rounded-md text-text-secondary transition-colors hover:bg-bg-hover hover:text-text-primary disabled:opacity-40 cursor-pointer {btnSize}"
+          class="inline-flex items-center justify-center rounded-lg text-text-secondary transition-colors hover:bg-white/[0.07] hover:text-text-primary disabled:opacity-35 cursor-pointer {btnSize}"
         >
           <ChevronDown class="h-4 w-4" />
         </button>
@@ -157,7 +180,7 @@
           data-testid="session-search-to-global-btn"
           aria-label="Перейти к общему поиску"
           onclick={() => onOpenGlobalSearch(query)}
-          class="inline-flex items-center justify-center gap-1 rounded-md px-2 text-[11px] text-text-secondary transition-colors hover:bg-bg-hover hover:text-text-primary cursor-pointer {isPhone
+          class="inline-flex items-center justify-center gap-1 rounded-lg px-2 text-[11px] text-text-secondary transition-colors hover:bg-white/[0.07] hover:text-text-primary cursor-pointer {isPhone
             ? 'min-h-[44px] min-w-[44px]'
             : 'h-7 [@media(pointer:coarse)]:min-h-[44px] [@media(pointer:coarse)]:min-w-[44px]'}"
         >
@@ -170,7 +193,7 @@
           data-testid="session-search-close-btn"
           aria-label="Закрыть поиск"
           onclick={onClose}
-          class="inline-flex items-center justify-center rounded-md text-text-muted transition-colors hover:bg-bg-hover hover:text-text-primary cursor-pointer {btnSize}"
+          class="inline-flex items-center justify-center rounded-lg text-text-muted transition-colors hover:bg-white/[0.07] hover:text-text-primary cursor-pointer {btnSize}"
         >
           <X class="h-4 w-4" />
         </button>

@@ -100,39 +100,6 @@ func (q *Queries) GetLatestSubagentTurnToInterrupt(ctx context.Context, arg GetL
 	return turn_id, err
 }
 
-const getLatestToolCallPayloadByAddress = `-- name: GetLatestToolCallPayloadByAddress :one
-SELECT se.payload_json
-FROM stream_events se
-WHERE se.stream_id = ?1
-  AND se.session_id = ?2
-  AND se.turn_id = ?3
-  AND se.kind = 'tool_call'
-  AND CASE WHEN json_valid(se.payload_json)
-      THEN json_extract(se.payload_json, '$.toolCallId') = ?4
-      ELSE 0 END
-ORDER BY se.seq DESC
-LIMIT 1
-`
-
-type GetLatestToolCallPayloadByAddressParams struct {
-	StreamID   string
-	SessionID  string
-	TurnID     string
-	ToolCallID string
-}
-
-func (q *Queries) GetLatestToolCallPayloadByAddress(ctx context.Context, arg GetLatestToolCallPayloadByAddressParams) (string, error) {
-	row := q.db.QueryRowContext(ctx, getLatestToolCallPayloadByAddress,
-		arg.StreamID,
-		arg.SessionID,
-		arg.TurnID,
-		arg.ToolCallID,
-	)
-	var payload_json string
-	err := row.Scan(&payload_json)
-	return payload_json, err
-}
-
 const getMessageEventTurnByAttempt = `-- name: GetMessageEventTurnByAttempt :one
 SELECT seq, stream_id, turn_id, payload_json
 FROM stream_events
@@ -220,49 +187,6 @@ func (q *Queries) GetSubagentStreamStatus(ctx context.Context, arg GetSubagentSt
 	return status, err
 }
 
-const hasPotentiallySecretEventsAfter = `-- name: HasPotentiallySecretEventsAfter :one
-SELECT CAST(
-    CASE WHEN EXISTS (
-        SELECT 1
-        FROM stream_events
-        WHERE session_id = ?
-          AND seq > ?
-          AND kind IN ('tool_call', 'dialog', 'stream')
-    ) THEN 1 ELSE 0 END
-AS INTEGER) AS has_events
-`
-
-type HasPotentiallySecretEventsAfterParams struct {
-	SessionID string
-	Seq       int64
-}
-
-func (q *Queries) HasPotentiallySecretEventsAfter(ctx context.Context, arg HasPotentiallySecretEventsAfterParams) (int64, error) {
-	row := q.db.QueryRowContext(ctx, hasPotentiallySecretEventsAfter, arg.SessionID, arg.Seq)
-	var has_events int64
-	err := row.Scan(&has_events)
-	return has_events, err
-}
-
-const hasRunningSubagentStreams = `-- name: HasRunningSubagentStreams :one
-SELECT CAST(
-    CASE WHEN EXISTS (
-        SELECT 1
-        FROM streams
-        WHERE session_id = ?
-          AND role = 'subagent'
-          AND status = 'running'
-    ) THEN 1 ELSE 0 END
-AS INTEGER) AS has_running
-`
-
-func (q *Queries) HasRunningSubagentStreams(ctx context.Context, sessionID string) (int64, error) {
-	row := q.db.QueryRowContext(ctx, hasRunningSubagentStreams, sessionID)
-	var has_running int64
-	err := row.Scan(&has_running)
-	return has_running, err
-}
-
 const hasSecretToolCall = `-- name: HasSecretToolCall :one
 SELECT CAST(
     CASE WHEN EXISTS (
@@ -341,22 +265,21 @@ func (q *Queries) HasSubagentStreams(ctx context.Context, sessionID string) (int
 const insertSecretStreamEvent = `-- name: InsertSecretStreamEvent :exec
 INSERT INTO stream_events (
     seq, session_id, stream_id, turn_id, kind, payload_json, created_at,
-    secret_tool_call_id, secret_uncertain_after_seq
+    secret_tool_call_id
 ) VALUES (
-    ?, ?, ?, ?, ?, ?, ?, ?, ?
+    ?, ?, ?, ?, ?, ?, ?, ?
 )
 `
 
 type InsertSecretStreamEventParams struct {
-	Seq                     int64
-	SessionID               string
-	StreamID                string
-	TurnID                  string
-	Kind                    string
-	PayloadJson             string
-	CreatedAt               string
-	SecretToolCallID        string
-	SecretUncertainAfterSeq int64
+	Seq              int64
+	SessionID        string
+	StreamID         string
+	TurnID           string
+	Kind             string
+	PayloadJson      string
+	CreatedAt        string
+	SecretToolCallID string
 }
 
 func (q *Queries) InsertSecretStreamEvent(ctx context.Context, arg InsertSecretStreamEventParams) error {
@@ -369,7 +292,6 @@ func (q *Queries) InsertSecretStreamEvent(ctx context.Context, arg InsertSecretS
 		arg.PayloadJson,
 		arg.CreatedAt,
 		arg.SecretToolCallID,
-		arg.SecretUncertainAfterSeq,
 	)
 	return err
 }
@@ -527,50 +449,6 @@ func (q *Queries) ListChildStreamsByToolCallAddress(ctx context.Context, arg Lis
 	return items, nil
 }
 
-const listDialogEventsInSeqRange = `-- name: ListDialogEventsInSeqRange :many
-SELECT seq, payload_json
-FROM stream_events
-WHERE session_id = ?1
-  AND seq > ?2
-  AND seq < ?3
-  AND kind = 'dialog'
-ORDER BY seq ASC
-`
-
-type ListDialogEventsInSeqRangeParams struct {
-	SessionID string
-	AfterSeq  int64
-	BeforeSeq int64
-}
-
-type ListDialogEventsInSeqRangeRow struct {
-	Seq         int64
-	PayloadJson string
-}
-
-func (q *Queries) ListDialogEventsInSeqRange(ctx context.Context, arg ListDialogEventsInSeqRangeParams) ([]ListDialogEventsInSeqRangeRow, error) {
-	rows, err := q.db.QueryContext(ctx, listDialogEventsInSeqRange, arg.SessionID, arg.AfterSeq, arg.BeforeSeq)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	items := []ListDialogEventsInSeqRangeRow{}
-	for rows.Next() {
-		var i ListDialogEventsInSeqRangeRow
-		if err := rows.Scan(&i.Seq, &i.PayloadJson); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Close(); err != nil {
-		return nil, err
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
 const listSecretMarksBySession = `-- name: ListSecretMarksBySession :many
 SELECT se.stream_id AS stream_id,
        se.turn_id AS turn_id,
@@ -604,43 +482,6 @@ func (q *Queries) ListSecretMarksBySession(ctx context.Context, sessionID string
 			&i.ToolCallID,
 			&i.InvalidateThroughSeq,
 		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Close(); err != nil {
-		return nil, err
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
-const listSecretUncertainWindowsBySession = `-- name: ListSecretUncertainWindowsBySession :many
-SELECT secret_uncertain_after_seq, seq, payload_json
-FROM stream_events
-WHERE session_id = ?
-  AND secret_uncertain_after_seq >= 0
-ORDER BY seq ASC
-`
-
-type ListSecretUncertainWindowsBySessionRow struct {
-	SecretUncertainAfterSeq int64
-	Seq                     int64
-	PayloadJson             string
-}
-
-func (q *Queries) ListSecretUncertainWindowsBySession(ctx context.Context, sessionID string) ([]ListSecretUncertainWindowsBySessionRow, error) {
-	rows, err := q.db.QueryContext(ctx, listSecretUncertainWindowsBySession, sessionID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	items := []ListSecretUncertainWindowsBySessionRow{}
-	for rows.Next() {
-		var i ListSecretUncertainWindowsBySessionRow
-		if err := rows.Scan(&i.SecretUncertainAfterSeq, &i.Seq, &i.PayloadJson); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -832,51 +673,6 @@ func (q *Queries) ListStreamsBySession(ctx context.Context, sessionID string) ([
 	return items, nil
 }
 
-const listSubagentLifecycleStreamsInSeqRange = `-- name: ListSubagentLifecycleStreamsInSeqRange :many
-SELECT DISTINCT stream_id
-FROM stream_events
-WHERE session_id = ?1
-  AND seq > ?2
-  AND seq < ?3
-  AND kind = 'stream'
-  AND stream_id <> ?4
-`
-
-type ListSubagentLifecycleStreamsInSeqRangeParams struct {
-	SessionID    string
-	AfterSeq     int64
-	BeforeSeq    int64
-	RootStreamID string
-}
-
-func (q *Queries) ListSubagentLifecycleStreamsInSeqRange(ctx context.Context, arg ListSubagentLifecycleStreamsInSeqRangeParams) ([]string, error) {
-	rows, err := q.db.QueryContext(ctx, listSubagentLifecycleStreamsInSeqRange,
-		arg.SessionID,
-		arg.AfterSeq,
-		arg.BeforeSeq,
-		arg.RootStreamID,
-	)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	items := []string{}
-	for rows.Next() {
-		var stream_id string
-		if err := rows.Scan(&stream_id); err != nil {
-			return nil, err
-		}
-		items = append(items, stream_id)
-	}
-	if err := rows.Close(); err != nil {
-		return nil, err
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
 const listSubagentTurnsAheadOfLifecycle = `-- name: ListSubagentTurnsAheadOfLifecycle :many
 SELECT native.seq, native.session_id, native.stream_id, native.turn_id, native.created_at,
        CAST(json_extract(native.payload_json, '$.status') AS TEXT) AS status
@@ -942,47 +738,6 @@ func (q *Queries) ListSubagentTurnsAheadOfLifecycle(ctx context.Context) ([]List
 			return nil, err
 		}
 		items = append(items, i)
-	}
-	if err := rows.Close(); err != nil {
-		return nil, err
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
-const listToolCallChildStreamsInSeqRange = `-- name: ListToolCallChildStreamsInSeqRange :many
-SELECT DISTINCT CAST(json_extract(se.payload_json, '$.childStreamId') AS TEXT) AS child_stream_id
-FROM stream_events se
-WHERE se.session_id = ?1
-  AND se.seq > ?2
-  AND se.seq < ?3
-  AND se.kind = 'tool_call'
-  AND CASE WHEN json_valid(se.payload_json)
-      THEN COALESCE(json_extract(se.payload_json, '$.childStreamId'), '') <> ''
-      ELSE 0 END
-`
-
-type ListToolCallChildStreamsInSeqRangeParams struct {
-	SessionID string
-	AfterSeq  int64
-	BeforeSeq int64
-}
-
-func (q *Queries) ListToolCallChildStreamsInSeqRange(ctx context.Context, arg ListToolCallChildStreamsInSeqRangeParams) ([]string, error) {
-	rows, err := q.db.QueryContext(ctx, listToolCallChildStreamsInSeqRange, arg.SessionID, arg.AfterSeq, arg.BeforeSeq)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	items := []string{}
-	for rows.Next() {
-		var child_stream_id string
-		if err := rows.Scan(&child_stream_id); err != nil {
-			return nil, err
-		}
-		items = append(items, child_stream_id)
 	}
 	if err := rows.Close(); err != nil {
 		return nil, err

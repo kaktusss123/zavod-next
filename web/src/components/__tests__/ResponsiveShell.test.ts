@@ -432,6 +432,13 @@ describe("Responsive shell, breakpoints, focus restoration, gestures, and compos
       expect(projectsMenu).not.toBeNull();
       expect(
         projectsMenu.querySelector('input[aria-label="Путь к каталогу проекта"]'),
+      ).toBeNull();
+      projectsMenu
+        .querySelector<HTMLButtonElement>('[data-testid="projects-add-toggle"]')!
+        .click();
+      await flushAll();
+      expect(
+        projectsMenu.querySelector('input[aria-label="Путь к каталогу проекта"]'),
       ).not.toBeNull();
       projectsMenu.dispatchEvent(
         new KeyboardEvent("keydown", { key: "Escape", bubbles: true }),

@@ -132,13 +132,14 @@ describe("Responsive shell interaction and geometry", () => {
       const leftDrawer = document.body.querySelector<HTMLElement>(
         '[data-testid="left-drawer"]',
       )!;
-      const wsBadge = leftDrawer.querySelector<HTMLElement>(
-        '[data-testid="ws-status-badge"]',
+      const settingsBtn = leftDrawer.querySelector<HTMLElement>(
+        '[data-testid="sidebar-settings-btn"]',
       )!;
       const searchBtn = leftDrawer.querySelector<HTMLButtonElement>(
         '[data-testid="sidebar-search-btn"]',
       )!;
-      expect(wsBadge).not.toBeNull();
+      expect(settingsBtn).not.toBeNull();
+      expect(leftDrawer.querySelector('[data-testid="sidebar-peers-btn"]')).toBeNull();
       expect(searchBtn).not.toBeNull();
       expect(leftDrawer.textContent).not.toContain("ZAVOD");
 
@@ -167,14 +168,17 @@ describe("Responsive shell interaction and geometry", () => {
         "Введите сообщение или прикрепите файл",
       );
 
-      // Desktop sidebar still displays both ZAVOD wordmark and connection badge
+      // Desktop sidebar still displays ZAVOD wordmark and clean Settings footer
       layout.setViewportWidth(1365);
       await flushAll();
       const desktopSidebar = host.querySelector<HTMLElement>("#zavod-sidebar")!;
       expect(desktopSidebar.textContent).toContain("ZAVOD");
       expect(
-        desktopSidebar.querySelector('[data-testid="ws-status-badge"]'),
+        desktopSidebar.querySelector('[data-testid="sidebar-settings-btn"]'),
       ).not.toBeNull();
+      expect(
+        desktopSidebar.querySelector('[data-testid="sidebar-peers-btn"]'),
+      ).toBeNull();
     } finally {
       unmount(component);
     }
@@ -247,18 +251,18 @@ describe("Responsive shell interaction and geometry", () => {
       expect(document.activeElement).toBe(textarea);
       expect(document.body.querySelector('[role="tooltip"]')).toBeNull();
 
-      // Open left drawer -> open Peers modal -> Escape closes modal and restores sidebar-open-btn
+      // Open left drawer -> open Settings modal -> Escape closes modal and restores sidebar-open-btn
       sidebarOpenBtn.click();
       await flushAll();
       document.body
-        .querySelector<HTMLButtonElement>('[data-testid="sidebar-peers-btn"]')!
+        .querySelector<HTMLButtonElement>('[data-testid="sidebar-settings-btn"]')!
         .click();
       await flushAll();
 
-      const peersDialog = document.body.querySelector<HTMLElement>('[role="dialog"]')!;
-      expect(peersDialog).not.toBeNull();
+      const settingsDialog = document.body.querySelector<HTMLElement>('[role="dialog"]')!;
+      expect(settingsDialog).not.toBeNull();
       expect(document.body.querySelector('[role="tooltip"]')).toBeNull();
-      peersDialog.dispatchEvent(
+      settingsDialog.dispatchEvent(
         new KeyboardEvent("keydown", { key: "Escape", bubbles: true }),
       );
       await flushAll();

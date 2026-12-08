@@ -45,7 +45,6 @@
         readonly turn: XRayTurn;
         readonly turnIndex: number;
         readonly settingsTransition?: TurnSettingsTransition;
-        readonly hasNextDivider: boolean;
       }
     | FeedQueueRowEntry;
 
@@ -185,7 +184,6 @@
       turn,
       turnIndex,
       settingsTransition: transitions[turnIndex],
-      hasNextDivider: Boolean(transitions[turnIndex + 1]),
     }));
     if (!nested && queueFeed) {
       rows.push(...queueFeed.rows);
@@ -414,7 +412,7 @@
     </div>
   </div>
 {:else if nested}
-  <div class="divide-y divide-border-subtle/60">
+  <div class="space-y-1">
     {#each turns as turn, index (turn.id)}
       <TurnCard
         {turn}
@@ -500,7 +498,7 @@
       >
         {#snippet row(entry)}
           {#if entry.kind === "turn"}
-            <div class={entry.hasNextDivider ? "" : "border-b border-border-subtle/60"}>
+            <div>
               {#if entry.settingsTransition}
                 <TurnSettingsDivider transition={entry.settingsTransition} />
               {/if}

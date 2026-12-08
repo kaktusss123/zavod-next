@@ -1089,10 +1089,10 @@ describe("Sidebar list, closed signals, archive grouping, and focus recovery", (
       host.querySelector<HTMLButtonElement>('[data-testid="archive-group-toggle"]')!.click();
       await flushAll();
 
-      // 41-item archive: focusing load-more (e.g. Shift+Tab from Nodes button) triggers near-bottom scroll
+      // 41-item archive: focusing load-more (e.g. Shift+Tab from Settings button) triggers near-bottom scroll
       // that auto-loads item #41 and unmounts load-more -> focus must land on card #41 instead of body.
-      const peersBtn = host.querySelector<HTMLButtonElement>('[data-testid="sidebar-peers-btn"]')!;
-      peersBtn.focus();
+      const settingsBtn = host.querySelector<HTMLButtonElement>('[data-testid="sidebar-settings-btn"]')!;
+      settingsBtn.focus();
       const loadMoreBtn = host.querySelector<HTMLButtonElement>('[data-testid="archive-load-more-btn"]')!;
       const scrollList = host.querySelector<HTMLDivElement>('[data-testid="archive-scroll-list"]')!;
       setScrollGeometry(scrollList, 300, 1400);
@@ -1130,15 +1130,15 @@ describe("Sidebar list, closed signals, archive grouping, and focus recovery", (
         ),
       );
 
-      // If focus moves away (e.g. back to Nodes) before DOM tick, auto-pagination must not steal it.
+      // If focus moves away (e.g. back to Settings) before DOM tick, auto-pagination must not steal it.
       const secondLoadMore = host.querySelector<HTMLButtonElement>('[data-testid="archive-load-more-btn"]')!;
       secondLoadMore.focus();
       setScrollGeometry(scrollList, 300, 2400);
       scrollList.scrollTop = 2050;
       scrollList.dispatchEvent(new Event("scroll"));
-      peersBtn.focus();
+      settingsBtn.focus();
       await flushAll();
-      expect(document.activeElement).toBe(peersBtn);
+      expect(document.activeElement).toBe(settingsBtn);
 
       // Filtered archive also recovers focus on auto-pagination when load-more is focused.
       const filterInput = host.querySelector<HTMLInputElement>('[data-testid="archive-filter-input"]')!;
