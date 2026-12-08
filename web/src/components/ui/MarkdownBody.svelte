@@ -28,7 +28,7 @@
 <!-- svelte-ignore a11y_no_static_element_interactions -->
 <div
   onclick={handleClick}
-  class="markdown-body break-words text-[16px] leading-[1.64] text-text-primary {className}"
+  class="markdown-body break-words [overflow-wrap:anywhere] font-[var(--font-sans)] text-[16px] leading-[1.64] {className || 'text-[#ecebe6]'}"
 >
   {@html html}
 </div>
@@ -43,7 +43,7 @@
   }
 
   .markdown-body :global(p) {
-    margin: 0.5rem 0;
+    margin: 0 0 10px;
   }
 
   .markdown-body :global(h1),
@@ -52,38 +52,45 @@
   .markdown-body :global(h4),
   .markdown-body :global(h5),
   .markdown-body :global(h6) {
-    margin: 1rem 0 0.4rem;
-    font-weight: 600;
-    line-height: 1.35;
-    color: var(--zavod-text-primary);
+    color: #ecebe6;
   }
 
   .markdown-body :global(h1) {
-    font-size: 1.15rem;
-    padding-bottom: 0.25rem;
-    border-bottom: 1px solid var(--zavod-border-subtle);
+    margin: 20px 0 10px;
+    font-size: 24px;
+    line-height: 1.22;
+    font-weight: 700;
+    letter-spacing: -0.025em;
   }
 
-  .markdown-body :global(h2) {
-    font-size: 1.05rem;
-    padding-bottom: 0.2rem;
-    border-bottom: 1px solid var(--zavod-border-subtle);
-  }
-
+  .markdown-body :global(h2),
   .markdown-body :global(h3) {
-    font-size: 0.95rem;
+    margin: 20px 0 10px;
+    font-size: 22px;
+    line-height: 1.25;
+    font-weight: 690;
+    letter-spacing: -0.025em;
   }
 
-  .markdown-body :global(h4),
+  .markdown-body :global(h4) {
+    margin: 20px 0 10px;
+    font-size: 17px;
+    line-height: 1.35;
+    font-weight: 670;
+    letter-spacing: -0.01em;
+  }
+
   .markdown-body :global(h5),
   .markdown-body :global(h6) {
-    font-size: 0.875rem;
-    color: var(--zavod-text-secondary);
+    margin: 16px 0 8px;
+    font-size: 15px;
+    line-height: 1.4;
+    font-weight: 650;
   }
 
   .markdown-body :global(strong) {
-    font-weight: 600;
-    color: var(--zavod-text-primary);
+    font-weight: 800;
+    color: #ecebe6;
   }
 
   .markdown-body :global(em) {
@@ -108,26 +115,28 @@
 
   .markdown-body :global(:not(pre) > code) {
     font-family: var(--font-mono);
-    font-size: 0.875em;
-    padding: 0.12rem 0.4rem;
-    border-radius: 0.35rem;
-    background-color: #171715;
-    border: 1px solid rgba(240, 236, 224, 0.08);
-    color: var(--zavod-text-primary);
+    font-size: 0.9em;
+    padding: 1px 5px;
+    border-radius: 5px;
+    background-color: rgba(240, 236, 224, 0.06);
+    border: 1px solid rgba(240, 236, 224, 0.07);
+    color: #ecebe6;
+    white-space: normal;
     overflow-wrap: anywhere;
   }
 
   .markdown-body :global(pre) {
-    margin: 0.65rem 0;
+    margin: 0 0 12px;
     padding: 10px 12px;
+    max-width: 100%;
     overflow-x: auto;
-    border-radius: 0.5rem;
-    background-color: var(--zavod-bg-code);
-    border: 1px solid var(--zavod-border-subtle);
+    border-radius: 8px;
+    background-color: var(--well, #080807);
+    border: 1px solid rgba(240, 236, 224, 0.07);
     font-family: var(--font-mono);
-    font-size: 12px;
+    font-size: 13.5px;
     line-height: 1.55;
-    color: var(--zavod-text-primary);
+    color: #ecebe6;
   }
 
   .markdown-body :global(pre code) {
@@ -141,13 +150,13 @@
   .markdown-body :global(ul) {
     list-style-type: disc;
     padding-left: 1.35rem;
-    margin: 0.5rem 0;
+    margin: 0 0 10px;
   }
 
   .markdown-body :global(ol) {
     list-style-type: decimal;
     padding-left: 1.35rem;
-    margin: 0.5rem 0;
+    margin: 0 0 10px;
   }
 
   .markdown-body :global(li) {
@@ -166,12 +175,12 @@
   }
 
   .markdown-body :global(blockquote) {
-    margin: 0.65rem 0;
+    margin: 0 0 12px;
     padding: 0.3rem 0.85rem;
     border-left: 2px solid var(--zavod-border-strong);
     color: var(--zavod-text-secondary);
     background-color: color-mix(in srgb, var(--zavod-bg-surface) 50%, transparent);
-    border-radius: 0 0.375rem 0.375rem 0;
+    border-radius: 0 6px 6px 0;
   }
 
   .markdown-body :global(blockquote > :first-child) {
@@ -183,9 +192,9 @@
   }
 
   .markdown-body :global(hr) {
-    margin: 0.85rem 0;
+    margin: 14px 0;
     border: 0;
-    border-top: 1px solid var(--zavod-border-subtle);
+    border-top: 1px solid rgba(240, 236, 224, 0.07);
   }
 
   .markdown-body :global(table) {
@@ -193,24 +202,23 @@
     overflow-x: auto;
     max-width: 100%;
     border-collapse: collapse;
-    margin: 0.65rem 0;
-    font-size: 12px;
+    margin: 0 0 12px;
+    font-size: 14px;
+    font-variant-numeric: tabular-nums;
+    color: #ecebe6;
   }
 
   .markdown-body :global(th),
   .markdown-body :global(td) {
-    border: 1px solid var(--zavod-border-subtle);
-    padding: 0.375rem 0.625rem;
+    border: 1px solid rgba(240, 236, 224, 0.07);
+    padding: 8px 12px;
     text-align: left;
   }
 
   .markdown-body :global(th) {
-    background-color: var(--zavod-bg-surface);
-    font-weight: 600;
-    color: var(--zavod-text-primary);
-  }
-
-  .markdown-body :global(tbody tr:nth-child(even)) {
-    background-color: color-mix(in srgb, var(--zavod-bg-surface) 35%, transparent);
+    background-color: rgba(240, 236, 224, 0.04);
+    font-size: 14px;
+    font-weight: 650;
+    color: #ecebe6;
   }
 </style>

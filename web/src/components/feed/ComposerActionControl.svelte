@@ -471,16 +471,18 @@
     onblur={() => {
       keyGesture = null;
     }}
-    class="inline-flex shrink-0 items-center justify-center rounded-full transition-colors cursor-pointer disabled:cursor-not-allowed {!actions.primary.disabled
-      ? 'bg-primary-bg text-primary-fg hover:opacity-90'
-      : 'bg-bg-active text-text-muted'} {isPhone ? 'h-11 w-11' : 'h-8 w-8'}"
+    class="zavod-send-btn inline-flex shrink-0 items-center justify-center rounded-full cursor-pointer disabled:cursor-not-allowed {!actions.primary.disabled
+      ? 'is-enabled bg-[#f3f3f2] text-[#121212]'
+      : 'bg-[#303030] text-[#999999] opacity-100'} {isPhone
+      ? 'h-11 w-11 border-4 border-[#101010]'
+      : 'h-8 w-8'}"
   >
     {#if actions.primary.busy}
-      <Icon name="loader-circle" size={16} class="motion-safe:animate-spin" />
+      <Icon name="loader-circle" size={15} class="motion-safe:animate-spin" />
     {:else if actions.primary.kind === "stop"}
-      <Icon name="square" size={12} filled />
+      <Icon name="square" size={10} filled />
     {:else}
-      <Icon name="arrow-up" size={16} />
+      <Icon name="arrow-up" size={15} />
     {/if}
   </button>
 </Tooltip>
@@ -521,7 +523,7 @@
       }}
       data-testid="composer-actions"
       style="z-index: var(--zavod-z-menu);"
-      class="z-[var(--zavod-z-menu)] flex w-[min(260px,calc(100vw-16px))] max-h-[min(240px,var(--bits-popover-content-available-height,calc(100dvh-24px)))] flex-col overflow-y-auto overscroll-contain rounded-xl border border-border-default bg-bg-elevated p-1 shadow-xl focus:outline-none"
+      class="z-[var(--zavod-z-menu)] flex w-[min(260px,calc(100vw-16px))] max-h-[min(55dvh,var(--bits-popover-content-available-height,calc(100dvh-24px)))] flex-col overflow-y-auto overscroll-contain rounded-[13px] border border-[#383838] bg-[#151515] p-[6px] text-[#eeeeee] shadow-[0_12px_36px_rgba(0,0,0,0.44),0_2px_6px_rgba(0,0,0,0.31)] focus:outline-none"
     >
       <div
         bind:this={menuEl}
@@ -553,16 +555,16 @@
             aria-label={item.ariaLabel}
             aria-describedby={descriptionId}
             onclick={() => handleMenuItemClick(item.kind)}
-            class="flex w-full flex-col justify-center rounded-lg px-3 py-2 text-left transition-colors hover:bg-bg-hover focus:bg-bg-active focus:outline-none disabled:cursor-not-allowed disabled:opacity-45 cursor-pointer {isPhone
+            class="flex w-full flex-col justify-center rounded-[8px] px-3 py-2.5 text-left transition-colors hover:bg-[#303030] focus:bg-[#303030] focus:outline-none focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[#9ebce3] disabled:cursor-not-allowed disabled:opacity-45 cursor-pointer {isPhone
               ? 'min-h-[44px]'
               : 'min-h-[40px]'}"
           >
             <span class="flex w-full items-center justify-between gap-3">
-              <span class="text-[13px] leading-[18px] text-text-primary">
+              <span class="text-[14px] leading-[19px] text-[#eeeeee]">
                 {item.label}
               </span>
               {#if showShortcut}
-                <kbd class="shrink-0 font-mono text-[12px] tracking-wider text-text-secondary">
+                <kbd class="shrink-0 font-sans text-[13px] text-[#aaaaaa]">
                   ⌘ ↵
                 </kbd>
               {/if}
@@ -570,7 +572,7 @@
             {#if item.disabled && item.disabledReason}
               <span
                 id={descriptionId}
-                class="mt-0.5 block text-[12px] leading-[16px] text-status-warning"
+                class="mt-0.5 block text-[12px] leading-[16px] text-[#efb17e]"
               >
                 {item.disabledReason}
               </span>
@@ -588,3 +590,28 @@
     </Popover.Content>
   </Popover.Portal>
 </Popover.Root>
+
+<style>
+  .zavod-send-btn {
+    touch-action: manipulation;
+    user-select: none;
+    transition: transform 0.15s, background-color 0.15s;
+  }
+
+  .zavod-send-btn.is-enabled:hover {
+    transform: scale(1.05);
+  }
+
+  .zavod-send-btn.is-enabled:active {
+    transform: scale(0.97);
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .zavod-send-btn,
+    .zavod-send-btn.is-enabled:hover,
+    .zavod-send-btn.is-enabled:active {
+      transform: none;
+      transition: none;
+    }
+  }
+</style>

@@ -20,8 +20,6 @@
     type SectionResetBatch,
   } from "../../stores/preferences.svelte.js";
   import { VisibleUndoTimer } from "../../stores/undoTimer.svelte.js";
-  import Badge from "../ui/Badge.svelte";
-  import Button from "../ui/Button.svelte";
   import Icon from "../ui/Icon.svelte";
 
   interface Props {
@@ -420,46 +418,41 @@
   sectionLabel: string,
   changes: readonly LocalFieldChange[],
 )}
-  <div
-    data-testid="settings-reset-preview"
-    class="space-y-2.5 rounded-xl border border-status-warning/40 bg-status-warning-soft/60 p-4 text-xs"
-  >
-    <div class="font-medium text-text-primary">
+  <div data-testid="settings-reset-preview" class="resetBoxM">
+    <div class="resetTitleM">
       Сбросить изменённые параметры раздела «{sectionLabel}»?
     </div>
-    <ul class="space-y-1.5">
+    <ul class="resetListM">
       {#each changes as change (change.field)}
-        <li class="flex flex-wrap items-center gap-1.5 text-[12px]">
-          <span class="text-text-secondary">{change.label}:</span>
-          <span class="font-medium text-text-primary">
+        <li class="resetLineM">
+          <span>{change.label}</span>
+          <span>
             {formatLocalPreferenceValue(change.field, change.previousValue)}
-          </span>
-          <span aria-hidden="true" class="text-text-muted">→</span>
-          <span class="font-medium text-accent">
-            {formatLocalPreferenceValue(change.field, change.nextValue)}
+            <span aria-hidden="true"> → </span>
+            <strong>
+              {formatLocalPreferenceValue(change.field, change.nextValue)}
+            </strong>
           </span>
         </li>
       {/each}
     </ul>
-    <div class="flex items-center justify-end gap-2">
-      <Button
-        variant="ghost"
-        size="xs"
+    <div class="resetActionsM">
+      <button
+        type="button"
         data-testid="settings-reset-cancel-btn"
-        class={isPhone ? "min-h-[44px] px-3" : "[@media(pointer:coarse)]:min-h-[44px]"}
+        class="noM"
         onclick={() => (confirmingResetSection = null)}
       >
         Отмена
-      </Button>
-      <Button
-        variant="warning"
-        size="xs"
+      </button>
+      <button
+        type="button"
         data-testid="settings-reset-confirm-btn"
-        class={isPhone ? "min-h-[44px] px-3" : "[@media(pointer:coarse)]:min-h-[44px]"}
+        class="goM"
         onclick={confirmSectionReset}
       >
         Сбросить
-      </Button>
+      </button>
     </div>
   </div>
 {/snippet}
@@ -467,159 +460,126 @@
 {#snippet feedActionsCard(resetTestId: string)}
   {@const highlighted = highlightedFieldId === "actionGroupDefault"}
   {@const expandedPreview = preferences.actionGroupDefault === "expanded"}
-  <section class="space-y-3" aria-labelledby="settings-feed-heading">
-    <div class="flex items-center justify-between gap-2">
-      <h3
-        id="settings-feed-heading"
-        class="text-[15px] font-medium text-text-primary"
-      >
-        Лента
-      </h3>
+  <section class="secM" aria-labelledby="settings-feed-heading">
+    <div class="secHeadM">
+      <h3 id="settings-feed-heading">Лента</h3>
       {#if displayModifiedFields.length > 0 && confirmingResetSection !== "display"}
-        <Button
-          variant="ghost"
-          size="xs"
+        <button
+          type="button"
           data-testid={resetTestId}
-          class={isPhone ? "min-h-[44px] px-3" : "[@media(pointer:coarse)]:min-h-[44px]"}
+          class="txbM resetM"
           onclick={() => startResetPreview("display")}
         >
-          Сбросить раздел
-        </Button>
+          <span>Сбросить раздел</span>
+        </button>
       {/if}
     </div>
 
-    <div
-      data-testid="pref-group-default-row"
-      data-setting-field="actionGroupDefault"
-      class="relative overflow-hidden rounded-xl border transition-colors {highlighted
-        ? 'border-[#5b8fd9]/60 bg-[#141a24]/60'
-        : 'border-white/[0.08] bg-[#121211]'}"
-    >
-      {#if highlighted}
-        <span
-          aria-hidden="true"
-          class="absolute inset-y-3 left-0 w-[3px] rounded-r bg-[#5b8fd9]"
-        ></span>
-      {/if}
-
-      <div class="flex flex-col gap-3 px-5 py-4 sm:flex-row sm:items-center sm:justify-between sm:gap-6">
-        <div class="min-w-0 flex-1 space-y-1">
-          <label
-            for={groupDefaultSelectId}
-            class="block text-[14px] font-medium text-text-primary"
-          >
+    <div class="boxM">
+      <div
+        data-testid="pref-group-default-row"
+        data-setting-field="actionGroupDefault"
+        class="rowM {highlighted ? 'hitM' : ''}"
+      >
+        <div class="txtM">
+          <label for={groupDefaultSelectId} class="ttlM">
             Действия в ленте
           </label>
-          <p
-            id={groupDefaultDescId}
-            class="text-[13px] leading-[19px] text-text-secondary"
-          >
+          <p id={groupDefaultDescId} class="hintM">
             {activeGroupOption.description}
           </p>
         </div>
 
-        <div class="relative w-full shrink-0 sm:w-auto sm:min-w-[200px]">
-          <select
-            id={groupDefaultSelectId}
-            aria-describedby={groupDefaultDescId}
-            data-testid="pref-group-default-select"
-            value={preferences.actionGroupDefault}
-            onchange={handleGroupDefaultChange}
-            class="w-full appearance-none rounded-lg border bg-[#16181c]/90 pl-3.5 pr-9 text-[13px] font-medium text-text-primary transition-colors focus:border-[#5b8fd9] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#5b8fd9]/40 cursor-pointer {highlighted
-              ? 'border-[#5b8fd9]/80 ring-1 ring-[#5b8fd9]/35'
-              : 'border-white/[0.12] hover:border-white/25'} {isPhone
-              ? 'min-h-[44px] py-2'
-              : 'h-9 py-1.5'}"
-          >
-            {#each GROUP_DEFAULT_OPTIONS as option (option.value)}
-              <option value={option.value}>{option.label}</option>
-            {/each}
-          </select>
-          <Icon
-            name="chevron-down"
-            size={14}
-            class="pointer-events-none absolute top-1/2 right-3 -translate-y-1/2 text-text-muted"
-          />
+        <div class="ctlM">
+          <div class="selM">
+            <select
+              id={groupDefaultSelectId}
+              aria-describedby={groupDefaultDescId}
+              data-testid="pref-group-default-select"
+              value={preferences.actionGroupDefault}
+              onchange={handleGroupDefaultChange}
+            >
+              {#each GROUP_DEFAULT_OPTIONS as option (option.value)}
+                <option value={option.value}>{option.label}</option>
+              {/each}
+            </select>
+            <span class="selChevM" aria-hidden="true">
+              <Icon name="chevron-down" size={16} />
+            </span>
+          </div>
         </div>
       </div>
 
-      <!-- Visual feed actions preview matching prefs.png -->
       <div
         data-testid="pref-feed-preview"
         data-group-mode={preferences.actionGroupDefault}
-        class="border-t border-white/[0.07] bg-[#0d0d0c]/85 px-5 py-4 text-[12px]"
+        class="exM feedSampleM"
       >
-        <div class="mb-3 text-[11px] text-text-muted">Пример</div>
+        <div class="capxM">Пример</div>
 
-        <div class="space-y-4 pl-2">
-          <!-- Previous turn -->
-          <div class="space-y-1.5">
-            <div class="text-[12px] text-text-muted">Предыдущий ход</div>
-            <div class="flex items-center gap-2 text-[13px] text-text-secondary">
-              <span aria-hidden="true" class="inline-flex items-center gap-[2px]">
-                <span class="h-3 w-[2px] rounded-full bg-white/35"></span>
-                <span class="h-3 w-[2px] rounded-full bg-white/20"></span>
+        <div class="exTurnsM">
+          <div class="exTurnM">
+            <div class="exTurnLabelM">Предыдущий ход</div>
+            <div class="exStripM">
+              <span aria-hidden="true" class="exTicksM">
+                <i class="exTickBrightM"></i>
+                <i></i>
               </span>
-              <span class="font-medium text-text-primary">2 actions</span>
-              <span class="text-text-muted">· bash, read</span>
+              <span class="exCountStrongM">2 actions</span>
+              <span class="exToolsM">· bash, read</span>
               <Icon
                 name={expandedPreview ? "chevron-down" : "chevron-right"}
                 size={13}
-                class="text-text-muted"
+                class="exChevM"
               />
             </div>
 
             {#if expandedPreview}
-              <div class="space-y-1.5 pl-4 pt-1 font-mono text-[11px] text-text-secondary">
-                <div class="flex items-center gap-2">
-                  <span aria-hidden="true" class="h-1.5 w-1.5 rounded-full bg-white/35"></span>
-                  <span class="uppercase tracking-wide text-text-muted">READ</span>
-                  <span class="text-text-primary">stores/composer.ts</span>
+              <div class="exDetailListM">
+                <div class="exDetailItemM">
+                  <span aria-hidden="true" class="exDotM"></span>
+                  <span class="exVerbM">READ</span>
+                  <span class="exCmdTextM">stores/composer.ts</span>
                 </div>
-                <div class="flex items-center gap-2">
-                  <span aria-hidden="true" class="h-1.5 w-1.5 rounded-full bg-white/35"></span>
-                  <span class="uppercase tracking-wide text-text-muted">BASH</span>
-                  <span class="text-text-primary">git · status</span>
+                <div class="exDetailItemM">
+                  <span aria-hidden="true" class="exDotM"></span>
+                  <span class="exVerbM">BASH</span>
+                  <span class="exCmdTextM">git · status</span>
                 </div>
               </div>
             {/if}
           </div>
 
-          <!-- Latest turn -->
-          <div class="space-y-2">
-            <div class="text-[12px] text-text-muted">Последний ход</div>
-            <div class="flex items-center gap-2 text-[13px] text-text-secondary">
-              <span aria-hidden="true" class="inline-flex items-center">
-                <span class="h-3 w-[2px] rounded-full bg-white/35"></span>
+          <div class="exTurnM">
+            <div class="exTurnLabelM">Последний ход</div>
+            <div class="exStripM">
+              <span aria-hidden="true" class="exTicksM">
+                <i class="exTickBrightM"></i>
               </span>
               <span>1 action</span>
-              <span class="text-text-muted">· bash</span>
-              <Icon name="chevron-down" size={13} class="text-text-muted" />
+              <span class="exToolsM">· bash</span>
+              <Icon name="chevron-down" size={13} class="exChevM" />
             </div>
 
-            <div class="space-y-2 pt-1 font-mono text-[12px]">
-              <div class="flex flex-wrap items-center justify-between gap-2">
-                <div class="flex items-center gap-3">
-                  <span aria-hidden="true" class="h-1.5 w-1.5 rounded-full bg-white/40"></span>
-                  <span class="text-[11px] uppercase tracking-wide text-text-muted">BASH</span>
-                  <span class="text-text-primary">npm · run test</span>
+            <div class="exExpandedCardM">
+              <div class="exExpandedHeadM">
+                <div class="exDetailItemM">
+                  <span aria-hidden="true" class="exDotM"></span>
+                  <span class="exVerbM">BASH</span>
+                  <span class="exCmdTextM">npm · run test</span>
                 </div>
-                <div class="flex items-center gap-2 text-[11px] text-text-muted">
-                  <span class="rounded border border-white/10 bg-white/[0.03] px-1.5 py-0.5 text-text-secondary">
-                    exit 0
-                  </span>
-                  <span class="underline decoration-white/25 underline-offset-2">more</span>
+                <div class="exExpandedMetaM">
+                  <span class="exExitM">exit 0</span>
+                  <span class="exMoreM">more</span>
                 </div>
               </div>
 
-              <div class="pl-8 text-[12px] text-text-secondary">
-                <span class="text-text-faint">$ </span>
-                <span class="text-text-primary">npm</span> run test -- composer-persistence --run
+              <div class="exShellLineM">
+                <span class="exPromptM">$ </span>
+                <span class="exCmdTextM">npm</span> run test -- composer-persistence --run
               </div>
 
-              <div class="ml-8 rounded-lg border border-white/[0.08] bg-[#111110] px-3 py-2 text-[12px] text-text-secondary">
-                12 runs per scenario
-              </div>
+              <div class="exOutputBoxM">12 runs per scenario</div>
             </div>
           </div>
         </div>
@@ -652,7 +612,7 @@
   <Dialog.Portal>
     <Dialog.Overlay
       style="z-index: calc(var(--zavod-z-modal) - 1);"
-      class="fixed inset-0 bg-black/65 backdrop-blur-[2px]"
+      class="zavod-settings-backdrop"
     />
     <Dialog.Content
       bind:ref={dialogEl}
@@ -669,71 +629,51 @@
           }
         : undefined}
       style="z-index: var(--zavod-z-modal);"
-      class="fixed top-1/2 left-1/2 flex h-[min(84vh,700px)] max-h-[90dvh] w-[min(92vw,1020px)] -translate-x-1/2 -translate-y-1/2 overflow-hidden rounded-2xl border border-white/10 bg-[#0d0d0c] shadow-2xl"
+      class="zavod-settings-dialog {isPhone ? 'is-phone' : ''}"
     >
-      <!-- Left navigation rail (uses <nav>, never <aside>) -->
-      <nav
-        aria-label="Разделы настроек"
-        data-testid="settings-nav-rail"
-        class="shrink-0 flex-col border-white/[0.07] bg-[#111110] p-3 md:flex md:w-[232px] md:border-r {isPhone
-          ? mobileShowingNav
-            ? 'flex w-full'
-            : 'hidden'
-          : mobileShowingNav
-            ? 'flex w-full md:w-[232px]'
-            : 'hidden md:flex'}"
-      >
-        <!-- Rail top search input with / keycap badge -->
-        <div
-          class="flex items-center gap-2 rounded-lg border border-white/[0.08] bg-[#161614] px-2.5 transition-colors focus-within:border-white/20 {isPhone
-            ? 'min-h-[44px]'
-            : 'h-9'}"
+      <div class="shellM {mobileShowingNav ? 'listV' : 'pageV'}">
+        <!-- Left navigation rail (uses <nav>, never <aside>) -->
+        <nav
+          aria-label="Разделы настроек"
+          data-testid="settings-nav-rail"
+          class="navM"
         >
-          <Icon name="search" size={14} class="text-text-muted" />
-          <input
-            bind:this={railSearchEl}
-            id={railSearchInputId}
-            type="text"
-            data-testid="settings-rail-search"
-            aria-label="Поиск по настройкам"
-            value={railQuery}
-            oninput={(event) => {
-              railQuery = event.currentTarget.value;
-            }}
-            onkeydown={handleRailSearchKeydown}
-            placeholder="Поиск"
-            class="min-w-0 flex-1 bg-transparent text-[13px] text-text-primary placeholder:text-text-muted focus:outline-none"
-          />
-          {#if railQuery}
-            <button
-              type="button"
-              aria-label="Очистить поиск настроек"
-              onclick={() => {
-                railQuery = "";
-                railSearchEl?.focus();
+          <label class="findM" for={railSearchInputId}>
+            <Icon name="search" size={16} />
+            <input
+              bind:this={railSearchEl}
+              id={railSearchInputId}
+              type="text"
+              data-testid="settings-rail-search"
+              aria-label="Поиск по настройкам"
+              value={railQuery}
+              oninput={(event) => {
+                railQuery = event.currentTarget.value;
               }}
-              class="inline-flex items-center justify-center rounded text-text-muted hover:text-text-primary cursor-pointer {isPhone
-                ? 'h-9 w-9'
-                : 'h-5 w-5'}"
-            >
-              <Icon name="x" size={13} />
-            </button>
-          {:else}
-            <kbd
-              aria-hidden="true"
-              class="rounded-[5px] border border-white/10 bg-white/[0.04] px-1.5 py-0.5 font-mono text-[11px] leading-none text-text-muted"
-            >
-              /
-            </kbd>
-          {/if}
-        </div>
+              onkeydown={handleRailSearchKeydown}
+              placeholder="Поиск"
+              class="qM"
+            />
+            {#if railQuery}
+              <button
+                type="button"
+                aria-label="Очистить поиск настроек"
+                onclick={() => {
+                  railQuery = "";
+                  railSearchEl?.focus();
+                }}
+                class="clearFindM"
+              >
+                <Icon name="x" size={14} />
+              </button>
+            {:else}
+              <kbd aria-hidden="true">/</kbd>
+            {/if}
+          </label>
 
-        <div class="mt-2 min-h-0 flex-1 overflow-y-auto overscroll-contain">
-          {#if filteredBrowserSections.length > 0}
-            <div class="px-2.5 pt-2 pb-1 text-[11px] font-normal text-text-muted">
-              Этот браузер
-            </div>
-            <div class="space-y-0.5">
+          <div class="listM">
+            {#if filteredBrowserSections.length > 0}
+              <div class="capM">Этот браузер</div>
               {#each filteredBrowserSections as section (section.id)}
                 {@const selected = activeSection === section.id}
                 <button
@@ -741,43 +681,32 @@
                   aria-current={selected ? "page" : undefined}
                   data-testid="settings-section-tab-{section.id}"
                   onclick={() => selectSection(section.id)}
-                  class="flex w-full items-center gap-2.5 rounded-lg px-2.5 text-left text-[13px] transition-colors cursor-pointer {selected
-                    ? 'bg-white/[0.07] font-medium text-text-primary'
-                    : 'text-text-secondary hover:bg-white/[0.04] hover:text-text-primary'} {isPhone
-                    ? 'min-h-[44px] py-2'
-                    : 'py-2 [@media(pointer:coarse)]:min-h-[44px]'}"
+                  class="itM"
                 >
-                  <Icon
-                    name={section.icon}
-                    size={15}
-                    class={selected ? "text-text-primary" : "text-text-muted"}
-                  />
-                  <span class="min-w-0 flex-1 truncate">{section.title}</span>
+                  <Icon name={section.icon} size={16} />
+                  <span class="lbM">{section.title}</span>
+                  <span class="chvM" aria-hidden="true">
+                    <Icon name="chevron-right" size={16} />
+                  </span>
                 </button>
               {/each}
-            </div>
-          {/if}
+            {/if}
 
-          {#if filteredNodes.length > 0 || (nodes.length === 0 && (!railNeedle || "узлы подключения машины".includes(railNeedle)))}
-            <div class="px-2.5 pt-4 pb-1 text-[11px] font-normal text-text-muted">
-              Узлы
-            </div>
-            <div class="space-y-0.5">
+            {#if filteredNodes.length > 0 || (nodes.length === 0 && (!railNeedle || "узлы подключения машины".includes(railNeedle)))}
+              <div class="capM">Узлы</div>
               {#if nodes.length === 0}
                 <button
                   type="button"
                   aria-current={activeSection === "nodes" ? "page" : undefined}
                   data-testid="settings-section-tab-nodes"
                   onclick={() => selectSection("nodes")}
-                  class="flex w-full items-center gap-2.5 rounded-lg px-2.5 text-left text-[13px] transition-colors cursor-pointer {activeSection ===
-                  'nodes'
-                    ? 'bg-white/[0.07] font-medium text-text-primary'
-                    : 'text-text-secondary hover:bg-white/[0.04] hover:text-text-primary'} {isPhone
-                    ? 'min-h-[44px] py-2'
-                    : 'py-2 [@media(pointer:coarse)]:min-h-[44px]'}"
+                  class="itM"
                 >
-                  <Icon name="server" size={15} class="text-text-muted" />
-                  <span class="min-w-0 flex-1 truncate">Подключения</span>
+                  <Icon name="server" size={16} />
+                  <span class="lbM">Подключения</span>
+                  <span class="chvM" aria-hidden="true">
+                    <Icon name="chevron-right" size={16} />
+                  </span>
                 </button>
               {:else}
                 {#each filteredNodes as node (node.nodeId)}
@@ -789,527 +718,536 @@
                     aria-current={selected ? "page" : undefined}
                     data-testid="settings-node-tab-{node.nodeId}"
                     onclick={() => selectNode(node.nodeId)}
-                    class="flex w-full items-center gap-2.5 rounded-lg px-2.5 text-left text-[13px] transition-colors cursor-pointer {selected
-                      ? 'bg-white/[0.07] font-medium text-text-primary'
-                      : 'text-text-secondary hover:bg-white/[0.04] hover:text-text-primary'} {isPhone
-                      ? 'min-h-[44px] py-2'
-                      : 'py-2 [@media(pointer:coarse)]:min-h-[44px]'}"
+                    class="itM"
                   >
                     <Icon
                       name={node.role === "local" ? "laptop" : "server"}
-                      size={15}
-                      class={selected ? "text-text-primary" : "text-text-muted"}
+                      size={16}
                     />
-                    <span class="min-w-0 flex-1 truncate">
+                    <span class="lbM">
                       {node.name}
                       {#if node.role === "local"}
-                        <span class="ml-1 text-[11px] font-normal text-text-muted">
-                          локальный
-                        </span>
+                        <span class="subM"> · локальный</span>
                       {:else if duplicateNodeNames[node.name.trim().toLowerCase()]}
-                        <span class="ml-1 font-mono text-[10px] font-normal text-text-muted">
-                          {shortNodeId(node.nodeId)}
+                        <span class="subM monoSubM">
+                          · {shortNodeId(node.nodeId)}
                         </span>
                       {/if}
                     </span>
                     <span
-                      aria-label={node.state === "online" ? "В сети" : "Недоступен"}
-                      class="h-1.5 w-1.5 shrink-0 rounded-full {node.state === 'online'
-                        ? 'bg-status-online/80'
-                        : 'bg-status-warning'}"
+                      aria-label={node.state === "online"
+                        ? "В сети"
+                        : "Недоступен"}
+                      class="lampN {node.state === 'online' ? 'up' : ''}"
                     ></span>
+                    <span class="chvM" aria-hidden="true">
+                      <Icon name="chevron-right" size={16} />
+                    </span>
                   </button>
                 {/each}
               {/if}
-            </div>
-          {/if}
+            {/if}
 
-          {#if railNeedle && filteredBrowserSections.length === 0 && filteredNodes.length === 0}
-            <div class="px-2.5 py-6 text-center text-[12px] text-text-muted">
-              Ничего не найдено
-            </div>
-          {/if}
-        </div>
-      </nav>
+            {#if railNeedle && filteredBrowserSections.length === 0 && filteredNodes.length === 0}
+              <div class="emptyM">Ничего не найдено</div>
+            {/if}
+          </div>
+        </nav>
 
-      <!-- Right content pane -->
-      <div
-        class="min-w-0 flex-1 flex-col bg-[#0b0b0a] md:flex {isPhone
-          ? mobileShowingNav
-            ? 'hidden'
-            : 'flex'
-          : mobileShowingNav
-            ? 'hidden md:flex'
-            : 'flex'}"
-      >
-        <!-- Top header bar with breadcrumb, К поиску, and close -->
-        <div class="flex h-[50px] shrink-0 items-center justify-between gap-2 border-b border-white/[0.07] px-4 sm:px-6">
-          <div class="flex min-w-0 items-center gap-1.5">
+        <!-- Right content pane -->
+        <div class="mainM">
+          <div class="barM">
             <button
               type="button"
               data-testid="settings-mobile-nav-btn"
               aria-label="Разделы настроек"
               onclick={() => (mobileShowingNav = true)}
-              class="inline-flex shrink-0 items-center justify-center rounded-lg text-text-secondary transition-colors hover:bg-white/[0.06] hover:text-text-primary cursor-pointer md:hidden {isPhone
-                ? 'h-11 w-11 -ml-2'
-                : 'h-8 w-8 -ml-1 [@media(pointer:coarse)]:h-11 [@media(pointer:coarse)]:w-11'}"
+              class="zavod-settings-icon-btn upM"
             >
-              <Icon name="chevron-left" size={16} />
+              <Icon name="chevron-left" size={18} />
             </button>
 
-            <Dialog.Title class="flex min-w-0 items-center gap-1.5 text-[13px] font-normal">
-              <span class="shrink-0 text-text-muted">Настройки</span>
-              <span aria-hidden="true" class="text-text-faint">/</span>
-              <span class="truncate font-medium text-text-primary">
-                {breadcrumbCurrent}
-              </span>
+            <Dialog.Title class="zavod-settings-crumb">
+              <span class="crumbRootM">Настройки</span>
+              <span aria-hidden="true" class="sepM">/</span>
+              <span class="hereM">{breadcrumbCurrent}</span>
             </Dialog.Title>
-          </div>
 
-          <div class="flex shrink-0 items-center gap-1.5">
             {#if canReturnToSearch && onReturnToSearch}
-              <Button
-                variant="ghost"
-                size="xs"
+              <button
+                type="button"
                 data-testid="settings-return-search-btn"
                 onclick={() => requestLeaveOrRun(onReturnToSearch)}
-                class="gap-1.5 text-text-secondary hover:text-text-primary {isPhone
-                  ? 'min-h-[44px] px-3'
-                  : '[@media(pointer:coarse)]:min-h-[44px]'}"
+                class="txbM"
               >
-                <Icon name="search" size={14} />
+                <Icon name="search" size={15} />
                 <span>К поиску</span>
-              </Button>
+              </button>
             {/if}
+
             <Dialog.Close
               bind:ref={closeButtonEl}
-              class="inline-flex shrink-0 items-center justify-center rounded-lg text-text-muted transition-colors hover:bg-white/[0.07] hover:text-text-primary cursor-pointer {isPhone
-                ? 'h-11 w-11'
-                : 'h-7 w-7 [@media(pointer:coarse)]:h-11 [@media(pointer:coarse)]:w-11'}"
+              class="zavod-settings-icon-btn"
               aria-label="Закрыть настройки"
             >
-              <Icon name="x" size={16} />
+              <Icon name="x" size={18} />
             </Dialog.Close>
           </div>
-        </div>
 
-        <!-- Scrollable content body -->
-        <div class="min-h-0 flex-1 overflow-y-auto overscroll-contain px-5 py-6 sm:px-9">
-          <div class="mx-auto max-w-[680px] space-y-7">
-            {#if pendingLeaveAction}
-              <div
-                role="alert"
-                data-testid="settings-unsaved-confirm"
-                class="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-status-warning/40 bg-status-warning-soft px-4 py-3 text-xs text-status-warning"
-              >
-                <span>Незавершённое подтверждение сброса. Продолжить или отбросить?</span>
-                <div class="flex items-center gap-1.5">
-                  <Button
-                    variant="ghost"
-                    size="xs"
-                    class={isPhone ? "min-h-[44px] px-3" : "[@media(pointer:coarse)]:min-h-[44px]"}
-                    onclick={() => (pendingLeaveAction = null)}
-                  >
-                    Продолжить
-                  </Button>
-                  <Button
-                    variant="warning"
-                    size="xs"
-                    class={isPhone ? "min-h-[44px] px-3" : "[@media(pointer:coarse)]:min-h-[44px]"}
-                    onclick={() => {
-                      const fn = pendingLeaveAction;
-                      confirmingResetSection = null;
-                      pendingLeaveAction = null;
-                      fn?.();
-                    }}
-                  >
-                    Отбросить
-                  </Button>
-                </div>
-              </div>
-            {/if}
-
-            {#if preferences.storageError}
-              <div
-                role="alert"
-                data-testid="settings-storage-error"
-                class="rounded-xl border border-status-warning/35 bg-status-warning-soft px-4 py-3 text-xs text-status-warning"
-              >
-                {preferences.storageError}
-              </div>
-            {/if}
-
-            {#if undoConflictNotice}
-              <div
-                role="alert"
-                data-testid="settings-undo-conflict-alert"
-                class="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-status-danger/35 bg-status-danger-soft px-4 py-3 text-xs text-status-danger"
-              >
-                <span class="min-w-0 flex-1">{undoConflictNotice}</span>
-                <Button
-                  variant="ghost"
-                  size="xs"
-                  class={isPhone ? "min-h-[44px] px-3" : "[@media(pointer:coarse)]:min-h-[44px]"}
-                  onclick={() => (undoConflictNotice = null)}
+          {#if pendingLeaveAction}
+            <div
+              role="alert"
+              data-testid="settings-unsaved-confirm"
+              class="askM"
+            >
+              <p>
+                Незавершённое подтверждение сброса. Продолжить или отбросить?
+              </p>
+              <div class="actionsN">
+                <button
+                  type="button"
+                  class="noM"
+                  onclick={() => (pendingLeaveAction = null)}
                 >
-                  Понятно
-                </Button>
+                  Продолжить
+                </button>
+                <button
+                  type="button"
+                  class="goM"
+                  onclick={() => {
+                    const fn = pendingLeaveAction;
+                    confirmingResetSection = null;
+                    pendingLeaveAction = null;
+                    fn?.();
+                  }}
+                >
+                  Отбросить
+                </button>
               </div>
-            {/if}
+            </div>
+          {/if}
 
-            {#if activeSection === "delivery"}
-              {@const busyHighlighted = highlightedFieldId === "busySubmitMode"}
-              <!-- Общие: Отправка + Лента (matching prefs.png 1:1) -->
-              <section class="space-y-3" aria-labelledby="settings-delivery-heading">
-                <div class="flex items-center justify-between gap-2">
-                  <h3
-                    id="settings-delivery-heading"
-                    class="text-[15px] font-medium text-text-primary"
-                  >
-                    Отправка
-                  </h3>
-                  {#if deliveryModifiedFields.length > 0 && confirmingResetSection !== "delivery"}
-                    <Button
-                      variant="ghost"
-                      size="xs"
-                      data-testid="settings-reset-section-btn"
-                      class={isPhone ? "min-h-[44px] px-3" : "[@media(pointer:coarse)]:min-h-[44px]"}
-                      onclick={() => startResetPreview("delivery")}
-                    >
-                      Сбросить раздел
-                    </Button>
-                  {/if}
-                </div>
-
+          <div class="paneM">
+            <div class="colM">
+              {#if preferences.storageError}
                 <div
-                  data-testid="pref-busy-mode-row"
-                  data-setting-field="busySubmitMode"
-                  class="relative flex flex-col gap-3 overflow-hidden rounded-xl border px-5 py-4 transition-colors sm:flex-row sm:items-center sm:justify-between sm:gap-6 {busyHighlighted
-                    ? 'border-[#5b8fd9]/60 bg-[#141a24]/60'
-                    : 'border-white/[0.08] bg-[#121211]'}"
+                  role="alert"
+                  data-testid="settings-storage-error"
+                  class="noteM warnNoteM"
                 >
-                  {#if busyHighlighted}
-                    <span
-                      aria-hidden="true"
-                      class="absolute inset-y-3 left-0 w-[3px] rounded-r bg-[#5b8fd9]"
-                    ></span>
-                  {/if}
-
-                  <div class="min-w-0 flex-1 space-y-1">
-                    <label
-                      for={busyModeSelectId}
-                      class="block text-[14px] font-medium text-text-primary"
-                    >
-                      Отправка во время работы
-                    </label>
-                    <Dialog.Description
-                      id={busyModeDescId}
-                      class="text-[13px] leading-[19px] text-text-secondary"
-                    >
-                      {activeBusyDescription}
-                    </Dialog.Description>
-                  </div>
-
-                  <div class="relative w-full shrink-0 sm:w-auto sm:min-w-[200px]">
-                    <select
-                      id={busyModeSelectId}
-                      aria-describedby={busyModeDescId}
-                      data-testid="pref-busy-mode-select"
-                      value={preferences.busySubmitMode}
-                      onchange={handleBusyModeChange}
-                      class="w-full appearance-none rounded-lg border bg-[#16181c]/90 pl-3.5 pr-9 text-[13px] font-medium text-text-primary transition-colors focus:border-[#5b8fd9] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#5b8fd9]/40 cursor-pointer {busyHighlighted
-                        ? 'border-[#5b8fd9]/80 ring-1 ring-[#5b8fd9]/35'
-                        : 'border-white/[0.12] hover:border-white/25'} {isPhone
-                        ? 'min-h-[44px] py-2'
-                        : 'h-9 py-1.5'}"
-                    >
-                      {#each BUSY_OPTIONS as option (option.value)}
-                        <option value={option.value}>{option.label}</option>
-                      {/each}
-                    </select>
-                    <Icon
-                      name="chevron-down"
-                      size={14}
-                      class="pointer-events-none absolute top-1/2 right-3 -translate-y-1/2 text-text-muted"
-                    />
-                  </div>
+                  <p>{preferences.storageError}</p>
                 </div>
+              {/if}
 
-                {#if confirmingResetSection === "delivery" && deliveryModifiedFields.length > 0}
-                  {@render resetPreviewBox("Отправка", deliveryModifiedFields)}
-                {/if}
-              </section>
-
-              {@render feedActionsCard("settings-reset-display-btn")}
-            {:else if activeSection === "display"}
-              <!-- Оформление -->
-              <section class="space-y-3" aria-labelledby="settings-appearance-heading">
-                <h3
-                  id="settings-appearance-heading"
-                  class="text-[15px] font-medium text-text-primary"
+              {#if undoConflictNotice}
+                <div
+                  role="alert"
+                  data-testid="settings-undo-conflict-alert"
+                  class="noteM badNoteM"
                 >
-                  Оформление
-                </h3>
-
-                <div class="divide-y divide-white/[0.07] rounded-xl border border-white/[0.08] bg-[#121211]">
-                  <div class="flex items-center justify-between gap-4 px-5 py-4">
-                    <div>
-                      <div class="text-[14px] font-medium text-text-primary">Тема</div>
-                      <div class="mt-0.5 text-[13px] text-text-secondary">
-                        Тёмная палитра с пониженным контрастом для длительного чтения.
-                      </div>
-                    </div>
-                    <Badge tone="neutral">Тёмная</Badge>
-                  </div>
-                  <div class="flex items-center justify-between gap-4 px-5 py-4">
-                    <div>
-                      <div class="text-[14px] font-medium text-text-primary">Типографика</div>
-                      <div class="mt-0.5 text-[13px] text-text-secondary">
-                        Системный шрифт интерфейса и моноширинный для кода и вывода.
-                      </div>
-                    </div>
-                    <Badge tone="neutral">Системная</Badge>
-                  </div>
-                </div>
-              </section>
-
-              {@render feedActionsCard("settings-reset-section-btn")}
-
-              {#if session}
-                <section class="space-y-3" aria-labelledby="settings-display-session-heading">
-                  <h3
-                    id="settings-display-session-heading"
-                    class="text-[15px] font-medium text-text-primary"
+                  <p>{undoConflictNotice}</p>
+                  <button
+                    type="button"
+                    class="noM"
+                    onclick={() => (undoConflictNotice = null)}
                   >
-                    Активная сессия
-                  </h3>
-                  <div class="divide-y divide-white/[0.07] rounded-xl border border-white/[0.08] bg-[#121211] text-[13px]">
-                    <div class="flex items-center justify-between gap-4 px-5 py-3.5">
-                      <span class="text-text-secondary">Среда</span>
-                      <Badge tone="neutral" mono>{session.harness}</Badge>
+                    Понятно
+                  </button>
+                </div>
+              {/if}
+
+              {#if activeSection === "delivery"}
+                {@const busyHighlighted =
+                  highlightedFieldId === "busySubmitMode"}
+                <section
+                  class="secM"
+                  aria-labelledby="settings-delivery-heading"
+                >
+                  <div class="secHeadM">
+                    <h3 id="settings-delivery-heading">Отправка</h3>
+                    {#if deliveryModifiedFields.length > 0 && confirmingResetSection !== "delivery"}
+                      <button
+                        type="button"
+                        data-testid="settings-reset-section-btn"
+                        class="txbM resetM"
+                        onclick={() => startResetPreview("delivery")}
+                      >
+                        <span>Сбросить раздел</span>
+                      </button>
+                    {/if}
+                  </div>
+
+                  <div class="boxM">
+                    <div
+                      data-testid="pref-busy-mode-row"
+                      data-setting-field="busySubmitMode"
+                      class="rowM {busyHighlighted ? 'hitM' : ''}"
+                    >
+                      <div class="txtM">
+                        <label for={busyModeSelectId} class="ttlM">
+                          Отправка во время работы
+                        </label>
+                        <Dialog.Description
+                          id={busyModeDescId}
+                          class="zavod-settings-hint"
+                        >
+                          {activeBusyDescription}
+                        </Dialog.Description>
+                      </div>
+
+                      <div class="ctlM">
+                        <div class="selM">
+                          <select
+                            id={busyModeSelectId}
+                            aria-describedby={busyModeDescId}
+                            data-testid="pref-busy-mode-select"
+                            value={preferences.busySubmitMode}
+                            onchange={handleBusyModeChange}
+                          >
+                            {#each BUSY_OPTIONS as option (option.value)}
+                              <option value={option.value}>
+                                {option.label}
+                              </option>
+                            {/each}
+                          </select>
+                          <span class="selChevM" aria-hidden="true">
+                            <Icon name="chevron-down" size={16} />
+                          </span>
+                        </div>
+                      </div>
                     </div>
-                    <div class="flex items-center justify-between gap-4 px-5 py-3.5">
-                      <span class="text-text-secondary">Модель</span>
-                      <span class="font-mono text-text-primary">
-                        {session.modelId || "По умолчанию среды"}
-                      </span>
+                  </div>
+
+                  {#if confirmingResetSection === "delivery" && deliveryModifiedFields.length > 0}
+                    {@render resetPreviewBox(
+                      "Отправка",
+                      deliveryModifiedFields,
+                    )}
+                  {/if}
+                </section>
+
+                {@render feedActionsCard("settings-reset-display-btn")}
+              {:else if activeSection === "display"}
+                <section
+                  class="secM"
+                  aria-labelledby="settings-appearance-heading"
+                >
+                  <h3 id="settings-appearance-heading">Оформление</h3>
+
+                  <div class="boxM">
+                    <div class="rowM">
+                      <div class="txtM">
+                        <div class="ttlM">Тема</div>
+                        <div class="hintM">
+                          Тёмная палитра с пониженным контрастом для длительного чтения.
+                        </div>
+                      </div>
+                      <div class="ctlM">
+                        <span class="valM">Тёмная</span>
+                      </div>
                     </div>
-                    <div class="flex items-center justify-between gap-4 px-5 py-3.5">
-                      <span class="text-text-secondary">Глубина рассуждения</span>
-                      <span class="font-mono text-text-primary">
-                        {session.thinkingLevel || "По умолчанию"}
-                      </span>
+                    <div class="rowM">
+                      <div class="txtM">
+                        <div class="ttlM">Типографика</div>
+                        <div class="hintM">
+                          Системный шрифт интерфейса и моноширинный для кода и вывода.
+                        </div>
+                      </div>
+                      <div class="ctlM">
+                        <span class="valM">Системная</span>
+                      </div>
                     </div>
                   </div>
                 </section>
-              {/if}
-            {:else if activeSection === "session"}
-              <!-- Доступ и параметры сессии -->
-              <section class="space-y-3" aria-labelledby="settings-session-heading">
-                <h3
-                  id="settings-session-heading"
-                  class="text-[15px] font-medium text-text-primary"
-                >
-                  Доступ и параметры сессии
-                </h3>
+
+                {@render feedActionsCard("settings-reset-section-btn")}
 
                 {#if session}
-                  <div class="space-y-3">
-                    <div
-                      data-setting-field="session.permissionMode"
-                      class="relative flex items-center justify-between gap-4 overflow-hidden rounded-xl border px-5 py-4 transition-colors {highlightedFieldId ===
-                      'session.permissionMode'
-                        ? 'border-[#5b8fd9]/60 bg-[#141a24]/60'
-                        : 'border-white/[0.08] bg-[#121211]'}"
-                    >
-                      {#if highlightedFieldId === "session.permissionMode"}
-                        <span
-                          aria-hidden="true"
-                          class="absolute inset-y-3 left-0 w-[3px] rounded-r bg-[#5b8fd9]"
-                        ></span>
-                      {/if}
-                      <div class="min-w-0 flex-1">
-                        <div class="text-[14px] font-medium text-text-primary">
-                          Режим доступа
+                  <section
+                    class="secM"
+                    aria-labelledby="settings-display-session-heading"
+                  >
+                    <h3 id="settings-display-session-heading">
+                      Активная сессия
+                    </h3>
+                    <div class="boxM">
+                      <div class="rowM">
+                        <div class="txtM">
+                          <div class="ttlM">Среда</div>
                         </div>
-                        <div class="mt-0.5 text-[13px] text-text-secondary">
-                          Политика выполнения команд и правок для текущей задачи на узле-владельце.
+                        <div class="ctlM">
+                          <span class="valM monoM">{session.harness}</span>
                         </div>
                       </div>
-                      <span class="shrink-0 rounded-lg border border-white/10 bg-[#161614] px-3 py-1.5 font-mono text-[12px] text-text-primary">
-                        {session.permissionMode || "По умолчанию"}
-                      </span>
-                    </div>
-
-                    <div class="divide-y divide-white/[0.07] rounded-xl border border-white/[0.08] bg-[#121211] text-[13px]">
-                      <div class="flex items-center justify-between gap-4 px-5 py-3.5">
-                        <span class="text-text-secondary">Задача</span>
-                        <span class="truncate font-medium text-text-primary">
-                          {session.title || session.id}
-                        </span>
-                      </div>
-                      {#if activeNode}
-                        <div class="flex items-center justify-between gap-4 px-5 py-3.5">
-                          <span class="text-text-secondary">Узел</span>
-                          <span class="font-mono text-text-primary">
-                            {activeNode.name} ({activeNode.nodeId})
+                      <div class="rowM">
+                        <div class="txtM">
+                          <div class="ttlM">Модель</div>
+                        </div>
+                        <div class="ctlM">
+                          <span class="valM monoM">
+                            {session.modelId || "По умолчанию среды"}
                           </span>
                         </div>
-                      {/if}
-                      <div class="flex items-center justify-between gap-4 px-5 py-3.5">
-                        <span class="text-text-secondary">Среда</span>
-                        <Badge tone="neutral" mono>{session.harness}</Badge>
                       </div>
+                      <div class="rowM">
+                        <div class="txtM">
+                          <div class="ttlM">Глубина рассуждения</div>
+                        </div>
+                        <div class="ctlM">
+                          <span class="valM monoM">
+                            {session.thinkingLevel || "По умолчанию"}
+                          </span>
+                        </div>
+                      </div>
+                    </div>
+                  </section>
+                {/if}
+              {:else if activeSection === "session"}
+                <section
+                  class="secM"
+                  aria-labelledby="settings-session-heading"
+                >
+                  <h3 id="settings-session-heading">
+                    Доступ и параметры сессии
+                  </h3>
+
+                  {#if session}
+                    <div class="boxM">
+                      <div
+                        data-setting-field="session.permissionMode"
+                        class="rowM {highlightedFieldId ===
+                        'session.permissionMode'
+                          ? 'hitM'
+                          : ''}"
+                      >
+                        <div class="txtM">
+                          <div class="ttlM">Режим доступа</div>
+                          <div class="hintM">
+                            Политика выполнения команд и правок для текущей задачи на узле-владельце.
+                          </div>
+                        </div>
+                        <div class="ctlM">
+                          <span class="pillM monoM">
+                            {session.permissionMode || "По умолчанию"}
+                          </span>
+                        </div>
+                      </div>
+
+                      <div class="rowM">
+                        <div class="txtM">
+                          <div class="ttlM">Задача</div>
+                        </div>
+                        <div class="ctlM">
+                          <span class="valM">
+                            {session.title || session.id}
+                          </span>
+                        </div>
+                      </div>
+
+                      {#if activeNode}
+                        <div class="rowM">
+                          <div class="txtM">
+                            <div class="ttlM">Узел</div>
+                          </div>
+                          <div class="ctlM">
+                            <span class="valM monoM">
+                              {activeNode.name} ({activeNode.nodeId})
+                            </span>
+                          </div>
+                        </div>
+                      {/if}
+
+                      <div class="rowM">
+                        <div class="txtM">
+                          <div class="ttlM">Среда</div>
+                        </div>
+                        <div class="ctlM">
+                          <span class="valM monoM">{session.harness}</span>
+                        </div>
+                      </div>
+
                       <div
                         data-setting-field="session.modelId"
-                        class="flex items-center justify-between gap-4 px-5 py-3.5 {highlightedFieldId ===
-                        'session.modelId'
-                          ? 'bg-[#141a24]/60'
+                        class="rowM {highlightedFieldId === 'session.modelId'
+                          ? 'hitM'
                           : ''}"
                       >
-                        <span class="text-text-secondary">Модель</span>
-                        <span class="font-mono text-text-primary">
-                          {session.modelId || "По умолчанию среды"}
-                        </span>
+                        <div class="txtM">
+                          <div class="ttlM">Модель</div>
+                        </div>
+                        <div class="ctlM">
+                          <span class="valM monoM">
+                            {session.modelId || "По умолчанию среды"}
+                          </span>
+                        </div>
                       </div>
+
                       <div
                         data-setting-field="session.thinkingLevel"
-                        class="flex items-center justify-between gap-4 px-5 py-3.5 {highlightedFieldId ===
+                        class="rowM {highlightedFieldId ===
                         'session.thinkingLevel'
-                          ? 'bg-[#141a24]/60'
+                          ? 'hitM'
                           : ''}"
                       >
-                        <span class="text-text-secondary">Глубина рассуждения</span>
-                        <span class="font-mono text-text-primary">
-                          {session.thinkingLevel || "По умолчанию"}
-                        </span>
+                        <div class="txtM">
+                          <div class="ttlM">Глубина рассуждения</div>
+                        </div>
+                        <div class="ctlM">
+                          <span class="valM monoM">
+                            {session.thinkingLevel || "По умолчанию"}
+                          </span>
+                        </div>
+                      </div>
+
+                      <div class="noticeN">
+                        Изменение модели, глубины рассуждения и режима доступа выполняется в панели ввода задачи и проверяется узлом-владельцем.
                       </div>
                     </div>
-
-                    <p class="text-[12px] text-text-muted">
-                      Изменение модели, глубины рассуждения и режима доступа выполняется в панели ввода задачи и проверяется узлом-владельцем.
-                    </p>
-                  </div>
-                {:else}
-                  <div class="rounded-xl border border-dashed border-white/10 bg-[#121211]/60 px-5 py-8 text-center text-[13px] text-text-muted">
-                    Откройте задачу, чтобы увидеть параметры доступа и настройки конкретной сессии.
-                  </div>
-                {/if}
-              </section>
-            {:else}
-              <!-- Узлы -->
-              <section class="space-y-4" aria-labelledby="settings-nodes-heading">
-                <div class="flex flex-wrap items-center justify-between gap-3">
-                  <div>
-                    <h3
-                      id="settings-nodes-heading"
-                      class="text-[15px] font-medium text-text-primary"
-                    >
+                  {:else}
+                    <div class="noteM">
+                      <p>
+                        Откройте задачу, чтобы увидеть параметры доступа и настройки конкретной сессии.
+                      </p>
+                    </div>
+                  {/if}
+                </section>
+              {:else}
+                <section class="secM" aria-labelledby="settings-nodes-heading">
+                  <div class="secHeadM">
+                    <h3 id="settings-nodes-heading">
                       {selectedNode ? selectedNode.name : "Узлы и подключения"}
                     </h3>
-                    <p class="mt-0.5 text-[12px] text-text-muted">
-                      Подтверждённое состояние узла и управление подключениями.
-                    </p>
-                  </div>
-                  {#if onOpenPeers}
-                    <Button
-                      variant="secondary"
-                      size="xs"
-                      data-testid="settings-open-peers-btn"
-                      class={isPhone ? "min-h-[44px] px-3" : "[@media(pointer:coarse)]:min-h-[44px]"}
-                      onclick={() => {
-                        onClose();
-                        onOpenPeers();
-                      }}
-                    >
-                      Управление подключениями
-                    </Button>
-                  {/if}
-                </div>
-
-                {#if selectedNode}
-                  <div
-                    data-setting-field="node:{selectedNode.nodeId}"
-                    class="divide-y divide-white/[0.07] rounded-xl border border-white/[0.08] bg-[#121211] text-[13px]"
-                  >
-                    <div class="flex items-center justify-between gap-4 px-5 py-3.5">
-                      <span class="text-text-secondary">Состояние</span>
-                      <Badge tone={selectedNode.state === "online" ? "online" : "danger"}>
-                        {selectedNode.state === "online" ? "В сети" : "Недоступен"}
-                      </Badge>
-                    </div>
-                    <div class="flex items-center justify-between gap-4 px-5 py-3.5">
-                      <span class="text-text-secondary">Роль</span>
-                      <Badge tone="neutral" mono>{selectedNode.role}</Badge>
-                    </div>
-                    <div class="flex items-center justify-between gap-4 px-5 py-3.5">
-                      <span class="text-text-secondary">Идентификатор</span>
-                      <span class="font-mono text-text-primary">{selectedNode.nodeId}</span>
-                    </div>
-                    {#if selectedNode.nodeEpoch}
-                      <div class="flex items-center justify-between gap-4 px-5 py-3.5">
-                        <span class="text-text-secondary">Эпоха узла</span>
-                        <span class="font-mono text-text-primary">
-                          {selectedNode.nodeEpoch.slice(0, 8)}
-                        </span>
-                      </div>
+                    {#if onOpenPeers}
+                      <button
+                        type="button"
+                        data-testid="settings-open-peers-btn"
+                        class="noM"
+                        onclick={() => {
+                          onClose();
+                          onOpenPeers();
+                        }}
+                      >
+                        Управление подключениями
+                      </button>
                     {/if}
-                    <div class="flex items-center justify-between gap-4 px-5 py-3.5">
-                      <span class="text-text-secondary">Доступные среды</span>
-                      {#if selectedNode.capabilities.length > 0}
-                        <div class="flex flex-wrap justify-end gap-1.5">
-                          {#each selectedNode.capabilities as cap (cap.harness)}
-                            <Badge tone="neutral" mono>{cap.harness}</Badge>
-                          {/each}
-                        </div>
-                      {:else}
-                        <span class="text-text-muted">Нет данных</span>
-                      {/if}
-                    </div>
                   </div>
-                {:else}
-                  <div
-                    data-setting-field="nodes.connections"
-                    class="rounded-xl border border-dashed border-white/10 bg-[#121211]/60 px-5 py-8 text-center text-[13px] text-text-muted"
-                  >
-                    Узлы пока не загружены.
-                  </div>
-                {/if}
-              </section>
-            {/if}
-          </div>
-        </div>
 
-        <!-- Visible-time Undo toast for local section reset -->
-        {#if undoEntry}
-          <div
-            role="status"
-            aria-live="polite"
-            data-testid="settings-reset-undo-toast"
-            data-paused={undoEntry.paused ? "true" : "false"}
-            onpointerenter={() => resetUndoTimer.setHover(true, undoPauseOwner)}
-            onpointerleave={() => resetUndoTimer.setHover(false, undoPauseOwner)}
-            onfocusin={() => resetUndoTimer.setFocus(true, undoPauseOwner)}
-            onfocusout={(event) => {
-              const current = event.currentTarget as HTMLElement | null;
-              const related = event.relatedTarget as Node | null;
-              if (current && related && current.contains(related)) return;
-              resetUndoTimer.setFocus(false, undoPauseOwner);
-            }}
-            class="shrink-0 border-t border-white/[0.08] bg-[#161614]"
-          >
-            <div class="flex items-center justify-between gap-2 px-5 py-2.5 text-xs">
-              <span class="text-text-primary">
+                  {#if selectedNode}
+                    <div
+                      data-setting-field="node:{selectedNode.nodeId}"
+                      class="boxM"
+                    >
+                      <div class="rowM">
+                        <div class="txtM">
+                          <div class="ttlM">Состояние</div>
+                        </div>
+                        <div class="ctlM">
+                          <span class="nodeStateValM">
+                            <span
+                              aria-hidden="true"
+                              class="lampN {selectedNode.state === 'online'
+                                ? 'up'
+                                : ''}"
+                            ></span>
+                            <span>
+                              {selectedNode.state === "online"
+                                ? "В сети"
+                                : "Недоступен"}
+                            </span>
+                          </span>
+                        </div>
+                      </div>
+
+                      <div class="rowM">
+                        <div class="txtM">
+                          <div class="ttlM">Роль</div>
+                        </div>
+                        <div class="ctlM">
+                          <span class="valM monoM">{selectedNode.role}</span>
+                        </div>
+                      </div>
+
+                      <div class="rowM">
+                        <div class="txtM">
+                          <div class="ttlM">Идентификатор</div>
+                        </div>
+                        <div class="ctlM">
+                          <span class="valM monoM">{selectedNode.nodeId}</span>
+                        </div>
+                      </div>
+
+                      {#if selectedNode.nodeEpoch}
+                        <div class="rowM">
+                          <div class="txtM">
+                            <div class="ttlM">Эпоха узла</div>
+                          </div>
+                          <div class="ctlM">
+                            <span class="valM monoM">
+                              {selectedNode.nodeEpoch.slice(0, 8)}
+                            </span>
+                          </div>
+                        </div>
+                      {/if}
+
+                      <div class="rowM">
+                        <div class="txtM">
+                          <div class="ttlM">Доступные среды</div>
+                        </div>
+                        <div class="ctlM">
+                          {#if selectedNode.capabilities.length > 0}
+                            <div class="capListM">
+                              {#each selectedNode.capabilities as cap (cap.harness)}
+                                <span class="pillM monoM">{cap.harness}</span>
+                              {/each}
+                            </div>
+                          {:else}
+                            <span class="valM">Нет данных</span>
+                          {/if}
+                        </div>
+                      </div>
+                    </div>
+                  {:else}
+                    <div
+                      data-setting-field="nodes.connections"
+                      class="noteM"
+                    >
+                      <p>Узлы пока не загружены.</p>
+                    </div>
+                  {/if}
+                </section>
+              {/if}
+            </div>
+          </div>
+
+          <!-- Floating visible-time Undo toast -->
+          {#if undoEntry}
+            <div
+              role="status"
+              aria-live="polite"
+              data-testid="settings-reset-undo-toast"
+              data-paused={undoEntry.paused ? "true" : "false"}
+              onpointerenter={() =>
+                resetUndoTimer.setHover(true, undoPauseOwner)}
+              onpointerleave={() =>
+                resetUndoTimer.setHover(false, undoPauseOwner)}
+              onfocusin={() => resetUndoTimer.setFocus(true, undoPauseOwner)}
+              onfocusout={(event) => {
+                const current = event.currentTarget as HTMLElement | null;
+                const related = event.relatedTarget as Node | null;
+                if (current && related && current.contains(related)) return;
+                resetUndoTimer.setFocus(false, undoPauseOwner);
+              }}
+              class="stM floatM timedM"
+            >
+              <span class="receiptM">
                 Раздел сброшен ({undoEntry.payload.changes.length})
               </span>
-              <div class="flex items-center gap-1.5">
+              <div class="floatActionsM">
                 <button
                   type="button"
                   data-testid="settings-reset-undo-btn"
                   onclick={handleUndoSectionReset}
-                  class="rounded-md px-2.5 py-1 font-medium text-accent transition-colors hover:bg-white/[0.07] cursor-pointer {isPhone
-                    ? 'min-h-[44px] px-3'
-                    : '[@media(pointer:coarse)]:min-h-[44px]'}"
+                  class="noM"
                 >
                   Отменить
                 </button>
@@ -1318,24 +1256,1342 @@
                   data-testid="settings-reset-undo-dismiss-btn"
                   aria-label="Скрыть уведомление"
                   onclick={() => resetUndoTimer.dismiss(undoEntry.id)}
-                  class="inline-flex items-center justify-center rounded-md text-text-muted transition-colors hover:bg-white/[0.07] hover:text-text-primary cursor-pointer {isPhone
-                    ? 'h-11 w-11'
-                    : 'h-6 w-6 [@media(pointer:coarse)]:h-11 [@media(pointer:coarse)]:w-11'}"
+                  class="zavod-settings-icon-btn toastCloseM"
                 >
-                  <Icon name="x" size={12} />
+                  <Icon name="x" size={14} />
                 </button>
               </div>
+              <div aria-hidden="true" class="timedTrackM">
+                <div
+                  data-testid="settings-reset-undo-progress"
+                  style="width: {undoProgressPercent}%;"
+                  class="timedBarM"
+                ></div>
+              </div>
             </div>
-            <div aria-hidden="true" class="h-[2px] w-full bg-white/[0.07]">
-              <div
-                data-testid="settings-reset-undo-progress"
-                style="width: {undoProgressPercent}%;"
-                class="h-full bg-accent/80 transition-[width] duration-75 linear"
-              ></div>
-            </div>
-          </div>
-        {/if}
+          {/if}
+        </div>
       </div>
     </Dialog.Content>
   </Dialog.Portal>
 </Dialog.Root>
+
+<style>
+  :global(.zavod-settings-backdrop) {
+    position: fixed;
+    inset: 0;
+    background: rgba(0, 0, 0, 0.55);
+    backdrop-filter: blur(8px);
+    -webkit-backdrop-filter: blur(8px);
+  }
+
+  :global(.zavod-settings-dialog) {
+    --soot: #050505;
+    --rail: #111111;
+    --lift: #1b1b1b;
+    --seam: rgba(255, 255, 255, 0.08);
+    --seam2: rgba(255, 255, 255, 0.055);
+    --chalk: #ededed;
+    --ash: #8e8e8e;
+    --dust: #6b6b6b;
+    --well: #0b0b0b;
+    --ring: #8fb0ff;
+    --rust: #ff9d8f;
+    --vx: clamp(12px, calc(8.6vw - 72px), 72px);
+    --vy: clamp(12px, calc(18dvh - 120px), 132px);
+    position: fixed;
+    top: 50%;
+    left: 50%;
+    transform: translate(-50%, -50%);
+    display: flex;
+    margin: 0;
+    padding: 0;
+    width: calc(100vw - 2 * var(--vx));
+    height: calc(100dvh - 2 * var(--vy));
+    max-width: 1280px;
+    max-height: 960px;
+    border: 1px solid #2a2a2a;
+    border-radius: 18px;
+    background: var(--soot);
+    color: var(--chalk);
+    font: 14px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif;
+    color-scheme: dark;
+    overflow: hidden;
+    box-shadow: 0 30px 120px rgba(0, 0, 0, 0.7);
+    -webkit-font-smoothing: antialiased;
+  }
+
+  :global(.zavod-settings-dialog *) {
+    box-sizing: border-box;
+  }
+
+  :global(.zavod-settings-dialog button) {
+    font: inherit;
+    color: inherit;
+    background: none;
+    border: 0;
+    margin: 0;
+    padding: 0;
+    cursor: pointer;
+    text-align: left;
+  }
+
+  :global(.zavod-settings-dialog :focus-visible) {
+    outline: 2px solid var(--ring);
+    outline-offset: 2px;
+  }
+
+  .shellM {
+    flex: 1;
+    min-width: 0;
+    min-height: 0;
+    display: grid;
+    grid-template-columns: 288px minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1fr);
+    position: relative;
+  }
+
+  .navM {
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+    background: var(--rail);
+    border-right: 1px solid var(--seam2);
+  }
+
+  .findM {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    height: 40px;
+    margin: 12px 10px 6px;
+    padding: 0 9px 0 12px;
+    border-radius: 9px;
+    color: var(--ash);
+    cursor: text;
+    flex: none;
+  }
+
+  .findM:hover {
+    background: #151515;
+  }
+
+  .findM:focus-within {
+    background: var(--lift);
+    box-shadow: inset 0 0 0 1px rgba(143, 176, 255, 0.35);
+  }
+
+  .qM {
+    flex: 1;
+    min-width: 0;
+    height: 100%;
+    background: none;
+    border: 0;
+    outline: 0;
+    color: var(--chalk);
+    font: inherit;
+    font-size: 15px;
+  }
+
+  .qM::placeholder {
+    color: var(--ash);
+  }
+
+  .qM:focus,
+  .qM:focus-visible {
+    outline: 0;
+  }
+
+  .qM::-webkit-search-cancel-button {
+    -webkit-appearance: none;
+  }
+
+  .findM kbd {
+    min-width: 22px;
+    height: 22px;
+    display: grid;
+    place-items: center;
+    border: 1px solid rgba(255, 255, 255, 0.1);
+    border-radius: 6px;
+    background: #1a1a1a;
+    font: 12px/1 ui-monospace, monospace;
+    color: var(--ash);
+    flex: none;
+  }
+
+  .findM:focus-within kbd {
+    visibility: hidden;
+  }
+
+  .clearFindM {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 22px;
+    height: 22px;
+    border-radius: 6px;
+    color: var(--ash);
+    flex: none;
+  }
+
+  .clearFindM:hover {
+    color: var(--chalk);
+  }
+
+  .listM {
+    flex: 1;
+    min-height: 0;
+    overflow: auto;
+    overscroll-behavior: contain;
+    padding: 2px 10px 16px;
+  }
+
+  .capM {
+    margin: 22px 12px 6px;
+    font-size: 13px;
+    color: var(--dust);
+  }
+
+  .capM:first-child {
+    margin-top: 8px;
+  }
+
+  .itM {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    width: 100%;
+    min-height: 40px;
+    margin-bottom: 2px;
+    padding: 8px 12px;
+    border-radius: 9px;
+    color: #999;
+    font-size: 15px;
+  }
+
+  .itM:hover {
+    background: #161616;
+    color: #d6d6d6;
+  }
+
+  .itM[aria-current="page"] {
+    background: var(--lift);
+    color: #fff;
+  }
+
+  .lbM {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .subM {
+    color: #aaa;
+    font-size: 12.5px;
+  }
+
+  .monoSubM {
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 11px;
+  }
+
+  .lampN {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: #d9ab67;
+    flex: none;
+  }
+
+  .lampN.up {
+    background: #76b792;
+  }
+
+  .chvM {
+    display: none;
+    margin-left: auto;
+    color: var(--dust);
+    flex: none;
+  }
+
+  .emptyM {
+    padding: 14px 12px;
+    color: var(--ash);
+    font-size: 14px;
+  }
+
+  .mainM {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    min-height: 0;
+    position: relative;
+    background: var(--soot);
+  }
+
+  .barM {
+    flex: none;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    height: 56px;
+    padding: 0 12px 0 24px;
+    border-bottom: 1px solid var(--seam2);
+  }
+
+  :global(.zavod-settings-crumb) {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    margin: 0;
+    font-size: 15px;
+    font-weight: 400;
+    white-space: nowrap;
+    overflow: hidden;
+  }
+
+  .crumbRootM {
+    color: var(--ash);
+    flex: none;
+  }
+
+  .sepM {
+    color: #4a4a4a;
+    flex: none;
+  }
+
+  .hereM {
+    color: var(--chalk);
+    font-weight: 500;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  :global(.zavod-settings-icon-btn) {
+    display: grid;
+    place-items: center;
+    width: 34px;
+    height: 34px;
+    border-radius: 8px;
+    color: var(--ash);
+    flex: none;
+  }
+
+  :global(.zavod-settings-icon-btn:hover),
+  .txbM:hover {
+    background: #151515;
+    color: var(--chalk);
+  }
+
+  .txbM {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    height: 32px;
+    padding: 0 10px;
+    border-radius: 8px;
+    color: #cfcfcf;
+    font-size: 14px;
+    white-space: nowrap;
+    flex: none;
+  }
+
+  .resetM {
+    white-space: nowrap;
+  }
+
+  :global(.zavod-settings-icon-btn.upM) {
+    display: none;
+  }
+
+  .askM {
+    flex: none;
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 10px 12px;
+    padding: 12px 24px;
+    border-bottom: 1px solid var(--seam2);
+    background: #0c0c0c;
+    font-size: 14px;
+    overflow-wrap: anywhere;
+  }
+
+  .askM p {
+    margin: 0;
+    flex: 1;
+    min-width: 180px;
+  }
+
+  .actionsN {
+    display: flex;
+    gap: 10px;
+    flex-wrap: wrap;
+    align-items: center;
+  }
+
+  .paneM {
+    flex: 1;
+    min-height: 0;
+    overflow: auto;
+    overscroll-behavior: contain;
+    scroll-padding: 24px;
+  }
+
+  .colM {
+    max-width: 1016px;
+    margin: 0 auto;
+    padding: 40px 56px 96px;
+  }
+
+  .secM + .secM {
+    margin-top: 40px;
+  }
+
+  .secHeadM {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    margin: 0 0 14px;
+    padding: 0 20px;
+  }
+
+  .secM h3 {
+    margin: 0 0 14px;
+    padding: 0 20px;
+    font-size: 19px;
+    font-weight: 600;
+    letter-spacing: -0.01em;
+    color: #f3f3f3;
+    text-wrap: balance;
+  }
+
+  .secHeadM h3 {
+    margin: 0;
+    padding: 0;
+  }
+
+  .boxM {
+    border: 1px solid var(--seam);
+    border-radius: 14px;
+    background: #080808;
+    overflow: hidden;
+  }
+
+  .rowM {
+    position: relative;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: center;
+    column-gap: 28px;
+    min-height: 76px;
+    min-width: 0;
+    padding: 18px 20px;
+    transition: background-color 0.6s;
+  }
+
+  .rowM + .rowM {
+    border-top: 1px solid var(--seam2);
+  }
+
+  .rowM.hitM {
+    background: #0d1017;
+  }
+
+  .rowM.hitM::before {
+    content: "";
+    position: absolute;
+    left: 0;
+    top: 14px;
+    bottom: 14px;
+    width: 2px;
+    border-radius: 2px;
+    background: var(--ring);
+  }
+
+  .txtM {
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+
+  .ttlM {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 16px;
+    font-weight: 500;
+    color: var(--chalk);
+  }
+
+  .hintM,
+  :global(.zavod-settings-hint) {
+    margin: 4px 0 0;
+    font-size: 14px;
+    color: #a5a5a5;
+    text-wrap: pretty;
+  }
+
+  .ctlM {
+    display: flex;
+    align-items: center;
+    justify-self: end;
+    min-width: 0;
+  }
+
+  .selM {
+    position: relative;
+    display: inline-flex;
+    max-width: 100%;
+  }
+
+  .selM select {
+    appearance: none;
+    -webkit-appearance: none;
+    width: 100%;
+    max-width: 100%;
+    height: 34px;
+    padding: 0 34px 0 12px;
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    border-radius: 9px;
+    background: #0d0d0d;
+    color: var(--chalk);
+    font: inherit;
+    font-size: 14.5px;
+    cursor: pointer;
+    text-overflow: ellipsis;
+  }
+
+  .selM select:hover {
+    border-color: rgba(255, 255, 255, 0.2);
+  }
+
+  .selChevM {
+    position: absolute;
+    right: 10px;
+    top: 50%;
+    width: 16px;
+    height: 16px;
+    margin-top: -8px;
+    pointer-events: none;
+    color: var(--ash);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+  }
+
+  .valM {
+    color: #bdbdbd;
+    font-size: 14.5px;
+    text-align: right;
+    overflow-wrap: anywhere;
+  }
+
+  .monoM {
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 13.5px;
+  }
+
+  .pillM {
+    display: inline-flex;
+    align-items: center;
+    padding: 4px 10px;
+    border-radius: 8px;
+    border: 1px solid rgba(255, 255, 255, 0.1);
+    background: #121212;
+    color: var(--chalk);
+    font-size: 12.5px;
+    white-space: nowrap;
+  }
+
+  .nodeStateValM {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    color: var(--chalk);
+    font-size: 14px;
+  }
+
+  .capListM {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    gap: 6px;
+  }
+
+  .noticeN {
+    padding: 12px 16px;
+    border-top: 1px solid var(--seam);
+    color: #d3c6a9;
+    font: 13px/1.5 system-ui, -apple-system, sans-serif;
+    overflow-wrap: anywhere;
+  }
+
+  .goM,
+  .noM {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    height: 30px;
+    padding: 0 12px;
+    border-radius: 8px;
+    font-size: 13.5px;
+    font-weight: 500;
+    white-space: nowrap;
+  }
+
+  .goM {
+    background: #ececec;
+    color: #111;
+  }
+
+  .goM:hover {
+    background: #fff;
+  }
+
+  .noM {
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    color: #d4d4d4;
+  }
+
+  .noM:hover {
+    background: #151515;
+  }
+
+  .exM {
+    padding: 14px 20px 16px;
+    border-top: 1px solid var(--seam2);
+    background: #060606;
+  }
+
+  .feedSampleM {
+    min-width: 0;
+    overflow: hidden;
+  }
+
+  .capxM {
+    margin-bottom: 10px;
+    font-size: 12.5px;
+    color: var(--dust);
+  }
+
+  .exTurnsM {
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+    padding-left: 8px;
+  }
+
+  .exTurnM {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+
+  .exTurnLabelM {
+    font-size: 12px;
+    color: var(--ash);
+  }
+
+  .exStripM {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 13px;
+    color: #c4c4c4;
+  }
+
+  .exTicksM {
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+  }
+
+  .exTicksM i {
+    display: block;
+    width: 2px;
+    height: 12px;
+    border-radius: 999px;
+    background: rgba(255, 255, 255, 0.2);
+  }
+
+  .exTicksM i.exTickBrightM {
+    background: rgba(255, 255, 255, 0.38);
+  }
+
+  .exCountStrongM {
+    font-weight: 500;
+    color: var(--chalk);
+  }
+
+  .exToolsM {
+    color: var(--ash);
+  }
+
+  .exStripM :global(.exChevM) {
+    color: var(--ash);
+  }
+
+  .exDetailListM {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding: 4px 0 0 16px;
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 11.5px;
+  }
+
+  .exDetailItemM {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+
+  .exDotM {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: rgba(255, 255, 255, 0.35);
+    flex: none;
+  }
+
+  .exVerbM {
+    font-size: 11px;
+    letter-spacing: 0.04em;
+    color: var(--ash);
+  }
+
+  .exCmdTextM {
+    color: var(--chalk);
+  }
+
+  .exExpandedCardM {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding-top: 4px;
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 12px;
+  }
+
+  .exExpandedHeadM {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+
+  .exExpandedMetaM {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 11px;
+    color: var(--ash);
+  }
+
+  .exExitM {
+    padding: 2px 6px;
+    border-radius: 5px;
+    border: 1px solid rgba(255, 255, 255, 0.1);
+    background: rgba(255, 255, 255, 0.03);
+    color: #c4c4c4;
+  }
+
+  .exMoreM {
+    text-decoration: underline;
+    text-decoration-color: rgba(255, 255, 255, 0.25);
+    text-underline-offset: 2px;
+  }
+
+  .exShellLineM {
+    padding-left: 24px;
+    color: #c4c4c4;
+  }
+
+  .exPromptM {
+    color: var(--dust);
+  }
+
+  .exOutputBoxM {
+    margin-left: 24px;
+    padding: 8px 12px;
+    border-radius: 8px;
+    border: 1px solid var(--seam);
+    background: #0d0d0d;
+    color: #c4c4c4;
+  }
+
+  .noteM {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 10px 12px;
+    margin: 0 0 24px;
+    padding: 14px 18px;
+    border: 1px solid var(--seam);
+    border-radius: 12px;
+    background: #0b0b0b;
+    color: #cfcfcf;
+    font-size: 14px;
+  }
+
+  .noteM p {
+    margin: 0;
+    flex: 1;
+    min-width: 200px;
+  }
+
+  .warnNoteM {
+    border-color: rgba(217, 171, 103, 0.32);
+    color: #e6c692;
+  }
+
+  .badNoteM {
+    border-color: rgba(255, 157, 143, 0.35);
+    color: var(--rust);
+  }
+
+  .resetBoxM {
+    margin-top: 12px;
+    padding: 16px;
+    border: 1px solid #383837;
+    border-radius: 12px;
+    background: #101010;
+    color: var(--chalk);
+    font: 14px/1.5 system-ui, -apple-system, sans-serif;
+    overflow-wrap: anywhere;
+  }
+
+  .resetTitleM {
+    font-weight: 500;
+    color: var(--chalk);
+  }
+
+  .resetListM {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+  }
+
+  .resetLineM {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px 16px;
+    flex-wrap: wrap;
+    margin-top: 10px;
+    font-size: 13.5px;
+  }
+
+  .resetLineM span:last-child {
+    color: #bebeb9;
+  }
+
+  .resetLineM strong {
+    color: var(--chalk);
+    font-weight: 500;
+  }
+
+  .resetActionsM {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 10px;
+    margin-top: 14px;
+  }
+
+  .stM.floatM {
+    position: absolute;
+    z-index: 4;
+    bottom: max(18px, env(safe-area-inset-bottom));
+    left: 50%;
+    transform: translateX(-50%);
+    width: max-content;
+    max-width: calc(100% - 32px);
+    margin: 0;
+    padding: 9px 12px 11px 16px;
+    display: flex;
+    align-items: center;
+    gap: 22px;
+    background: #242423;
+    color: #eee;
+    border: 1px solid #444442;
+    border-radius: 13px;
+    box-shadow: 0 6px 26px rgba(0, 0, 0, 0.6);
+    overflow: hidden;
+    font-size: 13.5px;
+  }
+
+  .receiptM {
+    color: inherit;
+    white-space: nowrap;
+  }
+
+  .floatActionsM {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex: none;
+  }
+
+  :global(.zavod-settings-icon-btn.toastCloseM) {
+    width: 28px;
+    height: 28px;
+  }
+
+  .timedTrackM {
+    position: absolute;
+    inset: auto 0 0;
+    height: 2px;
+    background: rgba(255, 255, 255, 0.08);
+    pointer-events: none;
+  }
+
+  .timedBarM {
+    height: 100%;
+    background: #9bc6b2;
+    transition: width 75ms linear;
+  }
+
+  @media (max-width: 1180px) {
+    .shellM {
+      grid-template-columns: 252px minmax(0, 1fr);
+    }
+
+    .colM {
+      padding: 32px 36px 96px;
+    }
+
+    .rowM {
+      min-height: 72px;
+    }
+  }
+
+  @media (max-height: 900px) and (min-width: 701px) {
+    .colM {
+      padding-top: 28px;
+    }
+
+    .secM + .secM {
+      margin-top: 32px;
+    }
+  }
+
+  /* Desktop compact rules */
+  @media (min-width: 801px) {
+    :global(.zavod-settings-dialog) {
+      max-width: 1280px;
+      max-height: 960px;
+      border-radius: 16px;
+    }
+
+    .shellM {
+      grid-template-columns: 240px minmax(0, 1fr);
+    }
+
+    .itM {
+      min-height: 32px;
+      font-size: 14px;
+      line-height: 20px;
+      padding: 6px 10px;
+      gap: 10px;
+    }
+
+    .capM {
+      margin: 16px 10px 5px;
+      font-size: 11px;
+    }
+
+    .findM {
+      height: 32px;
+      margin: 8px 10px;
+    }
+
+    .qM,
+    :global(.zavod-settings-crumb) {
+      font-size: 14px;
+    }
+
+    .barM {
+      height: 48px;
+    }
+
+    .colM {
+      max-width: 896px;
+      padding: 24px 24px 96px;
+    }
+
+    .secM + .secM {
+      margin-top: 32px;
+    }
+
+    .secHeadM {
+      padding: 0 16px;
+      margin-bottom: 10px;
+    }
+
+    .secM h3 {
+      font-size: 16px;
+      line-height: 28px;
+      padding: 0 16px;
+      margin-bottom: 10px;
+    }
+
+    .secHeadM h3 {
+      padding: 0;
+      margin-bottom: 0;
+    }
+
+    .rowM {
+      padding: 12px 16px;
+      min-height: 44px;
+    }
+
+    .ttlM {
+      font-size: 14px;
+      line-height: 20px;
+    }
+
+    .hintM,
+    :global(.zavod-settings-hint) {
+      font-size: 12px;
+      line-height: 16px;
+    }
+
+    .selM select {
+      min-width: 160px;
+      height: 32px;
+      font-size: 14px;
+    }
+  }
+
+  /* Mobile layout for narrow viewports and explicit isPhone prop */
+  :global(.zavod-settings-dialog.is-phone) {
+    width: 100vw;
+    height: 100dvh;
+    max-width: none;
+    max-height: none;
+    border: 0;
+    border-radius: 0;
+  }
+
+  :global(.zavod-settings-dialog.is-phone) .shellM {
+    display: flex;
+    flex-direction: column;
+  }
+
+  :global(.zavod-settings-dialog.is-phone) .navM {
+    flex: 1;
+    border: 0;
+    background: var(--soot);
+  }
+
+  :global(.zavod-settings-dialog.is-phone) .listV .mainM {
+    order: -1;
+    flex: none;
+  }
+
+  :global(.zavod-settings-dialog.is-phone) .listV .paneM,
+  :global(.zavod-settings-dialog.is-phone) .listV .sepM,
+  :global(.zavod-settings-dialog.is-phone) .listV .hereM {
+    display: none;
+  }
+
+  :global(.zavod-settings-dialog.is-phone) .pageV .navM {
+    display: none;
+  }
+
+  :global(.zavod-settings-dialog.is-phone) .pageV .mainM {
+    flex: 1;
+  }
+
+  :global(.zavod-settings-dialog.is-phone) .pageV :global(.zavod-settings-icon-btn.upM) {
+    display: grid;
+  }
+
+  :global(.zavod-settings-dialog.is-phone) .pageV .crumbRootM,
+  :global(.zavod-settings-dialog.is-phone) .pageV .sepM {
+    display: none;
+  }
+
+  :global(.zavod-settings-dialog.is-phone) .barM {
+    height: 52px;
+    padding: 0 4px 0 16px;
+  }
+
+  :global(.zavod-settings-dialog.is-phone) .pageV .barM {
+    padding-left: 4px;
+  }
+
+  :global(.zavod-settings-dialog.is-phone .zavod-settings-icon-btn) {
+    width: 44px;
+    height: 44px;
+  }
+
+  :global(.zavod-settings-dialog.is-phone) .txbM {
+    height: 44px;
+  }
+
+  :global(.zavod-settings-dialog.is-phone) .findM {
+    height: 44px;
+    margin: 12px 16px 8px;
+    background: #111;
+  }
+
+  :global(.zavod-settings-dialog.is-phone) .findM kbd {
+    display: none;
+  }
+
+  :global(.zavod-settings-dialog.is-phone) .listM {
+    padding: 0 12px 24px;
+  }
+
+  :global(.zavod-settings-dialog.is-phone) .itM {
+    min-height: 48px;
+    font-size: 16px;
+  }
+
+  :global(.zavod-settings-dialog.is-phone) .chvM {
+    display: flex;
+  }
+
+  :global(.zavod-settings-dialog.is-phone) .colM {
+    padding: 20px 16px 96px;
+  }
+
+  :global(.zavod-settings-dialog.is-phone) .secM + .secM {
+    margin-top: 28px;
+  }
+
+  :global(.zavod-settings-dialog.is-phone) .secHeadM,
+  :global(.zavod-settings-dialog.is-phone) .secM h3 {
+    padding: 0 16px;
+    font-size: 17px;
+  }
+
+  :global(.zavod-settings-dialog.is-phone) .secHeadM h3 {
+    padding: 0;
+  }
+
+  :global(.zavod-settings-dialog.is-phone) .rowM {
+    grid-template-columns: minmax(0, 1fr);
+    row-gap: 12px;
+    padding: 16px;
+  }
+
+  :global(.zavod-settings-dialog.is-phone) .ctlM {
+    justify-self: stretch;
+  }
+
+  :global(.zavod-settings-dialog.is-phone) .selM,
+  :global(.zavod-settings-dialog.is-phone) .selM select {
+    width: 100%;
+    max-width: none;
+  }
+
+  :global(.zavod-settings-dialog.is-phone) .selM select {
+    height: 44px;
+    font-size: 16px;
+  }
+
+  :global(.zavod-settings-dialog.is-phone) .valM {
+    text-align: left;
+  }
+
+  :global(.zavod-settings-dialog.is-phone) .goM,
+  :global(.zavod-settings-dialog.is-phone) .noM {
+    min-height: 44px;
+  }
+
+  :global(.zavod-settings-dialog.is-phone) .exM {
+    padding: 14px 16px;
+  }
+
+  :global(.zavod-settings-dialog.is-phone) .askM {
+    padding: 12px 16px;
+  }
+
+  @media (max-width: 700px) {
+    :global(.zavod-settings-dialog) {
+      width: 100vw;
+      height: 100dvh;
+      max-width: none;
+      max-height: none;
+      border: 0;
+      border-radius: 0;
+    }
+
+    .shellM {
+      display: flex;
+      flex-direction: column;
+    }
+
+    .navM {
+      flex: 1;
+      border: 0;
+      background: var(--soot);
+    }
+
+    .listV .mainM {
+      order: -1;
+      flex: none;
+    }
+
+    .listV .paneM,
+    .listV .sepM,
+    .listV .hereM {
+      display: none;
+    }
+
+    .pageV .navM {
+      display: none;
+    }
+
+    .pageV .mainM {
+      flex: 1;
+    }
+
+    .pageV :global(.zavod-settings-icon-btn.upM) {
+      display: grid;
+    }
+
+    .pageV .crumbRootM,
+    .pageV .sepM {
+      display: none;
+    }
+
+    .barM {
+      height: 52px;
+      padding: 0 4px 0 16px;
+    }
+
+    .pageV .barM {
+      padding-left: 4px;
+    }
+
+    :global(.zavod-settings-icon-btn) {
+      width: 44px;
+      height: 44px;
+    }
+
+    .txbM {
+      height: 44px;
+    }
+
+    .findM {
+      height: 44px;
+      margin: 12px 16px 8px;
+      background: #111;
+    }
+
+    .findM kbd {
+      display: none;
+    }
+
+    .listM {
+      padding: 0 12px 24px;
+    }
+
+    .itM {
+      min-height: 48px;
+      font-size: 16px;
+    }
+
+    .chvM {
+      display: flex;
+    }
+
+    .colM {
+      padding: 20px 16px 96px;
+    }
+
+    .secM + .secM {
+      margin-top: 28px;
+    }
+
+    .secHeadM,
+    .secM h3 {
+      padding: 0 16px;
+      font-size: 17px;
+    }
+
+    .secHeadM h3 {
+      padding: 0;
+    }
+
+    .rowM {
+      grid-template-columns: minmax(0, 1fr);
+      row-gap: 12px;
+      padding: 16px;
+    }
+
+    .ctlM {
+      justify-self: stretch;
+    }
+
+    .selM,
+    .selM select {
+      width: 100%;
+      max-width: none;
+    }
+
+    .selM select {
+      height: 44px;
+      font-size: 16px;
+    }
+
+    .valM {
+      text-align: left;
+    }
+
+    .goM,
+    .noM {
+      height: 40px;
+    }
+
+    .exM {
+      padding: 14px 16px;
+    }
+
+    .askM {
+      padding: 12px 16px;
+    }
+  }
+
+  @media (pointer: coarse) {
+    :global(.zavod-settings-icon-btn),
+    :global(.zavod-settings-icon-btn.toastCloseM),
+    .clearFindM {
+      width: 44px;
+      height: 44px;
+      min-width: 44px;
+      min-height: 44px;
+    }
+
+    .txbM,
+    .goM,
+    .noM,
+    .itM {
+      min-height: 44px;
+    }
+  }
+
+  :global(.zavod-settings-dialog.is-phone) .clearFindM {
+    width: 44px;
+    height: 44px;
+    min-width: 44px;
+    min-height: 44px;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .rowM,
+    .timedBarM {
+      transition: none;
+    }
+  }
+</style>

@@ -522,9 +522,9 @@
             role="status"
             data-testid="permission-inflight-status"
             data-dialog-id={dialog.requestId}
-            class="flex items-center gap-2 rounded-[12px] border border-border-default bg-bg-canvas px-3 py-2 text-xs text-text-secondary"
+            class="mb-[7px] flex items-center gap-2 rounded-[15px] border border-[#625034] bg-[#1b1a16] px-[15px] py-[10px] text-[13px] text-[#c6c4ba]"
           >
-            <Icon name="loader-circle" size={13} class="shrink-0 motion-safe:animate-spin text-focus-ring" />
+            <Icon name="loader-circle" size={13} class="shrink-0 motion-safe:animate-spin text-[#e4bf82]" />
             <span class="min-w-0 break-words [overflow-wrap:anywhere]">
               {op?.kind === "dispatching" || dialog.state === "answering"
                 ? `Решение передаётся исполнителю · ${previewForGate(dialog)}`
@@ -541,10 +541,10 @@
             tabindex="-1"
             aria-label="Ожидающие запросы разрешений"
             data-testid="permission-gate-bar"
-            class="permission-gate-bar rounded-[12px] border border-focus-ring/45 bg-bg-canvas p-[15px] focus:outline-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+            class="permission-gate-bar mb-[7px] rounded-[15px] border border-[#625034] bg-[#1b1a16] px-[15px] py-[12px] text-[#e5e4de] transition-colors focus-within:border-[#b38e50] focus:outline-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#eabd78]"
           >
-            <div class="flex min-w-0 items-center gap-2 text-xs font-medium text-text-primary">
-              <Icon name="shield" size={14} class="shrink-0 text-focus-ring" />
+            <div class="flex min-w-0 items-center gap-2 text-[13px] font-medium text-[#e4bf82]">
+              <Icon name="shield" size={14} class="shrink-0 text-[#e4bf82]" />
               <span data-testid="permission-waiting-count">
                 {readyPermissions.length === 1
                   ? "Ожидает запрос разрешения"
@@ -558,9 +558,9 @@
                 <li
                   data-testid="permission-gate-item"
                   data-dialog-id={dialog.requestId}
-                  class="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border-subtle bg-bg-surface/60 px-2.5 py-1.5"
+                  class="flex flex-wrap items-center justify-between gap-2 rounded-[8px] border border-[#413f37] bg-[#24231f] px-3 py-2"
                 >
-                  <span class="min-w-0 flex-1 font-mono text-xs text-text-primary whitespace-pre-wrap break-words [overflow-wrap:anywhere]">{preview}</span>
+                  <span class="min-w-0 flex-1 font-mono text-[13px] text-[#ecebe6] whitespace-pre-wrap break-words [overflow-wrap:anywhere]">{preview}</span>
                   <Button
                     variant="secondary"
                     size="sm"
@@ -568,7 +568,7 @@
                     aria-label={readyPermissions.length > 1
                       ? `Открыть запрос ${idx + 1} · ${preview}`
                       : undefined}
-                    class="shrink-0 {touchBtnClass}"
+                    class="shrink-0 border-[#413f37] bg-[#30302c] text-[#ecebe6] hover:bg-[#37352e] hover:text-white {touchBtnClass}"
                     onclick={(e) => handleOpenWaiting(dialog, e)}
                   >
                     Открыть

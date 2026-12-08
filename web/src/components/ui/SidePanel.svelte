@@ -293,7 +293,7 @@
       <Dialog.Overlay
         data-testid="overlay-backdrop"
         style="z-index: var(--zavod-z-scrim);"
-        class="drawer-scrim fixed inset-0 bg-black/55 backdrop-blur-[1px]"
+        class="drawer-scrim fixed inset-0 bg-[var(--zavod-bg-scrim)]"
       />
       <Dialog.Content
         bind:ref={drawerContentEl}
@@ -348,11 +348,11 @@
           : 0}px; {sheet
           ? ''
           : `width: min(${layout.isPhone && left ? `max(${width}px, 248px)` : `${width}px`}, 88vw);`}"
-        class="drawer fixed flex flex-col overflow-hidden bg-bg-panel shadow-2xl {sheet
-          ? 'sheet inset-x-0 bottom-0 h-[82dvh] rounded-t-2xl border-t border-border-default'
+        class="drawer fixed flex flex-col overflow-hidden bg-[#111110] text-[#ecebe6] {sheet
+          ? 'sheet inset-x-0 bottom-0 h-[82dvh] rounded-t-[16px] border-t border-[rgba(240,236,224,0.13)] shadow-[0_-18px_45px_rgba(0,0,0,0.45)]'
           : left
-            ? 'left inset-y-0 left-0 border-r border-border-default touch-pan-y'
-            : 'right inset-y-0 right-0 border-l border-border-default touch-pan-y'}"
+            ? 'left inset-y-0 left-0 border-r border-[rgba(240,236,224,0.07)] shadow-[18px_0_45px_rgba(0,0,0,0.4)] touch-pan-y'
+            : 'right inset-y-0 right-0 border-l border-[rgba(240,236,224,0.07)] shadow-[-18px_0_45px_rgba(0,0,0,0.4)] touch-pan-y'}"
       >
         <Dialog.Title class="sr-only">{label}</Dialog.Title>
         {#if sheet}
@@ -361,23 +361,23 @@
             data-testid="sheet-drag-handle"
             class="flex h-8 shrink-0 touch-none items-center justify-center cursor-grab active:cursor-grabbing"
           >
-            <span class="h-1 w-9 rounded-full bg-text-muted/60"></span>
+            <span class="h-1 w-9 rounded-full bg-[#5a5852]"></span>
           </div>
         {/if}
         <div class="min-h-0 flex-1 overflow-hidden">{@render children()}</div>
         {#if layout.hasCustomWidths}
           <div
             data-testid="overlay-width-reset-bar"
-            class="flex shrink-0 items-center justify-between gap-2 border-t border-border-subtle bg-bg-panel px-3 py-2"
+            class="flex shrink-0 items-center justify-between gap-2 border-t border-[rgba(240,236,224,0.07)] bg-[#111110] px-3 py-2"
           >
-            <span class="truncate text-[11px] text-text-muted">
+            <span class="truncate text-[11px] text-[#999992]">
               Custom panel widths ({layout.leftWidth} / {layout.rightWidth}px)
             </span>
             <button
               type="button"
               data-testid="reset-panel-widths-btn"
               onclick={handleResetAllWidths}
-              class="inline-flex shrink-0 items-center gap-1.5 rounded-md border border-border-default bg-bg-surface px-2.5 text-xs font-medium text-text-primary transition-colors hover:bg-bg-hover cursor-pointer {layout.isPhone
+              class="inline-flex shrink-0 items-center gap-1.5 rounded-[6px] border border-[rgba(240,236,224,0.13)] bg-[#1c1c1a] px-2.5 text-xs font-medium text-[#ecebe6] transition-colors hover:bg-[#2a2a27] cursor-pointer {layout.isPhone
                 ? 'min-h-[44px]'
                 : 'py-1'}"
             >

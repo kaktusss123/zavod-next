@@ -160,11 +160,11 @@
       data-horizontal-scroll
       data-testid="changes-patch-pre"
       onscroll={handleScroll}
-      class="max-h-[42rem] overflow-auto py-1 font-mono text-[12.5px] leading-[1.55] zavod-diff-scroll"
+      class="max-h-[42rem] overflow-auto bg-[#10100f] pb-2 font-mono text-[13px] leading-[21px] zavod-diff-scroll"
     >
       {#each parsedLines as line, idx (idx)}
         {#if line.kind === "hunk"}
-          <div class="my-0.5 border-y border-white/[0.05] bg-[#161614] px-3.5 py-1 text-[11.5px] text-[#767670]">
+          <div class="mt-2 rounded-t-[5px] bg-[#1c1c1a] px-[10px] py-[6px] font-sans text-[12px] leading-[18px] text-[#aaa9a2]">
             {line.text}
           </div>
         {:else if line.kind === "meta"}
@@ -181,17 +181,17 @@
           )}
           {@const rowClass =
             line.kind === "add"
-              ? "bg-[#152c22] text-[#ecebe6]"
+              ? "bg-[#173329] text-[#a2e5bd] py-[1px]"
               : line.kind === "del"
-                ? "bg-[#2e1718] text-[#ecebe6]/90"
+                ? "bg-[#372120] text-[#efaaa4] py-[1px]"
                 : "text-[#d6d5cf]"}
           {@const oldNumClass =
-            line.kind === "del" ? "text-[#ff766e]/70" : "text-[#555550]"}
+            line.kind === "del" ? "text-[#efaaa4] opacity-72" : "text-[#999992] opacity-72"}
           {@const newNumClass =
-            line.kind === "add" ? "text-[#4fd69c]/75" : "text-[#555550]"}
+            line.kind === "add" ? "text-[#a2e5bd] opacity-72" : "text-[#999992] opacity-72"}
           <div class="flex items-start px-2 {rowClass}">
             <span
-              class="w-9 shrink-0 select-none pr-2 text-right text-[11.5px] tabular-nums {oldNumClass}"
+              class="w-9 shrink-0 select-none pr-2 text-right text-[12px] leading-[21px] tabular-nums {oldNumClass}"
               data-old-line={line.oldLine ?? ""}
             >
               {line.oldLine ?? ""}
@@ -205,19 +205,19 @@
                   const target = buildLineTarget(idx, line);
                   if (target) onOpenLine?.(file, target, event.currentTarget);
                 }}
-                class="w-9 shrink-0 select-none pr-2 text-right text-[11.5px] tabular-nums hover:text-[#4fd69c] hover:underline cursor-pointer {newNumClass}"
+                class="w-9 shrink-0 select-none pr-2 text-right text-[12px] leading-[21px] tabular-nums hover:text-[#4fd69c] hover:underline cursor-pointer {newNumClass}"
               >
                 {line.newLine}
               </button>
             {:else}
               <span
-                class="w-9 shrink-0 select-none pr-2 text-right text-[11.5px] tabular-nums {newNumClass}"
+                class="w-9 shrink-0 select-none pr-2 text-right text-[12px] leading-[21px] tabular-nums {newNumClass}"
                 data-new-line={line.newLine ?? ""}
               >
                 {line.newLine ?? ""}
               </span>
             {/if}
-            <span class="min-w-0 flex-1 whitespace-pre-wrap break-words pr-3">{#if line.kind === "add"}<span class="inline-block w-4 select-none text-[#4fd69c]">+</span>{line.content}{:else if line.kind === "del"}<span class="inline-block w-4 select-none text-[#ff766e]">-</span>{line.content}{:else}<span class="inline-block w-4 select-none"> </span>{line.content}{/if}</span>
+            <span class="min-w-0 flex-1 whitespace-pre-wrap break-words pr-3">{#if line.kind === "add"}<span class="inline-block w-4 select-none text-[#a2e5bd]">+</span>{line.content}{:else if line.kind === "del"}<span class="inline-block w-4 select-none text-[#efaaa4]">-</span>{line.content}{:else}<span class="inline-block w-4 select-none"> </span>{line.content}{/if}</span>
           </div>
         {/if}
       {/each}

@@ -213,9 +213,9 @@
 />
 
 {#if mcpDialogs.length > 0}
-  <section class="zavod-column-track mt-1.5 border-t border-border-subtle bg-bg-panel/95 py-2">
+  <section class="zavod-column-track pt-1.5">
     <div class="zavod-column-shell space-y-2">
-      <div class="flex items-center gap-1.5 text-[11px] font-medium text-status-waiting">
+      <div class="flex items-center gap-1.5 text-[13px] font-medium text-[#e4bf82]">
         <MessageSquareWarning class="h-3.5 w-3.5" />
         <span>Запросы MCP ({mcpDialogs.length})</span>
       </div>
@@ -234,7 +234,7 @@
         {@const mcpElicitation = inspectMCPElicitation(dialog)}
         <div
           data-dialog-id={dialog.requestId}
-          class="rounded-md border border-status-waiting/35 bg-bg-surface p-2.5"
+          class="mb-[7px] rounded-[15px] border border-[#625034] bg-[#1b1a16] px-[15px] py-[12px] text-[#e5e4de] transition-colors focus-within:border-[#b38e50]"
         >
           <div class="min-w-0 space-y-1">
             <div class="flex flex-wrap items-center gap-1.5">
@@ -249,15 +249,15 @@
                 {dialog.state}
               </Badge>
             </div>
-            <p class="text-xs text-text-primary">{extractDialogPrompt(dialog)}</p>
+            <p class="text-[14px] leading-snug text-[#ecebe6]">{extractDialogPrompt(dialog)}</p>
           </div>
 
           {#if Object.keys(dialog.payloadJson).length > 0}
             <details class="mt-1.5">
-              <summary class="cursor-pointer text-[11px] text-text-secondary hover:text-text-primary">
+              <summary class="cursor-pointer text-[12px] text-[#c6c4ba] hover:text-[#ecebe6]">
                 Данные запроса
               </summary>
-              <pre class="mt-1 max-h-32 overflow-auto rounded border border-border-subtle bg-bg-code p-2 font-mono text-[10px] text-text-secondary">{formatJsonSafe(dialog.payloadJson)}</pre>
+              <pre class="mt-1.5 max-h-32 overflow-auto rounded-[8px] border border-[rgba(240,236,224,0.07)] bg-[#10100f] p-[9px] font-mono text-[11px] text-[#c6c4ba]">{formatJsonSafe(dialog.payloadJson)}</pre>
             </details>
           {/if}
 

@@ -154,52 +154,6 @@
     return actionLabel;
   });
 
-  const cardSurfaceClass = $derived.by(() => {
-    if (stale) {
-      return active
-        ? "border-card-active-border bg-bg-active/65"
-        : "border-transparent bg-transparent hover:border-border-subtle hover:bg-bg-hover/60";
-    }
-    switch (tone) {
-      case "attention":
-        return active
-          ? "border-card-active-border bg-[#211b12]"
-          : "border-status-waiting/25 bg-[#1d1810] hover:border-status-waiting/40 hover:bg-[#231d13]";
-      case "error":
-        return active
-          ? "border-card-active-border bg-[#221515]"
-          : "border-status-danger/25 bg-[#1e1313] hover:border-status-danger/40 hover:bg-[#241616]";
-      case "running":
-        return active
-          ? "border-card-active-border bg-[#122019]"
-          : "border-[#264636]/80 bg-[#122019] hover:border-[#2e5743] hover:bg-[#15261e]";
-      case "result":
-        return active
-          ? "border-card-active-border bg-[#151a1f]"
-          : "border-[#24323f]/85 bg-[#151a1f] hover:border-[#2e4050] hover:bg-[#181f26]";
-      case "calm":
-        return active
-          ? "border-card-active-border bg-bg-active/65"
-          : "border-transparent bg-transparent hover:border-border-subtle hover:bg-bg-hover/70";
-    }
-  });
-
-  const executorToneClass = $derived.by(() => {
-    if (stale) return "text-text-muted";
-    switch (tone) {
-      case "attention":
-        return "text-status-waiting";
-      case "error":
-        return "text-status-danger";
-      case "running":
-        return "text-status-running";
-      case "result":
-        return "text-accent";
-      case "calm":
-        return "text-text-secondary";
-    }
-  });
-
   const barIndices = $derived(
     activityBars.kind === "active"
       ? Array.from({ length: activityBars.count }, (_, idx) => idx)
@@ -221,8 +175,10 @@
   data-tone={tone}
   data-stale={stale ? "true" : "false"}
   data-freshness={freshness}
+  data-archived={isArchived ? "true" : "false"}
+  data-active={active ? "true" : "false"}
   data-phone={isPhone ? "true" : undefined}
-  class="zavod-session-card relative rounded-xl border transition-colors {cardSurfaceClass}"
+  class="zavod-session-card"
 >
   <BitsTooltip.Provider delayDuration={450} disableHoverableContent={false}>
     <BitsTooltip.Root disabled={isPhone}>
@@ -234,18 +190,14 @@
             data-session-select-btn="true"
             aria-current={active ? "true" : undefined}
             onclick={() => onSelect(item.nodeId, item.id)}
-            class="block w-full rounded-[11px] py-[8px] pl-[10px] text-left cursor-pointer {isPhone
-              ? 'pr-[50px]'
-              : 'pr-[10px]'}"
+            class="zavod-session-select-btn"
           >
-            <!-- Line 1: executor icon + single-line normal-weight title (reserve action space only when action is visible) -->
-            <div class="zavod-card-title-row flex items-center gap-[6px]">
-              <ExecutorIcon
-                harness={item.harness}
-                size={15}
-                class={executorToneClass}
-              />
-              <span class="min-w-0 flex-1 truncate text-[14px] font-normal leading-[21px] text-text-primary">
+            <!-- Line 1: executor icon + 2-line clamped title -->
+            <div class="zavod-card-title-row">
+              <span class="zavod-card-icon-wrap">
+                <ExecutorIcon harness={item.harness} size={15} />
+              </span>
+              <span class="zavod-card-title">
                 {item.title || item.id}
               </span>
               <span class="sr-only">{stateLabel}</span>
@@ -253,26 +205,30 @@
 
             <!-- Line 2: up to 2 lines of confirmed result or error (never reserved while running) -->
             {#if showPreview}
-              <p class="mt-[4px] line-clamp-2 text-[13px] leading-[17px] text-text-secondary">
+              <p class="zavod-card-preview">
                 {sanitizedPreview}
               </p>
             {/if}
 
             <!-- Line 3: machine, offline, project, queue/uncertain/dialogs, proven activity bars -->
             <div
-              class="{showPreview ? 'mt-[6px]' : 'mt-[4px]'} flex items-center justify-between gap-2 text-[12px] leading-[18px] text-text-muted"
+              class="zavod-card-meta"
+              data-has-preview={showPreview ? "true" : "false"}
             >
               <div class="flex min-w-0 flex-1 items-center gap-1.5 overflow-hidden">
-                <Icon
-                  name={isLocalNode ? "laptop" : "server"}
-                  size={13}
-                  class={freshness === "offline"
-                    ? "text-status-warning"
-                    : "text-text-faint"}
-                />
+                <span
+                  class="inline-flex shrink-0 {freshness === 'offline'
+                    ? 'zavod-card-offline'
+                    : 'zavod-card-node-icon'}"
+                >
+                  <Icon
+                    name={isLocalNode ? "laptop" : "server"}
+                    size={13}
+                  />
+                </span>
 
                 {#if freshness === "offline"}
-                  <span class="shrink-0 text-status-warning">Нет связи</span>
+                  <span class="zavod-card-offline shrink-0">Нет связи</span>
                 {:else if freshness === "awaiting_sync"}
                   <span
                     data-testid="card-awaiting-sync"
@@ -283,7 +239,7 @@
                 {/if}
 
                 {#if project.text}
-                  <span class="min-w-0 truncate text-text-secondary">
+                  <span class="zavod-card-project">
                     {project.text}
                   </span>
                 {/if}
@@ -291,7 +247,7 @@
                 {#if legacyPinned}
                   <span
                     data-testid="legacy-archived-pinned-badge"
-                    class="shrink-0 rounded bg-status-warning-soft px-1 py-0.5 text-[10px] leading-none text-status-warning"
+                    class="zavod-card-legacy-badge shrink-0"
                   >
                     архив
                   </span>
@@ -300,7 +256,7 @@
                 {#if item.hasUncertain}
                   <span
                     data-testid="card-uncertain-indicator"
-                    class="inline-flex shrink-0 items-center gap-0.5 {stale
+                    class="inline-flex shrink-0 items-center gap-0.5 {stale || isArchived
                       ? 'text-text-muted'
                       : 'text-status-uncertain'}"
                   >
@@ -312,7 +268,7 @@
                 {#if item.pendingDialogsCount > 0}
                   <span
                     data-testid="card-dialogs-indicator"
-                    class="inline-flex shrink-0 items-center gap-0.5 tabular-nums {stale
+                    class="inline-flex shrink-0 items-center gap-0.5 tabular-nums {stale || isArchived
                       ? 'text-text-muted'
                       : 'text-status-waiting'}"
                   >
@@ -324,7 +280,7 @@
                 {#if item.queuedCount > 0}
                   <span
                     data-testid="card-queue-indicator"
-                    class="inline-flex shrink-0 items-center gap-0.5 tabular-nums {stale
+                    class="inline-flex shrink-0 items-center gap-0.5 tabular-nums {stale || isArchived
                       ? 'text-text-muted'
                       : item.queuePaused
                         ? 'text-status-warning'
@@ -346,12 +302,12 @@
                     : "unknown"}
                   data-activity-animated={activityBars.animated ? "true" : "false"}
                   aria-label={activityBars.label}
-                  class="inline-flex shrink-0 items-center gap-[3px]"
+                  class="zavod-card-pips"
                 >
                   {#each barIndices as barIndex (barIndex)}
                     <span
                       style="--bar-index: {barIndex};"
-                      class="h-[12px] w-[3px] rounded-full bg-status-running {activityBars.animated
+                      class="zavod-card-pip {activityBars.animated
                         ? 'zavod-activity-bar-animated'
                         : ''}"
                     ></span>
@@ -362,9 +318,9 @@
                   data-testid="card-activity-bars"
                   data-activity-error="true"
                   aria-label={activityBars.label}
-                  class="inline-flex shrink-0 items-center"
+                  class="zavod-card-pips"
                 >
-                  <span class="h-[12px] w-[3px] rounded-full bg-status-danger"></span>
+                  <span class="zavod-card-pip zavod-card-pip-error"></span>
                 </span>
               {/if}
             </div>
@@ -381,15 +337,18 @@
           avoidCollisions={true}
           role="tooltip"
           style="z-index: var(--zavod-z-tooltip);"
-          class="pointer-events-auto relative z-[var(--zavod-z-tooltip)] w-[300px] max-w-[calc(100vw-24px)] max-h-[min(320px,calc(100dvh-24px))] overflow-y-auto overscroll-contain rounded-lg border border-border-default bg-bg-elevated p-2.5 text-xs leading-snug text-text-primary shadow-xl"
         >
           {#snippet child({ wrapperProps, props })}
             <div {...wrapperProps} style={mergeFloatingStyle(wrapperProps.style)}>
-              <div {...props} data-testid="session-card-summary-tooltip">
-                <div class="font-medium text-text-primary [overflow-wrap:anywhere]">
+              <div
+                {...props}
+                data-testid="session-card-summary-tooltip"
+                class="zavod-card-tooltip"
+              >
+                <div class="zavod-card-tooltip-title">
                   {item.title || item.id}
                 </div>
-                <div class="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-text-secondary">
+                <div class="zavod-card-tooltip-node">
                   <span>{node?.name ?? item.nodeId}</span>
                   <span>·</span>
                   <span class="font-mono">{item.harness}</span>
@@ -399,21 +358,21 @@
                 {#if lastSyncAge}
                   <div
                     data-testid="session-card-sync-age"
-                    class="mt-1 text-[11px] {freshness === 'offline'
-                      ? 'text-status-warning'
-                      : 'text-text-muted'}"
+                    class="zavod-card-tooltip-sync {freshness === 'offline'
+                      ? 'zavod-card-offline'
+                      : ''}"
                   >
                     Последняя сверка: {lastSyncAge}
                   </div>
                 {/if}
                 {#if activityBars.kind !== "none"}
-                  <div class="mt-1 text-[11px] text-text-secondary">
+                  <div class="zavod-card-tooltip-activity">
                     {activityBars.label}
                   </div>
                 {/if}
                 <div
                   data-testid="session-card-tooltip-projects"
-                  class="mt-1 text-[11px] text-text-muted [overflow-wrap:anywhere]"
+                  class="zavod-card-tooltip-projects"
                 >
                   {#if tooltipProjects.text}
                     {tooltipProjects.label}: {tooltipProjects.text}
@@ -422,20 +381,20 @@
                   {/if}
                 </div>
                 {#if sanitizedTooltipPreview}
-                  <p class="mt-1.5 border-t border-border-subtle pt-1.5 text-[11px] whitespace-pre-wrap text-text-secondary [overflow-wrap:anywhere]">
+                  <p class="zavod-card-tooltip-answer">
                     {sanitizedTooltipPreview}
                   </p>
                 {/if}
                 {#if legacyPinnedByQueue}
-                  <div class="mt-1.5 border-t border-border-subtle pt-1 text-[11px] text-status-warning">
+                  <div class="zavod-card-tooltip-legacy">
                     Задача в архиве на узле старой версии. В очереди есть сообщения. Неизвестно, готовы ли они к отправке.
                   </div>
                 {:else if legacyPinned}
-                  <div class="mt-1.5 border-t border-border-subtle pt-1 text-[11px] text-status-warning">
+                  <div class="zavod-card-tooltip-legacy">
                     Задача в архиве на узле старой версии и остаётся в списке, пока требуется внимание.
                   </div>
                 {:else if legacyNode}
-                  <div class="mt-1.5 border-t border-border-subtle pt-1 text-[11px] text-status-warning">
+                  <div class="zavod-card-tooltip-legacy">
                     Узел старой версии без проверки политики архива.
                   </div>
                 {/if}
@@ -449,9 +408,9 @@
 
   <!-- Single hover/focus/touch Archive or Restore action (no ellipsis menu) -->
   <div
-    class="zavod-card-action absolute transition-opacity {isPhone
-      ? 'top-[2px] right-[2px] opacity-100 pointer-events-auto'
-      : 'top-[6px] right-[6px] opacity-0 pointer-events-none'}"
+    class="zavod-card-action {isPhone
+      ? 'zavod-card-action-phone'
+      : 'zavod-card-action-desktop'}"
   >
     <Tooltip text={actionTooltipText} placement="top">
       <button
@@ -469,9 +428,7 @@
             onArchive(item, e.currentTarget);
           }
         }}
-        class="inline-flex items-center justify-center rounded-md bg-bg-panel/95 text-text-secondary transition-colors hover:bg-bg-hover hover:text-text-primary disabled:opacity-40 cursor-pointer {isPhone
-          ? 'h-11 w-11'
-          : 'h-6 w-6'}"
+        class="zavod-card-action-btn {isPhone ? 'h-11 w-11' : 'h-6 w-6'}"
       >
         <Icon name={isArchived ? "archive-restore" : "archive"} size={13} />
       </button>
@@ -491,6 +448,351 @@
 </div>
 
 <style>
+  .zavod-session-card {
+    --sig: var(--chalk-2, #bdbeb8);
+    --sub: #b1b5b6;
+    position: relative;
+    border: 0;
+    border-radius: 8px;
+    background: transparent;
+    box-shadow: none;
+    color: var(--chalk, #ecebe6);
+    transition:
+      filter 150ms cubic-bezier(0.23, 1, 0.32, 1),
+      background-color 150ms cubic-bezier(0.23, 1, 0.32, 1);
+  }
+
+  .zavod-session-card[data-tone="running"] {
+    --sig: var(--lamp-run, #4fd69c);
+  }
+
+  .zavod-session-card[data-tone="attention"] {
+    --sig: var(--lamp-wait, #e3a33b);
+  }
+
+  .zavod-session-card[data-tone="error"] {
+    --sig: var(--lamp-fault, #ef6b60);
+  }
+
+  .zavod-session-card[data-tone="result"] {
+    --sig: var(--lamp-outcome, #94c7f2);
+  }
+
+  .zavod-session-card[data-tone="calm"] {
+    --sig: var(--chalk-2, #bdbeb8);
+  }
+
+  /* Status-tinted non-idle active cards */
+  .zavod-session-card[data-archived="false"][data-stale="false"]:is(
+      [data-tone="running"],
+      [data-tone="attention"],
+      [data-tone="error"],
+      [data-tone="result"]
+    ) {
+    background: color-mix(in srgb, var(--sig) 10%, var(--bench, #111110));
+    box-shadow: none;
+  }
+
+  .zavod-session-card[data-archived="false"][data-stale="true"] {
+    --sig: var(--chalk-3, #999992);
+    background: transparent;
+  }
+
+  .zavod-session-card[data-archived="false"][data-tone="calm"]:hover,
+  .zavod-session-card[data-archived="false"][data-stale="true"]:hover {
+    background: var(--zavod-bg-hover, rgba(240, 236, 224, 0.035));
+  }
+
+  .zavod-session-card[data-archived="false"][data-active="true"][data-tone="calm"],
+  .zavod-session-card[data-archived="false"][data-active="true"][data-stale="true"] {
+    background: var(--zavod-bg-active, rgba(240, 236, 224, 0.05));
+  }
+
+  /* Archived cards */
+  .zavod-session-card[data-archived="true"] {
+    --sig: #abaead;
+    background: #262626;
+    color: #abaead;
+  }
+
+  .zavod-session-card:hover {
+    filter: brightness(1.14);
+  }
+
+  .zavod-session-card[data-active="true"],
+  .zavod-session-card:has([data-session-select-btn="true"][aria-current="true"]) {
+    outline: 1px solid #b8bab6;
+    outline-offset: -1px;
+  }
+
+  .zavod-session-select-btn {
+    display: block;
+    width: 100%;
+    border: 0;
+    border-radius: 8px;
+    padding: 8px 10px;
+    background: transparent;
+    color: inherit;
+    font-family: var(--sans, system-ui, sans-serif);
+    text-align: left;
+    cursor: pointer;
+  }
+
+  .zavod-session-card[data-phone="true"] .zavod-session-select-btn {
+    min-height: 44px;
+    padding-right: 50px;
+  }
+
+  .zavod-session-select-btn:focus-visible {
+    outline: 2px solid var(--zavod-focus-ring, #4fd69c);
+    outline-offset: -2px;
+  }
+
+  .zavod-card-title-row {
+    display: flex;
+    align-items: flex-start;
+    gap: 8px;
+  }
+
+  .zavod-card-icon-wrap {
+    display: inline-flex;
+    flex: none;
+    margin-top: 2px;
+    color: var(--sig);
+  }
+
+  .zavod-card-title {
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+    min-width: 0;
+    flex: 1;
+    font-family: var(--sans, system-ui, sans-serif);
+    font-size: 14px;
+    font-weight: 460;
+    line-height: 18px;
+    color: var(--chalk, #ecebe6);
+    overflow-wrap: anywhere;
+  }
+
+  .zavod-session-card[data-archived="true"] .zavod-card-title {
+    color: #abaead;
+  }
+
+  .zavod-card-preview {
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+    margin: 3px 0 0;
+    font-size: 13px;
+    font-weight: 400;
+    line-height: 17px;
+    color: #c1c3c0;
+    overflow-wrap: anywhere;
+  }
+
+  .zavod-session-card[data-archived="true"] .zavod-card-preview {
+    color: #abaead;
+  }
+
+  .zavod-card-meta {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    margin-top: 4px;
+    font-size: 12px;
+    font-weight: 400;
+    line-height: 18px;
+    color: var(--sub);
+  }
+
+  .zavod-card-meta[data-has-preview="true"] {
+    margin-top: 5px;
+  }
+
+  .zavod-session-card[data-archived="true"] .zavod-card-meta {
+    color: #abaead;
+  }
+
+  .zavod-card-node-icon {
+    color: var(--chalk-4, #5a5852);
+  }
+
+  .zavod-card-offline {
+    color: #e2b376;
+  }
+
+  .zavod-card-project {
+    min-width: 0;
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+    color: var(--sub);
+  }
+
+  .zavod-session-card[data-archived="true"] .zavod-card-project {
+    color: #abaead;
+  }
+
+  .zavod-card-legacy-badge {
+    border-radius: 4px;
+    background: rgba(226, 179, 118, 0.16);
+    padding: 2px 4px;
+    font-size: 10px;
+    line-height: 1;
+    color: #e2b376;
+  }
+
+  .zavod-card-pips {
+    display: inline-flex;
+    flex: none;
+    align-items: center;
+    gap: 3px;
+  }
+
+  .zavod-card-pip {
+    display: block;
+    width: 4px;
+    height: 10px;
+    border-radius: 1px;
+    background: #67c78b;
+  }
+
+  .zavod-card-pip-error {
+    background: var(--lamp-fault, #ef6b60);
+  }
+
+  .zavod-card-action {
+    position: absolute;
+    transition: opacity 150ms cubic-bezier(0.23, 1, 0.32, 1);
+  }
+
+  .zavod-card-action-phone {
+    top: 2px;
+    right: 2px;
+    opacity: 1;
+    pointer-events: auto;
+  }
+
+  .zavod-card-action-desktop {
+    top: 6px;
+    right: 6px;
+    opacity: 0;
+    pointer-events: none;
+  }
+
+  .zavod-card-action-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    border: 0;
+    border-radius: 6px;
+    background: rgba(17, 17, 16, 0.85);
+    color: #c2c5c1;
+    cursor: pointer;
+    transition:
+      background-color 150ms cubic-bezier(0.23, 1, 0.32, 1),
+      color 150ms cubic-bezier(0.23, 1, 0.32, 1);
+  }
+
+  .zavod-card-action-btn:hover:not(:disabled) {
+    background: rgba(255, 255, 255, 0.12);
+    color: #ffffff;
+  }
+
+  .zavod-card-action-btn:disabled {
+    opacity: 0.4;
+    cursor: default;
+  }
+
+  /* Summary hover tooltip */
+  .zavod-card-tooltip {
+    pointer-events: auto;
+    position: relative;
+    z-index: var(--zavod-z-tooltip);
+    width: 300px;
+    max-width: min(330px, 82vw);
+    max-height: min(320px, calc(100dvh - 16px));
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    border: 1px solid #414444;
+    border-radius: 11px;
+    background: #232524;
+    padding: 12px 14px;
+    color: #eceeec;
+    font-family: var(--sans, system-ui, sans-serif);
+    font-size: 13px;
+    line-height: 1.45;
+    box-shadow: 0 8px 30px rgba(0, 0, 0, 0.35);
+    overflow-wrap: anywhere;
+  }
+
+  .zavod-card-tooltip-title {
+    display: block;
+    font-size: 14px;
+    font-weight: 500;
+    line-height: 1.4;
+    color: #f3f4ef;
+  }
+
+  .zavod-card-tooltip-node {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 2px 6px;
+    margin-top: 6px;
+    font-size: 12px;
+    color: #c2c6c0;
+  }
+
+  .zavod-card-tooltip-sync {
+    margin-top: 4px;
+    font-size: 12px;
+    color: #b0b4ae;
+  }
+
+  .zavod-card-tooltip-activity {
+    margin-top: 4px;
+    font-size: 12px;
+    color: #c2c6c0;
+  }
+
+  .zavod-card-tooltip-projects {
+    margin-top: 4px;
+    max-height: 6em;
+    overflow: auto;
+    font-size: 12px;
+    color: #b0b4ae;
+  }
+
+  .zavod-card-tooltip-answer {
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 6;
+    line-clamp: 6;
+    overflow: hidden;
+    margin: 10px 0 0;
+    border-top: 1px solid #40423f;
+    padding-top: 9px;
+    white-space: pre-line;
+    font-size: 12px;
+    line-height: 1.45;
+    color: #e1e3de;
+  }
+
+  .zavod-card-tooltip-legacy {
+    margin-top: 8px;
+    border-top: 1px solid #40423f;
+    padding-top: 6px;
+    font-size: 12px;
+    color: #e2b376;
+  }
+
   @keyframes zavod-activity-wave {
     0% {
       opacity: 0.58;
@@ -510,6 +812,11 @@
   }
 
   @media (prefers-reduced-motion: reduce) {
+    .zavod-session-card,
+    .zavod-card-action,
+    .zavod-card-action-btn {
+      transition: none;
+    }
     .zavod-activity-bar-animated {
       animation: none !important;
       opacity: 0.85;
@@ -526,7 +833,7 @@
   .zavod-session-card:not([data-phone="true"]):hover .zavod-card-title-row,
   .zavod-session-card:not([data-phone="true"]):has(:focus-visible) .zavod-card-title-row,
   .zavod-session-card:not([data-phone="true"]):has(.zavod-card-action:focus-within) .zavod-card-title-row {
-    padding-right: 22px;
+    padding-right: 24px;
   }
 
   @media (hover: none) {
@@ -535,7 +842,7 @@
       pointer-events: auto;
     }
     .zavod-session-card:not([data-phone="true"]) .zavod-card-title-row {
-      padding-right: 22px;
+      padding-right: 24px;
     }
   }
 </style>

@@ -1,8 +1,6 @@
 <script lang="ts">
   import {
     AlertTriangle,
-    ChevronDown,
-    ChevronRight,
     Loader2,
     Sparkles,
   } from "lucide-svelte";
@@ -43,6 +41,7 @@
     turn: XRayTurn;
     streams: readonly Stream[];
     allEvents: readonly StreamEvent[];
+    isFirstTurn?: boolean;
     isActiveTurn?: boolean;
     isOffline?: boolean;
     serverTimeOffsetMs?: number;
@@ -59,6 +58,7 @@
     turn,
     streams,
     allEvents,
+    isFirstTurn = true,
     isActiveTurn = false,
     isOffline = false,
     serverTimeOffsetMs = 0,
@@ -237,7 +237,10 @@
   }
 </script>
 
-<article class="space-y-3 py-3" data-turn-id={turn.id}>
+<article
+  class="space-y-[12px] {isFirstTurn ? 'pb-[12px]' : 'pt-[22px] pb-[12px]'}"
+  data-turn-id={turn.id}
+>
   {#if primaryUserMessageId === null && turn.runtimeSettings}
     <div class="flex w-full flex-wrap items-center justify-end gap-y-1">
       <TurnSettingsPanel
@@ -247,7 +250,7 @@
     </div>
   {/if}
 
-  {#each turn.segments as segment (segment.id)}
+  {#each turn.segments as segment, segIndex (segment.id)}
     {#if segment.kind === "user_message"}
       <UserMessageBubble
         segmentId={segment.id}
@@ -267,6 +270,7 @@
         data-segment-id={segment.id}
         data-segment-kind="action_group"
         data-action-group-id={segment.id}
+        class="min-w-0"
       >
         <button
           type="button"
@@ -274,17 +278,17 @@
           data-focus-id="group:{segment.id}"
           aria-expanded={expanded}
           onclick={() => toggleGroup(segment.id)}
-          class="group/action inline-flex max-w-full items-center gap-2 rounded-md py-0.5 text-left text-[13px] leading-[20px] text-text-secondary transition-colors hover:text-text-primary cursor-pointer"
+          class="zavod-strip-head inline-flex max-w-full items-center gap-2 border-0 bg-transparent px-0 py-0.5 text-left cursor-pointer"
         >
           <span
             data-testid={isGroupRunningOnline ? "action-group-running-indicator" : undefined}
-            class="inline-flex h-3.5 shrink-0 items-center gap-[2px]"
+            class="zavod-strip-ticks {isOffline ? 'is-offline' : ''}"
             aria-hidden="true"
           >
             {#if toolsInGroup.length > 0}
               {#each toolsInGroup as tool, tickIndex (tool.id)}
                 {@const isFailedTick = tool.status === "failed"}
-                {@const tickHeight = toolsInGroup.length === 1 ? 11 : toolBarHeightPx(tool.id)}
+                {@const tickHeight = toolsInGroup.length === 1 ? 12 : Math.min(16, toolBarHeightPx(tool.id) + 1)}
                 <span
                   data-series-bar-id={tool.id}
                   data-series-bar-status={tool.status}
@@ -295,32 +299,27 @@
                     ? "Ошибка в действии"
                     : undefined}
                   style="height: {tickHeight}px; --tick-index: {tickIndex};"
-                  class="w-[2px] rounded-full {isFailedTick
-                    ? 'bg-status-danger'
+                  class="zavod-tick {isFailedTick
+                    ? 'is-failed'
                     : isGroupRunningOnline
-                      ? 'zavod-action-tick-wave bg-[#5a5852]'
-                      : 'bg-[#5a5852]'}"
+                      ? 'zavod-tick-active'
+                      : ''}"
                 ></span>
               {/each}
             {:else}
               <span
-                class="h-[11px] w-[2px] rounded-full {segment.hasFailedAction
-                  ? 'bg-status-danger'
+                style="height: 8px; --tick-index: 0;"
+                class="zavod-tick {segment.hasFailedAction
+                  ? 'is-failed'
                   : isGroupRunningOnline
-                    ? 'zavod-action-tick-wave bg-[#5a5852]'
-                    : 'bg-[#5a5852]'}"
+                    ? 'zavod-tick-active'
+                    : ''}"
                 data-testid={segment.hasFailedAction ? "action-group-error-indicator" : undefined}
               ></span>
             {/if}
           </span>
 
-          <span class="min-w-0 truncate">{segment.actionSummary}</span>
-
-          {#if expanded}
-            <ChevronDown class="h-3.5 w-3.5 shrink-0 text-text-muted transition-colors group-hover/action:text-text-secondary" />
-          {:else}
-            <ChevronRight class="h-3.5 w-3.5 shrink-0 text-text-muted transition-colors group-hover/action:text-text-secondary" />
-          {/if}
+          <span class="zavod-strip-label min-w-0">{segment.actionSummary}</span>
         </button>
 
         {#if isSeriesActive && toolsInGroup.length > 0 && displayedSeriesTool}
@@ -328,21 +327,20 @@
           <div
             data-testid="active-tool-series"
             data-stale={isOffline ? "true" : "false"}
-            class="mt-1 flex min-w-0 items-baseline gap-1.5 text-[14px] leading-[21px]"
+            class="zavod-active-series"
           >
             <span
               data-testid="active-series-label"
               data-tool-id={displayedSeriesTool.id}
               class="min-w-0 truncate"
             >
-              <span class="font-normal text-text-secondary">{activeVerb}</span>
-              <span class="ml-1 font-medium text-text-primary">{displayedSeriesTool.label}</span>
+              <span class="font-normal text-[#bdbeb8]">{activeVerb}</span>
+              <span class="ml-1 font-medium text-[#deded8]">{displayedSeriesTool.label}</span>
             </span>
             {#if displayedSeriesClock}
-              <span aria-hidden="true" class="shrink-0 text-text-faint">·</span>
               <span
                 data-testid="active-series-clock"
-                class="shrink-0 text-[13px] tabular-nums text-text-muted"
+                class="zavod-active-series-clock"
               >
                 {displayedSeriesClock}
               </span>
@@ -414,13 +412,21 @@
       <PermissionHistoryCard {segment} />
     {:else}
       {@const msg = segment.message}
+      {@const isEarlierAssistant = turn.segments
+        .slice(segIndex + 1)
+        .some((s) => s.kind === "action_group")}
       <div
         data-segment-id={segment.id}
         data-segment-kind="assistant_message"
         data-message-id={msg.id}
+        class="min-w-0"
       >
         {#if msg.text}
-          <MarkdownBody content={msg.text} {onOpenFileLink} />
+          <MarkdownBody
+            content={msg.text}
+            class={isEarlierAssistant ? "text-[#b9bab4]" : "text-[#ecebe6]"}
+            {onOpenFileLink}
+          />
         {/if}
         {#if msg.streaming}
           <span
@@ -463,28 +469,109 @@
 </article>
 
 <style>
-  @keyframes zavod-action-tick-wave {
-    0% {
-      opacity: 0.4;
-    }
-    5.5% {
-      opacity: 1;
-    }
-    12%,
-    100% {
-      opacity: 0.4;
-    }
+  .zavod-strip-head {
+    background: transparent;
+    border: 0;
+    box-shadow: none;
+    color: #b4b2aa;
+    font: 400 13px/20px var(--font-sans);
   }
 
-  .zavod-action-tick-wave {
-    animation: zavod-action-tick-wave 6.4s cubic-bezier(0.45, 0, 0.55, 1) infinite;
-    animation-delay: calc(var(--tick-index, 0) * 80ms);
+  .zavod-strip-head:is(:hover, :active, :focus) {
+    background: transparent;
+    border-color: transparent;
+    box-shadow: none;
+  }
+
+  .zavod-strip-head:hover .zavod-strip-label {
+    color: #f2f1ec;
+  }
+
+  .zavod-strip-ticks {
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    height: 18px;
+    max-width: 55%;
+    flex-shrink: 0;
+  }
+
+  .zavod-tick {
+    width: 3px;
+    border-radius: 1px;
+    flex-shrink: 0;
+  }
+
+  .zavod-tick:not(:global(.zavod-tick-active)):not(.is-failed) {
+    background-color: #999992;
+    opacity: 0.5;
+  }
+
+  .zavod-tick.is-failed {
+    background-color: var(--lamp-fault, #ef6b60);
+    opacity: 1;
+    animation: none;
+  }
+
+  .zavod-strip-ticks.is-offline .zavod-tick:not(.is-failed) {
+    animation: none;
+    background-color: #999992;
+    opacity: 0.48;
+  }
+
+  .zavod-strip-label {
+    flex: 0 1 auto;
+    overflow-wrap: anywhere;
+    color: #bdbeb8;
+    transition: color 120ms ease;
+  }
+
+  .zavod-strip-label::after {
+    content: "";
+    display: inline-block;
+    box-sizing: border-box;
+    width: 7px;
+    height: 7px;
+    border: solid #aaa9a2;
+    border-width: 1px 1px 0 0;
+    transform: rotate(45deg);
+    opacity: 0.85;
+    flex: none;
+    margin-left: 9px;
+    margin-right: 4px;
+    vertical-align: 2px;
+    transition: transform 140ms ease;
+  }
+
+  .zavod-strip-head[aria-expanded="true"] .zavod-strip-label::after {
+    transform: rotate(135deg) translate(-1px, 1px);
+  }
+
+  .zavod-active-series {
+    display: flex;
+    align-items: baseline;
+    gap: 10px;
+    height: 24px;
+    min-width: 0;
+    margin-top: 2px;
+    font: 400 14px/21px var(--font-sans);
+    color: #bdbeb8;
+    white-space: nowrap;
+  }
+
+  .zavod-active-series-clock {
+    flex: none;
+    border-left: 1px solid #484842;
+    padding-left: 10px;
+    font: 400 13px/21px var(--font-sans);
+    font-variant-numeric: tabular-nums;
+    color: #aaa9a2;
   }
 
   @media (prefers-reduced-motion: reduce) {
-    .zavod-action-tick-wave {
-      animation: none !important;
-      opacity: 0.85;
+    .zavod-strip-label,
+    .zavod-strip-label::after {
+      transition: none;
     }
   }
 </style>

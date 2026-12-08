@@ -79,8 +79,8 @@
   );
   const btnSize = $derived(
     isPhone
-      ? "h-11 w-11 min-h-[44px] min-w-[44px]"
-      : "h-7 w-7 [@media(pointer:coarse)]:h-11 [@media(pointer:coarse)]:w-11",
+      ? "h-11 w-[40px] min-h-[44px] min-w-[40px]"
+      : "h-8 w-8 [@media(pointer:coarse)]:h-11 [@media(pointer:coarse)]:w-[40px]",
   );
 </script>
 
@@ -89,15 +89,17 @@
     data-testid="session-search-bar"
     role="search"
     aria-label="Поиск в разговоре"
-    class="zavod-column-track shrink-0 py-2"
+    class="find-bar-l zavod-column-track shrink-0 border-b border-[#30322f] bg-[#131513] text-[13px] leading-[18px] text-[#dcdeda] transition-colors focus-within:border-b-[color-mix(in_srgb,#4fd69c_42%,transparent)]"
   >
     <div
-      class="zavod-column-shell flex flex-wrap items-center gap-1.5 rounded-xl border border-white/10 bg-[#141413] px-2.5 py-1.5 shadow-xl"
+      class="zavod-column-shell flex flex-wrap items-center gap-[3px] {isPhone
+        ? 'py-[2px]'
+        : 'py-[4px]'}"
     >
-      <div
-        class="search-line flex min-w-[160px] flex-1 items-center gap-2 rounded-lg border border-white/[0.09] bg-[#0e0e0d] px-2.5 transition-colors focus-within:border-[#4fd69c] focus-within:ring-1 focus-within:ring-[#4fd69c]/30"
-      >
-        <Search class="h-3.5 w-3.5 shrink-0 text-text-muted" />
+      <div class="group/find flex min-w-[160px] flex-1 items-center gap-1.5">
+        <span class="find-glass-l flex shrink-0 items-center text-[#858b84] transition-colors">
+          <Search class="h-4 w-4" />
+        </span>
         <input
           bind:this={inputEl}
           type="text"
@@ -107,9 +109,9 @@
           oninput={(event) => onQueryChange(event.currentTarget.value)}
           onkeydown={handleKeydown}
           placeholder="Найти в разговоре..."
-          class="min-w-0 flex-1 bg-transparent text-[13px] text-text-primary placeholder:text-text-faint focus:outline-none {isPhone
-            ? 'min-h-[44px] py-2'
-            : 'h-7 py-1'}"
+          class="min-w-0 flex-1 border-0 bg-transparent px-[5px] py-[6px] text-[#eeeeee] caret-[#4fd69c] placeholder:text-[#858b84] shadow-none focus:shadow-none focus:outline-none {isPhone
+            ? 'min-h-[44px] text-[16px] leading-[20px]'
+            : 'text-[14.5px] leading-[20px]'}"
         />
         {#if query}
           <button
@@ -120,11 +122,9 @@
               onQueryChange("");
               inputEl?.focus();
             }}
-            class="inline-flex shrink-0 items-center justify-center rounded-md text-text-muted transition-colors hover:bg-white/[0.07] hover:text-text-primary cursor-pointer {isPhone
-              ? 'h-11 w-11'
-              : 'h-5 w-5 [@media(pointer:coarse)]:h-11 [@media(pointer:coarse)]:w-11'}"
+            class="inline-flex shrink-0 items-center justify-center rounded-[6px] border-0 bg-transparent text-[#c5cac5] transition-colors hover:bg-white/[0.07] focus-visible:outline-2 focus-visible:outline-[#79dba7] cursor-pointer {btnSize}"
           >
-            <X class="h-3.5 w-3.5" />
+            <X class="h-4 w-4" />
           </button>
         {/if}
       </div>
@@ -133,24 +133,24 @@
         <span
           data-testid="session-search-counter"
           aria-live="polite"
-          class="shrink-0 px-1.5 font-mono text-[12px] text-text-secondary tabular-nums"
+          class="shrink-0 whitespace-nowrap px-[4px] font-sans text-[12px] text-[#afb5ae] tabular-nums"
         >
           {counterLabel}
         </span>
       {/if}
 
-      <div class="flex shrink-0 items-center gap-0.5">
+      <div class="flex shrink-0 items-center gap-[3px]">
         <button
           type="button"
           data-testid="session-search-tools-toggle"
           aria-label="Искать также в командах и выводе"
           aria-pressed={includeTools}
           onclick={onToggleIncludeTools}
-          class="inline-flex items-center justify-center rounded-lg border transition-colors cursor-pointer {btnSize} {includeTools
-            ? 'border-[#2c4f3d] bg-[#14231c] text-[#4fd69c]'
-            : 'border-transparent text-text-muted hover:bg-white/[0.07] hover:text-text-primary'}"
+          class="inline-flex items-center justify-center rounded-[6px] border-0 transition-colors focus-visible:outline-2 focus-visible:outline-[#79dba7] cursor-pointer {btnSize} {includeTools
+            ? 'bg-[#21392e] text-[#80deb2]'
+            : 'bg-transparent text-[#c5cac5] hover:bg-white/[0.07]'}"
         >
-          <Terminal class="h-3.5 w-3.5" />
+          <Terminal class="h-4 w-4" />
         </button>
 
         <button
@@ -159,7 +159,7 @@
           aria-label="Предыдущее совпадение"
           disabled={totalMatches === 0}
           onclick={() => onStepMatch(-1)}
-          class="inline-flex items-center justify-center rounded-lg text-text-secondary transition-colors hover:bg-white/[0.07] hover:text-text-primary disabled:opacity-35 cursor-pointer {btnSize}"
+          class="inline-flex items-center justify-center rounded-[6px] border-0 bg-transparent text-[#c5cac5] transition-colors hover:bg-white/[0.07] focus-visible:outline-2 focus-visible:outline-[#79dba7] disabled:cursor-default disabled:opacity-[0.34] cursor-pointer {btnSize}"
         >
           <ChevronUp class="h-4 w-4" />
         </button>
@@ -170,7 +170,7 @@
           aria-label="Следующее совпадение"
           disabled={totalMatches === 0}
           onclick={() => onStepMatch(1)}
-          class="inline-flex items-center justify-center rounded-lg text-text-secondary transition-colors hover:bg-white/[0.07] hover:text-text-primary disabled:opacity-35 cursor-pointer {btnSize}"
+          class="inline-flex items-center justify-center rounded-[6px] border-0 bg-transparent text-[#c5cac5] transition-colors hover:bg-white/[0.07] focus-visible:outline-2 focus-visible:outline-[#79dba7] disabled:cursor-default disabled:opacity-[0.34] cursor-pointer {btnSize}"
         >
           <ChevronDown class="h-4 w-4" />
         </button>
@@ -180,11 +180,11 @@
           data-testid="session-search-to-global-btn"
           aria-label="Перейти к общему поиску"
           onclick={() => onOpenGlobalSearch(query)}
-          class="inline-flex items-center justify-center gap-1 rounded-lg px-2 text-[11px] text-text-secondary transition-colors hover:bg-white/[0.07] hover:text-text-primary cursor-pointer {isPhone
+          class="inline-flex items-center justify-center gap-1 rounded-[6px] border-0 bg-transparent px-2 text-[13px] text-[#c5cac5] transition-colors hover:bg-white/[0.07] focus-visible:outline-2 focus-visible:outline-[#79dba7] cursor-pointer {isPhone
             ? 'min-h-[44px] min-w-[44px]'
-            : 'h-7 [@media(pointer:coarse)]:min-h-[44px] [@media(pointer:coarse)]:min-w-[44px]'}"
+            : 'h-8 [@media(pointer:coarse)]:min-h-[44px] [@media(pointer:coarse)]:min-w-[44px]'}"
         >
-          <Globe class="h-3.5 w-3.5" />
+          <Globe class="h-4 w-4 shrink-0" />
           <span class="hidden sm:inline">Общий</span>
         </button>
 
@@ -193,7 +193,7 @@
           data-testid="session-search-close-btn"
           aria-label="Закрыть поиск"
           onclick={onClose}
-          class="inline-flex items-center justify-center rounded-lg text-text-muted transition-colors hover:bg-white/[0.07] hover:text-text-primary cursor-pointer {btnSize}"
+          class="inline-flex items-center justify-center rounded-[6px] border-0 bg-transparent text-[#c5cac5] transition-colors hover:bg-white/[0.07] focus-visible:outline-2 focus-visible:outline-[#79dba7] cursor-pointer {btnSize}"
         >
           <X class="h-4 w-4" />
         </button>
@@ -201,3 +201,9 @@
     </div>
   </div>
 {/if}
+
+<style>
+  .find-bar-l:focus-within .find-glass-l {
+    color: #bbc0b9;
+  }
+</style>

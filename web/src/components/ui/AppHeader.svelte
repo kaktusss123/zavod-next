@@ -184,7 +184,7 @@
 <!-- Unified 50px header for both existing and new conversations -->
 <header
   data-testid="center-header"
-  class="relative z-[var(--zavod-z-pinned)] flex h-[var(--zavod-header-height)] shrink-0 items-center border-b border-border-subtle bg-bg-panel"
+  class="zavod-center-header relative z-[var(--zavod-z-pinned)] flex shrink-0 items-center"
 >
   {#if showLeftToggle}
     <div class="absolute top-1/2 left-[10px] z-20 -translate-y-1/2">
@@ -210,7 +210,7 @@
           onblur={() => {
             leftToggleKeyboardFocus = false;
           }}
-          class="zavod-header-menu-btn relative inline-flex items-center justify-center rounded-md text-text-secondary transition-colors hover:bg-bg-hover hover:text-text-primary cursor-pointer {layout.isPhone
+          class="zavod-header-menu-btn zavod-header-icon-btn relative inline-flex items-center justify-center rounded-md cursor-pointer {layout.isPhone
             ? 'h-11 w-11'
             : 'h-7 w-7'}"
         >
@@ -241,7 +241,7 @@
             {#if hasOfflineSignal}
               <span
                 data-testid="sidebar-signal-offline"
-                class="pointer-events-none absolute -right-2 -bottom-1.5 inline-flex h-3.5 w-3.5 items-center justify-center rounded-full border border-bg-panel bg-status-warning text-[#121212]"
+                class="zavod-header-offline-badge pointer-events-none absolute -right-2 -bottom-1.5 inline-flex h-3.5 w-3.5 items-center justify-center rounded-full"
               >
                 <Icon name="wifi-off" size={8} />
               </span>
@@ -280,7 +280,7 @@
         <div class="inline-flex min-w-0 max-w-full items-center px-[9px] py-[7px]">
           <h1
             data-testid="pending-session-title"
-            class="truncate text-[15px] font-semibold leading-[21px] text-text-primary"
+            class="zavod-conv-title font-semibold truncate"
           >
             {summary?.title?.trim() || "Сессия"}
           </h1>
@@ -307,7 +307,7 @@
                 cancelDraftTitleEdit();
               }
             }}
-            class="min-w-0 flex-1 rounded-[7px] border border-accent bg-bg-field px-2 py-1 text-[15px] font-semibold leading-[21px] text-text-primary placeholder:text-text-muted focus:outline-none"
+            class="zavod-conv-title-input min-w-0 flex-1 rounded-[7px] border border-accent bg-bg-field px-2 py-1 placeholder:text-text-muted focus:outline-none"
           />
           <Button
             type="submit"
@@ -345,11 +345,11 @@
             data-testid="draft-title"
             disabled={!firstSend || firstSend.isLaunchLocked}
             onclick={() => void startDraftTitleEdit()}
-            class="inline-flex min-w-0 max-w-full items-center gap-1.5 rounded-[7px] px-[9px] py-[7px] text-left transition-colors hover:bg-bg-hover disabled:cursor-default disabled:hover:bg-transparent cursor-pointer"
+            class="zavod-draft-title-btn inline-flex min-w-0 max-w-full items-center gap-[9px] rounded-[7px] px-[9px] py-[7px] text-left disabled:cursor-default cursor-pointer"
           >
             <h1
               data-testid="new-session-title"
-              class="truncate text-[15px] font-semibold leading-[21px] text-text-primary"
+              class="zavod-conv-title font-semibold truncate"
             >
               {firstSend?.draft.title.trim() || "Новая сессия"}
             </h1>
@@ -378,7 +378,7 @@
           aria-expanded={layout.rightOpen}
           aria-controls="zavod-details"
           data-testid="details-toggle-btn"
-          class="inline-flex items-center justify-center rounded-md text-text-secondary transition-colors hover:bg-bg-hover hover:text-text-primary cursor-pointer {layout.isPhone
+          class="zavod-header-icon-btn inline-flex items-center justify-center rounded-md cursor-pointer {layout.isPhone
             ? 'h-11 w-11'
             : 'h-7 w-7'}"
         >
@@ -394,6 +394,50 @@
 </header>
 
 <style>
+  .zavod-center-header {
+    height: var(--zavod-header-height, 50px);
+    min-height: 50px;
+    background: var(--bench, #111110);
+    color: var(--chalk, #ecebe6);
+    border-bottom: 1px solid var(--seam, rgba(240, 236, 224, 0.07));
+    font-family: var(--sans, system-ui, sans-serif);
+  }
+
+  .zavod-conv-title,
+  .zavod-conv-title-input {
+    font-family: var(--sans, system-ui, sans-serif);
+    font-size: 15px;
+    font-weight: 600;
+    line-height: 22.5px;
+    color: var(--chalk, #ecebe6);
+  }
+
+  .zavod-draft-title-btn {
+    transition: background-color 150ms cubic-bezier(0.23, 1, 0.32, 1);
+  }
+
+  .zavod-draft-title-btn:hover:not(:disabled) {
+    background: #252624;
+  }
+
+  .zavod-header-icon-btn {
+    color: var(--chalk-2, #bdbeb8);
+    transition:
+      background-color 150ms cubic-bezier(0.23, 1, 0.32, 1),
+      color 150ms cubic-bezier(0.23, 1, 0.32, 1);
+  }
+
+  .zavod-header-icon-btn:hover {
+    background: #252624;
+    color: var(--chalk, #ecebe6);
+  }
+
+  .zavod-header-offline-badge {
+    border: 1px solid var(--bench, #111110);
+    background: #e2b376;
+    color: #121212;
+  }
+
   button.zavod-header-menu-btn:focus,
   button.zavod-header-menu-btn:focus-visible {
     outline: none;
@@ -402,5 +446,12 @@
   button.zavod-header-menu-btn[data-keyboard-focus="true"]:focus-visible {
     outline: 2px solid var(--zavod-focus-ring);
     outline-offset: 2px;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .zavod-draft-title-btn,
+    .zavod-header-icon-btn {
+      transition: none;
+    }
   }
 </style>

@@ -178,11 +178,11 @@
   function workContextBarColor(band: ContextBand): string {
     switch (band) {
       case "normal":
-        return "bg-[#b4b2aa]";
+        return "bg-[#bdbeb8]";
       case "warning":
-        return "bg-[#ffc658]";
+        return "bg-[#e3a33b]";
       case "danger":
-        return "bg-[#ff766e]";
+        return "bg-[#e69a90]";
     }
   }
 
@@ -417,26 +417,26 @@
   }
 </script>
 
-<div class="flex h-full flex-col overflow-hidden">
+<div class="zavod-rail flex h-full flex-col overflow-hidden">
   <div
     bind:this={scrollEl}
     data-testid="workspace-scroll-list"
     onscroll={handleScroll}
-    class="flex min-h-0 flex-1 flex-col overflow-y-auto overflow-x-hidden px-3.5 pt-2.5 pb-5 space-y-3"
+    class="zavod-rl-upper flex min-h-0 flex-1 flex-col overflow-y-auto overflow-x-hidden"
   >
     <!-- 1. Plan card (rendered only when structured plan entries exist) -->
     {#if rootPlan && rootPlan.entries.length > 0}
       <section
         data-testid="work-plan-section"
         data-previous-turn={rootPlan.isFromPreviousTurn ? "true" : "false"}
-        class="rounded-xl border border-white/[0.07] bg-[#161614] p-3.5 space-y-3"
+        class="zavod-rl-sec"
       >
-        <div class="flex items-center justify-between gap-2">
+        <div class="zavod-rl-sec-head">
           <div class="flex items-center gap-2">
-            <span class="text-[13px] font-medium text-[#ecebe6]">Plan</span>
+            <span class="zavod-rl-sec-title">Plan</span>
             <span
               data-testid="work-plan-counter"
-              class="text-[13px] tabular-nums text-[#767670]"
+              class="zavod-sub-k tabular-nums"
             >
               {rootPlan.closedCount}/{rootPlan.totalCount}
             </span>
@@ -449,7 +449,7 @@
         </div>
 
         <!-- Segmented plan progress bar -->
-        <div class="flex items-center gap-[3px]" role="list" aria-label="Прогресс плана">
+        <div class="zavod-rl-segs" role="list" aria-label="Прогресс плана">
           {#each rootPlan.entries as entry (entry.stepId ?? entry.index)}
             <button
               type="button"
@@ -457,60 +457,64 @@
               data-plan-tick-status={entry.status}
               aria-label="Шаг {entry.index + 1}: {entry.text}"
               onclick={() => focusPlanStep(entry.index)}
-              class="h-[3px] flex-1 rounded-full transition-opacity hover:opacity-100 cursor-pointer {entry.status === 'in_progress'
+              class="zavod-rl-seg {entry.status === 'in_progress'
                 ? 'bg-[#4fd69c]'
                 : entry.status === 'completed'
-                  ? 'bg-[#b4b2aa]'
+                  ? 'bg-[#bdbeb8]'
                   : entry.status === 'cancelled'
                     ? 'zavod-work-plan-cancelled'
-                    : 'bg-white/[0.12]'}"
+                    : 'bg-[rgba(240,236,224,0.13)]'}"
             ></button>
           {/each}
         </div>
 
         {#if rootPlan.explanation}
-          <p class="text-[12px] leading-snug text-[#999992]">{rootPlan.explanation}</p>
+          <p class="zavod-sub-k mb-2">{rootPlan.explanation}</p>
         {/if}
 
-        <ul class="space-y-2">
+        <ul class="space-y-1.5">
           {#each rootPlan.entries as entry (entry.stepId ?? entry.index)}
             <li
               data-work-plan-step={entry.index}
               data-plan-entry-status={entry.status}
-              class="flex items-start gap-2 rounded-md {entry.toolCallId
-                ? 'hover:bg-white/[0.04]'
+              class="flex items-start gap-2 rounded-[4px] px-0.5 py-0.5 {entry.toolCallId
+                ? 'hover:bg-[#ffffff09]'
                 : ''}"
             >
-              <span class="mt-[2px] shrink-0">
+              <span class="mt-[3px] shrink-0">
                 {#if entry.status === "completed"}
-                  <Check class="h-3.5 w-3.5 text-[#767670]" />
+                  <Check class="h-3.5 w-3.5 text-[#aaa9a2]" />
                 {:else if entry.status === "in_progress"}
                   <CircleDot class="h-3.5 w-3.5 text-[#4fd69c]" />
                 {:else if entry.status === "cancelled"}
-                  <Minus class="h-3.5 w-3.5 text-[#555550]" />
+                  <Minus class="h-3.5 w-3.5 text-[#73716a]" />
                 {:else}
-                  <Circle class="h-3.5 w-3.5 text-[#555550]" />
+                  <Circle class="h-3.5 w-3.5 text-[#73716a]" />
                 {/if}
               </span>
               {#if entry.toolCallId}
                 <button
                   type="button"
                   onclick={() => jumpToToolCall(entry.toolCallId)}
-                  class="min-w-0 flex-1 text-left text-[13px] leading-[1.35] cursor-pointer {entry.status === 'cancelled'
-                    ? 'line-through text-[#666660]'
+                  class="zavod-plain-k min-w-0 flex-1 text-[13px] leading-[1.4] [overflow-wrap:anywhere] {entry.status === 'cancelled'
+                    ? 'line-through text-[#aaa9a2]'
                     : entry.status === 'in_progress'
-                      ? 'font-medium text-[#ecebe6]'
-                      : 'text-[#999992]'}"
+                      ? 'font-[550] text-[#ecebe6]'
+                      : entry.status === 'completed'
+                        ? 'text-[#aaa9a2]'
+                        : 'text-[#bdbeb8]'}"
                 >
                   {entry.text}
                 </button>
               {:else}
                 <span
-                  class="min-w-0 flex-1 text-[13px] leading-[1.35] {entry.status === 'cancelled'
-                    ? 'line-through text-[#666660]'
+                  class="min-w-0 flex-1 text-[13px] leading-[1.4] [overflow-wrap:anywhere] {entry.status === 'cancelled'
+                    ? 'line-through text-[#aaa9a2]'
                     : entry.status === 'in_progress'
-                      ? 'font-medium text-[#ecebe6]'
-                      : 'text-[#999992]'}"
+                      ? 'font-[550] text-[#ecebe6]'
+                      : entry.status === 'completed'
+                        ? 'text-[#aaa9a2]'
+                        : 'text-[#bdbeb8]'}"
                 >
                   {entry.text}
                 </span>
@@ -524,10 +528,10 @@
     <!-- 2. Workspace card -->
     <section
       data-testid="work-workspace-card"
-      class="rounded-xl border border-white/[0.07] bg-[#161614] p-3.5 space-y-3"
+      class="zavod-rl-sec"
     >
-      <div class="flex items-center justify-between gap-2">
-        <span class="text-[13px] font-medium text-[#ecebe6]">Workspace</span>
+      <div class="zavod-rl-sec-head">
+        <span class="zavod-rl-sec-title">Workspace</span>
         <Tooltip
           text="Attach project"
           detail={mutationDisabledReason}
@@ -539,8 +543,8 @@
             aria-label="Attach project"
             aria-expanded={showAttachForm}
             onclick={() => void toggleAttachForm()}
-            class="inline-flex h-6 w-6 items-center justify-center rounded-md border border-white/10 text-[#999992] transition-colors hover:border-white/20 hover:bg-white/[0.05] hover:text-[#ecebe6] cursor-pointer {showAttachForm
-              ? 'border-white/20 bg-white/[0.06] text-[#ecebe6]'
+            class="inline-flex h-6 w-6 items-center justify-center rounded-[5px] border border-[rgba(240,236,224,0.13)] text-[#aaa9a2] transition-colors hover:border-[rgba(240,236,224,0.22)] hover:bg-[#ffffff09] hover:text-[#ecebe6] cursor-pointer {showAttachForm
+              ? 'border-[rgba(240,236,224,0.22)] bg-[#ffffff0d] text-[#ecebe6]'
               : ''}"
           >
             <FolderPlus class="h-3.5 w-3.5" />
@@ -552,7 +556,7 @@
         <form
           autocomplete="off"
           onsubmit={handleAttach}
-          class="flex items-center gap-1.5"
+          class="mb-2.5 flex items-center gap-1.5"
         >
           <input
             bind:this={attachInputEl}
@@ -570,7 +574,7 @@
             }}
             disabled={!canWrite || mutating}
             placeholder="/path/to/repo-or-worktree"
-            class="min-w-0 flex-1 rounded-md border border-white/[0.12] bg-[#101010] px-2.5 py-1.5 font-mono text-[12px] text-[#ecebe6] placeholder:text-[#555550] focus:border-[#4fd69c] focus:outline-none disabled:opacity-50"
+            class="min-w-0 flex-1 rounded-[6px] border border-[rgba(240,236,224,0.13)] bg-[#101010] px-2.5 py-1.5 font-mono text-[12px] text-[#ecebe6] placeholder:text-[#5a5852] focus:border-[#4fd69c] focus:outline-none disabled:opacity-50"
           />
           <Tooltip
             disabled={canWrite && !mutating && Boolean(attachPath.trim())}
@@ -590,7 +594,7 @@
       {/if}
 
       {#if session.sandboxRestartRequired || session.restarting}
-        <div class="rounded-lg border border-status-warning/30 bg-status-warning-soft px-2.5 py-2 text-[12px] text-status-warning">
+        <div class="mb-2.5 rounded-[8px] border border-status-warning/30 bg-status-warning-soft px-2.5 py-2 text-[12px] text-status-warning">
           <div class="flex items-start gap-2">
             <AlertTriangle class="mt-0.5 h-3.5 w-3.5 shrink-0" />
             <div class="min-w-0 flex-1 space-y-1.5">
@@ -615,14 +619,14 @@
       {/if}
 
       {#if error}
-        <div class="rounded-lg border border-status-danger/30 bg-status-danger-soft px-2.5 py-2 text-[12px] text-status-danger">
+        <div class="mb-2.5 rounded-[8px] border border-status-danger/30 bg-status-danger-soft px-2.5 py-2 text-[12px] text-status-danger">
           {error}
         </div>
       {/if}
 
       {#if workspace && workspace.projects.length > 0}
-        <div class="divide-y divide-white/[0.06]">
-          {#each workspace.projects as item, idx (item.project.bindingId ?? item.project.name)}
+        <div>
+          {#each workspace.projects as item (item.project.bindingId ?? item.project.name)}
             {@const git = isGitProject(item.project.kind)}
             {@const expandedBranch = hasExpandedBranchBlock(item)}
             {@const stats = diffStatsByProject[item.project.name]}
@@ -635,36 +639,32 @@
                 ? Math.round((stats.additions / Math.max(1, stats.additions + stats.deletions)) * 100)
                 : 0}
             {@const taskRef = item.agentKitTaskRef ?? item.project.agentKitTaskRef}
-            <div class="group/proj {idx > 0 ? 'pt-2.5' : ''} {idx < workspace.projects.length - 1 ? 'pb-2.5' : ''}">
-              <div class="flex items-center justify-between gap-2">
+            <div class="zavod-project-k group/proj">
+              <div class="flex items-center justify-between gap-1.5">
                 {#if git && !expandedBranch}
                   <button
                     type="button"
                     data-testid="workspace-open-changes-btn"
                     data-project-name={item.project.name}
                     onclick={() => openProjectChanges(item.project.name)}
-                    class="flex min-w-0 flex-1 items-baseline gap-1.5 rounded-md py-0.5 text-left transition-colors hover:text-white cursor-pointer"
+                    class="zavod-path-k zavod-plain-k flex min-w-0 flex-1 items-center gap-1.5 px-1"
                   >
-                    <span class="truncate text-[13px] font-medium text-[#ecebe6]">
-                      {item.project.name}
+                    <span class="min-w-0 flex-1 truncate">
+                      <strong class="font-[550] text-[#ecebe6]">{item.project.name}</strong>
+                      {#if item.branch}
+                        <span class="zavod-sub-k ml-1">{item.branch}</span>
+                      {/if}
                     </span>
-                    {#if item.branch}
-                      <span class="truncate text-[12.5px] text-[#767670]">
-                        {item.branch}
-                      </span>
-                    {/if}
                   </button>
                 {:else}
                   <Tooltip text={item.project.canonicalPath} placement="bottom" class="min-w-0 flex-1">
-                    <div class="flex min-w-0 items-baseline gap-1.5 py-0.5">
-                      <span class="truncate text-[13px] font-medium text-[#ecebe6]">
-                        {item.project.name}
+                    <div class="zavod-path-k flex min-w-0 items-center gap-1.5 px-1">
+                      <span class="min-w-0 flex-1 truncate">
+                        <strong class="font-[550] text-[#ecebe6]">{item.project.name}</strong>
+                        {#if git && item.branch && !expandedBranch}
+                          <span class="zavod-sub-k ml-1">{item.branch}</span>
+                        {/if}
                       </span>
-                      {#if git && item.branch && !expandedBranch}
-                        <span class="truncate text-[12.5px] text-[#767670]">
-                          {item.branch}
-                        </span>
-                      {/if}
                     </div>
                   </Tooltip>
                 {/if}
@@ -679,7 +679,7 @@
                     disabled={!canWrite || mutating}
                     onclick={() => handleDetach(item.project.name, item.project.bindingId)}
                     aria-label="Detach project {item.project.name}"
-                    class="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-[#767670] opacity-0 transition-opacity hover:bg-white/[0.06] hover:text-[#ecebe6] focus-visible:opacity-100 group-hover/proj:opacity-100 [@media(pointer:coarse)]:opacity-70 disabled:opacity-30 cursor-pointer"
+                    class="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-[4px] text-[#aaa9a2] opacity-0 transition-opacity hover:bg-[#ffffff09] hover:text-[#ecebe6] focus-visible:opacity-100 group-hover/proj:opacity-100 [@media(pointer:coarse)]:opacity-70 disabled:opacity-30 cursor-pointer"
                   >
                     <X class="h-3.5 w-3.5" />
                   </button>
@@ -687,61 +687,57 @@
               </div>
 
               {#if expandedBranch}
-                <div class="mt-1 ml-1 border-l border-white/[0.08] pl-3">
+                <div class="zavod-branch-k">
                   <button
                     type="button"
                     data-testid="workspace-open-changes-btn"
                     data-project-name={item.project.name}
                     onclick={() => openProjectChanges(item.project.name)}
-                    class="w-full rounded-md px-1.5 py-1 -mx-1.5 text-left transition-colors hover:bg-white/[0.04] cursor-pointer space-y-1"
+                    class="zavod-plain-k zavod-branch-btn w-full"
                   >
                     <div class="flex items-center justify-between gap-2">
                       <span class="flex min-w-0 items-center gap-2">
                         <span
                           class="h-1.5 w-1.5 shrink-0 rounded-full {item.dirty || changedFiles > 0
                             ? 'bg-[#4fd69c]'
-                            : 'bg-[#767670]'}"
+                            : 'bg-[#aaa9a2]'}"
                         ></span>
                         <span class="truncate text-[13px] text-[#ecebe6]">
                           {item.branch ?? "HEAD"}
                         </span>
                       </span>
                       {#if taskRef}
-                        <span class="shrink-0 rounded bg-white/[0.06] px-1.5 py-0.5 font-mono text-[11px] text-[#999992]">
+                        <span class="shrink-0 rounded-[4px] bg-[rgba(240,236,224,0.07)] px-1.5 py-0.5 font-mono text-[11px] text-[#aaa9a2]">
                           {taskRef}
                         </span>
                       {/if}
                     </div>
 
                     {#if changedFiles > 0 || showLineStats || item.dirty || item.headSha}
-                      <div class="flex flex-wrap items-center gap-x-2 gap-y-0.5 pl-3.5 text-[12px] text-[#999992]">
+                      <div class="zavod-metrics-k pl-3.5">
                         {#if changedFiles > 0}
-                          <span class="tabular-nums">{formatRussianFileCount(changedFiles)}</span>
+                          <span>{formatRussianFileCount(changedFiles)}</span>
                         {:else if item.dirty}
                           <span>есть изменения</span>
                         {/if}
                         {#if showLineStats && stats}
                           {#if stats.additions > 0}
-                            <span class="font-mono text-[11.5px] tabular-nums text-[#4fd69c]">
-                              +{stats.additions}
-                            </span>
+                            <span class="zavod-plus-k">+{stats.additions}</span>
                           {/if}
                           {#if stats.deletions > 0}
-                            <span class="font-mono text-[11.5px] tabular-nums text-[#ff766e]">
-                              −{stats.deletions}
-                            </span>
+                            <span class="zavod-minus-k">−{stats.deletions}</span>
                           {/if}
-                          <span class="inline-flex h-[3px] w-7 overflow-hidden rounded-full bg-white/10">
+                          <span class="inline-flex h-[3px] w-7 overflow-hidden rounded-full bg-[rgba(240,236,224,0.1)]">
                             {#if addPct > 0}
                               <span style="width: {addPct}%;" class="h-full bg-[#4fd69c]"></span>
                             {/if}
                             {#if addPct < 100}
-                              <span style="width: {100 - addPct}%;" class="h-full bg-[#ff766e]"></span>
+                              <span style="width: {100 - addPct}%;" class="h-full bg-[#e69a90]"></span>
                             {/if}
                           </span>
                         {/if}
                         {#if item.headSha}
-                          <span class="font-mono text-[11.5px] text-[#767670]">
+                          <span class="font-mono text-[11.5px] text-[#aaa9a2]">
                             {item.headSha.slice(0, 7)}
                           </span>
                         {/if}
@@ -752,37 +748,35 @@
               {/if}
 
               {#if item.error}
-                <div class="mt-1.5 text-[11px] text-status-danger">{item.error}</div>
+                <div class="mt-1 text-[11px] text-[#e69a90]">{item.error}</div>
               {/if}
             </div>
           {/each}
         </div>
       {:else if session.projects.length > 0}
-        <div class="divide-y divide-white/[0.06]">
-          {#each session.projects as proj, idx (proj.bindingId ?? proj.name)}
+        <div>
+          {#each session.projects as proj (proj.bindingId ?? proj.name)}
             {@const git = isGitProject(proj.kind)}
-            <div class="group/proj {idx > 0 ? 'pt-2.5' : ''} {idx < session.projects.length - 1 ? 'pb-2.5' : ''}">
-              <div class="flex items-center justify-between gap-2">
+            <div class="zavod-project-k group/proj">
+              <div class="flex items-center justify-between gap-1.5">
                 {#if git}
                   <button
                     type="button"
                     data-testid="workspace-open-changes-btn"
                     data-project-name={proj.name}
                     onclick={() => openProjectChanges(proj.name)}
-                    class="flex min-w-0 flex-1 items-baseline gap-1.5 rounded-md py-0.5 text-left transition-colors hover:text-white cursor-pointer"
+                    class="zavod-path-k zavod-plain-k flex min-w-0 flex-1 items-center gap-1.5 px-1"
                   >
-                    <span class="truncate text-[13px] font-medium text-[#ecebe6]">
-                      {proj.name}
-                    </span>
+                    <strong class="truncate font-[550] text-[#ecebe6]">{proj.name}</strong>
                     {#if proj.agentKitTaskRef}
-                      <span class="shrink-0 rounded bg-white/[0.06] px-1.5 py-0.5 font-mono text-[11px] text-[#999992]">
+                      <span class="shrink-0 rounded-[4px] bg-[rgba(240,236,224,0.07)] px-1.5 py-0.5 font-mono text-[11px] text-[#aaa9a2]">
                         {proj.agentKitTaskRef}
                       </span>
                     {/if}
                   </button>
                 {:else}
                   <Tooltip text={proj.canonicalPath} placement="bottom" class="min-w-0 flex-1">
-                    <span class="block truncate py-0.5 text-[13px] font-medium text-[#ecebe6]">
+                    <span class="zavod-path-k flex items-center truncate px-1 font-[550] text-[#ecebe6]">
                       {proj.name}
                     </span>
                   </Tooltip>
@@ -797,7 +791,7 @@
                     disabled={!canWrite || mutating}
                     onclick={() => handleDetach(proj.name, proj.bindingId)}
                     aria-label="Detach project {proj.name}"
-                    class="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-[#767670] opacity-0 transition-opacity hover:bg-white/[0.06] hover:text-[#ecebe6] focus-visible:opacity-100 group-hover/proj:opacity-100 [@media(pointer:coarse)]:opacity-70 disabled:opacity-30 cursor-pointer"
+                    class="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-[4px] text-[#aaa9a2] opacity-0 transition-opacity hover:bg-[#ffffff09] hover:text-[#ecebe6] focus-visible:opacity-100 group-hover/proj:opacity-100 [@media(pointer:coarse)]:opacity-70 disabled:opacity-30 cursor-pointer"
                   >
                     <X class="h-3.5 w-3.5" />
                   </button>
@@ -807,7 +801,7 @@
           {/each}
         </div>
       {:else}
-        <p class="text-[12px] text-[#767670]">
+        <p class="zavod-sub-k">
           No projects attached yet.
         </p>
       {/if}
@@ -817,41 +811,44 @@
     {#if runningAgentSummaries.length > 0}
       <section
         data-testid="work-running-agents"
-        class="rounded-xl border border-white/[0.07] bg-[#161614] p-3.5 space-y-2.5"
+        class="zavod-rl-sec"
       >
-        <div class="flex items-center gap-2">
-          <span class="text-[13px] font-medium text-[#ecebe6]">Running agents</span>
-          <span class="text-[13px] tabular-nums text-[#767670]">
-            {runningAgentSummaries.length}
-          </span>
+        <div class="zavod-rl-sec-head">
+          <div class="flex items-center gap-2">
+            <span class="zavod-rl-sec-title">Running agents</span>
+            <span class="zavod-sub-k tabular-nums">
+              {runningAgentSummaries.length}
+            </span>
+          </div>
         </div>
 
-        <div class="space-y-1.5">
+        <div>
           {#each runningAgentSummaries as item (item.stream.id)}
             <button
               type="button"
               data-testid="work-running-agent-row"
               data-stream-id={item.stream.id}
               onclick={() => onInspectSubagent?.(item.stream.id)}
-              class="w-full rounded-lg px-2 py-1.5 -mx-2 text-left transition-colors hover:bg-white/[0.04] cursor-pointer space-y-0.5"
+              class="zavod-who-k zavod-plain-k"
             >
               <div class="flex items-center justify-between gap-2">
                 <span class="flex min-w-0 items-center gap-1.5">
-                  <span class="truncate text-[13px] font-medium text-[#ecebe6]">
+                  <span class="h-[7px] w-[7px] shrink-0 rounded-full bg-[#4fd69c]"></span>
+                  <strong class="truncate font-[550] text-[#ecebe6]">
                     {item.stream.title || item.shortId}
-                  </span>
-                  <span class="shrink-0 rounded bg-white/[0.07] px-1.5 py-0.5 font-mono text-[11px] text-[#999992]">
+                  </strong>
+                  <span class="shrink-0 font-mono text-[11px] text-[#aaa9a2]">
                     {item.shortId}
                   </span>
                 </span>
               </div>
               {#if item.parentLabel}
-                <div class="truncate text-[11px] text-[#767670]">
+                <div class="zavod-sub-k mt-0.5 pl-[13px] truncate">
                   родитель: {item.parentLabel}
                 </div>
               {/if}
               {#if item.activeActionLabel}
-                <div class="truncate font-mono text-[11.5px] text-[#4fd69c]">
+                <div class="mt-0.5 pl-[13px] truncate font-mono text-[12px] leading-[18px] text-[#4fd69c]">
                   {item.activeActionLabel}
                 </div>
               {/if}
@@ -867,17 +864,17 @@
     type="button"
     data-testid="work-usage-footer"
     onclick={() => onOpenUsage?.()}
-    class="flex shrink-0 items-center gap-2.5 border-t border-white/[0.07] bg-bg-panel px-3.5 py-2.5 text-left transition-colors hover:bg-white/[0.03] cursor-pointer"
+    class="flex shrink-0 items-center gap-2.5 border-t border-[rgba(240,236,224,0.07)] bg-[#111110] px-[14px] py-2.5 text-left transition-colors hover:bg-[rgba(240,236,224,0.035)] cursor-pointer"
   >
     {#if usageSummary.context}
       <span
         data-testid="work-context-percent"
         data-context-band={usageSummary.context.band}
-        class="shrink-0 text-[12px] font-medium tabular-nums text-[#ecebe6]"
+        class="shrink-0 text-[12px] leading-[18px] font-medium tabular-nums text-[#ecebe6]"
       >
         {usageSummary.context.percentLabel}
       </span>
-      <div class="h-[3px] min-w-0 flex-1 overflow-hidden rounded-full bg-white/[0.1]">
+      <div class="h-[3px] min-w-0 flex-1 overflow-hidden rounded-full bg-[rgba(240,236,224,0.1)]">
         <div
           data-testid="work-context-bar"
           data-context-band={usageSummary.context.band}
@@ -886,33 +883,179 @@
         ></div>
       </div>
     {:else}
-      <span data-testid="work-context-unknown" class="shrink-0 text-[12px] text-[#767670]">
+      <span data-testid="work-context-unknown" class="shrink-0 text-[12px] leading-[18px] text-[#aaa9a2]">
         —
       </span>
-      <div class="h-[3px] min-w-0 flex-1 overflow-hidden rounded-full bg-white/[0.08]"></div>
+      <div class="h-[3px] min-w-0 flex-1 overflow-hidden rounded-full bg-[rgba(240,236,224,0.08)]"></div>
     {/if}
 
     {#if footerCostLabel}
       <span
         data-testid="work-footer-cost"
-        class="shrink-0 text-[12px] font-medium tabular-nums text-[#ecebe6]"
+        class="shrink-0 text-[12px] leading-[18px] font-medium tabular-nums text-[#ecebe6]"
       >
         {footerCostLabel}
       </span>
     {/if}
 
-    <ChevronRight class="h-3.5 w-3.5 shrink-0 text-[#767670]" />
+    <ChevronRight class="h-3.5 w-3.5 shrink-0 text-[#aaa9a2]" />
   </button>
 </div>
 
 <style>
+  .zavod-rl-upper {
+    padding: 0 14px 20px;
+    overflow-anchor: none;
+  }
+
+  .zavod-rl-sec {
+    background: #1c1c1a;
+    border: 0;
+    border-radius: 11px;
+    padding: 12px 9px;
+    margin: 0 0 12px;
+  }
+
+  .zavod-rl-sec-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    min-height: 24px;
+    margin: 0 0 9px;
+  }
+
+  .zavod-rl-sec-title {
+    font-family: var(--font-sans);
+    font-size: 13px;
+    line-height: 19.5px;
+    font-weight: 600;
+    color: #d8d7d1;
+  }
+
+  .zavod-sub-k {
+    font-size: 12px;
+    line-height: 18px;
+    color: #aaa9a2;
+    overflow-wrap: anywhere;
+  }
+
+  .zavod-plain-k {
+    border: 0;
+    background: transparent;
+    cursor: pointer;
+    text-align: left;
+    transition: background-color 120ms ease, color 120ms ease;
+  }
+
+  .zavod-plain-k:hover {
+    color: #ffffff;
+    background: #ffffff09;
+  }
+
+  .zavod-rail button:focus-visible {
+    outline: 2px solid #4fd69c;
+    outline-offset: -2px;
+  }
+
+  .zavod-rl-segs {
+    position: relative;
+    display: flex;
+    align-items: center;
+    gap: 3px;
+    margin: 0 0 10px;
+  }
+
+  .zavod-rl-seg {
+    position: relative;
+    height: 3px;
+    flex: 1;
+    border: 0;
+    padding: 0;
+    border-radius: 999px;
+    cursor: pointer;
+  }
+
+  .zavod-rl-seg::after {
+    content: "";
+    position: absolute;
+    inset: -7px 0;
+  }
+
   .zavod-work-plan-cancelled {
     background: repeating-linear-gradient(
-      -45deg,
-      transparent,
-      transparent 2px,
-      rgba(240, 236, 224, 0.35) 2px,
-      rgba(240, 236, 224, 0.35) 3.5px
+      115deg,
+      #aaa99f 0 2px,
+      transparent 2px 4px
     );
+  }
+
+  .zavod-project-k + .zavod-project-k {
+    border-top: 1px solid rgba(240, 236, 224, 0.13);
+    margin-top: 7px;
+    padding-top: 7px;
+  }
+
+  .zavod-path-k {
+    min-height: 27px;
+    font-size: 13px;
+    border-radius: 4px;
+  }
+
+  .zavod-branch-k {
+    margin-top: 4px;
+    margin-left: 7px;
+    border-left: 1px solid rgba(240, 236, 224, 0.13);
+    padding-left: 8px;
+  }
+
+  .zavod-branch-btn {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    min-height: 30px;
+    padding: 3px 4px;
+    border-radius: 4px;
+  }
+
+  .zavod-metrics-k {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+    font-size: 12px;
+    line-height: 18px;
+    color: #aaa9a2;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .zavod-plus-k {
+    color: #4fd69c;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .zavod-minus-k {
+    color: #e69a90;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .zavod-who-k {
+    display: block;
+    width: 100%;
+    padding: 6px 4px;
+    font-size: 13px;
+    border-radius: 4px;
+  }
+
+  .zavod-who-k + .zavod-who-k {
+    border-top: 1px solid rgba(240, 236, 224, 0.13);
+    border-top-left-radius: 0;
+    border-top-right-radius: 0;
+  }
+
+  @media (pointer: coarse) {
+    .zavod-rail button:not(.zavod-rl-seg) {
+      min-height: 44px;
+    }
   }
 </style>

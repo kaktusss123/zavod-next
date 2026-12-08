@@ -70,7 +70,7 @@
 <div
   data-testid="sidebar-filter-bar"
   onkeydown={handleKeydown}
-  class="shrink-0 border-b border-border-subtle px-2 py-2 {isPhone ? 'space-y-2' : 'space-y-1.5'}"
+  class="zavod-filter-bar shrink-0 {isPhone ? 'space-y-2' : 'space-y-1.5'}"
 >
   <div class="relative flex items-center">
     <Icon
@@ -85,7 +85,7 @@
       oninput={(e) => onQueryChange(e.currentTarget.value)}
       placeholder="Поиск задач..."
       aria-label="Filter sessions"
-      class="w-full rounded-md border border-border-default bg-bg-field text-text-primary placeholder:text-text-faint focus:border-accent focus:outline-none {isPhone
+      class="zavod-filter-input {isPhone
         ? 'min-h-[44px] py-2 pr-11 pl-8 text-sm'
         : 'min-h-[32px] py-1 pr-9 pl-7 text-xs [@media(pointer:coarse)]:min-h-[44px] [@media(pointer:coarse)]:pr-11'}"
     />
@@ -96,7 +96,7 @@
         data-testid="sidebar-filter-clear"
         aria-label="Очистить фильтр"
         onclick={onClear}
-        class="absolute top-1/2 right-0 inline-flex -translate-y-1/2 items-center justify-center rounded-md text-text-muted hover:bg-bg-hover hover:text-text-primary cursor-pointer {isPhone
+        class="zavod-filter-clear absolute top-1/2 right-0 inline-flex -translate-y-1/2 items-center justify-center rounded-md cursor-pointer {isPhone
           ? 'h-11 w-11 min-h-[44px] min-w-[44px]'
           : 'h-8 w-8 min-h-[32px] min-w-[32px] [@media(pointer:coarse)]:h-11 [@media(pointer:coarse)]:w-11'}"
       >
@@ -114,15 +114,84 @@
         type="button"
         onclick={() => onStatusChange(opt.value)}
         aria-pressed={statusFilter === opt.value}
-        class="truncate rounded text-center leading-none transition-colors cursor-pointer {isPhone
+        class="zavod-filter-pill truncate text-center leading-none cursor-pointer {isPhone
           ? 'min-h-[44px] px-2 py-2 text-xs'
-          : 'min-h-[26px] px-1.5 py-1 text-[11px] [@media(pointer:coarse)]:min-h-[44px]'} {statusFilter ===
-        opt.value
-          ? 'bg-bg-active text-text-primary font-medium'
-          : 'bg-bg-surface/60 text-text-muted hover:bg-bg-hover hover:text-text-secondary'}"
+          : 'min-h-[26px] px-1.5 py-1 text-[11px] [@media(pointer:coarse)]:min-h-[44px]'}"
       >
         {opt.label}
       </button>
     {/each}
   </div>
 </div>
+
+<style>
+  .zavod-filter-bar {
+    border-bottom: 1px solid var(--seam, rgba(240, 236, 224, 0.07));
+    background: var(--bench, #111110);
+    padding: 8px;
+  }
+
+  .zavod-filter-input {
+    width: 100%;
+    box-sizing: border-box;
+    border: 1px solid var(--seam-strong, rgba(240, 236, 224, 0.13));
+    border-radius: 8px;
+    background: var(--zavod-bg-field, #101010);
+    color: var(--chalk, #ecebe6);
+    font-family: var(--sans, system-ui, sans-serif);
+    transition: border-color 150ms cubic-bezier(0.23, 1, 0.32, 1);
+  }
+
+  .zavod-filter-input::placeholder {
+    color: var(--field-edge, #73716a);
+  }
+
+  .zavod-filter-input:focus {
+    border-color: var(--lamp-outcome, #94c7f2);
+    outline: none;
+  }
+
+  .zavod-filter-clear {
+    color: var(--chalk-3, #999992);
+    transition:
+      background-color 150ms cubic-bezier(0.23, 1, 0.32, 1),
+      color 150ms cubic-bezier(0.23, 1, 0.32, 1);
+  }
+
+  .zavod-filter-clear:hover {
+    background: rgba(255, 255, 255, 0.08);
+    color: var(--chalk, #ecebe6);
+  }
+
+  .zavod-filter-pill {
+    border: 0;
+    border-radius: 6px;
+    background: var(--plate, #181816);
+    color: #b1b5b6;
+    font-family: var(--sans, system-ui, sans-serif);
+    font-weight: 400;
+    transition:
+      background-color 150ms cubic-bezier(0.23, 1, 0.32, 1),
+      color 150ms cubic-bezier(0.23, 1, 0.32, 1);
+  }
+
+  .zavod-filter-pill:hover {
+    background: rgba(240, 236, 224, 0.06);
+    color: var(--chalk, #ecebe6);
+  }
+
+  .zavod-filter-pill[aria-pressed="true"] {
+    background: rgba(240, 236, 224, 0.09);
+    color: var(--chalk, #ecebe6);
+    font-weight: 500;
+    box-shadow: inset 0 0 0 1px var(--zavod-border-strong, rgba(240, 236, 224, 0.17));
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .zavod-filter-input,
+    .zavod-filter-clear,
+    .zavod-filter-pill {
+      transition: none;
+    }
+  }
+</style>

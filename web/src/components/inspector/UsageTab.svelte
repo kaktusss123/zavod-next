@@ -34,39 +34,39 @@
   function usageBarColor(band: ContextBand): string {
     switch (band) {
       case "normal":
-        return "bg-status-online";
+        return "bg-[#4fd69c]";
       case "warning":
-        return "bg-[#ffc658]";
+        return "bg-[#e3a33b]";
       case "danger":
-        return "bg-[#ff766e]";
+        return "bg-[#e69a90]";
     }
   }
 </script>
 
 <div
   data-testid="usage-tab"
-  class="flex h-full flex-col overflow-y-auto overflow-x-hidden p-3 space-y-3 text-xs"
+  class="zavod-rl-upper flex h-full flex-col overflow-y-auto overflow-x-hidden text-[12px]"
 >
   <!-- Context window occupancy (single consistent used/limit measurement) -->
   <section
     data-testid="usage-context-section"
-    class="rounded-md border border-border-subtle bg-bg-surface p-2.5 space-y-2"
+    class="zavod-rl-sec"
   >
-    <div class="flex items-center justify-between gap-2">
-      <span class="inline-flex items-center gap-1.5 text-[11px] font-medium uppercase tracking-wider text-text-muted">
-        <Gauge class="h-3.5 w-3.5" />
+    <div class="zavod-rl-sec-head">
+      <span class="zavod-rl-sec-title inline-flex items-center gap-1.5">
+        <Gauge class="h-3.5 w-3.5 text-[#aaa9a2]" />
         Контекст
       </span>
       {#if usage.context}
         <span
           data-testid="usage-context-percent"
           data-context-band={usage.context.band}
-          class="font-mono text-xs font-medium tabular-nums text-text-primary"
+          class="font-mono text-[12px] leading-[18px] font-medium tabular-nums text-[#ecebe6]"
         >
           {usage.context.percentLabel}
         </span>
       {:else}
-        <span data-testid="usage-context-unknown" class="text-[11px] text-text-muted">
+        <span data-testid="usage-context-unknown" class="zavod-sub-k">
           неизвестно
         </span>
       {/if}
@@ -74,7 +74,7 @@
 
     {#if usage.context}
       <div
-        class="h-2 w-full overflow-hidden rounded-full bg-border-subtle/70"
+        class="mb-2 h-[4px] w-full overflow-hidden rounded-full bg-[rgba(240,236,224,0.1)]"
         role="progressbar"
         aria-label="Занятость контекста"
         aria-valuenow={Math.round(usage.context.barPercent)}
@@ -89,8 +89,8 @@
         ></div>
       </div>
 
-      <div class="flex flex-wrap items-center justify-between gap-1 text-[11px] text-text-secondary">
-        <span class="font-mono tabular-nums">
+      <div class="flex flex-wrap items-center justify-between gap-1.5">
+        <span class="zavod-sub-k font-mono tabular-nums">
           {usage.context.used.toLocaleString()} / {usage.context.limit.toLocaleString()} токенов
         </span>
         {#if usage.context.isStale}
@@ -98,7 +98,7 @@
         {/if}
       </div>
     {:else}
-      <p class="text-[11px] text-text-muted">
+      <p class="zavod-sub-k">
         Нет актуальной пары занятости и лимита контекста для текущего потока.
       </p>
     {/if}
@@ -113,11 +113,11 @@
     })}
     <section
       data-testid="usage-root-section"
-      class="rounded-md border border-border-subtle bg-bg-surface p-2.5 space-y-2"
+      class="zavod-rl-sec"
     >
-      <div class="flex flex-wrap items-center justify-between gap-1.5">
-        <span class="inline-flex items-center gap-1.5 text-[11px] font-medium uppercase tracking-wider text-text-muted">
-          <Coins class="h-3.5 w-3.5" />
+      <div class="zavod-rl-sec-head flex-wrap">
+        <span class="zavod-rl-sec-title inline-flex items-center gap-1.5">
+          <Coins class="h-3.5 w-3.5 text-[#aaa9a2]" />
           Расход сессии
         </span>
         <span data-testid="usage-scope-badge">
@@ -127,48 +127,48 @@
         </span>
       </div>
 
-      <dl class="grid grid-cols-2 gap-x-3 gap-y-1.5 text-[11px]">
-        <dt class="text-text-muted">Новые входные</dt>
-        <dd data-testid="usage-input-tokens" class="text-right font-mono tabular-nums text-text-primary">
+      <dl class="zavod-facts-dl">
+        <dt>Новые входные</dt>
+        <dd data-testid="usage-input-tokens">
           {formatTokenCount(root.inputTokens)}
         </dd>
 
-        <dt class="text-text-muted">Кэш (чтение)</dt>
-        <dd data-testid="usage-cache-read" class="text-right font-mono tabular-nums text-text-primary">
+        <dt>Кэш (чтение)</dt>
+        <dd data-testid="usage-cache-read">
           {formatTokenCount(root.cacheReadTokens)}
         </dd>
 
         {#if root.cacheWriteTokens !== null}
-          <dt class="text-text-muted">Кэш (запись)</dt>
-          <dd data-testid="usage-cache-write" class="text-right font-mono tabular-nums text-text-primary">
+          <dt>Кэш (запись)</dt>
+          <dd data-testid="usage-cache-write">
             {formatTokenCount(root.cacheWriteTokens)}
           </dd>
         {/if}
 
-        <dt class="text-text-muted">Выходные</dt>
-        <dd data-testid="usage-output-tokens" class="text-right font-mono tabular-nums text-text-primary">
+        <dt>Выходные</dt>
+        <dd data-testid="usage-output-tokens">
           {formatTokenCount(root.outputTokens)}
         </dd>
 
         {#if root.totalTokens !== null}
-          <dt class="text-text-muted">Всего токенов</dt>
-          <dd data-testid="usage-total-tokens" class="text-right font-mono tabular-nums text-text-primary">
+          <dt>Всего токенов</dt>
+          <dd data-testid="usage-total-tokens">
             {formatTokenCount(root.totalTokens)}
           </dd>
         {/if}
 
-        <dt class="text-text-muted">Стоимость</dt>
-        <dd data-testid="usage-cost" class="text-right font-mono tabular-nums text-text-primary">
+        <dt>Стоимость</dt>
+        <dd data-testid="usage-cost">
           {#if rootCost}
             {rootCost}
           {:else}
-            <span class="text-text-muted">неизвестно</span>
+            <span class="text-[#aaa9a2]">неизвестно</span>
           {/if}
         </dd>
       </dl>
 
       {#if root.isPartial}
-        <div class="flex items-start gap-1.5 rounded border border-status-warning/30 bg-status-warning-soft px-2 py-1.5 text-[11px] text-status-warning">
+        <div class="mt-2.5 flex items-start gap-1.5 rounded-[6px] border border-status-warning/30 bg-status-warning-soft px-2 py-1.5 text-[11px] text-status-warning">
           <AlertTriangle class="mt-0.5 h-3 w-3 shrink-0" />
           <span>
             Учтено ходов: {root.turnCountWithUsage} из {root.totalTurnCount}. Отсутствующие поля не подменяются нулями.
@@ -179,7 +179,7 @@
   {:else if !usage.hasAnyData}
     <div
       data-testid="usage-empty-state"
-      class="rounded-md border border-dashed border-border-default px-3 py-6 text-center text-xs text-text-muted"
+      class="zavod-rl-sec py-5 text-center text-[12px] leading-[18px] text-[#aaa9a2]"
     >
       Исполнитель пока не передал подтверждённые данные о расходе и контексте.
     </div>
@@ -187,56 +187,135 @@
 
   <!-- Child streams breakdown (never re-added into session-scoped parent) -->
   {#if usage.children.length > 0}
-    <section data-testid="usage-children-section" class="space-y-2">
-      <div class="flex items-center justify-between gap-2">
-        <span class="text-[11px] font-medium uppercase tracking-wider text-text-muted">
+    <section data-testid="usage-children-section" class="zavod-rl-sec">
+      <div class="zavod-rl-sec-head flex-wrap">
+        <span class="zavod-rl-sec-title">
           Дочерние потоки
         </span>
         {#if usage.rootIncludesSessionScope}
           <span
             data-testid="usage-children-not-summed-note"
-            class="text-[10px] text-text-muted"
+            class="text-[11px] leading-[16px] text-[#aaa9a2]"
           >
             показаны отдельно, не суммируются повторно
           </span>
         {/if}
       </div>
 
-      {#each usage.children as child (child.streamId)}
-        {@const childCost = formatCostUsd(child.costUsd, {
-          estimated: child.costEstimated,
-          partial: child.costPartial,
-        })}
-        <div
-          data-testid="usage-child-row"
-          data-stream-id={child.streamId}
-          class="rounded-md border border-border-subtle bg-bg-surface p-2 space-y-1"
-        >
-          <div class="flex items-center justify-between gap-2">
-            <span class="min-w-0 truncate font-medium text-text-primary">
-              {child.title}
-              <span class="font-mono text-[10px] text-text-muted">
-                ({formatShortStreamId(child.streamId)})
+      <div>
+        {#each usage.children as child (child.streamId)}
+          {@const childCost = formatCostUsd(child.costUsd, {
+            estimated: child.costEstimated,
+            partial: child.costPartial,
+          })}
+          <div
+            data-testid="usage-child-row"
+            data-stream-id={child.streamId}
+            class="zavod-child-row"
+          >
+            <div class="flex items-center justify-between gap-2">
+              <span class="min-w-0 truncate text-[13px] font-[550] text-[#ecebe6]">
+                {child.title}
+                <span class="font-mono text-[11px] font-normal text-[#aaa9a2]">
+                  ({formatShortStreamId(child.streamId)})
+                </span>
               </span>
-            </span>
-            {#if childCost}
-              <span class="shrink-0 font-mono text-[11px] text-text-secondary">
-                {childCost}
-              </span>
-            {/if}
+              {#if childCost}
+                <span class="shrink-0 font-mono text-[12px] tabular-nums text-[#ecebe6]">
+                  {childCost}
+                </span>
+              {/if}
+            </div>
+            <div class="zavod-metrics-k mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 font-mono">
+              <span>in {formatTokenCount(child.inputTokens)}</span>
+              <span>out {formatTokenCount(child.outputTokens)}</span>
+              {#if child.cacheReadTokens !== null}
+                <span>cache {formatTokenCount(child.cacheReadTokens)}</span>
+              {/if}
+              {#if child.isPartial}
+                <span class="text-[#e3a33b]">· {child.scopeLabel}</span>
+              {/if}
+            </div>
           </div>
-          <div class="flex flex-wrap items-center gap-x-2 gap-y-0.5 font-mono text-[10px] text-text-muted">
-            <span>in {formatTokenCount(child.inputTokens)}</span>
-            <span>out {formatTokenCount(child.outputTokens)}</span>
-            {#if child.cacheReadTokens !== null}
-              <span>cache {formatTokenCount(child.cacheReadTokens)}</span>
-            {/if}
-            {#if child.isPartial}
-              <span class="text-status-warning">· {child.scopeLabel}</span>
-            {/if}
-          </div>
-        </div>
-      {/each}
+        {/each}
+      </div>
     </section>
   {/if}
 </div>
+
+<style>
+  .zavod-rl-upper {
+    padding: 0 14px 20px;
+    overflow-anchor: none;
+  }
+
+  .zavod-rl-sec {
+    background: #1c1c1a;
+    border: 0;
+    border-radius: 11px;
+    padding: 12px 9px;
+    margin: 0 0 12px;
+  }
+
+  .zavod-rl-sec-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    min-height: 24px;
+    margin: 0 0 9px;
+  }
+
+  .zavod-rl-sec-title {
+    font-family: var(--font-sans);
+    font-size: 13px;
+    line-height: 19.5px;
+    font-weight: 600;
+    color: #d8d7d1;
+  }
+
+  .zavod-sub-k {
+    font-size: 12px;
+    line-height: 18px;
+    color: #aaa9a2;
+    overflow-wrap: anywhere;
+  }
+
+  .zavod-facts-dl {
+    display: grid;
+    grid-template-columns: 1fr auto;
+    gap: 4px 10px;
+    margin: 0;
+  }
+
+  .zavod-facts-dl dt {
+    font-size: 12px;
+    line-height: 18px;
+    color: #aaa9a2;
+  }
+
+  .zavod-facts-dl dd {
+    margin: 0;
+    text-align: right;
+    font-family: var(--font-mono);
+    font-size: 12px;
+    line-height: 18px;
+    color: #ecebe6;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .zavod-child-row {
+    padding: 6px 0;
+  }
+
+  .zavod-child-row + .zavod-child-row {
+    border-top: 1px solid rgba(240, 236, 224, 0.13);
+  }
+
+  .zavod-metrics-k {
+    font-size: 11.5px;
+    line-height: 17px;
+    color: #aaa9a2;
+    font-variant-numeric: tabular-nums;
+  }
+</style>

@@ -385,6 +385,7 @@
     {wsConnected}
     {isPhone}
     {archive}
+    gapClass="flex flex-col gap-[4px]"
     onSelect={onSelectSession}
     onArchive={handleArchiveItem}
     onRestore={handleRestoreItem}
@@ -395,7 +396,7 @@
   bind:this={sidebarEl}
   id="zavod-sidebar"
   aria-label="Sessions sidebar"
-  class="relative flex h-full w-full flex-col bg-bg-panel text-text-primary"
+  class="zavod-sidebar relative flex h-full w-full flex-col"
 >
   <!-- 50px header matching desktop reference: collapse + brand on left, search + new on right -->
   <div
@@ -519,7 +520,7 @@
           archive.mainScrollTop = mainScrollEl.scrollTop;
         }
       }}
-      class="zavod-sidebar-main-list min-h-0 flex-1 overflow-y-auto overflow-x-hidden overscroll-contain px-2 pt-[6px] pb-2"
+      class="zavod-sidebar-main-list min-h-0 flex-1 overflow-y-auto overflow-x-hidden overscroll-contain"
     >
       {#if shell.error}
         <div class="mb-2 rounded-md border border-status-danger/30 bg-status-danger-soft px-2.5 py-2 text-[11px] text-status-danger">
@@ -543,8 +544,8 @@
           {@render cardList(filteredActiveSessions)}
 
           {#if filteredArchivedSessions.length > 0}
-            <div class="mt-3 border-t border-border-subtle pt-2">
-              <div class="px-1.5 pb-1 text-[10px] font-medium tracking-wide text-text-muted uppercase">
+            <div class="zavod-sidebar-archived-group">
+              <div class="zavod-sidebar-archived-label">
                 В архиве ({filteredArchivedSessions.length})
               </div>
               {@render cardList(filteredArchivedSessions)}
@@ -615,11 +616,12 @@
   {/if}
   </div>
 
-  <!-- Clean single Settings footer matching draft.png & history.png -->
+  <!-- Calm single Settings footer -->
   {#if onOpenSettings}
     <div
       data-testid="sidebar-nodes-footer"
-      class="zavod-sidebar-footer shrink-0 border-t border-border-subtle px-2 py-1.5"
+      data-phone={isPhone ? "true" : "false"}
+      class="zavod-sidebar-footer shrink-0"
     >
       <button
         bind:this={settingsButtonEl}
@@ -627,9 +629,7 @@
         onclick={(e) => onOpenSettings(e.currentTarget)}
         aria-label="Настройки"
         data-testid="sidebar-settings-btn"
-        class="flex w-full items-center gap-2 rounded-md px-1.5 text-left text-[13px] leading-[20px] text-text-secondary transition-colors hover:bg-bg-hover hover:text-text-primary cursor-pointer {isPhone
-          ? 'min-h-[44px] py-2'
-          : 'h-8 py-1'}"
+        class="zavod-sidebar-settings-btn {isPhone ? 'min-h-[44px]' : ''}"
       >
         <Icon name="settings" size={14} class="shrink-0 text-text-muted" />
         <span class="truncate">Настройки</span>
@@ -639,9 +639,94 @@
 </aside>
 
 <style>
+  .zavod-sidebar {
+    background: var(--bench, #111110);
+    color: var(--chalk, #ecebe6);
+    border-right: 1px solid var(--seam, rgba(240, 236, 224, 0.07));
+    font-family: var(--sans, system-ui, sans-serif);
+  }
+
+  :global(.drawer) .zavod-sidebar {
+    border-right: 0;
+  }
+
+  .zavod-sidebar-main-list {
+    padding: 6px 8px;
+    overflow-anchor: none;
+  }
+
+  .zavod-sidebar-archived-group {
+    margin-top: 13px;
+    border-top: 1px solid #383938;
+    padding-top: 8px;
+  }
+
+  .zavod-sidebar-archived-label {
+    padding: 0 6px 5px;
+    font-size: 11px;
+    font-weight: 500;
+    letter-spacing: 0.03em;
+    color: var(--chalk-3, #999992);
+    text-transform: uppercase;
+  }
+
+  .zavod-sidebar-footer {
+    display: flex;
+    align-items: center;
+    height: 39px;
+    min-height: 39px;
+    border-top: 1px solid var(--seam, rgba(240, 236, 224, 0.07));
+    padding: 0 8px;
+    color: var(--chalk, #ecebe6);
+    font-size: 13px;
+    line-height: 18.2px;
+  }
+
+  .zavod-sidebar-footer[data-phone="true"] {
+    height: auto;
+    min-height: 45px;
+  }
+
+  .zavod-sidebar-settings-btn {
+    display: flex;
+    width: 100%;
+    height: 30px;
+    align-items: center;
+    gap: 8px;
+    border: 0;
+    border-radius: 6px;
+    background: transparent;
+    padding: 0 6px;
+    text-align: left;
+    font-family: inherit;
+    font-size: 13px;
+    line-height: 18.2px;
+    color: var(--chalk-2, #bdbeb8);
+    cursor: pointer;
+    transition:
+      background-color 150ms cubic-bezier(0.23, 1, 0.32, 1),
+      color 150ms cubic-bezier(0.23, 1, 0.32, 1);
+  }
+
+  .zavod-sidebar-footer[data-phone="true"] .zavod-sidebar-settings-btn {
+    height: auto;
+    padding: 8px 6px;
+  }
+
+  .zavod-sidebar-settings-btn:hover {
+    background: var(--zavod-bg-hover, rgba(240, 236, 224, 0.035));
+    color: var(--chalk, #ecebe6);
+  }
+
   button.zavod-sidebar-collapse-btn:focus-visible {
     outline: 2px solid var(--zavod-focus-ring);
     outline-offset: -2px;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .zavod-sidebar-settings-btn {
+      transition: none;
+    }
   }
 
   @media (max-height: 500px) {
@@ -658,8 +743,8 @@
       padding-bottom: 4px;
     }
     .zavod-sidebar-footer {
-      padding-top: 0px;
-      padding-bottom: 0px;
+      height: 36px;
+      min-height: 36px;
     }
   }
 </style>

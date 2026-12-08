@@ -395,17 +395,17 @@
       {#if deferred}
         <div
           data-testid="question-deferred-bar"
-          class="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-focus-ring/40 bg-bg-surface px-3 py-1.5 text-xs"
+          class="mb-[7px] flex flex-wrap items-center justify-between gap-2 rounded-[15px] border border-[#625034] bg-[#1b1a16] px-[15px] py-[9px] text-[13px]"
         >
           <div class="flex min-w-0 flex-1 items-center gap-2">
-            <Icon name="circle-help" size={14} class="shrink-0 text-focus-ring" />
-            <span class="font-medium text-text-primary">
+            <Icon name="circle-help" size={14} class="shrink-0 text-[#e4bf82]" />
+            <span class="font-medium text-[#e4bf82]">
               {readyQuestions.length > 1
                 ? `Отложенные вопросы (${readyQuestions.length})`
                 : "Отложенный вопрос"}
             </span>
             {#if activeDialog}
-              <span class="min-w-0 truncate text-text-secondary max-[360px]:hidden">
+              <span class="min-w-0 truncate text-[#c6c4ba] max-[360px]:hidden">
                 {extractDialogPrompt(activeDialog)}
               </span>
             {/if}
@@ -414,7 +414,7 @@
             variant="secondary"
             size="xs"
             data-testid="question-restore-btn"
-            class="shrink-0 {touchBtnClass}"
+            class="shrink-0 !border-[#413f37] !bg-[#24231f] !text-[#e5e4de] hover:!bg-[#37352e] hover:!text-white {touchBtnClass}"
             onclick={() => dialogStore.setDeferred(nodeId, sessionId, false)}
           >
             Вернуться к вопросу
@@ -439,18 +439,16 @@
           aria-label="Вопрос исполнителя"
           data-testid="question-dock"
           data-dialog-id={activeDialog.requestId}
-          class="rounded-[16px] border border-focus-ring/45 bg-bg-surface shadow-sm focus:outline-none focus-visible:outline-2 focus-visible:outline-focus-ring focus-visible:outline-offset-1"
+          class="zavod-request-card mb-[7px] rounded-[15px] border border-[#625034] bg-[#1b1a16] px-[15px] py-[12px] text-[#e5e4de] transition-colors focus-within:border-[#b38e50] focus:outline-none focus-visible:outline-2 focus-visible:outline-[#eabd78] focus-visible:outline-offset-1"
         >
           <div
-            class="flex flex-wrap items-center justify-between gap-x-2 gap-y-1 border-b border-border-subtle/80 px-3 {isPhone
-              ? 'py-0.5'
-              : 'py-1.5'}"
+            class="flex flex-wrap items-center justify-between gap-x-2 gap-y-1 pb-2 text-[13px] text-[#e4bf82]"
           >
             <div class="flex min-w-0 items-center gap-1.5">
               {#if readyQuestions.length > 1}
                 <span
                   data-testid="question-series-counter"
-                  class="inline-flex shrink-0 items-center whitespace-nowrap rounded-md bg-status-waiting-soft px-2 py-0.5 text-[11px] font-medium tabular-nums text-focus-ring"
+                  class="inline-flex shrink-0 items-center whitespace-nowrap rounded-[7px] border border-[#625034] bg-[#24231f] px-2 py-0.5 text-[12px] font-medium tabular-nums text-[#e4bf82]"
                 >
                   <span class="mr-1 max-[360px]:hidden">Вопрос</span>
                   {activeIndex + 1} из {readyQuestions.length}
@@ -460,7 +458,7 @@
                     type="button"
                     aria-label="Предыдущий вопрос"
                     onclick={() => stepQuestion(-1)}
-                    class="inline-flex shrink-0 items-center justify-center rounded p-1 text-text-secondary hover:bg-bg-hover hover:text-text-primary focus-visible:outline-2 focus-visible:outline-focus-ring cursor-pointer {arrowBtnClass}"
+                    class="inline-flex shrink-0 items-center justify-center rounded-[7px] p-1 text-[#c6c4ba] hover:bg-[#35332c] hover:text-white focus-visible:outline-2 focus-visible:outline-[#eabd78] cursor-pointer {arrowBtnClass}"
                   >
                     <Icon name="chevron-left" size={14} />
                   </button>
@@ -468,13 +466,13 @@
                     type="button"
                     aria-label="Следующий вопрос"
                     onclick={() => stepQuestion(1)}
-                    class="inline-flex shrink-0 items-center justify-center rounded p-1 text-text-secondary hover:bg-bg-hover hover:text-text-primary focus-visible:outline-2 focus-visible:outline-focus-ring cursor-pointer {arrowBtnClass}"
+                    class="inline-flex shrink-0 items-center justify-center rounded-[7px] p-1 text-[#c6c4ba] hover:bg-[#35332c] hover:text-white focus-visible:outline-2 focus-visible:outline-[#eabd78] cursor-pointer {arrowBtnClass}"
                   >
                     <Icon name="chevron-right" size={14} />
                   </button>
                 </div>
               {:else}
-                <span class="text-[12px] font-medium text-focus-ring">Вопрос</span>
+                <span class="text-[13px] font-medium text-[#e4bf82]">Вопрос</span>
               {/if}
             </div>
 
@@ -485,7 +483,7 @@
                   data-testid="question-notices-jump-btn"
                   aria-label={`Перейти к уведомлениям (${noticeCount})`}
                   onclick={onJumpToNotices}
-                  class="inline-flex shrink-0 items-center gap-1 rounded-lg border border-status-uncertain/45 bg-status-uncertain-soft px-2 py-0.5 text-[11px] font-medium text-status-uncertain transition-opacity hover:opacity-90 focus-visible:outline-2 focus-visible:outline-focus-ring cursor-pointer {touchBtnClass}"
+                  class="inline-flex shrink-0 items-center gap-1 rounded-[7px] border border-status-uncertain/45 bg-status-uncertain-soft px-2 py-0.5 text-[12px] font-medium text-status-uncertain transition-opacity hover:opacity-90 focus-visible:outline-2 focus-visible:outline-[#eabd78] cursor-pointer {touchBtnClass}"
                 >
                   <Icon name="triangle-alert" size={12} class="shrink-0" />
                   <span>Уведомления</span>
@@ -501,7 +499,7 @@
                     ? "Вернуться к форме ответа"
                     : "Переключиться на ответ в JSON"}
                   onclick={() => toggleJsonMode(activeDialog, spec.secretBlocked)}
-                  class="shrink-0 rounded-lg border border-border-subtle px-2 py-0.5 font-mono text-[11px] text-text-secondary transition-colors hover:bg-bg-hover hover:text-text-primary focus-visible:outline-2 focus-visible:outline-focus-ring cursor-pointer {touchBtnClass}"
+                  class="shrink-0 rounded-[7px] border border-[#413f37] bg-[#24231f] px-2 py-0.5 font-mono text-[12px] text-[#c6c4ba] transition-colors hover:bg-[#37352e] hover:text-white focus-visible:outline-2 focus-visible:outline-[#eabd78] cursor-pointer {touchBtnClass}"
                 >
                   {activeIsJsonMode ? "Форма" : "JSON"}
                 </button>
@@ -510,14 +508,14 @@
                 type="button"
                 data-testid="question-defer-btn"
                 onclick={() => dialogStore.setDeferred(nodeId, sessionId, true)}
-                class="shrink-0 rounded-lg px-2.5 py-1 text-xs font-medium text-text-secondary transition-colors hover:bg-bg-hover hover:text-text-primary focus-visible:outline-2 focus-visible:outline-focus-ring cursor-pointer {touchBtnClass}"
+                class="shrink-0 rounded-[7px] px-2.5 py-1 text-[13px] font-normal text-[#cccccc] transition-colors hover:bg-[#35332c] hover:text-white focus-visible:outline-2 focus-visible:outline-[#eabd78] cursor-pointer {touchBtnClass}"
               >
                 Позже
               </button>
             </div>
           </div>
 
-          <div data-testid="question-dock-body" class="px-3 {isPhone ? 'py-1.5' : 'py-2'}">
+          <div data-testid="question-dock-body">
             {#if spec.secretBlocked}
               <div
                 role="alert"
@@ -578,7 +576,7 @@
                       setFormError(activeDialog.requestId, null);
                     }}
                     disabled={!canWrite}
-                    class="w-full rounded-lg border border-border-default bg-bg-code p-2 font-mono text-xs text-text-primary focus:border-focus-ring focus:outline-none focus-visible:outline-2 focus-visible:outline-focus-ring"
+                    class="w-full rounded-[8px] border border-[#716752] bg-[#181817] p-[7px] font-mono text-xs text-[#ecebe6] focus:border-[#e3bd7b] focus:outline-none focus-visible:outline-2 focus-visible:outline-[#eabd78]"
                   ></textarea>
                 </div>
               {/key}
@@ -631,7 +629,7 @@
                     variant="secondary"
                     size="sm"
                     data-testid="question-submit-btn"
-                    class={touchBtnClass}
+                    class="!border-[#ece9dc] !bg-[#ece9dc] !text-[#181816] hover:!bg-[#f7f4e9] {touchBtnClass}"
                     disabled={!canWrite}
                     onclick={(e) =>
                       activeIsJsonMode
@@ -648,16 +646,16 @@
               {#key activeKey}
                 <details
                   data-testid="question-payload-details"
-                  class="{isPhone ? 'mt-1.5' : 'mt-2 pt-1'} border-t border-border-subtle/70"
+                  class="{isPhone ? 'mt-1.5' : 'mt-2 pt-1.5'} border-t border-[#413f37]/70"
                 >
                   <summary
-                    class="cursor-pointer select-none rounded text-[11px] text-text-secondary hover:text-text-primary focus-visible:outline-2 focus-visible:outline-focus-ring {payloadSummaryClass}"
+                    class="cursor-pointer select-none rounded text-[12px] text-[#c6c4ba] hover:text-[#ecebe6] focus-visible:outline-2 focus-visible:outline-[#eabd78] {payloadSummaryClass}"
                   >
                     Исходные данные запроса (JSON)
                   </summary>
                   <pre
                     data-testid="question-payload-json"
-                    class="mt-1 max-h-36 overflow-auto rounded-lg border border-border-subtle bg-bg-code p-2 font-mono text-[10px] leading-relaxed text-text-secondary"
+                    class="mt-1.5 max-h-36 overflow-auto rounded-[8px] border border-[rgba(240,236,224,0.07)] bg-[#10100f] p-[9px] font-mono text-[11px] leading-relaxed text-[#c6c4ba]"
                   >{formatJsonSafe(activeDialog.payloadJson)}</pre>
                 </details>
               {/key}
