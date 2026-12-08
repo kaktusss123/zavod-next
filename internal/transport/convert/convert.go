@@ -286,39 +286,41 @@ func DialogToAPI(d domain.Dialog) api.Dialog {
 	}
 	if strings.EqualFold(strings.TrimSpace(d.Kind), "confirm") {
 		schema, _, _ := domain.DecodeJSONObjectWithNumbers(d.SchemaJSON)
+		payload, _, _ := domain.DecodeJSONObjectWithNumbers(d.PayloadJSON)
 		wire.SchemaJson = schema
+		wire.PayloadJson = payload
+		wire.PayloadExactJson = exactNumericJSON(payload)
 		if domain.HasPermissionSchemaExtension(schema) {
-			projectExactPermission(d, &wire)
-			return wire
+			wire.SchemaExactJson = exactNumericJSON(schema)
+			if payload != nil {
+				wire.PermissionDecisionExactJson = domain.ExtractPermissionDecisionExactJSON(schema, payload)
+			}
+			answer, _, _ := domain.DecodeJSONObjectWithNumbers(d.AnswerJSON)
+			wire.AnswerJson = answer
+			wire.AnswerExactJson = exactNumericJSON(answer)
+		} else {
+			wire.AnswerJson = decodeJSONMap(d.AnswerJSON, false)
 		}
+		if wire.PayloadJson == nil {
+			wire.PayloadJson = map[string]any{}
+		}
+		return wire
 	}
-	if wire.SchemaJson == nil {
-		wire.SchemaJson = decodeJSONMap(d.SchemaJSON, true)
-	}
+	wire.SchemaJson = decodeJSONMap(d.SchemaJSON, true)
 	wire.PayloadJson = decodeJSONMap(d.PayloadJSON, true)
 	wire.AnswerJson = decodeJSONMap(d.AnswerJSON, false)
 	return wire
 }
 
-func projectExactPermission(d domain.Dialog, wire *api.Dialog) {
-	payload, _, err := domain.DecodeJSONObjectWithNumbers(d.PayloadJSON)
-	wire.PayloadJson = payload
-	if wire.PayloadJson == nil {
-		wire.PayloadJson = map[string]any{}
+func exactNumericJSON(value map[string]any) *string {
+	if !domain.ContainsJSONNumber(value) {
+		return nil
 	}
-	if err == nil {
-		wire.PermissionDecisionExactJson = domain.ExtractPermissionDecisionExactJSON(wire.SchemaJson, payload)
-	}
-	answer, _, err := domain.DecodeJSONObjectWithNumbers(d.AnswerJSON)
+	encoded, err := domain.MarshalCanonicalJSON(value)
 	if err != nil {
-		return
+		return nil
 	}
-	wire.AnswerJson = answer
-	if domain.ContainsJSONNumber(answer) {
-		if encoded, err := domain.MarshalCanonicalJSON(answer); err == nil {
-			wire.AnswerExactJson = &encoded
-		}
-	}
+	return &encoded
 }
 
 func ProjectRefToAPI(p domain.ProjectRef) api.ProjectRef {

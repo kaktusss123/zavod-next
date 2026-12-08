@@ -1119,12 +1119,18 @@ type Dialog struct {
 	AnswerJson      map[string]any `json:"answerJson,omitempty"`
 	CreatedAt       time.Time      `json:"createdAt"`
 	Kind            string         `json:"kind"`
-	PayloadJson     map[string]any `json:"payloadJson"`
+
+	// PayloadExactJson Exact JSON for a permission payload containing numeric tokens.
+	PayloadExactJson *string        `json:"payloadExactJson,omitempty"`
+	PayloadJson      map[string]any `json:"payloadJson"`
 
 	// PermissionDecisionExactJson Optional exact-JSON sidecar emitted for specialized `PermissionSchema` dialogs. Maps a 0-based `properties.decision.anyOf` branch index (decimal string) to the exact canonical JSON of its `const` decision value, only for branches containing a JSON number at any depth that uniquely match both schema `const` and `payloadJson.availableDecisions` (when present) by exact numeric token.
 	PermissionDecisionExactJson map[string]string `json:"permissionDecisionExactJson,omitempty"`
 	RequestId                   string            `json:"requestId"`
 	ResolvedAt                  *time.Time        `json:"resolvedAt,omitempty"`
+
+	// SchemaExactJson Exact JSON for a verified permission schema containing numeric tokens.
+	SchemaExactJson *string `json:"schemaExactJson,omitempty"`
 
 	// SchemaJson JSON Schema describing the expected answer payload. For verified `confirm` permission dialogs, drivers may emit the specialized `PermissionSchema` shape (an answer JSON Schema with root `x-zavod-permission` metadata and `properties.decision.anyOf` options carrying exact `const` values and `x-zavod-option` semantics). Non-permission and unknown dialog schemas remain valid arbitrary objects.
 	SchemaJson map[string]any `json:"schemaJson"`

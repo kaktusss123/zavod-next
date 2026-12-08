@@ -1,5 +1,5 @@
 import { getOwnRecordValue } from "./dialogs.js";
-import { canonicalJson, isRecord, nonEmptyString } from "./permissionProtocol.js";
+import { canonicalJson, containsJsonNumber, isRecord, nonEmptyString } from "./permissionProtocol.js";
 
 const PROTOCOL_PAYLOAD_KEYS = new Set<string>([
   "availableDecisions",
@@ -47,6 +47,7 @@ function hasExactRawInputArgsDuplicate(record: Record<string, unknown>): boolean
   if (rawInput === undefined || rawInput === null || args === undefined || args === null) {
     return false;
   }
+  if (containsJsonNumber(rawInput) || containsJsonNumber(args)) return false;
   const rawKey = canonicalJson(rawInput);
   return rawKey !== null && rawKey === canonicalJson(args);
 }

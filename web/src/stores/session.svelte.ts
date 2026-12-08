@@ -722,6 +722,7 @@ export class SessionStore {
   private clearStaleHistoryProjection(nodeId: string, sessionId: string): void {
     this.events = [];
     this.dialogs = [];
+    this.streams = [];
     this.clearCursor(nodeId, sessionId);
   }
 

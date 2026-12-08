@@ -23,6 +23,7 @@ import {
   isUnverifiedPersistentNativeOption,
   nonEmptyString,
   parsePermissionSchema,
+  permissionJsonProjection,
   reconcileActionContext,
   reconcileVerifiedDecisions,
   schemaAllowsEditableDeniedRejection,
@@ -631,7 +632,8 @@ function inspectLegacyOrRaw(
  * specification for `PermissionDock`.
  */
 export function inspectPermissionDialog(dialog: Dialog): PermissionDialogSpec {
-  const fingerprint = computeDialogProposalFingerprint(dialog);
+  const projection = permissionJsonProjection(dialog);
+  const fingerprint = computeDialogProposalFingerprint(dialog, projection);
   if (fingerprint === null) {
     if (isPermissionSecretBlocked(dialog)) {
       return buildSpec("blocked", "Запрос содержит скрытые поля", { secretBlocked: true });
@@ -642,19 +644,19 @@ export function inspectPermissionDialog(dialog: Dialog): PermissionDialogSpec {
     });
   }
 
-  const payload = isRecord(dialog.payloadJson) ? dialog.payloadJson : {};
+  const payload = isRecord(projection.payload) ? projection.payload : {};
 
   if (dialog.kind === "confirm") {
-    const verifiedSchema = parsePermissionSchema(dialog.schemaJson);
+    const verifiedSchema = parsePermissionSchema(projection.schema);
     if (verifiedSchema) {
       return inspectVerifiedConfirm(
         verifiedSchema,
         payload,
         fingerprint,
-        dialog.permissionDecisionExactJson,
+        dialog.schemaExactJson === undefined ? dialog.permissionDecisionExactJson : undefined,
       );
     }
-    if (hasPermissionSchemaExtension(dialog.schemaJson)) {
+    if (hasPermissionSchemaExtension(projection.schema)) {
       return buildSpec("blocked", "Схема разрешения повреждена", {
         fingerprint,
         hasDiscrepancy: true,

@@ -614,6 +614,37 @@ describe("permissionDialogs invariants", () => {
     expect(stringMarkerSpec.options).toHaveLength(1);
   });
 
+  it("keeps different exact tool arguments and does not accept a rounded schema match", () => {
+    const schemaJson = makeVerifiedSchema([
+      { const: { limit: 9007199254740992 }, "x-zavod-option": { kind: "unknown" } },
+      { const: "decline", "x-zavod-option": { kind: "deny_once" } },
+    ]);
+    const payloadJson = {
+      toolCall: { rawInput: { limit: 9007199254740992 }, args: { limit: 9007199254740992 } },
+      availableDecisions: [{ limit: 9007199254740992 }, "decline"],
+    };
+    const wire = {
+      schemaJson,
+      payloadJson,
+      schemaExactJson: JSON.stringify(schemaJson),
+      payloadExactJson: `{"toolCall":{"rawInput":{"limit":9007199254740992},"args":{"limit":9007199254740993}},"availableDecisions":[{"limit":9007199254740993},"decline"]}`,
+      permissionDecisionExactJson: { "0": `{"limit":9007199254740993}` },
+    };
+    const inspected = inspectPermissionDialog(makeDialog(wire));
+    expect(inspected.options.map((option) => option.answer)).toEqual([{ decision: "decline" }]);
+    const shown = JSON.stringify(inspected.actionDetails);
+    expect(shown).toContain(`"rawInput":{"limit":9007199254740992}`);
+    expect(shown).toContain(`"args":{"limit":9007199254740993}`);
+
+    const matching = inspectPermissionDialog(makeDialog({
+      ...wire,
+      schemaExactJson: wire.schemaExactJson.replace("9007199254740992", "9007199254740993"),
+    }));
+    expect(matching.options.map((option) => option.exactAnswerJson).filter(Boolean)).toEqual([
+      `{"decision":{"limit":9007199254740993}}`,
+    ]);
+  });
+
   it("projects opaque remaining action details, deduplicates equal rawInput/args, preserves __proto__, and keeps confirmation rules", () => {
     const basicBranches = [
       { const: "approved", "x-zavod-option": { kind: "allow_once" } },
@@ -706,32 +737,35 @@ describe("permissionDialogs invariants", () => {
     expect(simpleCodex.actionNote).toBeNull();
     expect(simpleCodex.options[0].requiresConfirmation).toBe(false);
 
+    const toolCallWithWait = {
+      toolCallId: "tc-3",
+      title: "Run git status",
+      rawInput: { CommandLine: "git status", WaitMsBeforeAsync: 5000 },
+      args: { CommandLine: "git status", WaitMsBeforeAsync: 5000 },
+    };
+    const payloadWithWait = {
+      title: "Run git status",
+      toolCall: toolCallWithWait,
+      availableDecisions: ["approved", "denied", "cancel"],
+    };
     const acpWithWait = inspectPermissionDialog(
       makeDialog({
         schemaJson: makeVerifiedSchema(basicBranches, { command: "git status", summary: "Run git status" }),
-        payloadJson: {
-          title: "Run git status",
-          toolCall: {
-            toolCallId: "tc-3",
-            title: "Run git status",
-            rawInput: { CommandLine: "git status", WaitMsBeforeAsync: 5000 },
-            args: { CommandLine: "git status", WaitMsBeforeAsync: 5000 },
-          },
-          availableDecisions: ["approved", "denied", "cancel"],
-        },
+        payloadJson: payloadWithWait,
+        payloadExactJson: JSON.stringify(payloadWithWait),
       }),
     );
     expect(acpWithWait.command).toBe("git status");
     expect(acpWithWait.cwd).toBeNull();
     expect(acpWithWait.actionNote).toBeNull();
     expect(acpWithWait.options[0].requiresConfirmation).toBe(false);
-    expect(acpWithWait.actionDetails).toEqual({
+    expect(JSON.stringify(acpWithWait.actionDetails)).toEqual(JSON.stringify({
       toolCall: {
         toolCallId: "tc-3",
         title: "Run git status",
         rawInput: { CommandLine: "git status", WaitMsBeforeAsync: 5000 },
       },
-    });
+    }));
 
     const cmdWithArgs = inspectPermissionDialog(
       makeDialog({

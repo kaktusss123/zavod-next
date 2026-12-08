@@ -37,6 +37,8 @@
     canWrite: boolean;
     writeDisabledReason: string | null;
     isPhone?: boolean;
+    focusGeneration?: number;
+    onPermissionCloseFocus?: (nodeId: string, sessionId: string, generation: number, gate: HTMLElement | null) => void;
   }
 
   let {
@@ -48,9 +50,13 @@
     canWrite,
     writeDisabledReason,
     isPhone = false,
+    focusGeneration = 0,
+    onPermissionCloseFocus,
   }: Props = $props();
 
   let dockEl = $state<HTMLElement | null>(null);
+  let gateEl = $state<HTMLElement | null>(null);
+  let cardEl = $state<HTMLElement | null>(null);
   let confirmStepEl = $state<HTMLElement | null>(null);
   let pendingConfirmation = $state.raw<PendingPermissionConfirmation | null>(null);
   let rawJsonError = $state.raw<{ readonly key: string; readonly message: string } | null>(null);
@@ -248,11 +254,7 @@
       ) {
         return;
       }
-      const cardEl = dockEl.querySelector<HTMLElement>('[data-testid="permission-dock"]');
-      if (!cardEl || !cardEl.isConnected || cardEl.dataset.dialogId !== target.requestId) {
-        return;
-      }
-      restoreFocusWithoutTooltip(cardEl);
+      if (cardEl?.isConnected) restoreFocusWithoutTooltip(cardEl);
     });
   }
 
@@ -283,11 +285,19 @@
         }
       }
       if (!target || !target.isConnected) {
-        target = dockEl.querySelector<HTMLElement>('[data-testid="permission-gate-bar"]');
+        target = gateEl;
       }
       if (!target || !target.isConnected) return;
       target.scrollIntoView?.({ block: "nearest" });
       restoreFocusWithoutTooltip(target);
+    });
+  }
+
+  function returnFocusAfterClose(): void {
+    const target = { nodeId, sessionId, generation: focusGeneration };
+    void tick().then(() => {
+      if (cardEl?.isConnected) return;
+      onPermissionCloseFocus?.(target.nodeId, target.sessionId, target.generation, gateEl);
     });
   }
 
@@ -527,6 +537,7 @@
       {#if readyPermissions.length > 0}
         {#if !openedDialog || !activeSpec}
           <section
+            bind:this={gateEl}
             tabindex="-1"
             aria-label="Ожидающие запросы разрешений"
             data-testid="permission-gate-bar"
@@ -608,6 +619,8 @@
             {writeDisabledReason}
             {touchBtnClass}
             bind:confirmStepEl
+            bind:cardEl
+            onCloseFocus={returnFocusAfterClose}
           />
         {/if}
       {/if}

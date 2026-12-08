@@ -20,7 +20,6 @@
   import {
     hasActivePermissionSurface,
     hasVisibleDialogSurface,
-    isDialogReadyForDecision,
   } from "./lib/dialogReconciliation.js";
   import { buildFeedQueueView } from "./lib/feedQueueView.js";
   import {
@@ -33,7 +32,6 @@
     isUsableFocusTarget,
     restoreFocusWithoutTooltip,
   } from "./lib/focus.js";
-  import { isPermissionDialog } from "./lib/permissionDialogs.js";
   import { computeSidebarSignals, sessionAddressKey } from "./lib/sessionList.js";
   import { SessionNavigationController } from "./lib/sessionNavigation.js";
   import { findLastTurnLaunchSettings } from "./lib/sessionRuntimeSettings.js";
@@ -75,7 +73,6 @@
     app.session,
     app.readingState,
   );
-  let dialogsRegionEl = $state<HTMLDivElement | null>(null);
   let composerRegionEl = $state<HTMLDivElement | null>(null);
   let composerTextareaEl = $state<HTMLTextAreaElement | null>(null);
   let composerGliding = $state(false);
@@ -612,115 +609,29 @@
     );
   }
 
-  interface OpenedPermissionFocusRef {
-    readonly nodeId: string;
-    readonly sessionId: string;
-    readonly openGeneration: number;
-    readonly requestId: string;
-  }
-
-  const activeOpenedPermission = $derived.by<OpenedPermissionFocusRef | null>(() => {
-    const nodeId = app.session.activeNodeId;
-    const sessionId = app.session.session?.id;
-    if (!isSessionRoute || !nodeId || !sessionId || !hasDialogSurface) return null;
-    const openedId = app.dialogs.getOpenedPermissionId(nodeId, sessionId);
-    if (!openedId) return null;
-    const dlg = app.session.dialogs.find(
-      (d) =>
-        d.requestId === openedId &&
-        isPermissionDialog(d) &&
-        isDialogReadyForDecision(
-          d,
-          app.dialogs.getOperation(nodeId, sessionId, d.requestId),
-        ),
-    );
-    if (!dlg) return null;
-    return {
-      nodeId,
-      sessionId,
-      openGeneration: app.session.openGeneration,
-      requestId: dlg.requestId,
-    };
-  });
-
-  let trackedOpenedPermission: OpenedPermissionFocusRef | null = null;
-
-  $effect.pre(() => {
-    const next = activeOpenedPermission;
-    const prev = trackedOpenedPermission;
-    trackedOpenedPermission = next;
-    if (!prev || next !== null) return;
-
-    untrack(() => {
-      if (
-        app.session.activeNodeId !== prev.nodeId ||
-        app.session.activeSessionId !== prev.sessionId ||
-        app.session.openGeneration !== prev.openGeneration
-      ) {
-        return;
-      }
-      // Manual collapse to the waiting gate keeps the dialog ready and restores its own trigger focus.
-      const stillReady = app.session.dialogs.some(
-        (d) =>
-          d.requestId === prev.requestId &&
-          isPermissionDialog(d) &&
-          isDialogReadyForDecision(
-            d,
-            app.dialogs.getOperation(prev.nodeId, prev.sessionId, d.requestId),
-          ),
-      );
-      if (stillReady) return;
-
-      const cardEl =
-        dialogsRegionEl?.querySelector<HTMLElement>('[data-testid="permission-dock"]') ?? null;
-      const active = typeof document !== "undefined" ? document.activeElement : null;
-      const focusInsideCard = Boolean(
-        cardEl &&
-          cardEl.dataset.dialogId === prev.requestId &&
-          active &&
-          cardEl.contains(active),
-      );
-      const focusAlreadyDropped = !cardEl && !isUsableFocusTarget(active);
-      if (!focusInsideCard && !focusAlreadyDropped) return;
-
-      schedulePermissionCloseFocusReturn(prev);
-    });
-  });
-
-  function schedulePermissionCloseFocusReturn(
-    target: OpenedPermissionFocusRef,
+  function restorePermissionFocus(
+    nodeId: string,
+    sessionId: string,
+    generation: number,
+    gate: HTMLElement | null,
   ): void {
-    void tick().then(() => {
-      if (
-        app.session.activeNodeId !== target.nodeId ||
-        app.session.activeSessionId !== target.sessionId ||
-        app.session.openGeneration !== target.openGeneration ||
-        app.session.subscriptionError === "not_found"
-      ) {
-        return;
-      }
-      if (hasOpenModal() || (layout.isOverlay && layout.overlayPanel !== null)) {
-        return;
-      }
-      if (isUsableFocusTarget(document.activeElement)) {
-        return;
-      }
-      if (dialogsRegionEl?.querySelector('[data-testid="permission-dock"]')) {
-        return;
-      }
-      const gateBar =
-        dialogsRegionEl?.querySelector<HTMLElement>(
-          '[data-testid="permission-gate-bar"]',
-        ) ?? null;
-      if (gateBar && isFocusableElement(gateBar)) {
-        gateBar.scrollIntoView?.({ block: "nearest" });
-        restoreFocusWithoutTooltip(gateBar);
-        return;
-      }
-      if (isFocusableElement(composerTextareaEl)) {
-        restoreFocusWithoutTooltip(composerTextareaEl);
-      }
-    });
+    if (
+      app.session.activeNodeId !== nodeId ||
+      app.session.activeSessionId !== sessionId ||
+      app.session.openGeneration !== generation ||
+      app.session.subscriptionError === "not_found" ||
+      hasOpenModal() ||
+      (layout.isOverlay && layout.overlayPanel !== null) ||
+      isUsableFocusTarget(document.activeElement)
+    ) {
+      return;
+    }
+    if (isFocusableElement(gate)) {
+      gate.scrollIntoView?.({ block: "nearest" });
+      restoreFocusWithoutTooltip(gate);
+    } else if (isFocusableElement(composerTextareaEl)) {
+      restoreFocusWithoutTooltip(composerTextareaEl);
+    }
   }
 
   function handleFirstSendCompleted(
@@ -933,7 +844,6 @@
 
     {#if isSessionRoute && app.session.activeNodeId && app.session.session && hasDialogSurface}
       <div
-        bind:this={dialogsRegionEl}
         data-testid="dialogs-region"
         data-dialogs-scroll-region
         class="dialogs-region shrink-0 overflow-y-auto overscroll-contain {hasVisiblePermission
@@ -954,6 +864,8 @@
           resyncing={app.session.resyncing}
           clarificationTarget={dialogClarificationTarget}
           isPhone={layout.isPhone}
+          focusGeneration={app.session.openGeneration}
+          onPermissionCloseFocus={restorePermissionFocus}
           onReconcileSession={() => {
             if (app.session.activeNodeId && app.session.activeSessionId) {
               app.session.resubscribe(true);

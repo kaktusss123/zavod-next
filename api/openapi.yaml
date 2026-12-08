@@ -1503,6 +1503,12 @@ components:
         payloadJson:
           type: object
           additionalProperties: true
+        schemaExactJson:
+          type: string
+          description: Exact JSON for a verified permission schema containing numeric tokens.
+        payloadExactJson:
+          type: string
+          description: Exact JSON for a permission payload containing numeric tokens.
         state:
           $ref: '#/components/schemas/DialogState'
         answerJson:

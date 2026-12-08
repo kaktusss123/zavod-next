@@ -856,7 +856,7 @@ describe("ShellStore & SessionStore cursor isolation and WS lifecycle", () => {
     ]);
   });
 
-  it("clears stale events and dialogs immediately on seq_gap or baseSeq=0 baseline while preserving draft, other session cursor, and normal backpressure", () => {
+  it("clears stale events, dialogs and streams immediately on seq_gap or a baseSeq=0 baseline", () => {
     const transport = createFakeTransport();
     let nextSub = 0;
     const session = new SessionStore(transport, undefined, () => `sub-${++nextSub}`);
@@ -906,6 +906,10 @@ describe("ShellStore & SessionStore cursor isolation and WS lifecycle", () => {
       state: {
         ...makeSnapshotState("sess-target", [makeEv("sess-target", 10, "before-mark")]),
         dialogs: [makeDlg("sess-target", "dlg-1")],
+        streams: [
+          makeRootStream("sess-target"),
+          { ...makeRootStream("sess-target"), id: "child", role: "subagent", title: "stale child title" },
+        ],
       },
     });
 
@@ -919,6 +923,7 @@ describe("ShellStore & SessionStore cursor isolation and WS lifecycle", () => {
     });
     expect(session.events).toHaveLength(1);
     expect(session.dialogs).toHaveLength(1);
+    expect(session.streams).toHaveLength(2);
     expect(session.getCursor(nodeId, "sess-target")).toEqual({ nodeEpoch: "epoch-1", seq: 10 });
     const subAfterBackpressure = session.activeSubId!;
 
@@ -933,6 +938,7 @@ describe("ShellStore & SessionStore cursor isolation and WS lifecycle", () => {
     expect(session.resyncing).toBe(true);
     expect(session.events).toEqual([]);
     expect(session.dialogs).toEqual([]);
+    expect(session.streams).toEqual([]);
     expect(session.getCursor(nodeId, "sess-target")).toBeUndefined();
     expect(composer.getDraft(nodeId, "sess-target").text).toBe("Keep my unsent draft");
     expect(session.getCursor(nodeId, "sess-neighbor")).toEqual({ nodeEpoch: "epoch-1", seq: 7 });

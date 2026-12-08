@@ -3,7 +3,6 @@ package codex
 import (
 	"encoding/json"
 	"fmt"
-	"reflect"
 	"strings"
 
 	"github.com/kaktusss123/zavod-next/internal/domain"
@@ -208,7 +207,20 @@ func parseApprovalPayload(raw json.RawMessage) (map[string]any, []any, bool) {
 	if !ok {
 		return payload, []any{}, false
 	}
-	return payload, choices, true
+	accepted := make([]any, 0, len(choices))
+	for _, choice := range choices {
+		switch decision := choice.(type) {
+		case string:
+			if isAllowedDecisionString(decision) {
+				accepted = append(accepted, choice)
+			}
+		case map[string]any:
+			if isAllowedPolicyDecisionObject(decision) {
+				accepted = append(accepted, choice)
+			}
+		}
+	}
+	return payload, accepted, true
 }
 
 func buildCodexPermissionOptions(choices []any) ([]domain.PermissionDecisionOption, bool) {
@@ -448,38 +460,10 @@ func isAllowedPolicyDecisionObject(m map[string]any) bool {
 }
 
 func matchApprovalDecision(decision any, available []any) (any, error) {
-	switch d := decision.(type) {
-	case string:
-		if !isAllowedDecisionString(d) {
-			return nil, fmt.Errorf("%w: unsupported approval decision %q", domain.ErrBadRequest, d)
-		}
-		for _, candidate := range available {
-			if cs, ok := candidate.(string); ok && cs == d {
-				return cs, nil
-			}
-		}
-		return nil, fmt.Errorf("%w: decision %q is not in availableDecisions", domain.ErrBadRequest, d)
-
-	case map[string]any:
-		if !isAllowedPolicyDecisionObject(d) {
-			return nil, fmt.Errorf("%w: unsupported policy decision object", domain.ErrBadRequest)
-		}
-		var matched map[string]any
-		matchCount := 0
-		for _, candidate := range available {
-			if cm, ok := candidate.(map[string]any); ok && reflect.DeepEqual(d, cm) {
-				matched = cm
-				matchCount++
-			}
-		}
-		if matchCount != 1 {
-			return nil, fmt.Errorf("%w: policy decision does not uniquely match availableDecisions", domain.ErrBadRequest)
-		}
-		return matched, nil
-
-	default:
-		return nil, fmt.Errorf("%w: approval decision must be a string or policy object", domain.ErrBadRequest)
+	if domain.CountExactJSONMatches(decision, available) != 1 {
+		return nil, fmt.Errorf("%w: decision does not uniquely match availableDecisions", domain.ErrBadRequest)
 	}
+	return decision, nil
 }
 
 func buildUserInputResponse(reqParams json.RawMessage, obj map[string]any) (any, error) {

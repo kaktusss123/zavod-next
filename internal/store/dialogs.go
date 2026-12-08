@@ -3,6 +3,7 @@ package store
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -108,12 +109,18 @@ func (s *Store) BeginDialogAnswer(
 				return err
 			}
 			if receipt != nil && receipt.SessionID == req.SessionID {
-				if receipt.BodyHash != req.BodyHash {
+				exactMatch := receipt.BodyHash == req.BodyHash
+				if !exactMatch && (req.ExactNumbers || !matchesLegacyDialogHash(receipt.BodyHash, req.AnswerJSON)) {
 					return receiptConflict(req.CommandID)
 				}
 				dlg, att, err := s.dialogReceiptStateTx(ctx, q, receipt)
 				if err != nil {
 					return err
+				}
+				// Old HTTP clients used binary64 to encode MCP content. Exact
+				// permission choices can have a different native meaning.
+				if !exactMatch && dlg.Kind != domain.DialogKindMCPElicitation {
+					return receiptConflict(req.CommandID)
 				}
 				lease = domain.DialogAnswerLease{
 					Replayed: true,
@@ -279,6 +286,15 @@ func (s *Store) BeginDialogAnswer(
 		return nil
 	})
 	return lease, err
+}
+
+func matchesLegacyDialogHash(bodyHash string, raw json.RawMessage) bool {
+	var obj map[string]any
+	if err := json.Unmarshal(raw, &obj); err != nil || obj == nil {
+		return false
+	}
+	encoded, err := json.Marshal(obj)
+	return err == nil && fmt.Sprintf("%x", sha256.Sum256(encoded)) == bodyHash
 }
 
 func (s *Store) FinishDialogAnswer(

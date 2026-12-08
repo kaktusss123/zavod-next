@@ -45,6 +45,8 @@
     clarificationTarget?: ClarificationTarget;
     isPhone?: boolean;
     onReconcileSession?: () => void;
+    focusGeneration?: number;
+    onPermissionCloseFocus?: (nodeId: string, sessionId: string, generation: number, gate: HTMLElement | null) => void;
   }
 
   let {
@@ -60,6 +62,8 @@
     clarificationTarget = { kind: "send" },
     isPhone = false,
     onReconcileSession,
+    focusGeneration,
+    onPermissionCloseFocus,
   }: Props = $props();
 
   let noticesEl = $state<HTMLElement | null>(null);
@@ -199,6 +203,8 @@
   {readyPermissions}
   {inFlightPermissions}
   {dialogStore}
+  {focusGeneration}
+  {onPermissionCloseFocus}
   canWrite={nodeOnline}
   {writeDisabledReason}
   {isPhone}

@@ -111,3 +111,15 @@ func TestCodexApprovalExactNumericDuplicateAndMismatch(t *testing.T) {
 		t.Fatalf("unknown policy: expected ErrBadRequest, got %v", err)
 	}
 }
+
+func TestUnsupportedApprovalDoesNotEnterOffer(t *testing.T) {
+	params := json.RawMessage(`{"availableDecisions":[{"customPolicy":{"limit":1.0}},"decline"]}`)
+	s := &Session{}
+	_, schema, payload := s.buildApprovalDialog(params, true, "")
+	if strings.Contains(string(schema), "customPolicy") || strings.Contains(string(payload), "customPolicy") {
+		t.Fatalf("unwritable option remains selectable: schema=%s payload=%s", schema, payload)
+	}
+	if !strings.Contains(string(schema), `"decline"`) || !strings.Contains(string(payload), `"decline"`) {
+		t.Fatalf("valid alternative was lost: schema=%s payload=%s", schema, payload)
+	}
+}

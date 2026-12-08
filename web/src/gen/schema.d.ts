@@ -665,6 +665,10 @@ export interface components {
             payloadJson: {
                 [key: string]: unknown;
             };
+            /** @description Exact JSON for a verified permission schema containing numeric tokens. */
+            schemaExactJson?: string;
+            /** @description Exact JSON for a permission payload containing numeric tokens. */
+            payloadExactJson?: string;
             state: components["schemas"]["DialogState"];
             answerJson?: {
                 [key: string]: unknown;

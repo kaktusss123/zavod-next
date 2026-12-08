@@ -55,6 +55,31 @@ export function nonEmptyString(value: unknown): string | null {
   return typeof value === "string" && value.trim().length > 0 ? value : null;
 }
 
+class ExactJsonNumber {
+  constructor(readonly token: string) {}
+
+  toJSON(): unknown {
+    const rawJSON = (JSON as typeof JSON & { rawJSON?: (token: string) => unknown }).rawJSON;
+    return rawJSON ? rawJSON(this.token) : this.token;
+  }
+}
+
+export function parseExactPermissionJson(raw: string | undefined): Record<string, unknown> | null {
+  if (raw === undefined) return null;
+  try {
+    const value: unknown = JSON.parse(raw, (_key: string, value: unknown, context?: { source?: string }) => {
+      if (typeof value !== "number") return value;
+      if (context?.source === undefined || !Number.isFinite(value)) {
+        throw new Error("Exact JSON numbers unavailable");
+      }
+      return new ExactJsonNumber(context.source);
+    });
+    return isRecord(value) ? value : null;
+  } catch {
+    return null;
+  }
+}
+
 function containsSecretFlag(value: unknown, seen = new Set<object>()): boolean {
   if (typeof value !== "object" || value === null || seen.has(value)) return false;
   seen.add(value);
@@ -76,6 +101,7 @@ export function canonicalJson(value: unknown, seen = new Set<object>()): string 
   if (typeof value === "boolean") return value ? "true" : "false";
   if (typeof value === "number") return Number.isFinite(value) ? JSON.stringify(value) : null;
   if (typeof value === "string") return JSON.stringify(value);
+  if (value instanceof ExactJsonNumber) return value.token;
   if (typeof value !== "object" || seen.has(value)) return null;
   seen.add(value);
 
@@ -129,22 +155,27 @@ function indexUniqueByJson<T>(
   return { entries, hasIssues };
 }
 
-export function containsJsonNumber(
+function containsNumber(
   value: unknown,
+  matches: (value: unknown) => boolean,
   seen = new Set<object>(),
 ): boolean {
-  if (typeof value === "number") return true;
+  if (matches(value)) return true;
   if (typeof value !== "object" || value === null || seen.has(value)) return false;
   seen.add(value);
   try {
     if (Array.isArray(value)) {
-      return value.some((item) => containsJsonNumber(item, seen));
+      return value.some((item) => containsNumber(item, matches, seen));
     }
     const rec = value as Record<string, unknown>;
-    return Object.keys(rec).some((key) => containsJsonNumber(rec[key], seen));
+    return Object.keys(rec).some((key) => containsNumber(rec[key], matches, seen));
   } finally {
     seen.delete(value);
   }
+}
+
+export function containsJsonNumber(value: unknown): boolean {
+  return containsNumber(value, (item) => typeof item === "number");
 }
 
 export function isPermissionSecretBlocked(dialog: Dialog): boolean {
@@ -155,18 +186,32 @@ export function isPermissionSecretBlocked(dialog: Dialog): boolean {
   );
 }
 
-export function computeDialogProposalFingerprint(dialog: Dialog): string | null {
-  if (isPermissionSecretBlocked(dialog)) return null;
+export function permissionJsonProjection(dialog: Dialog) {
+  return {
+    schema: parseExactPermissionJson(dialog.schemaExactJson) ?? dialog.schemaJson,
+    payload: parseExactPermissionJson(dialog.payloadExactJson) ?? dialog.payloadJson,
+  };
+}
+
+export function computeDialogProposalFingerprint(
+  dialog: Dialog,
+  projection = permissionJsonProjection(dialog),
+): string | null {
+  if (isPermissionSecretBlocked(dialog) || containsSecretFlag(projection.schema) || containsSecretFlag(projection.payload)) {
+    return null;
+  }
   return canonicalJson({
     requestId: dialog.requestId,
     sessionId: dialog.sessionId,
     streamId: dialog.streamId,
     kind: dialog.kind,
-    schemaJson: dialog.schemaJson,
-    payloadJson: dialog.payloadJson,
+    schemaJson: projection.schema,
+    payloadJson: projection.payload,
     ...(dialog.permissionDecisionExactJson !== undefined
       ? { permissionDecisionExactJson: dialog.permissionDecisionExactJson }
       : {}),
+    ...(dialog.schemaExactJson !== undefined ? { schemaExactJson: dialog.schemaExactJson } : {}),
+    ...(dialog.payloadExactJson !== undefined ? { payloadExactJson: dialog.payloadExactJson } : {}),
   });
 }
 
@@ -322,6 +367,8 @@ function verifiedNumericDecisions(
   exactValues: unknown,
   available: readonly unknown[] | undefined,
 ): VerifiedDecisionMatch[] {
+  // Compatibility with owners that verified numeric choices before emitting
+  // exact schema and payload projections.
   if (!isRecord(exactValues)) return [];
   const availableKeys = available && new Set(available.map((value) => canonicalJson(value)));
   const numeric: Array<VerifiedDecisionMatch & { exactDecisionJson: string }> = [];
@@ -375,18 +422,26 @@ export function reconcileVerifiedDecisions(
     available = rawAvailable;
   }
 
-  const branchesWithoutNumbers = branches.filter((branch) => !containsJsonNumber(branch.const));
-  const schemaIndex = indexUniqueByJson(branchesWithoutNumbers, (branch) => branch.const);
+  const exactBranches = branches.filter((branch) => !containsJsonNumber(branch.const));
+  const schemaIndex = indexUniqueByJson(exactBranches, (branch) => branch.const);
   const candidates = available
     ? available.filter((value) => !containsJsonNumber(value))
-    : branchesWithoutNumbers.map((branch) => branch.const);
+    : exactBranches.map((branch) => branch.const);
   const candidateIndex = indexUniqueByJson(candidates, (value) => value);
   const matches: VerifiedDecisionMatch[] = [];
   for (const decision of candidates) {
     const key = canonicalJson(decision);
     if (key === null || candidateIndex.entries.get(key) === null) continue;
     const branch = schemaIndex.entries.get(key);
-    if (branch) matches.push({ decision, meta: branch["x-zavod-option"] });
+    if (branch) {
+      matches.push({
+        decision,
+        meta: branch["x-zavod-option"],
+        exactDecisionJson: containsNumber(decision, (item) => item instanceof ExactJsonNumber)
+          ? key
+          : undefined,
+      });
+    }
   }
   matches.push(...verifiedNumericDecisions(branches, exactValues, available));
 

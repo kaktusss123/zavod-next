@@ -1,10 +1,12 @@
 <script lang="ts">
+  import { onDestroy } from "svelte";
   import type { Dialog } from "../../gen/client.js";
   import {
     formatOptionMeta,
     type PermissionActionOption,
     type PermissionDialogSpec,
   } from "../../lib/permissionDialogs.js";
+  import { isUsableFocusTarget } from "../../lib/focus.js";
   import { formatJsonSafe } from "../../lib/xray.js";
   import Button from "../ui/Button.svelte";
   import Icon from "../ui/Icon.svelte";
@@ -40,6 +42,8 @@
     writeDisabledReason: string | null;
     touchBtnClass: string;
     confirmStepEl?: HTMLElement | null;
+    cardEl?: HTMLElement | null;
+    onCloseFocus: () => void;
   }
 
   let {
@@ -49,7 +53,15 @@
     writeDisabledReason,
     touchBtnClass,
     confirmStepEl = $bindable<HTMLElement | null>(null),
+    cardEl = $bindable<HTMLElement | null>(null),
+    onCloseFocus,
   }: Props = $props();
+
+  onDestroy(() => {
+    if (typeof document === "undefined") return;
+    const active = document.activeElement;
+    if (cardEl?.contains(active) || !isUsableFocusTarget(active)) onCloseFocus();
+  });
 
   let showRawProposal = $state(false);
   let rejectionText = $state("");
@@ -126,6 +138,7 @@
 {/snippet}
 
 <section
+  bind:this={cardEl}
   tabindex="-1"
   aria-label="Запрос разрешения"
   data-testid="permission-dock"
