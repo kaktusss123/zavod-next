@@ -1,6 +1,5 @@
 <script lang="ts">
   import type { Dialog } from "../../gen/client.js";
-  import { buildDefaultRawDialogAnswer } from "../../lib/dialogs.js";
   import {
     formatOptionMeta,
     type PermissionActionOption,
@@ -13,51 +12,70 @@
     type PendingPermissionConfirmation,
   } from "./PermissionConfirmStep.svelte";
 
+  export interface ActivePermissionCardModel {
+    readonly dialog: Dialog;
+    readonly spec: PermissionDialogSpec;
+    readonly dialogKey: string;
+    readonly remainingCount: number;
+    readonly pendingConfirmation: PendingPermissionConfirmation | null;
+    readonly isJsonMode: boolean;
+    readonly rawText: string;
+    readonly inlineError: string | null;
+  }
+
+  export interface PermissionCardActions {
+    readonly onCollapseToGate: () => void;
+    readonly onToggleJsonMode: () => void;
+    readonly onRawInput: (value: string) => void;
+    readonly onReviewRawJson: (event: MouseEvent) => void;
+    readonly onOptionClick: (option: PermissionActionOption, event: MouseEvent) => void;
+    readonly onConfirmSubmit: (event: MouseEvent) => void;
+    readonly onConfirmCancel: () => void;
+  }
+
   interface Props {
-    dialog: Dialog;
-    spec: PermissionDialogSpec;
-    remainingCount: number;
-    pendingConfirmation: PendingPermissionConfirmation | null;
-    isJsonMode: boolean;
-    rawText: string | undefined;
-    showRawProposal: boolean;
-    inlineError: string | null;
+    active: ActivePermissionCardModel;
+    actions: PermissionCardActions;
     canWrite: boolean;
     writeDisabledReason: string | null;
     touchBtnClass: string;
     confirmStepEl?: HTMLElement | null;
-    onCollapseToGate: () => void;
-    onToggleJsonMode: () => void;
-    onToggleRawProposal: () => void;
-    onRawInput: (value: string) => void;
-    onReviewRawJson: (event: MouseEvent) => void;
-    onOptionClick: (option: PermissionActionOption, event: MouseEvent) => void;
-    onConfirmSubmit: (event: MouseEvent) => void;
-    onConfirmCancel: () => void;
   }
 
   let {
-    dialog,
-    spec,
-    remainingCount,
-    pendingConfirmation,
-    isJsonMode,
-    rawText,
-    showRawProposal,
-    inlineError,
+    active,
+    actions,
     canWrite,
     writeDisabledReason,
     touchBtnClass,
     confirmStepEl = $bindable<HTMLElement | null>(null),
-    onCollapseToGate,
-    onToggleJsonMode,
-    onToggleRawProposal,
-    onRawInput,
-    onReviewRawJson,
-    onOptionClick,
-    onConfirmSubmit,
-    onConfirmCancel,
   }: Props = $props();
+
+  let showRawProposal = $state(false);
+  let rejectionText = $state("");
+  let trackedDialogKey: string | null = null;
+  let trackedProposalKey: string | null = null;
+
+  const dialog = $derived(active.dialog);
+  const spec = $derived(active.spec);
+  const remainingCount = $derived(active.remainingCount);
+  const pendingConfirmation = $derived(active.pendingConfirmation);
+  const isJsonMode = $derived(active.isJsonMode);
+  const rawText = $derived(active.rawText);
+  const inlineError = $derived(active.inlineError);
+
+  $effect(() => {
+    const nextDialogKey = active.dialogKey;
+    if (nextDialogKey !== trackedDialogKey) {
+      trackedDialogKey = nextDialogKey;
+      showRawProposal = false;
+    }
+    const nextProposalKey = `${nextDialogKey}:${spec.fingerprint ?? ""}`;
+    if (nextProposalKey !== trackedProposalKey) {
+      trackedProposalKey = nextProposalKey;
+      rejectionText = "";
+    }
+  });
 
   const quickOptions = $derived(spec.options.filter((o) => !o.requiresConfirmation));
   const confirmOptions = $derived(spec.options.filter((o) => o.requiresConfirmation));
@@ -74,6 +92,20 @@
         spec.actionDetails !== null,
     ),
   );
+
+  function triggerOption(opt: PermissionActionOption, event: MouseEvent): void {
+    const resolved = opt.editableRejection
+      ? {
+          ...opt,
+          answer: Object.freeze({
+            decision: Object.freeze({
+              denied: Object.freeze({ rejection: rejectionText }),
+            }),
+          }),
+        }
+      : opt;
+    actions.onOptionClick(resolved, event);
+  }
 </script>
 
 {#snippet optionBtn(opt: PermissionActionOption, describedBy?: string)}
@@ -85,18 +117,19 @@
     aria-describedby={describedBy}
     class={touchBtnClass}
     disabled={!canWrite}
-    onclick={(e) => onOptionClick(opt, e)}
+    onclick={(e) => triggerOption(opt, e)}
   >
     {opt.label}
   </Button>
 {/snippet}
 
 <section
+  tabindex="-1"
   aria-label="Запрос разрешения"
   data-testid="permission-dock"
   data-dialog-id={dialog.requestId}
   data-permission-mode={spec.mode}
-  class="permission-card rounded-[12px] border border-focus-ring/45 bg-bg-canvas p-[15px]"
+  class="permission-card rounded-[12px] border border-focus-ring/45 bg-bg-canvas p-[15px] focus:outline-none"
 >
   <div class="flex flex-wrap items-start justify-between gap-2">
     <h2 class="min-w-0 flex-1 text-[15px] font-normal leading-snug text-text-primary whitespace-pre-wrap break-words [overflow-wrap:anywhere]">
@@ -108,7 +141,7 @@
         <button
           type="button"
           data-testid="permission-remaining-btn"
-          onclick={onCollapseToGate}
+          onclick={actions.onCollapseToGate}
           class="inline-flex shrink-0 items-center gap-1 rounded-md border border-focus-ring/35 bg-status-waiting-soft px-2 py-0.5 text-xs font-medium tabular-nums text-focus-ring hover:opacity-90 cursor-pointer {touchBtnClass}"
         >
           Ещё {remainingCount}
@@ -120,7 +153,7 @@
             type="button"
             data-testid="permission-mode-toggle-btn"
             aria-pressed={isJsonMode}
-            onclick={onToggleJsonMode}
+            onclick={actions.onToggleJsonMode}
             class="shrink-0 rounded-md border border-border-subtle px-2 py-0.5 font-mono text-xs text-text-secondary transition-colors hover:bg-bg-hover hover:text-text-primary cursor-pointer {touchBtnClass}"
           >
             {isJsonMode ? "Форма" : "JSON"}
@@ -130,7 +163,7 @@
             type="button"
             data-testid="permission-raw-view-btn"
             aria-expanded={showRawProposal}
-            onclick={onToggleRawProposal}
+            onclick={() => (showRawProposal = !showRawProposal)}
             class="shrink-0 rounded-md px-1.5 py-0.5 font-mono text-xs text-text-muted transition-colors hover:bg-bg-hover hover:text-text-primary cursor-pointer {touchBtnClass}"
           >
             JSON
@@ -247,8 +280,8 @@
         pending={pendingConfirmation}
         {canWrite}
         {touchBtnClass}
-        onConfirm={onConfirmSubmit}
-        onCancel={onConfirmCancel}
+        onConfirm={actions.onConfirmSubmit}
+        onCancel={actions.onConfirmCancel}
       />
     {:else if isJsonMode}
       <div class="space-y-2 pt-1">
@@ -259,8 +292,8 @@
           rows="3"
           aria-label="JSON-ответ на разрешение"
           data-testid="permission-raw-json-input"
-          value={rawText ?? formatJsonSafe(buildDefaultRawDialogAnswer(dialog))}
-          oninput={(e) => onRawInput(e.currentTarget.value)}
+          value={rawText}
+          oninput={(e) => actions.onRawInput(e.currentTarget.value)}
           disabled={!canWrite}
           class="w-full rounded-lg border border-border-default bg-bg-code p-2 font-mono text-xs text-text-primary focus:border-focus-ring focus:outline-none"
         ></textarea>
@@ -270,7 +303,7 @@
           data-testid="permission-json-review-btn"
           class={touchBtnClass}
           disabled={!canWrite}
-          onclick={onReviewRawJson}
+          onclick={actions.onReviewRawJson}
         >
           Проверить и подтвердить JSON
         </Button>
@@ -311,27 +344,70 @@
             {@const metaText = formatOptionMeta(opt.meta)}
             {@const prefixText = opt.meta?.prefix ? JSON.stringify(opt.meta.prefix) : null}
             {@const unknownHint =
-              opt.kind === "unknown"
+              opt.kind === "unknown" && !opt.editableRejection
                 ? "неизвестная область · просмотр условий и подтверждение"
                 : null}
             {@const detailText = [metaText, prefixText, unknownHint].filter(Boolean).join(" · ")}
             {@const detailId = detailText ? `${optionIdPrefix}-${opt.key}-meta` : undefined}
-            <div
-              data-testid="permission-extended-option"
-              data-permission-option-kind={opt.kind}
-              class="flex flex-wrap items-center gap-x-2 gap-y-1"
-            >
-              {@render optionBtn(opt, detailId)}
-              {#if detailText}
-                <span
-                  id={detailId}
-                  data-testid="permission-option-meta"
-                  class="min-w-0 font-mono text-xs text-text-secondary whitespace-pre-wrap break-words [overflow-wrap:anywhere]"
-                >{detailText}</span>
-              {/if}
-            </div>
+            {#if opt.editableRejection}
+              {@const rejectionInputId = `${optionIdPrefix}-${opt.key}-rejection`}
+              <div
+                data-testid="permission-extended-option"
+                data-permission-option-kind={opt.kind}
+                class="w-full space-y-1.5 pt-0.5"
+              >
+                <div class="flex flex-wrap items-center gap-x-2 gap-y-1">
+                  {@render optionBtn(opt, detailId)}
+                  <label
+                    for={rejectionInputId}
+                    class="text-xs text-text-secondary"
+                  >
+                    Причина отказа (необязательно)
+                  </label>
+                </div>
+                <textarea
+                  id={rejectionInputId}
+                  rows="2"
+                  aria-label="Причина отказа"
+                  placeholder="Причина отказа (необязательно)"
+                  data-testid="permission-rejection-input"
+                  bind:value={rejectionText}
+                  disabled={!canWrite}
+                  class="w-full rounded-lg border border-border-default bg-bg-code p-2 font-mono text-xs text-text-primary focus:border-focus-ring focus:outline-none"
+                ></textarea>
+              </div>
+            {:else}
+              <div
+                data-testid="permission-extended-option"
+                data-permission-option-kind={opt.kind}
+                class="flex flex-wrap items-center gap-x-2 gap-y-1"
+              >
+                {@render optionBtn(opt, detailId)}
+                {#if detailText}
+                  <span
+                    id={detailId}
+                    data-testid="permission-option-meta"
+                    class="min-w-0 font-mono text-xs text-text-secondary whitespace-pre-wrap break-words [overflow-wrap:anywhere]"
+                  >{detailText}</span>
+                {/if}
+              </div>
+            {/if}
           {/each}
         </div>
+      {/if}
+
+      {#if spec.unavailableOptions.length > 0}
+        <ul class="space-y-1 pt-1" aria-label="Недоступные варианты">
+          {#each spec.unavailableOptions as item, idx (item.optionId ?? `${item.name ?? ""}-${item.nativeKind ?? ""}-${idx}`)}
+            {@const label = formatOptionMeta(item)}
+            <li
+              data-testid="permission-unavailable-option"
+              class="rounded-lg border border-border-subtle bg-bg-surface/60 px-2.5 py-1.5 text-xs text-text-secondary whitespace-pre-wrap break-words [overflow-wrap:anywhere]"
+            >
+              {#if label}<span class="font-mono text-text-primary">{label}</span> — {/if}{item.reason}
+            </li>
+          {/each}
+        </ul>
       {/if}
     {/if}
 

@@ -340,8 +340,17 @@ func buildDSNs(path string) (writerDSN, readerDSN string, err error) {
 	return base + "&_txlock=immediate", base + "&_pragma=query_only(ON)", nil
 }
 
+func newMigrationProvider(writerDB *sql.DB) (*goose.Provider, error) {
+	return goose.NewProvider(
+		goose.DialectSQLite3,
+		writerDB,
+		migrations.FS,
+		goose.WithGoMigrations(backfillSecretToolCallsMigration()),
+	)
+}
+
 func runMigrations(ctx context.Context, writerDB *sql.DB) error {
-	provider, err := goose.NewProvider(goose.DialectSQLite3, writerDB, migrations.FS)
+	provider, err := newMigrationProvider(writerDB)
 	if err != nil {
 		return fmt.Errorf("create goose provider: %w", err)
 	}

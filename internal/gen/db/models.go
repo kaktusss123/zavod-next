@@ -110,6 +110,13 @@ type RuntimeLease struct {
 	StartedAt       string
 }
 
+type SecretToolCall struct {
+	SessionID  string
+	StreamID   string
+	TurnID     string
+	ToolCallID string
+}
+
 type Session struct {
 	ID                     string
 	Title                  string

@@ -187,6 +187,38 @@ func (q *Queries) GetSubagentStreamStatus(ctx context.Context, arg GetSubagentSt
 	return status, err
 }
 
+const hasSecretToolCall = `-- name: HasSecretToolCall :one
+SELECT CAST(
+    CASE WHEN EXISTS (
+        SELECT 1
+        FROM secret_tool_calls
+        WHERE session_id = ?
+          AND stream_id = ?
+          AND turn_id = ?
+          AND tool_call_id = ?
+    ) THEN 1 ELSE 0 END
+AS INTEGER) AS is_secret
+`
+
+type HasSecretToolCallParams struct {
+	SessionID  string
+	StreamID   string
+	TurnID     string
+	ToolCallID string
+}
+
+func (q *Queries) HasSecretToolCall(ctx context.Context, arg HasSecretToolCallParams) (int64, error) {
+	row := q.db.QueryRowContext(ctx, hasSecretToolCall,
+		arg.SessionID,
+		arg.StreamID,
+		arg.TurnID,
+		arg.ToolCallID,
+	)
+	var is_secret int64
+	err := row.Scan(&is_secret)
+	return is_secret, err
+}
+
 const hasSessionOrQueueEventsAfter = `-- name: HasSessionOrQueueEventsAfter :one
 SELECT CAST(
     CASE WHEN EXISTS (
@@ -209,6 +241,31 @@ func (q *Queries) HasSessionOrQueueEventsAfter(ctx context.Context, arg HasSessi
 	var has_newer int64
 	err := row.Scan(&has_newer)
 	return has_newer, err
+}
+
+const insertSecretToolCall = `-- name: InsertSecretToolCall :exec
+INSERT OR IGNORE INTO secret_tool_calls (
+    session_id, stream_id, turn_id, tool_call_id
+) VALUES (
+    ?, ?, ?, ?
+)
+`
+
+type InsertSecretToolCallParams struct {
+	SessionID  string
+	StreamID   string
+	TurnID     string
+	ToolCallID string
+}
+
+func (q *Queries) InsertSecretToolCall(ctx context.Context, arg InsertSecretToolCallParams) error {
+	_, err := q.db.ExecContext(ctx, insertSecretToolCall,
+		arg.SessionID,
+		arg.StreamID,
+		arg.TurnID,
+		arg.ToolCallID,
+	)
+	return err
 }
 
 const insertStreamEvent = `-- name: InsertStreamEvent :exec
@@ -314,6 +371,41 @@ func (q *Queries) InterruptSubagentStream(ctx context.Context, arg InterruptSuba
 		&i.FinishedAt,
 	)
 	return i, err
+}
+
+const listSecretToolCallsBySession = `-- name: ListSecretToolCallsBySession :many
+SELECT stream_id, turn_id, tool_call_id
+FROM secret_tool_calls
+WHERE session_id = ?
+`
+
+type ListSecretToolCallsBySessionRow struct {
+	StreamID   string
+	TurnID     string
+	ToolCallID string
+}
+
+func (q *Queries) ListSecretToolCallsBySession(ctx context.Context, sessionID string) ([]ListSecretToolCallsBySessionRow, error) {
+	rows, err := q.db.QueryContext(ctx, listSecretToolCallsBySession, sessionID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListSecretToolCallsBySessionRow{}
+	for rows.Next() {
+		var i ListSecretToolCallsBySessionRow
+		if err := rows.Scan(&i.StreamID, &i.TurnID, &i.ToolCallID); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const listStreamEventsAfter = `-- name: ListStreamEventsAfter :many

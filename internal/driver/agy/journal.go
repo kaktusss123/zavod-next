@@ -307,53 +307,75 @@ func (c *childJournal) apply(ctx context.Context, line []byte) error {
 	if err := json.Unmarshal(line, &row); err != nil {
 		return err
 	}
+	secret := domain.HasSecretMarkerJSON(line)
 	entryType := strings.ToUpper(row.Type)
 	source := strings.ToUpper(row.Source)
 	switch {
 	case entryType == "USER_INPUT" || entryType == "USER_MESSAGE" || source == "USER":
-		c.message(ctx, "user", rawValue(row.Content))
+		if !secret {
+			c.message(ctx, "user", rawValue(row.Content))
+		}
 	case entryType == "SYSTEM_MESSAGE" && source == "SYSTEM":
-		c.message(ctx, "user", journalDeliveredMessage(rawValue(row.Content)))
+		if !secret {
+			c.message(ctx, "user", journalDeliveredMessage(rawValue(row.Content)))
+		}
 	case entryType == "PLANNER_RESPONSE" || source == "MODEL" && (row.Thinking != "" || row.Response != "" || row.Text != "" || len(row.ToolCalls) != 0):
-		if row.Thinking != "" {
-			c.beginTurn(ctx)
-			c.session.emit(ctx, c.streamID, c.turnID, domain.StreamEventKindThinking, domain.ThinkingEventPayload{
-				Kind: domain.StreamEventKindThinking, Text: row.Thinking, Finished: true,
-			})
-		}
 		text := firstText(row.Response, row.Text, rawValue(row.Content))
-		c.message(ctx, "assistant", text)
-		for _, call := range row.ToolCalls {
-			if call.Name == "" {
-				continue
+		if secret {
+			for _, call := range row.ToolCalls {
+				step := call.StepIndex
+				if step == nil {
+					step = row.StepIndex
+				}
+				c.tools = append(c.tools, childTool{
+					snapshot: toolSnapshot{
+						payload: domain.ToolCallEventPayload{ToolCallID: firstText(call.ID, call.CallID, call.ToolCallID)},
+						secret:  true,
+					},
+					step: step,
+				})
 			}
-			id := firstText(call.ID, call.CallID, call.ToolCallID)
-			if id == "" {
-				c.nextID++
-				id = fmt.Sprintf("tool-%d", c.nextID)
+		} else {
+			if row.Thinking != "" {
+				c.beginTurn(ctx)
+				c.session.emit(ctx, c.streamID, c.turnID, domain.StreamEventKindThinking, domain.ThinkingEventPayload{
+					Kind: domain.StreamEventKindThinking, Text: row.Thinking, Finished: true,
+				})
 			}
-			args := call.Args
-			if len(args) == 0 {
-				args = call.Arguments
+			c.message(ctx, "assistant", text)
+			for _, call := range row.ToolCalls {
+				if call.Name == "" {
+					continue
+				}
+				id := firstText(call.ID, call.CallID, call.ToolCallID)
+				if id == "" {
+					c.nextID++
+					id = fmt.Sprintf("tool-%d", c.nextID)
+				}
+				args := call.Args
+				if len(args) == 0 {
+					args = call.Arguments
+				}
+				if len(args) == 0 {
+					args = call.Input
+				}
+				tool := toolSnapshot{}
+				tool.apply(toolUpdate{ID: id, Name: call.Name, Status: "in_progress", RawInput: args}, nil)
+				step := call.StepIndex
+				if step == nil {
+					step = row.StepIndex
+				}
+				c.beginTurn(ctx)
+				c.tools = append(c.tools, childTool{snapshot: tool, step: step})
+				c.session.emit(ctx, c.streamID, c.turnID, domain.StreamEventKindToolCall, tool.payload)
 			}
-			if len(args) == 0 {
-				args = call.Input
-			}
-			tool := toolSnapshot{}
-			tool.apply(toolUpdate{ID: id, Name: call.Name, Status: "in_progress", RawInput: args}, nil)
-			step := call.StepIndex
-			if step == nil {
-				step = row.StepIndex
-			}
-			c.beginTurn(ctx)
-			c.tools = append(c.tools, childTool{snapshot: tool, step: step})
-			c.session.emit(ctx, c.streamID, c.turnID, domain.StreamEventKindToolCall, tool.payload)
 		}
-		if text != "" && len(row.ToolCalls) == 0 && len(c.tools) == 0 {
+		if text != "" && len(row.ToolCalls) == 0 && !slices.ContainsFunc(c.tools, func(t childTool) bool { return !t.snapshot.secret }) {
+			c.tools = nil
 			c.endTurn(ctx, domain.TurnStatusCompleted, "")
 		}
 	case entryType == "TOOL_RESULT" || entryType == "GENERIC" || entryType == "RUN_COMMAND":
-		c.toolResult(ctx, row)
+		c.toolResult(ctx, row, secret)
 	}
 	return nil
 }
@@ -369,7 +391,7 @@ func journalDeliveredMessage(content string) string {
 	return strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(body), "</SYSTEM_MESSAGE>"))
 }
 
-func (c *childJournal) resultTool(row journalRecord) int {
+func (c *childJournal) resultTool(row journalRecord, exactOnly bool) int {
 	id := firstText(row.CallID, row.ToolCallID, row.ACPCallID)
 	for _, value := range []string{row.CallID, row.ToolCallID, row.ACPCallID} {
 		if value != "" && value != id {
@@ -398,6 +420,9 @@ func (c *childJournal) resultTool(row journalRecord) int {
 		}
 		return index
 	}
+	if exactOnly || slices.ContainsFunc(c.tools, func(t childTool) bool { return t.snapshot.secret }) {
+		return -1
+	}
 	// A bare step_index can name the result's row instead of its call.
 	if row.StepIndex != nil {
 		for i, tool := range c.tools {
@@ -406,23 +431,30 @@ func (c *childJournal) resultTool(row journalRecord) int {
 			}
 		}
 	}
-	if len(c.tools) == 0 {
-		return -1
+	if len(c.tools) > 0 {
+		return 0
 	}
-	return 0
+	return -1
 }
 
-func (c *childJournal) toolResult(ctx context.Context, row journalRecord) {
-	index := c.resultTool(row)
+func (c *childJournal) toolResult(ctx context.Context, row journalRecord, secret bool) {
+	index := c.resultTool(row, secret)
 	if index == -1 {
 		return
 	}
 	tool := c.tools[index].snapshot
 	c.tools = slices.Delete(c.tools, index, index+1)
+	if tool.secret {
+		return
+	}
 	status := "completed"
 	switch strings.ToUpper(row.Status) {
 	case "ERROR", "FAILED", "CANCELLED":
 		status = "failed"
+	}
+	if secret {
+		c.session.emitSecretToolCall(ctx, c.streamID, c.turnID, tool.payload.ToolCallID, mapToolCallStatus(status, tool.payload.Status))
+		return
 	}
 	output := row.Output
 	if len(output) == 0 {

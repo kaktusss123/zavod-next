@@ -11,6 +11,15 @@ export interface VerifiedDecisionMatch {
   readonly meta: PermissionOptionMetadata;
 }
 
+export interface UnavailablePermissionOption {
+  readonly optionId?: string;
+  readonly name?: string;
+  readonly nativeKind?: string;
+  readonly reason: string;
+}
+
+export const UNAVAILABLE_RULE_REASON = "недоступно: условия правила не подтверждены";
+
 export interface ReconciledDecisions {
   readonly matches: readonly VerifiedDecisionMatch[];
   readonly emptyDecisionList: boolean;
@@ -335,4 +344,91 @@ export function reconcileVerifiedDecisions(
           ? "Дублирующиеся варианты схемы пропущены, показаны только однозначные"
           : null,
   };
+}
+
+export function isUnverifiedPersistentNativeOption(meta: PermissionOptionMetadata): boolean {
+  if (meta.nativeKind !== "allow_always" && meta.nativeKind !== "reject_always") return false;
+  return !(meta.kind === "allow_rule" && Array.isArray(meta.prefix) && meta.prefix.length > 0);
+}
+
+export function extractPayloadUnavailableOptions(
+  payload: Record<string, unknown>,
+): UnavailablePermissionOption[] {
+  const raw = getOwnRecordValue(payload, "unavailablePermissionOptions");
+  if (!Array.isArray(raw)) return [];
+  const out: UnavailablePermissionOption[] = [];
+  for (const entry of raw) {
+    if (!isRecord(entry)) continue;
+    const optionId = nonEmptyString(getOwnRecordValue(entry, "optionId")) ?? undefined;
+    const name = nonEmptyString(getOwnRecordValue(entry, "name")) ?? undefined;
+    const nativeKind = nonEmptyString(getOwnRecordValue(entry, "nativeKind")) ?? undefined;
+    if (!optionId && !name && !nativeKind) continue;
+    out.push({ optionId, name, nativeKind, reason: UNAVAILABLE_RULE_REASON });
+  }
+  return out;
+}
+
+export function isLegacyAgyAcpConfirm(
+  schemaJson: Record<string, unknown>,
+  payload: Record<string, unknown>,
+): boolean {
+  if (!isRecord(getOwnRecordValue(payload, "toolCall"))) return false;
+  const avail = getOwnRecordValue(payload, "availableDecisions");
+  if (!Array.isArray(avail) || avail.length === 0) return false;
+  const props = getOwnRecordValue(schemaJson, "properties");
+  const decision = isRecord(props) ? getOwnRecordValue(props, "decision") : undefined;
+  const schemaEnum = isRecord(decision) ? getOwnRecordValue(decision, "enum") : undefined;
+  if (!Array.isArray(schemaEnum) || schemaEnum.length !== avail.length) return false;
+  return avail.every(
+    (item, idx) =>
+      typeof item === "string" && typeof schemaEnum[idx] === "string" && item === schemaEnum[idx],
+  );
+}
+
+const LEGACY_EDITABLE_DENIED_REJECTION_SCHEMA_JSON = canonicalJson({
+  type: "object",
+  required: ["decision"],
+  properties: {
+    decision: {
+      oneOf: [
+        { type: "string", enum: ["approved", "approved_for_session", "abort"] },
+        {
+          type: "object",
+          required: ["denied"],
+          additionalProperties: false,
+          properties: {
+            denied: {
+              type: "object",
+              required: ["rejection"],
+              additionalProperties: false,
+              properties: { rejection: { type: "string" } },
+            },
+          },
+        },
+      ],
+    },
+  },
+});
+
+/**
+ * Matches only the exact canonical legacy confirm schema produced by
+ * execCommandApproval/applyPatchApproval so extra schema constraints
+ * (e.g. maxLength/const) never get silently ignored.
+ */
+export function schemaAllowsEditableDeniedRejection(schemaJson: Record<string, unknown>): boolean {
+  return (
+    LEGACY_EDITABLE_DENIED_REJECTION_SCHEMA_JSON !== null &&
+    canonicalJson(schemaJson) === LEGACY_EDITABLE_DENIED_REJECTION_SCHEMA_JSON
+  );
+}
+
+export function extractDeniedRejection(value: unknown): string | null {
+  if (!isRecord(value)) return null;
+  const keys = Object.keys(value);
+  if (keys.length !== 1 || keys[0] !== "denied") return null;
+  const denied = value["denied"];
+  if (!isRecord(denied)) return null;
+  const deniedKeys = Object.keys(denied);
+  if (deniedKeys.length !== 1 || deniedKeys[0] !== "rejection") return null;
+  return typeof denied["rejection"] === "string" ? denied["rejection"] : null;
 }

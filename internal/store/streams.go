@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/kaktusss123/zavod-next/internal/domain"
@@ -221,6 +222,16 @@ func (s *Store) AppendEvents(
 			if err != nil {
 				return err
 			}
+			if strings.TrimSpace(ne.SecretToolCallID) != "" && strings.TrimSpace(ne.TurnID) != "" {
+				if err := q.InsertSecretToolCall(ctx, db.InsertSecretToolCallParams{
+					SessionID:  sessionID,
+					StreamID:   resolvedStream,
+					TurnID:     ne.TurnID,
+					ToolCallID: ne.SecretToolCallID,
+				}); err != nil {
+					return mapSQLiteErr(err, "insert secret tool call")
+				}
+			}
 			out = append(out, ev)
 			lifecycle, err := s.applySubagentTurnTx(ctx, q, ev)
 			if err != nil {
@@ -272,13 +283,18 @@ func (s *Store) ReadSessionSnapshot(ctx context.Context, sessionID string) (doma
 			streams = append(streams, st)
 		}
 
+		secrets, err := loadSecretToolCallsTx(ctx, q, sessionID)
+		if err != nil {
+			return err
+		}
+
 		eventRows, err := q.ListStreamEventsBySession(ctx, sessionID)
 		if err != nil {
 			return fmt.Errorf("list stream events: %w", err)
 		}
 		events := make([]domain.StreamEvent, 0, len(eventRows))
 		for _, r := range eventRows {
-			ev, err := streamEventFromRow(r)
+			ev, err := streamEventFromRow(r, secrets)
 			if err != nil {
 				return err
 			}
@@ -304,7 +320,7 @@ func (s *Store) ReadSessionSnapshot(ctx context.Context, sessionID string) (doma
 		}
 		dialogs := make([]domain.Dialog, 0, len(dialogRows))
 		for _, r := range dialogRows {
-			dlg, err := dialogFromRow(r)
+			dlg, err := dialogFromRow(r, secrets)
 			if err != nil {
 				return err
 			}
@@ -387,9 +403,14 @@ func (s *Store) ReadEventsAfter(
 			rows = rows[:limit]
 		}
 
+		secrets, err := loadSecretToolCallsTx(ctx, q, sessionID)
+		if err != nil {
+			return err
+		}
+
 		events = make([]domain.StreamEvent, 0, len(rows))
 		for _, r := range rows {
-			ev, err := streamEventFromRow(r)
+			ev, err := streamEventFromRow(r, secrets)
 			if err != nil {
 				return err
 			}
@@ -424,18 +445,78 @@ func streamFromRow(r db.Stream) (domain.Stream, error) {
 	}, nil
 }
 
-func streamEventFromRow(r db.StreamEvent) (domain.StreamEvent, error) {
+func streamEventFromRow(r db.StreamEvent, secrets secretToolCallSet) (domain.StreamEvent, error) {
 	createdAt, err := parseTime(r.CreatedAt)
 	if err != nil {
 		return domain.StreamEvent{}, fmt.Errorf("parse stream_event created_at: %w", err)
+	}
+	kind := domain.StreamEventKind(r.Kind)
+	payload, err := redactStreamEventPayloadIfSecret(r.StreamID, r.TurnID, kind, json.RawMessage(r.PayloadJson), secrets)
+	if err != nil {
+		return domain.StreamEvent{}, err
 	}
 	return domain.StreamEvent{
 		Seq:         r.Seq,
 		SessionID:   r.SessionID,
 		StreamID:    r.StreamID,
 		TurnID:      r.TurnID,
-		Kind:        domain.StreamEventKind(r.Kind),
-		PayloadJSON: json.RawMessage(r.PayloadJson),
+		Kind:        kind,
+		PayloadJSON: payload,
 		CreatedAt:   createdAt,
 	}, nil
+}
+
+func redactStreamEventPayloadIfSecret(
+	streamID, turnID string,
+	kind domain.StreamEventKind,
+	raw json.RawMessage,
+	secrets secretToolCallSet,
+) (json.RawMessage, error) {
+	switch kind {
+	case domain.StreamEventKindDialog:
+		if len(secrets) == 0 && !domain.MayContainSecretMarkerBytes(raw) {
+			return raw, nil
+		}
+		var payload domain.DialogEventPayload
+		if err := json.Unmarshal(raw, &payload); err != nil {
+			return raw, nil
+		}
+		if !hasDirectDialogSecretMarker(payload.Dialog.PayloadJSON, payload.Dialog.SchemaJSON, payload.Dialog.AnswerJSON) &&
+			!isDialogKeyInSet(streamID, payload.Dialog.SchemaJSON, secrets) {
+			return raw, nil
+		}
+		payload.Dialog = redactDialog(payload.Dialog)
+		redacted, err := json.Marshal(payload)
+		if err != nil {
+			return nil, fmt.Errorf("marshal redacted dialog event: %w", err)
+		}
+		return redacted, nil
+	case domain.StreamEventKindToolCall:
+		if len(secrets) == 0 && !domain.MayContainSecretMarkerBytes(raw) {
+			return raw, nil
+		}
+		var payload domain.ToolCallEventPayload
+		if err := json.Unmarshal(raw, &payload); err != nil {
+			return raw, nil
+		}
+		if !secrets.contains(streamID, turnID, payload.ToolCallID) &&
+			!domain.HasSecretMarkerJSON([]byte(payload.RawArguments)) &&
+			!domain.HasSecretMarkerJSON([]byte(payload.Output)) {
+			return raw, nil
+		}
+		redacted, err := json.Marshal(domain.ToolCallEventPayload{
+			Kind:          payload.Kind,
+			ToolCallID:    payload.ToolCallID,
+			Name:          "tool",
+			Category:      payload.Category,
+			Status:        payload.Status,
+			ChildStreamID: payload.ChildStreamID,
+		})
+		if err != nil {
+			return nil, fmt.Errorf("marshal redacted tool_call event: %w", err)
+		}
+		return redacted, nil
+	default:
+		return raw, nil
+	}
 }

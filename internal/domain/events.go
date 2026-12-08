@@ -22,11 +22,12 @@ const (
 
 // NewStreamEvent is an event ready to be persisted in stream_events.
 type NewStreamEvent struct {
-	StreamID    string
-	TurnID      string
-	Kind        StreamEventKind
-	PayloadJSON json.RawMessage
-	CreatedAt   time.Time
+	StreamID         string
+	TurnID           string
+	Kind             StreamEventKind
+	PayloadJSON      json.RawMessage
+	CreatedAt        time.Time
+	SecretToolCallID string `json:"-"`
 }
 
 // StreamEvent is a committed, monotonically ordered session event.

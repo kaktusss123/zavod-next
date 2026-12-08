@@ -1,6 +1,7 @@
 package agy
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -65,6 +66,12 @@ type permissionOptionWire struct {
 	Name string `json:"name"`
 }
 
+type unavailablePermissionOption struct {
+	OptionID   string `json:"optionId,omitempty"`
+	Name       string `json:"name,omitempty"`
+	NativeKind string `json:"nativeKind,omitempty"`
+}
+
 type permissionParamsWire struct {
 	SessionID string                 `json:"sessionId"`
 	ToolCall  json.RawMessage        `json:"toolCall"`
@@ -104,12 +111,18 @@ func (s *Session) handleServerRequest(req transport.IncomingRequest) {
 
 	pending := &pendingDialog{request: req}
 	var (
-		dialog     domain.Dialog
-		registered bool
+		dialog           domain.Dialog
+		registered       bool
+		secretRefusal    bool
+		secretTurnID     string
+		secretRequestID  string
+		secretToolCallID string
 	)
+	s.eventMu.Lock()
 	s.mu.Lock()
 	if s.closed {
 		s.mu.Unlock()
+		s.eventMu.Unlock()
 		return
 	}
 	if s.sink != nil && s.turn != nil && !s.turn.stopping {
@@ -117,13 +130,31 @@ func (s *Session) handleServerRequest(req transport.IncomingRequest) {
 		sessionID := s.nativeID
 		var (
 			nativeID string
+			secret   bool
 			ok       bool
 		)
 		if req.Method == permissionMethod {
-			dialog, nativeID, ok = buildPermissionDialog(pending, turn.id)
+			dialog, nativeID, secretToolCallID, secret, ok = buildPermissionDialog(pending, turn.id, func(id string) bool {
+				return turn.tools[id].secret
+			})
+			if secret && nativeID != "" && nativeID == sessionID {
+				if secretToolCallID != "" {
+					turn.tools[secretToolCallID] = toolSnapshot{secret: true}
+				}
+				s.dialogSeq++
+				secretRequestID = fmt.Sprintf("agy-%s-%d-%d", s.spec.SessionID, s.spec.LaunchAttemptID, s.dialogSeq)
+				secretTurnID = turn.id
+				secretRefusal = true
+			}
 			ok = ok && nativeID != "" && nativeID == sessionID
 		} else {
-			dialog, nativeID, ok = buildElicitationDialog(pending)
+			dialog, nativeID, secret, ok = buildElicitationDialog(pending)
+			if secret && (nativeID == "" || nativeID == sessionID) {
+				s.dialogSeq++
+				secretRequestID = fmt.Sprintf("agy-%s-%d-%d", s.spec.SessionID, s.spec.LaunchAttemptID, s.dialogSeq)
+				secretTurnID = turn.id
+				secretRefusal = true
+			}
 			ok = ok && (nativeID == "" || nativeID == sessionID)
 		}
 		if ok {
@@ -136,7 +167,15 @@ func (s *Session) handleServerRequest(req transport.IncomingRequest) {
 		}
 	}
 	s.mu.Unlock()
+	if secretRefusal {
+		s.emitSecretRefusedDialog(ctx, secretTurnID, secretRequestID, secretToolCallID)
+	}
+	s.eventMu.Unlock()
 	if !registered {
+		if secretRefusal {
+			s.refuseDialog(pending)
+			return
+		}
 		_, err := tr.Respond(ctx, req.RawID, pending.refusal(), nil)
 		s.closeOnRefusalError(tr, err)
 		return
@@ -163,48 +202,72 @@ func (s *Session) handleServerRequest(req transport.IncomingRequest) {
 	}
 }
 
-func buildPermissionDialog(pending *pendingDialog, turnID string) (domain.Dialog, string, bool) {
+func buildPermissionDialog(pending *pendingDialog, turnID string, knownSecret func(string) bool) (domain.Dialog, string, string, bool, bool) {
 	var (
 		dialog domain.Dialog
 		params permissionParamsWire
 	)
-	if json.Unmarshal(pending.request.Params, &params) != nil || params.SessionID == "" || len(params.Options) == 0 {
-		return dialog, "", false
+	if json.Unmarshal(pending.request.Params, &params) != nil || params.SessionID == "" {
+		return dialog, "", "", false, false
+	}
+	var toolCall map[string]any
+	if len(params.ToolCall) > 0 {
+		dec := json.NewDecoder(bytes.NewReader(params.ToolCall))
+		dec.UseNumber()
+		if err := dec.Decode(&toolCall); err != nil {
+			return dialog, "", "", false, false
+		}
+	}
+	toolCallID, _ := toolCall["toolCallId"].(string)
+	if domain.HasSecretMarkerJSON(pending.request.Params) ||
+		(knownSecret != nil && toolCallID != "" && knownSecret(toolCallID)) {
+		return dialog, params.SessionID, toolCallID, true, false
+	}
+	if len(params.Options) == 0 {
+		return dialog, "", "", false, false
 	}
 	pending.decisions = make(map[string]string, len(params.Options))
 	options := make([]domain.PermissionDecisionOption, 0, len(params.Options)+1)
+	var unavailable []unavailablePermissionOption
 	ids := make(map[string]bool, len(params.Options))
 	for _, option := range params.Options {
 		if strings.TrimSpace(option.ID) == "" || strings.TrimSpace(option.Name) == "" || ids[option.ID] {
-			return dialog, "", false
+			return dialog, "", "", false, false
 		}
 		ids[option.ID] = true
 		var (
 			decision string
-			optKind  = domain.PermissionOptionKindUnknown
+			optKind  domain.PermissionOptionKind
 		)
 		switch option.Kind {
 		case "allow_once":
 			decision = "approved"
 			optKind = domain.PermissionOptionKindAllowOnce
-		case "allow_always":
-			decision = "Always allow"
 		case "reject_once":
 			decision = "denied"
 			optKind = domain.PermissionOptionKindDenyOnce
-		case "reject_always":
-			decision = "Always deny"
+		case "allow_always", "reject_always":
+			// ACP reports only option metadata without a verified persisted
+			// rule proposal, so exclude persistent variants from the dialog
+			// schema and accepted decisions while preserving their labels
+			// for descriptive UI disclosure.
+			unavailable = append(unavailable, unavailablePermissionOption{
+				OptionID:   option.ID,
+				Name:       option.Name,
+				NativeKind: option.Kind,
+			})
+			continue
 		default:
-			return dialog, "", false
+			return dialog, "", "", false, false
 		}
 		if pending.decisions[decision] != "" {
 			decision = option.ID
 			switch decision {
 			case "", cancelDecision, "approved", "approved_for_session", "denied", "Always allow", "Always deny", "accept", "acceptForSession", "decline", "abort":
-				return dialog, "", false
+				return dialog, "", "", false, false
 			}
 			if pending.decisions[decision] != "" {
-				return dialog, "", false
+				return dialog, "", "", false, false
 			}
 		}
 		pending.decisions[decision] = option.ID
@@ -218,35 +281,35 @@ func buildPermissionDialog(pending *pendingDialog, turnID string) (domain.Dialog
 			},
 		})
 	}
+	if len(options) == 0 && len(unavailable) == 0 {
+		return dialog, "", "", false, false
+	}
 	options = append(options, domain.PermissionDecisionOption{
 		Const:  cancelDecision,
 		Option: domain.PermissionOptionMetadata{Kind: domain.PermissionOptionKindCancel},
 	})
 
-	var toolCall map[string]any
-	if len(params.ToolCall) > 0 {
-		if err := json.Unmarshal(params.ToolCall, &toolCall); err != nil {
-			return dialog, "", false
-		}
-	}
-	toolCallID, _ := toolCall["toolCallId"].(string)
 	meta := extractAgyPermissionMeta(toolCall, turnID, toolCallID)
 	schemaJSON, availableDecisions, err := domain.BuildPermissionDialog(meta, options)
 	if err != nil {
-		return dialog, "", false
+		return dialog, "", "", false, false
 	}
 	title, _ := toolCall["title"].(string)
 	if strings.TrimSpace(title) == "" {
 		title = "Antigravity permission"
 	}
-	dialog.Kind = "confirm"
-	dialog.PayloadJSON, _ = json.Marshal(map[string]any{
+	payload := map[string]any{
 		"title":              title,
 		"toolCall":           params.ToolCall,
 		"availableDecisions": availableDecisions,
-	})
+	}
+	if len(unavailable) > 0 {
+		payload["unavailablePermissionOptions"] = unavailable
+	}
+	dialog.Kind = "confirm"
+	dialog.PayloadJSON, _ = json.Marshal(payload)
 	dialog.SchemaJSON = schemaJSON
-	return dialog, params.SessionID, true
+	return dialog, params.SessionID, "", false, true
 }
 
 func extractAgyPermissionMeta(toolCall map[string]any, turnID, toolCallID string) domain.PermissionMetadata {
@@ -314,18 +377,31 @@ func consistentStringField(sources []map[string]any, keys ...string) (string, bo
 	return found, true
 }
 
-func buildElicitationDialog(pending *pendingDialog) (domain.Dialog, string, bool) {
+func buildElicitationDialog(pending *pendingDialog) (domain.Dialog, string, bool, bool) {
 	var dialog domain.Dialog
+	if domain.HasSecretMarkerJSON(pending.request.Params) {
+		var meta map[string]any
+		dec := json.NewDecoder(bytes.NewReader(pending.request.Params))
+		dec.UseNumber()
+		if err := dec.Decode(&meta); err != nil || meta == nil {
+			return dialog, "", false, false
+		}
+		nativeID, validID := meta["sessionId"].(string)
+		if meta["sessionId"] != nil && !validID {
+			return dialog, "", false, false
+		}
+		return dialog, nativeID, true, false
+	}
 	if json.Unmarshal(pending.request.Params, &pending.payload) != nil || pending.payload == nil {
-		return dialog, "", false
+		return dialog, "", false, false
 	}
 	payload := pending.payload
 	nativeID, validID := payload["sessionId"].(string)
 	if payload["sessionId"] != nil && !validID {
-		return dialog, "", false
+		return dialog, "", false, false
 	}
 	if mode := payload["mode"]; mode != nil && mode != "form" {
-		return dialog, "", false
+		return dialog, "", false, false
 	}
 	payload["mode"] = "form"
 	// ACP form requests can omit the MCP server name.
@@ -336,12 +412,44 @@ func buildElicitationDialog(pending *pendingDialog) (domain.Dialog, string, bool
 		schema["type"] = "object"
 	}
 	if domain.ValidateMCPElicitationRequest(payload) != nil {
-		return dialog, "", false
+		return dialog, "", false, false
 	}
 	dialog.Kind = domain.DialogKindMCPElicitation
 	dialog.PayloadJSON, _ = json.Marshal(payload)
 	dialog.SchemaJSON = json.RawMessage(`{"type":"object","required":["action"]}`)
-	return dialog, nativeID, true
+	return dialog, nativeID, false, true
+}
+
+func (s *Session) emitSecretRefusedDialog(ctx context.Context, turnID, requestID, toolCallID string) {
+	if s.sink == nil {
+		return
+	}
+	now := time.Now().UTC()
+	raw, err := json.Marshal(domain.DialogEventPayload{
+		Kind: domain.StreamEventKindDialog,
+		Dialog: domain.Dialog{
+			RequestID:   requestID,
+			SessionID:   s.spec.SessionID,
+			StreamID:    s.spec.SessionID + ":root",
+			Kind:        "confirm",
+			SchemaJSON:  json.RawMessage(`{}`),
+			PayloadJSON: json.RawMessage(`{"isSecret":true}`),
+			State:       domain.DialogStateCancelled,
+			CreatedAt:   now,
+			ResolvedAt:  &now,
+		},
+	})
+	if err != nil {
+		return
+	}
+	_ = s.sink.OnEvent(ctx, domain.NewStreamEvent{
+		StreamID:         "root",
+		TurnID:           turnID,
+		Kind:             domain.StreamEventKindDialog,
+		PayloadJSON:      raw,
+		CreatedAt:        now,
+		SecretToolCallID: toolCallID,
+	})
 }
 
 func (s *Session) RespondDialog(ctx context.Context, requestID string, answer []byte, guard domain.DeliveryGuard) domain.DeliveryOutcome {

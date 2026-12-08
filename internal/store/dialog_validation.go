@@ -14,15 +14,14 @@ import (
 )
 
 func validateDialogAnswer(dlg domain.Dialog, rawAnswer json.RawMessage) error {
+	if domain.HasSecretMarkerJSON(dlg.PayloadJSON) || domain.HasSecretMarkerJSON(dlg.SchemaJSON) {
+		return fmt.Errorf("secret-marked dialog cannot be answered in plaintext store: %w", domain.ErrForbidden)
+	}
 	schema := decodeOptionalJSONObject(dlg.SchemaJSON)
 	payload := decodeOptionalJSONObject(dlg.PayloadJSON)
 	requiredFields := stringSliceField(schema, "required")
 	kind := strings.ToLower(strings.TrimSpace(dlg.Kind))
 	isUserInput := kind == "user_input" || slices.Contains(requiredFields, "answers")
-
-	if isUserInput && hasSecretUserInputQuestion(payload) {
-		return fmt.Errorf("user_input dialog with isSecret question cannot be answered in plaintext store: %w", domain.ErrForbidden)
-	}
 
 	trimmed := bytes.TrimSpace(rawAnswer)
 	if len(trimmed) == 0 {
@@ -69,29 +68,6 @@ func validateDialogAnswer(dlg domain.Dialog, rawAnswer json.RawMessage) error {
 
 func isApprovalKind(kind string) bool {
 	return kind == "confirm" || kind == "approval" || strings.Contains(kind, "approval")
-}
-
-func hasSecretUserInputQuestion(payload map[string]any) bool {
-	if payload == nil {
-		return false
-	}
-	questions, ok := payload["questions"].([]any)
-	if !ok {
-		return false
-	}
-	for _, qItem := range questions {
-		qObj, ok := qItem.(map[string]any)
-		if !ok || qObj == nil {
-			continue
-		}
-		if isSecret, ok := qObj["isSecret"].(bool); ok && isSecret {
-			return true
-		}
-		if isSecret, ok := qObj["is_secret"].(bool); ok && isSecret {
-			return true
-		}
-	}
-	return false
 }
 
 func validatePermissionsAnswer(answer, schema, payload map[string]any) error {

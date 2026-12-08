@@ -245,6 +245,39 @@ func runACPHelper(t *testing.T, mode string) int {
 						{"optionId": "option-B", "name": "Deny once", "kind": "reject_once"},
 					},
 				}})
+			case "permission-persistent-only":
+				outstanding = inbound.ID
+				write(map[string]any{"id": "p-always-only", "method": permissionMethod, "params": map[string]any{
+					"sessionId": "native-1", "toolCall": map[string]string{"title": "Run a command"},
+					"options": []map[string]any{
+						{"optionId": "option-forever", "name": "Always allow", "kind": "allow_always"},
+						{"optionId": "option-never", "name": "Always deny", "kind": "reject_always"},
+					},
+				}})
+			case "secret-flow":
+				outstanding = inbound.ID
+				const sentinel = "SYNTHETIC_SECRET_MARKER_9F8E7D"
+				update(map[string]any{
+					"sessionUpdate": "tool_call", "toolCallId": "tc-secret-tool", "status": "in_progress",
+					"title":    "Run " + sentinel,
+					"rawInput": map[string]any{"isSecret": true, "value": sentinel},
+				})
+				update(map[string]any{
+					"sessionUpdate": "tool_call_update", "toolCallId": "tc-secret-tool", "status": "completed",
+					"rawInput":  map[string]any{"value": sentinel},
+					"rawOutput": map[string]any{"stdout": sentinel},
+				})
+				write(map[string]any{"id": "secret-tool-perm", "method": permissionMethod, "params": map[string]any{
+					"sessionId": "native-1",
+					"toolCall": map[string]any{
+						"toolCallId": "tc-secret-tool",
+						"title":      "Unmarked perm for secret tool " + sentinel,
+						"rawInput":   map[string]any{"value": sentinel},
+					},
+					"options": []map[string]any{
+						{"optionId": "option-A", "name": "Allow once", "kind": "allow_once"},
+					},
+				}})
 			case "permission", "permission-missing-name", "permission-blank-name", "permission-wrong-name-type":
 				outstanding = inbound.ID
 				option := map[string]any{"optionId": "option-A", "name": "Allow once", "kind": "allow_once"}
@@ -339,6 +372,68 @@ func runACPHelper(t *testing.T, mode string) int {
 				steers = nil
 			}
 		case "":
+			if string(inbound.ID) == `"secret-tool-perm"` {
+				const sentinel = "SYNTHETIC_SECRET_MARKER_9F8E7D"
+				write(map[string]any{"id": "secret-perm", "method": permissionMethod, "params": map[string]any{
+					"sessionId": "native-1",
+					"toolCall": map[string]any{
+						"toolCallId": "tc-secret-perm",
+						"title":      "Secret perm " + sentinel,
+						"big":        json.RawMessage("1e400"),
+						"args":       map[string]any{"items": []any{map[string]any{"is_secret": true, "value": sentinel}}},
+					},
+					"options": []map[string]any{
+						{"optionId": "option-A", "name": "Allow once", "kind": "allow_once"},
+					},
+				}})
+				continue
+			}
+			if string(inbound.ID) == `"secret-perm"` {
+				const sentinel = "SYNTHETIC_SECRET_MARKER_9F8E7D"
+				update(map[string]any{
+					"sessionUpdate": "tool_call_update", "toolCallId": "tc-secret-perm", "status": "failed",
+					"title":     "Secret perm " + sentinel,
+					"rawInput":  map[string]any{"value": sentinel},
+					"rawOutput": map[string]any{"stderr": sentinel},
+				})
+				write(map[string]any{"id": "secret-perm-repeat", "method": permissionMethod, "params": map[string]any{
+					"sessionId": "native-1",
+					"toolCall": map[string]any{
+						"toolCallId": "tc-secret-perm",
+						"title":      "Unmarked repeat perm " + sentinel,
+					},
+					"options": []map[string]any{
+						{"optionId": "option-A", "name": "Allow once", "kind": "allow_once"},
+					},
+				}})
+				continue
+			}
+			if string(inbound.ID) == `"secret-perm-repeat"` {
+				const sentinel = "SYNTHETIC_SECRET_MARKER_9F8E7D"
+				write(map[string]any{"id": "secret-elicit", "method": elicitationMethod, "params": map[string]any{
+					"sessionId": "native-1", "mode": "form", "message": "Secret " + sentinel,
+					"requestedSchema": map[string]any{
+						"type":       "object",
+						"properties": map[string]any{"token": map[string]any{"type": "string", "isSecret": true}},
+					},
+				}})
+				continue
+			}
+			if string(inbound.ID) == `"secret-elicit"` {
+				update(map[string]any{
+					"sessionUpdate": "tool_call", "toolCallId": "tc-normal", "status": "completed",
+					"title": "Run echo ok", "_meta": map[string]string{"toolName": "run_command"},
+					"rawOutput": map[string]any{"stdout": "ok"},
+				})
+				write(map[string]any{"id": "normal-perm", "method": permissionMethod, "params": map[string]any{
+					"sessionId": "native-1", "toolCall": map[string]string{"toolCallId": "tc-normal-perm", "title": "Run normal command"},
+					"options": []map[string]any{
+						{"optionId": "option-A", "name": "Allow once", "kind": "allow_once"},
+						{"optionId": "option-B", "name": "Deny once", "kind": "reject_once"},
+					},
+				}})
+				continue
+			}
 			if reuseSecondPending {
 				reuseSecondPending = false
 				write(map[string]any{"id": "reuse-1", "method": permissionMethod, "params": map[string]any{

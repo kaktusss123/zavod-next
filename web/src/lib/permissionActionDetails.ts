@@ -3,6 +3,7 @@ import { canonicalJson, isRecord, nonEmptyString } from "./permissionProtocol.js
 
 const PROTOCOL_PAYLOAD_KEYS = new Set<string>([
   "availableDecisions",
+  "unavailablePermissionOptions",
   "threadId",
   "turnId",
   "itemId",

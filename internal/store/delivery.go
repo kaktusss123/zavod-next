@@ -512,7 +512,7 @@ func (s *Store) appendRecoveryEventsTx(ctx context.Context, q *db.Queries, attem
 }
 
 func (s *Store) appendDialogRecoveryEvent(ctx context.Context, q *db.Queries, row db.Dialog, now time.Time) error {
-	dialog, err := dialogFromRow(row)
+	dialog, err := dialogFromRowTx(ctx, q, row)
 	if err != nil {
 		return err
 	}

@@ -215,21 +215,22 @@ func TestPermissionAndElicitationDialogs(t *testing.T) {
 		name      string
 		prompt    string
 		kind      string
+		decisions []string
 		answer    string
 		native    string
 		openError bool
 	}{
-		{"approve", "permission", "confirm", `{"decision":"approved"}`, `{"outcome":{"outcome":"selected","optionId":"option-A"}}`, false},
-		{"reject", "permission", "confirm", `{"decision":"denied"}`, `{"outcome":{"outcome":"selected","optionId":"option-B"}}`, false},
-		{"always", "permission", "confirm", `{"decision":"Always allow"}`, `{"outcome":{"outcome":"selected","optionId":"option-forever"}}`, false},
-		{"cancel", "permission", "confirm", `{"decision":"cancel"}`, `{"outcome":{"outcome":"cancelled"}}`, false},
-		{"sink refuses", "permission", "", "", `{"outcome":{"outcome":"cancelled"}}`, true},
-		{"permission missing name", "permission-missing-name", "", "", `{"outcome":{"outcome":"cancelled"}}`, false},
-		{"permission blank name", "permission-blank-name", "", "", `{"outcome":{"outcome":"cancelled"}}`, false},
-		{"permission wrong name type", "permission-wrong-name-type", "", "", `{"outcome":{"outcome":"cancelled"}}`, false},
-		{"form", "elicitation", domain.DialogKindMCPElicitation, `{"action":"accept","content":{"name":"yes"}}`, `{"action":"accept","content":{"name":"yes"}}`, false},
-		{"form sink refuses", "elicitation", "", "", `{"action":"cancel"}`, true},
-		{"url unsupported", "elicitation-unsupported", "", "", `{"action":"cancel"}`, false},
+		{"approve", "permission", "confirm", []string{"approved", "denied", "cancel"}, `{"decision":"approved"}`, `{"outcome":{"outcome":"selected","optionId":"option-A"}}`, false},
+		{"reject", "permission", "confirm", []string{"approved", "denied", "cancel"}, `{"decision":"denied"}`, `{"outcome":{"outcome":"selected","optionId":"option-B"}}`, false},
+		{"cancel", "permission", "confirm", []string{"approved", "denied", "cancel"}, `{"decision":"cancel"}`, `{"outcome":{"outcome":"cancelled"}}`, false},
+		{"persistent only cancel-only", "permission-persistent-only", "confirm", []string{"cancel"}, `{"decision":"cancel"}`, `{"outcome":{"outcome":"cancelled"}}`, false},
+		{"sink refuses", "permission", "", nil, "", `{"outcome":{"outcome":"cancelled"}}`, true},
+		{"permission missing name", "permission-missing-name", "", nil, "", `{"outcome":{"outcome":"cancelled"}}`, false},
+		{"permission blank name", "permission-blank-name", "", nil, "", `{"outcome":{"outcome":"cancelled"}}`, false},
+		{"permission wrong name type", "permission-wrong-name-type", "", nil, "", `{"outcome":{"outcome":"cancelled"}}`, false},
+		{"form", "elicitation", domain.DialogKindMCPElicitation, nil, `{"action":"accept","content":{"name":"yes"}}`, `{"action":"accept","content":{"name":"yes"}}`, false},
+		{"form sink refuses", "elicitation", "", nil, "", `{"action":"cancel"}`, true},
+		{"url unsupported", "elicitation-unsupported", "", nil, "", `{"action":"cancel"}`, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cfg, log := fakeConfig(t, "normal")
@@ -248,10 +249,14 @@ func TestPermissionAndElicitationDialogs(t *testing.T) {
 					var params struct {
 						Decisions []string `json:"availableDecisions"`
 					}
-					if err := json.Unmarshal(dialog.PayloadJSON, &params); err != nil || !slices.Equal(params.Decisions, []string{
-						"approved", "denied", "Always allow", "cancel",
-					}) {
-						t.Fatalf("invalid confirm decisions: %+v (%v)", params, err)
+					if err := json.Unmarshal(dialog.PayloadJSON, &params); err != nil || !slices.Equal(params.Decisions, tc.decisions) {
+						t.Fatalf("invalid confirm decisions: %+v, want %v (%v)", params, tc.decisions, err)
+					}
+					for _, rejected := range []string{`{"decision":"Always allow"}`, `{"decision":"option-forever"}`} {
+						res := session.RespondDialog(t.Context(), dialog.RequestID, []byte(rejected), domain.DeliveryGuard{})
+						if res.State != domain.DeliveryStateNotSent || !errors.Is(res.Err, domain.ErrBadRequest) {
+							t.Fatalf("excluded persistent decision %s result %+v", rejected, res)
+						}
 					}
 				}
 				result := session.RespondDialog(t.Context(), dialog.RequestID, []byte(`{"decision":"unavailable"}`), domain.DeliveryGuard{})
@@ -953,4 +958,185 @@ func TestDuplicateAndReusedDialogRPCID(t *testing.T) {
 			t.Fatalf("unexpected reused responses: %+v %+v", frames[3], frames[4])
 		}
 	})
+}
+
+func TestSecretMarkedACPPayloadsNeverReachSink(t *testing.T) {
+	const sentinel = "SYNTHETIC_SECRET_MARKER_9F8E7D"
+	cfg, log := fakeConfig(t, "normal")
+	sink := recordingSink()
+	session := startSession(t, New(cfg), domain.LaunchSpec{}, sink)
+	send(t, session, t.Context(), "secret-turn", "secret-flow")
+
+	dialog := receive(t, sink.dialogs)
+	if strings.Contains(string(dialog.PayloadJSON), sentinel) || strings.Contains(string(dialog.SchemaJSON), sentinel) {
+		t.Fatalf("synthetic secret leaked into opened dialog: %s %s", dialog.PayloadJSON, dialog.SchemaJSON)
+	}
+	if !strings.Contains(string(dialog.PayloadJSON), "Run normal command") {
+		t.Fatalf("expected only normal permission dialog, got: %s", dialog.PayloadJSON)
+	}
+	if out := session.RespondDialog(t.Context(), dialog.RequestID, []byte(`{"decision":"approved"}`), domain.DeliveryGuard{}); out.State != domain.DeliveryStateDelivered {
+		t.Fatalf("normal permission response failed: %+v", out)
+	}
+	end, events := terminal(t, sink, "secret-turn")
+	if end.Status != domain.TurnStatusCompleted {
+		t.Fatalf("unexpected terminal: %+v", end)
+	}
+	if len(sink.dialogs) != 0 {
+		t.Fatalf("unexpected extra dialogs opened: %d", len(sink.dialogs))
+	}
+	var (
+		sawNormalTool       bool
+		secretToolEvents    int
+		secretDialogEvents  int
+		secretToolIDsMarked = map[string]int{}
+	)
+	for _, ev := range events {
+		raw := string(ev.PayloadJSON)
+		if strings.Contains(raw, sentinel) {
+			t.Fatalf("secret sentinel leaked into event %s: %s", ev.Kind, raw)
+		}
+		if ev.SecretToolCallID != "" {
+			secretToolIDsMarked[ev.SecretToolCallID]++
+		}
+		switch ev.Kind {
+		case domain.StreamEventKindToolCall:
+			var p domain.ToolCallEventPayload
+			if err := json.Unmarshal(ev.PayloadJSON, &p); err != nil {
+				t.Fatalf("unmarshal tool_call: %v", err)
+			}
+			switch p.ToolCallID {
+			case "tc-normal":
+				sawNormalTool = true
+			case "tc-secret-tool":
+				secretToolEvents++
+				if p.Name != "tool" || p.Category != domain.ToolCallCategoryOther || p.Summary != "" || p.RawArguments != "" || p.Output != "" {
+					t.Fatalf("secret tool_call not redacted: %+v", p)
+				}
+			case "tc-secret-perm":
+				t.Fatalf("suppressed tool_call_update for tc-secret-perm unexpectedly emitted: %s", raw)
+			}
+		case domain.StreamEventKindDialog:
+			var p domain.DialogEventPayload
+			if err := json.Unmarshal(ev.PayloadJSON, &p); err != nil {
+				t.Fatalf("unmarshal dialog event: %v", err)
+			}
+			secretDialogEvents++
+			if p.Dialog.Kind != "confirm" || p.Dialog.State != domain.DialogStateCancelled ||
+				string(p.Dialog.SchemaJSON) != `{}` || string(p.Dialog.PayloadJSON) != `{"isSecret":true}` ||
+				strings.Contains(p.Dialog.RequestID, "secret-perm") || strings.Contains(p.Dialog.RequestID, "secret-elicit") {
+				t.Fatalf("unexpected safe cancelled dialog event: %+v", p.Dialog)
+			}
+		}
+	}
+	if !sawNormalTool {
+		t.Fatal("independent normal tool call was not emitted")
+	}
+	if secretToolEvents != 1 {
+		t.Fatalf("secretToolEvents = %d, want 1 (no duplicate on follow-up update)", secretToolEvents)
+	}
+	if secretDialogEvents != 4 {
+		t.Fatalf("secretDialogEvents = %d, want 4 (3 permission + 1 elicitation)", secretDialogEvents)
+	}
+	if secretToolIDsMarked["tc-secret-tool"] == 0 || secretToolIDsMarked["tc-secret-perm"] == 0 {
+		t.Fatalf("expected SecretToolCallID marks for both secret tool calls, got %v", secretToolIDsMarked)
+	}
+	frames := wantMethods(t, log, "initialize", "session/new", "session/prompt", "", "", "", "", "")
+	if string(frames[3].ID) != `"secret-tool-perm"` || string(frames[3].Result) != `{"outcome":{"outcome":"cancelled"}}` {
+		t.Fatalf("unmarked permission for marked tool_call was not refused natively: %+v", frames[3])
+	}
+	if string(frames[4].ID) != `"secret-perm"` || string(frames[4].Result) != `{"outcome":{"outcome":"cancelled"}}` {
+		t.Fatalf("secret permission was not refused natively: %+v", frames[4])
+	}
+	if string(frames[5].ID) != `"secret-perm-repeat"` || string(frames[5].Result) != `{"outcome":{"outcome":"cancelled"}}` {
+		t.Fatalf("unmarked repeat permission for marked toolCallId was not refused natively: %+v", frames[5])
+	}
+	if string(frames[6].ID) != `"secret-elicit"` || string(frames[6].Result) != `{"action":"cancel"}` {
+		t.Fatalf("secret elicitation was not refused natively: %+v", frames[6])
+	}
+	if string(frames[7].ID) != `"normal-perm"` || string(frames[7].Result) != `{"outcome":{"outcome":"selected","optionId":"option-A"}}` {
+		t.Fatalf("normal permission response mismatch: %+v", frames[7])
+	}
+}
+
+func TestChildJournalSecretMarkedRecords(t *testing.T) {
+	const sentinel = "SYNTHETIC_CHILD_SECRET_42"
+	sink := recordingSink()
+	child := childJournal{session: &Session{sink: sink}, streamID: "agy-child-secret"}
+	lines := []string{
+		`{"type":"PLANNER_RESPONSE","thinking":"hidden ` + sentinel + `","tool_calls":[{"id":"sec-in","name":"run_command","args":{"is_secret":true,"token":"` + sentinel + `"}},{"name":"run_command","args":{"is_secret":true,"token":"` + sentinel + `"}}]}`,
+		`{"type":"TOOL_RESULT","call_id":"sec-in","content":"linked output ` + sentinel + `"}`,
+		`{"type":"PLANNER_RESPONSE","tool_calls":[{"id":"vis-then-sec","name":"run_command","args":{"cmd":"env"}},{"id":"normal-1","name":"read_file","step_index":21,"args":{"path":"README.md"}}]}`,
+		`{"type":"TOOL_RESULT","step_index":21,"content":"unmarked bare step ` + sentinel + `"}`,
+		`{"type":"TOOL_RESULT","content":"unmarked fifo ` + sentinel + `"}`,
+		`{"type":"TOOL_RESULT","is_secret":true,"output":{"stdout":"unlinked ` + sentinel + `"}}`,
+		`{"type":"TOOL_RESULT","call_id":"vis-then-sec","is_secret":true,"output":{"stdout":"linked ` + sentinel + `"}}`,
+		`{"type":"TOOL_RESULT","call_id":"normal-1","content":"normal output"}`,
+		`{"type":"PLANNER_RESPONSE","response":"done"}`,
+	}
+	for _, line := range lines {
+		if err := child.apply(t.Context(), []byte(line)); err != nil {
+			t.Fatalf("apply(%s): %v", line, err)
+		}
+	}
+	close(sink.events)
+
+	var (
+		turnID          string
+		turnCompleted   bool
+		sawNormalOutput bool
+		secretMark      *domain.NewStreamEvent
+	)
+	for ev := range sink.events {
+		if ev.StreamID != "agy-child-secret" {
+			t.Fatalf("unexpected stream ID: %+v", ev)
+		}
+		if strings.Contains(string(ev.PayloadJSON), sentinel) {
+			t.Fatalf("secret sentinel leaked into child event %s: %s", ev.Kind, ev.PayloadJSON)
+		}
+		if turnID == "" {
+			turnID = ev.TurnID
+		}
+		switch ev.Kind {
+		case domain.StreamEventKindTurn:
+			var p domain.TurnEventPayload
+			if err := json.Unmarshal(ev.PayloadJSON, &p); err != nil {
+				t.Fatal(err)
+			}
+			if p.Status == domain.TurnStatusCompleted {
+				turnCompleted = true
+			}
+		case domain.StreamEventKindToolCall:
+			var p domain.ToolCallEventPayload
+			if err := json.Unmarshal(ev.PayloadJSON, &p); err != nil {
+				t.Fatal(err)
+			}
+			switch p.ToolCallID {
+			case "sec-in":
+				t.Fatalf("marked input tool call leaked: %+v", p)
+			case "vis-then-sec":
+				if ev.SecretToolCallID != "" {
+					if secretMark != nil {
+						t.Fatalf("duplicate secret mark: %+v", ev)
+					}
+					evCopy := ev
+					secretMark = &evCopy
+					if p.Name != "tool" || p.Category != domain.ToolCallCategoryOther ||
+						p.Status != domain.ToolCallStatusCompleted || p.RawArguments != "" || p.Output != "" {
+						t.Fatalf("secret mark payload not redacted: %+v", p)
+					}
+				}
+			case "normal-1":
+				if p.Status == domain.ToolCallStatusCompleted && p.Output == "normal output" {
+					sawNormalOutput = true
+				}
+			}
+		}
+	}
+	if !turnCompleted || !sawNormalOutput {
+		t.Fatalf("child turn/normal tool broken: completed=%v normalOutput=%v", turnCompleted, sawNormalOutput)
+	}
+	if secretMark == nil || secretMark.StreamID != "agy-child-secret" ||
+		secretMark.TurnID == "" || secretMark.TurnID != turnID || secretMark.SecretToolCallID != "vis-then-sec" {
+		t.Fatalf("unexpected secret mark event: %+v (turnID=%q)", secretMark, turnID)
+	}
 }

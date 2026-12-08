@@ -78,6 +78,7 @@ type toolUpdate struct {
 type toolSnapshot struct {
 	payload domain.ToolCallEventPayload
 	kind    string
+	secret  bool
 }
 
 func (s *Session) handleNotification(method string, raw json.RawMessage) {
@@ -135,8 +136,17 @@ func (s *Session) handleNotification(method string, raw json.RawMessage) {
 		if update.ID == "" {
 			return
 		}
-		s.endThinking(ctx, turn)
 		tool := turn.tools[update.ID]
+		if tool.secret {
+			return
+		}
+		if domain.HasSecretMarkerJSON(raw) {
+			turn.tools[update.ID] = toolSnapshot{secret: true}
+			s.endThinking(ctx, turn)
+			s.emitSecretToolCall(ctx, "root", turnID, update.ID, mapToolCallStatus(update.Status, tool.payload.Status))
+			return
+		}
+		s.endThinking(ctx, turn)
 		tool.apply(update.toolUpdate, update.Content)
 		if tool.payload.Category == domain.ToolCallCategorySubagent && tool.payload.ChildStreamID == "" {
 			id := conversationID(update.RawOutput)
@@ -185,18 +195,7 @@ func (t *toolSnapshot) apply(update toolUpdate, content json.RawMessage) {
 	} else if p.Summary == "" && len(update.Locations) > 0 {
 		p.Summary = boundedText(update.Locations[0].Path, 4096)
 	}
-	switch update.Status {
-	case "pending", "in_progress":
-		p.Status = domain.ToolCallStatusRunning
-	case "completed":
-		p.Status = domain.ToolCallStatusCompleted
-	case "failed", "cancelled", "canceled":
-		p.Status = domain.ToolCallStatusFailed
-	default:
-		if p.Status == "" {
-			p.Status = domain.ToolCallStatusRunning
-		}
-	}
+	p.Status = mapToolCallStatus(update.Status, p.Status)
 	if input := firstText(rawValue(update.RawInput), rawValue(update.Args)); input != "" {
 		p.RawArguments = boundedText(input, maxToolOutputBytes)
 	}
@@ -348,6 +347,45 @@ func boundedText(text string, limit int) string {
 		limit--
 	}
 	return text[:limit]
+}
+
+func mapToolCallStatus(rawStatus string, prev domain.ToolCallStatus) domain.ToolCallStatus {
+	switch rawStatus {
+	case "pending", "in_progress":
+		return domain.ToolCallStatusRunning
+	case "completed":
+		return domain.ToolCallStatusCompleted
+	case "failed", "cancelled", "canceled":
+		return domain.ToolCallStatusFailed
+	default:
+		if prev != "" {
+			return prev
+		}
+		return domain.ToolCallStatusRunning
+	}
+}
+
+func (s *Session) emitSecretToolCall(ctx context.Context, streamID, turnID, toolCallID string, status domain.ToolCallStatus) {
+	if s.sink == nil {
+		return
+	}
+	raw, err := json.Marshal(domain.ToolCallEventPayload{
+		Kind:       domain.StreamEventKindToolCall,
+		ToolCallID: toolCallID,
+		Name:       "tool",
+		Category:   domain.ToolCallCategoryOther,
+		Status:     status,
+	})
+	if err != nil {
+		return
+	}
+	_ = s.sink.OnEvent(ctx, domain.NewStreamEvent{
+		StreamID:         streamID,
+		TurnID:           turnID,
+		Kind:             domain.StreamEventKindToolCall,
+		PayloadJSON:      raw,
+		SecretToolCallID: toolCallID,
+	})
 }
 
 func (s *Session) emit(ctx context.Context, streamID, turnID string, kind domain.StreamEventKind, payload any) {

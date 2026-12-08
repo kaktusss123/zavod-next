@@ -49,9 +49,9 @@ func TestAgyPermissionSchemaAndMetadata(t *testing.T) {
 	}`)
 
 	pending := &pendingDialog{request: transport.IncomingRequest{Method: permissionMethod, Params: reqParams}}
-	dlg, nativeID, ok := buildPermissionDialog(pending, "local-turn-42")
-	if !ok || nativeID != "native-1" || dlg.Kind != "confirm" {
-		t.Fatalf("buildPermissionDialog failed: ok=%v nativeID=%q kind=%q", ok, nativeID, dlg.Kind)
+	dlg, nativeID, secretID, secret, ok := buildPermissionDialog(pending, "local-turn-42", nil)
+	if !ok || secret || nativeID != "native-1" || secretID != "" || dlg.Kind != "confirm" {
+		t.Fatalf("buildPermissionDialog failed: ok=%v secret=%v nativeID=%q secretID=%q kind=%q", ok, secret, nativeID, secretID, dlg.Kind)
 	}
 
 	meta, opts := decodePermissionSchema(t, dlg.SchemaJSON)
@@ -69,20 +69,33 @@ func TestAgyPermissionSchemaAndMetadata(t *testing.T) {
 	wantOpts := []domain.PermissionDecisionOption{
 		{Const: "approved", Option: domain.PermissionOptionMetadata{Kind: domain.PermissionOptionKindAllowOnce, OptionID: "opt-allow", Name: "Allow once", NativeKind: "allow_once"}},
 		{Const: "denied", Option: domain.PermissionOptionMetadata{Kind: domain.PermissionOptionKindDenyOnce, OptionID: "opt-deny", Name: "Deny once", NativeKind: "reject_once"}},
-		{Const: "Always allow", Option: domain.PermissionOptionMetadata{Kind: domain.PermissionOptionKindUnknown, OptionID: "opt-always", Name: "Always allow", NativeKind: "allow_always"}},
-		{Const: "Always deny", Option: domain.PermissionOptionMetadata{Kind: domain.PermissionOptionKindUnknown, OptionID: "opt-never", Name: "Always deny", NativeKind: "reject_always"}},
 		{Const: "cancel", Option: domain.PermissionOptionMetadata{Kind: domain.PermissionOptionKindCancel}},
 	}
 	if !reflect.DeepEqual(opts, wantOpts) {
 		t.Fatalf("anyOf options mismatch:\ngot:  %+v\nwant: %+v", opts, wantOpts)
+	}
+	if _, leaked := pending.decisions["Always allow"]; leaked {
+		t.Fatalf("unverified allow_always leaked into pending.decisions: %+v", pending.decisions)
+	}
+	if _, leaked := pending.decisions["Always deny"]; leaked {
+		t.Fatalf("unverified reject_always leaked into pending.decisions: %+v", pending.decisions)
+	}
+	if _, leaked := pending.decisions["opt-always"]; leaked {
+		t.Fatalf("excluded optionId leaked into pending.decisions: %+v", pending.decisions)
 	}
 
 	var payload map[string]any
 	if err := json.Unmarshal(dlg.PayloadJSON, &payload); err != nil {
 		t.Fatalf("unmarshal payload: %v", err)
 	}
-	wantAvail := []any{"approved", "denied", "Always allow", "Always deny", "cancel"}
-	if payload["title"] != "Run command: sleep 1" || payload["toolCall"] == nil || !reflect.DeepEqual(payload["availableDecisions"], wantAvail) {
+	wantAvail := []any{"approved", "denied", "cancel"}
+	wantUnavailable := []any{
+		map[string]any{"optionId": "opt-always", "name": "Always allow", "nativeKind": "allow_always"},
+		map[string]any{"optionId": "opt-never", "name": "Always deny", "nativeKind": "reject_always"},
+	}
+	if payload["title"] != "Run command: sleep 1" || payload["toolCall"] == nil ||
+		!reflect.DeepEqual(payload["availableDecisions"], wantAvail) ||
+		!reflect.DeepEqual(payload["unavailablePermissionOptions"], wantUnavailable) {
 		t.Fatalf("unexpected payload: %s", dlg.PayloadJSON)
 	}
 
@@ -160,9 +173,9 @@ func TestAgyPermissionConflictPreservesEnvelopeAndRawToolCall(t *testing.T) {
 	}`)
 
 	pending := &pendingDialog{request: transport.IncomingRequest{Method: permissionMethod, Params: reqParams}}
-	dlg, nativeID, ok := buildPermissionDialog(pending, "turn-conflict")
-	if !ok || nativeID != "native-1" || dlg.Kind != "confirm" {
-		t.Fatalf("buildPermissionDialog failed: ok=%v nativeID=%q kind=%q", ok, nativeID, dlg.Kind)
+	dlg, nativeID, _, secret, ok := buildPermissionDialog(pending, "turn-conflict", nil)
+	if !ok || secret || nativeID != "native-1" || dlg.Kind != "confirm" {
+		t.Fatalf("buildPermissionDialog failed: ok=%v secret=%v nativeID=%q kind=%q", ok, secret, nativeID, dlg.Kind)
 	}
 
 	meta, opts := decodePermissionSchema(t, dlg.SchemaJSON)
@@ -218,9 +231,9 @@ func TestAgyPermissionOptionsCollisionsAndLiveValidation(t *testing.T) {
 		]
 	}`)
 	pending := &pendingDialog{request: transport.IncomingRequest{Method: permissionMethod, Params: reqParams}}
-	dlg, _, ok := buildPermissionDialog(pending, "turn-c")
-	if !ok {
-		t.Fatal("buildPermissionDialog failed")
+	dlg, _, _, secret, ok := buildPermissionDialog(pending, "turn-c", nil)
+	if !ok || secret {
+		t.Fatalf("buildPermissionDialog failed: ok=%v secret=%v", ok, secret)
 	}
 	_, opts := decodePermissionSchema(t, dlg.SchemaJSON)
 	if len(opts) != 4 ||
@@ -233,15 +246,48 @@ func TestAgyPermissionOptionsCollisionsAndLiveValidation(t *testing.T) {
 		t.Fatalf("unexpected reverse decision map: %+v", pending.decisions)
 	}
 
+	// Persistent-only ACP options open a cancel-only dialog with descriptive unavailable options.
+	persistentOnly := &pendingDialog{request: transport.IncomingRequest{
+		Method: permissionMethod,
+		Params: json.RawMessage(`{"sessionId":"s","options":[{"optionId":"a","name":"Always allow","kind":"allow_always"},{"optionId":"b","name":"Always deny","kind":"reject_always"}]}`),
+	}}
+	poDlg, poNativeID, _, poSecret, poOK := buildPermissionDialog(persistentOnly, "turn-c", nil)
+	if !poOK || poSecret || poNativeID != "s" || len(persistentOnly.decisions) != 0 {
+		t.Fatalf("persistent-only dialog must open cancel-only: ok=%v secret=%v nativeID=%q decisions=%+v", poOK, poSecret, poNativeID, persistentOnly.decisions)
+	}
+	_, poOpts := decodePermissionSchema(t, poDlg.SchemaJSON)
+	wantCancelOnly := []domain.PermissionDecisionOption{
+		{Const: "cancel", Option: domain.PermissionOptionMetadata{Kind: domain.PermissionOptionKindCancel}},
+	}
+	if !reflect.DeepEqual(poOpts, wantCancelOnly) {
+		t.Fatalf("persistent-only options mismatch:\ngot:  %+v\nwant: %+v", poOpts, wantCancelOnly)
+	}
+	var poPayload struct {
+		AvailableDecisions           []string                      `json:"availableDecisions"`
+		UnavailablePermissionOptions []unavailablePermissionOption `json:"unavailablePermissionOptions"`
+	}
+	if err := json.Unmarshal(poDlg.PayloadJSON, &poPayload); err != nil {
+		t.Fatalf("unmarshal persistent-only payload: %v", err)
+	}
+	wantPoUnavailable := []unavailablePermissionOption{
+		{OptionID: "a", Name: "Always allow", NativeKind: "allow_always"},
+		{OptionID: "b", Name: "Always deny", NativeKind: "reject_always"},
+	}
+	if !reflect.DeepEqual(poPayload.AvailableDecisions, []string{"cancel"}) ||
+		!reflect.DeepEqual(poPayload.UnavailablePermissionOptions, wantPoUnavailable) {
+		t.Fatalf("unexpected persistent-only payload: %s", poDlg.PayloadJSON)
+	}
+
 	for name, badReq := range map[string]string{
-		"duplicate optionId":  `{"sessionId":"s","options":[{"optionId":"dup","name":"A","kind":"allow_once"},{"optionId":"dup","name":"B","kind":"reject_once"}]}`,
-		"reserved collision":  `{"sessionId":"s","options":[{"optionId":"a","name":"A","kind":"allow_once"},{"optionId":"cancel","name":"B","kind":"allow_once"}]}`,
-		"missing sessionId":   `{"options":[{"optionId":"a","name":"A","kind":"allow_once"}]}`,
-		"non-object toolCall": `{"sessionId":"s","toolCall":"not-an-object","options":[{"optionId":"a","name":"A","kind":"allow_once"}]}`,
+		"duplicate optionId":          `{"sessionId":"s","options":[{"optionId":"dup","name":"A","kind":"allow_once"},{"optionId":"dup","name":"B","kind":"reject_once"}]}`,
+		"duplicate with excluded opt": `{"sessionId":"s","options":[{"optionId":"dup","name":"A","kind":"allow_once"},{"optionId":"dup","name":"Always","kind":"allow_always"}]}`,
+		"reserved collision":          `{"sessionId":"s","options":[{"optionId":"a","name":"A","kind":"allow_once"},{"optionId":"cancel","name":"B","kind":"allow_once"}]}`,
+		"missing sessionId":           `{"options":[{"optionId":"a","name":"A","kind":"allow_once"}]}`,
+		"non-object toolCall":         `{"sessionId":"s","toolCall":"not-an-object","options":[{"optionId":"a","name":"A","kind":"allow_once"}]}`,
 	} {
 		p := &pendingDialog{request: transport.IncomingRequest{Method: permissionMethod, Params: json.RawMessage(badReq)}}
-		if _, _, ok := buildPermissionDialog(p, "turn-c"); ok {
-			t.Fatalf("%s must be rejected", name)
+		if _, _, _, secret, ok := buildPermissionDialog(p, "turn-c", nil); ok || secret {
+			t.Fatalf("%s must be rejected without secret flag: ok=%v secret=%v", name, ok, secret)
 		}
 	}
 
@@ -259,6 +305,9 @@ func TestAgyPermissionOptionsCollisionsAndLiveValidation(t *testing.T) {
 		`{"decision":{"denied":{"rejection":"no"}}}`,
 		`{"decision":"approved","extra":true}`,
 		`{"decision":"option-A"}`,
+		`{"decision":"Always allow"}`,
+		`{"decision":"Always deny"}`,
+		`{"decision":"option-forever"}`,
 	} {
 		out := session.RespondDialog(t.Context(), opened.RequestID, []byte(bad), domain.DeliveryGuard{})
 		if out.State != domain.DeliveryStateNotSent || !errors.Is(out.Err, domain.ErrBadRequest) {
@@ -269,4 +318,54 @@ func TestAgyPermissionOptionsCollisionsAndLiveValidation(t *testing.T) {
 		t.Fatalf("cancel failed: %+v", out)
 	}
 	terminal(t, sink, "perm-turn")
+}
+
+func TestAgySecretMarkedRequestsRefusedBeforeOpen(t *testing.T) {
+	for name, params := range map[string]struct {
+		raw          string
+		wantSecretID string
+	}{
+		"rawInput isSecret": {
+			raw:          `{"sessionId":"native-1","toolCall":{"toolCallId":"tc-1","title":"Run SYNTHETIC_SECRET_A","rawInput":{"isSecret":true,"token":"SYNTHETIC_SECRET_A"}},"options":[{"optionId":"a","name":"Allow","kind":"allow_once"}]}`,
+			wantSecretID: "tc-1",
+		},
+		"nested array is_secret": {
+			raw:          `{"sessionId":"native-1","toolCall":{"toolCallId":"tc-2","args":{"entries":[{"is_secret":true,"value":"SYNTHETIC_SECRET_B"}]}},"options":[{"optionId":"a","name":"Allow","kind":"allow_once"}]}`,
+			wantSecretID: "tc-2",
+		},
+		"large sibling number does not mask isSecret": {
+			raw:          `{"sessionId":"native-1","toolCall":{"toolCallId":"tc-3","big":1e400,"rawInput":{"isSecret":true,"token":"SYNTHETIC_SECRET_C"}},"options":[{"optionId":"a","name":"Allow","kind":"allow_once"}]}`,
+			wantSecretID: "tc-3",
+		},
+	} {
+		p := &pendingDialog{request: transport.IncomingRequest{Method: permissionMethod, Params: json.RawMessage(params.raw)}}
+		dlg, nativeID, secretID, secret, ok := buildPermissionDialog(p, "turn-secret", nil)
+		if ok || !secret || nativeID != "native-1" || secretID != params.wantSecretID || len(dlg.PayloadJSON) != 0 || len(dlg.SchemaJSON) != 0 {
+			t.Fatalf("%s: expected refusal with secretID=%q, got ok=%v secret=%v nativeID=%q secretID=%q payload=%s", name, params.wantSecretID, ok, secret, nativeID, secretID, dlg.PayloadJSON)
+		}
+	}
+
+	knownSecretReq := &pendingDialog{request: transport.IncomingRequest{
+		Method: permissionMethod,
+		Params: json.RawMessage(`{"sessionId":"native-1","toolCall":{"toolCallId":"tc-prior","title":"Unmarked repeat"},"options":[{"optionId":"a","name":"Allow","kind":"allow_once"}]}`),
+	}}
+	if dlg, nativeID, secretID, secret, ok := buildPermissionDialog(knownSecretReq, "turn-secret", func(id string) bool { return id == "tc-prior" }); ok || !secret || nativeID != "native-1" || secretID != "tc-prior" || len(dlg.PayloadJSON) != 0 {
+		t.Fatalf("unmarked permission for known secret toolCallId must be refused: ok=%v secret=%v nativeID=%q secretID=%q", ok, secret, nativeID, secretID)
+	}
+
+	nonSecret := &pendingDialog{request: transport.IncomingRequest{
+		Method: permissionMethod,
+		Params: json.RawMessage(`{"sessionId":"native-1","toolCall":{"toolCallId":"tc-ok","rawInput":{"isSecret":false,"CommandLine":"echo ok"}},"options":[{"optionId":"a","name":"Allow","kind":"allow_once"}]}`),
+	}}
+	if _, _, secretID, secret, ok := buildPermissionDialog(nonSecret, "turn-ok", nil); !ok || secret || secretID != "" {
+		t.Fatalf("explicit isSecret=false must remain openable: ok=%v secret=%v secretID=%q", ok, secret, secretID)
+	}
+
+	secretElicit := &pendingDialog{request: transport.IncomingRequest{
+		Method: elicitationMethod,
+		Params: json.RawMessage(`{"sessionId":"native-1","mode":"form","message":"Enter value","requestedSchema":{"type":"object","properties":{"secret":{"type":"string","is_secret":true}}}}`),
+	}}
+	if dlg, nativeID, secret, ok := buildElicitationDialog(secretElicit); ok || !secret || nativeID != "native-1" || len(dlg.PayloadJSON) != 0 {
+		t.Fatalf("secret-marked elicitation must be refused: ok=%v secret=%v nativeID=%q payload=%s", ok, secret, nativeID, dlg.PayloadJSON)
+	}
 }

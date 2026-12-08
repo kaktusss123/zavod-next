@@ -63,6 +63,30 @@ INSERT INTO stream_events (
     ?, ?, ?, ?, ?, ?, ?
 );
 
+-- name: InsertSecretToolCall :exec
+INSERT OR IGNORE INTO secret_tool_calls (
+    session_id, stream_id, turn_id, tool_call_id
+) VALUES (
+    ?, ?, ?, ?
+);
+
+-- name: ListSecretToolCallsBySession :many
+SELECT stream_id, turn_id, tool_call_id
+FROM secret_tool_calls
+WHERE session_id = ?;
+
+-- name: HasSecretToolCall :one
+SELECT CAST(
+    CASE WHEN EXISTS (
+        SELECT 1
+        FROM secret_tool_calls
+        WHERE session_id = ?
+          AND stream_id = ?
+          AND turn_id = ?
+          AND tool_call_id = ?
+    ) THEN 1 ELSE 0 END
+AS INTEGER) AS is_secret;
+
 -- name: ListStreamEventsBySession :many
 SELECT seq, session_id, stream_id, turn_id, kind, payload_json, created_at
 FROM stream_events

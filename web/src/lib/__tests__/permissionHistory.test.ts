@@ -349,6 +349,144 @@ describe("permissionHistory projection and toolCallId correlation", () => {
       expected: { secretRedacted: true, decision: undefined },
       forbiddenText: "secret-in-answer",
     },
+    {
+      name: "legacy oneOf editable denied.rejection shows Отклонено without leaking reason text or upgrading ack",
+      dialog: {
+        ...makeVerifiedDialog({
+          requestId: "perm-legacy-editable-deny",
+          answerJson: { decision: { denied: { rejection: "private-rejection-reason" } } },
+        }),
+        schemaJson: {
+          type: "object",
+          required: ["decision"],
+          properties: {
+            decision: {
+              oneOf: [
+                { type: "string", enum: ["approved", "approved_for_session", "abort"] },
+                {
+                  type: "object",
+                  additionalProperties: false,
+                  required: ["denied"],
+                  properties: {
+                    denied: {
+                      type: "object",
+                      additionalProperties: false,
+                      required: ["rejection"],
+                      properties: { rejection: { type: "string" } },
+                    },
+                  },
+                },
+              ],
+            },
+          },
+        },
+        payloadJson: {
+          command: "rm -rf /tmp/demo",
+          availableDecisions: ["approved", "approved_for_session", { denied: { rejection: "" } }, "abort"],
+        },
+      },
+      expected: {
+        recordedAckMode: undefined,
+        decision: {
+          kind: "legacy",
+          label: "Отклонено",
+          scopeHint: "без проверенной схемы",
+        },
+      },
+      forbiddenText: "private-rejection-reason",
+      deliveryLabel: "Ответ передан",
+    },
+    {
+      name: "constrained legacy oneOf denied.rejection (maxLength: 0) keeps exact matching",
+      dialog: {
+        ...makeVerifiedDialog({
+          requestId: "perm-constrained-deny",
+          answerJson: { decision: { denied: { rejection: "blocked-reason" } } },
+        }),
+        schemaJson: {
+          type: "object",
+          required: ["decision"],
+          properties: {
+            decision: {
+              oneOf: [
+                { type: "string", enum: ["approved", "approved_for_session", "abort"] },
+                {
+                  type: "object",
+                  additionalProperties: false,
+                  required: ["denied"],
+                  properties: {
+                    denied: {
+                      type: "object",
+                      additionalProperties: false,
+                      required: ["rejection"],
+                      properties: { rejection: { type: "string", maxLength: 0 } },
+                    },
+                  },
+                },
+              ],
+            },
+          },
+        },
+        payloadJson: {
+          availableDecisions: ["approved", "approved_for_session", { denied: { rejection: "" } }, "abort"],
+        },
+      },
+      expected: {
+        recordedAckMode: undefined,
+        decision: {
+          kind: "unmatched",
+          label: "Ответ не совпал с известными вариантами",
+        },
+      },
+      forbiddenText: "blocked-reason",
+    },
+    {
+      name: "opaque const denied.rejection in non-editable schema keeps exact matching",
+      dialog: {
+        ...makeVerifiedDialog({
+          requestId: "perm-opaque-const-deny",
+          answerJson: { decision: { denied: { rejection: "changed-reason" } } },
+        }),
+        schemaJson: {
+          type: "object",
+          required: ["decision"],
+          properties: {
+            decision: { enum: ["approved", { denied: { rejection: "" } }] },
+          },
+        },
+        payloadJson: {
+          availableDecisions: ["approved", { denied: { rejection: "" } }],
+        },
+      },
+      expected: {
+        recordedAckMode: undefined,
+        decision: {
+          kind: "unmatched",
+          label: "Ответ не совпал с известными вариантами",
+        },
+      },
+      forbiddenText: "changed-reason",
+    },
+    {
+      name: "cancelled confirm with isSecret:true renders safe secret history card",
+      dialog: {
+        requestId: "perm-secret-cancelled",
+        sessionId: "sess-1",
+        streamId: "root",
+        kind: "confirm",
+        schemaJson: {},
+        payloadJson: { isSecret: true },
+        state: "cancelled",
+        createdAt: "2026-12-07T00:00:00Z",
+      },
+      expected: {
+        state: "cancelled",
+        mode: "blocked",
+        secretRedacted: true,
+        title: "Запрос разрешения со скрытыми полями",
+        decision: undefined,
+      },
+    },
   ])("$name", ({ dialog, expected, forbiddenText, deliveryLabel }) => {
     const events: StreamEvent[] = [
       makeToolEvent(1, "tc-1", "completed", { exitCode: 0 }),

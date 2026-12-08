@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/kaktusss123/zavod-next/internal/domain"
@@ -260,5 +261,145 @@ func TestValidatePermissionSchemaAnswer(t *testing.T) {
 				t.Fatalf("expected %v, got %v", tc.wantErr, err)
 			}
 		})
+	}
+}
+
+func TestReadProjectionRedactsMarkedHistoricalRecordsWithoutMutatingDB(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	s := openTestStore(t)
+	const (
+		sessionID = "sess-hist-secret"
+		sentinel  = "HIST_SECRET_TOKEN_7A6B5C"
+	)
+	if _, err := s.CreateSession(ctx, domain.CreateSessionCmd{
+		SessionID: sessionID,
+		Title:     "Historical Secret Projection",
+		Harness:   "agy",
+	}); err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+
+	for _, dlg := range []domain.Dialog{
+		{
+			RequestID:   "dlg-secret",
+			SessionID:   sessionID,
+			Kind:        "confirm",
+			SchemaJSON:  json.RawMessage(`{"type":"object","required":["decision"]}`),
+			PayloadJSON: json.RawMessage(`{"title":"Run ` + sentinel + `","big":1e400,"toolCall":{"rawInput":{"isSecret":true,"token":"` + sentinel + `"}}}`),
+		},
+		{
+			RequestID:   "dlg-normal",
+			SessionID:   sessionID,
+			Kind:        "confirm",
+			SchemaJSON:  json.RawMessage(`{"type":"object","required":["decision"],"properties":{"decision":{"enum":["accept","decline"]}}}`),
+			PayloadJSON: json.RawMessage(`{"title":"Normal confirm"}`),
+		},
+	} {
+		if _, err := s.OpenDialog(ctx, dlg); err != nil {
+			t.Fatalf("OpenDialog %s: %v", dlg.RequestID, err)
+		}
+	}
+
+	exitZero := 0
+	rawToolSecret, _ := json.Marshal(domain.ToolCallEventPayload{
+		Kind:         domain.StreamEventKindToolCall,
+		ToolCallID:   "tc-secret",
+		Name:         "Run " + sentinel,
+		Category:     domain.ToolCallCategoryBash,
+		Status:       domain.ToolCallStatusCompleted,
+		Cwd:          "/secret/" + sentinel,
+		ExitCode:     &exitZero,
+		Summary:      "Summary " + sentinel,
+		RawArguments: `{"big":1e400,"is_secret":true,"token":"` + sentinel + `"}`,
+		Output:       "stdout " + sentinel,
+	})
+	rawToolNormal, _ := json.Marshal(domain.ToolCallEventPayload{
+		Kind:         domain.StreamEventKindToolCall,
+		ToolCallID:   "tc-normal",
+		Name:         "run_command",
+		Category:     domain.ToolCallCategoryBash,
+		Status:       domain.ToolCallStatusCompleted,
+		Summary:      "grep isSecret file.go",
+		RawArguments: "grep isSecret file.go",
+		Output:       "ok",
+	})
+	if _, err := s.AppendEvents(ctx, sessionID, []domain.NewStreamEvent{
+		{StreamID: "root", TurnID: "t1", Kind: domain.StreamEventKindToolCall, PayloadJSON: rawToolSecret},
+		{StreamID: "root", TurnID: "t1", Kind: domain.StreamEventKindToolCall, PayloadJSON: rawToolNormal},
+	}); err != nil {
+		t.Fatalf("AppendEvents: %v", err)
+	}
+
+	snap, err := s.ReadSessionSnapshot(ctx, sessionID)
+	if err != nil {
+		t.Fatalf("ReadSessionSnapshot: %v", err)
+	}
+	dlgByID := make(map[string]domain.Dialog, len(snap.Dialogs))
+	for _, d := range snap.Dialogs {
+		dlgByID[d.RequestID] = d
+	}
+	if d := dlgByID["dlg-secret"]; string(d.SchemaJSON) != `{}` || string(d.PayloadJSON) != `{"isSecret":true}` || len(d.AnswerJSON) != 0 {
+		t.Fatalf("dlg-secret not redacted: schema=%s payload=%s answer=%s", d.SchemaJSON, d.PayloadJSON, d.AnswerJSON)
+	}
+	if d := dlgByID["dlg-normal"]; !strings.Contains(string(d.PayloadJSON), "Normal confirm") {
+		t.Fatalf("dlg-normal altered: %s", d.PayloadJSON)
+	}
+
+	var sawSecretTool, sawNormalTool bool
+	for _, ev := range snap.Events {
+		if strings.Contains(string(ev.PayloadJSON), sentinel) {
+			t.Fatalf("sentinel leaked in event seq=%d kind=%s: %s", ev.Seq, ev.Kind, ev.PayloadJSON)
+		}
+		if ev.Kind != domain.StreamEventKindToolCall {
+			continue
+		}
+		var p domain.ToolCallEventPayload
+		if err := json.Unmarshal(ev.PayloadJSON, &p); err != nil {
+			t.Fatalf("unmarshal tool_call seq=%d: %v", ev.Seq, err)
+		}
+		switch p.ToolCallID {
+		case "tc-secret":
+			sawSecretTool = true
+			if p.Name != "tool" || p.Status != domain.ToolCallStatusCompleted || p.Category != domain.ToolCallCategoryBash ||
+				p.Summary != "" || p.RawArguments != "" || p.Output != "" || p.Cwd != "" || p.ExitCode != nil {
+				t.Fatalf("tc-secret not properly redacted: %+v", p)
+			}
+		case "tc-normal":
+			sawNormalTool = true
+			if p.Name != "run_command" || p.Summary != "grep isSecret file.go" || p.Output != "ok" {
+				t.Fatalf("tc-normal altered: %+v", p)
+			}
+		}
+	}
+	if !sawSecretTool || !sawNormalTool {
+		t.Fatalf("missing tool_call events: secret=%v normal=%v", sawSecretTool, sawNormalTool)
+	}
+
+	if _, err := s.BeginDialogAnswer(ctx, domain.BeginDialogAnswerReq{
+		CommandID:  "cmd-old-secret",
+		BodyHash:   "h-secret",
+		SessionID:  sessionID,
+		RequestID:  "dlg-secret",
+		AnswerJSON: json.RawMessage(`{"decision":"approved"}`),
+	}); !errors.Is(err, domain.ErrForbidden) {
+		t.Fatalf("expected ErrForbidden answering redacted secret dialog, got %v", err)
+	}
+	if _, err := s.BeginDialogAnswer(ctx, domain.BeginDialogAnswerReq{
+		CommandID:  "cmd-normal",
+		BodyHash:   "h-normal",
+		SessionID:  sessionID,
+		RequestID:  "dlg-normal",
+		AnswerJSON: json.RawMessage(`{"decision":"accept"}`),
+	}); err != nil {
+		t.Fatalf("normal dialog must remain answerable: %v", err)
+	}
+
+	var storedPayload string
+	if err := s.readers.QueryRowContext(ctx, `SELECT payload_json FROM dialogs WHERE request_id = ?`, "dlg-secret").Scan(&storedPayload); err != nil {
+		t.Fatalf("query raw dialog row: %v", err)
+	}
+	if !strings.Contains(storedPayload, sentinel) {
+		t.Fatalf("expected stored dialog bytes to remain untouched, got %s", storedPayload)
 	}
 }

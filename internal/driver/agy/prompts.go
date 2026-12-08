@@ -45,7 +45,7 @@ type activeTurn struct {
 	stopping          bool
 	thinking          bool
 	usage             *domain.TokenUsage
-	tools             map[string]toolSnapshot
+	tools             map[string]toolSnapshot // protected by Session.eventMu
 }
 
 type promptOutcome struct {

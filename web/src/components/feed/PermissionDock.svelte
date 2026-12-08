@@ -53,8 +53,7 @@
   let dockEl = $state<HTMLElement | null>(null);
   let confirmStepEl = $state<HTMLElement | null>(null);
   let pendingConfirmation = $state.raw<PendingPermissionConfirmation | null>(null);
-  let showRawProposal = $state(false);
-  let formErrorByKey = $state<Record<string, string | null>>({});
+  let rawJsonError = $state.raw<{ readonly key: string; readonly message: string } | null>(null);
 
   const gestureGuard = new QuestionGestureGuard();
   let trackedSession: { nodeId: string; sessionId: string } | null = null;
@@ -106,6 +105,11 @@
         (activeSpec.mode === "raw_fallback" || activeEdit?.rawMode),
     ),
   );
+  const activeRawText = $derived(
+    openedDialog && activeIsJsonMode
+      ? (activeEdit?.rawText ?? formatJsonSafe(buildDefaultRawDialogAnswer(openedDialog)))
+      : "",
+  );
 
   const activeAddressKey = $derived.by(() => {
     if (readyPermissions.length === 0) return null;
@@ -134,21 +138,21 @@
       untrack(() => {
         dialogStore.collapsePermission(prev.nodeId, prev.sessionId);
         pendingConfirmation = null;
-        showRawProposal = false;
+        rawJsonError = null;
         gestureGuard.invalidateActiveGestures();
       });
     }
     trackedSession = { nodeId: nextNode, sessionId: nextSession };
   });
 
-  // Reset confirmation and raw proposal disclosure whenever target dialog or content changes.
+  // Reset confirmation and transient JSON error whenever target dialog or content changes.
   $effect(() => {
     const nextKey = openedDialog
       ? makeDialogKey(nodeId, sessionId, openedDialog.requestId)
       : null;
     if (nextKey !== trackedDialogKey) {
       trackedDialogKey = nextKey;
-      showRawProposal = false;
+      rawJsonError = null;
     }
     const pc = pendingConfirmation;
     if (!pc) return;
@@ -189,10 +193,8 @@
     return makeDialogKey(nodeId, sessionId, requestId);
   }
 
-  function setFormError(requestId: string, error: string | null): void {
-    const key = dialogKey(requestId);
-    if ((formErrorByKey[key] ?? null) === error) return;
-    formErrorByKey = { ...formErrorByKey, [key]: error };
+  function setRawJsonError(requestId: string, message: string | null): void {
+    rawJsonError = message ? { key: dialogKey(requestId), message } : null;
   }
 
   function previewForGate(dialog: Dialog): string {
@@ -230,16 +232,60 @@
       event,
     );
     if (!guard.allowed) return;
+    const target = { nodeId, sessionId, requestId: dialog.requestId };
     gestureGuard.recordAdvance(sessionKey, "__permission_gate__", guard.coords);
     gestureGuard.invalidateActiveGestures();
     pendingConfirmation = null;
     dialogStore.openPermission(nodeId, sessionId, dialog.requestId);
+    void tick().then(() => {
+      if (
+        !dockEl ||
+        !dockEl.isConnected ||
+        pendingConfirmation !== null ||
+        nodeId !== target.nodeId ||
+        sessionId !== target.sessionId ||
+        openedDialog?.requestId !== target.requestId
+      ) {
+        return;
+      }
+      const cardEl = dockEl.querySelector<HTMLElement>('[data-testid="permission-dock"]');
+      if (!cardEl || !cardEl.isConnected || cardEl.dataset.dialogId !== target.requestId) {
+        return;
+      }
+      restoreFocusWithoutTooltip(cardEl);
+    });
   }
 
   function handleCollapseToGate(): void {
+    const returnTarget = openedDialog
+      ? { nodeId, sessionId, requestId: openedDialog.requestId }
+      : null;
     gestureGuard.invalidateActiveGestures();
     pendingConfirmation = null;
     dialogStore.collapsePermission(nodeId, sessionId, true);
+    void tick().then(() => {
+      if (
+        !dockEl ||
+        !dockEl.isConnected ||
+        !returnTarget ||
+        pendingConfirmation !== null ||
+        nodeId !== returnTarget.nodeId ||
+        sessionId !== returnTarget.sessionId ||
+        openedDialog !== null
+      ) {
+        return;
+      }
+      let targetBtn: HTMLElement | null = null;
+      for (const item of dockEl.querySelectorAll<HTMLElement>('[data-testid="permission-gate-item"]')) {
+        if (item.dataset.dialogId === returnTarget.requestId) {
+          targetBtn = item.querySelector<HTMLElement>('[data-testid="permission-open-btn"]');
+          break;
+        }
+      }
+      if (!targetBtn || !targetBtn.isConnected) return;
+      targetBtn.scrollIntoView?.({ block: "nearest" });
+      restoreFocusWithoutTooltip(targetBtn);
+    });
   }
 
   function verifyLiveProposal(
@@ -267,7 +313,7 @@
     advanceFromId: string,
     coords: ClickCoords,
   ): void {
-    setFormError(dialog.requestId, null);
+    setRawJsonError(dialog.requestId, null);
     pendingConfirmation = null;
     gestureGuard.recordAdvance(sessionKey, advanceFromId, coords);
     gestureGuard.invalidateActiveGestures();
@@ -321,7 +367,7 @@
     fingerprint: string | null,
     event: MouseEvent,
   ): void {
-    if (!activeAddressKey || !activeSpec?.canUseRawJson || fingerprint === null) return;
+    if (!activeAddressKey || !activeIsJsonMode || fingerprint === null) return;
     const guard = gestureGuard.authorizeSubmit(
       activeAddressKey,
       dialog.requestId,
@@ -332,15 +378,13 @@
     const live = verifyLiveProposal(nodeId, sessionId, dialog.requestId, fingerprint);
     if (!live) return;
 
-    const raw =
-      dialogStore.getEdit(nodeId, sessionId, live.requestId).rawText ??
-      formatJsonSafe(buildDefaultRawDialogAnswer(live));
+    const raw = activeRawText;
     const parsed = parseRawDialogAnswer(raw);
     if (!parsed.ok) {
-      setFormError(live.requestId, "Введите корректный JSON-объект перед проверкой");
+      setRawJsonError(live.requestId, "Введите корректный JSON-объект перед проверкой");
       return;
     }
-    setFormError(live.requestId, null);
+    setRawJsonError(live.requestId, null);
 
     gestureGuard.recordAdvance(sessionKey, `${live.requestId}:json`, guard.coords);
     gestureGuard.invalidateActiveGestures();
@@ -430,11 +474,9 @@
     if (!canUseRawJson) return;
     pendingConfirmation = null;
     gestureGuard.invalidateActiveGestures();
-    const current = Boolean(
-      dialogStore.getEdit(nodeId, sessionId, dialog.requestId).rawMode,
-    );
+    const current = Boolean(activeEdit?.rawMode);
     dialogStore.setRawMode(nodeId, sessionId, dialog.requestId, !current, false);
-    setFormError(dialog.requestId, null);
+    setRawJsonError(dialog.requestId, null);
   }
 </script>
 
@@ -510,40 +552,44 @@
           {@const activeKey = dialogKey(openedDialog.requestId)}
           {@const op = dialogStore.getOperation(nodeId, sessionId, openedDialog.requestId)}
           {@const inlineError =
-            formErrorByKey[activeKey] ?? (op?.kind === "failed" ? op.message : null)}
+            (rawJsonError?.key === activeKey ? rawJsonError.message : null) ??
+            (op?.kind === "failed" ? op.message : null)}
           <PermissionCard
-            dialog={openedDialog}
-            spec={activeSpec}
-            remainingCount={readyPermissions.length - 1}
-            {pendingConfirmation}
-            isJsonMode={activeIsJsonMode}
-            rawText={activeEdit?.rawText}
-            {showRawProposal}
-            {inlineError}
+            active={{
+              dialog: openedDialog,
+              spec: activeSpec,
+              dialogKey: activeKey,
+              remainingCount: readyPermissions.length - 1,
+              pendingConfirmation,
+              isJsonMode: activeIsJsonMode,
+              rawText: activeRawText,
+              inlineError,
+            }}
+            actions={{
+              onCollapseToGate: handleCollapseToGate,
+              onToggleJsonMode: () =>
+                handleToggleJsonMode(openedDialog, activeSpec.canUseRawJson),
+              onRawInput: (value) => {
+                dialogStore.setRawDraft(
+                  nodeId,
+                  sessionId,
+                  openedDialog.requestId,
+                  value,
+                  false,
+                );
+                setRawJsonError(openedDialog.requestId, null);
+              },
+              onReviewRawJson: (e) =>
+                handleReviewRawJson(openedDialog, activeSpec.fingerprint, e),
+              onOptionClick: (opt, e) =>
+                handleOptionClick(openedDialog, activeSpec.fingerprint, opt, e),
+              onConfirmSubmit: handleConfirmSubmit,
+              onConfirmCancel: handleConfirmCancel,
+            }}
             {canWrite}
             {writeDisabledReason}
             {touchBtnClass}
             bind:confirmStepEl
-            onCollapseToGate={handleCollapseToGate}
-            onToggleJsonMode={() =>
-              handleToggleJsonMode(openedDialog, activeSpec.canUseRawJson)}
-            onToggleRawProposal={() => (showRawProposal = !showRawProposal)}
-            onRawInput={(value) => {
-              dialogStore.setRawDraft(
-                nodeId,
-                sessionId,
-                openedDialog.requestId,
-                value,
-                false,
-              );
-              setFormError(openedDialog.requestId, null);
-            }}
-            onReviewRawJson={(e) =>
-              handleReviewRawJson(openedDialog, activeSpec.fingerprint, e)}
-            onOptionClick={(opt, e) =>
-              handleOptionClick(openedDialog, activeSpec.fingerprint, opt, e)}
-            onConfirmSubmit={handleConfirmSubmit}
-            onConfirmCancel={handleConfirmCancel}
           />
         {/if}
       {/if}

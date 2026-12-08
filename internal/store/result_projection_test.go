@@ -486,7 +486,7 @@ func TestShellSummaryMigrationUpgradeAndDowngrade(t *testing.T) {
 	}
 
 	// Verify DownTo(6) and re-upgrade round-trip cleanly.
-	providerUp, err := goose.NewProvider(goose.DialectSQLite3, upgraded.writer, migrations.FS)
+	providerUp, err := newMigrationProvider(upgraded.writer)
 	if err != nil {
 		_ = upgraded.Close()
 		t.Fatal(err)

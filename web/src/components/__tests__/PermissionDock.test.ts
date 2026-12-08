@@ -576,7 +576,7 @@ describe("PermissionDock sequencing, confirmation, gestures, and recovery", () =
                     kind: "unknown",
                     optionId: "opt-unknown",
                     name: "Allow",
-                    nativeKind: "allow_always",
+                    nativeKind: "custom_unknown",
                   },
                 },
               ],
@@ -595,6 +595,9 @@ describe("PermissionDock sequencing, confirmation, gestures, and recovery", () =
             { rule: ["git", "status"] },
             "allow-unknown",
           ],
+          unavailablePermissionOptions: [
+            { optionId: "opt-always", name: "Always allow", nativeKind: "allow_always" },
+          ],
         },
       });
       await openSnapshot(stores, { session: { id: "sess-acp" }, dialogs: [acpPerm] });
@@ -605,6 +608,11 @@ describe("PermissionDock sequencing, confirmation, gestures, and recovery", () =
       expect(dockText).toContain("opt-deny-a");
       expect(dockText).toContain("Reject");
       expect(dockText).toContain("reject_once");
+      const unavailableItem = host.querySelector('[data-testid="permission-unavailable-option"]');
+      expect(unavailableItem?.textContent).toContain("Always allow");
+      expect(unavailableItem?.textContent).toContain("условия правила не подтверждены");
+      expect(unavailableItem?.querySelector("button")).toBeNull();
+      expect(host.querySelector('[data-testid="permission-details"]')).toBeNull();
       // Accessible keyboard link from ACP option buttons to their visible metadata without repeating text
       const allowBtns = host.querySelectorAll<HTMLButtonElement>(
         '[data-testid="permission-option-allow_once"]',
@@ -1006,6 +1014,183 @@ describe("PermissionDock sequencing, confirmation, gestures, and recovery", () =
       const changesPre = host.querySelector<HTMLElement>('[data-testid="permission-details"]')!;
       expect(changesPre.className).toContain("whitespace-pre-wrap");
       expect(changesPre.textContent).toContain('"path with spaces"');
+    } finally {
+      unmount(component);
+    }
+  });
+
+  it("edits legacy denied.rejection with exact whitespace, preserves draft on Esc, submits once, and blocks opaque const", async () => {
+    const respondDialog = vi
+      .fn<ZavodApi["respondDialog"]>()
+      .mockImplementation(async (_n, _s, requestId, commandId) => ({
+        commandId,
+        requestId,
+        replayed: false,
+        state: "answered",
+        deliveryState: "delivered",
+      }));
+    const stores = createTestStores({ respondDialog });
+    vi.spyOn(stores.ws, "send").mockReturnValue(true);
+    const component = mount(App, {
+      target: host,
+      props: { stores, layout: new LayoutStore({ viewportWidth: 1365, storage: null }), autoStart: false },
+    });
+
+    try {
+      const legacyExecSchema = {
+        type: "object",
+        required: ["decision"],
+        properties: {
+          decision: {
+            oneOf: [
+              { type: "string", enum: ["approved", "approved_for_session", "abort"] },
+              {
+                type: "object",
+                required: ["denied"],
+                additionalProperties: false,
+                properties: {
+                  denied: {
+                    type: "object",
+                    required: ["rejection"],
+                    additionalProperties: false,
+                    properties: { rejection: { type: "string" } },
+                  },
+                },
+              },
+            ],
+          },
+        },
+      };
+      await openSnapshot(stores, {
+        session: { id: "sess-f3" },
+        dialogs: [
+          {
+            requestId: "perm-f3",
+            sessionId: "sess-f3",
+            streamId: "stream-root",
+            kind: "confirm",
+            schemaJson: legacyExecSchema,
+            payloadJson: {
+              command: ["rm", "-rf", "tmp"],
+              availableDecisions: ["approved", "approved_for_session", { denied: { rejection: "" } }, "abort"],
+            },
+            state: "pending",
+            createdAt: "2026-12-07T00:00:00Z",
+          },
+        ],
+      });
+
+      const textarea = host.querySelector<HTMLTextAreaElement>(
+        'textarea[aria-label="Причина отказа"]',
+      )!;
+      expect(textarea).not.toBeNull();
+      const draft = "  keep spaces\nline 2  ";
+      textarea.value = draft;
+      textarea.dispatchEvent(new Event("input", { bubbles: true }));
+      await flushAll();
+
+      const rejectBtn = Array.from(
+        host.querySelectorAll<HTMLButtonElement>('[data-testid="permission-option-unknown"]'),
+      ).find((b) => b.textContent?.trim() === "Отклонить")!;
+      rejectBtn.click();
+      await flushAll();
+
+      const confirmStep = host.querySelector<HTMLElement>('[data-testid="permission-confirm-step"]')!;
+      expect(confirmStep.textContent).toContain('"rejection": "  keep spaces\\nline 2  "');
+      expect(respondDialog).not.toHaveBeenCalled();
+
+      // Escape cancels confirmation while preserving the typed draft in the card
+      confirmStep.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }),
+      );
+      await flushAll();
+      expect(host.querySelector('[data-testid="permission-confirm-step"]')).toBeNull();
+      expect(
+        host.querySelector<HTMLTextAreaElement>('textarea[aria-label="Причина отказа"]')?.value,
+      ).toBe(draft);
+
+      // Confirm submits the exact composed snapshot once
+      Array.from(
+        host.querySelectorAll<HTMLButtonElement>('[data-testid="permission-option-unknown"]'),
+      )
+        .find((b) => b.textContent?.trim() === "Отклонить")!
+        .click();
+      await flushAll();
+      host.querySelector<HTMLButtonElement>('[data-testid="permission-confirm-submit-btn"]')!.click();
+      await flushAll();
+      expect(respondDialog).toHaveBeenCalledTimes(1);
+      expect(respondDialog.mock.calls[0][4]).toEqual({
+        decision: { denied: { rejection: draft } },
+      });
+
+      // Opaque const control does not render editable rejection input
+      await openSnapshot(stores, {
+        session: { id: "sess-f3-opaque" },
+        dialogs: [
+          {
+            requestId: "perm-f3-opaque",
+            sessionId: "sess-f3-opaque",
+            streamId: "stream-root",
+            kind: "confirm",
+            schemaJson: {
+              type: "object",
+              required: ["decision"],
+              properties: {
+                decision: {
+                  oneOf: [{ const: "approved" }, { const: { denied: { rejection: "" } } }],
+                },
+              },
+            },
+            payloadJson: { availableDecisions: ["approved", { denied: { rejection: "" } }] },
+            state: "pending",
+            createdAt: "2026-12-07T00:00:00Z",
+          },
+        ],
+      });
+      expect(host.querySelector('textarea[aria-label="Причина отказа"]')).toBeNull();
+    } finally {
+      unmount(component);
+    }
+  });
+
+  it("moves safe focus into the opened permission card and restores exact gate button focus on collapse", async () => {
+    const respondDialog = vi.fn<ZavodApi["respondDialog"]>();
+    const stores = createTestStores({ respondDialog });
+    vi.spyOn(stores.ws, "send").mockReturnValue(true);
+    const component = mount(App, {
+      target: host,
+      props: { stores, layout: new LayoutStore({ viewportWidth: 1365, storage: null }), autoStart: false },
+    });
+
+    try {
+      await openSnapshot(stores, {
+        session: { id: "sess-f4" },
+        dialogs: [
+          makeVerifiedPermission({ requestId: "perm-f4-1", sessionId: "sess-f4" }),
+          makeVerifiedPermission({ requestId: "perm-f4-2", sessionId: "sess-f4" }),
+        ],
+      });
+
+      const secondOpenBtn = host.querySelector<HTMLButtonElement>(
+        '[data-testid="permission-gate-item"][data-dialog-id="perm-f4-2"] [data-testid="permission-open-btn"]',
+      )!;
+      secondOpenBtn.focus();
+      secondOpenBtn.click();
+      await flushAll();
+
+      const card = host.querySelector<HTMLElement>('[data-testid="permission-dock"]')!;
+      expect(card.dataset.dialogId).toBe("perm-f4-2");
+      expect(card.getAttribute("tabindex")).toBe("-1");
+      expect(document.activeElement).toBe(card);
+      expect(respondDialog).not.toHaveBeenCalled();
+
+      // Collapsing via "Ещё 1" restores focus to the exact second item's open button
+      host.querySelector<HTMLButtonElement>('[data-testid="permission-remaining-btn"]')!.click();
+      await flushAll();
+      const restoredSecondBtn = host.querySelector<HTMLButtonElement>(
+        '[data-testid="permission-gate-item"][data-dialog-id="perm-f4-2"] [data-testid="permission-open-btn"]',
+      )!;
+      expect(document.activeElement).toBe(restoredSecondBtn);
     } finally {
       unmount(component);
     }

@@ -135,9 +135,17 @@ func (s *Store) BeginDialogAnswer(
 		if err != nil {
 			return mapSQLiteErr(err, "get dialog for answer")
 		}
-		existingDlg, err := dialogFromRow(existingRow)
+		existingRaw, err := parseDialogRow(existingRow)
 		if err != nil {
 			return err
+		}
+		existingSecret, err := isDialogSecretTx(ctx, q, existingRaw.SessionID, existingRaw)
+		if err != nil {
+			return err
+		}
+		existingDlg := existingRaw
+		if existingSecret {
+			existingDlg = redactDialog(existingDlg)
 		}
 		if existingDlg.State != domain.DialogStatePending {
 			return fmt.Errorf("dialog %q is not pending: %w", req.RequestID, domain.ErrConflict)
@@ -167,9 +175,12 @@ func (s *Store) BeginDialogAnswer(
 		if err != nil {
 			return mapSQLiteErr(err, "reload answering dialog")
 		}
-		dlg, err := dialogFromRow(dlgRow)
+		dlg, err := parseDialogRow(dlgRow)
 		if err != nil {
 			return err
+		}
+		if existingSecret || domain.HasSecretMarkerJSON(dlg.AnswerJSON) {
+			dlg = redactDialog(dlg)
 		}
 
 		now := s.now()
@@ -330,7 +341,7 @@ func (s *Store) FinishDialogAnswer(
 		if err != nil {
 			return mapSQLiteErr(err, "reload finished dialog")
 		}
-		dlg, err := dialogFromRow(updatedRow)
+		dlg, err := dialogFromRowTx(ctx, q, updatedRow)
 		if err != nil {
 			return err
 		}
@@ -373,7 +384,7 @@ func (s *Store) cancelPendingDialogTx(ctx context.Context, q *db.Queries, sessio
 		return domain.StreamEvent{}, nil
 	}
 
-	dlg, err := dialogFromRow(dlgRow)
+	dlg, err := dialogFromRowTx(ctx, q, dlgRow)
 	if err != nil {
 		return domain.StreamEvent{}, err
 	}
@@ -426,18 +437,29 @@ func (s *Store) dialogReceiptStateTx(
 		return domain.Dialog{}, domain.DeliveryAttempt{}, fmt.Errorf("unmarshal dialog answer receipt: %w", err)
 	}
 
-	dlg := saved.Dialog
-	if dlg.RequestID != "" {
-		row, err := q.GetDialogByRequestID(ctx, dlg.RequestID)
+	var (
+		dlg    domain.Dialog
+		loaded bool
+	)
+	if saved.Dialog.RequestID != "" {
+		row, err := q.GetDialogByRequestID(ctx, saved.Dialog.RequestID)
 		if err == nil {
-			reloaded, convErr := dialogFromRow(row)
+			reloaded, convErr := dialogFromRowTx(ctx, q, row)
 			if convErr != nil {
 				return domain.Dialog{}, domain.DeliveryAttempt{}, convErr
 			}
 			dlg = reloaded
+			loaded = true
 		} else if !errors.Is(err, sql.ErrNoRows) {
 			return domain.Dialog{}, domain.DeliveryAttempt{}, fmt.Errorf("reload dialog for receipt: %w", err)
 		}
+	}
+	if !loaded {
+		redacted, err := redactDialogIfSecretTx(ctx, q, receipt.SessionID, saved.Dialog)
+		if err != nil {
+			return domain.Dialog{}, domain.DeliveryAttempt{}, err
+		}
+		dlg = redacted
 	}
 
 	att := saved.Attempt
@@ -457,7 +479,7 @@ func (s *Store) dialogReceiptStateTx(
 	return dlg, att, nil
 }
 
-func dialogFromRow(r db.Dialog) (domain.Dialog, error) {
+func parseDialogRow(r db.Dialog) (domain.Dialog, error) {
 	createdAt, err := parseTime(r.CreatedAt)
 	if err != nil {
 		return domain.Dialog{}, fmt.Errorf("parse dialog created_at: %w", err)
@@ -482,6 +504,25 @@ func dialogFromRow(r db.Dialog) (domain.Dialog, error) {
 		CreatedAt:   createdAt,
 		ResolvedAt:  resolvedAt,
 	}, nil
+}
+
+func dialogFromRow(r db.Dialog, secrets secretToolCallSet) (domain.Dialog, error) {
+	d, err := parseDialogRow(r)
+	if err != nil {
+		return domain.Dialog{}, err
+	}
+	if hasDirectDialogSecretMarker(d.PayloadJSON, d.SchemaJSON, d.AnswerJSON) ||
+		isDialogKeyInSet(d.StreamID, d.SchemaJSON, secrets) {
+		return redactDialog(d), nil
+	}
+	return d, nil
+}
+
+func redactDialog(d domain.Dialog) domain.Dialog {
+	d.SchemaJSON = json.RawMessage(`{}`)
+	d.PayloadJSON = json.RawMessage(`{"isSecret":true}`)
+	d.AnswerJSON = nil
+	return d
 }
 
 func deliveryStateForDialog(state domain.DialogState) domain.DeliveryState {

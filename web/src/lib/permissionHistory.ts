@@ -10,7 +10,7 @@ import {
   type PermissionDialogMode,
   type PermissionDialogSpec,
 } from "./permissionDialogs.js";
-import { isRecord, nonEmptyString } from "./permissionProtocol.js";
+import { extractDeniedRejection, isRecord, nonEmptyString } from "./permissionProtocol.js";
 import type { ToolCallStatus, XRayToolCall } from "./xray.js";
 
 type PermissionDecisionKind =
@@ -131,6 +131,17 @@ function findExactMatchingOption(
   return null;
 }
 
+function isEditableDeniedRejectionAnswer(
+  answerJson: Record<string, unknown>,
+): boolean {
+  const keys = Object.keys(answerJson);
+  return (
+    keys.length === 1 &&
+    keys[0] === "decision" &&
+    extractDeniedRejection(answerJson["decision"]) !== null
+  );
+}
+
 function summarizeDecision(
   mode: PermissionDialogMode,
   answerJson: Record<string, unknown> | undefined,
@@ -148,6 +159,21 @@ function summarizeDecision(
       decision: {
         kind: "raw",
         label: "Ответ без проверенной схемы (содержимое скрыто)",
+      },
+      exactVerifiedMatch: false,
+    };
+  }
+
+  if (
+    mode === "legacy_confirm" &&
+    options.some((opt) => opt.editableRejection) &&
+    isEditableDeniedRejectionAnswer(answerJson)
+  ) {
+    return {
+      decision: {
+        kind: "legacy",
+        label: "Отклонено",
+        scopeHint: "без проверенной схемы",
       },
       exactVerifiedMatch: false,
     };

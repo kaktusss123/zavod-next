@@ -251,10 +251,20 @@ describe("permissionDialogs invariants", () => {
   });
 
   it("handles verified unknown semantics, context conflicts, invalid JSON, label disambiguation, and secret blocking", () => {
-    // Verified unknown kind requires explicit confirmation without scope promises
+    // Truly unknown nativeKind remains selectable with explicit confirmation,
+    // while unverified persistent nativeKind (1f6f818) is moved to unavailableOptions.
     const unknownKind = inspectPermissionDialog(
       makeDialog({
         schemaJson: makeVerifiedSchema([
+          {
+            const: "Custom mode",
+            "x-zavod-option": {
+              kind: "unknown",
+              optionId: "opt-custom",
+              name: "Custom mode",
+              nativeKind: "custom_mode",
+            },
+          },
           {
             const: "Always allow",
             "x-zavod-option": {
@@ -264,16 +274,177 @@ describe("permissionDialogs invariants", () => {
               nativeKind: "allow_always",
             },
           },
+          {
+            const: { acceptWithExecpolicyAmendment: { execpolicy_amendment: ["git", "status"] } },
+            "x-zavod-option": {
+              kind: "allow_rule",
+              optionId: "opt-rule",
+              name: "Allow git",
+              nativeKind: "allow_always",
+              prefix: ["git", "status"],
+            },
+          },
         ]),
-        payloadJson: { availableDecisions: ["Always allow"] },
+        payloadJson: {
+          availableDecisions: [
+            "Custom mode",
+            "Always allow",
+            { acceptWithExecpolicyAmendment: { execpolicy_amendment: ["git", "status"] } },
+          ],
+        },
       }),
     );
-    expect(unknownKind.options).toHaveLength(1);
+    expect(unknownKind.options).toHaveLength(2);
     expect(unknownKind.options[0].verified).toBe(true);
     expect(unknownKind.options[0].requiresConfirmation).toBe(true);
     expect(unknownKind.options[0].disclosure.duration).toBe("Неизвестно");
     expect(unknownKind.options[0].disclosure.scope).toBe("Неизвестно");
-    expect(unknownKind.options[0].meta?.optionId).toBe("opt-always");
+    expect(unknownKind.options[0].meta?.optionId).toBe("opt-custom");
+    expect(unknownKind.options[1].kind).toBe("allow_rule");
+    expect(unknownKind.unavailableOptions).toEqual([
+      {
+        optionId: "opt-always",
+        name: "Allow always",
+        nativeKind: "allow_always",
+        reason: "недоступно: условия правила не подтверждены",
+      },
+    ]);
+
+    // New ACP payloadJson.unavailablePermissionOptions stays out of actionDetails and supports cancel-only
+    const acpCancelOnly = inspectPermissionDialog(
+      makeDialog({
+        schemaJson: makeVerifiedSchema(
+          [{ const: "cancel", "x-zavod-option": { kind: "cancel" } }],
+          { command: "sleep 1" },
+        ),
+        payloadJson: {
+          availableDecisions: ["cancel"],
+          unavailablePermissionOptions: [
+            { optionId: "opt-a", name: "Always allow", nativeKind: "allow_always" },
+          ],
+        },
+      }),
+    );
+    expect(acpCancelOnly.options.map((o) => o.kind)).toEqual(["cancel"]);
+    expect(acpCancelOnly.actionDetails).toBeNull();
+    expect(acpCancelOnly.unavailableOptions).toHaveLength(1);
+    expect(acpCancelOnly.unavailableOptions[0].name).toBe("Always allow");
+
+    // Old d99265a ACP shape filters Always allow/Always deny only when toolCall + enum match availableDecisions
+    const legacyAcp = inspectPermissionDialog(
+      makeDialog({
+        schemaJson: {
+          type: "object",
+          required: ["decision"],
+          properties: { decision: { enum: ["approved", "Always allow", "Always deny", "cancel"] } },
+        },
+        payloadJson: {
+          toolCall: { title: "Run command" },
+          availableDecisions: ["approved", "Always allow", "Always deny", "cancel"],
+        },
+      }),
+    );
+    expect(legacyAcp.options.map((o) => o.answer["decision"])).toEqual(["approved", "cancel"]);
+    expect(legacyAcp.unavailableOptions.map((u) => u.name)).toEqual(["Always allow", "Always deny"]);
+    const nonAcpLegacy = inspectPermissionDialog(
+      makeDialog({
+        schemaJson: {},
+        payloadJson: { availableDecisions: ["Always allow", "cancel"] },
+      }),
+    );
+    expect(nonAcpLegacy.options.map((o) => o.answer["decision"])).toEqual(["Always allow", "cancel"]);
+    expect(nonAcpLegacy.unavailableOptions).toEqual([]);
+
+    // F3: exact legacy execCommandApproval oneOf schema enables editable rejection; opaque const does not
+    const legacyExecRejection = inspectPermissionDialog(
+      makeDialog({
+        schemaJson: {
+          type: "object",
+          required: ["decision"],
+          properties: {
+            decision: {
+              oneOf: [
+                { type: "string", enum: ["approved", "approved_for_session", "abort"] },
+                {
+                  type: "object",
+                  required: ["denied"],
+                  additionalProperties: false,
+                  properties: {
+                    denied: {
+                      type: "object",
+                      required: ["rejection"],
+                      additionalProperties: false,
+                      properties: { rejection: { type: "string" } },
+                    },
+                  },
+                },
+              ],
+            },
+          },
+        },
+        payloadJson: {
+          availableDecisions: ["approved", "approved_for_session", { denied: { rejection: "" } }, "abort"],
+        },
+      }),
+    );
+    expect(legacyExecRejection.mode).toBe("legacy_confirm");
+    expect(legacyExecRejection.canUseRawJson).toBe(false);
+    const editableOpt = legacyExecRejection.options.find((o) => o.editableRejection);
+    expect(editableOpt?.label).toBe("Отклонить");
+    expect(editableOpt?.requiresConfirmation).toBe(true);
+
+    const opaqueDeniedControl = inspectPermissionDialog(
+      makeDialog({
+        schemaJson: {
+          type: "object",
+          required: ["decision"],
+          properties: {
+            decision: {
+              oneOf: [
+                { const: "approved" },
+                { const: { denied: { rejection: "" } } },
+              ],
+            },
+          },
+        },
+        payloadJson: { availableDecisions: ["approved", { denied: { rejection: "" } }] },
+      }),
+    );
+    expect(opaqueDeniedControl.options.some((o) => o.editableRejection)).toBe(false);
+
+    // Extra constraint (e.g. maxLength: 0 or outer const) rejects editable rejection mode
+    const constrainedRejection = inspectPermissionDialog(
+      makeDialog({
+        schemaJson: {
+          type: "object",
+          required: ["decision"],
+          properties: {
+            decision: {
+              oneOf: [
+                { type: "string", enum: ["approved", "approved_for_session", "abort"] },
+                {
+                  type: "object",
+                  required: ["denied"],
+                  additionalProperties: false,
+                  properties: {
+                    denied: {
+                      type: "object",
+                      required: ["rejection"],
+                      additionalProperties: false,
+                      properties: { rejection: { type: "string", maxLength: 0 } },
+                    },
+                  },
+                },
+              ],
+            },
+          },
+        },
+        payloadJson: {
+          availableDecisions: ["approved", "approved_for_session", { denied: { rejection: "" } }, "abort"],
+        },
+      }),
+    );
+    expect(constrainedRejection.options.some((o) => o.editableRejection)).toBe(false);
 
     // Context conflict between x-zavod-permission and payloadJson flags discrepancy and forces confirm on allow_once
     const conflictSpec = inspectPermissionDialog(
