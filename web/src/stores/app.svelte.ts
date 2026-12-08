@@ -1,4 +1,5 @@
 import { createZavodApi, type ZavodApi } from "../lib/api.js";
+import { CommandIntake } from "../lib/commandIntake.svelte.js";
 import type { KeyValueStorage } from "../lib/firstSendRecoveryStorage.js";
 import { SessionCommandRecoveryLedger } from "../lib/sessionCommandRecoveryLedger.svelte.js";
 import { ArchiveStore } from "./archive.svelte.js";
@@ -25,6 +26,7 @@ export interface AppStores {
   dialogs: DialogStore;
   composer: ComposerStore;
   commandRecovery: SessionCommandRecoveryLedger;
+  intake: CommandIntake;
   firstSend: FirstSendStore;
   inspector: InspectorStore;
   archive: ArchiveStore;
@@ -42,7 +44,8 @@ export function createAppStores(options?: {
   queuePromoteStorage?: KeyValueStorage | null;
   preferencesStorage?: PreferencesStorage | null;
 }): AppStores {
-  const api = options?.api ?? createZavodApi();
+  const intake = new CommandIntake((nodeId) => shell.getNode(nodeId));
+  const api: ZavodApi = options?.api ?? createZavodApi(undefined, "", undefined, intake);
   const ws = new WSStore(options?.wsOptions);
   const readingState = new ReadingStateStore();
   const preferences = new PreferencesStore(
@@ -56,7 +59,8 @@ export function createAppStores(options?: {
       : options && "queuePromoteStorage" in options
         ? options.queuePromoteStorage
         : undefined;
-  const commandRecovery = new SessionCommandRecoveryLedger(commandRecoveryStorage);
+  const restoreOnly = options?.api === undefined;
+  const commandRecovery = new SessionCommandRecoveryLedger(commandRecoveryStorage, restoreOnly);
   const session = new SessionStore(
     ws,
     api,
@@ -87,7 +91,7 @@ export function createAppStores(options?: {
     },
   });
   const inspector = new InspectorStore(session, api);
-  const shell = new ShellStore(ws, api, (nodeId, removedIds) => {
+  const shell: ShellStore = new ShellStore(ws, api, (nodeId, removedIds) => {
     clearRemovedSessions(nodeId, removedIds, false);
   });
   const firstSend = new FirstSendStore({
@@ -95,6 +99,7 @@ export function createAppStores(options?: {
     getNode: (nodeId) => shell.getNode(nodeId),
     isConnected: () => ws.status === "connected",
     storage: options?.firstSendStorage,
+    restoreOnly,
   });
   function clearRemovedSessions(
     nodeId: string,
@@ -129,6 +134,7 @@ export function createAppStores(options?: {
     shell.handleConnectionOpen();
     void shell.loadNodes();
     shell.subscribe();
+    intake.refresh();
     if (session.activeNodeId && session.activeSessionId) {
       session.resubscribe(false);
     }
@@ -143,16 +149,19 @@ export function createAppStores(options?: {
     dialogs,
     composer,
     commandRecovery,
+    intake,
     firstSend,
     inspector,
     archive,
     readingState,
     preferences,
     start() {
+      intake.start();
       void shell.loadNodes();
       ws.connect();
     },
     destroy() {
+      intake.destroy();
       offFrame();
       offConnect();
       inspector.destroy();

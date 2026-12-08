@@ -26,6 +26,8 @@ import {
   type ValidationResult,
 } from "./firstSendApi.js";
 
+import type { CommandIntake, IntakeAddress, IntakeReceipt } from "./commandIntake.svelte.js";
+import { uuidv7 } from "./uuidv7.js";
 import { supportsGuardedDelivery } from "./steerTarget.js";
 
 /**
@@ -134,6 +136,8 @@ export class ApiError extends Error {
   }
 }
 
+export type SessionMutationResult = Pick<Session, "id" | "archiveRevision" | "archivedAt">;
+
 export interface ZavodApi {
   listNodes(): Promise<Schemas["ListNodesResponse"]>;
   listKnownProjects(nodeId: string): Promise<Schemas["KnownProjectsResponse"]>;
@@ -166,7 +170,7 @@ export interface ZavodApi {
     nodeId: string,
     sessionId: string,
     body: Schemas["PatchSessionRequest"],
-  ): Promise<Session>;
+  ): Promise<SessionMutationResult>;
   deleteSession(
     nodeId: string,
     sessionId: string,
@@ -189,7 +193,7 @@ export interface ZavodApi {
     msgId: string,
     version: number,
     text: string,
-  ): Promise<QueuedMessage>;
+  ): Promise<QueuedMessage | IntakeReceipt>;
   deleteQueuedMessageVersion(
     nodeId: string,
     sessionId: string,
@@ -215,12 +219,13 @@ export interface ZavodApi {
     nodeId: string,
     sessionId: string,
     path: string,
-  ): Promise<Schemas["ProjectMutationResponse"]>;
+  ): Promise<Schemas["ProjectMutationResponse"] | IntakeReceipt>;
   detachProject(
     nodeId: string,
     sessionId: string,
     name: string,
-  ): Promise<Schemas["DetachProjectResponse"]>;
+    bindingId?: string,
+  ): Promise<Schemas["DetachProjectResponse"] | IntakeReceipt>;
   inspectWorkspace(nodeId: string, sessionId: string): Promise<WorkspaceView>;
   getLocalDiff(
     nodeId: string,
@@ -326,6 +331,7 @@ export function createZavodApi(
   client: ApiClient = createApiClient(),
   baseUrl = "",
   fetchImpl?: typeof fetch,
+  intake?: CommandIntake,
 ): ZavodApi {
   const normalizedBaseUrl = baseUrl.replace(/\/+$/, "");
   const getFetch = (): typeof fetch => fetchImpl ?? globalThis.fetch;
@@ -333,7 +339,7 @@ export function createZavodApi(
   async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
     const url = `${normalizedBaseUrl}${path}`;
     try {
-      const response = await fetch(url, init);
+      const response = await getFetch()(url, init);
       if (!response.ok) {
         let errBody: ErrorResponse | undefined;
         try {
@@ -347,6 +353,67 @@ export function createZavodApi(
     } catch (err) {
       throw wrapNetworkError(err);
     }
+  }
+
+  const commandPath = ({ nodeId, nodeEpoch, commandId }: IntakeAddress): string =>
+    `/api/nodes/${encodeURIComponent(nodeId)}/commands/${encodeURIComponent(nodeEpoch)}/${encodeURIComponent(commandId)}`;
+
+  intake?.configure({
+    async submit(address, command) {
+      const path = commandPath(address);
+      if ("json" in command) {
+        return requestJson<IntakeReceipt>(path, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: command.json,
+          cache: "no-store",
+        });
+      }
+      const { sessionId, attachmentId, file } = command.upload;
+      const form = new FormData();
+      form.append("file", file);
+      return requestJson<IntakeReceipt>(
+        `${path}/uploads/${encodeURIComponent(sessionId)}/${encodeURIComponent(attachmentId)}`,
+        { method: "PUT", body: form, cache: "no-store" },
+      );
+    },
+    lookup(address) {
+      return requestJson<IntakeReceipt>(commandPath(address), { method: "GET", cache: "no-store" });
+    },
+    errorStatus: (error) => error instanceof ApiError ? error.status : 0,
+  });
+
+  async function applied(receipt: IntakeReceipt): Promise<IntakeReceipt> {
+    const current = receipt.state === "accepted" ? await intake?.waitForResult(receipt) ?? receipt : receipt;
+    if (current.state === "applied") return current;
+    if (current.state === "failed") {
+      throw new ApiError(409, "conflict", "Владелец подтвердил, что действие не выполнено.");
+    }
+    throw new ApiError(502, "peer_outcome_uncertain", "Команда принята. Результат пока не подтверждён.");
+  }
+
+  function submissionReceipt(
+    receipt: IntakeReceipt,
+    mode: Schemas["InputMode"],
+  ): ValidatedSubmitInputResponse {
+    return {
+      commandId: receipt.commandId,
+      mode,
+      accepted: true,
+      addressed: true,
+      replayed: receipt.replayed,
+      deliveryAttemptId: receipt.deliveryAttemptId,
+      deliveryState: receipt.deliveryState,
+    };
+  }
+
+  async function addressedUpload(nodeId: string, sessionId: string, attachmentId: string, file: File): Promise<AttachmentRef | undefined> {
+    const receipt = await intake?.upload(nodeId, { sessionId, attachmentId, file }, attachmentId);
+    if (!receipt) return undefined;
+    await applied(receipt);
+    return unwrapValidated(await client.GET("/api/nodes/{nodeId}/sessions/{id}/uploads/{attachmentId}", {
+      params: { path: { nodeId, id: sessionId, attachmentId } },
+    }), (data) => validateAttachmentRef(data, attachmentId));
   }
 
   return {
@@ -373,6 +440,13 @@ export function createZavodApi(
 
     async getCreationReceipt(nodeId, commandId) {
       try {
+        const addressed = await intake?.lookupKnown(nodeId, commandId);
+        if (addressed) {
+          if (addressed.operation !== "create_session" || !addressed.sessionId || addressed.targetDeleted) {
+            throw new ApiError(404, "not_found", "Созданная задача недоступна.");
+          }
+          return { sessionId: addressed.sessionId };
+        }
         return unwrapValidated(
           await client.GET("/api/nodes/{nodeId}/creation-receipts/{commandId}", {
             params: { path: { nodeId, commandId } },
@@ -386,6 +460,12 @@ export function createZavodApi(
 
     async createSession(nodeId, idempotencyKey, body) {
       try {
+        const addressed = await intake?.submit(nodeId, { operation: "create_session", body }, idempotencyKey);
+        if (addressed) {
+          const current = await applied(addressed);
+          if (!current.sessionId || current.targetDeleted) throw new ApiError(404, "not_found", "Созданная задача удалена.");
+          return { commandId: idempotencyKey, created: !current.replayed, session: { id: current.sessionId } };
+        }
         return unwrapValidated(
           await client.POST("/api/nodes/{nodeId}/sessions", {
             params: {
@@ -403,6 +483,15 @@ export function createZavodApi(
 
     async patchSession(nodeId, sessionId, body) {
       try {
+        const addressed = await intake?.submit(nodeId, { operation: "patch_session", sessionId, body });
+        if (addressed) {
+          const current = await applied(addressed);
+          return {
+            id: sessionId,
+            ...(body.guardedArchive ? { archiveRevision: current.seq } : {}),
+            ...(body.guardedArchive?.action === "hide" ? { archivedAt: current.acceptedAt } : {}),
+          };
+        }
         return unwrap(
           await client.PATCH("/api/nodes/{nodeId}/sessions/{id}", {
             params: { path: { nodeId, id: sessionId } },
@@ -416,6 +505,11 @@ export function createZavodApi(
 
     async deleteSession(nodeId, sessionId) {
       try {
+        const addressed = await intake?.submit(nodeId, { operation: "delete_session", sessionId });
+        if (addressed) {
+          const current = await applied(addressed);
+          return { sessionId, deleted: current.targetDeleted === true, seq: current.seq };
+        }
         return unwrap(
           await client.DELETE("/api/nodes/{nodeId}/sessions/{id}", {
             params: { path: { nodeId, id: sessionId } },
@@ -428,6 +522,8 @@ export function createZavodApi(
 
     async submitInput(nodeId, sessionId, idempotencyKey, body) {
       try {
+        const addressed = await intake?.submit(nodeId, { operation: "submit_input", sessionId, body }, idempotencyKey);
+        if (addressed) return submissionReceipt(addressed, body.mode);
         return unwrapValidated(
           await client.POST("/api/nodes/{nodeId}/sessions/{id}/input", {
             params: {
@@ -445,6 +541,8 @@ export function createZavodApi(
 
     async steerSession(nodeId, sessionId, idempotencyKey, body) {
       try {
+        const addressed = await intake?.submit(nodeId, { operation: "steer_session", sessionId, body }, idempotencyKey);
+        if (addressed) return submissionReceipt(addressed, "steer");
         return unwrapValidated(
           await client.POST("/api/nodes/{nodeId}/sessions/{id}/steer", {
             params: {
@@ -462,6 +560,17 @@ export function createZavodApi(
 
     async getInputReceipt(nodeId, sessionId, commandId) {
       try {
+        const addressed = await intake?.lookupKnown(nodeId, commandId);
+        if (addressed) {
+          if (addressed.sessionId !== sessionId || !addressed.deliveryAttemptId || !addressed.deliveryState) {
+            throw new ApiError(200, "invalid_response", "Неполная квитанция ввода.");
+          }
+          return {
+            sessionId,
+            deliveryAttemptId: addressed.deliveryAttemptId,
+            deliveryState: addressed.deliveryState,
+          };
+        }
         return unwrapValidated(
           await client.GET(
             "/api/nodes/{nodeId}/sessions/{id}/input-receipts/{commandId}",
@@ -478,6 +587,10 @@ export function createZavodApi(
 
     async updateQueuedMessageVersion(nodeId, sessionId, msgId, version, text) {
       try {
+        const addressed = await intake?.submit(nodeId, {
+          operation: "edit_queued_message", sessionId, body: { id: msgId, version, text },
+        });
+        if (addressed) return applied(addressed);
         return unwrap(
           await client.PATCH(
             "/api/nodes/{nodeId}/sessions/{id}/queue/{msgId}/versions/{version}",
@@ -494,6 +607,13 @@ export function createZavodApi(
 
     async deleteQueuedMessageVersion(nodeId, sessionId, msgId, version) {
       try {
+        const addressed = await intake?.submit(nodeId, {
+          operation: "delete_queued_message", sessionId, body: { id: msgId, version },
+        });
+        if (addressed) {
+          await applied(addressed);
+          return { ok: true };
+        }
         return unwrap(
           await client.DELETE(
             "/api/nodes/{nodeId}/sessions/{id}/queue/{msgId}/versions/{version}",
@@ -509,6 +629,11 @@ export function createZavodApi(
 
     async resumeQueueGuarded(nodeId, sessionId, body) {
       try {
+        const addressed = await intake?.submit(nodeId, { operation: "resume_queue", sessionId, body });
+        if (addressed) {
+          await applied(addressed);
+          return { ok: true };
+        }
         return unwrap(
           await client.POST(
             "/api/nodes/{nodeId}/sessions/{id}/queue/resume-guarded",
@@ -525,6 +650,11 @@ export function createZavodApi(
 
     async stopSession(nodeId, sessionId) {
       try {
+        const addressed = await intake?.submit(nodeId, { operation: "stop_session", sessionId });
+        if (addressed) {
+          await applied(addressed);
+          return { ok: true };
+        }
         return unwrap(
           await client.POST("/api/nodes/{nodeId}/sessions/{id}/stop", {
             params: { path: { nodeId, id: sessionId } },
@@ -537,6 +667,11 @@ export function createZavodApi(
 
     async restartSession(nodeId, sessionId) {
       try {
+        const addressed = await intake?.submit(nodeId, { operation: "restart_session", sessionId });
+        if (addressed) {
+          await applied(addressed);
+          return { ok: true };
+        }
         return unwrap(
           await client.POST("/api/nodes/{nodeId}/sessions/{id}/restart", {
             params: { path: { nodeId, id: sessionId } },
@@ -556,6 +691,27 @@ export function createZavodApi(
       exactAnswerJson,
     ) {
       try {
+        const addressed = await intake?.submit(nodeId, {
+          operation: "respond_dialog",
+          sessionId,
+          body: { requestId, answerJson: exactAnswerJson ?? JSON.stringify(answer) },
+        }, idempotencyKey);
+        if (addressed) {
+          const state = {
+            accepted: "answering",
+            applied: "answered",
+            failed: "failed",
+            uncertain: "uncertain",
+          } as const;
+          return {
+            commandId: addressed.commandId,
+            requestId,
+            replayed: addressed.replayed,
+            state: state[addressed.state],
+            deliveryAttemptId: addressed.deliveryAttemptId,
+            deliveryState: addressed.deliveryState,
+          };
+        }
         return unwrap(
           await client.POST("/api/nodes/{nodeId}/sessions/{id}/dialogs/{requestId}", {
             params: {
@@ -575,6 +731,10 @@ export function createZavodApi(
 
     async attachProject(nodeId, sessionId, path) {
       try {
+        const addressed = await intake?.submit(nodeId, {
+          operation: "attach_project", sessionId, body: { path },
+        });
+        if (addressed) return applied(addressed);
         return unwrap(
           await client.POST("/api/nodes/{nodeId}/sessions/{id}/projects", {
             params: { path: { nodeId, id: sessionId } },
@@ -586,8 +746,15 @@ export function createZavodApi(
       }
     },
 
-    async detachProject(nodeId, sessionId, name) {
+    async detachProject(nodeId, sessionId, name, bindingId) {
       try {
+        if (intake?.supported(nodeId)) {
+          if (!bindingId) throw new ApiError(409, "conflict", "Обновите список привязок проекта.");
+          const addressed = await intake.submit(nodeId, {
+            operation: "detach_project", sessionId, body: { bindingId },
+          });
+          if (addressed) return applied(addressed);
+        }
         return unwrap(
           await client.DELETE("/api/nodes/{nodeId}/sessions/{id}/projects", {
             params: { path: { nodeId, id: sessionId }, query: { name } },
@@ -645,6 +812,8 @@ export function createZavodApi(
       formData.append("file", file);
       const url = `${normalizedBaseUrl}/api/nodes/${encodeURIComponent(nodeId)}/sessions/${encodeURIComponent(sessionId)}/uploads`;
       try {
+        const addressed = await addressedUpload(nodeId, sessionId, uuidv7(), file);
+        if (addressed) return addressed;
         const response = await getFetch()(url, {
           method: "POST",
           body: formData,
@@ -699,6 +868,8 @@ export function createZavodApi(
       formData.append("file", file);
       const url = `${normalizedBaseUrl}/api/nodes/${encodeURIComponent(nodeId)}/sessions/${encodeURIComponent(sessionId)}/uploads/${encodeURIComponent(attachmentId)}`;
       try {
+        const addressed = await addressedUpload(nodeId, sessionId, attachmentId, file);
+        if (addressed) return addressed;
         const response = await getFetch()(url, {
           method: "PUT",
           body: formData,

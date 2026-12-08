@@ -144,7 +144,10 @@ export class InspectorStore {
     return this.runWorkspaceMutation(
       nodeId,
       sessionId,
-      () => this.api.detachProject(nodeId, sessionId, name),
+      () => this.api.detachProject(
+        nodeId, sessionId, name,
+        this.session.projects.find((project) => project.name === name)?.bindingId,
+      ),
       false,
       "Failed to detach project",
     );

@@ -24,9 +24,12 @@ func (s *Store) GetIntakeReceipt(ctx context.Context, address domain.IntakeAddre
 		if row.NodeID != address.NodeID || row.NodeEpoch != address.NodeEpoch {
 			return fmt.Errorf("command receipt belongs to another generation: %w", domain.ErrNotFound)
 		}
+		acceptedAt, err := parseTime(row.CreatedAt)
+		if err != nil {
+			return fmt.Errorf("load command receipt time: %w", err)
+		}
 		receipt = domain.IntakeReceipt{
-			Address:   address,
-			Operation: domain.IntakeOperation(row.Operation),
+			Address: address, Operation: domain.IntakeOperation(row.Operation), AcceptedAt: acceptedAt,
 			IntakeResult: domain.IntakeResult{
 				SessionID: row.SessionID, ResultID: row.ResultID, AttemptID: row.AttemptID,
 				State: domain.IntakeState(row.State), Seq: row.Seq, TargetDeleted: row.TargetDeleted != 0,

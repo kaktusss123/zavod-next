@@ -2018,6 +2018,9 @@ components:
           enum: [accepted, applied, failed, uncertain]
         replayed:
           type: boolean
+        acceptedAt:
+          type: string
+          format: date-time
         sessionId:
           type: string
         resultId:

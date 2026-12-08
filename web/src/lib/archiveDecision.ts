@@ -422,7 +422,7 @@ export function classifyArchivePatchError(
 }
 
 export function validateGuardedArchiveResponse(
-  response: Session,
+  response: Pick<Session, "id" | "archiveRevision" | "archivedAt">,
   action: ArchiveAction,
   expectedSessionId?: string,
 ): GuardedArchiveValidation {

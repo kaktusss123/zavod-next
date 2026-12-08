@@ -105,7 +105,7 @@ func (s *Server) intakeRoute(ctx context.Context, address domain.IntakeAddress) 
 func intakeReceiptToAPI(r domain.IntakeReceipt) api.IntakeReceiptJSONResponse {
 	out := api.IntakeReceiptJSONResponse{
 		NodeId: r.Address.NodeID, NodeEpoch: r.Address.NodeEpoch, CommandId: uuid.MustParse(r.Address.CommandID),
-		Operation: string(r.Operation), State: api.CommandIntakeReceiptState(r.State), Replayed: r.Replayed,
+		Operation: string(r.Operation), State: api.CommandIntakeReceiptState(r.State), Replayed: r.Replayed, AcceptedAt: &r.AcceptedAt,
 		SessionId: ptrUnlessEmpty(r.SessionID), ResultId: ptrUnlessEmpty(r.ResultID),
 		DeliveryAttemptId: ptrUnlessEmpty(r.AttemptID), Reason: ptrUnlessEmpty(r.Reason),
 	}

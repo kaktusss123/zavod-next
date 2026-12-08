@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"time"
 )
 
 type IntakeAddress struct {
@@ -69,7 +70,8 @@ type IntakeReceipt struct {
 	Address   IntakeAddress
 	Operation IntakeOperation
 	IntakeResult
-	Replayed bool
+	AcceptedAt time.Time
+	Replayed   bool
 }
 
 type IntakeIdentity struct {

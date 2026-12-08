@@ -1,4 +1,4 @@
-import { SvelteMap } from "svelte/reactivity";
+import { SvelteMap, SvelteSet } from "svelte/reactivity";
 import type { KeyValueStorage } from "./firstSendRecoveryStorage.js";
 import {
   getSessionCommandRecoveryRecordKey,
@@ -45,8 +45,12 @@ export class SessionCommandRecoveryLedger {
   private readonly storage: KeyValueStorage | null;
   private readonly records = new SvelteMap<string, SessionCommandRecoveryRecord>();
   private lastWrittenJson: string | null = null;
+  private readonly restoredLegacyKeys = new SvelteSet<string>();
 
-  constructor(customStorage?: KeyValueStorage | null) {
+  constructor(
+    customStorage?: KeyValueStorage | null,
+    private readonly restoreOnly = false,
+  ) {
     const resolved = resolveSessionCommandStorage(customStorage);
     if (resolved.kind === "ok") {
       this.storage = resolved.storage;
@@ -59,7 +63,9 @@ export class SessionCommandRecoveryLedger {
             isQueueMutationRecord(rec) && rec.status === "pending"
               ? { ...rec, status: "uncertain" as const }
               : rec;
-          this.records.set(getSessionCommandRecoveryRecordKey(normalized), normalized);
+          const key = getSessionCommandRecoveryRecordKey(normalized);
+          this.restoredLegacyKeys.add(key);
+          this.records.set(key, normalized);
         }
       } else if (read.kind === "empty") {
         this.lastWrittenJson = "[]";
@@ -109,13 +115,16 @@ export class SessionCommandRecoveryLedger {
   upsert(record: SessionCommandRecoveryRecord): boolean {
     const clean = sanitizeSessionCommandRecoveryRecord(record);
     if (!clean) return false;
-    this.records.set(getSessionCommandRecoveryRecordKey(clean), clean);
+    const key = getSessionCommandRecoveryRecordKey(clean);
+    this.records.set(key, clean);
+    if (this.restoreOnly) return true;
     return this.flush(true);
   }
 
   remove(key: string): boolean {
     if (!this.records.has(key)) return true;
     this.records.delete(key);
+    this.restoredLegacyKeys.delete(key);
     return this.flush(false);
   }
 
@@ -137,6 +146,7 @@ export class SessionCommandRecoveryLedger {
     for (const [key, rec] of Array.from(this.records.entries())) {
       if (rec.nodeId === nodeId && rec.sessionId in removed) {
         this.records.delete(key);
+        this.restoredLegacyKeys.delete(key);
         changed = true;
       }
     }
@@ -146,8 +156,9 @@ export class SessionCommandRecoveryLedger {
   }
 
   private flush(warnOnUnavailable: boolean): boolean {
+    if (this.restoreOnly && this.restoredLegacyKeys.size > 0) return true;
     const prepared = prepareSessionCommandRecoveryRecords(
-      Array.from(this.records.values()),
+      this.restoreOnly ? [] : Array.from(this.records.values()),
     );
     if (!this.storage) {
       if (warnOnUnavailable && !this.storageWarning) {

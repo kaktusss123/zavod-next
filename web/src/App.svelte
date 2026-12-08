@@ -14,6 +14,7 @@
   import SettingsModal from "./components/sidebar/SettingsModal.svelte";
   import Sidebar from "./components/sidebar/Sidebar.svelte";
   import UndoToast from "./components/sidebar/UndoToast.svelte";
+  import CommandIntakeStatus from "./components/ui/CommandIntakeStatus.svelte";
   import AppHeader from "./components/ui/AppHeader.svelte";
   import Button from "./components/ui/Button.svelte";
   import SidePanel from "./components/ui/SidePanel.svelte";
@@ -740,6 +741,7 @@
       bind:leftToggleEl={leftOpenBtn}
       bind:rightToggleEl={rightOpenBtn}
     />
+    <CommandIntakeStatus intake={app.intake} onOpenSession={handleSelectSession} />
 
     {#if !layout.leftOpen && app.archive.errorList.length > 0}
       <div class="zavod-column-track shrink-0 pt-2">

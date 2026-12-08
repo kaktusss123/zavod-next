@@ -203,8 +203,9 @@ export function classifySubmissionResponse(
   if (!res.accepted || res.deliveryState === "not_sent") {
     return {
       kind: "not_sent",
-      message:
-        "Сообщение не принято. Проверьте состояние сессии и при необходимости исправьте текст.",
+      message: res.addressed
+        ? "Запись сообщения исполнителю не состоялась. Проверьте ленту перед повторной отправкой."
+        : "Сообщение не принято. Проверьте состояние сессии и при необходимости исправьте текст.",
     };
   }
   if (res.deliveryState === "uncertain") {

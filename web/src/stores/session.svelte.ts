@@ -14,7 +14,7 @@ import type {
   WSClientFrame,
   WSServerFrame,
 } from "../gen/client.js";
-import type { ZavodApi } from "../lib/api.js";
+import type { SessionMutationResult, ZavodApi } from "../lib/api.js";
 import type { SessionCommandRecoveryLedger } from "../lib/sessionCommandRecoveryLedger.svelte.js";
 import {
   SessionControlOps,
@@ -597,7 +597,7 @@ export class SessionStore {
     await this.controlOps.restart(this.activeNodeId, this.activeSessionId);
   }
 
-  patchSession(patch: Schemas["PatchSessionRequest"]): Promise<Session | null> {
+  patchSession(patch: Schemas["PatchSessionRequest"]): Promise<SessionMutationResult | null> {
     // Session metadata updates are committed and published in monotonic seq order
     // over the session subscription (with snapshot/history recovery on reconnect),
     // so the unordered HTTP response must not overwrite authoritative WS state.
@@ -615,7 +615,7 @@ export class SessionStore {
     nodeId: string,
     sessionId: string,
     patch: Schemas["PatchSessionRequest"],
-  ): Promise<Session | null> {
+  ): Promise<SessionMutationResult | null> {
     if (!this.api) return Promise.resolve(null);
     return this.api.patchSession(nodeId, sessionId, patch);
   }

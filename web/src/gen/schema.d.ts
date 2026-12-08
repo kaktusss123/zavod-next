@@ -924,6 +924,8 @@ export interface components {
             /** @enum {string} */
             state: "accepted" | "applied" | "failed" | "uncertain";
             replayed: boolean;
+            /** Format: date-time */
+            acceptedAt?: string;
             sessionId?: string;
             /** @description ID of the resulting session, queue entry or attachment, when applicable. */
             resultId?: string;

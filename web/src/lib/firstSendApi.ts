@@ -42,7 +42,7 @@ export type ValidatedSubmitInputResponse = Readonly<
     | "replayed"
     | "deliveryAttemptId"
     | "deliveryState"
-  >
+  > & { addressed?: true }
 >;
 
 export function isDeliveryState(

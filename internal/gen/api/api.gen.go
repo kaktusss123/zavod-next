@@ -1302,6 +1302,7 @@ type Capabilities struct {
 
 // CommandIntakeReceipt defines model for CommandIntakeReceipt.
 type CommandIntakeReceipt struct {
+	AcceptedAt        *time.Time         `json:"acceptedAt,omitempty"`
 	CommandId         openapi_types.UUID `json:"commandId"`
 	DeliveryAttemptId *string            `json:"deliveryAttemptId,omitempty"`
 	DeliveryState     *DeliveryState     `json:"deliveryState,omitempty"`

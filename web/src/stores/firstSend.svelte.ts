@@ -80,6 +80,7 @@ export interface FirstSendStoreOptions {
   readonly getNode: (nodeId: string) => NodeInfo | undefined;
   readonly isConnected?: () => boolean;
   readonly storage?: KeyValueStorage | null;
+  readonly restoreOnly?: boolean;
   readonly generateId?: () => string;
 }
 
@@ -116,6 +117,7 @@ export class FirstSendStore {
   private readonly getNode: (nodeId: string) => NodeInfo | undefined;
   private readonly isConnected: () => boolean;
   private readonly storage: KeyValueStorage | null | undefined;
+  private readonly restoreOnly: boolean;
   private readonly generateId: () => string;
   private attemptEpoch = 0;
 
@@ -124,6 +126,7 @@ export class FirstSendStore {
     this.getNode = options.getNode;
     this.isConnected = options.isConnected ?? (() => true);
     this.storage = options.storage;
+    this.restoreOnly = options.restoreOnly ?? false;
     this.generateId = options.generateId ?? uuidv7;
     this.knownProjects = new KnownProjectsCatalog(this.api, this.getNode);
 
@@ -471,7 +474,7 @@ export class FirstSendStore {
       if (outcome.kind === "corrupted") {
         return this.needsAction(outcome.notice, null);
       }
-      if (outcome.kind === "blocked" && !outcome.allowContinueWithoutStorage) {
+      if (outcome.kind === "blocked" && !outcome.allowContinueWithoutStorage && !this.restoreOnly) {
         return this.needsAction(outcome.reason, null, true);
       }
     }
@@ -818,6 +821,7 @@ export class FirstSendStore {
     options?: PersistOptions,
   ): boolean {
     if (!attempt) return false;
+    if (this.restoreOnly) return true;
     const result = persistRecoveryRecord(
       this.storage,
       this.storageState,
