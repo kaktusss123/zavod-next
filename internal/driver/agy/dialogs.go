@@ -95,49 +95,88 @@ func (s *Session) handleServerRequest(req transport.IncomingRequest) {
 	parsed := parseServerRequest(req.Method, req.Params)
 	pending := &pendingDialog{request: req}
 	var (
-		dialog           domain.Dialog
-		registered       bool
-		secretRefusal    bool
-		secretTurnID     string
-		secretRequestID  string
-		secretToolCallID string
-		secretDialogs    []*pendingDialog
+		dialog                domain.Dialog
+		registered            bool
+		secretRefusal         bool
+		secretTurnID          string
+		secretRequestID       string
+		secretToolCallID      string
+		existingMarkTurnID    string
+		existingMarkToolID    string
+		uncertainSecretTarget []domain.SecretToolCallAddress
+		secretDialogs         []*pendingDialog
 	)
 	s.eventMu.Lock()
 	s.mu.Lock()
 	closed = s.closed
 	turn := s.turn
 	sessionID := s.nativeID
-	if s.sink != nil && turn != nil && parsed.matchesSession(sessionID) {
-		if parsed.isSecretForTools(turn.tools) {
-			if req.Method == permissionMethod && parsed.toolCallID != "" {
-				secretDialogs = s.markToolCallSecretLocked(turn, parsed.toolCallID)
+	if s.sink != nil && parsed.matchesSession(sessionID) {
+		if req.Method == permissionMethod && parsed.toolCallID != "" {
+			decision := s.classifyToolSignalLocked(acpToolSignalPermission, parsed.toolCallID, parsed.hasSecretMarker, turn)
+			switch decision.action {
+			case acpActionExactExisting:
+				existingMarkTurnID = decision.existingTurnID
+				existingMarkToolID = parsed.toolCallID
+			case acpActionUncertain:
+				uncertainSecretTarget = decision.targets
+				secretDialogs = decision.cancelDialogs
+			case acpActionExactActive:
+				secretDialogs = decision.cancelDialogs
 				secretToolCallID = parsed.toolCallID
-			}
-			s.dialogSeq++
-			secretRequestID = fmt.Sprintf("agy-%s-%d-%d", s.spec.SessionID, s.spec.LaunchAttemptID, s.dialogSeq)
-			secretTurnID = turn.id
-			secretRefusal = true
-		} else if !closed && !turn.stopping {
-			var ok bool
-			if req.Method == permissionMethod {
-				dialog, ok = buildPermissionDialog(pending, turn.id, parsed)
-			} else {
-				dialog, ok = buildElicitationDialog(pending, parsed)
-			}
-			if ok {
 				s.dialogSeq++
-				pending.requestID = fmt.Sprintf("agy-%s-%d-%d", s.spec.SessionID, s.spec.LaunchAttemptID, s.dialogSeq)
-				pending.turn = turn
-				s.dialogs[pending.requestID] = pending
-				s.dialogByRPC[req.IDKey] = pending.requestID
-				registered = true
+				secretRequestID = fmt.Sprintf("agy-%s-%d-%d", s.spec.SessionID, s.spec.LaunchAttemptID, s.dialogSeq)
+				secretTurnID = turn.id
+				secretRefusal = true
+			case acpActionAllow:
+				if turn != nil && !closed && !turn.stopping {
+					var ok bool
+					dialog, ok = buildPermissionDialog(pending, turn.id, parsed)
+					if ok {
+						s.dialogSeq++
+						pending.requestID = fmt.Sprintf("agy-%s-%d-%d", s.spec.SessionID, s.spec.LaunchAttemptID, s.dialogSeq)
+						pending.turn = turn
+						if turn.dialogTools == nil {
+							turn.dialogTools = make(map[string]struct{})
+						}
+						turn.dialogTools[parsed.toolCallID] = struct{}{}
+						s.dialogs[pending.requestID] = pending
+						s.dialogByRPC[req.IDKey] = pending.requestID
+						registered = true
+					}
+				}
+			}
+		} else if turn != nil {
+			if parsed.isSecretForTools(turn.tools) {
+				s.dialogSeq++
+				secretRequestID = fmt.Sprintf("agy-%s-%d-%d", s.spec.SessionID, s.spec.LaunchAttemptID, s.dialogSeq)
+				secretTurnID = turn.id
+				secretRefusal = true
+			} else if !closed && !turn.stopping {
+				var ok bool
+				if req.Method == permissionMethod {
+					dialog, ok = buildPermissionDialog(pending, turn.id, parsed)
+				} else {
+					dialog, ok = buildElicitationDialog(pending, parsed)
+				}
+				if ok {
+					s.dialogSeq++
+					pending.requestID = fmt.Sprintf("agy-%s-%d-%d", s.spec.SessionID, s.spec.LaunchAttemptID, s.dialogSeq)
+					pending.turn = turn
+					s.dialogs[pending.requestID] = pending
+					s.dialogByRPC[req.IDKey] = pending.requestID
+					registered = true
+				}
 			}
 		}
 	}
 	s.mu.Unlock()
 	if secretRefusal {
 		s.emitSecretRefusedDialog(ctx, secretTurnID, secretRequestID, secretToolCallID)
+	} else if existingMarkTurnID != "" && existingMarkToolID != "" {
+		s.emitExistingSecretMark(ctx, "root", existingMarkTurnID, existingMarkToolID)
+	} else if len(uncertainSecretTarget) > 0 {
+		s.emitUncertainSecretMark(ctx, uncertainSecretTarget)
 	}
 	s.eventMu.Unlock()
 	for _, dlg := range secretDialogs {
@@ -320,12 +359,8 @@ func (s *Session) removeTurnDialogsLocked(turn *activeTurn) []*pendingDialog {
 	return dialogs
 }
 
-func (s *Session) markToolCallSecretLocked(turn *activeTurn, toolCallID string) []*pendingDialog {
-	if turn == nil || s.turn != turn || toolCallID == "" || turn.tools[toolCallID].secret {
-		return nil
-	}
-	turn.tools[toolCallID] = toolSnapshot{secret: true}
-	if s.closed {
+func (s *Session) cancelToolDialogsLocked(turn *activeTurn, toolCallID string) []*pendingDialog {
+	if turn == nil || s.turn != turn || toolCallID == "" || s.closed {
 		return nil
 	}
 	var dialogs []*pendingDialog
@@ -336,6 +371,14 @@ func (s *Session) markToolCallSecretLocked(turn *activeTurn, toolCallID string) 
 		}
 	}
 	return dialogs
+}
+
+func (s *Session) markToolCallSecretLocked(turn *activeTurn, toolCallID string) []*pendingDialog {
+	if turn == nil || s.turn != turn || toolCallID == "" || turn.tools[toolCallID].secret {
+		return nil
+	}
+	turn.tools[toolCallID] = toolSnapshot{secret: true}
+	return s.cancelToolDialogsLocked(turn, toolCallID)
 }
 
 func (s *Session) cancelNativeDialog(dlg *pendingDialog) {

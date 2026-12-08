@@ -23,6 +23,10 @@ export const SECRET_INPUT_BLOCKED_MESSAGE =
 export const CRASH_RECOVERY_REDACTION_REASON = "crash_recovery_uncertain";
 export const CRASH_RECOVERY_REDACTED_DIALOG_LABEL =
   "Данные скрыты после аварийного завершения запуска";
+export const ADDRESS_ATTRIBUTION_REDACTION_REASON =
+  "address_attribution_uncertain";
+export const ADDRESS_ATTRIBUTION_REDACTED_DIALOG_LABEL =
+  "Данные скрыты: протокол не подтверждает принадлежность секретного сигнала ходу";
 
 export interface UserInputDialogSpec {
   questions: UserInputQuestion[];
@@ -260,10 +264,14 @@ export function isUserInputSecretBlocked(dialog: Dialog): boolean {
 export function resolveSecretDialogRedactionLabel(dialog: Dialog): string | null {
   const payload = isRecord(dialog.payloadJson) ? dialog.payloadJson : null;
   if (!payload) return null;
-  return getOwnRecordValue(payload, "redactionReason") ===
-    CRASH_RECOVERY_REDACTION_REASON
-    ? CRASH_RECOVERY_REDACTED_DIALOG_LABEL
-    : null;
+  const reason = getOwnRecordValue(payload, "redactionReason");
+  if (reason === CRASH_RECOVERY_REDACTION_REASON) {
+    return CRASH_RECOVERY_REDACTED_DIALOG_LABEL;
+  }
+  if (reason === ADDRESS_ATTRIBUTION_REDACTION_REASON) {
+    return ADDRESS_ATTRIBUTION_REDACTED_DIALOG_LABEL;
+  }
+  return null;
 }
 
 export function resolveUserInputQuestionValue(

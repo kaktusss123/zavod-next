@@ -15,11 +15,15 @@ import (
 )
 
 const (
-	secretSubagentTitle          = "Subagent"
-	uncertainSecretToolSummary   = "Данные инструмента скрыты: предыдущий запуск завершился аварийно, подтвердить отсутствие секретных меток невозможно"
-	uncertainSecretDialogReason  = "crash_recovery_uncertain"
-	uncertainSecretDialogPayload = `{"isSecret":true,"redactionReason":"` + uncertainSecretDialogReason + `"}`
-	uncertainSecretStreamTitle   = "Subagent (заголовок скрыт после аварийного завершения)"
+	secretSubagentTitle                   = "Subagent"
+	uncertainSecretToolSummary            = "Данные инструмента скрыты: предыдущий запуск завершился аварийно, подтвердить отсутствие секретных меток невозможно"
+	uncertainSecretDialogReason           = "crash_recovery_uncertain"
+	uncertainSecretDialogPayload          = `{"isSecret":true,"redactionReason":"` + uncertainSecretDialogReason + `"}`
+	uncertainSecretStreamTitle            = "Subagent (заголовок скрыт после аварийного завершения)"
+	ambiguousAddressSecretToolSummary     = "Данные инструмента скрыты: протокол не подтверждает принадлежность секретного сигнала конкретному ходу"
+	ambiguousAddressSecretDialogReason    = "address_attribution_uncertain"
+	ambiguousAddressSecretDialogPayload   = `{"isSecret":true,"redactionReason":"` + ambiguousAddressSecretDialogReason + `"}`
+	ambiguousAddressSecretStreamTitle     = "Subagent (заголовок скрыт: не подтверждён ход секретного сигнала)"
 )
 
 type secretToolCallKey struct {
@@ -41,16 +45,44 @@ const (
 	secretRedactionNone secretRedaction = iota
 	secretRedactionExplicit
 	secretRedactionUncertain
+	secretRedactionAddressUncertain
 )
 
-func (r secretRedaction) isRedacted() bool  { return r != secretRedactionNone }
-func (r secretRedaction) isUncertain() bool { return r == secretRedactionUncertain }
+func (r secretRedaction) isRedacted() bool { return r != secretRedactionNone }
+func (r secretRedaction) isUncertain() bool {
+	return r == secretRedactionUncertain || r == secretRedactionAddressUncertain
+}
 
-// Explicit durable marks always win over cautious crash-window redaction for
-// the same identity.
+func (r secretRedaction) toolSummary() string {
+	switch r {
+	case secretRedactionUncertain:
+		return uncertainSecretToolSummary
+	case secretRedactionAddressUncertain:
+		return ambiguousAddressSecretToolSummary
+	default:
+		return ""
+	}
+}
+
+func (r secretRedaction) dialogPayload() string {
+	switch r {
+	case secretRedactionUncertain:
+		return uncertainSecretDialogPayload
+	case secretRedactionAddressUncertain:
+		return ambiguousAddressSecretDialogPayload
+	default:
+		return `{"isSecret":true}`
+	}
+}
+
+// Explicit durable marks always win over cautious redaction; narrow address
+// ambiguity takes precedence over broad crash-window redaction.
 func (r secretRedaction) merge(other secretRedaction) secretRedaction {
 	if r == secretRedactionExplicit || other == secretRedactionExplicit {
 		return secretRedactionExplicit
+	}
+	if r == secretRedactionAddressUncertain || other == secretRedactionAddressUncertain {
+		return secretRedactionAddressUncertain
 	}
 	if r == secretRedactionUncertain || other == secretRedactionUncertain {
 		return secretRedactionUncertain
@@ -60,6 +92,7 @@ func (r secretRedaction) merge(other secretRedaction) secretRedaction {
 
 type secretProjectionState struct {
 	keys                 secretToolCallSet
+	uncertainKeys        secretToolCallSet
 	uncertainWindows     []secretSeqWindow
 	uncertainDialogIDs   map[string]struct{}
 	secretChildStreams   map[string]secretRedaction
@@ -91,14 +124,36 @@ func (st secretProjectionState) hasDialogUncertain(requestID string) bool {
 	return ok
 }
 
+func storedUncertainDialogRedaction(payloadJSON []byte) secretRedaction {
+	trimmed := bytes.TrimSpace(payloadJSON)
+	switch {
+	case bytes.Equal(trimmed, []byte(uncertainSecretDialogPayload)):
+		return secretRedactionUncertain
+	case bytes.Equal(trimmed, []byte(ambiguousAddressSecretDialogPayload)):
+		return secretRedactionAddressUncertain
+	default:
+		return secretRedactionNone
+	}
+}
+
 func (st secretProjectionState) dialogRedaction(
 	seq int64,
 	streamID, requestID string,
 	payloadJSON, schemaJSON, answerJSON []byte,
 ) secretRedaction {
-	if hasDirectDialogSecretMarker(payloadJSON, schemaJSON, answerJSON) ||
+	storedUncertain := secretRedactionNone
+	if !domain.HasSecretMarkerJSON(schemaJSON) && !domain.HasSecretMarkerJSON(answerJSON) {
+		storedUncertain = storedUncertainDialogRedaction(payloadJSON)
+	}
+	if (storedUncertain == secretRedactionNone && hasDirectDialogSecretMarker(payloadJSON, schemaJSON, answerJSON)) ||
 		isDialogKeyInSet(streamID, schemaJSON, st.keys) {
 		return secretRedactionExplicit
+	}
+	if isDialogKeyInSet(streamID, schemaJSON, st.uncertainKeys) {
+		return secretRedactionAddressUncertain
+	}
+	if storedUncertain != secretRedactionNone {
+		return storedUncertain
 	}
 	if st.hasDialogUncertain(requestID) || (seq > 0 && st.isSeqUncertain(seq)) {
 		return secretRedactionUncertain
@@ -114,6 +169,9 @@ func (st secretProjectionState) toolCallRedaction(
 	if st.keys.contains(streamID, turnID, payload.ToolCallID) ||
 		hasDirectToolCallSecretMarker(nil, payload) {
 		return secretRedactionExplicit
+	}
+	if st.uncertainKeys.contains(streamID, turnID, payload.ToolCallID) {
+		return secretRedactionAddressUncertain
 	}
 	if st.isSeqUncertain(seq) {
 		return secretRedactionUncertain
@@ -136,6 +194,8 @@ func (st secretProjectionState) sanitizeStream(stream domain.Stream) domain.Stre
 		stream.Title = secretSubagentTitle
 	case secretRedactionUncertain:
 		stream.Title = uncertainSecretStreamTitle
+	case secretRedactionAddressUncertain:
+		stream.Title = ambiguousAddressSecretStreamTitle
 	}
 	return stream
 }
@@ -194,14 +254,14 @@ func (s *Store) loadSecretProjectionTx(
 	if err != nil {
 		return secretProjectionState{}, fmt.Errorf("list secret marks for session %q: %w", sessionID, err)
 	}
-	windowRows, err := q.ListSecretUncertainWindowsBySession(ctx, sessionID)
+	uncertainKeys, uncertainWindows, uncertainInvalidateSeq, err := s.loadUncertainSecretStateTx(ctx, q, sessionID)
 	if err != nil {
-		return secretProjectionState{}, fmt.Errorf("list secret uncertain windows for session %q: %w", sessionID, err)
+		return secretProjectionState{}, err
 	}
 
 	var (
 		set                  secretToolCallSet
-		invalidateThroughSeq int64
+		invalidateThroughSeq = uncertainInvalidateSeq
 	)
 	if len(markRows) > 0 {
 		set = make(secretToolCallSet, len(markRows))
@@ -220,28 +280,22 @@ func (s *Store) loadSecretProjectionTx(
 	if err != nil {
 		return secretProjectionState{}, err
 	}
+	uncertainKeys, hasVolatileUncertain := s.overlayVolatileUncertainKeys(sessionID, uncertainKeys)
+	hasVolatile = hasVolatile || hasVolatileUncertain
 
 	state := secretProjectionState{
 		keys:                 merged,
+		uncertainKeys:        uncertainKeys,
+		uncertainWindows:     uncertainWindows,
 		invalidateThroughSeq: invalidateThroughSeq,
 		hasVolatile:          hasVolatile,
 	}
-	if len(windowRows) > 0 {
-		state.uncertainWindows = make([]secretSeqWindow, 0, len(windowRows))
-		for _, r := range windowRows {
-			state.uncertainWindows = append(state.uncertainWindows, secretSeqWindow{
-				afterSeq:  r.SecretUncertainAfterSeq,
-				beforeSeq: r.Seq,
-			})
-			if thresh := max(r.Seq-1, 0); thresh > state.invalidateThroughSeq {
-				state.invalidateThroughSeq = thresh
-			}
-		}
+	if len(state.uncertainWindows) > 0 {
 		if err := populateUncertainDialogIDsTx(ctx, q, sessionID, &state); err != nil {
 			return secretProjectionState{}, err
 		}
 	}
-	if includeChildStreams && (len(state.keys) > 0 || len(state.uncertainWindows) > 0) {
+	if includeChildStreams && (len(state.keys) > 0 || len(state.uncertainKeys) > 0 || len(state.uncertainWindows) > 0) {
 		if err := populateSecretChildStreamsTx(ctx, q, sessionID, &state, true); err != nil {
 			return secretProjectionState{}, err
 		}
@@ -317,6 +371,20 @@ func populateSecretChildStreamsTx(
 			markChild(childID, secretRedactionExplicit)
 		}
 	}
+	for k := range state.uncertainKeys {
+		childIDs, err := q.ListChildStreamsByToolCallAddress(ctx, db.ListChildStreamsByToolCallAddressParams{
+			StreamID:   k.streamID,
+			SessionID:  sessionID,
+			TurnID:     k.turnID,
+			ToolCallID: k.toolCallID,
+		})
+		if err != nil {
+			return fmt.Errorf("list child streams for uncertain tool call %q: %w", k.toolCallID, err)
+		}
+		for _, childID := range childIDs {
+			markChild(childID, secretRedactionAddressUncertain)
+		}
+	}
 	root := rootStreamID(sessionID)
 	for _, w := range state.uncertainWindows {
 		childIDs, err := q.ListToolCallChildStreamsInSeqRange(ctx, db.ListToolCallChildStreamsInSeqRangeParams{
@@ -328,7 +396,7 @@ func populateSecretChildStreamsTx(
 			return fmt.Errorf("list tool call child streams in uncertain window: %w", err)
 		}
 		for _, childID := range childIDs {
-			markChild(childID, secretRedactionUncertain)
+			markChild(childID, secretRedactionAddressUncertain)
 		}
 		streamIDs, err := q.ListSubagentLifecycleStreamsInSeqRange(ctx, db.ListSubagentLifecycleStreamsInSeqRangeParams{
 			SessionID:    sessionID,
@@ -351,11 +419,16 @@ func (s *Store) sanitizeStreamTx(ctx context.Context, q *db.Queries, stream doma
 }
 
 func (s *Store) isDialogSecretTx(ctx context.Context, q *db.Queries, sessionID string, d domain.Dialog) (secretRedaction, error) {
-	if hasDirectDialogSecretMarker(d.PayloadJSON, d.SchemaJSON, d.AnswerJSON) {
+	storedUncertain := secretRedactionNone
+	if !domain.HasSecretMarkerJSON(d.SchemaJSON) && !domain.HasSecretMarkerJSON(d.AnswerJSON) {
+		storedUncertain = storedUncertainDialogRedaction(d.PayloadJSON)
+	}
+	if storedUncertain == secretRedactionNone && hasDirectDialogSecretMarker(d.PayloadJSON, d.SchemaJSON, d.AnswerJSON) {
 		return secretRedactionExplicit, nil
 	}
-	if turnID, toolCallID, ok := extractPermissionSchemaKey(d.SchemaJSON); ok {
-		streamID := resolveStreamID(sessionID, d.StreamID)
+	turnID, toolCallID, hasPermKey := extractPermissionSchemaKey(d.SchemaJSON)
+	streamID := resolveStreamID(sessionID, d.StreamID)
+	if hasPermKey {
 		if needsProof, tracked := s.volatileSecretProof(sessionID, streamID, turnID, toolCallID); tracked {
 			if !needsProof {
 				return secretRedactionExplicit, nil
@@ -380,19 +453,28 @@ func (s *Store) isDialogSecretTx(ctx context.Context, q *db.Queries, sessionID s
 		if marked != 0 {
 			return secretRedactionExplicit, nil
 		}
+		if s.isVolatileUncertain(sessionID, streamID, turnID, toolCallID) {
+			return secretRedactionAddressUncertain, nil
+		}
+	}
+	uncertainKeys, uncertainWindows, _, err := s.loadUncertainSecretStateTx(ctx, q, sessionID)
+	if err != nil {
+		return secretRedactionNone, fmt.Errorf("list uncertain state for dialog %q: %w", d.RequestID, err)
+	}
+	if hasPermKey && uncertainKeys.contains(streamID, turnID, toolCallID) {
+		return secretRedactionAddressUncertain, nil
+	}
+	if storedUncertain != secretRedactionNone {
+		return storedUncertain, nil
 	}
 	if d.RequestID == "" {
 		return secretRedactionNone, nil
 	}
-	windowRows, err := q.ListSecretUncertainWindowsBySession(ctx, sessionID)
-	if err != nil {
-		return secretRedactionNone, fmt.Errorf("list uncertain windows for dialog %q: %w", d.RequestID, err)
-	}
-	for _, w := range windowRows {
+	for _, w := range uncertainWindows {
 		rows, err := q.ListDialogEventsInSeqRange(ctx, db.ListDialogEventsInSeqRangeParams{
 			SessionID: sessionID,
-			AfterSeq:  w.SecretUncertainAfterSeq,
-			BeforeSeq: w.Seq,
+			AfterSeq:  w.afterSeq,
+			BeforeSeq: w.beforeSeq,
 		})
 		if err != nil {
 			return secretRedactionNone, fmt.Errorf("check dialog %q in uncertain window: %w", d.RequestID, err)
@@ -437,10 +519,7 @@ func marshalRedactedToolCallPayload(payload domain.ToolCallEventPayload, redacti
 	if kind == "" {
 		kind = domain.StreamEventKindToolCall
 	}
-	summary := ""
-	if redaction.isUncertain() {
-		summary = uncertainSecretToolSummary
-	}
+	summary := redaction.toolSummary()
 	redacted, err := json.Marshal(domain.ToolCallEventPayload{
 		Kind:          kind,
 		ToolCallID:    payload.ToolCallID,

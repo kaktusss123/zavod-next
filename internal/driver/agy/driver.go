@@ -35,6 +35,11 @@ func New(cfg Config) *Driver {
 
 func (*Driver) Name() string { return HarnessName }
 
+// NeedsPriorRootToolCallHistory reports that ACP lacks turnId on tool_call_update
+// and session/request_permission frames, so resuming an existing native session
+// requires seeding prior root-stream toolCallId history into LaunchSpec.
+func (*Driver) NeedsPriorRootToolCallHistory() bool { return true }
+
 func (d *Driver) Capabilities(ctx context.Context) (domain.Capabilities, error) {
 	cat := d.resolveCatalog(ctx)
 	return domain.Capabilities{

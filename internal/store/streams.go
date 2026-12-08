@@ -15,7 +15,7 @@ import (
 
 func (s *Store) UpsertStream(ctx context.Context, st domain.Stream) (*domain.StreamEvent, error) {
 	var event *domain.StreamEvent
-	err := s.withWriterTx(ctx, func(q *db.Queries) error {
+	err := s.withWriterTxSQL(ctx, func(tx *sql.Tx, q *db.Queries) error {
 		if _, err := q.GetSessionActiveLaunch(ctx, st.SessionID); err != nil {
 			return mapSQLiteErr(err, "upsert stream session lookup")
 		}
@@ -221,7 +221,7 @@ func (s *Store) AppendEvents(
 		absentInTx   secretToolCallKey
 		flushedKeys  []secretToolCallKey
 	)
-	err := s.withWriterTx(ctx, func(q *db.Queries) error {
+	err := s.withWriterTxSQL(ctx, func(tx *sql.Tx, q *db.Queries) error {
 		out = out[:0]
 		sessionFound = false
 		absentInTx = secretToolCallKey{}
@@ -246,6 +246,16 @@ func (s *Store) AppendEvents(
 			createdAt := ne.CreatedAt
 			if createdAt.IsZero() {
 				createdAt = now
+			}
+			if len(ne.SecretUncertainTargets) > 0 {
+				ev, err := s.applyUncertainSecretMarkTx(ctx, tx, q, sessionID, ne, createdAt)
+				if err != nil {
+					return err
+				}
+				if ev != nil {
+					out = append(out, *ev)
+				}
+				continue
 			}
 			if ne.SecretMarkExistingOnly {
 				key := secretToolCallKey{
@@ -574,7 +584,7 @@ func redactStreamEventPayloadIfSecret(
 	switch kind {
 	case domain.StreamEventKindDialog:
 		seqUncertain := secrets.isSeqUncertain(seq)
-		if len(secrets.keys) == 0 && len(secrets.uncertainDialogIDs) == 0 && !seqUncertain && !domain.MayContainSecretMarkerBytes(raw) {
+		if len(secrets.keys) == 0 && len(secrets.uncertainKeys) == 0 && len(secrets.uncertainDialogIDs) == 0 && !seqUncertain && !domain.MayContainSecretMarkerBytes(raw) {
 			return raw, nil
 		}
 		var payload domain.DialogEventPayload
@@ -596,7 +606,7 @@ func redactStreamEventPayloadIfSecret(
 		return encoded, nil
 	case domain.StreamEventKindToolCall:
 		seqUncertain := secrets.isSeqUncertain(seq)
-		if len(secrets.keys) == 0 && !seqUncertain && !domain.MayContainSecretMarkerBytes(raw) {
+		if len(secrets.keys) == 0 && len(secrets.uncertainKeys) == 0 && !seqUncertain && !domain.MayContainSecretMarkerBytes(raw) {
 			return raw, nil
 		}
 		var payload domain.ToolCallEventPayload
@@ -626,6 +636,8 @@ func redactStreamEventPayloadIfSecret(
 			return nil, fmt.Errorf("marshal redacted stream lifecycle event: %w", err)
 		}
 		return encoded, nil
+	case domain.StreamEventKindSession:
+		return stripInternalSessionSecretMeta(raw), nil
 	default:
 		return raw, nil
 	}

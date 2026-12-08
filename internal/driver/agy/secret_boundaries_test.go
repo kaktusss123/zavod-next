@@ -9,12 +9,14 @@ import (
 	"testing"
 
 	"github.com/kaktusss123/zavod-next/internal/domain"
+	"github.com/kaktusss123/zavod-next/internal/driver/transport"
 	"github.com/kaktusss123/zavod-next/internal/store"
 )
 
 type captureBoundarySink struct {
-	mu     sync.Mutex
-	events []domain.NewStreamEvent
+	mu      sync.Mutex
+	events  []domain.NewStreamEvent
+	dialogs []domain.Dialog
 }
 
 func (s *captureBoundarySink) OnEvent(_ context.Context, ev domain.NewStreamEvent) error {
@@ -25,15 +27,28 @@ func (s *captureBoundarySink) OnEvent(_ context.Context, ev domain.NewStreamEven
 }
 
 func (*captureBoundarySink) OnStreamUpsert(context.Context, domain.Stream) error { return nil }
-func (*captureBoundarySink) OnDialogOpen(context.Context, domain.Dialog) error   { return nil }
-func (*captureBoundarySink) OnDialogCancel(context.Context, string) error        { return nil }
-func (*captureBoundarySink) OnProcessExit(context.Context, int64, error)         {}
+func (s *captureBoundarySink) OnDialogOpen(_ context.Context, d domain.Dialog) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.dialogs = append(s.dialogs, d)
+	return nil
+}
+func (*captureBoundarySink) OnDialogCancel(context.Context, string) error { return nil }
+func (*captureBoundarySink) OnProcessExit(context.Context, int64, error)  {}
 
 func (s *captureBoundarySink) snapshot() []domain.NewStreamEvent {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	out := make([]domain.NewStreamEvent, len(s.events))
 	copy(out, s.events)
+	return out
+}
+
+func (s *captureBoundarySink) snapshotDialogs() []domain.Dialog {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make([]domain.Dialog, len(s.dialogs))
+	copy(out, s.dialogs)
 	return out
 }
 
@@ -130,51 +145,81 @@ func TestLateACPSecretMarkTurnBoundaryAndAmbiguity(t *testing.T) {
 	}
 
 	// Subcase B: Turn 2 starts, has NOT created tc-shared yet. A late secret tool_call_update
-	// for tc-shared is ambiguous across the turn boundary -> must drop raw frame WITHOUT
-	// pre-marking Turn 2's future same-ID tool call.
+	// for tc-shared is ambiguous across the turn boundary -> emits narrow uncertain target
+	// for t1 only (without pre-marking t2) and drops the raw secret frame.
 	turn2 := &activeTurn{
-		id:         "t2",
-		cancelWait: func() {},
-		tools:      make(map[string]toolSnapshot),
+		id:          "t2",
+		cancelWait:  func() {},
+		tools:       make(map[string]toolSnapshot),
+		dialogTools: make(map[string]struct{}),
 	}
 	sess.turn = turn2
 	sess.handleNotification("session/update", json.RawMessage(`{
 		"sessionId": "native-late",
 		"update": {"sessionUpdate": "tool_call_update", "toolCallId": "tc-shared", "rawOutput": {"isSecret": true, "v": "`+sentinel+`"}}
 	}`))
-	if len(sink.snapshot()) != 2 {
-		t.Fatalf("ambiguous cross-turn tool_call_update unexpectedly emitted event: %+v", sink.snapshot())
+	evs = sink.snapshot()
+	if len(evs) != 3 || evs[2].SecretToolCallID != "" || len(evs[2].SecretUncertainTargets) != 1 ||
+		evs[2].SecretUncertainTargets[0] != (domain.SecretToolCallAddress{StreamID: "root", TurnID: "t1", ToolCallID: "tc-shared"}) {
+		t.Fatalf("ambiguous pre-seen tool_call_update = %+v, want narrow uncertain target for (root, t1, tc-shared)", evs)
 	}
-	// Now Turn 2 creates its own normal tool_call with the SAME ID "tc-shared" -> must succeed intact!
+	// Now Turn 2 creates its own explicit unmarked tool_call with the SAME ID "tc-shared" ->
+	// explicit tool_call proves its own start and succeeds intact.
 	sess.handleNotification("session/update", json.RawMessage(`{
 		"sessionId": "native-late",
 		"update": {"sessionUpdate": "tool_call", "toolCallId": "tc-shared", "title": "Turn 2 normal", "status": "completed", "rawOutput": {"stdout": "t2-ok"}}
 	}`))
 	evs = sink.snapshot()
-	if len(evs) != 3 || evs[2].TurnID != "t2" || evs[2].SecretToolCallID != "" || !strings.Contains(string(evs[2].PayloadJSON), "t2-ok") {
+	if len(evs) != 4 || evs[3].TurnID != "t2" || evs[3].SecretToolCallID != "" || !strings.Contains(string(evs[3].PayloadJSON), "t2-ok") {
 		t.Fatalf("Turn 2 normal tool_call was falsely redacted: %+v", evs)
+	}
+	// A subsequent UNMARKED tool_call_update for tc-shared still lacks turnId and must be dropped.
+	sess.handleNotification("session/update", json.RawMessage(`{
+		"sessionId": "native-late",
+		"update": {"sessionUpdate": "tool_call_update", "toolCallId": "tc-shared", "status": "completed", "rawOutput": {"stdout": "unmarked-post-start-leak"}}
+	}`))
+	if len(sink.snapshot()) != 4 {
+		t.Fatalf("unmarked post-start tool_call_update for uncertain ID unexpectedly emitted: %+v", sink.snapshot())
 	}
 
 	// Subcase B2: Even AFTER Turn 2 has seen tc-shared, ACP session/update still carries no turnId.
-	// A secret tool_call_update for tc-shared remains ambiguous between Turn 1 and Turn 2 and must
-	// drop the raw frame without assigning an irreversible exact mark to Turn 2.
+	// A secret tool_call_update for tc-shared remains ambiguous between Turn 1 and Turn 2 and emits
+	// narrow uncertain targets for BOTH t1 and t2 without assigning an exact mark to Turn 2.
 	sess.handleNotification("session/update", json.RawMessage(`{
 		"sessionId": "native-late",
 		"update": {"sessionUpdate": "tool_call_update", "toolCallId": "tc-shared", "rawOutput": {"isSecret": true, "v": "`+sentinel+`"}}
 	}`))
-	if len(sink.snapshot()) != 3 {
-		t.Fatalf("ambiguous post-seen tool_call_update unexpectedly emitted event: %+v", sink.snapshot())
+	evs = sink.snapshot()
+	if len(evs) != 5 || evs[4].SecretToolCallID != "" || len(evs[4].SecretUncertainTargets) != 2 ||
+		evs[4].SecretUncertainTargets[0] != (domain.SecretToolCallAddress{StreamID: "root", TurnID: "t1", ToolCallID: "tc-shared"}) ||
+		evs[4].SecretUncertainTargets[1] != (domain.SecretToolCallAddress{StreamID: "root", TurnID: "t2", ToolCallID: "tc-shared"}) {
+		t.Fatalf("ambiguous post-seen tool_call_update = %+v, want uncertain targets for t1 and t2", evs)
+	}
+	// Distinct toolCallId in the same turn continues normally.
+	sess.handleNotification("session/update", json.RawMessage(`{
+		"sessionId": "native-late",
+		"update": {"sessionUpdate": "tool_call", "toolCallId": "tc-distinct", "title": "Distinct tool", "status": "completed", "rawOutput": {"stdout": "distinct-ok"}}
+	}`))
+	evs = sink.snapshot()
+	if len(evs) != 6 || evs[5].TurnID != "t2" || !strings.Contains(string(evs[5].PayloadJSON), "distinct-ok") {
+		t.Fatalf("distinct toolCallId was affected by tc-shared uncertainty: %+v", evs)
 	}
 	sess.detachTurnLocked(turn2)
 
 	// Subcase C: Between turns after BOTH t1 and t2 used tc-shared -> ambiguous!
-	// Late secret tool_call_update must NOT emit any mark.
+	// Late secret tool_call_update emits narrow uncertain targets for t1 and t2 (no exact mark).
 	sess.handleNotification("session/update", json.RawMessage(`{
 		"sessionId": "native-late",
 		"update": {"sessionUpdate": "tool_call_update", "toolCallId": "tc-shared", "rawOutput": {"isSecret": true, "v": "`+sentinel+`"}}
 	}`))
-	if len(sink.snapshot()) != 3 {
-		t.Fatalf("ambiguous multi-turn late mark unexpectedly emitted event: %+v", sink.snapshot())
+	evs = sink.snapshot()
+	if len(evs) != 7 || evs[6].SecretToolCallID != "" || len(evs[6].SecretUncertainTargets) != 2 {
+		t.Fatalf("ambiguous multi-turn late mark = %+v, want uncertain targets for t1 and t2", evs)
+	}
+	for _, ev := range evs {
+		if strings.Contains(string(ev.PayloadJSON), sentinel) {
+			t.Fatalf("secret sentinel leaked: %+v", ev)
+		}
 	}
 }
 
@@ -276,5 +321,250 @@ func TestChildJournalLaunchScopedTurnIDPreventsCrossLaunchFalseRedaction(t *test
 	}
 	if !sawLaunch1Redacted || !sawLaunch2Safe {
 		t.Fatalf("launch-scoped child turns check failed: launch1Redacted=%v launch2Safe=%v", sawLaunch1Redacted, sawLaunch2Safe)
+	}
+}
+
+func TestAmbiguousACPSecretToolCallUpdateClosesFollowupUnmarkedUpdate(t *testing.T) {
+	t.Parallel()
+	const sentinel = "SYNTH_AMBIG_FOLLOWUP_08"
+
+	sink := &captureBoundarySink{}
+	sess := newSession(Config{}, domain.LaunchSpec{SessionID: "sess-ambig-update", LaunchAttemptID: 1}, sink, "")
+	sess.nativeID = "native-ambig"
+
+	turn1 := &activeTurn{id: "t1", cancelWait: func() {}, tools: make(map[string]toolSnapshot)}
+	sess.turn = turn1
+	sess.handleNotification("session/update", json.RawMessage(`{
+		"sessionId": "native-ambig",
+		"update": {"sessionUpdate": "tool_call", "toolCallId": "tc-shared", "title": "Turn 1 tool", "status": "completed", "rawOutput": {"stdout": "t1-candidate"}}
+	}`))
+	sess.detachTurnLocked(turn1)
+
+	turn2 := &activeTurn{id: "t2", cancelWait: func() {}, tools: make(map[string]toolSnapshot)}
+	sess.turn = turn2
+	// Ambiguous marked tool_call_update on active turn2 before any new tool_call for tc-shared.
+	sess.handleNotification("session/update", json.RawMessage(`{
+		"sessionId": "native-ambig",
+		"update": {"sessionUpdate": "tool_call_update", "toolCallId": "tc-shared", "rawOutput": {"isSecret": true, "v": "`+sentinel+`"}}
+	}`))
+	// Subsequent UNMARKED tool_call_update for the same ID before any new tool_call must NOT be recorded as ordinary.
+	sess.handleNotification("session/update", json.RawMessage(`{
+		"sessionId": "native-ambig",
+		"update": {"sessionUpdate": "tool_call_update", "toolCallId": "tc-shared", "status": "completed", "rawOutput": {"stdout": "leaked-unmarked-followup"}}
+	}`))
+
+	for _, ev := range sink.snapshot() {
+		if strings.Contains(string(ev.PayloadJSON), "leaked-unmarked-followup") {
+			t.Fatalf("subsequent unmarked tool_call_update after ambiguous secret signal was emitted as ordinary: %+v", ev)
+		}
+		if strings.Contains(string(ev.PayloadJSON), sentinel) {
+			t.Fatalf("secret sentinel leaked: %+v", ev)
+		}
+	}
+}
+
+func TestAmbiguousACPPermissionRespectsCompletedTurnsAndBlocksFollowup(t *testing.T) {
+	t.Parallel()
+	const sentinel = "SYNTH_AMBIG_PERM_09"
+
+	sink := &captureBoundarySink{}
+	sess := newSession(Config{}, domain.LaunchSpec{SessionID: "sess-ambig-perm", LaunchAttemptID: 1}, sink, "")
+	sess.tr.Store(&transport.JsonRpcStdioTransport{})
+	close(sess.ready)
+	sess.nativeID = "native-perm"
+	sess.closed = true
+
+	turn1 := &activeTurn{id: "t1", cancelWait: func() {}, tools: make(map[string]toolSnapshot)}
+	sess.turn = turn1
+	sess.handleNotification("session/update", json.RawMessage(`{
+		"sessionId": "native-perm",
+		"update": {"sessionUpdate": "tool_call", "toolCallId": "tc-shared", "title": "Turn 1 tool", "status": "completed"}
+	}`))
+	sess.detachTurnLocked(turn1)
+
+	turn2 := &activeTurn{id: "t2", cancelWait: func() {}, tools: make(map[string]toolSnapshot)}
+	sess.turn = turn2
+	// Directly marked permission for tc-shared during turn2 is ambiguous with turn1:
+	// must NOT open a dialog and must NOT set an exact mark on turn2.
+	sess.handleServerRequest(transport.IncomingRequest{
+		IDKey:  `"perm-marked"`,
+		RawID:  json.RawMessage(`"perm-marked"`),
+		Method: permissionMethod,
+		Params: json.RawMessage(`{
+			"sessionId": "native-perm",
+			"toolCall": {"toolCallId": "tc-shared", "title": "Secret perm", "rawInput": {"isSecret": true, "secret": "` + sentinel + `"}},
+			"options": [{"optionId": "allow", "kind": "allow_once", "name": "Allow"}]
+		}`),
+	})
+	// Subsequent UNMARKED permission for the same tc-shared must NOT open an interactive dialog.
+	sess.handleServerRequest(transport.IncomingRequest{
+		IDKey:  `"perm-unmarked"`,
+		RawID:  json.RawMessage(`"perm-unmarked"`),
+		Method: permissionMethod,
+		Params: json.RawMessage(`{
+			"sessionId": "native-perm",
+			"toolCall": {"toolCallId": "tc-shared", "title": "Followup perm"},
+			"options": [{"optionId": "allow", "kind": "allow_once", "name": "Allow"}]
+		}`),
+	})
+
+	if dlgs := sink.snapshotDialogs(); len(dlgs) != 0 {
+		t.Fatalf("ambiguous permission opened %d interactive dialog(s): %+v", len(dlgs), dlgs)
+	}
+	var sawUncertainT1 bool
+	for _, ev := range sink.snapshot() {
+		if strings.Contains(string(ev.PayloadJSON), sentinel) {
+			t.Fatalf("permission sentinel leaked: %+v", ev)
+		}
+		if ev.TurnID == "t2" && ev.SecretToolCallID == "tc-shared" {
+			t.Fatalf("ambiguous permission set a false exact mark on t2: %+v", ev)
+		}
+		if len(ev.SecretUncertainTargets) == 1 &&
+			ev.SecretUncertainTargets[0] == (domain.SecretToolCallAddress{StreamID: "root", TurnID: "t1", ToolCallID: "tc-shared"}) {
+			sawUncertainT1 = true
+		}
+	}
+	if !sawUncertainT1 {
+		t.Fatalf("ambiguous permission did not emit narrow uncertain target for t1: %+v", sink.snapshot())
+	}
+}
+
+func TestACPRestartBoundarySessionLoadVsSessionNew(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	dbPath := filepath.Join(t.TempDir(), "acp-restart-boundary.sqlite")
+	const (
+		sessionID = "sess-acp-restart"
+		nativeID  = "native-restart-1"
+		sentinel  = "SYNTH_RESTART_ACP_10"
+	)
+
+	st, err := store.Open(ctx, dbPath, store.WithNodeID("node-1"), store.WithNodeEpoch("epoch-1"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.CreateSession(ctx, domain.CreateSessionCmd{
+		SessionID: sessionID, Title: "ACP Restart Boundary", Harness: "agy",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Launch 1: t1 runs tc-shared and tc-neighbor; t2 gets an ambiguous marked tool_call_update for tc-shared.
+	sink1 := &storeBackedChildSink{st: st, sessionID: sessionID}
+	sess1 := newSession(Config{}, domain.LaunchSpec{
+		SessionID: sessionID, LaunchAttemptID: 1, NativeSessionID: nativeID,
+	}, sink1, "")
+	sess1.nativeID = nativeID
+
+	turn1 := &activeTurn{id: "t1", cancelWait: func() {}, tools: make(map[string]toolSnapshot), dialogTools: make(map[string]struct{})}
+	sess1.turn = turn1
+	sess1.handleNotification("session/update", json.RawMessage(`{
+		"sessionId": "`+nativeID+`",
+		"update": {"sessionUpdate": "tool_call", "toolCallId": "tc-shared", "title": "T1 shared", "status": "completed", "rawOutput": {"stdout": "t1-candidate-output"}}
+	}`))
+	sess1.handleNotification("session/update", json.RawMessage(`{
+		"sessionId": "`+nativeID+`",
+		"update": {"sessionUpdate": "tool_call", "toolCallId": "tc-neighbor", "title": "T1 neighbor", "status": "completed", "rawOutput": {"stdout": "t1-neighbor-ok"}}
+	}`))
+	sess1.detachTurnLocked(turn1)
+
+	turn2 := &activeTurn{id: "t2", cancelWait: func() {}, tools: make(map[string]toolSnapshot), dialogTools: make(map[string]struct{})}
+	sess1.turn = turn2
+	sess1.handleNotification("session/update", json.RawMessage(`{
+		"sessionId": "`+nativeID+`",
+		"update": {"sessionUpdate": "tool_call_update", "toolCallId": "tc-shared", "rawOutput": {"isSecret": true, "v": "`+sentinel+`"}}
+	}`))
+	sess1.detachTurnLocked(turn2)
+
+	// Reopen Store to simulate full process restart.
+	if err := st.Close(); err != nil {
+		t.Fatal(err)
+	}
+	reopened, err := store.Open(ctx, dbPath, store.WithNodeID("node-1"), store.WithNodeEpoch("epoch-2"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = reopened.Close() }()
+
+	priorTurns, priorSecrets, err := reopened.LoadRootToolCallHistory(ctx, sessionID)
+	if err != nil {
+		t.Fatalf("LoadRootToolCallHistory: %v", err)
+	}
+
+	// Launch 2: session/load resumes the SAME NativeSessionID with the store seed.
+	sink2 := &captureBoundarySink{}
+	sess2 := newSession(Config{}, domain.LaunchSpec{
+		SessionID:              sessionID,
+		LaunchAttemptID:        2,
+		NativeSessionID:        nativeID,
+		PriorToolCallTurns:     priorTurns,
+		PriorSecretToolCallIDs: priorSecrets,
+	}, sink2, "")
+	sess2.tr.Store(&transport.JsonRpcStdioTransport{})
+	close(sess2.ready)
+	sess2.nativeID = nativeID
+	sess2.closed = true
+
+	turn3 := &activeTurn{id: "t3", cancelWait: func() {}, tools: make(map[string]toolSnapshot), dialogTools: make(map[string]struct{})}
+	sess2.turn = turn3
+	// Late unmarked tool_call_update and permission for tc-shared must be blocked after restart.
+	sess2.handleNotification("session/update", json.RawMessage(`{
+		"sessionId": "`+nativeID+`",
+		"update": {"sessionUpdate": "tool_call_update", "toolCallId": "tc-shared", "status": "completed", "rawOutput": {"stdout": "post-restart-unmarked-leak"}}
+	}`))
+	sess2.handleServerRequest(transport.IncomingRequest{
+		IDKey:  `"perm-post-restart"`,
+		RawID:  json.RawMessage(`"perm-post-restart"`),
+		Method: permissionMethod,
+		Params: json.RawMessage(`{
+			"sessionId": "` + nativeID + `",
+			"toolCall": {"toolCallId": "tc-shared", "title": "Post-restart perm"},
+			"options": [{"optionId": "allow", "kind": "allow_once", "name": "Allow"}]
+		}`),
+	})
+	// Distinct toolCallId in Launch 2 works normally.
+	sess2.handleNotification("session/update", json.RawMessage(`{
+		"sessionId": "`+nativeID+`",
+		"update": {"sessionUpdate": "tool_call", "toolCallId": "tc-fresh", "title": "Fresh tool", "status": "completed", "rawOutput": {"stdout": "fresh-ok"}}
+	}`))
+	sess2.handleNotification("session/update", json.RawMessage(`{
+		"sessionId": "`+nativeID+`",
+		"update": {"sessionUpdate": "tool_call_update", "toolCallId": "tc-fresh", "status": "completed", "rawOutput": {"stdout": "fresh-update-ok"}}
+	}`))
+
+	if len(sink2.snapshotDialogs()) != 0 {
+		t.Fatalf("post-restart unmarked permission opened dialog: %+v", sink2.snapshotDialogs())
+	}
+	var sawFreshUpdate bool
+	for _, ev := range sink2.snapshot() {
+		if strings.Contains(string(ev.PayloadJSON), "post-restart-unmarked-leak") {
+			t.Fatalf("post-restart unmarked update leaked: %+v", ev)
+		}
+		if strings.Contains(string(ev.PayloadJSON), "fresh-update-ok") {
+			sawFreshUpdate = true
+		}
+	}
+	if !sawFreshUpdate {
+		t.Fatalf("distinct toolCallId after restart did not emit update: %+v", sink2.snapshot())
+	}
+
+	// Launch 3: session/new (empty NativeSessionID) is a distinct native session -> not seeded.
+	sink3 := &captureBoundarySink{}
+	sess3 := newSession(Config{}, domain.LaunchSpec{
+		SessionID:              sessionID,
+		LaunchAttemptID:        3,
+		NativeSessionID:        "",
+		PriorToolCallTurns:     priorTurns,
+		PriorSecretToolCallIDs: priorSecrets,
+	}, sink3, "")
+	sess3.nativeID = "native-brand-new-2"
+	turn4 := &activeTurn{id: "t4", cancelWait: func() {}, tools: make(map[string]toolSnapshot), dialogTools: make(map[string]struct{})}
+	sess3.turn = turn4
+	sess3.handleNotification("session/update", json.RawMessage(`{
+		"sessionId": "native-brand-new-2",
+		"update": {"sessionUpdate": "tool_call_update", "toolCallId": "tc-shared", "status": "completed", "rawOutput": {"stdout": "new-native-ok"}}
+	}`))
+	if evs := sink3.snapshot(); len(evs) != 1 || !strings.Contains(string(evs[0].PayloadJSON), "new-native-ok") {
+		t.Fatalf("distinct native session (session/new) was falsely blocked: %+v", evs)
 	}
 }

@@ -511,6 +511,31 @@ describe("permissionHistory projection and toolCallId correlation", () => {
         title: "Данные скрыты после аварийного завершения запуска",
         decision: undefined,
       },
+    },
+    {
+      name: "address-attribution uncertain confirm maps factual reason code and ignores raw payload fields",
+      dialog: {
+        requestId: "perm-addr-redacted",
+        sessionId: "sess-1",
+        streamId: "root",
+        kind: "confirm",
+        schemaJson: {},
+        payloadJson: {
+          isSecret: true,
+          redactionReason: "address_attribution_uncertain",
+          title: "never-leak-addr-title",
+        },
+        state: "cancelled",
+        createdAt: "2026-12-07T00:00:00Z",
+      },
+      expected: {
+        state: "cancelled",
+        mode: "blocked",
+        secretRedacted: true,
+        title:
+          "Данные скрыты: протокол не подтверждает принадлежность секретного сигнала ходу",
+        decision: undefined,
+      },
       forbiddenText: "never-leak-raw-title",
     },
   ])("$name", ({ dialog, expected, forbiddenText, deliveryLabel }) => {

@@ -96,7 +96,7 @@ FROM (
 GROUP BY marks.stream_id, marks.turn_id, marks.tool_call_id;
 
 -- name: ListSecretUncertainWindowsBySession :many
-SELECT secret_uncertain_after_seq, seq
+SELECT secret_uncertain_after_seq, seq, payload_json
 FROM stream_events
 WHERE session_id = ?
   AND secret_uncertain_after_seq >= 0

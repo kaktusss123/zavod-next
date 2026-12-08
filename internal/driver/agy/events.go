@@ -110,14 +110,25 @@ func (s *Session) handleNotification(method string, raw json.RawMessage) {
 	if turn == nil {
 		// ACP replays earlier messages during session/load. This node already
 		// owns its durable event history and never appends the replay.
-		// Between turns in the same launch, a late secret tool update for an ID
-		// observed in exactly one prior turn can still emit an existing-only mark.
-		if (update.Type == "tool_call" || update.Type == "tool_call_update") &&
-			update.ID != "" && domain.HasSecretMarkerJSON(raw) {
-			if prevTurnID := s.completedToolTurns[update.ID]; prevTurnID != "" {
+		// Between turns in the same native session, a late secret tool frame
+		// uses the same attribution decision as active turns.
+		if (update.Type == "tool_call" || update.Type == "tool_call_update") && update.ID != "" {
+			kind := acpToolSignalUpdate
+			if update.Type == "tool_call" {
+				kind = acpToolSignalStart
+			}
+			s.mu.Lock()
+			decision := s.classifyToolSignalLocked(kind, update.ID, domain.HasSecretMarkerJSON(raw), nil)
+			s.mu.Unlock()
+			switch decision.action {
+			case acpActionExactExisting:
 				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 				defer cancel()
-				s.emitExistingSecretMark(ctx, "root", prevTurnID, update.ID)
+				s.emitExistingSecretMark(ctx, "root", decision.existingTurnID, update.ID)
+			case acpActionUncertain:
+				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+				defer cancel()
+				s.emitUncertainSecretMark(ctx, decision.targets)
 			}
 		}
 		return
@@ -152,28 +163,27 @@ func (s *Session) handleNotification(method string, raw json.RawMessage) {
 		if update.ID == "" {
 			return
 		}
-		tool := turn.tools[update.ID]
-		if tool.secret {
-			return
+		kind := acpToolSignalUpdate
+		if update.Type == "tool_call" {
+			kind = acpToolSignalStart
 		}
-		if domain.HasSecretMarkerJSON(raw) {
-			// ACP session/update carries no turnId. When an earlier completed turn
-			// in this launch already used the same toolCallId, a later
-			// tool_call_update cannot be proven to belong to the active turn
-			// rather than the prior turn (even after the active turn has seen
-			// the same ID). Drop the raw secret frame without assigning an
-			// irreversible exact mark to either turn.
-			if update.Type == "tool_call_update" {
-				if _, seenEarlier := s.completedToolTurns[update.ID]; seenEarlier {
-					return
-				}
+		tool := turn.tools[update.ID]
+		s.mu.Lock()
+		decision := s.classifyToolSignalLocked(kind, update.ID, domain.HasSecretMarkerJSON(raw), turn)
+		s.mu.Unlock()
+		switch decision.action {
+		case acpActionDrop:
+			return
+		case acpActionUncertain:
+			s.emitUncertainSecretMark(ctx, decision.targets)
+			for _, dlg := range decision.cancelDialogs {
+				go s.cancelNativeDialog(dlg)
 			}
-			s.mu.Lock()
-			secretDialogs := s.markToolCallSecretLocked(turn, update.ID)
-			s.mu.Unlock()
+			return
+		case acpActionExactActive:
 			s.endThinking(ctx, turn)
 			s.emitSecretToolCall(ctx, "root", turnID, update.ID, tool.payload.ChildStreamID, mapToolCallStatus(update.Status, tool.payload.Status))
-			for _, dlg := range secretDialogs {
+			for _, dlg := range decision.cancelDialogs {
 				go s.cancelNativeDialog(dlg)
 			}
 			return

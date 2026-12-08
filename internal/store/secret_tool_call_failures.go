@@ -101,10 +101,12 @@ func (s *Store) recordFailedSecretMarks(
 	}
 	s.recordVolatileSecretKeys(sessionID, verified, false)
 	s.recordVolatileSecretKeys(sessionID, unverified, true)
+	s.recordVolatileUncertainTargets(sessionID, events)
 }
 
 func (s *Store) clearVolatileSecretToolCalls(sessionID string, events []domain.NewStreamEvent) {
 	s.clearVolatileSecretKeys(sessionID, extractSecretToolCallKeys(sessionID, events))
+	s.clearVolatileUncertainTargets(sessionID, events)
 }
 
 func (s *Store) clearVolatileSecretKeys(sessionID string, keys []secretToolCallKey) {
@@ -151,6 +153,7 @@ func (s *Store) snapshotVolatileSecretKeys(sessionID string) []secretToolCallKey
 func (s *Store) clearSessionVolatileSecrets(sessionID string) {
 	s.secretMu.Lock()
 	delete(s.volatileSecrets, sessionID)
+	delete(s.volatileUncertainSecrets, sessionID)
 	s.secretMu.Unlock()
 }
 

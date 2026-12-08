@@ -46,6 +46,7 @@ type activeTurn struct {
 	thinking          bool
 	usage             *domain.TokenUsage
 	tools             map[string]toolSnapshot // protected by Session.eventMu
+	dialogTools       map[string]struct{}     // protected by Session.eventMu
 }
 
 type promptOutcome struct {
@@ -80,6 +81,7 @@ func (s *Session) SendInput(ctx context.Context, input domain.TurnInput, guard d
 	turn := &activeTurn{
 		id: input.TurnID, waitCtx: waitCtx, cancelWait: cancelWait,
 		writes: make(map[*promptWrite]struct{}), tools: make(map[string]toolSnapshot),
+		dialogTools: make(map[string]struct{}),
 	}
 	s.turn = turn
 	writer := s.registerPromptLocked(ctx, turn)
@@ -384,12 +386,14 @@ func (turn *activeTurn) recordOutcome(primary bool, outcome promptOutcome) {
 func (s *Session) detachTurnLocked(turn *activeTurn) (domain.TurnEventPayload, []*pendingDialog) {
 	s.turn = nil
 	turn.cancelWait()
-	for toolCallID := range turn.tools {
-		if prev, exists := s.completedToolTurns[toolCallID]; !exists {
-			s.completedToolTurns[toolCallID] = turn.id
-		} else if prev != turn.id {
-			s.completedToolTurns[toolCallID] = ""
+	for toolCallID, snap := range turn.tools {
+		s.recordCompletedToolTurnLocked(toolCallID, turn.id)
+		if snap.secret {
+			s.uncertainToolCalls[toolCallID] = struct{}{}
 		}
+	}
+	for toolCallID := range turn.dialogTools {
+		s.recordCompletedToolTurnLocked(toolCallID, turn.id)
 	}
 	payload := turn.result
 	if turn.stopping && turn.primaryWritten {

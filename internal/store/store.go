@@ -91,8 +91,9 @@ type Store struct {
 	clock             func() time.Time
 	intakeKeyPath     string
 
-	secretMu        sync.Mutex
-	volatileSecrets map[string]map[secretToolCallKey]bool // true = awaiting DB proof
+	secretMu                 sync.Mutex
+	volatileSecrets          map[string]map[secretToolCallKey]bool // true = awaiting DB proof
+	volatileUncertainSecrets map[string]secretToolCallSet
 }
 
 // Open opens a SQLite WAL database with separated 1-writer and N-reader pools,

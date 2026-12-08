@@ -31,7 +31,8 @@ type Session struct {
 	closeErr    error
 	turn               *activeTurn
 	turnWG             sync.WaitGroup
-	completedToolTurns map[string]string // protected by eventMu; "" marks IDs seen in multiple turns
+	completedToolTurns map[string][]string // protected by eventMu; ordered distinct prior turns per toolCallId
+	uncertainToolCalls map[string]struct{} // protected by eventMu; toolCallIds with prior secret/uncertain signal
 	dialogs            map[string]*pendingDialog
 	dialogByRPC map[string]string
 	dialogSeq   uint64
@@ -46,9 +47,24 @@ type Session struct {
 
 func newSession(cfg Config, spec domain.LaunchSpec, sink domain.DriverEventSink, journalDir string) *Session {
 	journalCtx, journalCancel := context.WithCancel(context.Background())
+	completedToolTurns := make(map[string][]string)
+	uncertainToolCalls := make(map[string]struct{})
+	if spec.NativeSessionID != "" {
+		for toolCallID, turns := range spec.PriorToolCallTurns {
+			for _, turnID := range turns {
+				completedToolTurns[toolCallID] = appendUniqueString(completedToolTurns[toolCallID], turnID)
+			}
+		}
+		for _, toolCallID := range spec.PriorSecretToolCallIDs {
+			if toolCallID != "" {
+				uncertainToolCalls[toolCallID] = struct{}{}
+			}
+		}
+	}
 	return &Session{
 		cfg: cfg, spec: spec, sink: sink, ready: make(chan struct{}),
-		completedToolTurns: make(map[string]string),
+		completedToolTurns: completedToolTurns,
+		uncertainToolCalls: uncertainToolCalls,
 		dialogs:            make(map[string]*pendingDialog), dialogByRPC: make(map[string]string),
 		journalDir: journalDir, journalCtx: journalCtx, journalCancel: journalCancel,
 		journals: make(map[string]string), drained: make(chan struct{}),

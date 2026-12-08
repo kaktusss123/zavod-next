@@ -12,6 +12,14 @@ import (
 
 const closeFallbackTimeout = 2 * time.Second
 
+type rootToolCallHistoryReader interface {
+	LoadRootToolCallHistory(ctx context.Context, sessionID string) (map[string][]string, []string, error)
+}
+
+type priorToolCallHistoryConsumer interface {
+	NeedsPriorRootToolCallHistory() bool
+}
+
 // ensureDriverSession returns a live DriverSession for rt, launching/resuming one if needed.
 // Never holds rt.mu during Store or HarnessDriver I/O.
 func (e *Engine) ensureDriverSession(ctx context.Context, rt *sessionRuntime, sess domain.Session, stopGen uint64, preWriteAttemptID string) (domain.DriverSession, int64, error) {
@@ -177,6 +185,30 @@ func (e *Engine) launchDriverSession(ctx context.Context, rt *sessionRuntime, se
 	// launch continues to use the project roots read above.
 	e.syncAgentManifest(sess.ID)
 
+	var (
+		priorToolTurns map[string][]string
+		priorSecretIDs []string
+	)
+	if freshSess.NativeSessionID != "" {
+		if consumer, ok := drv.(priorToolCallHistoryConsumer); ok && consumer.NeedsPriorRootToolCallHistory() {
+			if reader, ok := e.store.(rootToolCallHistoryReader); ok {
+				rt.mu.Lock()
+				supersededBeforeHistory := rt.deleted || rt.stopping || rt.activeLaunchID != res.LaunchAttemptID || e.isShuttingDown()
+				rt.mu.Unlock()
+				if supersededBeforeHistory {
+					e.cleanupFailedLaunch(rt, res.LaunchAttemptID, nil, domain.ErrLaunchSuperseded)
+					return nil, 0, domain.ErrLaunchSuperseded
+				}
+				var histErr error
+				priorToolTurns, priorSecretIDs, histErr = reader.LoadRootToolCallHistory(ctx, freshSess.ID)
+				if histErr != nil {
+					e.cleanupFailedLaunch(rt, res.LaunchAttemptID, nil, histErr)
+					return nil, 0, histErr
+				}
+			}
+		}
+	}
+
 	spec := domain.LaunchSpec{
 		SessionID:                 freshSess.ID,
 		LaunchAttemptID:           res.LaunchAttemptID,
@@ -188,6 +220,8 @@ func (e *Engine) launchDriverSession(ctx context.Context, rt *sessionRuntime, se
 		ThinkingLevel:             freshSess.ThinkingLevel,
 		PermissionMode:            freshSess.PermissionMode,
 		Projects:                  projects,
+		PriorToolCallTurns:        priorToolTurns,
+		PriorSecretToolCallIDs:    priorSecretIDs,
 	}
 
 	sink := newDriverSink(e, rt, res.LaunchAttemptID)

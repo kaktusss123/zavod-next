@@ -639,7 +639,7 @@ func (q *Queries) ListSecretMarksBySession(ctx context.Context, sessionID string
 }
 
 const listSecretUncertainWindowsBySession = `-- name: ListSecretUncertainWindowsBySession :many
-SELECT secret_uncertain_after_seq, seq
+SELECT secret_uncertain_after_seq, seq, payload_json
 FROM stream_events
 WHERE session_id = ?
   AND secret_uncertain_after_seq >= 0
@@ -649,6 +649,7 @@ ORDER BY seq ASC
 type ListSecretUncertainWindowsBySessionRow struct {
 	SecretUncertainAfterSeq int64
 	Seq                     int64
+	PayloadJson             string
 }
 
 func (q *Queries) ListSecretUncertainWindowsBySession(ctx context.Context, sessionID string) ([]ListSecretUncertainWindowsBySessionRow, error) {
@@ -660,7 +661,7 @@ func (q *Queries) ListSecretUncertainWindowsBySession(ctx context.Context, sessi
 	items := []ListSecretUncertainWindowsBySessionRow{}
 	for rows.Next() {
 		var i ListSecretUncertainWindowsBySessionRow
-		if err := rows.Scan(&i.SecretUncertainAfterSeq, &i.Seq); err != nil {
+		if err := rows.Scan(&i.SecretUncertainAfterSeq, &i.Seq, &i.PayloadJson); err != nil {
 			return nil, err
 		}
 		items = append(items, i)

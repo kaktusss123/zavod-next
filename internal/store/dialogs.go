@@ -56,11 +56,11 @@ func (s *Store) OpenDialog(ctx context.Context, d domain.Dialog) (domain.StreamE
 		directSecret := hasDirectDialogSecretMarker(d.PayloadJSON, d.SchemaJSON, d.AnswerJSON)
 		var (
 			alreadyDurable bool
-			addrSecret     bool
+			addrRedaction  secretRedaction
 		)
 		if hasPermKey {
 			var checkErr error
-			alreadyDurable, addrSecret, checkErr = s.isToolCallAddressSecretTx(ctx, q, d.SessionID, d.StreamID, permTurnID, permToolCallID, nil)
+			alreadyDurable, addrRedaction, checkErr = s.isToolCallAddressSecretTx(ctx, q, d.SessionID, d.StreamID, permTurnID, permToolCallID, nil)
 			if checkErr != nil {
 				return checkErr
 			}
@@ -70,8 +70,12 @@ func (s *Store) OpenDialog(ctx context.Context, d domain.Dialog) (domain.StreamE
 			secretID    string
 			newlyMarked bool
 		)
-		if directSecret || addrSecret {
-			d = redactDialog(d)
+		redaction := addrRedaction
+		if directSecret {
+			redaction = secretRedactionExplicit
+		}
+		if redaction.isRedacted() {
+			d = redactDialogWithReason(d, redaction)
 			schemaStr = string(d.SchemaJSON)
 			payloadStr = string(d.PayloadJSON)
 			if directSecret && hasPermKey && !alreadyDurable {
@@ -226,8 +230,10 @@ func (s *Store) BeginDialogAnswer(
 		if err != nil {
 			return err
 		}
-		if existingRedaction.isRedacted() || answerSecret || domain.HasSecretMarkerJSON(dlg.AnswerJSON) {
+		if answerSecret || domain.HasSecretMarkerJSON(dlg.AnswerJSON) {
 			dlg = redactDialog(dlg)
+		} else if existingRedaction.isRedacted() {
+			dlg = redactDialogWithReason(dlg, existingRedaction)
 		}
 
 		now := s.now()
@@ -584,11 +590,7 @@ func redactDialog(d domain.Dialog) domain.Dialog {
 
 func redactDialogWithReason(d domain.Dialog, redaction secretRedaction) domain.Dialog {
 	d.SchemaJSON = json.RawMessage(`{}`)
-	if redaction.isUncertain() {
-		d.PayloadJSON = json.RawMessage(uncertainSecretDialogPayload)
-	} else {
-		d.PayloadJSON = json.RawMessage(`{"isSecret":true}`)
-	}
+	d.PayloadJSON = json.RawMessage(redaction.dialogPayload())
 	d.AnswerJSON = nil
 	return d
 }

@@ -68,7 +68,8 @@ func (s *driverSink) trackSubagentStream(stream domain.Stream) {
 }
 
 func isSecretMarkEvent(event domain.NewStreamEvent) bool {
-	return strings.TrimSpace(event.SecretToolCallID) != "" && strings.TrimSpace(event.TurnID) != ""
+	return (strings.TrimSpace(event.SecretToolCallID) != "" && strings.TrimSpace(event.TurnID) != "") ||
+		len(event.SecretUncertainTargets) > 0
 }
 
 func (s *driverSink) OnEvent(ctx context.Context, event domain.NewStreamEvent) error {
@@ -106,7 +107,7 @@ func (s *driverSink) OnEvent(ctx context.Context, event domain.NewStreamEvent) e
 		}
 		return err
 	}
-	invalidate := isSecretMark || slices.ContainsFunc(committed, func(ev domain.StreamEvent) bool {
+	invalidate := (isSecretMark && len(committed) > 0) || slices.ContainsFunc(committed, func(ev domain.StreamEvent) bool {
 		return ev.SecretMarkRecorded
 	})
 	var shellSyncSeq int64
@@ -173,6 +174,27 @@ func (s *driverSink) recordClosingSecretMarkLocked(ctx context.Context, event do
 	ownsClosing := !s.rt.deleted && s.rt.closingLaunchID == s.launchAttemptID
 	s.rt.mu.Unlock()
 	if !ownsClosing {
+		return nil
+	}
+
+	if len(event.SecretUncertainTargets) > 0 {
+		mark := domain.NewStreamEvent{
+			StreamID:               event.StreamID,
+			Kind:                   domain.StreamEventKindSession,
+			CreatedAt:              event.CreatedAt,
+			SecretUncertainTargets: event.SecretUncertainTargets,
+		}
+		if mark.CreatedAt.IsZero() {
+			mark.CreatedAt = time.Now().UTC()
+		}
+		committed, err := s.appendEventLocked(ctx, mark, true)
+		if err != nil {
+			s.engine.broker.InvalidateSession(s.sessionID, domain.ResyncReasonSeqGap)
+			return err
+		}
+		if len(committed) > 0 {
+			s.engine.broker.InvalidateSession(s.sessionID, domain.ResyncReasonSeqGap)
+		}
 		return nil
 	}
 
