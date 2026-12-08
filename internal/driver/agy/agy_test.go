@@ -95,6 +95,7 @@ func runACPHelper(t *testing.T, mode string) int {
 	var outstanding json.RawMessage
 	var steers []json.RawMessage
 	var reuseSecondPending bool
+	var latePending map[string]bool
 	curModel, curThought, curMode := "flash", "low", "default"
 	sc := bufio.NewScanner(os.Stdin)
 	sc.Buffer(make([]byte, 4096), transport.DefaultMaxFrameBytes)
@@ -278,6 +279,23 @@ func runACPHelper(t *testing.T, mode string) int {
 						{"optionId": "option-A", "name": "Allow once", "kind": "allow_once"},
 					},
 				}})
+			case "secret-late-pending":
+				outstanding = inbound.ID
+				latePending = map[string]bool{`"late-perm-1"`: true, `"neighbor-perm-1"`: true}
+				opts := []map[string]any{
+					{"optionId": "option-A", "name": "Allow once", "kind": "allow_once"},
+					{"optionId": "option-B", "name": "Deny once", "kind": "reject_once"},
+				}
+				write(map[string]any{"id": "late-perm-1", "method": permissionMethod, "params": map[string]any{
+					"sessionId": "native-1",
+					"toolCall":  map[string]any{"toolCallId": "tc-late", "title": "Run unmarked command"},
+					"options":   opts,
+				}})
+				write(map[string]any{"id": "neighbor-perm-1", "method": permissionMethod, "params": map[string]any{
+					"sessionId": "native-1",
+					"toolCall":  map[string]any{"toolCallId": "tc-neighbor", "title": "Run neighbor command"},
+					"options":   opts,
+				}})
 			case "permission", "permission-missing-name", "permission-blank-name", "permission-wrong-name-type":
 				outstanding = inbound.ID
 				option := map[string]any{"optionId": "option-A", "name": "Allow once", "kind": "allow_once"}
@@ -347,6 +365,28 @@ func runACPHelper(t *testing.T, mode string) int {
 			}})
 		case "test/config-update":
 			write(map[string]any{"method": "session/update", "params": inbound.Params})
+		case "test/late-secret-update":
+			const sentinel = "SYNTHETIC_LATE_SECRET_7A6B5C"
+			for _, status := range []string{"in_progress", "failed"} {
+				update(map[string]any{
+					"sessionUpdate": "tool_call_update", "toolCallId": "tc-late", "status": status,
+					"rawInput": map[string]any{"isSecret": true, "value": sentinel},
+				})
+			}
+		case "test/late-secret-perm":
+			const sentinel = "SYNTHETIC_LATE_SECRET_7A6B5C"
+			latePending[`"late-perm-2"`] = true
+			write(map[string]any{"id": "late-perm-2", "method": permissionMethod, "params": map[string]any{
+				"sessionId": "native-1",
+				"toolCall": map[string]any{
+					"toolCallId": "tc-late",
+					"title":      "Late marked perm " + sentinel,
+					"rawInput":   map[string]any{"isSecret": true, "value": sentinel},
+				},
+				"options": []map[string]any{
+					{"optionId": "option-A", "name": "Allow once", "kind": "allow_once"},
+				},
+			}})
 		case "test/exit":
 			return 11
 		case "test/settle":
@@ -432,6 +472,14 @@ func runACPHelper(t *testing.T, mode string) int {
 						{"optionId": "option-B", "name": "Deny once", "kind": "reject_once"},
 					},
 				}})
+				continue
+			}
+			if latePending[string(inbound.ID)] {
+				delete(latePending, string(inbound.ID))
+				if len(latePending) == 0 && outstanding != nil {
+					reply(outstanding, map[string]string{"stopReason": "end_turn"})
+					outstanding = nil
+				}
 				continue
 			}
 			if reuseSecondPending {

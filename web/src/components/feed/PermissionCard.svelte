@@ -404,7 +404,7 @@
               data-testid="permission-unavailable-option"
               class="rounded-lg border border-border-subtle bg-bg-surface/60 px-2.5 py-1.5 text-xs text-text-secondary whitespace-pre-wrap break-words [overflow-wrap:anywhere]"
             >
-              {#if label}<span class="font-mono text-text-primary">{label}</span> — {/if}{item.reason}
+              {#if label}<span class="font-mono text-text-primary">{label}</span> —&nbsp;{/if}{item.reason}
             </li>
           {/each}
         </ul>

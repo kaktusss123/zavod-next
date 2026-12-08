@@ -141,9 +141,14 @@ func (s *Session) handleNotification(method string, raw json.RawMessage) {
 			return
 		}
 		if domain.HasSecretMarkerJSON(raw) {
-			turn.tools[update.ID] = toolSnapshot{secret: true}
+			s.mu.Lock()
+			secretDialogs := s.markToolCallSecretLocked(turn, update.ID)
+			s.mu.Unlock()
 			s.endThinking(ctx, turn)
 			s.emitSecretToolCall(ctx, "root", turnID, update.ID, mapToolCallStatus(update.Status, tool.payload.Status))
+			for _, dlg := range secretDialogs {
+				go s.cancelNativeDialog(dlg)
+			}
 			return
 		}
 		s.endThinking(ctx, turn)

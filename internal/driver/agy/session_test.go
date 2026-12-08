@@ -1058,6 +1058,162 @@ func TestSecretMarkedACPPayloadsNeverReachSink(t *testing.T) {
 	}
 }
 
+func TestLateSecretMarkCancelsPendingPermission(t *testing.T) {
+	const sentinel = "SYNTHETIC_LATE_SECRET_7A6B5C"
+	for _, tc := range []struct {
+		name               string
+		triggerMethod      string
+		wantSecretTools    int
+		wantSecretDialogs  int
+		wantExtraCancelled bool
+	}{
+		{"via session/update", "test/late-secret-update", 1, 0, false},
+		{"via marked permission", "test/late-secret-perm", 0, 1, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg, log := fakeConfig(t, "normal")
+			sink := recordingSink()
+			session := startSession(t, New(cfg), domain.LaunchSpec{}, sink).(*Session)
+			send(t, session, t.Context(), "late-secret-turn", "secret-late-pending")
+
+			lateDlg := receive(t, sink.dialogs)
+			neighborDlg := receive(t, sink.dialogs)
+			if _, err := session.tr.Load().Notify(t.Context(), tc.triggerMethod, nil, nil); err != nil {
+				t.Fatal(err)
+			}
+
+			if canceledID := receive(t, sink.canceled); canceledID != lateDlg.RequestID {
+				t.Fatalf("canceled dialog = %q, want %q", canceledID, lateDlg.RequestID)
+			}
+			if late := session.RespondDialog(t.Context(), lateDlg.RequestID, []byte(`{"decision":"approved"}`), domain.DeliveryGuard{}); late.State != domain.DeliveryStateNotSent || !errors.Is(late.Err, domain.ErrNotFound) {
+				t.Fatalf("late RespondDialog = %+v, want NotSent/ErrNotFound", late)
+			}
+			if out := session.RespondDialog(t.Context(), neighborDlg.RequestID, []byte(`{"decision":"denied"}`), domain.DeliveryGuard{}); out.State != domain.DeliveryStateDelivered || out.Err != nil {
+				t.Fatalf("neighbor RespondDialog = %+v", out)
+			}
+
+			end, events := terminal(t, sink, "late-secret-turn")
+			if end.Status != domain.TurnStatusCompleted {
+				t.Fatalf("unexpected terminal: %+v", end)
+			}
+			if len(sink.canceled) != 0 {
+				t.Fatalf("unexpected extra dialog cancellations: %d", len(sink.canceled))
+			}
+
+			var secretTools, secretDialogs int
+			for _, ev := range events {
+				if strings.Contains(string(ev.PayloadJSON), sentinel) {
+					t.Fatalf("secret sentinel leaked into event %s: %s", ev.Kind, ev.PayloadJSON)
+				}
+				switch ev.Kind {
+				case domain.StreamEventKindToolCall:
+					if ev.SecretToolCallID == "tc-late" {
+						secretTools++
+					}
+				case domain.StreamEventKindDialog:
+					var p domain.DialogEventPayload
+					if err := json.Unmarshal(ev.PayloadJSON, &p); err != nil {
+						t.Fatal(err)
+					}
+					if p.Dialog.RequestID == lateDlg.RequestID {
+						t.Fatalf("duplicate safe dialog card emitted for original request %q", lateDlg.RequestID)
+					}
+					secretDialogs++
+				}
+			}
+			if secretTools != tc.wantSecretTools || secretDialogs != tc.wantSecretDialogs {
+				t.Fatalf("secret events = (tools=%d, dialogs=%d), want (%d, %d)",
+					secretTools, secretDialogs, tc.wantSecretTools, tc.wantSecretDialogs)
+			}
+
+			got := responseFramesByID(t, log)
+			want := map[string][]string{
+				`"late-perm-1"`:     {`{"outcome":{"outcome":"cancelled"}}`},
+				`"neighbor-perm-1"`: {`{"outcome":{"outcome":"selected","optionId":"option-B"}}`},
+			}
+			if tc.wantExtraCancelled {
+				want[`"late-perm-2"`] = []string{`{"outcome":{"outcome":"cancelled"}}`}
+			}
+			if !reflect.DeepEqual(got, want) {
+				t.Fatalf("native RPC responses = %v, want %v", got, want)
+			}
+		})
+	}
+}
+
+func TestLateSecretMarkPreemptsRespondDialogBeforeWrite(t *testing.T) {
+	cfg, log := fakeConfig(t, "normal")
+	sink := recordingSink()
+	var markOnce sync.Once
+	markEmitted := make(chan struct{})
+	sink.beforeEvent = func(_ context.Context, ev domain.NewStreamEvent) {
+		if ev.SecretToolCallID == "tc-late" {
+			markOnce.Do(func() { close(markEmitted) })
+		}
+	}
+	session := startSession(t, New(cfg), domain.LaunchSpec{}, sink).(*Session)
+	send(t, session, t.Context(), "late-race-turn", "secret-late-pending")
+
+	lateDlg := receive(t, sink.dialogs)
+	neighborDlg := receive(t, sink.dialogs)
+
+	enteredBeforeWrite := make(chan struct{})
+	respondDone := make(chan domain.DeliveryOutcome, 1)
+	go func() {
+		respondDone <- session.RespondDialog(t.Context(), lateDlg.RequestID, []byte(`{"decision":"approved"}`), domain.DeliveryGuard{
+			BeforeWrite: func() error {
+				close(enteredBeforeWrite)
+				<-markEmitted
+				return nil
+			},
+		})
+	}()
+
+	<-enteredBeforeWrite
+	// Deliver the late secret mark directly while RespondDialog holds the
+	// transport write semaphore in BeforeWrite, exercising the real guarded
+	// write and native cancellation path without blocking on stdin.
+	session.handleNotification("session/update", json.RawMessage(
+		`{"sessionId":"native-1","update":{"sessionUpdate":"tool_call_update","toolCallId":"tc-late","status":"in_progress","rawInput":{"isSecret":true,"value":"SYNTHETIC_LATE_SECRET_7A6B5C"}}}`,
+	))
+
+	outcome := receive(t, respondDone)
+	if outcome.State != domain.DeliveryStateNotSent || !errors.Is(outcome.Err, domain.ErrLaunchSuperseded) {
+		t.Fatalf("raced RespondDialog = %+v, want NotSent/ErrLaunchSuperseded", outcome)
+	}
+	if canceledID := receive(t, sink.canceled); canceledID != lateDlg.RequestID {
+		t.Fatalf("canceled dialog = %q, want %q", canceledID, lateDlg.RequestID)
+	}
+	if out := session.RespondDialog(t.Context(), neighborDlg.RequestID, []byte(`{"decision":"denied"}`), domain.DeliveryGuard{}); out.State != domain.DeliveryStateDelivered || out.Err != nil {
+		t.Fatalf("neighbor RespondDialog = %+v", out)
+	}
+
+	end, _ := terminal(t, sink, "late-race-turn")
+	if end.Status != domain.TurnStatusCompleted {
+		t.Fatalf("unexpected terminal: %+v", end)
+	}
+	got := responseFramesByID(t, log)
+	want := map[string][]string{
+		`"late-perm-1"`:     {`{"outcome":{"outcome":"cancelled"}}`},
+		`"neighbor-perm-1"`: {`{"outcome":{"outcome":"selected","optionId":"option-B"}}`},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("native RPC responses = %v, want %v", got, want)
+	}
+}
+
+func responseFramesByID(t *testing.T, log string) map[string][]string {
+	t.Helper()
+	responses := make(map[string][]string)
+	for _, frame := range readFrames(t, log) {
+		if frame.Method == "" {
+			id := string(frame.ID)
+			responses[id] = append(responses[id], string(frame.Result))
+		}
+	}
+	return responses
+}
+
 func TestChildJournalSecretMarkedRecords(t *testing.T) {
 	const sentinel = "SYNTHETIC_CHILD_SECRET_42"
 	sink := recordingSink()

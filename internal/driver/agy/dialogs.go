@@ -23,11 +23,12 @@ const (
 var errAmbiguousServerRequestID = errors.New("ambiguous active JSON-RPC server request id")
 
 type pendingDialog struct {
-	requestID string
-	request   transport.IncomingRequest
-	turn      *activeTurn
-	decisions map[string]string
-	payload   map[string]any
+	requestID  string
+	toolCallID string
+	request    transport.IncomingRequest
+	turn       *activeTurn
+	decisions  map[string]string
+	payload    map[string]any
 
 	// These two fields are protected by Session.mu.
 	opened    bool
@@ -117,6 +118,7 @@ func (s *Session) handleServerRequest(req transport.IncomingRequest) {
 		secretTurnID     string
 		secretRequestID  string
 		secretToolCallID string
+		secretDialogs    []*pendingDialog
 	)
 	s.eventMu.Lock()
 	s.mu.Lock()
@@ -138,9 +140,7 @@ func (s *Session) handleServerRequest(req transport.IncomingRequest) {
 				return turn.tools[id].secret
 			})
 			if secret && nativeID != "" && nativeID == sessionID {
-				if secretToolCallID != "" {
-					turn.tools[secretToolCallID] = toolSnapshot{secret: true}
-				}
+				secretDialogs = s.markToolCallSecretLocked(turn, secretToolCallID)
 				s.dialogSeq++
 				secretRequestID = fmt.Sprintf("agy-%s-%d-%d", s.spec.SessionID, s.spec.LaunchAttemptID, s.dialogSeq)
 				secretTurnID = turn.id
@@ -171,6 +171,9 @@ func (s *Session) handleServerRequest(req transport.IncomingRequest) {
 		s.emitSecretRefusedDialog(ctx, secretTurnID, secretRequestID, secretToolCallID)
 	}
 	s.eventMu.Unlock()
+	for _, dlg := range secretDialogs {
+		go s.cancelNativeDialog(dlg)
+	}
 	if !registered {
 		if secretRefusal {
 			s.refuseDialog(pending)
@@ -226,6 +229,7 @@ func buildPermissionDialog(pending *pendingDialog, turnID string, knownSecret fu
 	if len(params.Options) == 0 {
 		return dialog, "", "", false, false
 	}
+	pending.toolCallID = toolCallID
 	pending.decisions = make(map[string]string, len(params.Options))
 	options := make([]domain.PermissionDecisionOption, 0, len(params.Options)+1)
 	var unavailable []unavailablePermissionOption
@@ -549,6 +553,22 @@ func (s *Session) removeTurnDialogsLocked(turn *activeTurn) []*pendingDialog {
 	var dialogs []*pendingDialog
 	for _, dlg := range s.dialogs {
 		if dlg.turn == turn {
+			dlg.cancelled = true
+			s.removeDialogLocked(dlg)
+			dialogs = append(dialogs, dlg)
+		}
+	}
+	return dialogs
+}
+
+func (s *Session) markToolCallSecretLocked(turn *activeTurn, toolCallID string) []*pendingDialog {
+	if s.closed || turn == nil || s.turn != turn || toolCallID == "" || turn.tools[toolCallID].secret {
+		return nil
+	}
+	turn.tools[toolCallID] = toolSnapshot{secret: true}
+	var dialogs []*pendingDialog
+	for _, dlg := range s.dialogs {
+		if dlg.turn == turn && dlg.request.Method == permissionMethod && dlg.toolCallID == toolCallID {
 			dlg.cancelled = true
 			s.removeDialogLocked(dlg)
 			dialogs = append(dialogs, dlg)
