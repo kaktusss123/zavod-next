@@ -100,7 +100,7 @@ func (s *Store) BeginDialogAnswer(
 ) (domain.DialogAnswerLease, error) {
 	var lease domain.DialogAnswerLease
 
-	err := s.withWriterTx(ctx, func(q *db.Queries) error {
+	err := s.withIntakeTx(ctx, req.Intake, domain.IntakeRespond, func(q *db.Queries) error {
 		// Step 1: Always check command_receipts FIRST so retries in the owning session
 		// never fail with false 409, while never returning or probing receipts from another session.
 		if req.CommandID != "" {
@@ -237,7 +237,7 @@ func (s *Store) BeginDialogAnswer(
 		}
 
 		var receipt domain.CommandReceipt
-		if req.CommandID != "" {
+		if req.Intake == nil && req.CommandID != "" {
 			rawReceipt, err := json.Marshal(dialogAnswerReceiptPayload{
 				Dialog:  dlg,
 				Attempt: att,
@@ -284,6 +284,11 @@ func (s *Store) BeginDialogAnswer(
 			Event:    &ev,
 		}
 		return nil
+	}, func() domain.IntakeResult {
+		return domain.IntakeResult{
+			SessionID: req.SessionID, ResultID: req.RequestID, State: domain.IntakeAccepted,
+			AttemptID: lease.Attempt.AttemptID, Seq: lease.Event.Seq, DeliveryState: domain.DeliveryStateDispatching,
+		}
 	})
 	return lease, err
 }

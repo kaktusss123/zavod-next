@@ -181,7 +181,7 @@ func (e *Engine) Start(ctx context.Context) error {
 		return fmt.Errorf("mark inflight uncertain: %w", err)
 	}
 
-	return nil
+	return e.recoverIntakeOnStart(ctx)
 }
 
 // Shutdown gracefully stops all active driver processes, marks running turns interrupted,

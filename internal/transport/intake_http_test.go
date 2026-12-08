@@ -79,6 +79,39 @@ func TestCommandIntakeReceiptsOnOwnerAndThroughHub(t *testing.T) {
 			if success := readIntakeResponse(t, patchAddress, changed); success.State != "applied" || success.Seq == nil || *success.Seq <= *result.Seq {
 				t.Fatalf("patch receipt: %+v", success)
 			}
+			// The decoder and the command fingerprint must use the same interpretation.
+			mixedCaseAddress := root + meta.NodeEpoch + "/" + uuid.NewString()
+			mixedCase := json.RawMessage(`{"operation":"patch_session","sessionId":"` + sessionID + `","body":{"title":"canonical","Title":"alias"}}`)
+			first := readIntakeResponse(t, mixedCaseAddress, mixedCase)
+			permuted := json.RawMessage(`{"body":{"Title":"alias","title":"canonical"},"sessionId":"` + sessionID + `","operation":"patch_session"}`)
+			second := readIntakeResponse(t, mixedCaseAddress, permuted)
+			session, err := node.store.GetSession(ctx, sessionID)
+			if err != nil || session.Title != "canonical" || !second.Replayed || *second.Seq != *first.Seq {
+				t.Fatalf("command interpretation changed with key order: session=%+v receipt=%+v err=%v", session, second, err)
+			}
+			sendAddress := root + meta.NodeEpoch + "/" + uuid.NewString()
+			send := map[string]any{"operation": "submit_input", "sessionId": sessionID, "body": map[string]any{"mode": "send", "text": "one input"}}
+			input := readIntakeResponse(t, sendAddress, send)
+			if input.DeliveryAttemptId == nil || input.Replayed {
+				t.Fatalf("input acceptance: %+v", input)
+			}
+			deadline := time.Now().Add(time.Second)
+			for input.State == "accepted" && time.Now().Before(deadline) {
+				time.Sleep(10 * time.Millisecond)
+				input = readIntakeResponse(t, sendAddress, nil)
+			}
+			if input.State != "applied" || input.DeliveryState == nil || *input.DeliveryState != "delivered" {
+				t.Fatalf("input outcome: %+v", input)
+			}
+			if replay := readIntakeResponse(t, sendAddress, send); !replay.Replayed || *replay.DeliveryAttemptId != *input.DeliveryAttemptId {
+				t.Fatalf("input replay: %+v", replay)
+			}
+			stopAddress := root + meta.NodeEpoch + "/" + uuid.NewString()
+			stop := map[string]any{"operation": "stop_session", "sessionId": sessionID}
+			stopped := readIntakeResponse(t, stopAddress, stop)
+			if replay := readIntakeResponse(t, stopAddress, stop); !replay.Replayed || *replay.Seq != *stopped.Seq {
+				t.Fatalf("stop replay: %+v", replay)
+			}
 			deleteAddress := root + meta.NodeEpoch + "/" + uuid.NewString()
 			if success := readIntakeResponse(t, deleteAddress, map[string]any{"operation": "delete_session", "sessionId": sessionID}); success.TargetDeleted == nil || !*success.TargetDeleted {
 				t.Fatalf("deletion receipt: %+v", success)

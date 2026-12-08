@@ -33,6 +33,7 @@ type CommandIntake struct {
 	Reason        string
 	WritePossible int64
 	CreatedAt     string
+	Fence         int64
 }
 
 type CommandReceipt struct {
@@ -160,6 +161,7 @@ type Session struct {
 	DeletedAt              sql.NullString
 	CreatedAt              string
 	UpdatedAt              string
+	IntakeFence            int64
 }
 
 type SessionProject struct {

@@ -10,8 +10,27 @@ import (
 	"database/sql"
 )
 
+const completeStandaloneIntake = `-- name: CompleteStandaloneIntake :execrows
+UPDATE command_intake SET state = ?1, reason = ?2
+WHERE command_id = ?3 AND state = 'accepted' AND attempt_id = '' AND target_deleted = 0
+`
+
+type CompleteStandaloneIntakeParams struct {
+	NextState  string
+	Reason     string
+	CommandKey string
+}
+
+func (q *Queries) CompleteStandaloneIntake(ctx context.Context, arg CompleteStandaloneIntakeParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, completeStandaloneIntake, arg.NextState, arg.Reason, arg.CommandKey)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
 const getCommandIntake = `-- name: GetCommandIntake :one
-SELECT command_id, node_id, node_epoch, operation, session_id, fingerprint, state, result_id, attempt_id, delivery_state, seq, target_deleted, reason, write_possible, created_at FROM command_intake WHERE command_id = ?
+SELECT command_id, node_id, node_epoch, operation, session_id, fingerprint, state, result_id, attempt_id, delivery_state, seq, target_deleted, reason, write_possible, created_at, fence FROM command_intake WHERE command_id = ?
 `
 
 func (q *Queries) GetCommandIntake(ctx context.Context, commandID string) (CommandIntake, error) {
@@ -33,6 +52,7 @@ func (q *Queries) GetCommandIntake(ctx context.Context, commandID string) (Comma
 		&i.Reason,
 		&i.WritePossible,
 		&i.CreatedAt,
+		&i.Fence,
 	)
 	return i, err
 }
@@ -54,6 +74,17 @@ func (q *Queries) GetDeletedCommandKey(ctx context.Context, arg GetDeletedComman
 	return column_1, err
 }
 
+const getSessionIntakeFence = `-- name: GetSessionIntakeFence :one
+SELECT intake_fence FROM sessions WHERE id = ? AND deleted_at IS NULL
+`
+
+func (q *Queries) GetSessionIntakeFence(ctx context.Context, id string) (int64, error) {
+	row := q.db.QueryRowContext(ctx, getSessionIntakeFence, id)
+	var intake_fence int64
+	err := row.Scan(&intake_fence)
+	return intake_fence, err
+}
+
 const hasOldCommandKey = `-- name: HasOldCommandKey :one
 SELECT EXISTS(SELECT 1 FROM command_receipts WHERE command_receipts.command_id = ?1)
     OR EXISTS(SELECT 1 FROM deleted_command_keys WHERE deleted_command_keys.command_id = ?1)
@@ -70,8 +101,8 @@ func (q *Queries) HasOldCommandKey(ctx context.Context, commandKey string) (sql.
 const insertCommandIntake = `-- name: InsertCommandIntake :exec
 INSERT INTO command_intake (
     command_id, node_id, node_epoch, operation, session_id, fingerprint, state, result_id,
-    attempt_id, delivery_state, seq, reason, target_deleted, created_at
-) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    attempt_id, delivery_state, seq, reason, target_deleted, created_at, fence
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 `
 
 type InsertCommandIntakeParams struct {
@@ -89,6 +120,7 @@ type InsertCommandIntakeParams struct {
 	Reason        string
 	TargetDeleted int64
 	CreatedAt     string
+	Fence         int64
 }
 
 func (q *Queries) InsertCommandIntake(ctx context.Context, arg InsertCommandIntakeParams) error {
@@ -107,8 +139,90 @@ func (q *Queries) InsertCommandIntake(ctx context.Context, arg InsertCommandInta
 		arg.Reason,
 		arg.TargetDeleted,
 		arg.CreatedAt,
+		arg.Fence,
 	)
 	return err
+}
+
+const listPendingCommandWork = `-- name: ListPendingCommandWork :many
+SELECT command_id, node_id, node_epoch, operation, session_id, fingerprint, state, result_id, attempt_id, delivery_state, seq, target_deleted, reason, write_possible, created_at, fence FROM command_intake
+WHERE state = 'accepted' AND target_deleted = 0
+  AND (operation = 'restart_session' OR (
+    operation = 'submit_input' AND EXISTS (
+        SELECT 1 FROM delivery_attempts a WHERE a.attempt_id = command_intake.attempt_id AND a.state = 'dispatching'
+    )
+  ))
+ORDER BY created_at, command_id
+`
+
+func (q *Queries) ListPendingCommandWork(ctx context.Context) ([]CommandIntake, error) {
+	rows, err := q.db.QueryContext(ctx, listPendingCommandWork)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []CommandIntake{}
+	for rows.Next() {
+		var i CommandIntake
+		if err := rows.Scan(
+			&i.CommandID,
+			&i.NodeID,
+			&i.NodeEpoch,
+			&i.Operation,
+			&i.SessionID,
+			&i.Fingerprint,
+			&i.State,
+			&i.ResultID,
+			&i.AttemptID,
+			&i.DeliveryState,
+			&i.Seq,
+			&i.TargetDeleted,
+			&i.Reason,
+			&i.WritePossible,
+			&i.CreatedAt,
+			&i.Fence,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listRunnableIntakeQueues = `-- name: ListRunnableIntakeQueues :many
+SELECT DISTINCT q.session_id FROM queued_messages AS q
+JOIN sessions AS s ON s.id = q.session_id
+JOIN command_intake AS c ON q.intake_command_id = c.command_id
+WHERE q.state = 'queued' AND s.queue_paused = 0 AND s.deleted_at IS NULL AND c.operation = 'submit_input'
+`
+
+func (q *Queries) ListRunnableIntakeQueues(ctx context.Context) ([]string, error) {
+	rows, err := q.db.QueryContext(ctx, listRunnableIntakeQueues)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []string{}
+	for rows.Next() {
+		var session_id string
+		if err := rows.Scan(&session_id); err != nil {
+			return nil, err
+		}
+		items = append(items, session_id)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const markCommandTargetsDeleted = `-- name: MarkCommandTargetsDeleted :exec
@@ -121,6 +235,21 @@ WHERE command_intake.session_id = ?
 func (q *Queries) MarkCommandTargetsDeleted(ctx context.Context, sessionID string) error {
 	_, err := q.db.ExecContext(ctx, markCommandTargetsDeleted, sessionID)
 	return err
+}
+
+const markCommandWritePossible = `-- name: MarkCommandWritePossible :execrows
+UPDATE command_intake
+SET write_possible = 1
+WHERE command_id = ? AND write_possible = 0 AND target_deleted = 0 AND state = 'accepted'
+  AND fence = (SELECT intake_fence FROM sessions WHERE id = command_intake.session_id AND deleted_at IS NULL)
+`
+
+func (q *Queries) MarkCommandWritePossible(ctx context.Context, commandID string) (int64, error) {
+	result, err := q.db.ExecContext(ctx, markCommandWritePossible, commandID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
 }
 
 const preserveDeletedCommandKeys = `-- name: PreserveDeletedCommandKeys :exec

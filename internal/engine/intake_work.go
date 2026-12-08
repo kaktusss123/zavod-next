@@ -1,0 +1,153 @@
+package engine
+
+import (
+	"context"
+	"errors"
+	"fmt"
+
+	"github.com/kaktusss123/zavod-next/internal/domain"
+)
+
+// Start accepted work while the publication lock still orders it with engine
+// shutdown. The peer connection and the HTTP request no longer own its lifetime.
+func (e *Engine) startIntakeWorkLocked(run func(context.Context)) {
+	e.wg.Add(1)
+	go func() {
+		defer e.wg.Done()
+		run(e.baseCtx)
+	}()
+}
+
+func (e *Engine) markIntakeWritePossible(ctx context.Context, identity *domain.IntakeIdentity) error {
+	if identity == nil {
+		return nil
+	}
+	marked, err := e.store.(domain.IntakeStore).MarkIntakeWritePossible(ctx, identity.Address)
+	if err != nil {
+		return err
+	}
+	if !marked {
+		return domain.ErrLaunchSuperseded
+	}
+	return nil
+}
+
+func (e *Engine) finishUnsentIntake(attemptID, reason string) {
+	ctx, cancel := newFinalizationContext()
+	defer cancel()
+	e.commitPublishMu.Lock()
+	defer e.commitPublishMu.Unlock()
+	events, err := e.store.FinishDelivery(ctx, attemptID, domain.DeliveryStateNotSent, reason)
+	if err == nil {
+		e.publishSessionAndShell(events...)
+	} else if !errors.Is(err, domain.ErrNotFound) {
+		e.cfg.Logger.Warn("finish intake without a write", "attemptId", attemptID, "reason", reason, "err", err)
+	}
+}
+
+func (e *Engine) recoverIntakeWork(ctx context.Context) error {
+	store, ok := e.store.(domain.IntakeStore)
+	if !ok {
+		return nil
+	}
+	pending, err := store.PendingIntakeWork(ctx)
+	if err != nil {
+		return err
+	}
+	for _, p := range pending {
+		switch p.Operation {
+		case domain.IntakeInput:
+			e.recoverIntakeInput(ctx, store, p)
+		case domain.IntakeRestart:
+			if err := e.recoverIntakeRestart(ctx, store, p); err != nil {
+				return err
+			}
+		}
+	}
+	queues, err := store.ListRunnableIntakeQueues(ctx)
+	if err != nil {
+		return err
+	}
+	for _, sessionID := range queues {
+		e.triggerQueueDispatch(sessionID)
+	}
+	return nil
+}
+
+func (e *Engine) recoverIntakeInput(ctx context.Context, store domain.IntakeStore, p domain.PendingIntake) {
+	meta, err := e.nodeMeta(ctx)
+	if err != nil || meta.NodeID != p.Address.NodeID || meta.NodeEpoch != p.Address.NodeEpoch || !p.TargetCurrent || p.WritePossible {
+		e.finishUnsentIntake(p.AttemptID, "target_superseded")
+		return
+	}
+	input, err := store.GetAcceptedInput(ctx, p.SessionID, p.AttemptID)
+	if err != nil || input.TurnID == "" {
+		e.finishUnsentIntake(p.AttemptID, "input_unavailable")
+		return
+	}
+	sess, err := e.store.GetSession(ctx, p.SessionID)
+	if err != nil {
+		e.finishUnsentIntake(p.AttemptID, "target_unavailable")
+		return
+	}
+	attachments, err := e.prepareInput(ctx, sess, domain.InputModeSend, input.Text, input.Attachments)
+	if err != nil {
+		e.finishUnsentIntake(p.AttemptID, "input_no_longer_available")
+		return
+	}
+	rt, target := e.snapshotDirectInputTarget(p.SessionID)
+	paused := false
+	_, reserved, err := e.tryReserveDirectSendTurn(sess, &rt, target.stopGen, input.TurnID, &paused)
+	if err != nil || !reserved {
+		e.finishUnsentIntake(p.AttemptID, "target_superseded")
+		return
+	}
+	e.commitPublishMu.Lock()
+	defer e.commitPublishMu.Unlock()
+	rt.mu.Lock()
+	rt.recordedTurnID = input.TurnID
+	rt.mu.Unlock()
+	e.startIntakeWorkLocked(func(workCtx context.Context) {
+		_, err := e.runDirectSend(workCtx, directSendWork{
+			cmd: domain.SubmitInputCmd{
+				Intake:    &domain.IntakeIdentity{Address: p.Address, Operation: p.Operation},
+				SessionID: p.SessionID, CommandID: p.Address.CommandID,
+				Mode: domain.InputModeSend, Text: input.Text, Attachments: attachments,
+			},
+			session: sess, rt: rt, stopGen: target.stopGen, turnID: input.TurnID,
+			paused: paused, attemptID: p.AttemptID,
+		})
+		if err != nil && !errors.Is(err, domain.ErrLaunchSuperseded) {
+			e.cfg.Logger.Warn("continue accepted input", "commandId", p.Address.CommandID, "err", err)
+		}
+	})
+}
+
+func (e *Engine) recoverIntakeRestart(ctx context.Context, store domain.IntakeStore, p domain.PendingIntake) error {
+	if p.WritePossible {
+		return store.CompleteStandaloneIntake(ctx, p.Address, domain.IntakeUncertain, "restart_may_have_started")
+	}
+	meta, err := e.nodeMeta(ctx)
+	if err != nil {
+		return err
+	}
+	if !p.TargetCurrent || meta.NodeID != p.Address.NodeID || meta.NodeEpoch != p.Address.NodeEpoch {
+		return store.CompleteStandaloneIntake(ctx, p.Address, domain.IntakeFailed, "target_superseded")
+	}
+	e.commitPublishMu.Lock()
+	defer e.commitPublishMu.Unlock()
+	rt := e.getOrCreateRuntime(p.SessionID)
+	rt.mu.Lock()
+	rt.restarting = true
+	stopGen := rt.stopGen
+	rt.mu.Unlock()
+	e.scheduleIntakeRestartLocked(p.SessionID, rt, stopGen, &domain.IntakeIdentity{Address: p.Address, Operation: p.Operation})
+	return nil
+}
+
+func (e *Engine) recoverIntakeOnStart(ctx context.Context) error {
+	if err := e.recoverIntakeWork(ctx); err != nil {
+		return fmt.Errorf("recover accepted commands: %w", err)
+	}
+	return nil
+}

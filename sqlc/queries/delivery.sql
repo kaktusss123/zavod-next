@@ -33,10 +33,23 @@ WHERE attempt_id = ?;
 -- name: MarkDispatchingAttemptsUncertain :many
 UPDATE delivery_attempts
 SET
-    state = 'uncertain',
-    error_code = CASE WHEN error_code = '' THEN 'process_restarted' ELSE error_code END,
+    state = CASE WHEN EXISTS (
+        SELECT 1 FROM command_intake c WHERE c.attempt_id = delivery_attempts.attempt_id AND c.write_possible = 0
+    ) THEN 'not_sent' ELSE 'uncertain' END,
+    error_code = CASE
+        WHEN error_code <> '' THEN error_code
+        WHEN EXISTS (
+            SELECT 1 FROM command_intake c WHERE c.attempt_id = delivery_attempts.attempt_id AND c.write_possible = 0
+        ) THEN 'target_restarted_before_write'
+        ELSE 'process_restarted'
+    END,
     finished_at = ?
 WHERE state = 'dispatching'
+  AND NOT EXISTS (
+    SELECT 1 FROM command_intake AS c
+    WHERE c.attempt_id = delivery_attempts.attempt_id
+      AND c.operation = 'submit_input' AND c.write_possible = 0
+  )
 RETURNING attempt_id, session_id, source_kind, source_id, source_version, state, error_code, created_at, finished_at;
 
 -- name: CanReplaceMissingNativeSession :one

@@ -23,7 +23,7 @@ func (s *Store) EnqueueMessage(
 		ev      *domain.StreamEvent
 	)
 
-	err := s.withWriterTx(ctx, func(q *db.Queries) error {
+	err := s.withIntakeTx(ctx, cmd.Intake, domain.IntakeInput, func(q *db.Queries) error {
 		queuePausedInt, err := q.GetSessionQueuePaused(ctx, cmd.SessionID)
 		if err != nil {
 			return mapSQLiteErr(err, "enqueue message session lookup")
@@ -114,7 +114,7 @@ func (s *Store) EnqueueMessage(
 			return err
 		}
 
-		if cmd.CommandID != "" {
+		if cmd.Intake == nil && cmd.CommandID != "" {
 			rawMsg, err := json.Marshal(msg)
 			if err != nil {
 				return fmt.Errorf("marshal enqueue receipt: %w", err)
@@ -143,6 +143,8 @@ func (s *Store) EnqueueMessage(
 
 		ev = &createdEv
 		return nil
+	}, func() domain.IntakeResult {
+		return domain.IntakeResult{SessionID: cmd.SessionID, ResultID: msg.ID, Seq: ev.Seq}
 	})
 	return msg, receipt, ev, err
 }
@@ -169,7 +171,7 @@ func (s *Store) UpdateQueuedMessage(
 	ctx context.Context,
 	sessionID, msgID, text string,
 ) (domain.QueuedMessage, domain.StreamEvent, error) {
-	return s.updateQueuedMessage(ctx, sessionID, msgID, nil, text)
+	return s.updateQueuedMessage(ctx, sessionID, msgID, nil, text, nil)
 }
 
 func (s *Store) UpdateQueuedMessageVersion(
@@ -178,10 +180,14 @@ func (s *Store) UpdateQueuedMessageVersion(
 	expectedVersion int64,
 	text string,
 ) (domain.QueuedMessage, domain.StreamEvent, error) {
+	return s.UpdateQueuedMessageCommand(ctx, sessionID, msgID, expectedVersion, text, nil)
+}
+
+func (s *Store) UpdateQueuedMessageCommand(ctx context.Context, sessionID, msgID string, expectedVersion int64, text string, intake *domain.IntakeIdentity) (domain.QueuedMessage, domain.StreamEvent, error) {
 	if expectedVersion < 1 {
 		return domain.QueuedMessage{}, domain.StreamEvent{}, fmt.Errorf("%w: expected version must be >= 1", domain.ErrBadRequest)
 	}
-	return s.updateQueuedMessage(ctx, sessionID, msgID, &expectedVersion, text)
+	return s.updateQueuedMessage(ctx, sessionID, msgID, &expectedVersion, text, intake)
 }
 
 func (s *Store) updateQueuedMessage(
@@ -189,13 +195,14 @@ func (s *Store) updateQueuedMessage(
 	sessionID, msgID string,
 	expectedVersion *int64,
 	text string,
+	intake *domain.IntakeIdentity,
 ) (domain.QueuedMessage, domain.StreamEvent, error) {
 	var (
 		updated domain.QueuedMessage
 		ev      domain.StreamEvent
 	)
 
-	err := s.withWriterTx(ctx, func(q *db.Queries) error {
+	err := s.withIntakeTx(ctx, intake, domain.IntakeEditQueue, func(q *db.Queries) error {
 		row, err := q.GetQueuedMessage(ctx, db.GetQueuedMessageParams{
 			ID:        msgID,
 			SessionID: sessionID,
@@ -279,6 +286,8 @@ func (s *Store) updateQueuedMessage(
 			}), "touch session updated_at")
 		}
 		return nil
+	}, func() domain.IntakeResult {
+		return domain.IntakeResult{SessionID: sessionID, ResultID: msgID, Seq: ev.Seq}
 	})
 	return updated, ev, err
 }
@@ -287,7 +296,7 @@ func (s *Store) DeleteQueuedMessage(
 	ctx context.Context,
 	sessionID, msgID string,
 ) (domain.StreamEvent, error) {
-	return s.deleteQueuedMessage(ctx, sessionID, msgID, nil)
+	return s.deleteQueuedMessage(ctx, sessionID, msgID, nil, nil)
 }
 
 func (s *Store) DeleteQueuedMessageVersion(
@@ -295,20 +304,25 @@ func (s *Store) DeleteQueuedMessageVersion(
 	sessionID, msgID string,
 	expectedVersion int64,
 ) (domain.StreamEvent, error) {
+	return s.DeleteQueuedMessageCommand(ctx, sessionID, msgID, expectedVersion, nil)
+}
+
+func (s *Store) DeleteQueuedMessageCommand(ctx context.Context, sessionID, msgID string, expectedVersion int64, intake *domain.IntakeIdentity) (domain.StreamEvent, error) {
 	if expectedVersion < 1 {
 		return domain.StreamEvent{}, fmt.Errorf("%w: expected version must be >= 1", domain.ErrBadRequest)
 	}
-	return s.deleteQueuedMessage(ctx, sessionID, msgID, &expectedVersion)
+	return s.deleteQueuedMessage(ctx, sessionID, msgID, &expectedVersion, intake)
 }
 
 func (s *Store) deleteQueuedMessage(
 	ctx context.Context,
 	sessionID, msgID string,
 	expectedVersion *int64,
+	intake *domain.IntakeIdentity,
 ) (domain.StreamEvent, error) {
 	var ev domain.StreamEvent
 
-	err := s.withWriterTx(ctx, func(q *db.Queries) error {
+	err := s.withIntakeTx(ctx, intake, domain.IntakeDeleteQueue, func(q *db.Queries) error {
 		row, err := q.GetQueuedMessage(ctx, db.GetQueuedMessageParams{
 			ID:        msgID,
 			SessionID: sessionID,
@@ -354,6 +368,8 @@ func (s *Store) deleteQueuedMessage(
 			UpdatedAt: formatTime(now),
 			ID:        sessionID,
 		}), "touch session updated_at")
+	}, func() domain.IntakeResult {
+		return domain.IntakeResult{SessionID: sessionID, ResultID: msgID, Seq: ev.Seq}
 	})
 	return ev, err
 }
@@ -380,7 +396,7 @@ func (s *Store) ResumeQueueGuarded(ctx context.Context, cmd domain.ResumeQueueGu
 	}
 
 	var ev domain.StreamEvent
-	err := s.withWriterTx(ctx, func(q *db.Queries) error {
+	err := s.withIntakeTx(ctx, cmd.Intake, domain.IntakeResumeQueue, func(q *db.Queries) error {
 		meta, err := q.GetNodeMeta(ctx)
 		if err != nil {
 			return fmt.Errorf("get node meta for guarded resume: %w", err)
@@ -411,6 +427,8 @@ func (s *Store) ResumeQueueGuarded(ctx context.Context, cmd domain.ResumeQueueGu
 
 		ev, err = s.setQueuePausedTx(ctx, q, cmd.SessionID, false)
 		return err
+	}, func() domain.IntakeResult {
+		return domain.IntakeResult{SessionID: cmd.SessionID, Seq: ev.Seq}
 	})
 	return ev, err
 }

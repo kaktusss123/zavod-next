@@ -8,6 +8,7 @@ import (
 )
 
 type steerDeliveryParams struct {
+	intake        *domain.IntakeIdentity
 	commandID     string
 	bodyHash      string
 	sessionID     string
@@ -78,6 +79,7 @@ func (e *Engine) SteerSession(ctx context.Context, cmd domain.SteerSessionCmd) (
 	}
 
 	return e.executeSteerDelivery(ctx, steerDeliveryParams{
+		intake:        cmd.Intake,
 		commandID:     cmd.CommandID,
 		bodyHash:      bodyHash,
 		sessionID:     cmd.SessionID,
@@ -158,7 +160,7 @@ func (e *Engine) checkCurrentSteerTurn(rt *sessionRuntime, launchID int64, stopG
 }
 
 func (e *Engine) executeSteerDelivery(ctx context.Context, p steerDeliveryParams) (domain.SubmitInputResult, error) {
-	ds, launchID, stopGen, turnID := p.target.driver, p.target.launchID, p.target.stopGen, p.target.turnID
+	launchID, stopGen, turnID := p.target.launchID, p.target.stopGen, p.target.turnID
 
 	e.commitPublishMu.Lock()
 	if err := e.checkCurrentSteerTurn(p.rt, launchID, stopGen, turnID); err != nil {
@@ -166,6 +168,7 @@ func (e *Engine) executeSteerDelivery(ctx context.Context, p steerDeliveryParams
 		return domain.SubmitInputResult{}, err
 	}
 	lease, err := e.store.BeginDirectInput(ctx, domain.BeginDirectInputReq{
+		Intake:        p.intake,
 		CommandID:     p.commandID,
 		BodyHash:      p.bodyHash,
 		SessionID:     p.sessionID,
@@ -186,14 +189,34 @@ func (e *Engine) executeSteerDelivery(ctx context.Context, p steerDeliveryParams
 		return decodeDirectInputReplay(p.commandID, domain.InputModeSteer, lease), nil
 	}
 	e.publishDirectInputLeaseEvents(lease)
+	if p.intake != nil {
+		e.startIntakeWorkLocked(func(workCtx context.Context) {
+			_, _ = e.runSteerDelivery(workCtx, p, lease.Attempt.AttemptID)
+		})
+	}
 	e.commitPublishMu.Unlock()
 	p.finishIntake()
+	if p.intake != nil {
+		return domain.SubmitInputResult{
+			CommandID: p.commandID, Mode: domain.InputModeSteer, Accepted: true,
+			DeliveryAttemptID: lease.Attempt.AttemptID, DeliveryState: domain.DeliveryStateDispatching,
+		}, nil
+	}
+	return e.runSteerDelivery(ctx, p, lease.Attempt.AttemptID)
+}
 
+func (e *Engine) runSteerDelivery(ctx context.Context, p steerDeliveryParams, attemptID string) (domain.SubmitInputResult, error) {
+	ds, launchID, stopGen, turnID := p.target.driver, p.target.launchID, p.target.stopGen, p.target.turnID
 	if err := e.hitFailpoint(ctx, FailpointBeforeDriverSend, p.sessionID); err != nil {
 		return domain.SubmitInputResult{}, err
 	}
 
-	guard := e.deliveryGuard(p.rt, launchID, lease.Attempt.AttemptID, func() error {
+	if err := e.markIntakeWritePossible(ctx, p.intake); err != nil {
+		e.finishUnsentIntake(attemptID, "write_not_authorized")
+		return domain.SubmitInputResult{}, err
+	}
+
+	guard := e.deliveryGuard(p.rt, launchID, attemptID, func() error {
 		if !p.rt.isCurrentTurnLocked(launchID, stopGen, turnID) {
 			return domain.ErrLaunchSuperseded
 		}
@@ -218,7 +241,7 @@ func (e *Engine) executeSteerDelivery(ctx context.Context, p steerDeliveryParams
 	defer cancelFin()
 
 	e.commitPublishMu.Lock()
-	finEvents, err := e.store.FinishDelivery(finCtx, lease.Attempt.AttemptID, state, outcome.ErrorCode)
+	finEvents, err := e.store.FinishDelivery(finCtx, attemptID, state, outcome.ErrorCode)
 	if err != nil {
 		e.commitPublishMu.Unlock()
 		return domain.SubmitInputResult{}, err
@@ -231,7 +254,7 @@ func (e *Engine) executeSteerDelivery(ctx context.Context, p steerDeliveryParams
 		Mode:              domain.InputModeSteer,
 		Accepted:          true,
 		Replayed:          false,
-		DeliveryAttemptID: lease.Attempt.AttemptID,
+		DeliveryAttemptID: attemptID,
 		DeliveryState:     state,
 		Seq:               seq,
 	}, nil

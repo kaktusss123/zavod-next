@@ -22,7 +22,20 @@ func (e *Engine) RespondDialog(ctx context.Context, cmd domain.RespondDialogCmd)
 	}
 
 	e.commitPublishMu.Lock()
+	rt := e.getOrCreateRuntime(cmd.SessionID)
+	rt.mu.Lock()
+	target := dialogDeliveryTarget{
+		runtime: rt, driver: rt.driverSession, launchID: rt.activeLaunchID,
+		stopGen: rt.stopGen, blocked: rt.deleted || rt.stopping,
+	}
+	generation, open := rt.openDialogs[cmd.RequestID]
+	rt.mu.Unlock()
+	if cmd.Intake != nil && (!open || target.blocked || target.driver == nil || target.launchID == 0 || generation != target.launchID) {
+		e.commitPublishMu.Unlock()
+		return domain.RespondDialogResult{}, fmt.Errorf("%w: request is no longer open on this process", domain.ErrConflict)
+	}
 	lease, err := e.store.BeginDialogAnswer(ctx, domain.BeginDialogAnswerReq{
+		Intake:       cmd.Intake,
 		CommandID:    cmd.CommandID,
 		BodyHash:     bodyHash,
 		SessionID:    cmd.SessionID,
@@ -42,49 +55,49 @@ func (e *Engine) RespondDialog(ctx context.Context, cmd domain.RespondDialogCmd)
 	if lease.Event != nil {
 		e.publishSessionAndShell(*lease.Event)
 	}
-	rt := e.getOrCreateRuntime(cmd.SessionID)
-	rt.mu.Lock()
-	ds := rt.driverSession
-	launchID := rt.activeLaunchID
-	stopGen := rt.stopGen
-	blocked := rt.deleted || rt.stopping
-	rt.mu.Unlock()
+	if cmd.Intake != nil {
+		e.startIntakeWorkLocked(func(workCtx context.Context) {
+			_, _ = e.runDialogDelivery(workCtx, cmd, lease, target)
+		})
+	}
 	e.commitPublishMu.Unlock()
+	if cmd.Intake != nil {
+		return domain.RespondDialogResult{
+			CommandID: cmd.CommandID, RequestID: cmd.RequestID, State: domain.DialogStateAnswering,
+			DeliveryAttemptID: lease.Attempt.AttemptID, DeliveryState: domain.DeliveryStateDispatching,
+		}, nil
+	}
+	return e.runDialogDelivery(ctx, cmd, lease, target)
+}
 
+type dialogDeliveryTarget struct {
+	runtime  *sessionRuntime
+	driver   domain.DriverSession
+	launchID int64
+	stopGen  uint64
+	blocked  bool
+}
+
+func (e *Engine) runDialogDelivery(ctx context.Context, cmd domain.RespondDialogCmd, lease domain.DialogAnswerLease, target dialogDeliveryTarget) (domain.RespondDialogResult, error) {
+	rt, ds, launchID, stopGen := target.runtime, target.driver, target.launchID, target.stopGen
 	if err := e.hitFailpoint(ctx, FailpointBeforeDriverDialog, cmd.SessionID); err != nil {
 		return domain.RespondDialogResult{}, err
 	}
 
-	if blocked || ds == nil || launchID == 0 {
-		finCtx, cancelFin := newFinalizationContext()
-		defer cancelFin()
-
-		e.commitPublishMu.Lock()
-		finEv, finErr := e.store.FinishDialogAnswer(finCtx, lease, domain.DialogStateFailed, "no_active_process")
-		if finErr != nil {
-			e.commitPublishMu.Unlock()
-			return domain.RespondDialogResult{}, finErr
+	outcome := domain.DeliveryOutcome{State: domain.DeliveryStateNotSent, ErrorCode: "no_active_process"}
+	if !target.blocked && ds != nil && launchID != 0 {
+		if err := e.markIntakeWritePossible(ctx, cmd.Intake); err != nil {
+			outcome.ErrorCode = "write_not_authorized"
+		} else {
+			guard := e.deliveryGuard(rt, launchID, lease.Attempt.AttemptID, func() error {
+				if rt.deleted || rt.stopping || rt.activeLaunchID != launchID || rt.stopGen != stopGen {
+					return domain.ErrLaunchSuperseded
+				}
+				return nil
+			})
+			outcome = ds.RespondDialog(ctx, cmd.RequestID, cmd.AnswerJSON, guard)
 		}
-		e.publishSessionAndShell(finEv)
-		e.commitPublishMu.Unlock()
-		return domain.RespondDialogResult{
-			CommandID:         cmd.CommandID,
-			RequestID:         cmd.RequestID,
-			Replayed:          false,
-			State:             domain.DialogStateFailed,
-			DeliveryAttemptID: lease.Attempt.AttemptID,
-			DeliveryState:     domain.DeliveryStateNotSent,
-		}, nil
 	}
-
-	guard := e.deliveryGuard(rt, launchID, lease.Attempt.AttemptID, func() error {
-		if rt.deleted || rt.stopping || rt.activeLaunchID != launchID || rt.stopGen != stopGen {
-			return domain.ErrLaunchSuperseded
-		}
-		return nil
-	})
-
-	outcome := ds.RespondDialog(ctx, cmd.RequestID, cmd.AnswerJSON, guard)
 
 	if err := e.hitFailpoint(ctx, FailpointAfterDriverDialog, cmd.SessionID); err != nil {
 		return domain.RespondDialogResult{}, err

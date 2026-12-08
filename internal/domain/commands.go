@@ -101,6 +101,7 @@ type DeleteResult struct {
 }
 
 type BeginDirectInputReq struct {
+	Intake        *IntakeIdentity `json:"-"`
 	CommandID     string
 	BodyHash      string
 	SessionID     string
@@ -122,6 +123,7 @@ type DirectInputLease struct {
 }
 
 type EnqueueCmd struct {
+	Intake      *IntakeIdentity `json:"-"`
 	CommandID   string
 	BodyHash    string
 	SessionID   string
@@ -141,9 +143,10 @@ type QueuedDispatchLease struct {
 // ResumeQueueGuardedCmd conditionally unpauses a session input queue only when
 // the owning node's epoch matches and no newer session or queue events exist after Seq.
 type ResumeQueueGuardedCmd struct {
-	SessionID string `json:"sessionId"`
-	NodeEpoch string `json:"nodeEpoch"`
-	Seq       int64  `json:"seq"`
+	Intake    *IntakeIdentity `json:"-"`
+	SessionID string          `json:"sessionId"`
+	NodeEpoch string          `json:"nodeEpoch"`
+	Seq       int64           `json:"seq"`
 }
 
 // Validate enforces structural invariants for ResumeQueueGuardedCmd across HTTP, peer, engine, and store.
@@ -171,6 +174,7 @@ type RuntimeFinalization struct {
 }
 
 type BeginDialogAnswerReq struct {
+	Intake       *IntakeIdentity `json:"-"`
 	CommandID    string
 	BodyHash     string
 	SessionID    string
@@ -189,6 +193,7 @@ type DialogAnswerLease struct {
 }
 
 type SubmitInputCmd struct {
+	Intake      *IntakeIdentity `json:"-"`
 	CommandID   string
 	BodyHash    string
 	SessionID   string
@@ -211,6 +216,7 @@ type SteerQueuedMessageRef struct {
 // SteerSessionCmd is a turn-guarded steer command (direct text/attachments or atomic queued-message promotion).
 // It intentionally carries no client-supplied BodyHash; the owning node always derives the receipt hash itself.
 type SteerSessionCmd struct {
+	Intake         *IntakeIdentity        `json:"-"`
 	CommandID      string                 `json:"commandId"`
 	SessionID      string                 `json:"sessionId"`
 	ExpectedTurnID string                 `json:"expectedTurnId"`
@@ -374,6 +380,7 @@ type InputReceipt struct {
 }
 
 type RespondDialogCmd struct {
+	Intake     *IntakeIdentity `json:"-"`
 	CommandID  string
 	BodyHash   string
 	SessionID  string

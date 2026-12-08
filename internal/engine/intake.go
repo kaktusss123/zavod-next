@@ -3,6 +3,7 @@ package engine
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -51,19 +52,24 @@ func (e *Engine) GetCommandReceipt(ctx context.Context, address domain.IntakeAdd
 }
 
 func (e *Engine) AcceptCommand(ctx context.Context, submission domain.IntakeSubmission) (domain.IntakeReceipt, error) {
+	body, present, err := domain.DecodeJSONObjectWithNumbers(submission.Request)
+	if err != nil || !present {
+		return domain.IntakeReceipt{}, fmt.Errorf("%w: invalid command object", domain.ErrBadRequest)
+	}
+	normalized, err := json.Marshal(body)
+	if err != nil {
+		return domain.IntakeReceipt{}, fmt.Errorf("%w: invalid command object", domain.ErrBadRequest)
+	}
 	var request intakeEnvelope
-	if err := decodeIntakeObject(submission.Request, &request); err != nil {
+	if err := decodeIntakeObject(normalized, &request); err != nil {
 		return domain.IntakeReceipt{}, err
 	}
 	if request.Operation == "" || (request.Operation == domain.IntakeCreate) == (request.SessionID != "") {
 		return domain.IntakeReceipt{}, fmt.Errorf("%w: operation and its session address are required", domain.ErrBadRequest)
 	}
-	body, _, err := domain.DecodeJSONObjectWithNumbers(submission.Request)
-	if err != nil {
-		return domain.IntakeReceipt{}, fmt.Errorf("%w: invalid command object", domain.ErrBadRequest)
-	}
 	identity := domain.IntakeIdentity{
-		Address: submission.Address, Operation: request.Operation, Fingerprint: computeBodyHash(body),
+		Address: submission.Address, Operation: request.Operation,
+		Fingerprint: fmt.Sprintf("%x", sha256.Sum256(normalized)),
 	}
 	return e.acceptIntake(ctx, identity, func() error {
 		return e.executeIntake(ctx, &identity, request)
@@ -150,6 +156,99 @@ func (e *Engine) executeIntake(ctx context.Context, identity *domain.IntakeIdent
 			return fmt.Errorf("%w: session deletion does not accept a body", domain.ErrBadRequest)
 		}
 		return e.deleteSession(ctx, r.SessionID, identity)
+	case domain.IntakeInput:
+		var payload struct {
+			Mode        domain.InputMode
+			Text        string
+			Attachments []domain.AttachmentRef
+		}
+		if err := decodeIntakeObject(r.Body, &payload); err != nil {
+			return err
+		}
+		if payload.Mode != domain.InputModeQueue && payload.Mode != domain.InputModeSend {
+			return domain.ErrUnsupportedCapability
+		}
+		_, err := e.SubmitInput(ctx, domain.SubmitInputCmd{
+			Intake: identity, SessionID: r.SessionID, CommandID: identity.Address.CommandID,
+			Mode: payload.Mode, Text: payload.Text, Attachments: payload.Attachments,
+		})
+		return err
+	case domain.IntakeSteer:
+		var payload struct {
+			ExpectedTurnID string
+			Text           *string
+			Attachments    []domain.AttachmentRef
+			QueuedMessage  *domain.SteerQueuedMessageRef
+		}
+		if err := decodeIntakeObject(r.Body, &payload); err != nil {
+			return err
+		}
+		_, err := e.SteerSession(ctx, domain.SteerSessionCmd{
+			Intake: identity, SessionID: r.SessionID, CommandID: identity.Address.CommandID,
+			ExpectedTurnID: payload.ExpectedTurnID, Text: payload.Text,
+			Attachments: payload.Attachments, QueuedMessage: payload.QueuedMessage,
+		})
+		return err
+	case domain.IntakeRespond:
+		var payload struct {
+			RequestID  string
+			AnswerJSON string
+		}
+		if err := decodeIntakeObject(r.Body, &payload); err != nil {
+			return err
+		}
+		answer, present, err := domain.DecodeJSONObjectWithNumbers([]byte(payload.AnswerJSON))
+		if err != nil || !present {
+			return fmt.Errorf("%w: answerJson must be a single object", domain.ErrBadRequest)
+		}
+		raw, err := json.Marshal(answer)
+		if err != nil {
+			return fmt.Errorf("%w: invalid answerJson", domain.ErrBadRequest)
+		}
+		_, err = e.RespondDialog(ctx, domain.RespondDialogCmd{
+			Intake: identity, CommandID: identity.Address.CommandID, SessionID: r.SessionID,
+			RequestID: payload.RequestID, AnswerJSON: raw, ExactNumbers: true,
+		})
+		return err
+	case domain.IntakeEditQueue, domain.IntakeDeleteQueue:
+		var payload struct {
+			ID      string
+			Version int64
+			Text    *string
+		}
+		if err := decodeIntakeObject(r.Body, &payload); err != nil {
+			return err
+		}
+		if payload.Version < 1 || (r.Operation == domain.IntakeEditQueue) != (payload.Text != nil) {
+			return fmt.Errorf("%w: invalid queued message change", domain.ErrBadRequest)
+		}
+		if payload.Text == nil {
+			return e.deleteQueuedMessage(ctx, r.SessionID, payload.ID, &payload.Version, identity)
+		}
+		_, err := e.updateQueuedMessage(ctx, r.SessionID, payload.ID, &payload.Version, *payload.Text, identity)
+		return err
+	case domain.IntakeResumeQueue:
+		var payload struct {
+			NodeEpoch string
+			Seq       int64
+		}
+		if err := decodeIntakeObject(r.Body, &payload); err != nil {
+			return err
+		}
+		return e.ResumeQueueGuarded(ctx, domain.ResumeQueueGuardedCmd{
+			Intake: identity, SessionID: r.SessionID, NodeEpoch: payload.NodeEpoch, Seq: payload.Seq,
+		})
+	case domain.IntakeStop:
+		if len(r.Body) != 0 {
+			return fmt.Errorf("%w: stop does not accept a body", domain.ErrBadRequest)
+		}
+		_, _, err := e.retireSessionProcess(ctx, r.SessionID, false, identity)
+		return err
+	case domain.IntakeRestart:
+		if len(r.Body) != 0 {
+			return fmt.Errorf("%w: restart does not accept a body", domain.ErrBadRequest)
+		}
+		return e.restartSession(ctx, r.SessionID, identity)
 	default:
 		return domain.ErrUnsupportedCapability
 	}

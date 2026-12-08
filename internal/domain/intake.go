@@ -78,9 +78,33 @@ type IntakeIdentity struct {
 	Fingerprint string
 }
 
+// PendingIntake identifies accepted work whose outcome is not yet known.
+type PendingIntake struct {
+	Address       IntakeAddress
+	Operation     IntakeOperation
+	SessionID     string
+	AttemptID     string
+	WritePossible bool
+	TargetCurrent bool
+}
+
+type AcceptedInput struct {
+	TurnID      string
+	Text        string
+	Attachments []AttachmentRef
+}
+
 type IntakeStore interface {
 	GetIntakeReceipt(context.Context, IntakeAddress) (IntakeReceipt, string, error)
+	MarkIntakeWritePossible(context.Context, IntakeAddress) (bool, error)
+	PendingIntakeWork(context.Context) ([]PendingIntake, error)
+	GetAcceptedInput(context.Context, string, string) (AcceptedInput, error)
+	ListRunnableIntakeQueues(context.Context) ([]string, error)
+	CompleteStandaloneIntake(context.Context, IntakeAddress, IntakeState, string) error
 	DeleteSessionCommand(context.Context, string, *IntakeIdentity) (DeleteResult, error)
+	UpdateQueuedMessageCommand(context.Context, string, string, int64, string, *IntakeIdentity) (QueuedMessage, StreamEvent, error)
+	DeleteQueuedMessageCommand(context.Context, string, string, int64, *IntakeIdentity) (StreamEvent, error)
+	RevokeLaunchCommand(context.Context, string, []string, bool, *IntakeIdentity) ([]StreamEvent, error)
 }
 
 type IntakeService interface {

@@ -169,7 +169,11 @@ func (s *Store) BeginDirectInput(
 ) (domain.DirectInputLease, error) {
 	var lease domain.DirectInputLease
 
-	err := s.withWriterTx(ctx, func(q *db.Queries) error {
+	operation := domain.IntakeInput
+	if req.Mode == domain.InputModeSteer {
+		operation = domain.IntakeSteer
+	}
+	err := s.withIntakeTx(ctx, req.Intake, operation, func(q *db.Queries) error {
 		savedSettings, _, err := getSessionInputSettingsTx(ctx, q, req.SessionID)
 		if err != nil {
 			return err
@@ -274,7 +278,7 @@ func (s *Store) BeginDirectInput(
 		}
 
 		var receipt domain.CommandReceipt
-		if req.CommandID != "" {
+		if req.Intake == nil && req.CommandID != "" {
 			rawAttempt, err := json.Marshal(attempt)
 			if err != nil {
 				return fmt.Errorf("marshal direct input receipt: %w", err)
@@ -318,6 +322,11 @@ func (s *Store) BeginDirectInput(
 			QueueEvent: queueEv,
 		}
 		return nil
+	}, func() domain.IntakeResult {
+		return domain.IntakeResult{
+			SessionID: req.SessionID, State: domain.IntakeAccepted, AttemptID: lease.Attempt.AttemptID,
+			Seq: lease.Event.Seq, DeliveryState: domain.DeliveryStateDispatching,
+		}
 	})
 	return lease, err
 }
@@ -489,7 +498,7 @@ func (s *Store) appendRecoveryEventsTx(ctx context.Context, q *db.Queries, attem
 		return s.appendDialogRecoveryEvent(ctx, q, row, now)
 	}
 
-	_, err := s.appendDeliveryEventTx(ctx, q, attempt, domain.DeliveryStateUncertain, attempt.ErrorCode, now)
+	_, err := s.appendDeliveryEventTx(ctx, q, attempt, domain.DeliveryState(attempt.State), attempt.ErrorCode, now)
 	if err != nil || domain.DeliverySourceKind(attempt.SourceKind) != domain.DeliverySourceQueue {
 		return err
 	}

@@ -89,8 +89,16 @@ func (s *Store) RecordRuntimeLease(
 }
 
 func (s *Store) RevokeLaunch(ctx context.Context, sessionID string, dialogIDs []string, pauseQueue bool) ([]domain.StreamEvent, error) {
+	return s.RevokeLaunchCommand(ctx, sessionID, dialogIDs, pauseQueue, nil)
+}
+
+func (s *Store) RevokeLaunchCommand(ctx context.Context, sessionID string, dialogIDs []string, pauseQueue bool, intake *domain.IntakeIdentity) ([]domain.StreamEvent, error) {
 	var events []domain.StreamEvent
-	err := s.withWriterTx(ctx, func(q *db.Queries) error {
+	operation, state := domain.IntakeStop, domain.IntakeApplied
+	if !pauseQueue {
+		operation, state = domain.IntakeRestart, domain.IntakeAccepted
+	}
+	err := s.withIntakeTx(ctx, intake, operation, func(q *db.Queries) error {
 		now := s.now()
 		affected, err := q.RevokeSessionLaunch(ctx, db.RevokeSessionLaunchParams{
 			PauseQueue: boolToInt64(pauseQueue),
@@ -112,6 +120,8 @@ func (s *Store) RevokeLaunch(ctx context.Context, sessionID string, dialogIDs []
 		ev, err := s.appendSessionUpdateTx(ctx, q, sessionID, now)
 		events = append(events, ev)
 		return err
+	}, func() domain.IntakeResult {
+		return domain.IntakeResult{SessionID: sessionID, State: state, Seq: events[len(events)-1].Seq}
 	})
 	return events, err
 }

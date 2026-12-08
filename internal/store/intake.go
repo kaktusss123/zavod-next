@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 
@@ -102,10 +103,17 @@ func (s *Store) withIntakeTx(
 		if r.State == "" {
 			r.State = domain.IntakeApplied
 		}
+		var fence int64
+		if r.State == domain.IntakeAccepted && r.SessionID != "" {
+			fence, err = q.GetSessionIntakeFence(ctx, r.SessionID)
+			if err != nil {
+				return mapSQLiteErr(err, "get command target generation")
+			}
+		}
 		return mapSQLiteErr(q.InsertCommandIntake(ctx, db.InsertCommandIntakeParams{
 			CommandID: key, NodeID: meta.NodeID, NodeEpoch: meta.NodeEpoch, Operation: string(operation), SessionID: r.SessionID, Fingerprint: identity.Fingerprint,
 			State: string(r.State), ResultID: r.ResultID, AttemptID: r.AttemptID,
-			DeliveryState: string(r.DeliveryState), Seq: r.Seq, Reason: r.Reason, TargetDeleted: boolToInt64(r.TargetDeleted), CreatedAt: formatTime(s.now()),
+			DeliveryState: string(r.DeliveryState), Seq: r.Seq, Reason: r.Reason, TargetDeleted: boolToInt64(r.TargetDeleted), CreatedAt: formatTime(s.now()), Fence: fence,
 		}), "insert command receipt")
 	})
 }
@@ -120,4 +128,71 @@ func checkNewCommandKey(ctx context.Context, q *db.Queries, key string) error {
 		return fmt.Errorf("check command key: %w", err)
 	}
 	return nil
+}
+
+func (s *Store) MarkIntakeWritePossible(ctx context.Context, address domain.IntakeAddress) (bool, error) {
+	var marked bool
+	err := s.withWriterTx(ctx, func(q *db.Queries) error {
+		row, err := q.GetCommandIntake(ctx, address.CommandID)
+		if err != nil {
+			return mapSQLiteErr(err, "load command write boundary")
+		}
+		if row.NodeID != address.NodeID || row.NodeEpoch != address.NodeEpoch {
+			return domain.IntakeConflict()
+		}
+		affected, err := q.MarkCommandWritePossible(ctx, address.CommandID)
+		marked = affected != 0
+		return mapSQLiteErr(err, "mark possible driver write")
+	})
+	return marked, err
+}
+
+func (s *Store) PendingIntakeWork(ctx context.Context) ([]domain.PendingIntake, error) {
+	var pending []domain.PendingIntake
+	err := s.withReaderTx(ctx, func(q *db.Queries) error {
+		rows, err := q.ListPendingCommandWork(ctx)
+		if err != nil {
+			return fmt.Errorf("list accepted command work: %w", err)
+		}
+		for _, row := range rows {
+			fence, err := q.GetSessionIntakeFence(ctx, row.SessionID)
+			if err != nil && !errors.Is(err, sql.ErrNoRows) {
+				return fmt.Errorf("check accepted command target: %w", err)
+			}
+			pending = append(pending, domain.PendingIntake{
+				Address:   domain.IntakeAddress{NodeID: row.NodeID, NodeEpoch: row.NodeEpoch, CommandID: row.CommandID},
+				Operation: domain.IntakeOperation(row.Operation), SessionID: row.SessionID, AttemptID: row.AttemptID,
+				WritePossible: row.WritePossible != 0, TargetCurrent: err == nil && row.Fence == fence,
+			})
+		}
+		return nil
+	})
+	return pending, err
+}
+
+func (s *Store) GetAcceptedInput(ctx context.Context, sessionID, attemptID string) (domain.AcceptedInput, error) {
+	row, err := db.New(s.readers).GetMessageEventTurnByAttempt(ctx, db.GetMessageEventTurnByAttemptParams{
+		SessionID: sessionID, AttemptID: attemptID,
+	})
+	if err != nil {
+		return domain.AcceptedInput{}, mapSQLiteErr(err, "load accepted user input")
+	}
+	var data domain.MessageEventPayload
+	if err := json.Unmarshal([]byte(row.PayloadJson), &data); err != nil {
+		return domain.AcceptedInput{}, fmt.Errorf("load accepted input payload: %w", err)
+	}
+	return domain.AcceptedInput{TurnID: row.TurnID, Text: data.Text, Attachments: data.Attachments}, nil
+}
+
+func (s *Store) ListRunnableIntakeQueues(ctx context.Context) ([]string, error) {
+	return db.New(s.readers).ListRunnableIntakeQueues(ctx)
+}
+
+func (s *Store) CompleteStandaloneIntake(ctx context.Context, address domain.IntakeAddress, state domain.IntakeState, reason string) error {
+	return s.withWriterTx(ctx, func(q *db.Queries) error {
+		_, err := q.CompleteStandaloneIntake(ctx, db.CompleteStandaloneIntakeParams{
+			CommandKey: address.CommandID, NextState: string(state), Reason: reason,
+		})
+		return mapSQLiteErr(err, "complete external command outcome")
+	})
 }

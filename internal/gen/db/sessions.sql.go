@@ -715,6 +715,7 @@ const revokeSessionLaunch = `-- name: RevokeSessionLaunch :execrows
 UPDATE sessions
 SET
     active_launch_id = active_launch_id + 1,
+    intake_fence = intake_fence + 1,
     queue_paused = CASE WHEN ?1 THEN 1 ELSE queue_paused END,
     status = CASE
         WHEN status IN ('running', 'stopping', 'waiting_input')

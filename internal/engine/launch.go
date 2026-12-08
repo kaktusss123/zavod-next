@@ -321,11 +321,11 @@ func nonBlockingStopStatus(prev domain.SessionStatus) domain.SessionStatus {
 // Revocation synchronizes with individual nonblocking writes. Interrupting and
 // closing the driver process happens asynchronously.
 func (e *Engine) StopSession(ctx context.Context, sessionID string) error {
-	_, _, err := e.retireSessionProcess(ctx, sessionID, false)
+	_, _, err := e.retireSessionProcess(ctx, sessionID, false, nil)
 	return err
 }
 
-func (e *Engine) retireSessionProcess(ctx context.Context, sessionID string, restart bool) (*sessionRuntime, uint64, error) {
+func (e *Engine) retireSessionProcess(ctx context.Context, sessionID string, restart bool, intake *domain.IntakeIdentity) (*sessionRuntime, uint64, error) {
 	if sessionID == "" {
 		return nil, 0, fmt.Errorf("%w: sessionId is required", domain.ErrBadRequest)
 	}
@@ -357,7 +357,12 @@ func (e *Engine) retireSessionProcess(ctx context.Context, sessionID string, res
 	dialogIDs := rt.dialogIDsLocked(revokedLaunchID)
 	rt.unlockWriteState()
 
-	events, err := e.store.RevokeLaunch(ctx, sessionID, dialogIDs, !restart)
+	var events []domain.StreamEvent
+	if intake == nil {
+		events, err = e.store.RevokeLaunch(ctx, sessionID, dialogIDs, !restart)
+	} else {
+		events, err = e.store.(domain.IntakeStore).RevokeLaunchCommand(ctx, sessionID, dialogIDs, !restart, intake)
+	}
 	if err != nil {
 		rt.lockWriteState()
 		rt.stopping = wasStopping

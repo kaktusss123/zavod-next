@@ -195,7 +195,11 @@ func (q *Queries) ListDialogsBySessionAndStream(ctx context.Context, arg ListDia
 
 const markAnsweringDialogsUncertain = `-- name: MarkAnsweringDialogsUncertain :execrows
 UPDATE dialogs
-SET state = 'uncertain', resolved_at = ?
+SET state = CASE WHEN EXISTS (
+    SELECT 1 FROM delivery_attempts a JOIN command_intake c ON c.attempt_id = a.attempt_id
+    WHERE a.session_id = dialogs.session_id AND a.source_id = dialogs.request_id
+      AND a.source_kind = 'dialog' AND a.state = 'dispatching' AND c.write_possible = 0
+) THEN 'failed' ELSE 'uncertain' END, resolved_at = ?
 WHERE state = 'answering'
    OR EXISTS (
        SELECT 1 FROM delivery_attempts a

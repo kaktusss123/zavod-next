@@ -102,6 +102,7 @@ WHERE id = ? AND deleted_at IS NULL;
 UPDATE sessions
 SET
     active_launch_id = active_launch_id + 1,
+    intake_fence = intake_fence + 1,
     queue_paused = CASE WHEN sqlc.arg(pause_queue) THEN 1 ELSE queue_paused END,
     status = CASE
         WHEN status IN ('running', 'stopping', 'waiting_input')
