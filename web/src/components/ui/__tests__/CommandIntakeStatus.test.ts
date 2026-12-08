@@ -368,7 +368,6 @@ describe("CommandIntakeStatus (Neon F3, F4, Sol F6, F7)", () => {
       });
       await vi.waitFor(() => expect(intake.notices).toEqual([]));
       expect(host.querySelector('[role="alert"]')).toBeNull();
-      expect(intake.legacyWarning).toBe(false);
     } finally {
       catalogResolvers.shift()?.(new Response(JSON.stringify({ localNodeId: "other-local", nodes: [] }), {
         status: 200,

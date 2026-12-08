@@ -1197,10 +1197,13 @@ describe("Addressed questions UI, series, keyboard/IME, recovery, secrets, and h
         .click();
       await flushAll();
 
-      // 4. Node without supportsGuardedDelivery switches target to explicit queue and still guards turn changes
+      // 4. Harness without supportsSteer switches target to explicit queue and still guards turn changes
       stores.shell.nodes["node-local"] = {
         ...stores.shell.nodes["node-local"],
-        supportsGuardedDelivery: false,
+        capabilities: stores.shell.nodes["node-local"].capabilities.map((cap) => ({
+          ...cap,
+          supportsSteer: false,
+        })),
       };
       stores.session.session = makeSession({ id: "sess-1", status: "running" });
       await flushAll();

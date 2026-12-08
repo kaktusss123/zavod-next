@@ -11,6 +11,7 @@ import type {
 } from "../../gen/client.js";
 import { createApiClient } from "../../gen/client.js";
 import { ApiError, createZavodApi, type ZavodApi } from "../../lib/api.js";
+import { CommandIntake } from "../../lib/commandIntake.svelte.js";
 import { getAcceptedAttachments } from "../../lib/sessionUploads.js";
 import { createAppStores } from "../app.svelte.js";
 import { ComposerStore } from "../composer.svelte.js";
@@ -91,6 +92,20 @@ function createFakeTransport() {
   };
 }
 
+function createTestIntake(
+  nodeId = "work-mac",
+  nodeEpoch = "e1",
+): CommandIntake {
+  return new CommandIntake(
+    (id) =>
+      id === nodeId
+        ? { nodeId, name: nodeId, role: "hub", state: "online", nodeEpoch, capabilities: [] }
+        : undefined,
+    undefined,
+    (id) => id === nodeId,
+  );
+}
+
 function createMockApi(overrides: Partial<ZavodApi> = {}): ZavodApi {
   const unimplemented = async () => {
     throw new Error("Unexpected API call");
@@ -98,8 +113,6 @@ function createMockApi(overrides: Partial<ZavodApi> = {}): ZavodApi {
   return {
     listNodes: unimplemented,
     listKnownProjects: unimplemented,
-    getCreationReceipt: unimplemented,
-    getInputReceipt: unimplemented,
     getSessionUpload: unimplemented,
     putSessionUpload: unimplemented,
     createSession: unimplemented,
@@ -118,7 +131,6 @@ function createMockApi(overrides: Partial<ZavodApi> = {}): ZavodApi {
     inspectWorkspace: unimplemented,
     getLocalDiff: unimplemented,
     readSessionFile: unimplemented,
-    uploadSessionFile: unimplemented,
     listPeers: unimplemented,
     createPeerInvite: unimplemented,
     connectPeer: unimplemented,
@@ -132,22 +144,40 @@ describe("Session HTTP responses during navigation", () => {
     "keeps the active view and input target when a PATCH finishes (reopened A: %s)",
     async (reopenA) => {
       let finishPatch!: (response: Response) => void;
+      let patchCommandId = "cmd-patch";
       const patchResponse = new Promise<Response>((resolve) => {
         finishPatch = resolve;
       });
-      const fetch = vi.fn(async (request: Request): Promise<Response> => {
-        if (request.method === "PATCH") return patchResponse;
+      const envelopes: Array<{ url: string; body: Record<string, unknown> }> = [];
+      const fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+        const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+        const body = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
+        envelopes.push({ url, body });
+        const commandId = url.split("/").pop() ?? "cmd";
+        if (body.operation === "patch_session") {
+          patchCommandId = commandId;
+          return patchResponse;
+        }
         return Response.json({
-          commandId: request.headers.get("Idempotency-Key"),
-          mode: "send",
-          accepted: true,
+          nodeId: "work-mac",
+          nodeEpoch: "e1",
+          commandId,
+          sessionId: String(body.sessionId ?? ""),
+          operation: "submit_input",
+          state: "applied",
           replayed: false,
+          deliveryAttemptId: "att-1",
           deliveryState: "delivered",
-          seq: 30,
         });
       });
+      const intake = createTestIntake();
       const app = createAppStores({
-        api: createZavodApi(createApiClient({ baseUrl: "https://hub.example", fetch })),
+        api: createZavodApi(
+          createApiClient({ baseUrl: "https://hub.example", fetch: fetch as unknown as typeof globalThis.fetch }),
+          "https://hub.example",
+          fetch as unknown as typeof globalThis.fetch,
+          intake,
+        ),
       });
       const { session, composer } = app;
       const nodeId = "work-mac";
@@ -169,7 +199,17 @@ describe("Session HTTP responses during navigation", () => {
         if (reopenA) {
           open("sess-A", "Newer A", 25);
         }
-        finishPatch(Response.json(makeSession("sess-A", "Delayed A")));
+        finishPatch(
+          Response.json({
+            nodeId: "work-mac",
+            nodeEpoch: "e1",
+            commandId: patchCommandId,
+            sessionId: "sess-A",
+            operation: "patch_session",
+            state: "applied",
+            replayed: false,
+          }),
+        );
         await patch;
 
         if (reopenA) {
@@ -182,13 +222,17 @@ describe("Session HTTP responses during navigation", () => {
         expect(session.session).not.toBeNull();
         await composer.submitInput(session.activeNodeId!, session.session!.id);
 
-        const [patchRequest, inputRequest] = fetch.mock.calls.map(([request]) => request);
-        expect(patchRequest.method).toBe("PATCH");
-        expect(new URL(patchRequest.url).pathname).toBe("/api/nodes/work-mac/sessions/sess-A");
-        expect(await patchRequest.json()).toEqual({ title: "Delayed A" });
-        expect(inputRequest.method).toBe("POST");
-        expect(new URL(inputRequest.url).pathname).toBe("/api/nodes/work-mac/sessions/sess-B/input");
-        expect(await inputRequest.json()).toEqual({ mode: "send", text: "Send from B" });
+        expect(envelopes).toHaveLength(2);
+        expect(envelopes[0].body).toEqual({
+          operation: "patch_session",
+          sessionId: "sess-A",
+          body: { title: "Delayed A" },
+        });
+        expect(envelopes[1].body).toEqual({
+          operation: "submit_input",
+          sessionId: "sess-B",
+          body: { mode: "send", text: "Send from B" },
+        });
         expect(session.session?.title).toBe("Current B");
         expect(composer.getDraft(nodeId, "sess-A").text).toBe("Keep draft A");
         expect(composer.getDraft(nodeId, "sess-B").text).toBe("");
@@ -1126,9 +1170,7 @@ describe("ComposerStore idempotency & dialog addressing", () => {
     const fileEdited = new File(["other"], "other.txt", { type: "text/plain" });
 
     composer.setDraftText("work-mac", "sess-1", "Original prompt");
-    await composer.uploadFiles("work-mac", "sess-1", [fileOriginal], {
-      supportsDedup: true,
-    });
+    await composer.uploadFiles("work-mac", "sess-1", [fileOriginal]);
     const attOriginal = getAcceptedAttachments(
       composer.getDraft("work-mac", "sess-1").uploads,
     )[0];
@@ -1139,9 +1181,7 @@ describe("ComposerStore idempotency & dialog addressing", () => {
     // User edits text and swaps attachments before clicking Retry (same ID)
     composer.setDraftText("work-mac", "sess-1", "Edited follow-up prompt");
     composer.removeUpload("work-mac", "sess-1", attOriginal.id);
-    await composer.uploadFiles("work-mac", "sess-1", [fileEdited], {
-      supportsDedup: true,
-    });
+    await composer.uploadFiles("work-mac", "sess-1", [fileEdited]);
 
     const pendingBeforeRetry = composer.getDraft("work-mac", "sess-1").pendingSubmission;
     expect(pendingBeforeRetry).toMatchObject({
@@ -1261,18 +1301,31 @@ describe("ComposerStore idempotency & dialog addressing", () => {
 
   it("shows the server's request limit and accepts the corrected draft", async () => {
     const message = "payload too large: message and attachments exceed the Codex request size limit; shorten the message or remove attachments";
-    const fetch = vi.fn<(request: Request) => Promise<Response>>()
+    const fetch = vi.fn<(input: RequestInfo | URL, init?: RequestInit) => Promise<Response>>()
       .mockResolvedValueOnce(Response.json(
         { code: "payload_too_large", message },
         { status: 413 },
       ))
       .mockResolvedValueOnce(Response.json({
-        commandId: "cmd-2", mode: "send", accepted: true, replayed: false,
-        deliveryState: "delivered", seq: 42,
+        nodeId: "work-mac",
+        nodeEpoch: "e1",
+        commandId: "cmd-2",
+        sessionId: "sess-1",
+        operation: "submit_input",
+        state: "applied",
+        replayed: false,
+        deliveryAttemptId: "att-2",
+        deliveryState: "delivered",
       }));
     let count = 0;
+    const intake = createTestIntake();
     const composer = new ComposerStore(
-      createZavodApi(createApiClient({ baseUrl: "https://hub.example", fetch })),
+      createZavodApi(
+        createApiClient({ baseUrl: "https://hub.example", fetch: fetch as unknown as typeof globalThis.fetch }),
+        "https://hub.example",
+        fetch as unknown as typeof globalThis.fetch,
+        intake,
+      ),
       () => `cmd-${++count}`,
     );
 
@@ -1288,9 +1341,13 @@ describe("ComposerStore idempotency & dialog addressing", () => {
 
     composer.setDraftText("work-mac", "sess-1", "Shorter draft");
     expect((await composer.submitInput("work-mac", "sess-1"))?.commandId).toBe("cmd-2");
-    const correctedRequest = fetch.mock.calls[1][0];
-    expect(correctedRequest.headers.get("Idempotency-Key")).toBe("cmd-2");
-    expect(await correctedRequest.json()).toEqual({ mode: "send", text: "Shorter draft" });
+    const [correctedUrl, correctedInit] = fetch.mock.calls[1];
+    expect(String(correctedUrl)).toContain("/api/nodes/work-mac/commands/e1/cmd-2");
+    expect(JSON.parse(String(correctedInit?.body))).toEqual({
+      operation: "submit_input",
+      sessionId: "sess-1",
+      body: { mode: "send", text: "Shorter draft" },
+    });
     expect(composer.getDraft("work-mac", "sess-1").error).toBeNull();
   });
 
@@ -1322,26 +1379,25 @@ describe("ComposerStore idempotency & dialog addressing", () => {
 
   it("preserves the server's image size limit on upload", async () => {
     const message = "payload too large: image attachments are limited to 3000000 bytes";
-    vi.stubGlobal("fetch", vi.fn(() => Promise.resolve(Response.json(
+    const fetchMock = vi.fn(() => Promise.resolve(Response.json(
       { code: "payload_too_large", message },
       { status: 413 },
-    ))));
-    try {
-      const composer = new ComposerStore(createZavodApi());
-      const file = new File(["image"], "example.png", { type: "image/png" });
-      await composer.uploadFiles("work-mac", "sess-1", [file], { supportsDedup: true });
-      const draft = composer.getDraft("work-mac", "sess-1");
-      expect(draft.uploads).toHaveLength(1);
-      expect(draft.uploads[0]).toMatchObject({
-        status: "failed",
-        ref: null,
-      });
-      expect(draft.uploads[0].error).toContain("Файл превышает допустимый размер");
-      expect(draft.uploads[0].error).toContain(message);
-      expect(getAcceptedAttachments(draft.uploads)).toEqual([]);
-    } finally {
-      vi.unstubAllGlobals();
-    }
+    )));
+    const intake = createTestIntake();
+    const composer = new ComposerStore(
+      createZavodApi(undefined, "", fetchMock as unknown as typeof globalThis.fetch, intake),
+    );
+    const file = new File(["image"], "example.png", { type: "image/png" });
+    await composer.uploadFiles("work-mac", "sess-1", [file]);
+    const draft = composer.getDraft("work-mac", "sess-1");
+    expect(draft.uploads).toHaveLength(1);
+    expect(draft.uploads[0]).toMatchObject({
+      status: "failed",
+      ref: null,
+    });
+    expect(draft.uploads[0].error).toContain("Файл превышает допустимый размер");
+    expect(draft.uploads[0].error).toContain(message);
+    expect(getAcceptedAttachments(draft.uploads)).toEqual([]);
   });
 
   it("preserves draft across guarded steer rejection, late edits, address switch, and uncertain retry", async () => {
@@ -1439,7 +1495,6 @@ describe("ComposerStore idempotency & dialog addressing", () => {
       "work-mac",
       "sess-A",
       [new File(["x"], "f.txt", { type: "text/plain" })],
-      { supportsDedup: true },
     );
     resolveLate({
       commandId: "cmd-2",
@@ -1528,7 +1583,6 @@ describe("ComposerStore idempotency & dialog addressing", () => {
       "work-mac",
       "sess-del",
       [new File(["x"], "late.txt", { type: "text/plain" })],
-      { supportsDedup: true },
     );
 
     composer.clearSessions("work-mac", ["sess-del"]);
@@ -1551,7 +1605,6 @@ describe("ComposerStore idempotency & dialog addressing", () => {
       "work-mac",
       "sess-keep",
       [new File(["new"], "next.txt", { type: "text/plain" })],
-      { supportsDedup: true },
     );
     resolveSubmit({
       commandId: "id-3",

@@ -1,6 +1,5 @@
 import type {
   Capabilities,
-  NodeInfo,
   Session,
   Stream,
   StreamEvent,
@@ -14,7 +13,6 @@ import {
 export type SteerUnavailableReasonCode =
   | "not_busy"
   | "harness_unsupported"
-  | "node_unsupported"
   | "turn_unconfirmed";
 
 export type SteerAvailability =
@@ -27,7 +25,6 @@ export type SteerAvailability =
 
 export interface ResolveSteerAvailabilityInput {
   readonly session: Pick<Session, "id" | "status"> | null;
-  readonly node: Pick<NodeInfo, "supportsGuardedDelivery"> | null | undefined;
   readonly capabilities: Pick<Capabilities, "supportsSteer"> | undefined;
   readonly restarting?: boolean;
   readonly activeRootTurnId: string | null;
@@ -57,16 +54,6 @@ function isTurnLifecycleEvent(
     payload.deliveryState === undefined &&
     payload.deliveryEvidence === undefined
   );
-}
-
-/**
- * Capability check for guarded delivery endpoints (`/steer`, versioned queue edits).
- * Never inferred from harness name, network state, or error responses.
- */
-export function supportsGuardedDelivery(
-  node: Pick<NodeInfo, "supportsGuardedDelivery"> | null | undefined,
-): boolean {
-  return node?.supportsGuardedDelivery === true;
 }
 
 /**
@@ -259,14 +246,6 @@ export function resolveSteerAvailability(
       ok: false,
       reasonCode: "harness_unsupported",
       reason: "Этот исполнитель не поддерживает уточнение во время хода",
-    };
-  }
-
-  if (!supportsGuardedDelivery(input.node)) {
-    return {
-      ok: false,
-      reasonCode: "node_unsupported",
-      reason: "Эта версия узла не поддерживает безопасное уточнение во время хода",
     };
   }
 

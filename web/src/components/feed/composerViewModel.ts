@@ -4,8 +4,8 @@ import {
   UNAVAILABLE_SKILLS_NOTE,
   type BuildCommandItemsOptions,
 } from "../../lib/composerTriggers.js";
-import { findContinuationBlocker } from "../../lib/firstSendRecovery.js";
 import { validateLaunchDraft } from "../../lib/firstSendState.js";
+import { findContinuationBlocker } from "../../lib/firstSendTransitions.js";
 import { hasPermissionModeMetadataConflict } from "../../lib/permissionModes.js";
 import { getIncompleteUploadsBlocker } from "../../lib/sessionUploads.js";
 import type { SessionDraft } from "../../stores/composer.svelte.js";
@@ -71,11 +71,7 @@ export function buildDraftComposerView(
     submitDisabledReason =
       !draftNode || draftNode.state !== "online"
         ? "Исходная машина не в сети. Текст остался в этой вкладке."
-        : (findContinuationBlocker(
-            firstSend.attempt,
-            firstSend.files,
-            firstSend.targetNodeSupportsRecovery,
-          ) ?? undefined);
+        : (findContinuationBlocker(firstSend.attempt, firstSend.files) ?? undefined);
   } else if (!firstSend.draft.nodeId && !nodesStatus.loaded && nodesStatus.loading) {
     submitDisabledReason = "Загрузка списка машин…";
   } else if (!firstSend.draft.nodeId && !nodesStatus.loaded && nodesStatus.error) {
@@ -171,9 +167,7 @@ export function buildSessionComposerView(
     readonly rawWriteDisabledReason: string | null;
     readonly isBusySession: boolean;
     readonly hasInput: boolean;
-    readonly nodeSupportsDedup: boolean;
     readonly hasWorkspaceHandler: boolean;
-    readonly hasBlockingRecoveredInputs?: boolean;
   },
 ): ComposerModeView {
   const effectiveWriteDisabledReason = session
@@ -208,14 +202,8 @@ export function buildSessionComposerView(
     !sessionDraft.pendingSubmission.fromDraft
   ) {
     baseSubmitBlocker = "Сначала повторите или скройте прошлую отправку";
-  } else if (opts.hasBlockingRecoveredInputs) {
-    baseSubmitBlocker =
-      "Сначала сверьте или скройте предупреждение о прошлой команде";
   } else {
-    const uploadBlocker = getIncompleteUploadsBlocker(
-      sessionDraft.uploads,
-      opts.nodeSupportsDedup,
-    );
+    const uploadBlocker = getIncompleteUploadsBlocker(sessionDraft.uploads);
     if (uploadBlocker) {
       baseSubmitBlocker = uploadBlocker;
     }

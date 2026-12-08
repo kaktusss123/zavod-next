@@ -29,7 +29,6 @@
   import QuestionDock from "./QuestionDock.svelte";
   import QuestionNotices, {
     type QuestionNoticeItem,
-    type RecoveredDialogNoticeItem,
   } from "./QuestionNotices.svelte";
 
   interface Props {
@@ -41,10 +40,8 @@
     dialogStore: DialogStore;
     nodeOnline: boolean;
     writeDisabledReason?: string | null;
-    resyncing?: boolean;
     clarificationTarget?: ClarificationTarget;
     isPhone?: boolean;
-    onReconcileSession?: () => void;
     focusGeneration?: number;
     onPermissionCloseFocus?: (nodeId: string, sessionId: string, generation: number, gate: HTMLElement | null) => void;
   }
@@ -58,10 +55,8 @@
     dialogStore,
     nodeOnline,
     writeDisabledReason = null,
-    resyncing = false,
     clarificationTarget = { kind: "send" },
     isPhone = false,
-    onReconcileSession,
     focusGeneration,
     onPermissionCloseFocus,
   }: Props = $props();
@@ -87,24 +82,9 @@
     dialogs.filter((d) => {
       if (!isMCPElicitation(d)) return false;
       const op = dialogStore.getOperation(nodeId, sessionId, d.requestId);
-      return op?.kind !== "accepted" && op?.kind !== "recovered_uncertain";
+      return op?.kind !== "accepted";
     }),
   );
-
-  const recoveredDialogNotices = $derived.by<RecoveredDialogNoticeItem[]>(() => {
-    const items: RecoveredDialogNoticeItem[] = [];
-    for (const entry of dialogStore.getSessionOperations(nodeId, sessionId)) {
-      if (entry.operation.kind !== "recovered_uncertain") continue;
-      const dialog =
-        allSessionDialogs.find((d) => d.requestId === entry.requestId) ?? null;
-      items.push({
-        requestId: entry.requestId,
-        dialog,
-        operation: entry.operation,
-      });
-    }
-    return items;
-  });
 
   const readyQuestions = $derived(
     userInputDialogs.filter((d) =>
@@ -186,9 +166,7 @@
     return items;
   });
 
-  const noticeCount = $derived(
-    dialogNotices.length + recoveredDialogNotices.length,
-  );
+  const noticeCount = $derived(dialogNotices.length);
 
   function revealNoticesStart(): void {
     if (!noticesEl || !noticesEl.isConnected) return;
@@ -227,14 +205,11 @@
   {nodeId}
   {sessionId}
   notices={dialogNotices}
-  recoveredNotices={recoveredDialogNotices}
   {dialogStore}
   {composer}
   canWrite={nodeOnline}
-  {resyncing}
   {clarificationTarget}
   {isPhone}
-  {onReconcileSession}
 />
 
 {#if mcpDialogs.length > 0}

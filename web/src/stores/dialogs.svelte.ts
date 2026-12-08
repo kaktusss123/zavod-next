@@ -13,7 +13,6 @@ import {
   type SessionDialogUiState,
 } from "../lib/dialogDraftState.svelte.js";
 import {
-  buildRecoveredDialogMessage,
   isDialogOperationInFlightOrSettled,
   makeDialogKey,
   reconcileDialogWithServer,
@@ -29,9 +28,6 @@ import type {
   UserInputDraftValue,
   UserInputQuestion,
 } from "../lib/dialogs.js";
-import type { KeyValueStorage } from "../lib/firstSendRecoveryStorage.js";
-import { SessionCommandRecoveryLedger } from "../lib/sessionCommandRecoveryLedger.svelte.js";
-import type { SessionCommandRecoveryStatus } from "../lib/sessionCommandRecoveryStorage.js";
 import { sessionAddressKey } from "../lib/sessionList.js";
 import type {
   ClarificationResult,
@@ -66,28 +62,15 @@ function cloneRecord(
   }
 }
 
-function extractOperationCommandId(
-  op: DialogOperation | null | undefined,
-): string | null {
-  if (!op) return null;
-  if ("attempt" in op) return op.attempt.commandId;
-  if (op.kind === "recovered_uncertain") return op.commandId;
-  return null;
-}
-
 /**
  * Single in-memory owner of dialog editable drafts, active/unsettled dialog
  * operations, clarification drafts, and reconciliation with server state.
- * Resolved dialogs are evicted rather than retained forever. Only opaque
- * command recovery keys are persisted via the shared tab recovery ledger;
- * dialog answers and secrets are never written to browser storage.
+ * Resolved dialogs are evicted rather than retained forever.
  */
 export class DialogStore {
   operations = $state<Record<string, DialogOperation>>({});
-  readonly ledger: SessionCommandRecoveryLedger | null;
 
   private readonly drafts = new DialogDraftState();
-  private readonly ownsLedger: boolean;
   private readonly api: ZavodApi;
   private readonly generateId: () => string;
   private readonly sessionGenerations: Record<string, number> = Object.create(null);
@@ -97,20 +80,9 @@ export class DialogStore {
   constructor(
     api: ZavodApi,
     generateId: () => string = uuidv7,
-    options?: {
-      readonly ledger?: SessionCommandRecoveryLedger;
-      readonly storage?: KeyValueStorage | null;
-    },
   ) {
     this.api = api;
     this.generateId = generateId;
-    this.ownsLedger = !options?.ledger;
-    this.ledger =
-      options?.ledger ??
-      (options && "storage" in options
-        ? new SessionCommandRecoveryLedger(options.storage)
-        : null);
-    this.hydrateFromLedger();
   }
 
   get edits(): Record<string, DialogEditDraft> {
@@ -141,29 +113,11 @@ export class DialogStore {
     return this.operations[makeDialogKey(nodeId, sessionId, requestId)] ?? null;
   }
 
-  /**
-   * Lists addressed dialog operations currently tracked for `(nodeId, sessionId)`.
-   */
-  getSessionOperations(
-    nodeId: string,
-    sessionId: string,
-  ): readonly { readonly requestId: string; readonly operation: DialogOperation }[] {
-    const prefix = makeDialogKey(nodeId, sessionId, "");
-    const out: Array<{ readonly requestId: string; readonly operation: DialogOperation }> =
-      [];
-    for (const [key, operation] of Object.entries(this.operations)) {
-      if (key.startsWith(prefix)) {
-        out.push({ requestId: key.slice(prefix.length), operation });
-      }
-    }
-    return out;
-  }
-
   hasVisibleOperations(nodeId: string, sessionId: string): boolean {
     const prefix = makeDialogKey(nodeId, sessionId, "");
     for (const [key, op] of Object.entries(this.operations)) {
       if (!key.startsWith(prefix)) continue;
-      if (op.kind === "recovered_uncertain" || op.kind === "network_uncertain") {
+      if (op.kind === "network_uncertain") {
         return true;
       }
       if (
@@ -174,22 +128,6 @@ export class DialogStore {
       }
     }
     return false;
-  }
-
-  /**
-   * Removes temporary post-reload protection for an addressed dialog operation
-   * after reconciliation or explicit user dismissal with duplicate-risk notice.
-   */
-  dismissRecoveredOperation(
-    nodeId: string,
-    sessionId: string,
-    requestId: string,
-  ): void {
-    const key = makeDialogKey(nodeId, sessionId, requestId);
-    const op = this.operations[key];
-    if (!op || op.kind !== "recovered_uncertain") return;
-    this.ledger?.remove(op.commandId);
-    this.setOperation(key, null);
   }
 
   getClarification(
@@ -415,7 +353,7 @@ export class DialogStore {
         eventIndex?.[dialog.requestId],
         isFreshSnapshot,
       );
-      this.applyTransition(key, transition, { fromServer: true });
+      this.applyTransition(key, transition);
     }
 
     if (isFreshSnapshot) {
@@ -430,14 +368,7 @@ export class DialogStore {
         if (op) {
           this.applyTransition(
             key,
-            reconcileMissingDialog(
-              op,
-              true,
-              this.drafts.edits[key],
-            ),
-            {
-              fromServer: true,
-            },
+            reconcileMissingDialog(op, true, this.drafts.edits[key]),
           );
         }
       }
@@ -455,9 +386,6 @@ export class DialogStore {
 
   clearSessions(nodeId: string, removedIds: readonly string[]): void {
     if (removedIds.length === 0) return;
-    if (this.ownsLedger) {
-      this.ledger?.clearSessions(nodeId, removedIds);
-    }
     const prefixes: string[] = [];
     const sessionKeys: string[] = [];
 
@@ -495,85 +423,9 @@ export class DialogStore {
     this.operations = { ...this.operations, [key]: op };
   }
 
-  private hydrateFromLedger(): void {
-    if (!this.ledger) return;
-    const nextOps: Record<string, DialogOperation> = {};
-    for (const rec of this.ledger.getByKind("dialog_respond")) {
-      const key = makeDialogKey(rec.nodeId, rec.sessionId, rec.requestId);
-      nextOps[key] = {
-        kind: "recovered_uncertain",
-        commandId: rec.commandId,
-        nodeId: rec.nodeId,
-        sessionId: rec.sessionId,
-        requestId: rec.requestId,
-        ...(rec.deliveryAttemptId
-          ? { deliveryAttemptId: rec.deliveryAttemptId }
-          : {}),
-        persistedStatus: rec.status,
-        message: buildRecoveredDialogMessage(rec.status),
-      };
-    }
-    if (Object.keys(nextOps).length > 0) {
-      this.operations = nextOps;
-    }
-  }
-
-  private persistAttempt(
-    attempt: Pick<
-      FrozenDialogAttempt,
-      "nodeId" | "sessionId" | "requestId" | "commandId"
-    >,
-    status: SessionCommandRecoveryStatus,
-    deliveryAttemptId?: string,
-  ): void {
-    this.ledger?.upsert({
-      version: 1,
-      kind: "dialog_respond",
-      nodeId: attempt.nodeId,
-      sessionId: attempt.sessionId,
-      requestId: attempt.requestId,
-      commandId: attempt.commandId,
-      status,
-      ...(deliveryAttemptId ? { deliveryAttemptId } : {}),
-    });
-  }
-
-  private applyTransition(
-    key: string,
-    transition: DialogTransition,
-    opts?: { readonly fromServer?: boolean; readonly deliveryAttemptId?: string },
-  ): void {
-    const prevOp = this.operations[key];
-    const prevCommandId = extractOperationCommandId(prevOp);
-
+  private applyTransition(key: string, transition: DialogTransition): void {
     if (transition.operation !== undefined) {
       this.setOperation(key, transition.operation);
-      const nextOp = transition.operation;
-      if (
-        nextOp === null ||
-        nextOp.kind === "failed" ||
-        nextOp.kind === "closed"
-      ) {
-        if (prevCommandId) this.ledger?.remove(prevCommandId);
-      } else if (nextOp.kind === "owner_uncertain") {
-        if (opts?.fromServer) {
-          if (prevCommandId) this.ledger?.remove(prevCommandId);
-        } else if (prevOp && "attempt" in prevOp) {
-          this.persistAttempt(
-            prevOp.attempt,
-            "owner_uncertain",
-            opts?.deliveryAttemptId,
-          );
-        }
-      } else if (nextOp.kind === "accepted" || nextOp.kind === "dispatching") {
-        this.persistAttempt(
-          nextOp.attempt,
-          "awaiting_sync",
-          opts?.deliveryAttemptId,
-        );
-      } else if (nextOp.kind === "network_uncertain") {
-        this.persistAttempt(nextOp.attempt, "uncertain");
-      }
     }
     if (transition.clearEdit) {
       this.drafts.clearEdit(key);
@@ -592,8 +444,6 @@ export class DialogStore {
     const gen = this.sessionGenerations[sessionKey] ?? 0;
 
     this.drafts.clearDismissed(key);
-    // Persist minimal recovery address and key BEFORE sending the HTTP request.
-    this.persistAttempt(attempt, "pending");
     this.setOperation(key, { kind: "submitting", attempt, wasUncertain });
 
     const isStillActiveAttempt = (): boolean => {
@@ -614,10 +464,6 @@ export class DialogStore {
         ...exactValue,
       );
       if (!isStillActiveAttempt()) return res;
-      const deliveryAttemptId =
-        "deliveryAttemptId" in res && typeof res.deliveryAttemptId === "string"
-          ? res.deliveryAttemptId
-          : undefined;
       this.applyTransition(
         key,
         resolveHttpReceiptTransition(
@@ -626,7 +472,6 @@ export class DialogStore {
           this.lastKnownServerState[key],
           this.drafts.edits[key],
         ),
-        { deliveryAttemptId },
       );
       return res;
     } catch (err) {

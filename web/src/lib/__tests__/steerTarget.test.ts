@@ -5,7 +5,6 @@ import {
   resolveActiveRootTurnId,
   resolveClarificationTarget,
   resolveSteerAvailability,
-  supportsGuardedDelivery,
 } from "../steerTarget.js";
 
 const rootStream: Stream = {
@@ -42,15 +41,7 @@ function ev(
   };
 }
 
-describe("supportsGuardedDelivery and canonical root turnId resolution", () => {
-  it("checks supportsGuardedDelivery strictly from explicit NodeInfo flag", () => {
-    expect(supportsGuardedDelivery({ supportsGuardedDelivery: true })).toBe(true);
-    expect(supportsGuardedDelivery({ supportsGuardedDelivery: false })).toBe(false);
-    expect(supportsGuardedDelivery({})).toBe(false);
-    expect(supportsGuardedDelivery(null)).toBe(false);
-    expect(supportsGuardedDelivery(undefined)).toBe(false);
-  });
-
+describe("canonical root turnId resolution and steer availability", () => {
   it("ignores child subagent turns, late delivery receipts on ended turns, not_sent turns, and non-turn events", () => {
     const running = { id: "sess-1", status: "running" as const };
 
@@ -181,7 +172,6 @@ describe("supportsGuardedDelivery and canonical root turnId resolution", () => {
     expect(
       resolveSteerAvailability({
         session: running,
-        node: { supportsGuardedDelivery: true },
         capabilities: { supportsSteer: true },
         activeRootTurnId: confirmedTurnId,
       }),
@@ -190,16 +180,6 @@ describe("supportsGuardedDelivery and canonical root turnId resolution", () => {
     expect(
       resolveSteerAvailability({
         session: running,
-        node: { supportsGuardedDelivery: false },
-        capabilities: { supportsSteer: true },
-        activeRootTurnId: confirmedTurnId,
-      }),
-    ).toMatchObject({ ok: false, reasonCode: "node_unsupported" });
-
-    expect(
-      resolveSteerAvailability({
-        session: running,
-        node: { supportsGuardedDelivery: true },
         capabilities: { supportsSteer: false },
         activeRootTurnId: confirmedTurnId,
       }),
@@ -208,7 +188,6 @@ describe("supportsGuardedDelivery and canonical root turnId resolution", () => {
     expect(
       resolveSteerAvailability({
         session: running,
-        node: { supportsGuardedDelivery: true },
         capabilities: { supportsSteer: true },
         activeRootTurnId: resolveActiveRootTurnId(running, [rootStream], []),
       }),
@@ -218,7 +197,6 @@ describe("supportsGuardedDelivery and canonical root turnId resolution", () => {
     expect(
       resolveClarificationTarget({
         session: waiting,
-        node: { supportsGuardedDelivery: true },
         capabilities: { supportsSteer: true },
         activeRootTurnId: waitingTurnId,
       }),
@@ -227,19 +205,17 @@ describe("supportsGuardedDelivery and canonical root turnId resolution", () => {
     expect(
       resolveClarificationTarget({
         session: running,
-        node: { supportsGuardedDelivery: false },
-        capabilities: { supportsSteer: true },
+        capabilities: { supportsSteer: false },
         activeRootTurnId: confirmedTurnId,
       }),
     ).toMatchObject({
       kind: "queue_only",
-      reason: "Эта версия узла не поддерживает безопасное уточнение во время хода",
+      reason: "Этот исполнитель не поддерживает уточнение во время хода",
     });
 
     expect(
       resolveClarificationTarget({
         session: { id: "sess-1", status: "stopping" },
-        node: { supportsGuardedDelivery: true },
         capabilities: { supportsSteer: true },
         activeRootTurnId: null,
       }),
@@ -248,7 +224,6 @@ describe("supportsGuardedDelivery and canonical root turnId resolution", () => {
     expect(
       resolveClarificationTarget({
         session: { id: "sess-1", status: "idle" },
-        node: { supportsGuardedDelivery: true },
         capabilities: { supportsSteer: true },
         activeRootTurnId: null,
       }),

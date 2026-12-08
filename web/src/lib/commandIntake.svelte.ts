@@ -6,7 +6,6 @@ import {
   addressOfKey,
   describeIntakeRequest,
   describeIntakeUpload,
-  hasCommandIntake,
   idTail,
   isDirectInput,
   isFinalCloseStatus,
@@ -27,7 +26,7 @@ import {
 } from "./commandIntakeModel.js";
 import { uuidv7 } from "./uuidv7.js";
 
-export { IntakeRouteError, hasCommandIntake };
+export { IntakeRouteError };
 export type {
   FrozenCommand,
   IntakeAddress,
@@ -83,7 +82,6 @@ const addressOf = addressOfKey;
 
 export class CommandIntake {
   storageWarning = $state(false);
-  legacyWarning = $state(false);
 
   private transport: IntakeTransport | undefined;
   /** Single reactive registry owning every unresolved command, its in-flight waiter, reconcile guard, and local visibility. */
@@ -140,15 +138,10 @@ export class CommandIntake {
 
   routeFor(nodeId: string): NodeIntakeRoute {
     const node = this.getNode(nodeId);
-    if (!node || !this.isNodeCatalogConfirmed(nodeId)) {
+    if (!node || !this.isNodeCatalogConfirmed(nodeId) || !isNonEmptyString(node.nodeEpoch)) {
       return { kind: "unknown" };
     }
-    if (node.supportsCommandIntake === true) {
-      return isNonEmptyString(node.nodeEpoch)
-        ? { kind: "addressed", nodeEpoch: node.nodeEpoch }
-        : { kind: "unknown" };
-    }
-    return { kind: "legacy" };
+    return { kind: "addressed", nodeEpoch: node.nodeEpoch };
   }
 
   supported(nodeId: string): boolean {
@@ -179,7 +172,7 @@ export class CommandIntake {
     nodeId: string,
     request: IntakeRequest,
     commandId = uuidv7(),
-  ): Promise<IntakeReceipt | undefined> {
+  ): Promise<IntakeReceipt> {
     const descriptor = describeIntakeRequest(request, (sid) => this.sessionLabel(nodeId, sid));
     return this.send(
       nodeId,
@@ -197,7 +190,7 @@ export class CommandIntake {
   async revokeRecoveredInvite(
     inviteId: string,
     receiptAddress: IntakeAddress,
-  ): Promise<IntakeReceipt | undefined> {
+  ): Promise<IntakeReceipt> {
     const entry = this.entries.get(keyOf(receiptAddress));
     if (
       !isNonEmptyString(inviteId) ||
@@ -211,10 +204,6 @@ export class CommandIntake {
     const descriptor = describeIntakeRequest(request, (sid) => this.sessionLabel(receiptAddress.nodeId, sid));
     const command: FrozenCommand = { operation: request.operation, json: JSON.stringify(request) };
     const route = this.routeFor(receiptAddress.nodeId);
-    if (route.kind === "legacy") {
-      this.legacyWarning = true;
-      return undefined;
-    }
     const targetEpoch = route.kind === "addressed" ? route.nodeEpoch : receiptAddress.nodeEpoch;
     return this.sendFrozen(
       { nodeId: receiptAddress.nodeId, nodeEpoch: targetEpoch, commandId: uuidv7() },
@@ -223,14 +212,9 @@ export class CommandIntake {
     );
   }
 
-  async upload(nodeId: string, upload: IntakeUpload, commandId: string): Promise<IntakeReceipt | undefined> {
+  async upload(nodeId: string, upload: IntakeUpload, commandId: string): Promise<IntakeReceipt> {
     const descriptor = describeIntakeUpload(upload, this.sessionLabel(nodeId, upload.sessionId));
     return this.send(nodeId, commandId, { operation: "upload_attachment", upload }, descriptor);
-  }
-
-  async lookupKnown(nodeId: string, commandId: string): Promise<IntakeReceipt | undefined> {
-    const existing = this.findAddress(nodeId, commandId);
-    return existing ? this.lookup(existing) : undefined;
   }
 
   async lookup(address: IntakeAddress): Promise<IntakeReceipt | undefined> {
@@ -349,16 +333,12 @@ export class CommandIntake {
     commandId: string,
     command: FrozenCommand,
     descriptor: CommandDescriptor,
-  ): Promise<IntakeReceipt | undefined> {
+  ): Promise<IntakeReceipt> {
     const previous = this.findAddress(nodeId, commandId);
     if (previous) return this.sendFrozen(previous, command, descriptor);
     const route = this.routeFor(nodeId);
     if (route.kind === "unknown") {
       throw new IntakeRouteError("unknown_node", "Сведения о выбранной машине ещё не получены.");
-    }
-    if (route.kind === "legacy") {
-      this.legacyWarning = true;
-      return undefined;
     }
     return this.sendFrozen({ nodeId, nodeEpoch: route.nodeEpoch, commandId }, command, descriptor);
   }

@@ -54,8 +54,6 @@ function createMockApi(overrides: Partial<ZavodApi> = {}): ZavodApi {
   return {
     listNodes: unimplemented,
     listKnownProjects: unimplemented,
-    getCreationReceipt: unimplemented,
-    getInputReceipt: unimplemented,
     getSessionUpload: unimplemented,
     putSessionUpload: unimplemented,
     createSession: unimplemented,
@@ -74,7 +72,6 @@ function createMockApi(overrides: Partial<ZavodApi> = {}): ZavodApi {
     inspectWorkspace: unimplemented,
     getLocalDiff: unimplemented,
     readSessionFile: unimplemented,
-    uploadSessionFile: unimplemented,
     listPeers: unimplemented,
     createPeerInvite: unimplemented,
     connectPeer: unimplemented,
@@ -2046,17 +2043,7 @@ describe("ComposerStore.submitClarification unified delivery", () => {
     });
   });
 
-  it("preserves exactAnswerJson across volatile retry without writing answer text to storage", async () => {
-    const stored = new Map<string, string>();
-    const storage = {
-      getItem: (k: string) => stored.get(k) ?? null,
-      setItem: (k: string, v: string) => {
-        stored.set(k, v);
-      },
-      removeItem: (k: string) => {
-        stored.delete(k);
-      },
-    };
+  it("preserves exactAnswerJson across volatile retry", async () => {
     let calls = 0;
     const respondDialog = vi.fn(
       async (
@@ -2084,7 +2071,6 @@ describe("ComposerStore.submitClarification unified delivery", () => {
     const store = new DialogStore(
       createMockApi({ respondDialog }),
       () => "cmd-exact-1",
-      { storage },
     );
     const exactJson = '{"decision":{"limit":1.0}}';
     await store.submitDialogAnswer(
@@ -2104,11 +2090,6 @@ describe("ComposerStore.submitClarification unified delivery", () => {
       { decision: { limit: 1 } },
       exactJson,
     );
-    // Storage holds only recovery IDs, never the exact answer JSON.
-    for (const val of stored.values()) {
-      expect(val).not.toContain("1.0");
-      expect(val).not.toContain("limit");
-    }
 
     await store.retryDialogAnswer("node-1", "sess-1", "req-exact");
     expect(respondDialog).toHaveBeenNthCalledWith(

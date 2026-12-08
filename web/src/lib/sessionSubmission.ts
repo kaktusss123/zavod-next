@@ -1,4 +1,9 @@
-import type { AttachmentRef, Schemas } from "../gen/client.js";
+import type {
+  AttachmentRef,
+  QueuedMessage,
+  Schemas,
+  StreamEvent,
+} from "../gen/client.js";
 import {
   ApiError,
   type ApiErrorCode,
@@ -203,9 +208,8 @@ export function classifySubmissionResponse(
   if (!res.accepted || res.deliveryState === "not_sent") {
     return {
       kind: "not_sent",
-      message: res.addressed
-        ? "Запись сообщения исполнителю не состоялась. Проверьте ленту перед повторной отправкой."
-        : "Сообщение не принято. Проверьте состояние сессии и при необходимости исправьте текст.",
+      message:
+        "Запись сообщения исполнителю не состоялась. Проверьте ленту перед повторной отправкой.",
     };
   }
   if (res.deliveryState === "uncertain") {
@@ -313,4 +317,62 @@ export function normalizeSubmissionError(err: unknown): NormalizedSubmitError {
     code: "network_error",
     isUncertain: true,
   };
+}
+
+export interface HistoryCommandIndex {
+  readonly commandIds: ReadonlySet<string>;
+  readonly attemptIds: ReadonlySet<string>;
+}
+
+/**
+ * Indexes authoritative command and delivery attempt IDs for a single session
+ * in one pass over queue and stream events.
+ */
+export function indexSessionHistoryCommands(
+  sessionId: string,
+  queue: readonly QueuedMessage[],
+  events: readonly StreamEvent[],
+): HistoryCommandIndex {
+  const commandIds = new Set<string>();
+  const attemptIds = new Set<string>();
+
+  for (const item of queue) {
+    if (item.sessionId !== sessionId) continue;
+    if (item.intakeCommandId) {
+      commandIds.add(item.intakeCommandId);
+    }
+  }
+
+  for (const ev of events) {
+    if (ev.sessionId !== sessionId) continue;
+    const payload = ev.payload;
+    if (payload.kind === "message" && payload.role === "user") {
+      if (payload.commandId) {
+        commandIds.add(payload.commandId);
+      }
+      if (payload.deliveryAttemptId) {
+        attemptIds.add(payload.deliveryAttemptId);
+      }
+    } else if (payload.kind === "queue") {
+      if (payload.message?.intakeCommandId) {
+        commandIds.add(payload.message.intakeCommandId);
+      }
+    } else if (payload.kind === "turn") {
+      if (payload.deliveryAttemptId) {
+        attemptIds.add(payload.deliveryAttemptId);
+      }
+    }
+  }
+
+  return { commandIds, attemptIds };
+}
+
+export function isCommandConfirmedInHistory(
+  index: HistoryCommandIndex,
+  commandId: string,
+  deliveryAttemptId: string | null | undefined,
+): boolean {
+  if (index.commandIds.has(commandId)) return true;
+  if (deliveryAttemptId && index.attemptIds.has(deliveryAttemptId)) return true;
+  return false;
 }

@@ -1,7 +1,6 @@
 <script lang="ts">
   import { onDestroy, tick, untrack } from "svelte";
   import type { Capabilities, NodeInfo, Session } from "../../gen/client.js";
-  import { supportsFirstSendRecovery } from "../../lib/api.js";
   import {
     buildDraftFilePreviewTarget,
     buildSessionUploadPreviewTarget,
@@ -281,10 +280,6 @@
   );
 
   const sessionReady = $derived(mode === "session" && Boolean(nodeId && session));
-  const sessionNode = $derived(
-    mode === "session" && nodeId ? nodes.find((n) => n.nodeId === nodeId) : undefined,
-  );
-  const sessionNodeSupportsDedup = $derived(supportsFirstSendRecovery(sessionNode));
   const sessionWriteDisabledReason = $derived<string | null>(
     mode === "session"
       ? sessionReady
@@ -310,19 +305,6 @@
       ? composer.getDraft(nodeId, activeSessionId)
       : defaultSessionDraft(),
   );
-  const recoveredInputs = $derived(
-    mode === "session" && nodeId && activeSessionId
-      ? composer.getRecoveredInputs(nodeId, activeSessionId)
-      : [],
-  );
-  const hasBlockingRecoveredInputs = $derived(
-    mode === "session" && nodeId && activeSessionId
-      ? composer.hasBlockingRecoveredInputs(nodeId, activeSessionId)
-      : false,
-  );
-  const recoveryStorageWarning = $derived(
-    composer.ledger?.activeWarning ?? null,
-  );
   const acceptedAttachments = $derived(
     mode === "session" ? getAcceptedAttachments(sessionDraft.uploads) : [],
   );
@@ -340,7 +322,6 @@
   const steerAvailability = $derived(
     resolveSteerAvailability({
       session: mode === "session" ? session : null,
-      node: sessionNode,
       capabilities,
       restarting: sessionStore.restarting,
       activeRootTurnId: sessionStore.activeRootTurnId,
@@ -391,9 +372,7 @@
           rawWriteDisabledReason: writeDisabledReason,
           isBusySession,
           hasInput: hasSessionInput,
-          nodeSupportsDedup: sessionNodeSupportsDedup,
           hasWorkspaceHandler: Boolean(onOpenWorkspace),
-          hasBlockingRecoveredInputs,
         }),
   );
 
@@ -760,9 +739,7 @@
       return;
     }
     if (!nodeId || !session) return;
-    void composer.uploadFiles(nodeId, session.id, files, {
-      supportsDedup: sessionNodeSupportsDedup,
-    });
+    void composer.uploadFiles(nodeId, session.id, files);
   }
 
   function handlePaste(event: ClipboardEvent): void {
@@ -841,12 +818,7 @@
         {validationError}
         {isPhone}
         onClearValidationError={() => (validationError = null)}
-        onReconcile={() => {
-          validationError = null;
-          void firstSend.reconcile().then(handleFirstSendResult);
-        }}
         onContinue={() => void actionRunner.runDraftContinue(getActionContext())}
-        onReplayLostInput={() => void actionRunner.runDraftReplayLostInput(getActionContext())}
         onOpenSession={(nId, sId) => onOpenSession?.(nId, sId)}
         onPreviewFile={(item: FirstSendFile, idx: number, triggerEl: HTMLElement | null) => {
           previewTriggerEl = triggerEl;
@@ -859,8 +831,6 @@
         {commandNotice}
         {sessionDraft}
         {pending}
-        {recoveredInputs}
-        storageWarning={recoveryStorageWarning}
         {draftDiffersFromPending}
         {canWriteSession}
         {sessionWriteDisabledReason}
@@ -886,20 +856,7 @@
         onDismissRestartError={() => sessionStore.dismissRestartError()}
         onReconcileRestart={() => sessionStore.reconcileRestart()}
         onReconcileSession={() =>
-          void composer.reconcilePendingSubmission(nodeId, activeSessionId, {
-            node: sessionNode,
-            onRequestResync: () =>
-              sessionStore.resubscribeAddress(nodeId, activeSessionId, true),
-          })}
-        onReconcileRecovered={(commandId) =>
-          void composer.reconcileRecoveredInput(nodeId, activeSessionId, commandId, {
-            node: sessionNode,
-            onRequestResync: () =>
-              sessionStore.resubscribeAddress(nodeId, activeSessionId, true),
-          })}
-        onDismissRecovered={(commandId) =>
-          composer.dismissRecoveredInput(nodeId, activeSessionId, commandId)}
-        onDismissStorageWarning={() => composer.ledger?.dismissWarnings()}
+          sessionStore.resubscribeAddress(nodeId, activeSessionId, true)}
         onRestartProcess={() => void sessionStore.restart()}
         onStop={() => void actionRunner.stop(getActionContext())}
         onQueueOnce={() => void actionRunner.execute("queue", getActionContext())}
@@ -939,18 +896,17 @@
       <SessionAttachmentsList
         uploads={sessionDraft.uploads}
         canWrite={canWriteSession}
-        nodeSupportsDedup={sessionNodeSupportsDedup}
         {isPhone}
         onPreview={(item: SessionUploadItem, triggerEl: HTMLElement | null) => {
           previewTriggerEl = triggerEl;
           previewTarget = buildSessionUploadPreviewTarget(item);
         }}
         onReconcile={(localId) =>
-          void composer.reconcileUpload(nodeId, activeSessionId, localId, sessionNodeSupportsDedup)}
+          void composer.reconcileUpload(nodeId, activeSessionId, localId)}
         onRetry={(localId) =>
-          void composer.retryUpload(nodeId, activeSessionId, localId, sessionNodeSupportsDedup)}
+          void composer.retryUpload(nodeId, activeSessionId, localId)}
         onReuploadAsNew={(localId) =>
-          void composer.reuploadAsNew(nodeId, activeSessionId, localId, sessionNodeSupportsDedup)}
+          void composer.reuploadAsNew(nodeId, activeSessionId, localId)}
         onRemove={(localId) => composer.removeUpload(nodeId, activeSessionId, localId)}
       />
     {/if}
@@ -1166,9 +1122,7 @@
       class="sr-only"
     >
       {mode === "draft"
-        ? firstSend.reconciling
-          ? "Сверка состояния отправки…"
-          : "Создание сессии и отправка сообщения…"
+        ? "Создание сессии и отправка сообщения…"
         : "Отправка сообщения…"}
     </span>
   {/if}

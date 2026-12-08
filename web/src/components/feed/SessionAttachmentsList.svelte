@@ -12,7 +12,6 @@
   interface Props {
     uploads: readonly SessionUploadItem[];
     canWrite: boolean;
-    nodeSupportsDedup: boolean;
     isPhone?: boolean;
     onPreview: (item: SessionUploadItem, triggerEl: HTMLElement | null) => void;
     onReconcile: (localId: string) => void;
@@ -24,7 +23,6 @@
   let {
     uploads,
     canWrite,
-    nodeSupportsDedup,
     isPhone = false,
     onPreview,
     onReconcile,
@@ -38,11 +36,10 @@
   <div data-testid="session-attachments-list" class="space-y-1.5">
     {#each uploads as item (item.localId)}
       {@const hasProblem = isSessionUploadProblem(item.status)}
-      {@const canDedup = item.supportsDedup && nodeSupportsDedup}
       {@const inFlight = item.status === "uploading" || item.reconciling}
       {@const sizeText = item.sizeBytes > 0 ? formatFileSize(item.sizeBytes) : ""}
-      {@const statusText = sessionUploadStatusLabel(item, nodeSupportsDedup)}
-      {@const effectiveError = resolveSessionUploadError(item, nodeSupportsDedup)}
+      {@const statusText = sessionUploadStatusLabel(item)}
+      {@const effectiveError = resolveSessionUploadError(item)}
       <div
         data-testid="session-attachment-row"
         data-upload-status={item.status}
@@ -132,7 +129,7 @@
           {/if}
 
           <div class="flex shrink-0 flex-wrap items-center gap-1">
-            {#if item.status === "uncertain" && canDedup}
+            {#if item.status === "uncertain"}
               <Button
                 variant="secondary"
                 size="xs"
@@ -163,7 +160,7 @@
               >
                 Повторить
               </Button>
-            {:else if (item.status === "legacy_uncertain" || item.status === "integrity_conflict" || (item.status === "uncertain" && !canDedup)) && item.file}
+            {:else if item.status === "integrity_conflict" && item.file}
               <Button
                 variant="secondary"
                 size="xs"
@@ -175,7 +172,7 @@
               </Button>
             {/if}
 
-            {#if item.status === "uncertain" || item.status === "legacy_uncertain" || item.status === "integrity_conflict"}
+            {#if item.status === "uncertain" || item.status === "integrity_conflict"}
               <Button
                 variant="ghost"
                 size="xs"

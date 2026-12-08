@@ -96,7 +96,7 @@
   }
 
   const hasContent = $derived(
-    intake.storageWarning || intake.legacyWarning || intake.notices.length > 0,
+    intake.storageWarning || intake.notices.length > 0,
   );
 </script>
 
@@ -124,22 +124,6 @@
 
     {#if expanded}
       <div id={panelId} class="intake-panel">
-        {#if intake.legacyWarning}
-          <div class="entry">
-            <span>Для старого маршрута сверка после закрытия вкладки недоступна.</span>
-            <div class="actions">
-              <Button
-                size="sm"
-                variant="secondary"
-                class={actionButtonClass}
-                onclick={() => { intake.legacyWarning = false; }}
-              >
-                Закрыть
-              </Button>
-            </div>
-          </div>
-        {/if}
-
         {#if intake.notices.length > 0}
           <ul class="entry-list">
             {#each intake.notices as notice (JSON.stringify(notice.address))}

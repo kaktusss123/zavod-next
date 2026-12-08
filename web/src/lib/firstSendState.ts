@@ -5,7 +5,6 @@ import type {
   Schemas,
 } from "../gen/client.js";
 import type { ApiErrorCode } from "./api.js";
-import type { FirstSendKeyConflict } from "./firstSendRecoveryStorage.js";
 import {
   canCarryOverPermissionMode,
   hasPermissionModeMetadataConflict,
@@ -13,7 +12,7 @@ import {
   type PermissionModeKind,
 } from "./permissionModes.js";
 
-export type { FirstSendKeyConflict };
+export type FirstSendKeyConflict = "opaque" | "confirmed";
 
 export interface TextSelection {
   readonly start: number;
@@ -23,9 +22,8 @@ export interface TextSelection {
 export type ConflictReason = "session_busy" | "idempotency_key_conflict";
 
 export interface FirstSendIssue {
-  readonly code: ApiErrorCode | "validation" | "storage" | "policy";
+  readonly code: ApiErrorCode | "validation" | "policy";
   readonly message: string;
-  readonly notFoundOnReconcile?: boolean;
   readonly conflictReason?: ConflictReason;
 }
 
@@ -36,9 +34,7 @@ export type FirstSendFileStatus =
   | "accepted"
   | "failed"
   | "uncertain"
-  | "legacy_uncertain"
   | "integrity_conflict"
-  | "missing_after_reload"
   | "removed";
 
 export interface FirstSendFile {
@@ -47,12 +43,6 @@ export interface FirstSendFile {
   readonly ref: AttachmentRef | null;
   readonly status: FirstSendFileStatus;
   readonly issue: FirstSendIssue | null;
-  /**
-   * True when `file` was re-selected by the user after reload for an uncertain
-   * upload. GET metadata cannot prove the re-selected bytes match the node copy;
-   * only PUT under the same attachmentId proves parity or surfaces a conflict.
-   */
-  readonly reattached?: boolean;
 }
 
 export interface FirstSendDraft {
@@ -92,10 +82,8 @@ export type FirstSendInputState =
 
 export interface FirstSendAttempt {
   readonly nodeId: string;
-  readonly supportsRecovery: boolean;
   readonly createCommandId: string;
-  readonly createRequest: Readonly<Schemas["CreateSessionRequest"]> | null;
-  readonly fromStorage: boolean;
+  readonly createRequest: Readonly<Schemas["CreateSessionRequest"]>;
   readonly sessionId: string | null;
   readonly createUncertain: boolean;
   readonly createConflict: FirstSendKeyConflict | null;
@@ -107,7 +95,6 @@ export interface CompletedSessionNotice {
   readonly nodeId: string;
   readonly sessionId: string;
   readonly deliveryState: Schemas["DeliveryState"] | null;
-  readonly preservedLocalDraft?: boolean;
 }
 
 export type FirstSendActionResult =
@@ -127,7 +114,6 @@ export type FirstSendActionResult =
       readonly kind: "needs_action";
       readonly reason: string;
       readonly sessionId: string | null;
-      readonly storageBlocked?: boolean;
     }
   | { readonly kind: "busy" }
   | { readonly kind: "aborted" }
@@ -138,7 +124,6 @@ export type FirstSendErrorContext =
   | "upload"
   | "upload_reconcile"
   | "input"
-  | "reconcile"
   | "known_projects";
 
 export interface ClassifiedFirstSendError {
@@ -151,11 +136,7 @@ export interface ClassifiedFirstSendError {
 }
 
 export function requiresExplicitRemoval(item: FirstSendFile): boolean {
-  return (
-    item.status === "integrity_conflict" ||
-    item.status === "legacy_uncertain" ||
-    item.status === "uncertain"
-  );
+  return item.status === "integrity_conflict" || item.status === "uncertain";
 }
 
 export function hasUnverifiedActiveFiles(

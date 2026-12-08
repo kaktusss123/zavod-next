@@ -111,27 +111,18 @@ describe("Sol F3 — WorkspaceTab detaches exact snapshot bindingId", () => {
     }
   });
 
-  it("refuses detach without bindingId on new nodes and preserves legacy route on old nodes", async () => {
-    const newNode: NodeInfo = {
-      nodeId: "node-new",
+  it("refuses detach without bindingId and never calls legacy DELETE route", async () => {
+    const node: NodeInfo = {
+      nodeId: "node-1",
       nodeEpoch: "epoch-1",
       supportsCommandIntake: true,
       role: "node",
       state: "online",
-      name: "New",
-      capabilities: [],
-    };
-    const oldNode: NodeInfo = {
-      nodeId: "node-old",
-      nodeEpoch: "epoch-1",
-      supportsCommandIntake: false,
-      role: "node",
-      state: "online",
-      name: "Old",
+      name: "Node 1",
       capabilities: [],
     };
 
-    const intake = new CommandIntake((id) => (id === "node-new" ? newNode : oldNode));
+    const intake = new CommandIntake((id) => (id === "node-1" ? node : undefined));
     const deleteSpy = vi.fn(async () => ({
       data: { projectName: "repo-a", sandboxRestartRequired: false },
       response: new Response(null, { status: 200 }),
@@ -139,13 +130,9 @@ describe("Sol F3 — WorkspaceTab detaches exact snapshot bindingId", () => {
     const client = { DELETE: deleteSpy } as unknown as Parameters<typeof createZavodApi>[0];
     const api = createZavodApi(client, "", vi.fn(), intake);
 
-    await expect(api.detachProject("node-new", "sess-1", "repo-a", undefined)).rejects.toMatchObject({
+    await expect(api.detachProject("node-1", "sess-1", "repo-a", undefined)).rejects.toMatchObject({
       status: 409,
     });
     expect(deleteSpy).not.toHaveBeenCalled();
-
-    const legacyResult = await api.detachProject("node-old", "sess-1", "repo-a", undefined);
-    expect(legacyResult).toEqual({ projectName: "repo-a", sandboxRestartRequired: false });
-    expect(deleteSpy).toHaveBeenCalledTimes(1);
   });
 });

@@ -2,21 +2,22 @@ import { flushSync } from "svelte";
 import { vi } from "vitest";
 import type { Session, Stream, StreamEvent } from "../../gen/client.js";
 import type { ZavodApi } from "../../lib/api.js";
-import type { KeyValueStorage } from "../../lib/firstSendRecoveryStorage.js";
 import { sessionAddressKey } from "../../lib/sessionList.js";
 import { createAppStores, type AppStores } from "../../stores/app.svelte.js";
+import type { PreferencesStorage } from "../../stores/preferences.svelte.js";
 
-export function createMemoryStorage(): KeyValueStorage & {
+export function createMemoryStorage(): PreferencesStorage & {
   data: Map<string, string>;
+  removeItem(key: string): void;
 } {
   const data = new Map<string, string>();
   return {
     data,
-    getItem: (key) => data.get(key) ?? null,
-    setItem: (key, value) => {
+    getItem: (key: string) => data.get(key) ?? null,
+    setItem: (key: string, value: string) => {
       data.set(key, value);
     },
-    removeItem: (key) => {
+    removeItem: (key: string) => {
       data.delete(key);
     },
   };
@@ -65,8 +66,6 @@ export function createMockApi(overrides: Partial<ZavodApi> = {}): ZavodApi {
       ],
     }),
     listKnownProjects: unimplemented,
-    getCreationReceipt: unimplemented,
-    getInputReceipt: unimplemented,
     getSessionUpload: unimplemented,
     putSessionUpload: unimplemented,
     createSession: unimplemented,
@@ -96,7 +95,6 @@ export function createMockApi(overrides: Partial<ZavodApi> = {}): ZavodApi {
     }),
     getLocalDiff: unimplemented,
     readSessionFile: unimplemented,
-    uploadSessionFile: unimplemented,
     listPeers: unimplemented,
     createPeerInvite: unimplemented,
     connectPeer: unimplemented,
@@ -139,14 +137,10 @@ export function makeRootStream(overrides: Partial<Stream> = {}): Stream {
 
 export function createTestStores(
   apiOverrides: Partial<ZavodApi> = {},
-  firstSendStorage: KeyValueStorage | null = createMemoryStorage(),
-  queuePromoteStorage: KeyValueStorage | null = createMemoryStorage(),
 ): AppStores {
   const api = createMockApi(apiOverrides);
   const stores = createAppStores({
     api,
-    firstSendStorage,
-    queuePromoteStorage,
     preferencesStorage: createMemoryStorage(),
   });
   stores.ws.status = "connected";

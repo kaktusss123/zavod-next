@@ -81,7 +81,6 @@ export function createIntakeApiAdapter(
         commandId: receipt.commandId,
         mode,
         accepted: true,
-        addressed: true,
         replayed: receipt.replayed,
         deliveryAttemptId: receipt.deliveryAttemptId,
         deliveryState: receipt.deliveryState,

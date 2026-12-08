@@ -1,12 +1,9 @@
 <script lang="ts">
   import { onDestroy } from "svelte";
-  import type { QueueMutationRisk } from "../../lib/queueMutationRecovery.svelte.js";
   import {
     describeEditConflict,
-    OLD_NODE_QUEUE_LIMITATION,
     type ProcessRestartAvailability,
   } from "../../lib/queuePresentation.js";
-  import type { QueueMutationTarget } from "../../lib/sessionCommandRecoveryStorage.js";
   import type {
     PendingQueuePromote,
     QueueDeleteEntry,
@@ -15,15 +12,12 @@
   import Button from "../ui/Button.svelte";
   import Icon from "../ui/Icon.svelte";
   import Tooltip from "../ui/Tooltip.svelte";
-  import QueueMutationRecoveryNotice from "./QueueMutationRecoveryNotice.svelte";
 
   interface Props {
     orphanedEdits: readonly QueueEditEntry[];
-    orphanedMutationRisks?: readonly QueueMutationRisk[];
     promotes: readonly PendingQueuePromote[];
     deleting: Record<string, QueueDeleteEntry>;
     activeRootTurnId: string | null;
-    showOldNodeLimitation: boolean;
     canWrite: boolean;
     writeDisabledReason: string | null;
     resyncing: boolean;
@@ -33,21 +27,17 @@
     isPhone?: boolean;
     onReconcileSession: () => void;
     onDismissEdit: (msgId: string) => void;
-    onReconcilePromote: (commandId: string) => void;
     onReplayPromote: (commandId: string) => void;
     onDismissPromote: (commandId: string) => void;
     onDismissDeleteError: (msgId: string) => void;
-    onDismissMutationRisk?: (target: QueueMutationTarget) => void;
     onRestartProcess?: () => void;
   }
 
   let {
     orphanedEdits,
-    orphanedMutationRisks = [],
     promotes,
     deleting,
     activeRootTurnId,
-    showOldNodeLimitation,
     canWrite,
     writeDisabledReason,
     resyncing,
@@ -57,11 +47,9 @@
     isPhone = false,
     onReconcileSession,
     onDismissEdit,
-    onReconcilePromote,
     onReplayPromote,
     onDismissPromote,
     onDismissDeleteError,
-    onDismissMutationRisk,
     onRestartProcess,
   }: Props = $props();
 
@@ -70,7 +58,7 @@
   let copyTimer: ReturnType<typeof setTimeout> | null = null;
 
   const deleteAlerts = $derived(
-    Object.values(deleting).filter((d) => d.phase === "error"),
+    Object.values(deleting).filter((d) => d.phase === "error" || d.phase === "uncertain"),
   );
   const touchActionClass = $derived(
     isPhone ? "min-h-[44px] min-w-[44px] px-3" : "",
@@ -111,33 +99,6 @@
 </script>
 
 <div class="space-y-2 py-1.5" data-testid="feed-queue-notices">
-  {#if showOldNodeLimitation}
-    <div
-      role="status"
-      data-testid="queue-old-node-notice"
-      class="flex items-start gap-2 rounded-xl border border-border-default bg-bg-surface px-3 py-2 text-xs text-text-secondary"
-    >
-      <Icon name="circle-alert" size={14} class="mt-0.5 shrink-0 text-text-secondary" />
-      <span class="min-w-0 break-words [overflow-wrap:anywhere]">
-        {OLD_NODE_QUEUE_LIMITATION}
-      </span>
-    </div>
-  {/if}
-
-  {#each orphanedMutationRisks as risk (`${risk.msgId}:${risk.kind}:${risk.msgVersion}`)}
-    <QueueMutationRecoveryNotice
-      {risk}
-      hasInMemoryDraft={risk.kind === "queue_edit" &&
-        orphanedEdits.some(
-          (edit) => edit.msgId === risk.msgId && edit.baseVersion === risk.msgVersion,
-        )}
-      {resyncing}
-      {isPhone}
-      onReconcile={onReconcileSession}
-      onDismiss={onDismissMutationRisk}
-    />
-  {/each}
-
   {#each deleteAlerts as del (del.msgId)}
     <div
       role="alert"
@@ -182,14 +143,6 @@
   {#each orphanedEdits as edit (edit.msgId)}
     {@const info = describeEditConflict(edit, null)}
     {@const isUncertain = edit.phase === "uncertain"}
-    {@const hasMatchingRisk =
-      isUncertain &&
-      orphanedMutationRisks.some(
-        (risk) =>
-          risk.kind === "queue_edit" &&
-          risk.msgId === edit.msgId &&
-          risk.msgVersion === edit.baseVersion,
-      )}
     <div
       role="alert"
       data-testid="queue-orphaned-edit"
@@ -199,14 +152,12 @@
         ? 'border-status-uncertain/40 bg-status-uncertain-soft text-status-uncertain'
         : 'border-status-warning/35 bg-status-warning-soft text-status-warning'}"
     >
-      {#if !hasMatchingRisk}
-        <div class="flex items-start gap-2">
-          <Icon name="triangle-alert" size={14} class="mt-0.5 shrink-0" />
-          <p class="min-w-0 flex-1 break-words [overflow-wrap:anywhere]">
-            {info?.message ?? "Запись исчезла из очереди. Ваш текст сохранён для копирования."}
-          </p>
-        </div>
-      {/if}
+      <div class="flex items-start gap-2">
+        <Icon name="triangle-alert" size={14} class="mt-0.5 shrink-0" />
+        <p class="min-w-0 flex-1 break-words [overflow-wrap:anywhere]">
+          {info?.message ?? "Запись исчезла из очереди. Ваш текст сохранён для копирования."}
+        </p>
+      </div>
 
       <div
         data-testid="queue-orphaned-unsaved"
@@ -236,7 +187,7 @@
               : "Скопировать"}
         </Button>
 
-        {#if isUncertain && !hasMatchingRisk}
+        {#if isUncertain}
           <Button
             variant="warning"
             size="xs"
@@ -271,7 +222,6 @@
       data-testid="queue-promote-notice"
       data-command-id={p.commandId}
       data-promote-status={p.status}
-      data-from-storage={p.fromStorage ? "true" : "false"}
       class="space-y-2 rounded-xl border px-3 py-2.5 text-xs {p.status === 'uncertain' ||
       p.status === 'owner_uncertain'
         ? 'border-status-uncertain/40 bg-status-uncertain-soft text-status-uncertain'
@@ -327,13 +277,13 @@
             size="xs"
             data-testid="queue-promote-reconcile"
             class={touchActionClass}
-            disabled={p.reconciling || resyncing}
-            onclick={() => onReconcilePromote(p.commandId)}
+            disabled={resyncing}
+            onclick={onReconcileSession}
           >
             <Icon
               name="refresh-cw"
               size={12}
-              class={p.reconciling || resyncing ? "motion-safe:animate-spin" : ""}
+              class={resyncing ? "motion-safe:animate-spin" : ""}
             />
             Сверить
           </Button>
@@ -341,7 +291,7 @@
 
         {#if p.status === "uncertain"}
           <Tooltip
-            disabled={canWrite && !p.reconciling && !wrongTurn}
+            disabled={canWrite && !wrongTurn}
             text={wrongTurn
               ? activeRootTurnId === null
                 ? "Активный ход уже завершился — повтор тем же ключом невозможен"
@@ -354,7 +304,7 @@
               size="xs"
               data-testid="queue-promote-replay"
               class={touchActionClass}
-              disabled={!canWrite || p.reconciling || wrongTurn}
+              disabled={!canWrite || wrongTurn}
               onclick={() => onReplayPromote(p.commandId)}
             >
               <Icon name="rotate-ccw" size={12} />
@@ -402,7 +352,6 @@
             size="xs"
             data-testid="queue-promote-dismiss"
             class={touchActionClass}
-            disabled={p.reconciling}
             onclick={() => onDismissPromote(p.commandId)}
           >
             Скрыть

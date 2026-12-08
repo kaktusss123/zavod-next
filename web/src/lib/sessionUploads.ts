@@ -4,14 +4,13 @@ import { isNonEmptyString } from "./firstSendApi.js";
 import {
   classifyFirstSendError,
   resolveUploadFailureStatus,
-} from "./firstSendRecovery.js";
+} from "./firstSendTransitions.js";
 
 export type SessionUploadStatus =
   | "uploading"
   | "accepted"
   | "failed"
   | "uncertain"
-  | "legacy_uncertain"
   | "integrity_conflict";
 
 export interface SessionUploadItem {
@@ -20,7 +19,6 @@ export interface SessionUploadItem {
   readonly name: string;
   readonly sizeBytes: number;
   readonly mimeType: string;
-  readonly supportsDedup: boolean;
   readonly status: SessionUploadStatus;
   readonly ref: AttachmentRef | null;
   readonly error: string | null;
@@ -30,7 +28,6 @@ export interface SessionUploadItem {
 export function createUploadingItem(
   localId: string,
   file: File,
-  supportsDedup: boolean,
 ): SessionUploadItem {
   return {
     localId,
@@ -38,7 +35,6 @@ export function createUploadingItem(
     name: file.name || "Вложение",
     sizeBytes: file.size,
     mimeType: file.type || "application/octet-stream",
-    supportsDedup,
     status: "uploading",
     ref: null,
     error: null,
@@ -54,22 +50,15 @@ export function hasIncompleteSessionUploads(
 
 export function getIncompleteUploadsBlocker(
   uploads: readonly SessionUploadItem[],
-  nodeSupportsDedup = true,
 ): string | null {
   if (uploads.some((u) => u.status === "uploading" || u.reconciling)) {
     return "Дождитесь завершения загрузки вложений";
   }
   const unconfirmed = uploads.filter(
-    (u) =>
-      u.status === "uncertain" ||
-      u.status === "legacy_uncertain" ||
-      u.status === "integrity_conflict",
+    (u) => u.status === "uncertain" || u.status === "integrity_conflict",
   );
   if (unconfirmed.length > 0) {
-    const canReconcileAny = unconfirmed.some(
-      (u) => u.status === "uncertain" && u.supportsDedup && nodeSupportsDedup,
-    );
-    return canReconcileAny
+    return unconfirmed.some((u) => u.status === "uncertain")
       ? "Сверьте или уберите неподтверждённые вложения"
       : "Уберите или загрузите заново неподтверждённые вложения";
   }
@@ -86,15 +75,11 @@ export function isSessionUploadProblem(status: SessionUploadStatus): boolean {
   return (
     status === "failed" ||
     status === "uncertain" ||
-    status === "legacy_uncertain" ||
     status === "integrity_conflict"
   );
 }
 
-export function sessionUploadStatusLabel(
-  item: SessionUploadItem,
-  nodeSupportsDedup = true,
-): string {
+export function sessionUploadStatusLabel(item: SessionUploadItem): string {
   if (item.reconciling) return "Сверка…";
   switch (item.status) {
     case "uploading":
@@ -104,28 +89,16 @@ export function sessionUploadStatusLabel(
     case "failed":
       return "Ошибка загрузки";
     case "uncertain":
-      return item.supportsDedup && !nodeSupportsDedup
-        ? "Статус неизвестен, сверка сейчас недоступна"
-        : "Статус загрузки неизвестен";
-    case "legacy_uncertain":
-      return "Статус неизвестен, машина без сверки";
+      return "Статус загрузки неизвестен";
     case "integrity_conflict":
       return "Ошибка проверки файла";
   }
 }
 
 const UNCERTAIN_COPY_WARNING = "Копия файла могла остаться в сессии.";
-const LEGACY_UPLOAD_UNCERTAIN_ERROR =
-  "Ответ на загрузку не получен, а эта машина не проверяет статус файла. Уберите вложение или загрузите файл заново.";
 
-export function resolveSessionUploadError(
-  item: SessionUploadItem,
-  nodeSupportsDedup = true,
-): string | null {
-  if (item.status === "uncertain" && item.supportsDedup && !nodeSupportsDedup) {
-    return `Эта машина сейчас не поддерживает сверку. Повтор тем же ключом недоступен. ${UNCERTAIN_COPY_WARNING} Дождитесь возврата поддержки, загрузите файл заново или уберите вложение.`;
-  }
-  if (item.status === "uncertain" || item.status === "legacy_uncertain") {
+export function resolveSessionUploadError(item: SessionUploadItem): string | null {
+  if (item.status === "uncertain") {
     return item.error
       ? `${item.error} ${UNCERTAIN_COPY_WARNING}`
       : `Статус загрузки неизвестен. ${UNCERTAIN_COPY_WARNING}`;
@@ -156,9 +129,8 @@ export type SessionUploadOutcome =
     };
 
 /**
- * Executes a single session attachment upload using idempotent PUT on nodes
- * that support recovery/deduplication, or POST on legacy nodes. Never retries
- * automatically on lost responses.
+ * Executes a single session attachment upload via idempotent PUT (CommandIntake).
+ * Never retries automatically on lost responses.
  */
 export async function executeSessionFileUpload(
   api: ZavodApi,
@@ -166,30 +138,21 @@ export async function executeSessionFileUpload(
   sessionId: string,
   attachmentId: string,
   file: File,
-  usePut: boolean,
   prevStatus: SessionUploadStatus,
 ): Promise<SessionUploadOutcome> {
   try {
-    const ref = usePut
-      ? await api.putSessionUpload(nodeId, sessionId, attachmentId, file)
-      : await api.uploadSessionFile(nodeId, sessionId, file);
-    if (!isNonEmptyString(ref?.id) || (usePut && ref.id !== attachmentId)) {
+    const ref = await api.putSessionUpload(nodeId, sessionId, attachmentId, file);
+    if (!isNonEmptyString(ref?.id) || ref.id !== attachmentId) {
       throw new ApiError(200, "invalid_response", "Mismatched attachmentId");
     }
     return { ok: true, ref };
   } catch (err) {
-    const classified = classifyFirstSendError(err, "upload", usePut);
-    const resolved = resolveUploadFailureStatus(prevStatus, classified, usePut);
+    const classified = classifyFirstSendError(err, "upload");
+    const resolved = resolveUploadFailureStatus(prevStatus, classified);
     const status: Exclude<SessionUploadStatus, "uploading" | "accepted"> =
-      resolved === "integrity_conflict" ||
-      resolved === "uncertain" ||
-      resolved === "legacy_uncertain"
+      resolved === "integrity_conflict" || resolved === "uncertain"
         ? resolved
         : "failed";
-    const baseMessage =
-      status === "legacy_uncertain"
-        ? LEGACY_UPLOAD_UNCERTAIN_ERROR
-        : classified.issue.message;
     const detail =
       err instanceof ApiError &&
       err.code === "payload_too_large" &&
@@ -199,7 +162,7 @@ export async function executeSessionFileUpload(
     return {
       ok: false,
       status,
-      error: `${baseMessage}${detail}`,
+      error: `${classified.issue.message}${detail}`,
     };
   }
 }
@@ -210,8 +173,8 @@ export type SessionUploadReconcileOutcome =
   | { readonly kind: "uncertain"; readonly error: string };
 
 /**
- * Queries GET /uploads/{attachmentId} on a recovery-capable node to verify
- * whether an uncertain upload was accepted without re-sending bytes.
+ * Queries GET /uploads/{attachmentId} to verify whether an uncertain upload
+ * was accepted without re-sending bytes.
  */
 export async function executeSessionUploadReconcile(
   api: ZavodApi,
@@ -226,7 +189,7 @@ export async function executeSessionUploadReconcile(
     }
     return { kind: "accepted", ref };
   } catch (err) {
-    const classified = classifyFirstSendError(err, "upload_reconcile", true);
+    const classified = classifyFirstSendError(err, "upload_reconcile");
     if (classified.isIntegrityConflict) {
       return {
         kind: "integrity_conflict",

@@ -81,7 +81,6 @@
   let justSubmittedSession = $state<{ nodeId: string; sessionId: string } | null>(
     null,
   );
-  let autoReconciledCommandId = "";
   let lastReconciledSnapshot = { key: "", rev: 0 };
   let leftOpenBtn = $state<HTMLButtonElement | null>(null);
   let leftCollapseBtn = $state<HTMLButtonElement | null>(null);
@@ -228,24 +227,6 @@
     if (node) {
       app.firstSend.syncCapabilities(node.nodeId, node.capabilities);
     }
-  });
-
-  // Automatically read first-send receipts once after reload when the original node
-  // is confirmed online; never retries any write automatically.
-  $effect(() => {
-    const attempt = app.firstSend.attempt;
-    if (!attempt?.fromStorage) return;
-    if (attempt.createCommandId === autoReconciledCommandId) return;
-    if (app.ws.status !== "connected" || !app.firstSend.canReconcile) return;
-    const node = app.shell.getNode(attempt.nodeId);
-    if (!node || node.state !== "online") return;
-
-    autoReconciledCommandId = attempt.createCommandId;
-    void app.firstSend.reconcile().then((result) => {
-      if (result.kind === "completed") {
-        handleFirstSendCompleted(result.target, result.shouldNavigate);
-      }
-    });
   });
 
   $effect(() => {
@@ -413,7 +394,6 @@
       isSessionRoute,
       nodeId,
       session,
-      node: activeNode,
       cursor: activeSessionCursor,
       capabilities: activeCapabilities,
       streams: app.session.streams,
@@ -521,7 +501,6 @@
   const dialogClarificationTarget = $derived(
     resolveClarificationTarget({
       session: app.session.session,
-      node: activeNode,
       capabilities: activeCapabilities,
       restarting: app.session.restarting,
       activeRootTurnId: app.session.activeRootTurnId,
@@ -868,16 +847,10 @@
           dialogStore={app.dialogs}
           nodeOnline={sessionWritable && !activeFirstSendLocked}
           writeDisabledReason={effectiveSessionWriteDisabledReason}
-          resyncing={app.session.resyncing}
           clarificationTarget={dialogClarificationTarget}
           isPhone={layout.isPhone}
           focusGeneration={app.session.openGeneration}
           onPermissionCloseFocus={restorePermissionFocus}
-          onReconcileSession={() => {
-            if (app.session.activeNodeId && app.session.activeSessionId) {
-              app.session.resubscribe(true);
-            }
-          }}
         />
       </div>
       {#if hasVisiblePermission}

@@ -583,7 +583,6 @@ describe("Session-wide Stop semantics, turn-change races, late HTTP ordering, an
         "node-local",
         "sess-1",
         [new File(["data"], "pending.txt", { type: "text/plain" })],
-        { supportsDedup: true },
       );
       await flushAll();
 

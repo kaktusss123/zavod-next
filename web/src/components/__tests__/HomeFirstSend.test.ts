@@ -3,16 +3,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import App from "../../App.svelte";
 import type { Capabilities, NodeInfo, Session } from "../../gen/client.js";
 import { ApiError, type ZavodApi } from "../../lib/api.js";
-import {
-  FIRST_SEND_RECOVERY_STORAGE_KEY,
-  type FirstSendRecoveryRecord,
-  type KeyValueStorage,
-} from "../../lib/firstSendRecoveryStorage.js";
 import type { AppStores } from "../../stores/app.svelte.js";
 import { LayoutStore } from "../../stores/layout.svelte.js";
 import { installReadingGeometryMock } from "./readingGeometryMock.js";
 import {
-  createMemoryStorage,
   createTestStores,
   flushAll,
   makeRootStream,
@@ -32,7 +26,7 @@ function makeRemoteNode(
     role: "node",
     state: "online",
     nodeEpoch: "epoch-r1",
-    supportsFirstSendRecovery: true,
+    supportsCommandIntake: true,
     capabilities: [
       {
         ...baseNode.capabilities[0],
@@ -41,23 +35,6 @@ function makeRemoteNode(
     ],
     ...overrides,
   };
-}
-
-function seedRecoveryStorage(overrides: Partial<FirstSendRecoveryRecord> = {}) {
-  const storage = createMemoryStorage();
-  const record: FirstSendRecoveryRecord = {
-    version: 1,
-    nodeId: "node-local",
-    supportsRecovery: true,
-    createCommandId: "cmd-create-1",
-    sessionId: "sess-reloaded",
-    uploads: [],
-    inputCommandId: "cmd-input-1",
-    inputAccepted: false,
-    ...overrides,
-  };
-  storage.setItem(FIRST_SEND_RECOVERY_STORAGE_KEY, JSON.stringify(record));
-  return storage;
 }
 
 function setInputValue(
@@ -88,20 +65,6 @@ function textareaEl(host: HTMLElement): HTMLTextAreaElement {
 
 function sendButton(host: HTMLElement): HTMLButtonElement {
   return host.querySelector<HTMLButtonElement>('button[aria-label="Отправить сообщение"]')!;
-}
-
-async function pickDraftFile(
-  host: HTMLElement,
-  row: HTMLElement,
-  buttonText: string,
-  file: File,
-): Promise<void> {
-  findButtonByText(row, buttonText).click();
-  await flushAll();
-  const input = host.querySelector<HTMLInputElement>('input[type="file"]:not([multiple])')!;
-  Object.defineProperty(input, "files", { value: [file], configurable: true });
-  input.dispatchEvent(new Event("change", { bubbles: true }));
-  await flushAll();
 }
 
 async function deliverSessionSnapshot(
@@ -262,7 +225,7 @@ describe("Home first-send draft, single textarea continuity, and recovery UI", (
     expect(sendButton(host).disabled).toBe(false);
   });
 
-  it("blocks parallel second send on a partially created session card and completes after explicit reconcile", async () => {
+  it("blocks parallel second send on a partially created session card and completes after explicit continue", async () => {
     const created = makeSession({ id: "sess-partial", title: "Partial session" });
     const createSession = vi.fn<ZavodApi["createSession"]>(async (_nodeId, commandId) => ({
       commandId,
@@ -271,14 +234,17 @@ describe("Home first-send draft, single textarea continuity, and recovery UI", (
     }));
     const submitInput = vi
       .fn<ZavodApi["submitInput"]>()
-      .mockRejectedValueOnce(new ApiError(502, "peer_outcome_uncertain", "Tunnel dropped"));
-    const getInputReceipt = vi.fn<ZavodApi["getInputReceipt"]>(async (_nodeId, sessionId) => ({
-      sessionId,
-      deliveryAttemptId: "del-1",
-      deliveryState: "delivered" as const,
-    }));
+      .mockRejectedValueOnce(new ApiError(502, "peer_outcome_uncertain", "Tunnel dropped"))
+      .mockImplementationOnce(async (_nodeId, _sessionId, commandId) => ({
+        commandId,
+        mode: "send" as const,
+        accepted: true,
+        replayed: true,
+        deliveryAttemptId: "del-1",
+        deliveryState: "delivered" as const,
+      }));
 
-    const stores = createTestStores({ createSession, submitInput, getInputReceipt });
+    const stores = createTestStores({ createSession, submitInput });
     vi.spyOn(stores.ws, "send").mockReturnValue(true);
     await mountApp(stores);
 
@@ -302,38 +268,17 @@ describe("Home first-send draft, single textarea continuity, and recovery UI", (
     expect(lockBanner).not.toBeNull();
     expect(sendButton(host).disabled).toBe(true);
 
-    // Return to draft via banner and reconcile -> navigates cleanly to sess-partial
+    // Return to draft via banner and continue -> replays same input commandId and navigates cleanly to sess-partial
     lockBanner.querySelector<HTMLButtonElement>("button")!.click();
     await flushAll();
-    host.querySelector<HTMLButtonElement>('[data-testid="draft-reconcile"]')!.click();
+    host.querySelector<HTMLButtonElement>('[data-testid="draft-continue"]')!.click();
     await flushAll();
 
-    expect(getInputReceipt).toHaveBeenCalledTimes(1);
+    expect(createSession).toHaveBeenCalledTimes(1);
+    expect(submitInput).toHaveBeenCalledTimes(2);
+    expect(submitInput.mock.calls[1][2]).toBe(submitInput.mock.calls[0][2]);
     expect(stores.firstSend.attempt).toBeNull();
     expect(stores.session.activeSessionId).toBe("sess-partial");
-  });
-
-  it("auto-reconciles read-only receipts once after reload without retrying writes", async () => {
-    const storage = seedRecoveryStorage({
-      createCommandId: "cmd-create-reload",
-      inputCommandId: "cmd-input-reload",
-    });
-    const getInputReceipt = vi.fn<ZavodApi["getInputReceipt"]>(async (_nodeId, sessionId) => ({
-      sessionId,
-      deliveryAttemptId: "del-reload",
-      deliveryState: "delivered" as const,
-    }));
-    const createSession = vi.fn<ZavodApi["createSession"]>();
-    const submitInput = vi.fn<ZavodApi["submitInput"]>();
-
-    const stores = createTestStores({ getInputReceipt, createSession, submitInput }, storage);
-    vi.spyOn(stores.ws, "send").mockReturnValue(true);
-    await mountApp(stores);
-
-    expect(getInputReceipt).toHaveBeenCalledTimes(1);
-    expect(createSession).not.toHaveBeenCalled();
-    expect(submitInput).not.toHaveBeenCalled();
-    expect(stores.session.activeSessionId).toBe("sess-reloaded");
   });
 
   it("supports project picker search, multi-select, manual validation, parent coverage, drawer removal, and apply/cancel", async () => {
@@ -622,30 +567,37 @@ describe("Home first-send draft, single textarea continuity, and recovery UI", (
     expect(uncertainErr.textContent).not.toContain("не сохранено");
   });
 
-  it("requires explicit confirmation before abandoning recovery, hides file removal while input is frozen, and preserves newly typed text on reconcile", async () => {
-    const storage = seedRecoveryStorage({
-      uploads: [{ attachmentId: "up-1", state: "uncertain" }],
-    });
-    const getInputReceipt = vi
-      .fn<ZavodApi["getInputReceipt"]>()
-      .mockRejectedValueOnce(new ApiError(404, "not_found", "not yet"))
-      .mockResolvedValueOnce({
-        sessionId: "sess-reloaded",
-        deliveryAttemptId: "del-1",
-        deliveryState: "delivered" as const,
-      });
-    const getSessionUpload = vi
-      .fn<ZavodApi["getSessionUpload"]>()
-      .mockRejectedValueOnce(new ApiError(404, "not_found", "missing"));
-    const submitInput = vi.fn<ZavodApi["submitInput"]>();
+  it("requires explicit confirmation before abandoning uncertain attempt, hides file removal while input is frozen, and preserves newly typed text", async () => {
+    const createSession = vi.fn<ZavodApi["createSession"]>(async (_n, commandId) => ({
+      commandId,
+      created: true,
+      session: makeSession({ id: "sess-uncertain" }),
+    }));
+    const putSessionUpload = vi.fn<ZavodApi["putSessionUpload"]>(async (_n, _s, id, file) => ({
+      id,
+      name: file.name,
+      relativePath: `uploads/${id}-${file.name}`,
+      mimeType: file.type || "text/plain",
+      sizeBytes: file.size,
+      createdAt: "2026-12-06T00:00:00Z",
+    }));
+    const submitInput = vi
+      .fn<ZavodApi["submitInput"]>()
+      .mockRejectedValueOnce(new ApiError(502, "peer_outcome_uncertain", "Tunnel dropped"));
 
-    const stores = createTestStores({ getInputReceipt, getSessionUpload, submitInput }, storage);
+    const stores = createTestStores({ createSession, putSessionUpload, submitInput });
     vi.spyOn(stores.ws, "send").mockReturnValue(true);
     await mountApp(stores);
 
-    // Auto-reconcile got 404 -> recovery panel visible, file removal hidden while input is frozen
+    stores.firstSend.setText("Original prompt");
+    stores.firstSend.addFiles([new File(["abc"], "spec.txt", { type: "text/plain" })]);
+    await flushAll();
+    sendButton(host).click();
+    await flushAll();
+
+    // File removal hidden while input is frozen
     const fileRow = host.querySelector<HTMLElement>('[data-testid="draft-file-row"]')!;
-    expect(fileRow.dataset.fileStatus).toBe("uncertain");
+    expect(fileRow.dataset.fileStatus).toBe("accepted");
     expect(fileRow.querySelector("button")).toBeNull();
 
     // Clicking "Начать заново" opens inline warning and does NOT drop attempt in one click
@@ -660,20 +612,17 @@ describe("Home first-send draft, single textarea continuity, and recovery UI", (
     expect(host.querySelector('[data-testid="draft-abandon-confirm"]')).toBeNull();
     expect(stores.firstSend.attempt).not.toBeNull();
 
-    // User types different text and clicks "Сверить" -> original delivered, local text preserved, no auto-send
+    // User types different text and confirms abandon -> attempt cleared, local text preserved
     const textarea = textareaEl(host);
     setInputValue(textarea, "Другой локальный текст");
     await flushAll();
-    host.querySelector<HTMLButtonElement>('[data-testid="draft-reconcile"]')!.click();
+    host.querySelector<HTMLButtonElement>('[data-testid="draft-abandon-trigger"]')!.click();
+    await flushAll();
+    host.querySelector<HTMLButtonElement>('[data-testid="draft-abandon-confirm-btn"]')!.click();
     await flushAll();
 
-    expect(submitInput).not.toHaveBeenCalled();
-    expect(stores.session.activeSessionId).toBeNull();
     expect(stores.firstSend.attempt).toBeNull();
     expect(textarea.value).toBe("Другой локальный текст");
-    expect(host.querySelector('[data-testid="draft-completed-notice"]')?.textContent).toContain(
-      "Текущий черновик оставлен в форме",
-    );
   });
 
   it("ignores provisional WS-only nodes until REST confirms localNodeId, shows catalog errors, and flags early files", async () => {
@@ -847,108 +796,6 @@ describe("Home first-send draft, single textarea continuity, and recovery UI", (
       "Недоступна (node-remote-old)",
     );
     expect(sendButton(host).disabled).toBe(true);
-  });
-
-  it("hides continue on recovery downgrade and restores controls on return", async () => {
-    const uploadSessionFile = vi.fn<ZavodApi["uploadSessionFile"]>();
-    const stores = createTestStores({
-      createSession: vi.fn<ZavodApi["createSession"]>(async (_n, key) => ({
-        commandId: key,
-        created: true,
-        session: makeSession({ id: "sess-down" }),
-      })),
-      putSessionUpload: vi
-        .fn<ZavodApi["putSessionUpload"]>()
-        .mockRejectedValueOnce(new ApiError(502, "peer_outcome_uncertain", "lost PUT")),
-      uploadSessionFile,
-    });
-    await mountApp(stores);
-
-    stores.firstSend.setText("Check downgrade UI");
-    stores.firstSend.addFiles([new File(["v1"], "doc.txt", { type: "text/plain" })]);
-    await stores.firstSend.submit();
-    await flushAll();
-    expect(host.querySelector('[data-testid="draft-continue"]')).not.toBeNull();
-
-    stores.shell.nodes = {
-      ...stores.shell.nodes,
-      "node-local": { ...stores.shell.nodes["node-local"], supportsFirstSendRecovery: false },
-    };
-    await flushAll();
-    expect(host.querySelector('[data-testid="draft-continue"]')).toBeNull();
-    expect(host.querySelector('[data-testid="draft-legacy-notice"]')).toBeNull();
-    expect(host.querySelector('[data-testid="draft-attempt-panel"]')?.textContent).toContain(
-      "не поддерживает проверку загрузки по ID",
-    );
-    const downgradedRow = host.querySelector<HTMLElement>('[data-testid="draft-file-row"]')!;
-    expect(downgradedRow.textContent).toContain("сверка сейчас недоступна");
-    expect(downgradedRow.textContent).not.toContain("не поддерживает проверку загрузки по ID");
-    expect(findButtonByText(downgradedRow, "Убрать")).toBeDefined();
-    expect(uploadSessionFile).not.toHaveBeenCalled();
-
-    stores.shell.nodes = {
-      ...stores.shell.nodes,
-      "node-local": { ...stores.shell.nodes["node-local"], supportsFirstSendRecovery: true },
-    };
-    await flushAll();
-    expect(host.querySelector('[data-testid="draft-reconcile"]')).not.toBeNull();
-    expect(host.querySelector('[data-testid="draft-continue"]')).not.toBeNull();
-  });
-
-  it("keeps reattached check after reload and surfaces 409 conflict on continue", async () => {
-    const storage = seedRecoveryStorage({
-      uploads: [{ attachmentId: "up-1", state: "reattached_uncertain" }],
-      inputCommandId: null,
-    });
-    const getSessionUpload = vi.fn<ZavodApi["getSessionUpload"]>();
-    const putSessionUpload = vi
-      .fn<ZavodApi["putSessionUpload"]>()
-      .mockRejectedValueOnce(new ApiError(409, "conflict", "different bytes"));
-    const stores = createTestStores({ getSessionUpload, putSessionUpload }, storage);
-    vi.spyOn(stores.ws, "send").mockReturnValue(true);
-    await mountApp(stores);
-
-    const row = () => host.querySelector<HTMLElement>('[data-testid="draft-file-row"]')!;
-    expect(getSessionUpload).not.toHaveBeenCalled();
-    expect(row().dataset.fileStatus).toBe("uncertain");
-    expect(row().textContent).toContain("копия может остаться в сессии");
-    expect(host.querySelector('[data-testid="draft-continue"]')).toBeNull();
-    expect(findButtonByText(row(), "Убрать")).toBeDefined();
-
-    setInputValue(textareaEl(host), "Keep my prompt");
-    const fileB = new File(["BBB"], "same.txt", { type: "text/plain" });
-    await pickDraftFile(host, row(), "Прикрепить тот же файл", fileB);
-
-    host.querySelector<HTMLButtonElement>('[data-testid="draft-continue"]')!.click();
-    await flushAll();
-    expect(putSessionUpload).toHaveBeenCalledWith("node-local", "sess-reloaded", "up-1", fileB);
-    expect(row().dataset.fileStatus).toBe("integrity_conflict");
-    expect(textareaEl(host).value).toBe("Keep my prompt");
-    expect(findButtonByText(row(), "Загрузить заново")).toBeDefined();
-    expect(findButtonByText(row(), "Убрать")).toBeDefined();
-  });
-
-  it("shows legacy_uncertain warning and re-upload after reload on upgraded node", async () => {
-    const storage = seedRecoveryStorage({
-      supportsRecovery: false,
-      uploads: [{ attachmentId: "up-old", state: "uncertain" }],
-      inputCommandId: null,
-    });
-    const getSessionUpload = vi.fn<ZavodApi["getSessionUpload"]>();
-    const stores = createTestStores({ getSessionUpload }, storage);
-    vi.spyOn(stores.ws, "send").mockReturnValue(true);
-    await mountApp(stores);
-
-    const row = host.querySelector<HTMLElement>('[data-testid="draft-file-row"]')!;
-    expect(getSessionUpload).not.toHaveBeenCalled();
-    expect(row.dataset.fileStatus).toBe("legacy_uncertain");
-    expect(row.textContent).toContain("машина без сверки");
-    expect(row.textContent).toContain("Копия могла остаться в сессии");
-    expect(host.textContent).toContain("до появления сверки");
-    expect(host.querySelector('[data-testid="draft-reconcile"]')).toBeNull();
-    expect(findButtonByText(row, "Прикрепить тот же файл")).toBeUndefined();
-    expect(findButtonByText(row, "Загрузить заново")).toBeDefined();
-    expect(findButtonByText(row, "Убрать")).toBeDefined();
   });
 
   it("keeps Stop available during an unfinished first send while blocking duplicate Stop and preserving write locks, drafts, and connectivity blocks", async () => {
@@ -1130,15 +977,12 @@ describe("Home first-send draft, single textarea continuity, and recovery UI", (
     expect(stores.firstSend.attempt).toBeNull();
   });
 
-  it("hides reconcile and continue on confirmed create conflict (live and reloaded) and preserves draft on abandon", async () => {
-    const storage = createMemoryStorage();
-    const getCreationReceipt = vi.fn<ZavodApi["getCreationReceipt"]>();
+  it("hides continue on confirmed create conflict and preserves draft on abandon", async () => {
     const stores = createTestStores({
       createSession: vi.fn<ZavodApi["createSession"]>().mockRejectedValueOnce(
         new ApiError(409, "conflict", "different body", { reason: "idempotency_key_conflict" }),
       ),
-      getCreationReceipt,
-    }, storage);
+    });
     vi.spyOn(stores.ws, "send").mockReturnValue(true);
     await mountApp(stores);
 
@@ -1150,19 +994,8 @@ describe("Home first-send draft, single textarea continuity, and recovery UI", (
     expect(host.querySelector('[data-testid="draft-attempt-panel"]')?.textContent).toContain(
       "Конфликт ключа создания сессии",
     );
-    expect(host.querySelector('[data-testid="draft-reconcile"]')).toBeNull();
     expect(host.querySelector('[data-testid="draft-continue"]')).toBeNull();
 
-    const reloadedStores = createTestStores({ getCreationReceipt }, storage);
-    vi.spyOn(reloadedStores.ws, "send").mockReturnValue(true);
-    unmount(mounted.pop()!);
-    await mountApp(reloadedStores);
-    expect(getCreationReceipt).not.toHaveBeenCalled();
-    expect(host.querySelector('[data-testid="draft-reconcile"]')).toBeNull();
-    expect(host.querySelector('[data-testid="draft-continue"]')).toBeNull();
-
-    unmount(mounted.pop()!);
-    await mountApp(stores);
     host.querySelector<HTMLButtonElement>('[data-testid="draft-abandon-trigger"]')!.click();
     await flushAll();
     host.querySelector<HTMLButtonElement>('[data-testid="draft-abandon-confirm-btn"]')!.click();
@@ -1433,171 +1266,6 @@ describe("Home first-send draft, single textarea continuity, and recovery UI", (
     expect(patchSession).toHaveBeenCalledTimes(2);
     expect(patchSession.mock.calls[1][2]).toEqual({ permissionMode: "never" });
     expect(host.querySelector('[data-testid="session-param-error"]')).toBeNull();
-  });
-
-  it("recovers readable receipt under quota without acknowledge bypass, keeps reconcile visible, and protects local files on read-recovery conflict", async () => {
-    const backing = seedRecoveryStorage({
-      createCommandId: "cmd-quota-ui",
-      sessionId: null,
-      inputCommandId: null,
-    });
-    let failRead = false;
-    const quotaStorage: KeyValueStorage = {
-      getItem: (key) => {
-        if (failRead) throw new Error("ReadError");
-        return backing.getItem(key);
-      },
-      setItem: () => {
-        throw new Error("QuotaExceededError");
-      },
-      removeItem: (key) => backing.removeItem(key),
-    };
-    const getCreationReceipt = vi.fn<ZavodApi["getCreationReceipt"]>(async (_n, cmdId) => {
-      expect(cmdId).toBe("cmd-quota-ui");
-      return { sessionId: "sess-recovered-quota" };
-    });
-    const createSession = vi.fn<ZavodApi["createSession"]>();
-
-    const stores = createTestStores({ getCreationReceipt, createSession }, quotaStorage);
-    vi.spyOn(stores.ws, "send").mockReturnValue(true);
-    await mountApp(stores);
-
-    // Auto-reconcile hydrated and resolved sessionId; write failure blocks bypass while keeping reconcile available.
-    expect(getCreationReceipt).toHaveBeenCalledTimes(1);
-    expect(createSession).not.toHaveBeenCalled();
-    expect(stores.firstSend.attempt?.sessionId).toBe("sess-recovered-quota");
-    expect(host.querySelector('[data-testid="draft-storage-warning"]')).not.toBeNull();
-    expect(host.querySelector('[data-testid="draft-storage-acknowledge"]')).toBeNull();
-    expect(host.querySelector('[data-testid="draft-storage-retry"]')).not.toBeNull();
-    expect(host.querySelector('[data-testid="draft-reconcile"]')).not.toBeNull();
-    expect(backing.getItem(FIRST_SEND_RECOVERY_STORAGE_KEY)).toContain("cmd-quota-ui");
-
-    // Read failure -> acknowledging still keeps retry visible; user types text and attaches a file at 390px -> read recovers -> draft_conflict wraps cleanly and requires discard confirmation.
-    unmount(mounted.pop()!);
-    failRead = true;
-    const longNodeId = "node-very-long-machine-identifier-without-spaces-0123456789abcdef";
-    backing.setItem(
-      FIRST_SEND_RECOVERY_STORAGE_KEY,
-      JSON.stringify({
-        version: 1,
-        nodeId: longNodeId,
-        supportsRecovery: true,
-        createCommandId: "cmd-quota-ui",
-        sessionId: null,
-        uploads: [],
-        inputCommandId: null,
-        inputAccepted: false,
-      }),
-    );
-    const unreadStores = createTestStores({ getCreationReceipt, createSession }, quotaStorage);
-    unreadStores.shell.nodes = {
-      ...unreadStores.shell.nodes,
-      [longNodeId]: makeRemoteNode(unreadStores.shell.nodes["node-local"], longNodeId, "Long VM"),
-    };
-    vi.spyOn(unreadStores.ws, "send").mockReturnValue(true);
-    await mountApp(unreadStores, { viewportWidth: 390 });
-
-    expect(unreadStores.firstSend.attempt).toBeNull();
-    expect(host.querySelector('[data-testid="draft-storage-warning"]')?.textContent).toContain(
-      "Не удалось прочитать",
-    );
-    // Acknowledging read_failed hides the bypass button but keeps retry available for late access return.
-    host.querySelector<HTMLButtonElement>('[data-testid="draft-storage-acknowledge"]')!.click();
-    await flushAll();
-    expect(host.querySelector('[data-testid="draft-storage-acknowledge"]')).toBeNull();
-    expect(host.querySelector('[data-testid="draft-storage-retry"]')).not.toBeNull();
-
-    setInputValue(textareaEl(host), "New local draft");
-    unreadStores.firstSend.addFiles([new File(["abc"], "local.txt", { type: "text/plain" })]);
-    await flushAll();
-    expect(host.querySelectorAll('[data-testid="draft-file-row"]')).toHaveLength(1);
-
-    failRead = false;
-    host.querySelector<HTMLButtonElement>('[data-testid="draft-storage-retry"]')!.click();
-    await flushAll();
-    const warningEl = host.querySelector<HTMLElement>('[data-testid="draft-storage-warning"]')!;
-    const restoreBtn = host.querySelector<HTMLButtonElement>('[data-testid="draft-storage-restore"]')!;
-    const discardBtn = host.querySelector<HTMLButtonElement>('[data-testid="draft-storage-discard"]')!;
-    expect(unreadStores.firstSend.attempt).toBeNull();
-    expect(host.querySelectorAll('[data-testid="draft-file-row"]')).toHaveLength(1);
-    expect(textareaEl(host).value).toBe("New local draft");
-    expect(warningEl.textContent).toContain(longNodeId);
-    expect(warningEl.querySelector("span")?.className).toContain("break-words");
-    expect(restoreBtn.parentElement?.className).toContain("flex-wrap");
-    expect(restoreBtn.parentElement?.className).toContain("max-w-full");
-    expect(restoreBtn.parentElement?.className).not.toContain("shrink-0");
-
-    // Clicking discard requires inline confirmation warning about duplication; cancel keeps receipt.
-    discardBtn.click();
-    await flushAll();
-    const confirmBox = host.querySelector<HTMLElement>('[data-testid="draft-storage-discard-confirm"]')!;
-    expect(confirmBox).not.toBeNull();
-    expect(confirmBox.textContent).toContain("дубль");
-    expect(backing.getItem(FIRST_SEND_RECOVERY_STORAGE_KEY)).toContain("cmd-quota-ui");
-
-    host.querySelector<HTMLButtonElement>('[data-testid="draft-storage-discard-cancel-btn"]')!.click();
-    await flushAll();
-    expect(host.querySelector('[data-testid="draft-storage-discard-confirm"]')).toBeNull();
-    expect(backing.getItem(FIRST_SEND_RECOVERY_STORAGE_KEY)).toContain("cmd-quota-ui");
-
-    // Explicit restore hydrates the old attempt and triggers read-only reconcile without losing typed text.
-    host.querySelector<HTMLButtonElement>('[data-testid="draft-storage-restore"]')!.click();
-    await flushAll();
-    expect(unreadStores.firstSend.attempt?.createCommandId).toBe("cmd-quota-ui");
-    expect(textareaEl(host).value).toBe("New local draft");
-    expect(getCreationReceipt).toHaveBeenCalledTimes(2);
-    expect(createSession).not.toHaveBeenCalled();
-
-    // Confirmed discard removes the receipt while keeping local draft/files.
-    unmount(mounted.pop()!);
-    failRead = true;
-    const discardStores = createTestStores({ createSession }, quotaStorage);
-    vi.spyOn(discardStores.ws, "send").mockReturnValue(true);
-    await mountApp(discardStores, { viewportWidth: 390 });
-
-    const ta = textareaEl(host);
-    setInputValue(ta, "Keep after discard");
-    discardStores.firstSend.addFiles([new File(["xyz"], "keep.txt", { type: "text/plain" })]);
-    await flushAll();
-    failRead = false;
-    host.querySelector<HTMLButtonElement>('[data-testid="draft-storage-retry"]')!.click();
-    await flushAll();
-    host.querySelector<HTMLButtonElement>('[data-testid="draft-storage-discard"]')!.click();
-    await flushAll();
-    host.querySelector<HTMLButtonElement>('[data-testid="draft-storage-discard-confirm-btn"]')!.click();
-    await flushAll();
-
-    expect(backing.getItem(FIRST_SEND_RECOVERY_STORAGE_KEY)).toBeNull();
-    expect(host.querySelector('[data-testid="draft-storage-warning"]')).toBeNull();
-    expect(textareaEl(host).value).toBe("Keep after discard");
-    expect(host.querySelectorAll('[data-testid="draft-file-row"]')).toHaveLength(1);
-
-    // Successful storage retry clears a stale Composer validationError without requiring another edit.
-    unmount(mounted.pop()!);
-    failRead = true;
-    const retryClearStores = createTestStores({ createSession }, quotaStorage);
-    retryClearStores.shell.nodes = {
-      ...retryClearStores.shell.nodes,
-      "node-local": {
-        ...retryClearStores.shell.nodes["node-local"],
-        capabilities: [{ ...retryClearStores.shell.nodes["node-local"].capabilities[0], permissionModes: [] }],
-      },
-    };
-    vi.spyOn(retryClearStores.ws, "send").mockReturnValue(true);
-    await mountApp(retryClearStores, { viewportWidth: 390 });
-
-    const retryTa = textareaEl(host);
-    setInputValue(retryTa, "/access");
-    await flushAll();
-    retryTa.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
-    await flushAll();
-    expect(host.querySelector('[data-testid="draft-validation-alert"]')).not.toBeNull();
-
-    failRead = false;
-    host.querySelector<HTMLButtonElement>('[data-testid="draft-storage-retry"]')!.click();
-    await flushAll();
-    expect(host.querySelector('[data-testid="draft-storage-warning"]')).toBeNull();
-    expect(host.querySelector('[data-testid="draft-validation-alert"]')).toBeNull();
   });
 
   it("keeps per-field session param errors and explicit saved confirmations isolated across permissionMode, modelId, and thinkingLevel", async () => {

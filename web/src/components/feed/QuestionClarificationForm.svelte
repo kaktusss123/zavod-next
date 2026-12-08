@@ -58,9 +58,6 @@
   const gestureGuard = new QuestionGestureGuard();
 
   const sessionDraft = $derived(composer.getDraft(nodeId, sessionId));
-  const hasBlockingRecovered = $derived(
-    composer.hasBlockingRecoveredInputs(nodeId, sessionId),
-  );
   const pendingForThis = $derived(
     sessionDraft.pendingSubmission?.dialogRequestId === requestId
       ? sessionDraft.pendingSubmission
@@ -71,7 +68,6 @@
       pendingForThis &&
         !sessionDraft.submitting &&
         !sessionDraft.ownerUncertain &&
-        !sessionDraft.awaitingSync &&
         (sessionDraft.outcomeUncertain ||
           sessionDraft.errorCode === "node_offline"),
     ),
@@ -79,7 +75,6 @@
   const blockedByOtherSubmission = $derived(
     Boolean(
       sessionDraft.submitting ||
-        hasBlockingRecovered ||
         (sessionDraft.pendingSubmission !== null && !pendingForThis),
     ),
   );
@@ -153,15 +148,6 @@
           mode,
           toneClass: "text-status-uncertain",
           text: `${MODE_LABEL[mode]}. Исход у владельца неизвестен, сверьте в панели отправки.`,
-        };
-      }
-      if (sessionDraft.awaitingSync) {
-        return {
-          role: "status",
-          outcome: "awaiting_sync",
-          mode,
-          toneClass: "text-text-secondary",
-          text: `${MODE_LABEL[mode]}. Приём подтверждён квитанцией, ждём обновления истории.`,
         };
       }
       if (sessionDraft.outcomeUncertain || sessionDraft.error) {
@@ -305,9 +291,7 @@
         size="xs"
         data-testid="question-clarification-retry-btn"
         class={touchBtnClass}
-        disabled={!canWrite ||
-          sessionDraft.submitting ||
-          sessionDraft.reconcilingPending}
+        disabled={!canWrite || sessionDraft.submitting}
         onclick={retryClarification}
       >
         <Icon name="rotate-ccw" size={12} />

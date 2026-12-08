@@ -1,9 +1,6 @@
 <script lang="ts">
   import type { NodeCursor } from "../../gen/client.js";
-  import {
-    OLD_NODE_GUARDED_RESUME_LIMITATION,
-    type ProcessRestartAvailability,
-  } from "../../lib/queuePresentation.js";
+  import type { ProcessRestartAvailability } from "../../lib/queuePresentation.js";
   import type { QueueResumeState } from "../../stores/queue.svelte.js";
   import Button from "../ui/Button.svelte";
   import Icon from "../ui/Icon.svelte";
@@ -12,8 +9,6 @@
   interface Props {
     addressKey: string;
     showPausedQueueChrome: boolean;
-    showOldNodeResumeLimitation: boolean;
-    supportsGuardedResume: boolean;
     resumeCursor: NodeCursor | null;
     resume: QueueResumeState;
     canWrite: boolean;
@@ -40,8 +35,6 @@
   let {
     addressKey,
     showPausedQueueChrome,
-    showOldNodeResumeLimitation,
-    supportsGuardedResume,
     resumeCursor,
     resume,
     canWrite,
@@ -75,7 +68,6 @@
   );
   const canResume = $derived(
     canWrite &&
-      supportsGuardedResume &&
       resumeCursor !== null &&
       !resume.busy &&
       !resume.uncertain,
@@ -83,7 +75,6 @@
   const resumeDisabledReason = $derived.by<string | null>(() => {
     if (resume.busy) return "Возобновление очереди…";
     if (writeDisabledReason) return writeDisabledReason;
-    if (!supportsGuardedResume) return OLD_NODE_GUARDED_RESUME_LIMITATION;
     if (resume.uncertain) {
       return "Сначала сверьте состояние очереди или откажитесь от проверки прошлого возобновления.";
     }
@@ -187,19 +178,6 @@
         Возобновить очередь
       </button>
     </Tooltip>
-
-    {#if showOldNodeResumeLimitation}
-      <div
-        role="status"
-        data-testid="queue-resume-old-node-notice"
-        class="flex items-start gap-2 rounded-xl border border-border-default bg-bg-surface px-3 py-2 text-xs text-text-secondary"
-      >
-        <Icon name="circle-alert" size={14} class="mt-0.5 shrink-0 text-text-secondary" />
-        <span class="min-w-0 break-words [overflow-wrap:anywhere]">
-          {OLD_NODE_GUARDED_RESUME_LIMITATION}
-        </span>
-      </div>
-    {/if}
   {/if}
 
   {#if !suppressRestartAlert && (resume.error || resume.uncertain || resume.restartRequired)}
@@ -220,9 +198,7 @@
         </p>
         {#if resume.uncertain}
           <p class="text-[11px] opacity-90">
-            {resume.guardedCursor
-              ? "Отказ от проверки не отменяет ранее отправленную команду — если состояние сессии и очереди не менялось, она ещё может снять прежнюю паузу."
-              : "Отказ от проверки не отменяет ранее отправленную старую команду — при позднем получении она всё ещё может снять паузу очереди."}
+            Отказ от проверки не отменяет ранее отправленную команду — если состояние сессии и очереди не менялось, она ещё может снять прежнюю паузу.
           </p>
         {:else if resume.restartRequired && !restarting && !restartAvailability.allowed && restartAvailability.reason}
           <p

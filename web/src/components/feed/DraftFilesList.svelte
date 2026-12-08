@@ -18,10 +18,7 @@
   let { firstSend, files, isPhone = false, onPreviewFile }: Props = $props();
 
   let replaceInputEl = $state<HTMLInputElement | null>(null);
-  let replaceTarget = $state<{
-    attachmentId: string;
-    mode: "replace" | "reattach";
-  } | null>(null);
+  let replaceTargetId = $state<string | null>(null);
 
   const needsNodeConfirmCount = $derived(
     files.filter((f) => f.status === "needs_node_confirmation").length,
@@ -40,50 +37,31 @@
       case "uploading":
         return "Загрузка…";
       case "accepted":
-        return item.ref ? "Загружен" : "Принят, нужна сверка";
+        return "Загружен";
       case "failed":
         return "Ошибка загрузки";
       case "uncertain":
-        if (firstSend.attempt?.supportsRecovery && !firstSend.targetNodeSupportsRecovery) {
-          return "Статус неизвестен, сверка сейчас недоступна";
-        }
-        if (item.reattached) {
-          return item.file
-            ? "Выбран повторно, нужна проверка содержимого"
-            : "Нужно выбрать файл снова для проверки содержимого";
-        }
         return "Статус загрузки неизвестен";
-      case "legacy_uncertain":
-        return "Статус неизвестен, машина без сверки";
       case "integrity_conflict":
         return "Ошибка проверки файла";
-      case "missing_after_reload":
-        return "Файл потерян после перезагрузки";
       case "removed":
         return "Удалён";
     }
   }
 
-  function triggerFilePicker(
-    attachmentId: string,
-    mode: "replace" | "reattach",
-  ): void {
-    replaceTarget = { attachmentId, mode };
+  function triggerFilePicker(attachmentId: string): void {
+    replaceTargetId = attachmentId;
     replaceInputEl?.click();
   }
 
   function handleReplaceFileChange(event: Event): void {
     const input = event.currentTarget as HTMLInputElement;
     const picked = input.files?.[0];
-    const target = replaceTarget;
-    replaceTarget = null;
+    const targetId = replaceTargetId;
+    replaceTargetId = null;
     input.value = "";
-    if (!picked || !target) return;
-    if (target.mode === "reattach") {
-      firstSend.reattachFileForRetry(target.attachmentId, picked);
-    } else {
-      firstSend.replaceFile(target.attachmentId, picked);
-    }
+    if (!picked || !targetId) return;
+    firstSend.replaceFile(targetId, picked);
   }
 </script>
 
@@ -114,20 +92,13 @@
     {@const hasProblem =
       item.status === "failed" ||
       item.status === "uncertain" ||
-      item.status === "legacy_uncertain" ||
       item.status === "integrity_conflict" ||
-      item.status === "missing_after_reload" ||
       item.status === "needs_node_confirmation"}
     {@const sizeText =
       (item.file?.size ?? item.ref?.sizeBytes ?? 0) > 0
         ? formatFileSize(item.file?.size ?? item.ref?.sizeBytes)
         : ""}
-    {@const recoveryDowngraded =
-      Boolean(firstSend.attempt?.supportsRecovery) && !firstSend.targetNodeSupportsRecovery}
-    {@const rowIssueMessage =
-      item.status === "uncertain" && recoveryDowngraded
-        ? null
-        : (item.issue?.message ?? null)}
+    {@const rowIssueMessage = item.issue?.message ?? null}
     {@const statusText = fileStatusLabel(item)}
     {@const displayName = fileDisplayName(item, index)}
     <div
@@ -249,35 +220,25 @@
           {/if}
 
           {#if !firstSend.isInputFrozen}
-            {#if item.status === "failed" || item.status === "missing_after_reload"}
+            {#if item.status === "failed"}
               <Button
                 variant="secondary"
                 size="xs"
                 class={isPhone ? "min-h-[44px] px-3" : ""}
                 disabled={firstSend.busy}
-                onclick={() => triggerFilePicker(item.attachmentId, "replace")}
+                onclick={() => triggerFilePicker(item.attachmentId)}
               >
                 Выбрать заново
               </Button>
-            {:else if item.status === "legacy_uncertain" || (item.status === "integrity_conflict" && !recoveryDowngraded)}
+            {:else if item.status === "integrity_conflict"}
               <Button
                 variant="secondary"
                 size="xs"
                 class={isPhone ? "min-h-[44px] px-3" : ""}
                 disabled={firstSend.busy}
-                onclick={() => triggerFilePicker(item.attachmentId, "replace")}
+                onclick={() => triggerFilePicker(item.attachmentId)}
               >
                 Загрузить заново
-              </Button>
-            {:else if item.status === "uncertain" && item.file === null && firstSend.targetNodeSupportsRecovery}
-              <Button
-                variant="secondary"
-                size="xs"
-                class={isPhone ? "min-h-[44px] px-3" : ""}
-                disabled={firstSend.busy}
-                onclick={() => triggerFilePicker(item.attachmentId, "reattach")}
-              >
-                Прикрепить тот же файл
               </Button>
             {/if}
 

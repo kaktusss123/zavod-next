@@ -47,8 +47,6 @@ function createMockApi(overrides: Partial<ZavodApi> = {}): ZavodApi {
   return {
     listNodes: unimplemented,
     listKnownProjects: unimplemented,
-    getCreationReceipt: unimplemented,
-    getInputReceipt: unimplemented,
     getSessionUpload: unimplemented,
     putSessionUpload: unimplemented,
     createSession: unimplemented,
@@ -67,7 +65,6 @@ function createMockApi(overrides: Partial<ZavodApi> = {}): ZavodApi {
     inspectWorkspace: unimplemented,
     getLocalDiff: unimplemented,
     readSessionFile: unimplemented,
-    uploadSessionFile: unimplemented,
     listPeers: vi.fn<ZavodApi["listPeers"]>().mockResolvedValue(makePeersResponse()),
     createPeerInvite: unimplemented,
     connectPeer: unimplemented,

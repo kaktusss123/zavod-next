@@ -15,7 +15,6 @@ import type {
   WSServerFrame,
 } from "../gen/client.js";
 import type { SessionMutationResult, ZavodApi } from "../lib/api.js";
-import type { SessionCommandRecoveryLedger } from "../lib/sessionCommandRecoveryLedger.svelte.js";
 import {
   SessionControlOps,
   type RestartOpState,
@@ -99,7 +98,6 @@ export class SessionStore {
     generateSubId: () => string = uuidv7,
     onSessionNotFound?: (nodeId: string, sessionId: string) => void,
     onSessionRestarted?: (nodeId: string, sessionId: string) => void,
-    ledger?: SessionCommandRecoveryLedger | null,
   ) {
     this.transport = transport;
     this.api = api;
@@ -107,7 +105,6 @@ export class SessionStore {
     this.onSessionNotFound = onSessionNotFound;
     this.controlOps = new SessionControlOps({
       api,
-      ledger,
       onSessionRestarted,
     });
   }

@@ -861,13 +861,10 @@ describe("permissionDialogs invariants", () => {
     // Non-permission operation on a known question does not block opening sole permission
     const qOp: Record<string, DialogOperation> = {
       [makeDialogKey("n1", "sess-1", "q-1")]: {
-        kind: "recovered_uncertain",
-        commandId: "cmd-q1",
-        nodeId: "n1",
-        sessionId: "sess-1",
-        requestId: "q-1",
-        persistedStatus: "uncertain",
+        kind: "owner_uncertain",
         message: "check",
+        preservedText: null,
+        isSecret: false,
       },
     };
     expect(
@@ -877,13 +874,10 @@ describe("permissionDialogs invariants", () => {
     // Prior operation missing from dialogs blocks auto-open
     const orphanOp: Record<string, DialogOperation> = {
       [makeDialogKey("n1", "sess-1", "perm-old")]: {
-        kind: "recovered_uncertain",
-        commandId: "cmd-old",
-        nodeId: "n1",
-        sessionId: "sess-1",
-        requestId: "perm-old",
-        persistedStatus: "uncertain",
+        kind: "owner_uncertain",
         message: "check",
+        preservedText: null,
+        isSecret: false,
       },
     };
     expect(
@@ -908,10 +902,11 @@ describe("permissionDialogs invariants", () => {
       isSecret: false,
     };
     const answering = makeDialog({ requestId: "perm-ans", state: "answering" });
+    const uncertain = makeDialog({ requestId: "perm-unc", state: "uncertain" });
     expect(isDialogReadyForDecision(p1, null)).toBe(true);
     expect(isDialogReadyForDecision(p1, closedOp)).toBe(false);
     expect(isDialogInFlight(answering, null)).toBe(true);
-    expect(isDialogInFlight(answering, orphanOp[makeDialogKey("n1", "sess-1", "perm-old")])).toBe(false);
+    expect(isDialogInFlight(uncertain, null)).toBe(false);
     expect(hasActivePermissionSurface([p1], () => closedOp)).toBe(false);
     expect(hasActivePermissionSurface([answering], () => null)).toBe(true);
   });

@@ -2,12 +2,10 @@
   import { onDestroy } from "svelte";
   import type { QueuedMessage } from "../../gen/client.js";
   import { isTouchPhoneInput } from "../../lib/composerActions.js";
-  import type { QueueMutationRisk } from "../../lib/queueMutationRecovery.svelte.js";
   import {
     describeEditConflict,
     describeQueueItemState,
   } from "../../lib/queuePresentation.js";
-  import type { QueueMutationTarget } from "../../lib/sessionCommandRecoveryStorage.js";
   import type {
     QueueDeleteEntry,
     QueueEditEntry,
@@ -15,7 +13,6 @@
   import Badge from "../ui/Badge.svelte";
   import Icon from "../ui/Icon.svelte";
   import Tooltip from "../ui/Tooltip.svelte";
-  import QueueMutationRecoveryNotice from "./QueueMutationRecoveryNotice.svelte";
 
   interface Props {
     addressKey: string;
@@ -24,15 +21,12 @@
     suppressDuplicateText?: boolean;
     editDraft?: QueueEditEntry;
     deleteState?: QueueDeleteEntry;
-    mutationRisks?: readonly QueueMutationRisk[];
     promoteBusy?: boolean;
     promoteBlocked?: boolean;
-    supportsGuarded: boolean;
     canWrite: boolean;
     writeDisabledReason: string | null;
     canPromote: boolean;
     promoteDisabledReason?: string | null;
-    resyncing?: boolean;
     isPhone?: boolean;
     onStartEdit: (msg: QueuedMessage) => void;
     onChangeEditText: (msgId: string, text: string) => void;
@@ -42,7 +36,6 @@
     onDelete: (msg: QueuedMessage) => void;
     onPromote: (msg: QueuedMessage, expectedTurnId: string) => void;
     onReconcile?: () => void;
-    onDismissMutationRisk?: (target: QueueMutationTarget) => void;
   }
 
   interface GestureSnapshot {
@@ -60,15 +53,12 @@
     suppressDuplicateText = false,
     editDraft,
     deleteState,
-    mutationRisks = [],
     promoteBusy = false,
     promoteBlocked = false,
-    supportsGuarded,
     canWrite,
     writeDisabledReason,
     canPromote,
     promoteDisabledReason = null,
-    resyncing = false,
     isPhone = false,
     onStartEdit,
     onChangeEditText,
@@ -78,7 +68,6 @@
     onDelete,
     onPromote,
     onReconcile,
-    onDismissMutationRisk,
   }: Props = $props();
 
   let isComposing = $state(false);
@@ -89,25 +78,6 @@
   const presentation = $derived(describeQueueItemState(message));
   const editConflict = $derived(
     editDraft ? describeEditConflict(editDraft, message) : null,
-  );
-  const editBlockedByRisk = $derived(
-    mutationRisks.some(
-      (risk) => risk.kind === "queue_edit" && risk.msgVersion === message.version,
-    ),
-  );
-  const deleteBlockedByRisk = $derived(
-    mutationRisks.some(
-      (risk) => risk.kind === "queue_delete" && risk.msgVersion === message.version,
-    ),
-  );
-  const hasMatchingUncertainEditRisk = $derived(
-    Boolean(
-      editDraft &&
-        editConflict?.kind === "uncertain" &&
-        mutationRisks.some(
-          (risk) => risk.kind === "queue_edit" && risk.msgVersion === editDraft.baseVersion,
-        ),
-    ),
   );
   const isBusy = $derived(
     editDraft?.phase === "submitting" ||
@@ -124,20 +94,18 @@
       editDraft &&
         editDraft.phase === "editing" &&
         editConflict === null &&
-        !editBlockedByRisk &&
-        supportsGuarded &&
         canWrite &&
         (editDraft.text.trim().length > 0 || allowsEmptySave),
     ),
   );
   const canEditRow = $derived(
-    supportsGuarded && canWrite && presentation.canEdit && !isBusy && !editBlockedByRisk,
+    canWrite && presentation.canEdit && !isBusy && editDraft?.phase !== "uncertain",
   );
   const canDeleteRow = $derived(
-    supportsGuarded && canWrite && presentation.canDelete && !isBusy && !deleteBlockedByRisk,
+    canWrite && presentation.canDelete && !isBusy && deleteState?.phase !== "uncertain",
   );
   const showPromoteAction = $derived(
-    supportsGuarded && presentation.canPromote && canPromote && Boolean(activeRootTurnId),
+    presentation.canPromote && canPromote && Boolean(activeRootTurnId),
   );
   const touchBtnClass = $derived(
     isPhone
@@ -280,22 +248,6 @@
   class="py-1.5"
 >
   <div class="rounded-xl border px-3 py-2 transition-colors {borderClass}">
-    {#if mutationRisks.length > 0}
-      <div class="mb-2 space-y-1.5">
-        {#each mutationRisks as risk (`${risk.kind}:${risk.msgVersion}`)}
-          <QueueMutationRecoveryNotice
-            {risk}
-            hasInMemoryDraft={risk.kind === "queue_edit" &&
-              editDraft?.baseVersion === risk.msgVersion}
-            {resyncing}
-            {isPhone}
-            {onReconcile}
-            onDismiss={onDismissMutationRisk}
-          />
-        {/each}
-      </div>
-    {/if}
-
     {#if editDraft}
       <form
         autocomplete="off"
@@ -315,9 +267,7 @@
               ? 'border-status-uncertain/40 bg-status-uncertain-soft text-status-uncertain'
               : 'border-status-warning/40 bg-status-warning-soft text-status-warning'}"
           >
-            {#if !hasMatchingUncertainEditRisk}
-              <p class="font-medium">{editConflict.message}</p>
-            {/if}
+            <p class="font-medium">{editConflict.message}</p>
             <div
               data-testid="queue-edit-actual"
               class="rounded border border-border-default bg-bg-panel/80 px-2 py-1.5 text-text-primary"
@@ -343,7 +293,7 @@
                     ? "Ошибка копирования"
                     : "Скопировать мой текст"}
               </button>
-              {#if editConflict.canRebase && supportsGuarded && canWrite}
+              {#if editConflict.canRebase && canWrite}
                 <button
                   type="button"
                   data-testid="queue-edit-rebase-btn"
@@ -532,12 +482,10 @@
             </button>
           {/if}
 
-          {#if supportsGuarded && presentation.canEdit}
+          {#if presentation.canEdit}
             <Tooltip
-              disabled={canWrite && !isBusy && !editBlockedByRisk}
-              text={editBlockedByRisk
-                ? `Сначала сверьте очередь или откажитесь от проверки прошлой правки v${message.version}`
-                : writeDisabledReason ?? "Выполняется операция…"}
+              disabled={canWrite && !isBusy}
+              text={writeDisabledReason ?? "Выполняется операция…"}
               placement="top"
             >
               <button
@@ -555,11 +503,11 @@
             </Tooltip>
           {/if}
 
-          {#if supportsGuarded && presentation.canDelete}
+          {#if presentation.canDelete}
             <Tooltip
-              disabled={canWrite && !isBusy && !deleteBlockedByRisk}
-              text={deleteBlockedByRisk
-                ? `Сначала сверьте очередь или откажитесь от проверки прошлого удаления v${message.version}`
+              disabled={canWrite && !isBusy && deleteState?.phase !== "uncertain"}
+              text={deleteState?.phase === "uncertain"
+                ? `Сначала сверьте очередь или скройте прошлое удаление v${message.version}`
                 : writeDisabledReason ?? "Выполняется операция…"}
               placement="top"
             >

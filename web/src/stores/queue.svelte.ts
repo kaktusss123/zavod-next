@@ -1,36 +1,15 @@
-import type { NodeCursor, NodeInfo, QueuedMessage, StreamEvent } from "../gen/client.js";
-import {
-  supportsGuardedDelivery,
-  supportsGuardedResume,
-  type ZavodApi,
-} from "../lib/api.js";
-import type { KeyValueStorage } from "../lib/firstSendRecoveryStorage.js";
+import type { NodeCursor, QueuedMessage, StreamEvent } from "../gen/client.js";
+import type { ZavodApi } from "../lib/api.js";
 import {
   formatQueueError,
   isValidResumeCursor,
-  RESUME_LEGACY_RECOVERED_UNCERTAIN_ERROR,
-  RESUME_LEGACY_STILL_PAUSED_RECONCILED_ERROR,
-  RESUME_RECOVERED_UNCERTAIN_ERROR,
   RESUME_STILL_PAUSED_RECONCILED_ERROR,
   RESUME_UNCERTAIN_ERROR,
 } from "../lib/queuePresentation.js";
-import {
-  beginQueueMutationAttempt,
-  getSessionQueueMutations,
-  markQueueMutationUncertain,
-  reconcileQueueMutations,
-  removeQueueMutationIfStatus,
-  type QueueMutationRisk,
-} from "../lib/queueMutationRecovery.svelte.js";
-import type { SessionCommandRecoveryLedger } from "../lib/sessionCommandRecoveryLedger.svelte.js";
-import {
-  makeQueueMutationRecoveryKey,
-  type QueueMutationTarget,
-} from "../lib/sessionCommandRecoveryStorage.js";
 import { sessionAddressKey } from "../lib/sessionList.js";
 import { QueuePromoteStore, type PendingQueuePromote } from "./queuePromote.svelte.js";
 
-export type { PendingQueuePromote, QueueMutationRisk };
+export type { PendingQueuePromote };
 
 export type QueueEditPhase =
   | "editing"
@@ -60,7 +39,6 @@ export interface QueueResumeState {
   busy: boolean;
   error: string | null;
   uncertain: boolean;
-  fromStorage: boolean;
   restartRequired: boolean;
   guardedCursor: NodeCursor | null;
   attemptId: number;
@@ -77,7 +55,6 @@ function createEmptyResumeState(): QueueResumeState {
     busy: false,
     error: null,
     uncertain: false,
-    fromStorage: false,
     restartRequired: false,
     guardedCursor: null,
     attemptId: 0,
@@ -88,7 +65,6 @@ function resetResumeState(resume: QueueResumeState): void {
   resume.busy = false;
   resume.error = null;
   resume.uncertain = false;
-  resume.fromStorage = false;
   resume.restartRequired = false;
   resume.guardedCursor = null;
 }
@@ -102,9 +78,9 @@ export function emptySessionQueueState(): SessionQueueState {
 }
 
 /**
- * Address-scoped client state for feed-integrated queue operations:
+ * Address-scoped in-memory client state for feed-integrated queue operations:
  * single local edit per (address, msgId), versioned deletes, and queue resume.
- * Atomic promote-to-steer recovery is separated in `this.promote`.
+ * Atomic promote-to-steer state is separated in `this.promote`.
  *
  * Authoritative queue state always comes from ordered WS events and snapshots.
  */
@@ -121,44 +97,16 @@ export class QueueStore {
     api: ZavodApi,
     options?: {
       readonly generateId?: () => string;
-      readonly ledger?: SessionCommandRecoveryLedger;
-      readonly storage?: KeyValueStorage | null;
       readonly getRestartEpoch?: (nodeId: string, sessionId: string) => number;
     },
   ) {
     this.api = api;
     this.getRestartEpoch = options?.getRestartEpoch ?? (() => 0);
     this.promote = new QueuePromoteStore(api, options);
-    this.hydrateResumeFromLedger();
   }
 
   getState(nodeId: string, sessionId: string): SessionQueueState {
     return this.bySession[sessionAddressKey(nodeId, sessionId)] ?? emptySessionQueueState();
-  }
-
-  getMutationRisks(nodeId: string, sessionId: string): QueueMutationRisk[] {
-    return getSessionQueueMutations(this.promote.ledger, nodeId, sessionId).filter(
-      (rec) => rec.status === "uncertain",
-    );
-  }
-
-  dismissMutationRisk(target: QueueMutationTarget): boolean {
-    const dismissed = removeQueueMutationIfStatus(
-      this.promote.ledger,
-      target,
-      "uncertain",
-    );
-    if (dismissed && target.kind === "queue_edit") {
-      const edit =
-        this.bySession[sessionAddressKey(target.nodeId, target.sessionId)]?.edits[
-          target.msgId
-        ];
-      if (edit?.phase === "uncertain" && edit.baseVersion === target.msgVersion) {
-        edit.phase = "editing";
-        edit.error = null;
-      }
-    }
-    return dismissed;
   }
 
   clearSessions(nodeId: string, removedIds: readonly string[]): void {
@@ -174,21 +122,7 @@ export class QueueStore {
   startEdit(nodeId: string, sessionId: string, msg: QueuedMessage): void {
     const state = this.ensureSession(sessionAddressKey(nodeId, sessionId));
     const existing = state.edits[msg.id];
-    if (existing?.phase === "submitting") return;
-    if (
-      !existing &&
-      this.promote.ledger.get(
-        makeQueueMutationRecoveryKey({
-          kind: "queue_edit",
-          nodeId,
-          sessionId,
-          msgId: msg.id,
-          msgVersion: msg.version,
-        }),
-      ) !== undefined
-    ) {
-      return;
-    }
+    if (existing?.phase === "submitting" || existing?.phase === "uncertain") return;
     state.edits[msg.id] = {
       msgId: msg.id,
       baseVersion: msg.version,
@@ -236,7 +170,7 @@ export class QueueStore {
   dismissResumeError(nodeId: string, sessionId: string): void {
     const state = this.bySession[sessionAddressKey(nodeId, sessionId)];
     if (!state || state.resume.busy) return;
-    this.clearResumeState(nodeId, sessionId, state);
+    resetResumeState(state.resume);
   }
 
   /**
@@ -246,7 +180,7 @@ export class QueueStore {
   clearRestartRequired(nodeId: string, sessionId: string): void {
     const state = this.bySession[sessionAddressKey(nodeId, sessionId)];
     if (state && state.resume.restartRequired && !state.resume.busy) {
-      this.clearResumeState(nodeId, sessionId, state, false);
+      resetResumeState(state.resume);
     }
     this.promote.clearRestartRequired(nodeId, sessionId);
   }
@@ -255,29 +189,18 @@ export class QueueStore {
     nodeId: string,
     sessionId: string,
     msgId: string,
-    opts: {
-      readonly node: Pick<NodeInfo, "supportsGuardedDelivery"> | null | undefined;
+    opts?: {
       readonly allowEmptyText?: boolean;
       readonly onRequestResync?: () => void;
     },
   ): Promise<void> {
-    if (!supportsGuardedDelivery(opts.node)) return;
     const key = sessionAddressKey(nodeId, sessionId);
     const edit = this.bySession[key]?.edits[msgId];
     if (!edit || edit.phase !== "editing") return;
-    if (!edit.text.trim() && !opts.allowEmptyText) return;
+    if (!edit.text.trim() && !opts?.allowEmptyText) return;
 
     const frozenVersion = edit.baseVersion;
     const frozenText = edit.text;
-    const target: QueueMutationTarget = {
-      kind: "queue_edit",
-      nodeId,
-      sessionId,
-      msgId,
-      msgVersion: frozenVersion,
-    };
-    if (!beginQueueMutationAttempt(this.promote.ledger, target)) return;
-
     const attemptId = ++this.nextAttemptId;
 
     edit.attemptId = attemptId;
@@ -312,19 +235,15 @@ export class QueueStore {
       }
       const normalized = formatQueueError(err, "edit");
       if (normalized.isUncertain) {
-        markQueueMutationUncertain(this.promote.ledger, target);
         latest.phase = "uncertain";
-        latest.error = null;
+        latest.error = normalized.message;
+      } else if (normalized.isConflict || normalized.isNotFound) {
+        latest.phase = "conflict";
+        latest.error = normalized.message;
+        opts?.onRequestResync?.();
       } else {
-        removeQueueMutationIfStatus(this.promote.ledger, target, "pending");
-        if (normalized.isConflict || normalized.isNotFound) {
-          latest.phase = "conflict";
-          latest.error = normalized.message;
-          opts.onRequestResync?.();
-        } else {
-          latest.phase = "editing";
-          latest.error = normalized.message;
-        }
+        latest.phase = "editing";
+        latest.error = normalized.message;
       }
     }
   }
@@ -333,25 +252,14 @@ export class QueueStore {
     nodeId: string,
     sessionId: string,
     msg: Pick<QueuedMessage, "id" | "version">,
-    opts: {
-      readonly node: Pick<NodeInfo, "supportsGuardedDelivery"> | null | undefined;
+    opts?: {
       readonly onRequestResync?: () => void;
     },
   ): Promise<void> {
-    if (!supportsGuardedDelivery(opts.node)) return;
     const key = sessionAddressKey(nodeId, sessionId);
     const state = this.ensureSession(key);
     const existing = state.deleting[msg.id];
-    if (existing?.phase === "submitting") return;
-
-    const target: QueueMutationTarget = {
-      kind: "queue_delete",
-      nodeId,
-      sessionId,
-      msgId: msg.id,
-      msgVersion: msg.version,
-    };
-    if (!beginQueueMutationAttempt(this.promote.ledger, target)) return;
+    if (existing?.phase === "submitting" || existing?.phase === "uncertain") return;
 
     const attemptId = ++this.nextAttemptId;
     state.deleting[msg.id] = {
@@ -385,15 +293,14 @@ export class QueueStore {
       }
       const normalized = formatQueueError(err, "delete");
       if (normalized.isUncertain) {
-        markQueueMutationUncertain(this.promote.ledger, target);
-        delete liveState.deleting[msg.id];
+        latest.phase = "uncertain";
+        latest.error = normalized.message;
         return;
       }
-      removeQueueMutationIfStatus(this.promote.ledger, target, "pending");
       latest.phase = "error";
       latest.error = normalized.message;
       if (normalized.isConflict || normalized.isNotFound) {
-        opts.onRequestResync?.();
+        opts?.onRequestResync?.();
       }
     }
   }
@@ -402,12 +309,11 @@ export class QueueStore {
     nodeId: string,
     sessionId: string,
     cursor: NodeCursor | null | undefined,
-    opts: {
-      readonly node: Pick<NodeInfo, "supportsGuardedResume"> | null | undefined;
+    opts?: {
       readonly onRequestResync?: () => void;
     },
   ): Promise<void> {
-    if (!supportsGuardedResume(opts.node) || !isValidResumeCursor(cursor)) return;
+    if (!isValidResumeCursor(cursor)) return;
     const key = sessionAddressKey(nodeId, sessionId);
     const state = this.ensureSession(key);
     if (state.resume.busy || state.resume.uncertain) return;
@@ -424,17 +330,6 @@ export class QueueStore {
     state.resume.busy = true;
     state.resume.guardedCursor = frozenCursor;
 
-    // Persist minimal unkeyed ambiguity marker with technical cursor BEFORE sending HTTP.
-    this.promote.ledger.upsert({
-      version: 1,
-      kind: "queue_resume",
-      nodeId,
-      sessionId,
-      status: "pending",
-      nodeEpoch: frozenCursor.nodeEpoch,
-      seq: frozenCursor.seq,
-    });
-
     const isCurrent = (): boolean => {
       if ((this.sessionGenerations[key] ?? 0) !== gen) return false;
       const live = this.bySession[key]?.resume;
@@ -444,7 +339,7 @@ export class QueueStore {
     try {
       await this.api.resumeQueueGuarded(nodeId, sessionId, frozenCursor);
       if (!isCurrent()) return;
-      this.clearResumeState(nodeId, sessionId, this.bySession[key]);
+      resetResumeState(this.bySession[key].resume);
     } catch (err) {
       if (!isCurrent()) return;
       const live = this.bySession[key].resume;
@@ -454,18 +349,8 @@ export class QueueStore {
         live.error = RESUME_UNCERTAIN_ERROR;
         live.uncertain = true;
         live.restartRequired = false;
-        this.promote.ledger.upsert({
-          version: 1,
-          kind: "queue_resume",
-          nodeId,
-          sessionId,
-          status: "uncertain",
-          nodeEpoch: frozenCursor.nodeEpoch,
-          seq: frozenCursor.seq,
-        });
         return;
       }
-      this.promote.ledger.removeUnkeyed("queue_resume", nodeId, sessionId);
       live.guardedCursor = null;
       // Ignore a late 409 restart_required from a request sent before a successful restart.
       if (
@@ -479,7 +364,7 @@ export class QueueStore {
       live.uncertain = false;
       live.restartRequired = normalized.isRestartRequired;
       if (normalized.isConflict && !normalized.isRestartRequired) {
-        opts.onRequestResync?.();
+        opts?.onRequestResync?.();
       }
     }
   }
@@ -506,20 +391,12 @@ export class QueueStore {
     this.promote.reconcileWithHistory(nodeId, sessionId, events, streamId);
 
     const state = this.bySession[key];
-    const mutationRecords = isAuthoritativeQueue
-      ? getSessionQueueMutations(this.promote.ledger, nodeId, sessionId)
-      : [];
-    if (!state && mutationRecords.length === 0) return;
+    if (!state) return;
 
     const byId: Record<string, QueuedMessage> = Object.create(null);
     for (const item of queue) {
       byId[item.id] = item;
     }
-
-    if (mutationRecords.length > 0) {
-      reconcileQueueMutations(this.promote.ledger, mutationRecords, byId);
-    }
-    if (!state) return;
 
     // 1. Reconcile local edits.
     if (isAuthoritativeQueue) {
@@ -545,17 +422,6 @@ export class QueueStore {
             edit.phase = "conflict";
             edit.error = `Запись обновилась до v${live.version} с другим текстом. Ваш текст сохранён.`;
           } else if (edit.phase === "awaiting_sync" && isFreshSnapshot) {
-            removeQueueMutationIfStatus(
-              this.promote.ledger,
-              {
-                kind: "queue_edit",
-                nodeId,
-                sessionId,
-                msgId,
-                msgVersion: edit.baseVersion,
-              },
-              "pending",
-            );
             edit.phase = "conflict";
             edit.error = `После сверки в очереди осталась версия v${live.version}. Можно скопировать текст или сохранить заново.`;
           }
@@ -576,17 +442,6 @@ export class QueueStore {
         if (!live || live.version > del.version) {
           delete state.deleting[msgId];
         } else if (del.phase === "awaiting_sync" && isFreshSnapshot) {
-          removeQueueMutationIfStatus(
-            this.promote.ledger,
-            {
-              kind: "queue_delete",
-              nodeId,
-              sessionId,
-              msgId,
-              msgVersion: del.version,
-            },
-            "pending",
-          );
           del.phase = "error";
           del.error = `После сверки запись осталась в очереди (v${live.version}).`;
         }
@@ -594,14 +449,8 @@ export class QueueStore {
     }
 
     // 3. Reconcile resume state with authoritative queue pause status and cursor/events.
-    // Never resolve an in-flight HTTP request from WS alone (do not attribute another
-    // client's activity as our own command's success).
-    // Legacy uncertain markers without a guarded cursor keep their late-arrival risk
-    // across unpause until explicitly dismissed, because an unguarded request can still
-    // clear a subsequent pause.
     if (!state.resume.busy) {
       const guarded = state.resume.guardedCursor;
-      const isLegacyUncertain = state.resume.uncertain && guarded === null;
       const supersededByEpoch = Boolean(
         guarded && cursor && cursor.nodeEpoch !== guarded.nodeEpoch,
       );
@@ -616,56 +465,18 @@ export class QueueStore {
       );
       if (
         !queuePaused &&
-        !isLegacyUncertain &&
         (state.resume.error !== null ||
           state.resume.uncertain ||
           state.resume.restartRequired)
       ) {
-        this.clearResumeState(nodeId, sessionId, state);
+        resetResumeState(state.resume);
       } else if (queuePaused && state.resume.uncertain) {
         if (supersededByEpoch || supersededByEvent) {
-          this.clearResumeState(nodeId, sessionId, state);
+          resetResumeState(state.resume);
         } else if (isFreshSnapshot) {
-          state.resume.error = guarded
-            ? RESUME_STILL_PAUSED_RECONCILED_ERROR
-            : RESUME_LEGACY_STILL_PAUSED_RECONCILED_ERROR;
+          state.resume.error = RESUME_STILL_PAUSED_RECONCILED_ERROR;
         }
       }
-    }
-  }
-
-  private clearResumeState(
-    nodeId: string,
-    sessionId: string,
-    state: SessionQueueState,
-    removeFromLedger = true,
-  ): void {
-    if (removeFromLedger) {
-      this.promote.ledger.removeUnkeyed("queue_resume", nodeId, sessionId);
-    }
-    resetResumeState(state.resume);
-  }
-
-  private hydrateResumeFromLedger(): void {
-    for (const rec of this.promote.ledger.getByKind("queue_resume")) {
-      const state = this.ensureSession(
-        sessionAddressKey(rec.nodeId, rec.sessionId),
-      );
-      const guardedCursor =
-        rec.nodeEpoch !== undefined && rec.seq !== undefined
-          ? { nodeEpoch: rec.nodeEpoch, seq: rec.seq }
-          : null;
-      state.resume = {
-        busy: false,
-        error: guardedCursor
-          ? RESUME_RECOVERED_UNCERTAIN_ERROR
-          : RESUME_LEGACY_RECOVERED_UNCERTAIN_ERROR,
-        uncertain: true,
-        fromStorage: true,
-        restartRequired: false,
-        guardedCursor,
-        attemptId: ++this.nextAttemptId,
-      };
     }
   }
 

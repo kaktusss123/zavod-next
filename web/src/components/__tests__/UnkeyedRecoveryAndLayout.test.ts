@@ -10,7 +10,6 @@ import {
   type ReadingGeometryMock,
 } from "./readingGeometryMock.js";
 import {
-  createMemoryStorage,
   createTestStores,
   flushAll,
   makeRootStream,
@@ -422,11 +421,7 @@ describe("Pi uncertain banner, Mac<->Linux unreachable draft/selection, retry wo
         }),
     );
 
-    const stores = createTestStores(
-      { resumeQueueGuarded, submitInput, restartSession },
-      undefined,
-      createMemoryStorage(),
-    );
+    const stores = createTestStores({ resumeQueueGuarded, submitInput, restartSession });
     vi.spyOn(stores.ws, "send").mockReturnValue(true);
     await mountApp(stores, 390);
 
@@ -520,11 +515,7 @@ describe("Pi uncertain banner, Mac<->Linux unreachable draft/selection, retry wo
       .mockRejectedValueOnce(restartErr)
       .mockRejectedValueOnce(restartErr);
 
-    const stores = createTestStores(
-      { resumeQueueGuarded, submitInput },
-      undefined,
-      createMemoryStorage(),
-    );
+    const stores = createTestStores({ resumeQueueGuarded, submitInput });
     vi.spyOn(stores.ws, "send").mockReturnValue(true);
     await mountApp(stores, 390);
 

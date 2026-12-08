@@ -1,26 +1,19 @@
-import type { NodeInfo, QueuedMessage, StreamEvent } from "../gen/client.js";
+import type { QueuedMessage, StreamEvent } from "../gen/client.js";
 import type { ValidatedSubmitInputResponse, ZavodApi } from "../lib/api.js";
-import { RecoveredInputController } from "../lib/composerCommandRecovery.svelte.js";
 import { SessionParamController } from "../lib/composerSessionParams.svelte.js";
 import {
   defaultSessionDraft,
   executeSessionSubmission,
   IDLE_SUBMISSION_FIELDS,
-  reconcileLivePendingSubmission,
   reconcilePendingDraftWithHistory,
   type ComposerSubmissionHost,
   type SessionDraft,
 } from "../lib/composerSubmissionActions.js";
-import type { KeyValueStorage } from "../lib/firstSendRecoveryStorage.js";
-import {
-  indexSessionHistoryCommands,
-  type RecoveredInputCommand,
-} from "../lib/sessionCommandReconciliation.js";
-import { SessionCommandRecoveryLedger } from "../lib/sessionCommandRecoveryLedger.svelte.js";
 import { sessionAddressKey } from "../lib/sessionList.js";
 import {
   CONTINUE_MESSAGE_TEXT,
   freezePendingSubmission,
+  indexSessionHistoryCommands,
   matchesPendingSubmission,
   matchesSubmissionContent,
   type ClarificationResult,
@@ -44,16 +37,12 @@ export {
   type PendingSubmission,
   type SessionDraft,
 };
-export type { RecoveredInputCommand };
 export type { SessionUploadItem, SessionUploadStatus } from "../lib/sessionUploads.js";
 
 export class ComposerStore {
   sessionDrafts = $state<Record<string, SessionDraft>>({});
   readonly sessionParams = new SessionParamController();
-  readonly ledger: SessionCommandRecoveryLedger | null;
 
-  private readonly recovered: RecoveredInputController;
-  private readonly ownsLedger: boolean;
   private readonly api: ZavodApi;
   private readonly generateId: () => string;
   private readonly sessionGenerations: Record<string, number> = Object.create(null);
@@ -64,8 +53,6 @@ export class ComposerStore {
     api: ZavodApi,
     generateId: () => string = uuidv7,
     options?: {
-      readonly ledger?: SessionCommandRecoveryLedger;
-      readonly storage?: KeyValueStorage | null;
       readonly getRestartEpoch?: (nodeId: string, sessionId: string) => number;
       readonly onClarificationSettled?: (
         submission: PendingSubmission,
@@ -75,16 +62,8 @@ export class ComposerStore {
   ) {
     this.api = api;
     this.generateId = generateId;
-    this.ownsLedger = !options?.ledger;
-    this.ledger =
-      options?.ledger ??
-      (options && "storage" in options
-        ? new SessionCommandRecoveryLedger(options.storage)
-        : null);
-    this.recovered = new RecoveredInputController(api, this.ledger);
     this.submissionHost = {
       api: this.api,
-      ledger: this.ledger,
       readDraft: (key) => this.sessionDrafts[key],
       writeDraft: (key, next) => {
         this.sessionDrafts[key] = next;
@@ -105,17 +84,6 @@ export class ComposerStore {
 
   getDraft(nodeId: string, sessionId: string): SessionDraft {
     return this.sessionDrafts[sessionAddressKey(nodeId, sessionId)] ?? defaultSessionDraft();
-  }
-
-  getRecoveredInputs(
-    nodeId: string,
-    sessionId: string,
-  ): readonly RecoveredInputCommand[] {
-    return this.recovered.getList(nodeId, sessionId);
-  }
-
-  hasBlockingRecoveredInputs(nodeId: string, sessionId: string): boolean {
-    return this.recovered.hasBlocking(nodeId, sessionId);
   }
 
   setDraftText(nodeId: string, sessionId: string, text: string): void {
@@ -166,10 +134,6 @@ export class ComposerStore {
   clearSessions(nodeId: string, removedIds: readonly string[]): void {
     if (removedIds.length === 0) return;
     this.sessionParams.clearSessions(nodeId, removedIds);
-    this.recovered.clearSessions(nodeId, removedIds);
-    if (this.ownsLedger) {
-      this.ledger?.clearSessions(nodeId, removedIds);
-    }
     let draftsChanged = false;
     const nextDrafts = { ...this.sessionDrafts };
     for (const sessionId of removedIds) {
@@ -188,10 +152,7 @@ export class ComposerStore {
   discardPendingSubmission(nodeId: string, sessionId: string): void {
     const key = sessionAddressKey(nodeId, sessionId);
     const current = this.sessionDrafts[key];
-    if (!current || current.submitting || current.reconcilingPending) return;
-    if (current.pendingSubmission) {
-      this.ledger?.remove(current.pendingSubmission.commandId);
-    }
+    if (!current || current.submitting) return;
     this.sessionDrafts[key] = { ...current, ...IDLE_SUBMISSION_FIELDS };
   }
 
@@ -218,26 +179,15 @@ export class ComposerStore {
     };
   }
 
-  dismissRecoveredInput(
-    nodeId: string,
-    sessionId: string,
-    commandId: string,
-  ): void {
-    this.recovered.dismiss(nodeId, sessionId, commandId);
-  }
-
   async uploadFiles(
     nodeId: string,
     sessionId: string,
     files: readonly File[],
-    options: { readonly supportsDedup: boolean },
   ): Promise<void> {
     if (files.length === 0) return;
     const key = sessionAddressKey(nodeId, sessionId);
     const gen = this.getSessionGeneration(key);
-    const created = files.map((file) =>
-      createUploadingItem(this.generateId(), file, options.supportsDedup),
-    );
+    const created = files.map((file) => createUploadingItem(this.generateId(), file));
     const current = this.sessionDrafts[key] ?? defaultSessionDraft();
     this.sessionDrafts[key] = {
       ...current,
@@ -247,15 +197,7 @@ export class ComposerStore {
 
     for (const item of created) {
       if (this.getSessionGeneration(key) !== gen) return;
-      await this.runSingleUpload(
-        key,
-        gen,
-        nodeId,
-        sessionId,
-        item.localId,
-        item.supportsDedup,
-        "uploading",
-      );
+      await this.runSingleUpload(key, gen, nodeId, sessionId, item.localId, "uploading");
     }
   }
 
@@ -263,18 +205,11 @@ export class ComposerStore {
     nodeId: string,
     sessionId: string,
     localId: string,
-    nodeSupportsDedup: boolean,
   ): Promise<void> {
     const key = sessionAddressKey(nodeId, sessionId);
     const gen = this.getSessionGeneration(key);
     const item = this.findUpload(key, localId);
-    if (
-      !item ||
-      !item.supportsDedup ||
-      !nodeSupportsDedup ||
-      item.status !== "uncertain" ||
-      item.reconciling
-    ) {
+    if (!item || item.status !== "uncertain" || item.reconciling) {
       return;
     }
     this.patchUpload(key, localId, (u) => ({
@@ -295,7 +230,6 @@ export class ComposerStore {
     nodeId: string,
     sessionId: string,
     localId: string,
-    nodeSupportsDedup: boolean,
   ): Promise<void> {
     const key = sessionAddressKey(nodeId, sessionId);
     const gen = this.getSessionGeneration(key);
@@ -306,31 +240,26 @@ export class ComposerStore {
       item.status === "uploading" ||
       item.status === "accepted" ||
       item.reconciling ||
-      item.status === "legacy_uncertain" ||
       item.status === "integrity_conflict"
     ) {
       return;
     }
-    const usePut = item.supportsDedup && nodeSupportsDedup;
-    // Never retry an uncertain upload without idempotent PUT support on the target node.
-    if (item.status === "uncertain" && !usePut) return;
     const prevStatus = item.status;
     this.patchUpload(key, localId, (u) => ({ ...u, status: "uploading", error: null }));
-    await this.runSingleUpload(key, gen, nodeId, sessionId, localId, usePut, prevStatus);
+    await this.runSingleUpload(key, gen, nodeId, sessionId, localId, prevStatus);
   }
 
   async reuploadAsNew(
     nodeId: string,
     sessionId: string,
     localId: string,
-    nodeSupportsDedup: boolean,
   ): Promise<void> {
     const key = sessionAddressKey(nodeId, sessionId);
     const item = this.findUpload(key, localId);
     if (!item || !item.file || item.status === "uploading" || item.reconciling) return;
     const file = item.file;
     this.removeUpload(nodeId, sessionId, localId);
-    await this.uploadFiles(nodeId, sessionId, [file], { supportsDedup: nodeSupportsDedup });
+    await this.uploadFiles(nodeId, sessionId, [file]);
   }
 
   async submitInput(
@@ -368,8 +297,7 @@ export class ComposerStore {
       current.submitting ||
       current.pendingSubmission !== null ||
       current.outcomeUncertain ||
-      hasIncompleteSessionUploads(current.uploads) ||
-      this.hasBlockingRecoveredInputs(nodeId, sessionId)
+      hasIncompleteSessionUploads(current.uploads)
     ) {
       return null;
     }
@@ -424,9 +352,7 @@ export class ComposerStore {
     if (
       !current.pendingSubmission ||
       current.submitting ||
-      current.ownerUncertain ||
-      current.awaitingSync ||
-      current.reconcilingPending
+      current.ownerUncertain
     ) {
       return null;
     }
@@ -439,9 +365,8 @@ export class ComposerStore {
   }
 
   /**
-   * Reconciles pending and post-reload recovered input commands against
-   * authoritative session queue and stream events. Returns immediately in O(1)
-   * when no commands await reconciliation for this address.
+   * Reconciles pending input commands against authoritative session queue and
+   * stream events. Returns immediately in O(1) when nothing awaits sync.
    */
   reconcileWithSession(
     nodeId: string,
@@ -450,52 +375,9 @@ export class ComposerStore {
     events: readonly StreamEvent[],
   ): void {
     const key = sessionAddressKey(nodeId, sessionId);
-    const hasPending = Boolean(this.sessionDrafts[key]?.pendingSubmission);
-    const hasRecovered = this.recovered.hasAny(nodeId, sessionId);
-    if (!hasPending && !hasRecovered) return;
-
+    if (!this.sessionDrafts[key]?.pendingSubmission) return;
     const index = indexSessionHistoryCommands(sessionId, queue, events);
-    if (hasPending) {
-      reconcilePendingDraftWithHistory(this.submissionHost, key, index);
-    }
-    if (hasRecovered) {
-      this.recovered.reconcileWithHistoryIndex(nodeId, sessionId, index);
-    }
-  }
-
-  async reconcilePendingSubmission(
-    nodeId: string,
-    sessionId: string,
-    opts: {
-      readonly node: Pick<NodeInfo, "supportsFirstSendRecovery"> | null | undefined;
-      readonly onRequestResync?: () => void;
-    },
-  ): Promise<void> {
-    await reconcileLivePendingSubmission(
-      this.submissionHost,
-      sessionAddressKey(nodeId, sessionId),
-      nodeId,
-      sessionId,
-      opts,
-    );
-  }
-
-  async reconcileRecoveredInput(
-    nodeId: string,
-    sessionId: string,
-    commandId: string,
-    opts: {
-      readonly node: Pick<NodeInfo, "supportsFirstSendRecovery"> | null | undefined;
-      readonly onRequestResync?: () => void;
-    },
-  ): Promise<void> {
-    const key = sessionAddressKey(nodeId, sessionId);
-    const gen = this.getSessionGeneration(key);
-    await this.recovered.reconcile(nodeId, sessionId, commandId, {
-      node: opts.node,
-      isGenerationCurrent: () => this.getSessionGeneration(key) === gen,
-      onRequestResync: opts.onRequestResync,
-    });
+    reconcilePendingDraftWithHistory(this.submissionHost, key, index);
   }
 
   private async submitOrReplay(
@@ -513,22 +395,14 @@ export class ComposerStore {
     },
   ): Promise<ValidatedSubmitInputResponse | null> {
     const current = this.getDraft(nodeId, sessionId);
-    if (current.submitting || this.hasBlockingRecoveredInputs(nodeId, sessionId)) {
-      return null;
-    }
+    if (current.submitting) return null;
     const expectedTurnId =
       params.mode === "steer" ? params.expectedTurnId?.trim() || undefined : undefined;
     if (params.mode === "steer" && !expectedTurnId) return null;
 
     const pending = current.pendingSubmission;
     if (pending) {
-      if (
-        current.ownerUncertain ||
-        current.awaitingSync ||
-        current.reconcilingPending
-      ) {
-        return null;
-      }
+      if (current.ownerUncertain) return null;
       const isSameSource =
         pending.fromDraft === params.fromDraft &&
         (pending.dialogRequestId ?? undefined) === params.dialogRequestId;
@@ -591,7 +465,6 @@ export class ComposerStore {
     nodeId: string,
     sessionId: string,
     localId: string,
-    usePut: boolean,
     prevStatus: SessionUploadItem["status"],
   ): Promise<void> {
     const item = this.findUpload(key, localId);
@@ -602,7 +475,6 @@ export class ComposerStore {
       sessionId,
       localId,
       item.file,
-      usePut,
       prevStatus,
     );
     if (this.getSessionGeneration(key) !== gen) return;

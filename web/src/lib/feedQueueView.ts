@@ -1,13 +1,11 @@
 import type {
   Capabilities,
   NodeCursor,
-  NodeInfo,
   QueuedMessage,
   Session,
   Stream,
   StreamEvent,
 } from "../gen/client.js";
-import { supportsGuardedDelivery, supportsGuardedResume } from "./api.js";
 import {
   canOfferProcessRestart,
   deduplicateVisibleQueue,
@@ -21,7 +19,6 @@ import type { XRayTurn } from "./xray.js";
 import type {
   PendingQueuePromote,
   QueueEditEntry,
-  QueueMutationRisk,
   QueueStore,
   SessionQueueState,
 } from "../stores/queue.svelte.js";
@@ -40,21 +37,12 @@ export interface FeedQueueView {
   readonly nodeId: string;
   readonly sessionId: string;
   readonly addressKey: string;
-  readonly node: NodeInfo | null | undefined;
   readonly queueStore: QueueStore;
   readonly queueState: SessionQueueState;
   readonly promotes: readonly PendingQueuePromote[];
   readonly orphanedEdits: readonly QueueEditEntry[];
-  readonly mutationRisksByMessage: Readonly<
-    Record<string, readonly QueueMutationRisk[]>
-  >;
-  readonly orphanedMutationRisks: readonly QueueMutationRisk[];
   readonly rows: readonly FeedQueueRowEntry[];
   readonly showPausedQueueChrome: boolean;
-  readonly showOldNodeLimitation: boolean;
-  readonly showOldNodeResumeLimitation: boolean;
-  readonly supportsGuarded: boolean;
-  readonly supportsGuardedResume: boolean;
   readonly resumeCursor: NodeCursor | null;
   readonly canWrite: boolean;
   readonly writeDisabledReason: string | null;
@@ -74,7 +62,6 @@ export interface BuildFeedQueueViewInput {
   readonly isSessionRoute: boolean;
   readonly nodeId: string | null;
   readonly session: Session | null;
-  readonly node: NodeInfo | undefined;
   readonly cursor?: NodeCursor | null;
   readonly capabilities: Capabilities | undefined;
   readonly streams: readonly Stream[];
@@ -118,26 +105,13 @@ export function buildFeedQueueView(
   const orphanedEdits = Object.values(queueState.edits).filter(
     (edit) => !(edit.msgId in visibleIds),
   );
-  const mutationRisksByMessage: Record<string, QueueMutationRisk[]> =
-    Object.create(null);
-  const orphanedMutationRisks: QueueMutationRisk[] = [];
-  for (const risk of input.queueStore.getMutationRisks(nodeId, sessionId)) {
-    if (risk.msgId in visibleIds) {
-      (mutationRisksByMessage[risk.msgId] ??= []).push(risk);
-    } else {
-      orphanedMutationRisks.push(risk);
-    }
-  }
 
   const canWrite = input.writeDisabledReason === null;
-  const supportsGuarded = supportsGuardedDelivery(input.node);
-  const supportsGuardedResumeFlag = supportsGuardedResume(input.node);
   const resumeCursor = isValidResumeCursor(input.cursor) ? input.cursor : null;
   const steerAvailability =
     visibleQueue.length > 0
       ? resolveSteerAvailability({
           session,
-          node: input.node,
           capabilities: input.capabilities,
           restarting: input.restarting,
           activeRootTurnId: input.activeRootTurnId,
@@ -156,11 +130,8 @@ export function buildFeedQueueView(
         canWrite,
         input.writeDisabledReason,
       );
-  const showOldNodeLimitation = visibleQueue.length > 0 && !supportsGuarded;
   const showPausedQueueChrome =
     Boolean(session.queuePaused) && visibleQueue.length > 0;
-  const showOldNodeResumeLimitation =
-    showPausedQueueChrome && input.node !== undefined && !supportsGuardedResumeFlag;
   const suppressResumeRestartAlert =
     input.hasPrimaryRestartAction &&
     queueState.resume.restartRequired &&
@@ -171,14 +142,10 @@ export function buildFeedQueueView(
       queueState.resume.uncertain ||
       queueState.resume.restartRequired);
   const hasDeleteAlerts = Object.values(queueState.deleting).some(
-    (d) => d.phase === "error",
+    (d) => d.phase === "error" || d.phase === "uncertain",
   );
   const hasNotices =
-    showOldNodeLimitation ||
-    orphanedEdits.length > 0 ||
-    orphanedMutationRisks.length > 0 ||
-    promotes.length > 0 ||
-    hasDeleteAlerts;
+    orphanedEdits.length > 0 || promotes.length > 0 || hasDeleteAlerts;
 
   const rows: FeedQueueRowEntry[] = [];
   if (showPausedQueueChrome) {
@@ -202,19 +169,12 @@ export function buildFeedQueueView(
     nodeId,
     sessionId,
     addressKey,
-    node: input.node,
     queueStore: input.queueStore,
     queueState,
     promotes,
     orphanedEdits,
-    mutationRisksByMessage,
-    orphanedMutationRisks,
     rows,
     showPausedQueueChrome,
-    showOldNodeLimitation,
-    showOldNodeResumeLimitation,
-    supportsGuarded,
-    supportsGuardedResume: supportsGuardedResumeFlag,
     resumeCursor,
     canWrite,
     writeDisabledReason: input.writeDisabledReason,

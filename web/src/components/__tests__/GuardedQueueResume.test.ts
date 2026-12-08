@@ -8,7 +8,7 @@ import {
   type StreamEvent,
 } from "../../gen/client.js";
 import { ApiError, createZavodApi, type ZavodApi } from "../../lib/api.js";
-import { SESSION_COMMAND_RECOVERY_STORAGE_KEY } from "../../lib/sessionCommandRecoveryStorage.js";
+import { CommandIntake } from "../../lib/commandIntake.svelte.js";
 import type { AppStores } from "../../stores/app.svelte.js";
 import { LayoutStore } from "../../stores/layout.svelte.js";
 import {
@@ -17,7 +17,6 @@ import {
 } from "./readingGeometryMock.js";
 import {
   activateSession,
-  createMemoryStorage,
   createTestStores,
   flushAll,
   makeRootStream,
@@ -189,18 +188,33 @@ describe("Guarded queue resume (POST /queue/resume-guarded)", () => {
     vi.restoreAllMocks();
   });
 
-  it("calls POST /api/nodes/{nodeId}/sessions/{id}/queue/resume-guarded with applied {nodeEpoch, seq} and never calls legacy /queue/resume", async () => {
+  it("submits resume_queue via CommandIntake with applied {nodeEpoch, seq}", async () => {
     const requests: Array<{ method: string; pathname: string; body: unknown }> = [];
-    const fetchImpl = vi.fn(async (request: Request): Promise<Response> => {
-      requests.push({
-        method: request.method,
-        pathname: new URL(request.url).pathname,
-        body: await request.json(),
+    const fetchImpl = vi.fn<typeof fetch>(async (input, init): Promise<Response> => {
+      const url = new URL(typeof input === "string" ? input : input instanceof Request ? input.url : input.toString());
+      const method = init?.method ?? (input instanceof Request ? input.method : "GET");
+      const rawBody = typeof init?.body === "string" ? init.body : undefined;
+      const body = rawBody ? JSON.parse(rawBody) : undefined;
+      requests.push({ method, pathname: url.pathname, body });
+      const cmdId = url.pathname.split("/").pop()!;
+      return Response.json({
+        nodeId: "node-local",
+        nodeEpoch: "epoch-42",
+        commandId: cmdId,
+        operation: "resume_queue",
+        sessionId: "sess-guarded",
+        state: "applied",
+        replayed: false,
       });
-      return Response.json({ ok: true });
     });
+    const intake = new CommandIntake(
+      (id) => (id === "node-local" ? { nodeId: "node-local", name: "mac", role: "local", state: "online", nodeEpoch: "epoch-42", capabilities: [] } : undefined),
+    );
     const realApi = createZavodApi(
       createApiClient({ baseUrl: "https://hub.example", fetch: fetchImpl }),
+      "https://hub.example",
+      fetchImpl,
+      intake,
     );
     const stores = createTestStores({
       resumeQueueGuarded: realApi.resumeQueueGuarded,
@@ -221,13 +235,14 @@ describe("Guarded queue resume (POST /queue/resume-guarded)", () => {
     btn.click();
     await flushAll();
 
-    expect(requests).toEqual([
-      {
-        method: "POST",
-        pathname: "/api/nodes/node-local/sessions/sess-guarded/queue/resume-guarded",
-        body: { nodeEpoch: "epoch-42", seq: 7 },
-      },
-    ]);
+    expect(requests).toHaveLength(1);
+    expect(requests[0]!.method).toBe("POST");
+    expect(requests[0]!.pathname).toMatch(/^\/api\/nodes\/node-local\/commands\/epoch-42\/[^/]+$/);
+    expect(requests[0]!.body).toEqual({
+      operation: "resume_queue",
+      sessionId: "sess-guarded",
+      body: { nodeEpoch: "epoch-42", seq: 7 },
+    });
   });
 
   it("keeps original captured cursor across streaming text during touch and long Space, lets owner return 409 on competing Stop, rejects unstarted/cancelled/epoch-changed pointer clicks, recovers on repeat press, and avoids duplicate in-flight requests", async () => {
@@ -461,72 +476,42 @@ describe("Guarded queue resume (POST /queue/resume-guarded)", () => {
     expect(host.querySelector('[data-testid="queue-resume-error"]')).toBeNull();
   });
 
-  it("disables resume on missing cursor and on old nodes without supportsGuardedResume while keeping queue, edit, delete, and Stop independent", async () => {
+  it("disables resume on missing cursor while keeping queue, edit, delete, and Stop independent", async () => {
     const resumeQueueGuarded = vi.fn<ZavodApi["resumeQueueGuarded"]>(async () => ({ ok: true }));
     const stopSession = vi.fn<ZavodApi["stopSession"]>(async () => ({ ok: true }));
     const stores = createTestStores({ resumeQueueGuarded, stopSession });
     vi.spyOn(stores.ws, "send").mockReturnValue(true);
     await mountApp(stores, 390);
 
-    // 1. Missing cursor (session present without applied snapshot cursor) -> disabled
+    // Missing cursor (session present without applied snapshot cursor) -> disabled
     activateSession(stores, [], { id: "sess-no-cursor", status: "interrupted", queuePaused: true });
     stores.session.queue = [makeQueued({ id: "q-nc", sessionId: "sess-no-cursor" })];
     await flushAll();
     const noCursorBtn = host.querySelector<HTMLButtonElement>('[data-testid="queue-resume-btn"]')!;
     expect(noCursorBtn.disabled).toBe(true);
+    expect(noCursorBtn.className).toContain("min-h-[44px]");
+    dispatchPointer(noCursorBtn, "pointerdown", { pointerType: "touch", pointerId: 1 });
+    noCursorBtn.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
     noCursorBtn.click();
     await flushAll();
     expect(resumeQueueGuarded).not.toHaveBeenCalled();
 
-    // 2. Real node without supportsGuardedResume (while supportsGuardedDelivery remains true)
-    stores.shell.nodes["node-local"] = {
-      ...stores.shell.nodes["node-local"],
-      supportsGuardedDelivery: true,
-      supportsGuardedResume: false,
-    };
-    await openWithSnapshot(stores, {
-      session: { id: "sess-old-resume", status: "running", queuePaused: true },
-      queue: [makeQueued({ id: "q-or", sessionId: "sess-old-resume" })],
-      seq: 4,
-    });
-
-    const oldBtn = host.querySelector<HTMLButtonElement>('[data-testid="queue-resume-btn"]')!;
-    expect(oldBtn.disabled).toBe(true);
-    expect(oldBtn.className).toContain("min-h-[44px]");
-    const oldNotice = host.querySelector<HTMLElement>('[data-testid="queue-resume-old-node-notice"]')!;
-    expect(oldNotice).not.toBeNull();
-    expect(oldNotice.textContent).toContain("Обновите узел");
-
-    // Keyboard, mouse, and touch attempts on disabled button never send any request
-    dispatchPointer(oldBtn, "pointerdown", { pointerType: "touch", pointerId: 1 });
-    oldBtn.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
-    oldBtn.click();
-    await flushAll();
-    expect(resumeQueueGuarded).not.toHaveBeenCalled();
-
-    // Guarded delivery (edit/delete) and Stop remain independently available
+    // Edit/delete remain independently available
     expect(host.querySelector('[data-testid="queue-edit-btn"]')).not.toBeNull();
     expect(host.querySelector('[data-testid="queue-delete-btn"]')).not.toBeNull();
-    const stopBtn = host.querySelector<HTMLButtonElement>('[data-testid="composer-send"]')!;
-    expect(stopBtn.dataset.action).toBe("stop");
-    expect(stopBtn.disabled).toBe(false);
-    stopBtn.click();
-    await flushAll();
-    expect(stopSession).toHaveBeenCalledWith("node-local", "sess-old-resume");
   });
 
-  it("recovers guarded resume uncertainty across reload without storing queue text, clears on superseded pause for new explicit success, and never transfers gesture across sessions", async () => {
-    const storage = createMemoryStorage();
+  it("tracks guarded resume uncertainty in memory, clears on superseded pause for new explicit success, and never transfers gesture across sessions", async () => {
     const resumeQueueGuarded = vi
       .fn<ZavodApi["resumeQueueGuarded"]>()
       .mockRejectedValueOnce(new ApiError(502, "peer_outcome_uncertain", "Tunnel lost"))
       .mockResolvedValueOnce({ ok: true });
 
-    const stores1 = createTestStores({ resumeQueueGuarded }, undefined, storage);
-    vi.spyOn(stores1.ws, "send").mockReturnValue(true);
-    await mountApp(stores1);
+    const stores = createTestStores({ resumeQueueGuarded });
+    vi.spyOn(stores.ws, "send").mockReturnValue(true);
+    await mountApp(stores);
 
-    await openWithSnapshot(stores1, {
+    const subId = await openWithSnapshot(stores, {
       session: { id: "sess-rec", status: "interrupted", queuePaused: true },
       queue: [makeQueued({ id: "q-rec", sessionId: "sess-rec", text: "TOP-SECRET-QUEUE-TEXT" })],
       seq: 3,
@@ -534,32 +519,16 @@ describe("Guarded queue resume (POST /queue/resume-guarded)", () => {
 
     host.querySelector<HTMLButtonElement>('[data-testid="queue-resume-btn"]')!.click();
     await flushAll();
-    const storedRaw = storage.data.get(SESSION_COMMAND_RECOVERY_STORAGE_KEY)!;
-    expect(storedRaw).toContain("queue_resume");
-    expect(storedRaw).not.toContain("TOP-SECRET-QUEUE-TEXT");
 
-    // Simulate reload
-    unmount(mounted.pop()!);
-    const stores2 = createTestStores({ resumeQueueGuarded }, undefined, storage);
-    vi.spyOn(stores2.ws, "send").mockReturnValue(true);
-    await mountApp(stores2);
-
-    const subId = await openWithSnapshot(stores2, {
-      session: { id: "sess-rec", status: "interrupted", queuePaused: true },
-      queue: [makeQueued({ id: "q-rec", sessionId: "sess-rec", text: "TOP-SECRET-QUEUE-TEXT" })],
-      seq: 3,
-    });
-
-    const recoveredAlert = host.querySelector<HTMLElement>('[data-testid="queue-resume-error"]')!;
-    expect(recoveredAlert).not.toBeNull();
-    expect(recoveredAlert.dataset.resumeUncertain).toBe("true");
-    expect(recoveredAlert.textContent).not.toContain("даже после новой паузы");
+    const uncertainAlert = host.querySelector<HTMLElement>('[data-testid="queue-resume-error"]')!;
+    expect(uncertainAlert).not.toBeNull();
+    expect(uncertainAlert.dataset.resumeUncertain).toBe("true");
     expect(
       host.querySelector<HTMLButtonElement>('[data-testid="queue-resume-btn"]')!.disabled,
     ).toBe(true);
 
     // Newer Stop arrives (seq=4) -> old guarded uncertainty clears and new explicit resume succeeds
-    stores2.session.handleFrame({
+    stores.session.handleFrame({
       type: "session.events",
       subId,
       nodeId: "node-local",
@@ -582,7 +551,7 @@ describe("Guarded queue resume (POST /queue/resume-guarded)", () => {
     // Switching to another paused session after pointerdown on sess-rec never transfers the gesture
     const recBtn = host.querySelector<HTMLButtonElement>('[data-testid="queue-resume-btn"]')!;
     dispatchPointer(recBtn, "pointerdown", { pointerType: "mouse", pointerId: 9 });
-    await openWithSnapshot(stores2, {
+    await openWithSnapshot(stores, {
       session: { id: "sess-other", status: "interrupted", queuePaused: true },
       queue: [makeQueued({ id: "q-other", sessionId: "sess-other" })],
       seq: 12,
@@ -595,7 +564,6 @@ describe("Guarded queue resume (POST /queue/resume-guarded)", () => {
   it("reconciles late HTTP drop against already-applied WS unpause and new pause without auto-resuming or blocking conscious retry, while keeping uncertainty when only text arrived", async () => {
     let rejectFirstDrop!: (err: unknown) => void;
     let rejectSecondDrop!: (err: unknown) => void;
-    const storage = createMemoryStorage();
     const resumeQueueGuarded = vi
       .fn<ZavodApi["resumeQueueGuarded"]>()
       .mockImplementationOnce(
@@ -611,7 +579,7 @@ describe("Guarded queue resume (POST /queue/resume-guarded)", () => {
             rejectSecondDrop = reject;
           }),
       );
-    const stores = createTestStores({ resumeQueueGuarded }, undefined, storage);
+    const stores = createTestStores({ resumeQueueGuarded });
     vi.spyOn(stores.ws, "send").mockReturnValue(true);
     await mountApp(stores);
 
@@ -656,7 +624,6 @@ describe("Guarded queue resume (POST /queue/resume-guarded)", () => {
 
     expect(stores.queue.getState("node-local", "sess-late-drop").resume.busy).toBe(false);
     expect(stores.queue.getState("node-local", "sess-late-drop").resume.uncertain).toBe(false);
-    expect(storage.data.has(SESSION_COMMAND_RECOVERY_STORAGE_KEY)).toBe(false);
     expect(host.querySelector('[data-testid="queue-resume-error"]')).toBeNull();
     expect(resumeQueueGuarded).toHaveBeenCalledTimes(1);
 
@@ -690,7 +657,6 @@ describe("Guarded queue resume (POST /queue/resume-guarded)", () => {
     await flushAll();
 
     expect(stores.queue.getState("node-local", "sess-late-drop").resume.uncertain).toBe(true);
-    expect(storage.data.has(SESSION_COMMAND_RECOVERY_STORAGE_KEY)).toBe(true);
     expect(
       host.querySelector<HTMLButtonElement>('[data-testid="queue-resume-btn"]')!.disabled,
     ).toBe(true);

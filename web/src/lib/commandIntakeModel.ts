@@ -1,4 +1,4 @@
-import type { NodeInfo, Schemas } from "../gen/client.js";
+import type { Schemas } from "../gen/client.js";
 
 export const INTAKE_STORAGE_PREFIX = "zavod.command.v1.";
 
@@ -82,7 +82,6 @@ export function addressOfKey(key: string): IntakeAddress | null {
 
 export type NodeIntakeRoute =
   | { readonly kind: "addressed"; readonly nodeEpoch: string }
-  | { readonly kind: "legacy" }
   | { readonly kind: "unknown" };
 
 export class IntakeRouteError extends Error {
@@ -93,10 +92,6 @@ export class IntakeRouteError extends Error {
     super(message);
     this.name = "IntakeRouteError";
   }
-}
-
-export function hasCommandIntake(node: NodeInfo | undefined | null): node is NodeInfo & { nodeEpoch: string } {
-  return node?.supportsCommandIntake === true && typeof node.nodeEpoch === "string" && node.nodeEpoch.length > 0;
 }
 
 export function isNonEmptyString(value: unknown): value is string {

@@ -110,18 +110,6 @@ export class ComposerActionRunner {
     });
   }
 
-  async runDraftReplayLostInput(
-    ctx: Pick<
-      ComposerActionContext,
-      "firstSend" | "tryHandleExactAppCommand" | "onValidationError" | "onFirstSendResult"
-    >,
-  ): Promise<void> {
-    await this.runEditableTextAction(ctx, async () => {
-      ctx.onValidationError(null);
-      ctx.onFirstSendResult(await ctx.firstSend.replayLostInputWithSameKey());
-    });
-  }
-
   handleEnterKeydown(
     event: KeyboardEvent,
     isPhone: boolean,

@@ -9,7 +9,6 @@ import {
   activateSession,
   createTestStores,
   flushAll,
-  makeSession,
 } from "./shellFixtures.js";
 
 function dispatchPaste(
@@ -347,9 +346,6 @@ describe("Composer materials (+, @, keyboard, paste/drop, preview, session uploa
     const getSessionUpload = vi.fn<ZavodApi["getSessionUpload"]>(
       async (_n, _s, attachmentId) => makeAttachmentRef(attachmentId, "uncertain.txt"),
     );
-    const uploadSessionFile = vi
-      .fn<ZavodApi["uploadSessionFile"]>()
-      .mockRejectedValueOnce(new ApiError(502, "peer_outcome_uncertain", "Lost response"));
     const submitInput = vi.fn<ZavodApi["submitInput"]>(async (_n, _s, commandId, body) => ({
       commandId,
       mode: body.mode,
@@ -361,15 +357,8 @@ describe("Composer materials (+, @, keyboard, paste/drop, preview, session uploa
     const stores = createTestStores({
       putSessionUpload,
       getSessionUpload,
-      uploadSessionFile,
       submitInput,
     });
-    stores.shell.nodes["node-legacy"] = {
-      ...stores.shell.nodes["node-local"],
-      nodeId: "node-legacy",
-      name: "old-box",
-      supportsFirstSendRecovery: false,
-    };
     activateSession(stores, [], { id: "sess-A" });
     await mountApp(stores);
 
@@ -435,68 +424,6 @@ describe("Composer materials (+, @, keyboard, paste/drop, preview, session uploa
     expect(stores.composer.getDraft("node-local", "sess-A").uploads.at(-1)?.status).toBe(
       "accepted",
     );
-
-    // Legacy node without recovery/dedup: lost POST becomes legacy_uncertain without same-ID retry
-    stores.session.activeNodeId = "node-legacy";
-    stores.session.activeSessionId = "sess-legacy";
-    stores.session.session = makeSession({ id: "sess-legacy" });
-    await flushAll();
-    dispatchDrop(fieldBox, [new File(["old"], "legacy.txt", { type: "text/plain" })]);
-    await flushAll();
-    expect(uploadSessionFile).toHaveBeenCalledTimes(1);
-    const legacyRow = host.querySelector<HTMLElement>(
-      '[data-testid="session-attachment-row"][data-upload-status="legacy_uncertain"]',
-    )!;
-    const legacyButtons = Array.from(legacyRow.querySelectorAll<HTMLButtonElement>("button")).map(
-      (b) => b.textContent?.trim(),
-    );
-    expect(legacyButtons).not.toContain("Сверить");
-    expect(legacyButtons).not.toContain("Повторить");
-    expect(legacyButtons).toContain("Загрузить заново");
-    expect(legacyButtons).toContain("Убрать");
-  });
-
-  it("blocks uncertain PUT retry on recovery downgrade and restores controls", async () => {
-    const putSessionUpload = vi
-      .fn<ZavodApi["putSessionUpload"]>()
-      .mockRejectedValueOnce(new ApiError(502, "peer_outcome_uncertain", "Tunnel dropped"));
-    const uploadSessionFile = vi.fn<ZavodApi["uploadSessionFile"]>();
-    const stores = createTestStores({ putSessionUpload, uploadSessionFile });
-    activateSession(stores, [], { id: "sess-down" });
-    await mountApp(stores);
-
-    dispatchDrop(
-      host.querySelector<HTMLElement>('[data-testid="composer-field-box"]')!,
-      [new File(["data"], "report.txt", { type: "text/plain" })],
-    );
-    await flushAll();
-
-    const uploadId = stores.composer.getDraft("node-local", "sess-down").uploads[0].localId;
-    const row = () => host.querySelector<HTMLElement>('[data-testid="session-attachment-row"]')!;
-    const labels = () => Array.from(row().querySelectorAll("button"), (b) => b.textContent?.trim());
-    expect(row().dataset.uploadStatus).toBe("uncertain");
-
-    stores.shell.nodes = {
-      ...stores.shell.nodes,
-      "node-local": { ...stores.shell.nodes["node-local"], supportsFirstSendRecovery: false },
-    };
-    await flushAll();
-    expect(labels()).not.toContain("Сверить");
-    expect(labels()).not.toContain("Повторить");
-    expect(labels()).toContain("Загрузить заново");
-    expect(labels()).toContain("Убрать");
-    expect(row().textContent).toContain("не поддерживает сверку");
-
-    await stores.composer.retryUpload("node-local", "sess-down", uploadId, false);
-    expect(uploadSessionFile).not.toHaveBeenCalled();
-
-    stores.shell.nodes = {
-      ...stores.shell.nodes,
-      "node-local": { ...stores.shell.nodes["node-local"], supportsFirstSendRecovery: true },
-    };
-    await flushAll();
-    expect(labels()).toContain("Сверить");
-    expect(labels()).toContain("Повторить");
   });
 
   it("guards in-flight removal, warns on uncertain copy, and isolates late reconcile", async () => {

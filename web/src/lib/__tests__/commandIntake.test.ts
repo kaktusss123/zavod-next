@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createApiClient, type NodeInfo } from "../../gen/client.js";
 import { ApiError, createZavodApi } from "../api.js";
 import { CommandIntake, type IntakeAddress, type IntakeReceipt } from "../commandIntake.svelte.js";
-import { classifyFirstSendError } from "../firstSendRecovery.js";
+import { classifyFirstSendError } from "../firstSendTransitions.js";
 import { normalizeSubmissionError } from "../sessionSubmission.js";
 import { ComposerStore } from "../../stores/composer.svelte.js";
 import { ShellStore } from "../../stores/shell.svelte.js";
@@ -1052,10 +1052,9 @@ describe("Neon F4 — narrow verified lost-invite revoke and catalog provenance 
     await expect(api.connectPeer({ hubUrl: "https://hub.example", token: "t" })).rejects.toMatchObject(catalogPendingErr);
     await expect(api.removePeer("peer-1", "outbound", "bind-p1")).rejects.toMatchObject(catalogPendingErr);
     expect(requests).toEqual([]);
-    expect(intake.legacyWarning).toBe(false);
 
     // 2. listPeers sets localNodeId and shell.snapshot inserts placeholder while GET /api/nodes is held:
-    //    still unknown -> still no legacy fallback!
+    //    still unknown -> still blocked!
     await api.listPeers();
     const pendingCatalog = shell.loadNodes();
     await vi.waitFor(() => expect(heldCatalogResolvers).toHaveLength(1));
@@ -1076,14 +1075,13 @@ describe("Neon F4 — narrow verified lost-invite revoke and catalog provenance 
     await expect(api.connectPeer({ hubUrl: "https://hub.example", token: "t" })).rejects.toMatchObject(catalogPendingErr);
     await expect(api.removePeer("peer-1", "outbound", "bind-p1")).rejects.toMatchObject(catalogPendingErr);
     expect(requests.length).toBe(beforeBlocked);
-    expect(intake.legacyWarning).toBe(false);
 
-    // 3. Confirmed old catalog (supportsCommandIntake omitted): legacy routes succeed.
+    // 3. Confirmed catalog on epoch-1 unlocks addressed CommandIntake routes even if supportsCommandIntake is omitted.
     heldCatalogResolvers.shift()!(Response.json({
       localNodeId: "local-1",
       nodes: [{
         nodeId: "local-1",
-        name: "Old Local",
+        name: "Local",
         role: "local",
         state: "online",
         nodeEpoch: "epoch-1",
@@ -1092,15 +1090,9 @@ describe("Neon F4 — narrow verified lost-invite revoke and catalog provenance 
     }));
     await pendingCatalog;
     expect(shell.isNodeCatalogConfirmed("local-1")).toBe(true);
+    expect(intake.routeFor("local-1")).toEqual({ kind: "addressed", nodeEpoch: "epoch-1" });
 
-    await expect(api.stopSession("local-1", "sess-1")).resolves.toEqual({ ok: true });
-    await expect(api.detachProject("local-1", "sess-1", "repo-a", undefined)).resolves.toMatchObject({ projectName: "repo-a" });
-    await expect(api.createPeerInvite({ name: "Laptop" })).resolves.toMatchObject({ id: "inv-old" });
-    await expect(api.connectPeer({ hubUrl: "https://hub.example", token: "t" })).resolves.toMatchObject({ id: "out-old" });
-    await expect(api.removePeer("peer-1", "outbound")).resolves.toEqual({ ok: true });
-    expect(intake.legacyWarning).toBe(true);
-
-    // 4. Epoch change via shell.snapshot invalidates prior old-catalog confirmation until refreshed catalog returns.
+    // 4. Epoch change via shell.snapshot invalidates prior catalog confirmation until refreshed catalog returns.
     shell.handleFrame({
       type: "shell.snapshot",
       nodeId: "local-1",
@@ -1112,7 +1104,7 @@ describe("Neon F4 — narrow verified lost-invite revoke and catalog provenance 
     await vi.waitFor(() => expect(heldCatalogResolvers).toHaveLength(1));
     await expect(api.stopSession("local-1", "sess-1")).rejects.toMatchObject(catalogPendingErr);
 
-    // 5. Refreshed catalog confirms upgraded new server on epoch-2: addressed routes succeed.
+    // 5. Refreshed catalog confirms epoch-2: addressed routes succeed.
     heldCatalogResolvers.shift()!(Response.json({
       localNodeId: "local-1",
       nodes: [{
@@ -1136,7 +1128,7 @@ describe("Neon F4 — narrow verified lost-invite revoke and catalog provenance 
     expect(addressedPosts).toHaveLength(5);
   });
 
-  it("treats supportsCommandIntake: true with missing or empty nodeEpoch as unknown, never legacy", async () => {
+  it("treats missing or empty nodeEpoch as unknown and blocks mutations", async () => {
     const legacyCalls: string[] = [];
     const fetchMock = vi.fn<typeof fetch>(async (input, init) => {
       const url = input instanceof Request ? input.url : String(input);
@@ -1194,7 +1186,6 @@ describe("Neon F4 — narrow verified lost-invite revoke and catalog provenance 
     await expect(api.createPeerInvite({ name: "Laptop" })).rejects.toMatchObject(catalogPendingErr);
     await expect(api.removePeer("peer-1", "outbound", "bind-p1")).rejects.toMatchObject(catalogPendingErr);
     expect(legacyCalls).toEqual([]);
-    expect(intake.legacyWarning).toBe(false);
   });
 
   it("classifies node_catalog_pending distinctly from node_offline in submission/first-send and preserves draft without auto-retry", async () => {
@@ -1212,15 +1203,15 @@ describe("Neon F4 — narrow verified lost-invite revoke and catalog provenance 
       message: "Машина не в сети. Сообщение не отправлено.",
     });
 
-    const freshCreate = classifyFirstSendError(pendingErr, "create", true, false);
+    const freshCreate = classifyFirstSendError(pendingErr, "create", false);
     expect(freshCreate.isUncertain).toBe(false);
     expect(freshCreate.issue.message).toBe("Сведения о выбранной машине ещё не получены. Сообщение не отправлено.");
 
-    const priorUncertainInput = classifyFirstSendError(pendingErr, "input", true, true);
+    const priorUncertainInput = classifyFirstSendError(pendingErr, "input", true);
     expect(priorUncertainInput.isUncertain).toBe(false);
     expect(priorUncertainInput.issue.message).toContain("Исход прежней отправки остаётся неизвестным");
 
-    const offlineWrite = classifyFirstSendError(offlineErr, "create", true, false);
+    const offlineWrite = classifyFirstSendError(offlineErr, "create", false);
     expect(offlineWrite.isUncertain).toBe(true);
     expect(offlineWrite.issue.message).toContain("Машина пропала из сети");
 

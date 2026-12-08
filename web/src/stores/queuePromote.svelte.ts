@@ -1,17 +1,10 @@
-import type { NodeInfo, QueuedMessage, StreamEvent } from "../gen/client.js";
-import { supportsGuardedDelivery, type ZavodApi } from "../lib/api.js";
+import type { QueuedMessage, StreamEvent } from "../gen/client.js";
+import type { ZavodApi } from "../lib/api.js";
 import {
   indexStreamDeliveries,
   normalizeScopedEvents,
 } from "../lib/deliveryProjection.js";
-import type { KeyValueStorage } from "../lib/firstSendRecoveryStorage.js";
 import { formatQueueError } from "../lib/queuePresentation.js";
-import {
-  fetchInputReceiptOutcome,
-  INPUT_RECEIPT_AWAITING_SYNC_NOTE,
-} from "../lib/sessionCommandReconciliation.js";
-import { SessionCommandRecoveryLedger } from "../lib/sessionCommandRecoveryLedger.svelte.js";
-import type { SessionCommandRecoveryStatus } from "../lib/sessionCommandRecoveryStorage.js";
 import { sessionAddressKey } from "../lib/sessionList.js";
 import { classifySubmissionResponse } from "../lib/sessionSubmission.js";
 import { uuidv7 } from "../lib/uuidv7.js";
@@ -35,8 +28,6 @@ export interface PendingQueuePromote {
   status: QueuePromoteStatus;
   error: string | null;
   deliveryAttemptId: string | null;
-  fromStorage: boolean;
-  reconciling: boolean;
   restartRequired: boolean;
   attemptSeq: number;
 }
@@ -44,16 +35,13 @@ export interface PendingQueuePromote {
 const EMPTY_PROMOTES: readonly PendingQueuePromote[] = [];
 
 /**
- * Isolated address-scoped state for atomic queue-to-steer promotions.
- * Stores only minimal non-private recovery keys in sessionStorage and
- * reconciles against authoritative history via `deliveryProjection`.
+ * Isolated address-scoped in-memory state for atomic queue-to-steer promotions.
+ * Reconciles against authoritative history via `deliveryProjection`.
  */
 export class QueuePromoteStore {
   bySession = $state<Record<string, PendingQueuePromote[]>>({});
-  readonly ledger: SessionCommandRecoveryLedger;
 
   private readonly api: ZavodApi;
-  private readonly ownsLedger: boolean;
   private readonly generateId: () => string;
   private readonly getRestartEpoch: (nodeId: string, sessionId: string) => number;
   private nextAttemptSeq = 0;
@@ -62,18 +50,12 @@ export class QueuePromoteStore {
     api: ZavodApi,
     options?: {
       readonly generateId?: () => string;
-      readonly ledger?: SessionCommandRecoveryLedger;
-      readonly storage?: KeyValueStorage | null;
       readonly getRestartEpoch?: (nodeId: string, sessionId: string) => number;
     },
   ) {
     this.api = api;
     this.generateId = options?.generateId ?? uuidv7;
     this.getRestartEpoch = options?.getRestartEpoch ?? (() => 0);
-    this.ownsLedger = !options?.ledger;
-    this.ledger =
-      options?.ledger ?? new SessionCommandRecoveryLedger(options?.storage);
-    this.hydrateFromLedger();
   }
 
   getPromotes(nodeId: string, sessionId: string): readonly PendingQueuePromote[] {
@@ -113,9 +95,6 @@ export class QueuePromoteStore {
         delete this.bySession[key];
       }
     }
-    if (this.ownsLedger) {
-      this.ledger.clearSessions(nodeId, removedIds);
-    }
   }
 
   dismiss(nodeId: string, sessionId: string, commandId: string): void {
@@ -123,7 +102,7 @@ export class QueuePromoteStore {
     const list = this.bySession[key];
     if (!list) return;
     const target = list.find((p) => p.commandId === commandId);
-    if (!target || target.status === "submitting" || target.reconciling) return;
+    if (!target || target.status === "submitting") return;
     this.remove(key, commandId);
   }
 
@@ -145,12 +124,11 @@ export class QueuePromoteStore {
     sessionId: string,
     msg: Pick<QueuedMessage, "id" | "version" | "text">,
     expectedTurnId: string,
-    opts: {
-      readonly node: Pick<NodeInfo, "supportsGuardedDelivery"> | null | undefined;
+    opts?: {
       readonly onRequestResync?: () => void;
     },
   ): Promise<void> {
-    if (!supportsGuardedDelivery(opts.node) || !expectedTurnId) return;
+    if (!expectedTurnId) return;
     if (this.hasActiveForVersion(nodeId, sessionId, msg.id, msg.version)) return;
 
     const key = sessionAddressKey(nodeId, sessionId);
@@ -166,8 +144,6 @@ export class QueuePromoteStore {
       status: "submitting",
       error: null,
       deliveryAttemptId: null,
-      fromStorage: false,
-      reconciling: false,
       restartRequired: false,
       attemptSeq: ++this.nextAttemptSeq,
     };
@@ -178,9 +154,7 @@ export class QueuePromoteStore {
     } else {
       this.bySession[key] = [entry];
     }
-    // Persist address and idempotency key BEFORE sending the HTTP request.
-    this.persistEntry(entry);
-    await this.dispatch(key, commandId, entry.attemptSeq, opts.onRequestResync);
+    await this.dispatch(key, commandId, entry.attemptSeq, opts?.onRequestResync);
   }
 
   async replay(
@@ -198,8 +172,7 @@ export class QueuePromoteStore {
       !target ||
       target.nodeId !== nodeId ||
       target.sessionId !== sessionId ||
-      target.status !== "uncertain" ||
-      target.reconciling
+      target.status !== "uncertain"
     ) {
       return;
     }
@@ -214,57 +187,7 @@ export class QueuePromoteStore {
     target.status = "submitting";
     target.error = null;
     target.restartRequired = false;
-    // Keep the persisted record intact during explicit replay until a proven outcome.
-    this.persistEntry(target);
     await this.dispatch(key, commandId, target.attemptSeq, opts?.onRequestResync);
-  }
-
-  async reconcile(
-    nodeId: string,
-    sessionId: string,
-    commandId: string,
-    opts: {
-      readonly node: Pick<NodeInfo, "supportsFirstSendRecovery"> | null | undefined;
-      readonly onRequestResync?: () => void;
-    },
-  ): Promise<void> {
-    const key = sessionAddressKey(nodeId, sessionId);
-    const target = this.find(key, commandId);
-    if (!target || target.reconciling || target.status === "submitting") return;
-
-    const attemptSeq = target.attemptSeq;
-    target.reconciling = true;
-    opts.onRequestResync?.();
-
-    const outcome = await fetchInputReceiptOutcome(
-      this.api,
-      nodeId,
-      sessionId,
-      commandId,
-      opts.node,
-    );
-    const live = this.find(key, commandId);
-    // If history already confirmed the attempt, ignore late HTTP receipt so it
-    // never overrides authoritative written/left_pending/rejected/uncertain facts.
-    if (!live || live.attemptSeq !== attemptSeq) return;
-
-    live.reconciling = false;
-    if (outcome.kind === "receipt") {
-      const { classified } = outcome;
-      live.deliveryAttemptId = classified.deliveryAttemptId;
-      live.status = classified.status;
-      live.error = classified.message;
-      if (classified.persistedStatus) {
-        this.persistEntry(live);
-      } else {
-        this.ledger.remove(commandId);
-      }
-      if (classified.status === "awaiting_sync") {
-        opts.onRequestResync?.();
-      }
-      return;
-    }
-    live.error = outcome.message;
   }
 
   /**
@@ -317,7 +240,6 @@ export class QueuePromoteStore {
         matchCount === 1 ||
         (matchCount === 0 && promote.commandId in directMessageCommands)
       ) {
-        this.ledger.remove(promote.commandId);
         removedAny = true;
         continue;
       }
@@ -358,15 +280,12 @@ export class QueuePromoteStore {
       if (outcome.kind === "accepted") {
         live.status = "awaiting_sync";
         live.error = null;
-        this.persistEntry(live);
       } else if (outcome.kind === "owner_uncertain") {
         live.status = "owner_uncertain";
         live.error = outcome.message;
-        this.persistEntry(live);
       } else {
         live.status = "not_sent";
         live.error = outcome.message;
-        this.ledger.remove(commandId);
       }
     } catch (err) {
       const live = this.find(key, commandId);
@@ -382,11 +301,6 @@ export class QueuePromoteStore {
       live.status = normalized.isUncertain ? "uncertain" : "rejected";
       live.error = normalized.message;
       live.restartRequired = normalized.isRestartRequired;
-      if (normalized.isUncertain) {
-        this.persistEntry(live);
-      } else {
-        this.ledger.remove(commandId);
-      }
       if (normalized.isConflict || normalized.isNotFound) {
         onRequestResync?.();
       }
@@ -406,72 +320,5 @@ export class QueuePromoteStore {
     } else {
       this.bySession[key] = next;
     }
-    this.ledger.remove(commandId);
-  }
-
-  private hydrateFromLedger(): void {
-    const records = this.ledger.getByKind("queue_promote");
-    for (const rec of records) {
-      const key = sessionAddressKey(rec.nodeId, rec.sessionId);
-      const status: QueuePromoteStatus =
-        rec.status === "owner_uncertain"
-          ? "owner_uncertain"
-          : rec.status === "awaiting_sync"
-            ? "awaiting_sync"
-            : "uncertain";
-      const error =
-        status === "owner_uncertain"
-          ? "После перезагрузки остался неизвестный исход перевода очереди на стороне владельца. Автоматический повтор не выполняется — сверьте журнал."
-          : status === "awaiting_sync"
-            ? INPUT_RECEIPT_AWAITING_SYNC_NOTE
-            : "После перезагрузки остался неподтверждённый перевод записи очереди в уточнение. Сверьте историю или повторите тем же ключом.";
-      const entry: PendingQueuePromote = {
-        commandId: rec.commandId,
-        nodeId: rec.nodeId,
-        sessionId: rec.sessionId,
-        expectedTurnId: rec.expectedTurnId,
-        msgId: rec.msgId,
-        version: rec.msgVersion,
-        text: null,
-        status,
-        error,
-        deliveryAttemptId: rec.deliveryAttemptId ?? null,
-        fromStorage: true,
-        reconciling: false,
-        restartRequired: false,
-        attemptSeq: ++this.nextAttemptSeq,
-      };
-      const list = this.bySession[key];
-      if (list) {
-        list.push(entry);
-      } else {
-        this.bySession[key] = [entry];
-      }
-    }
-  }
-
-  private persistEntry(entry: PendingQueuePromote): void {
-    const status: SessionCommandRecoveryStatus =
-      entry.status === "submitting"
-        ? "pending"
-        : entry.status === "awaiting_sync"
-          ? "awaiting_sync"
-          : entry.status === "owner_uncertain"
-            ? "owner_uncertain"
-            : "uncertain";
-    this.ledger.upsert({
-      version: 1,
-      kind: "queue_promote",
-      nodeId: entry.nodeId,
-      sessionId: entry.sessionId,
-      commandId: entry.commandId,
-      expectedTurnId: entry.expectedTurnId,
-      msgId: entry.msgId,
-      msgVersion: entry.version,
-      status,
-      ...(entry.deliveryAttemptId
-        ? { deliveryAttemptId: entry.deliveryAttemptId }
-        : {}),
-    });
   }
 }

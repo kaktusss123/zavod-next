@@ -451,7 +451,6 @@ describe("SessionParamController capability-gated retry", () => {
     );
     const app = createAppStores({
       api: { ...baseApi, patchSession, deleteSession, createSession, submitInput },
-      firstSendStorage: null,
     });
     const ctx = { canWrite: true, capabilities: baseCaps, currentModelId: "gpt-5.4" };
     const makeNode = (nodeId: string, name: string, role: "local" | "node") => ({
@@ -501,7 +500,6 @@ describe("SessionParamController capability-gated retry", () => {
       };
 
       // Seed an unfinished home first-send attempt for sess-delta so shell removal must not drop it
-      app.firstSend.acknowledgeStorageUnavailable();
       app.firstSend.setNodeId("node-A");
       app.firstSend.setText("Keep recovery safe");
       expect((await app.firstSend.submit()).kind).toBe("needs_action");

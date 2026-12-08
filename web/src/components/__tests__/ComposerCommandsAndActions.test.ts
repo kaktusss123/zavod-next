@@ -1115,7 +1115,6 @@ describe("Composer slash commands, mid-token triggers, keyboard rules, single bu
         "node-local",
         "sess-acc",
         [new File(["session-body"], "report.txt", { type: "text/plain" })],
-        { supportsDedup: true },
       );
       await flushAll();
       expect(stores.composer.getDraft("node-local", "sess-acc").uploads).toHaveLength(1);

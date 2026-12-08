@@ -1,7 +1,7 @@
 import { SvelteMap } from "svelte/reactivity";
 import type { NodeInfo } from "../gen/client.js";
-import { supportsFirstSendRecovery, type ZavodApi } from "./api.js";
-import { classifyFirstSendError } from "./firstSendRecovery.js";
+import type { ZavodApi } from "./api.js";
+import { classifyFirstSendError } from "./firstSendTransitions.js";
 import { deduplicatePaths } from "./firstSendState.js";
 
 export interface KnownProjectsEntry {
@@ -49,7 +49,7 @@ export class KnownProjectsCatalog {
 
   async load(nodeId: string): Promise<readonly string[] | null> {
     const node = this.getNode(nodeId);
-    if (!node || node.state !== "online" || !supportsFirstSendRecovery(node)) {
+    if (!node || node.state !== "online") {
       return null;
     }
     const prev = this.entries.get(nodeId);

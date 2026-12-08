@@ -1,7 +1,5 @@
 import { createZavodApi, type ZavodApi } from "../lib/api.js";
 import { CommandIntake } from "../lib/commandIntake.svelte.js";
-import type { KeyValueStorage } from "../lib/firstSendRecoveryStorage.js";
-import { SessionCommandRecoveryLedger } from "../lib/sessionCommandRecoveryLedger.svelte.js";
 import { ArchiveStore } from "./archive.svelte.js";
 import { ComposerStore } from "./composer.svelte.js";
 import { DialogStore } from "./dialogs.svelte.js";
@@ -25,7 +23,6 @@ export interface AppStores {
   queue: QueueStore;
   dialogs: DialogStore;
   composer: ComposerStore;
-  commandRecovery: SessionCommandRecoveryLedger;
   intake: CommandIntake;
   firstSend: FirstSendStore;
   inspector: InspectorStore;
@@ -39,11 +36,7 @@ export interface AppStores {
 export function createAppStores(options?: {
   api?: ZavodApi;
   wsOptions?: WSStoreOptions;
-  firstSendStorage?: KeyValueStorage | null;
-  commandRecoveryStorage?: KeyValueStorage | null;
-  queuePromoteStorage?: KeyValueStorage | null;
   preferencesStorage?: PreferencesStorage | null;
-  legacyRecoveryRestoreOnly?: boolean;
 }): AppStores {
   const intake = new CommandIntake(
     (nodeId) => shell.getNode(nodeId),
@@ -67,16 +60,6 @@ export function createAppStores(options?: {
       ? { storage: options.preferencesStorage }
       : undefined,
   );
-  const commandRecoveryStorage =
-    options && "commandRecoveryStorage" in options
-      ? options.commandRecoveryStorage
-      : options && "queuePromoteStorage" in options
-        ? options.queuePromoteStorage
-        : undefined;
-  // Legacy full-body recovery stores only restore pre-existing records when
-  // CommandIntake is active, unless explicitly overridden by configuration.
-  const restoreOnly = options?.legacyRecoveryRestoreOnly ?? intake.configured;
-  const commandRecovery = new SessionCommandRecoveryLedger(commandRecoveryStorage, restoreOnly);
   const session: SessionStore = new SessionStore(
     ws,
     api,
@@ -88,19 +71,12 @@ export function createAppStores(options?: {
       queue.clearRestartRequired(nodeId, sessionId);
       composer.clearRestartRequired(nodeId, sessionId);
     },
-    commandRecovery,
   );
   const getRestartEpoch = (nodeId: string, sessionId: string) =>
     session.getRestartEpoch(nodeId, sessionId);
-  const queue = new QueueStore(api, {
-    ledger: commandRecovery,
-    getRestartEpoch,
-  });
-  const dialogs = new DialogStore(api, undefined, {
-    ledger: commandRecovery,
-  });
+  const queue = new QueueStore(api, { getRestartEpoch });
+  const dialogs = new DialogStore(api);
   const composer = new ComposerStore(api, undefined, {
-    ledger: commandRecovery,
     getRestartEpoch,
     onClarificationSettled: (submission, result) => {
       dialogs.recordClarificationResult(submission, result);
@@ -114,8 +90,6 @@ export function createAppStores(options?: {
     api,
     getNode: (nodeId) => shell.getNode(nodeId),
     isConnected: () => ws.status === "connected",
-    storage: options?.firstSendStorage,
-    restoreOnly,
   });
   function clearRemovedSessions(
     nodeId: string,
@@ -126,9 +100,6 @@ export function createAppStores(options?: {
     readingState.clearSessions(nodeId, removedIds);
     inspector.clearSessions(nodeId, removedIds);
     if (confirmedDeleted) {
-      // App created the shared command recovery ledger and owns clearing it once;
-      // individual stores clear only their local state and cancel late responses.
-      commandRecovery.clearSessions(nodeId, removedIds);
       session.clearControlSessions(nodeId, removedIds);
       composer.clearSessions(nodeId, removedIds);
       dialogs.clearSessions(nodeId, removedIds);
@@ -164,7 +135,6 @@ export function createAppStores(options?: {
     queue,
     dialogs,
     composer,
-    commandRecovery,
     intake,
     firstSend,
     inspector,
