@@ -236,9 +236,9 @@
             void cancelEditTitle();
           }
         }}
-        class="min-w-0 flex-1 rounded-[7px] border {renameError
+        class="zavod-session-title-input min-w-0 flex-1 rounded-[7px] border {renameError
           ? 'border-status-danger'
-          : 'border-accent'} bg-bg-field px-2 py-1 text-[15px] font-medium leading-[21px] text-text-primary focus:outline-none"
+          : 'border-accent'} bg-bg-field px-2 py-1 focus:outline-none"
       />
       {#if renameError}
         <span
@@ -278,12 +278,14 @@
             bind:this={titleTriggerEl}
             type="button"
             data-testid="session-title-menu-trigger"
-            class="-ml-[9px] inline-flex min-w-0 max-w-full items-center gap-1.5 rounded-[7px] px-[9px] py-[7px] text-left text-[15px] font-medium leading-[21px] text-text-primary transition-colors hover:bg-bg-hover cursor-pointer"
+            class="zavod-session-title-btn"
           >
             <span data-testid="session-title" class="truncate">
               {session.title || session.id}
             </span>
-            <Icon name="chevron-down" size={14} class="text-text-secondary" />
+            <span class="zavod-session-title-chevron" aria-hidden="true">
+              <Icon name="chevron-down" size={14} />
+            </span>
           </button>
         {/snippet}
       </Popover.Trigger>
@@ -296,11 +298,11 @@
           collisionPadding={8}
           data-testid="session-title-menu"
           style="z-index: var(--zavod-z-menu);"
-          class="relative z-[var(--zavod-z-menu)] w-[296px] max-w-[calc(100vw-16px)] max-h-[calc(100dvh-68px)] overflow-y-auto rounded-xl border border-border-default bg-bg-panel p-3 text-xs text-text-primary shadow-2xl"
+          class="zavod-session-title-menu relative z-[var(--zavod-z-menu)]"
         >
-          <div class="space-y-3">
+          <div class="zavod-session-menu-body">
             <!-- Session metadata -->
-            <div class="flex flex-wrap items-center gap-1.5 border-b border-border-subtle pb-2.5">
+            <div class="zavod-session-menu-meta">
               <StatusBadge status={session.status} />
               {#if node}
                 <Badge tone={node.state === "online" ? "online" : "danger"} mono>
@@ -311,7 +313,7 @@
             </div>
 
             <!-- Session actions -->
-            <div class="space-y-1">
+            <div class="zavod-session-menu-actions">
               {#if onOpenLocalSearch}
                 <button
                   type="button"
@@ -320,11 +322,9 @@
                     menuOpen = false;
                     onOpenLocalSearch();
                   }}
-                  class="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs text-text-primary transition-colors hover:bg-bg-hover cursor-pointer {isPhone
-                    ? 'min-h-[44px]'
-                    : ''}"
+                  class="zavod-session-menu-item {isPhone ? 'min-h-[44px]' : ''}"
                 >
-                  <Icon name="search" size={14} class="text-text-secondary" />
+                  <Icon name="search" size={14} class="shrink-0 text-[#b0b2ad]" />
                   <span>Поиск в разговоре</span>
                 </button>
               {/if}
@@ -332,9 +332,9 @@
                 <button
                   type="button"
                   onclick={() => void startEditTitle()}
-                  class="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs text-text-primary transition-colors hover:bg-bg-hover cursor-pointer"
+                  class="zavod-session-menu-item {isPhone ? 'min-h-[44px]' : ''}"
                 >
-                  <Icon name="pencil" size={14} class="text-text-secondary" />
+                  <Icon name="pencil" size={14} class="shrink-0 text-[#b0b2ad]" />
                   Rename session
                 </button>
               {/if}
@@ -345,14 +345,12 @@
                   data-testid="session-header-archive-btn"
                   disabled={archiveActionDisabled}
                   onclick={handleArchiveToggle}
-                  class="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs text-text-primary transition-colors hover:bg-bg-hover disabled:opacity-45 cursor-pointer {isPhone
-                    ? 'min-h-[44px]'
-                    : ''}"
+                  class="zavod-session-menu-item {isPhone ? 'min-h-[44px]' : ''}"
                 >
                   <Icon
                     name={isArchived ? "archive-restore" : "archive"}
                     size={14}
-                    class="text-text-secondary"
+                    class="shrink-0 text-[#b0b2ad]"
                   />
                   <span>
                     {isArchived ? "Восстановить из архива" : "Скрыть в архив"}
@@ -372,7 +370,7 @@
 
               {#if writeEnabled}
                 {#if confirmingDelete}
-                  <div class="flex items-center justify-between gap-2 rounded-md border border-status-danger/35 bg-status-danger-soft px-2 py-1.5">
+                  <div class="zavod-session-menu-confirm">
                     <span class="text-xs text-status-danger">Delete this session?</span>
                     <div class="flex items-center gap-1">
                       <Button
@@ -396,9 +394,11 @@
                   <button
                     type="button"
                     onclick={() => (confirmingDelete = true)}
-                    class="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs text-status-danger transition-colors hover:bg-status-danger-soft cursor-pointer"
+                    class="zavod-session-menu-item zavod-session-menu-item-danger {isPhone
+                      ? 'min-h-[44px]'
+                      : ''}"
                   >
-                    <Icon name="trash-2" size={14} />
+                    <Icon name="trash-2" size={14} class="shrink-0" />
                     Delete session
                   </button>
                 {/if}
@@ -410,3 +410,142 @@
     </Popover.Root>
   {/if}
 </div>
+
+<style>
+  .zavod-session-title-input {
+    font-family: var(--sans, system-ui, sans-serif);
+    font-size: 15px;
+    font-weight: 600;
+    line-height: 22.5px;
+    color: var(--chalk, #ecebe6);
+  }
+
+  .zavod-session-title-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 9px;
+    min-width: 0;
+    max-width: 100%;
+    margin-left: -9px;
+    padding: 7px 9px;
+    border: 0;
+    border-radius: 7px;
+    background: transparent;
+    color: var(--chalk, #ecebe6);
+    font-family: var(--sans, system-ui, sans-serif);
+    font-size: 15px;
+    font-weight: 600;
+    line-height: 22.5px;
+    text-align: left;
+    cursor: pointer;
+    transition: background-color 150ms cubic-bezier(0.23, 1, 0.32, 1);
+  }
+
+  .zavod-session-title-btn:hover,
+  .zavod-session-title-btn[aria-expanded="true"] {
+    background: #252624;
+  }
+
+  .zavod-session-title-chevron {
+    display: inline-flex;
+    flex: none;
+    color: #aaaaaa;
+  }
+
+  :global(.zavod-session-title-menu) {
+    width: min(264px, calc(100vw - 16px));
+    max-height: calc(100dvh - 68px);
+    overflow-y: auto;
+    padding: 6px;
+    border: 1px solid #42433f;
+    border-radius: 10px;
+    background: #232421;
+    color: #eeeeee;
+    box-shadow: 0 10px 30px rgba(0, 0, 0, 0.38);
+    font-family: var(--sans, system-ui, sans-serif);
+    font-size: 14px;
+    line-height: 1.5;
+  }
+
+  .zavod-session-menu-body {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+
+  .zavod-session-menu-meta {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+    border-bottom: 1px solid #40413d;
+    padding: 5px 8px 9px;
+    margin-bottom: 2px;
+  }
+
+  .zavod-session-menu-actions {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+
+  .zavod-session-menu-item {
+    display: flex;
+    width: 100%;
+    align-items: center;
+    gap: 8px;
+    border: 0;
+    border-radius: 6px;
+    background: transparent;
+    padding: 7px 10px;
+    color: #eeeeee;
+    font-family: inherit;
+    font-size: 14px;
+    line-height: 1.45;
+    text-align: left;
+    cursor: pointer;
+    transition: background-color 150ms cubic-bezier(0.23, 1, 0.32, 1);
+  }
+
+  .zavod-session-menu-item:hover:not(:disabled) {
+    background: #383936;
+  }
+
+  .zavod-session-menu-item:disabled {
+    color: #aaaaaa;
+    opacity: 0.7;
+    cursor: default;
+  }
+
+  .zavod-session-menu-item-danger {
+    color: var(--lamp-fault, #ef6b60);
+  }
+
+  .zavod-session-menu-item-danger:hover:not(:disabled) {
+    background: rgba(239, 107, 96, 0.14);
+  }
+
+  .zavod-session-menu-confirm {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    border: 1px solid rgba(239, 107, 96, 0.35);
+    border-radius: 6px;
+    background: rgba(239, 107, 96, 0.14);
+    padding: 7px 10px;
+  }
+
+  @media (max-width: 600px), (pointer: coarse) {
+    .zavod-session-menu-item {
+      min-height: 44px;
+    }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .zavod-session-title-btn,
+    .zavod-session-menu-item {
+      transition: none;
+    }
+  }
+</style>
