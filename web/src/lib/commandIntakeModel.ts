@@ -80,6 +80,21 @@ export function addressOfKey(key: string): IntakeAddress | null {
   }
 }
 
+export type NodeIntakeRoute =
+  | { readonly kind: "addressed"; readonly nodeEpoch: string }
+  | { readonly kind: "legacy" }
+  | { readonly kind: "unknown" };
+
+export class IntakeRouteError extends Error {
+  constructor(
+    readonly kind: "unknown_node" | "unverified_receipt",
+    message: string,
+  ) {
+    super(message);
+    this.name = "IntakeRouteError";
+  }
+}
+
 export function hasCommandIntake(node: NodeInfo | undefined | null): node is NodeInfo & { nodeEpoch: string } {
   return node?.supportsCommandIntake === true && typeof node.nodeEpoch === "string" && node.nodeEpoch.length > 0;
 }

@@ -2,6 +2,7 @@ import { SvelteMap } from "svelte/reactivity";
 import type { NodeInfo } from "../gen/client.js";
 import {
   INTAKE_STORAGE_PREFIX,
+  IntakeRouteError,
   addressOfKey,
   describeIntakeRequest,
   describeIntakeUpload,
@@ -21,17 +22,19 @@ import {
   type IntakeReceipt,
   type IntakeRequest,
   type IntakeUpload,
+  type NodeIntakeRoute,
   type RecoveryStatus,
 } from "./commandIntakeModel.js";
 import { uuidv7 } from "./uuidv7.js";
 
-export { hasCommandIntake };
+export { IntakeRouteError, hasCommandIntake };
 export type {
   FrozenCommand,
   IntakeAddress,
   IntakeReceipt,
   IntakeRequest,
   IntakeUpload,
+  NodeIntakeRoute,
   RecoveryStatus,
 };
 
@@ -49,6 +52,7 @@ export interface IntakeNotice {
   readonly sessionId?: string;
   readonly lostInviteId?: string;
   readonly hadPriorReceipt: boolean;
+  readonly staleEpoch: boolean;
   readonly canRepeat: boolean;
   readonly canCheck: boolean;
   readonly isDirectInput: boolean;
@@ -91,6 +95,7 @@ export class CommandIntake {
   constructor(
     private readonly getNode: (nodeId: string) => NodeInfo | undefined | null,
     private readonly getSessionTitle?: (nodeId: string, sessionId: string) => string | undefined | null,
+    private readonly isNodeCatalogConfirmed: (nodeId: string) => boolean = () => true,
   ) {}
 
   get configured(): boolean {
@@ -120,6 +125,7 @@ export class CommandIntake {
         sessionId: entry.receipt?.sessionId ?? entry.descriptor?.sessionId,
         lostInviteId: entry.receipt && isLostInvite(entry.receipt) ? entry.receipt.resultId : undefined,
         hadPriorReceipt: entry.receipt !== undefined,
+        staleEpoch,
         canRepeat,
         canCheck,
         isDirectInput: isDirectInput(entry.descriptor, entry.receipt),
@@ -129,8 +135,21 @@ export class CommandIntake {
     return result;
   }
 
+  routeFor(nodeId: string): NodeIntakeRoute {
+    const node = this.getNode(nodeId);
+    if (!node || !this.isNodeCatalogConfirmed(nodeId)) {
+      return { kind: "unknown" };
+    }
+    if (node.supportsCommandIntake === true) {
+      return isNonEmptyString(node.nodeEpoch)
+        ? { kind: "addressed", nodeEpoch: node.nodeEpoch }
+        : { kind: "unknown" };
+    }
+    return { kind: "legacy" };
+  }
+
   supported(nodeId: string): boolean {
-    return hasCommandIntake(this.getNode(nodeId));
+    return this.routeFor(nodeId).kind === "addressed";
   }
 
   configure(transport: IntakeTransport): void {
@@ -157,7 +176,6 @@ export class CommandIntake {
     nodeId: string,
     request: IntakeRequest,
     commandId = uuidv7(),
-    fallbackNodeEpoch?: string,
   ): Promise<IntakeReceipt | undefined> {
     const descriptor = describeIntakeRequest(request, (sid) => this.sessionLabel(nodeId, sid));
     return this.send(
@@ -165,7 +183,40 @@ export class CommandIntake {
       commandId,
       { operation: request.operation, json: JSON.stringify(request) },
       descriptor,
-      fallbackNodeEpoch,
+    );
+  }
+
+  /**
+   * Revokes a lost invite proven by an exact verified GET receipt in this store.
+   * Verification is mandatory before selecting either the confirmed current epoch
+   * of the same owner or the receipt's own pre-catalog address.
+   */
+  async revokeRecoveredInvite(
+    inviteId: string,
+    receiptAddress: IntakeAddress,
+  ): Promise<IntakeReceipt | undefined> {
+    const entry = this.entries.get(keyOf(receiptAddress));
+    if (
+      !isNonEmptyString(inviteId) ||
+      !entry?.receipt ||
+      !isLostInvite(entry.receipt) ||
+      entry.receipt.resultId !== inviteId
+    ) {
+      throw new IntakeRouteError("unverified_receipt", "Квитанция приглашения не подтверждена.");
+    }
+    const request: IntakeRequest = { operation: "revoke_peer_invite", body: { inviteId } };
+    const descriptor = describeIntakeRequest(request, (sid) => this.sessionLabel(receiptAddress.nodeId, sid));
+    const command: FrozenCommand = { operation: request.operation, json: JSON.stringify(request) };
+    const route = this.routeFor(receiptAddress.nodeId);
+    if (route.kind === "legacy") {
+      this.legacyWarning = true;
+      return undefined;
+    }
+    const targetEpoch = route.kind === "addressed" ? route.nodeEpoch : receiptAddress.nodeEpoch;
+    return this.sendFrozen(
+      { nodeId: receiptAddress.nodeId, nodeEpoch: targetEpoch, commandId: uuidv7() },
+      command,
+      descriptor,
     );
   }
 
@@ -308,22 +359,18 @@ export class CommandIntake {
     commandId: string,
     command: FrozenCommand,
     descriptor: CommandDescriptor,
-    fallbackNodeEpoch?: string,
   ): Promise<IntakeReceipt | undefined> {
     const previous = this.findAddress(nodeId, commandId);
     if (previous) return this.sendFrozen(previous, command, descriptor);
-    const node = this.getNode(nodeId);
-    if (!node) {
-      if (isNonEmptyString(fallbackNodeEpoch)) {
-        return this.sendFrozen({ nodeId, nodeEpoch: fallbackNodeEpoch, commandId }, command, descriptor);
-      }
-      throw new Error("Сведения о выбранной машине ещё не получены.");
+    const route = this.routeFor(nodeId);
+    if (route.kind === "unknown") {
+      throw new IntakeRouteError("unknown_node", "Сведения о выбранной машине ещё не получены.");
     }
-    if (!hasCommandIntake(node)) {
+    if (route.kind === "legacy") {
       this.legacyWarning = true;
       return undefined;
     }
-    return this.sendFrozen({ nodeId, nodeEpoch: node.nodeEpoch, commandId }, command, descriptor);
+    return this.sendFrozen({ nodeId, nodeEpoch: route.nodeEpoch, commandId }, command, descriptor);
   }
 
   private async sendFrozen(

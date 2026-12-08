@@ -1,7 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { NodeInfo } from "../../gen/client.js";
+import { createApiClient, type NodeInfo } from "../../gen/client.js";
 import { ApiError, createZavodApi } from "../api.js";
 import { CommandIntake, type IntakeAddress, type IntakeReceipt } from "../commandIntake.svelte.js";
+import { ShellStore } from "../../stores/shell.svelte.js";
 
 const address: IntakeAddress = {
   nodeId: "work",
@@ -793,49 +794,343 @@ describe("Sol F6 — UUIDv7 tail distinction, frozen titles, and direct input di
   });
 });
 
-describe("Neon F4 — revokePeerInvite uses notice owner even before listNodes", () => {
-  it("revokes using notice.address before listNodes completes and uses owner current epoch once loaded", async () => {
-    const nodeState: { current?: NodeInfo } = {};
-    const intake = new CommandIntake((id) => (id === nodeState.current?.nodeId ? nodeState.current : undefined));
+describe("Neon F4 — narrow verified lost-invite revoke and catalog provenance routing", () => {
+  it("revokes only a verified lost-invite receipt before catalog, refuses unverified/other-node/ordinary bypasses, and uses confirmed epoch once catalog loads", async () => {
+    const ownerAddr: IntakeAddress = {
+      nodeId: "owner-node",
+      nodeEpoch: "epoch-1",
+      commandId: "0194f0ab-7c1d-7000-8000-000000008001",
+    };
+    window.localStorage.setItem(
+      `zavod.command.v1.${JSON.stringify([ownerAddr.nodeId, ownerAddr.nodeEpoch, ownerAddr.commandId])}`,
+      "",
+    );
+
+    const nodeState: { current?: NodeInfo; confirmed: boolean } = { confirmed: false };
+    const intake = new CommandIntake(
+      (id) => (id === nodeState.current?.nodeId ? nodeState.current : undefined),
+      undefined,
+      (id) => nodeState.confirmed && id === nodeState.current?.nodeId,
+    );
     const fetchMock = vi.fn<typeof fetch>(async (input, init) => {
-      const url = String(input);
-      expect(url).toContain("/api/nodes/owner-node/commands/epoch-1/");
-      expect(init?.method).toBe("POST");
-      const commandId = url.split("/").pop()!;
-      return new Response(JSON.stringify({
-        nodeId: "owner-node",
-        nodeEpoch: "epoch-1",
-        commandId,
-        operation: "revoke_peer_invite",
-        state: "applied",
-        replayed: false,
-      }), { status: 200, headers: { "Content-Type": "application/json" } });
+      const url = input instanceof Request ? input.url : String(input);
+      const method = (init?.method ?? (input instanceof Request ? input.method : "GET")).toUpperCase();
+      if (method === "GET" && url.endsWith(`/api/nodes/${ownerAddr.nodeId}/commands/${ownerAddr.nodeEpoch}/${ownerAddr.commandId}`)) {
+        return new Response(JSON.stringify({
+          ...ownerAddr,
+          operation: "create_peer_invite",
+          state: "applied",
+          replayed: true,
+          resultId: "invite-123",
+        } satisfies IntakeReceipt), { status: 200, headers: { "Content-Type": "application/json" } });
+      }
+      if (method === "POST" && url.includes("/api/nodes/owner-node/commands/")) {
+        const parts = url.split("/");
+        const commandId = parts[parts.length - 1]!;
+        const nodeEpoch = parts[parts.length - 2]!;
+        return new Response(JSON.stringify({
+          nodeId: "owner-node",
+          nodeEpoch,
+          commandId,
+          operation: "revoke_peer_invite",
+          state: "applied",
+          replayed: false,
+        } satisfies IntakeReceipt), { status: 200, headers: { "Content-Type": "application/json" } });
+      }
+      throw new Error(`Unexpected fetch: ${method} ${url}`);
     });
 
-    const api = createZavodApi(undefined, "", fetchMock, intake);
-    await api.revokePeerInvite!("invite-123", { nodeId: "owner-node", nodeEpoch: "epoch-1" });
-    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const api = createZavodApi(createApiClient({ fetch: fetchMock }), "", fetchMock, intake);
+    intake.start();
+    try {
+      await vi.waitFor(() => expect(intake.notices[0]?.lostInviteId).toBe("invite-123"));
 
-    nodeState.current = {
-      ...node,
-      nodeId: "owner-node",
-      nodeEpoch: "epoch-2",
-    };
-    fetchMock.mockImplementationOnce(async (input) => {
-      const url = String(input);
-      expect(url).toContain("/api/nodes/owner-node/commands/epoch-2/");
-      const commandId = url.split("/").pop()!;
-      return new Response(JSON.stringify({
+      // Negative controls before catalog: wrong inviteId, another node, wrong epoch, wrong commandId, and ordinary mutation.
+      await expect(
+        api.revokePeerInvite!("invite-wrong", ownerAddr),
+      ).rejects.toMatchObject({ status: 400, isUncertain: false });
+      await expect(
+        api.revokePeerInvite!("invite-123", { ...ownerAddr, nodeId: "other-node" }),
+      ).rejects.toMatchObject({ status: 400, isUncertain: false });
+      await expect(
+        api.revokePeerInvite!("invite-123", { ...ownerAddr, nodeEpoch: "epoch-2" }),
+      ).rejects.toMatchObject({ status: 400, isUncertain: false });
+      await expect(
+        api.revokePeerInvite!("invite-123", { ...ownerAddr, commandId: "0194f0ab-7c1d-7000-8000-000000009999" }),
+      ).rejects.toMatchObject({ status: 400, isUncertain: false });
+      await expect(
+        api.stopSession("owner-node", "sess-1"),
+      ).rejects.toMatchObject({ status: 503, isUncertain: false });
+      expect(fetchMock).toHaveBeenCalledTimes(1); // Only the initial GET lookup.
+
+      // Positive: verified lost-invite receipt revokes on its exact (owner-node, epoch-1) before catalog.
+      await api.revokePeerInvite!("invite-123", ownerAddr);
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+      expect(String(fetchMock.mock.calls[1]?.[0])).toContain("/api/nodes/owner-node/commands/epoch-1/");
+
+      // Once catalog loads with confirmed epoch-2, unverified inviteId/address MUST still be rejected.
+      nodeState.current = {
+        ...node,
         nodeId: "owner-node",
         nodeEpoch: "epoch-2",
-        commandId,
-        operation: "revoke_peer_invite",
-        state: "applied",
-        replayed: false,
-      }), { status: 200, headers: { "Content-Type": "application/json" } });
+      };
+      nodeState.confirmed = true;
+      await expect(
+        api.revokePeerInvite!("invite-456", ownerAddr),
+      ).rejects.toMatchObject({ status: 400, isUncertain: false });
+      await expect(
+        api.revokePeerInvite!("invite-123", { ...ownerAddr, nodeId: "other-node" }),
+      ).rejects.toMatchObject({ status: 400, isUncertain: false });
+      await expect(
+        api.revokePeerInvite!("invite-123", { ...ownerAddr, commandId: "0194f0ab-7c1d-7000-8000-000000009999" }),
+      ).rejects.toMatchObject({ status: 400, isUncertain: false });
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+
+      // Exact verified receipt + exact inviteId uses the owner's confirmed current epoch-2 once catalog is ready.
+      await api.revokePeerInvite!("invite-123", ownerAddr);
+      expect(fetchMock).toHaveBeenCalledTimes(3);
+      expect(String(fetchMock.mock.calls[2]?.[0])).toContain("/api/nodes/owner-node/commands/epoch-2/");
+    } finally {
+      intake.destroy();
+    }
+  });
+
+  it("blocks legacy fallback while catalog is unknown (including WS placeholder and pre-listPeers) and routes confirmed old/new catalogs cleanly", async () => {
+    const requests: Array<{ method: string; url: string }> = [];
+    const heldCatalogResolvers: Array<(res: Response) => void> = [];
+
+    const fetchMock = vi.fn<typeof fetch>(async (input, init) => {
+      const url = input instanceof Request ? input.url : String(input);
+      const method = (init?.method ?? (input instanceof Request ? input.method : "GET")).toUpperCase();
+      requests.push({ method, url });
+
+      if (url.endsWith("/api/nodes") && method === "GET") {
+        return new Promise<Response>((resolve) => {
+          heldCatalogResolvers.push(resolve);
+        });
+      }
+      if (url.endsWith("/api/peers") && method === "GET") {
+        return Response.json({
+          localNode: { nodeId: "local-1", name: "Local", role: "local" },
+          inbound: [],
+          outbound: [{
+            id: "out-1",
+            peerId: "peer-1",
+            hubNodeId: "hub-1",
+            name: "Hub",
+            hubUrl: "https://hub.example",
+            online: true,
+            lastError: "",
+          }],
+        });
+      }
+      if (url.includes("/api/nodes/local-1/commands/") && method === "POST") {
+        const body = JSON.parse(String(init?.body ?? "{}")) as { operation: string };
+        const parts = url.split("/");
+        const commandId = parts[parts.length - 1]!;
+        const nodeEpoch = parts[parts.length - 2]!;
+        return Response.json({
+          nodeId: "local-1",
+          nodeEpoch,
+          commandId,
+          operation: body.operation,
+          sessionId: body.operation === "stop_session" || body.operation === "detach_project" ? "sess-1" : undefined,
+          resultId: body.operation === "create_peer_invite" ? "inv-new" : body.operation === "connect_peer" ? "out-1" : undefined,
+          peerInvite: body.operation === "create_peer_invite"
+            ? { id: "inv-new", name: "Laptop", token: "tok-new", expiresAt: "2026-12-09T00:00:00Z" }
+            : undefined,
+          state: "applied",
+          replayed: false,
+        } satisfies IntakeReceipt);
+      }
+      if (url.endsWith("/api/nodes/local-1/sessions/sess-1/stop") && method === "POST") {
+        return Response.json({ ok: true });
+      }
+      if (url.includes("/api/nodes/local-1/sessions/sess-1/projects") && method === "DELETE") {
+        return Response.json({ projectName: "repo-a", sandboxRestartRequired: false });
+      }
+      if (url.endsWith("/api/peer/invites") && method === "POST") {
+        return Response.json({ id: "inv-old", name: "Laptop", token: "tok-old", expiresAt: "2026-12-09T00:00:00Z" });
+      }
+      if (url.endsWith("/api/peers/connect") && method === "POST") {
+        return Response.json({
+          id: "out-old",
+          peerId: "peer-1",
+          hubNodeId: "hub-1",
+          name: "Hub",
+          hubUrl: "https://hub.example",
+          online: true,
+          lastError: "",
+        });
+      }
+      if (url.includes("/api/peers/peer-1") && method === "DELETE") {
+        return Response.json({ ok: true });
+      }
+      throw new Error(`Unexpected fetch: ${method} ${url}`);
     });
-    await api.revokePeerInvite!("invite-456", { nodeId: "owner-node", nodeEpoch: "epoch-1" });
-    expect(fetchMock).toHaveBeenCalledTimes(2);
+
+    const intake = new CommandIntake(
+      (id) => shell.getNode(id),
+      undefined,
+      (id) => shell.isNodeCatalogConfirmed(id),
+    );
+    const api = createZavodApi(
+      createApiClient({ baseUrl: "https://hub.example", fetch: fetchMock }),
+      "https://hub.example",
+      fetchMock,
+      intake,
+    );
+    const shell: ShellStore = new ShellStore({ send: () => true }, api);
+
+    // 1. Before listNodes and listPeers: no legacy mutation may fire.
+    await expect(api.stopSession("local-1", "sess-1")).rejects.toMatchObject({ status: 503, isUncertain: false });
+    await expect(api.detachProject("local-1", "sess-1", "repo-a", "bind-1")).rejects.toMatchObject({ status: 503, isUncertain: false });
+    await expect(api.createPeerInvite({ name: "Laptop" })).rejects.toMatchObject({ status: 503, isUncertain: false });
+    await expect(api.connectPeer({ hubUrl: "https://hub.example", token: "t" })).rejects.toMatchObject({ status: 503, isUncertain: false });
+    await expect(api.removePeer("peer-1", "outbound", "bind-p1")).rejects.toMatchObject({ status: 503, isUncertain: false });
+    expect(requests).toEqual([]);
+    expect(intake.legacyWarning).toBe(false);
+
+    // 2. listPeers sets localNodeId and shell.snapshot inserts placeholder while GET /api/nodes is held:
+    //    still unknown -> still no legacy fallback!
+    await api.listPeers();
+    const pendingCatalog = shell.loadNodes();
+    await vi.waitFor(() => expect(heldCatalogResolvers).toHaveLength(1));
+    shell.handleFrame({
+      type: "shell.snapshot",
+      nodeId: "local-1",
+      nodeEpoch: "epoch-1",
+      seq: 1,
+      items: [],
+    });
+    expect(shell.getNode("local-1")?.nodeEpoch).toBe("epoch-1");
+    expect(shell.isNodeCatalogConfirmed("local-1")).toBe(false);
+
+    const beforeBlocked = requests.length;
+    await expect(api.stopSession("local-1", "sess-1")).rejects.toMatchObject({ status: 503, isUncertain: false });
+    await expect(api.detachProject("local-1", "sess-1", "repo-a", "bind-1")).rejects.toMatchObject({ status: 503, isUncertain: false });
+    await expect(api.createPeerInvite({ name: "Laptop" })).rejects.toMatchObject({ status: 503, isUncertain: false });
+    await expect(api.connectPeer({ hubUrl: "https://hub.example", token: "t" })).rejects.toMatchObject({ status: 503, isUncertain: false });
+    await expect(api.removePeer("peer-1", "outbound", "bind-p1")).rejects.toMatchObject({ status: 503, isUncertain: false });
+    expect(requests.length).toBe(beforeBlocked);
+    expect(intake.legacyWarning).toBe(false);
+
+    // 3. Confirmed old catalog (supportsCommandIntake omitted): legacy routes succeed.
+    heldCatalogResolvers.shift()!(Response.json({
+      localNodeId: "local-1",
+      nodes: [{
+        nodeId: "local-1",
+        name: "Old Local",
+        role: "local",
+        state: "online",
+        nodeEpoch: "epoch-1",
+        capabilities: [],
+      }],
+    }));
+    await pendingCatalog;
+    expect(shell.isNodeCatalogConfirmed("local-1")).toBe(true);
+
+    await expect(api.stopSession("local-1", "sess-1")).resolves.toEqual({ ok: true });
+    await expect(api.detachProject("local-1", "sess-1", "repo-a", undefined)).resolves.toMatchObject({ projectName: "repo-a" });
+    await expect(api.createPeerInvite({ name: "Laptop" })).resolves.toMatchObject({ id: "inv-old" });
+    await expect(api.connectPeer({ hubUrl: "https://hub.example", token: "t" })).resolves.toMatchObject({ id: "out-old" });
+    await expect(api.removePeer("peer-1", "outbound")).resolves.toEqual({ ok: true });
+    expect(intake.legacyWarning).toBe(true);
+
+    // 4. Epoch change via shell.snapshot invalidates prior old-catalog confirmation until refreshed catalog returns.
+    shell.handleFrame({
+      type: "shell.snapshot",
+      nodeId: "local-1",
+      nodeEpoch: "epoch-2",
+      seq: 1,
+      items: [],
+    });
+    expect(shell.isNodeCatalogConfirmed("local-1")).toBe(false);
+    await vi.waitFor(() => expect(heldCatalogResolvers).toHaveLength(1));
+    await expect(api.stopSession("local-1", "sess-1")).rejects.toMatchObject({ status: 503, isUncertain: false });
+
+    // 5. Refreshed catalog confirms upgraded new server on epoch-2: addressed routes succeed.
+    heldCatalogResolvers.shift()!(Response.json({
+      localNodeId: "local-1",
+      nodes: [{
+        nodeId: "local-1",
+        name: "New Local",
+        role: "local",
+        state: "online",
+        nodeEpoch: "epoch-2",
+        supportsCommandIntake: true,
+        capabilities: [],
+      }],
+    }));
+    await vi.waitFor(() => expect(shell.isNodeCatalogConfirmed("local-1")).toBe(true));
+
+    await expect(api.stopSession("local-1", "sess-1")).resolves.toEqual({ ok: true });
+    await expect(api.detachProject("local-1", "sess-1", "repo-a", "bind-1")).resolves.toMatchObject({ state: "applied" });
+    await expect(api.createPeerInvite({ name: "Laptop" })).resolves.toMatchObject({ id: "inv-new" });
+    await expect(api.connectPeer({ hubUrl: "https://hub.example", token: "t" })).resolves.toMatchObject({ id: "out-1" });
+    await expect(api.removePeer("peer-1", "outbound", "bind-p1")).resolves.toEqual({ ok: true });
+    const addressedPosts = requests.filter((r) => r.method === "POST" && r.url.includes("/api/nodes/local-1/commands/epoch-2/"));
+    expect(addressedPosts).toHaveLength(5);
+  });
+
+  it("treats supportsCommandIntake: true with missing or empty nodeEpoch as unknown, never legacy", async () => {
+    const legacyCalls: string[] = [];
+    const fetchMock = vi.fn<typeof fetch>(async (input, init) => {
+      const url = input instanceof Request ? input.url : String(input);
+      const method = (init?.method ?? (input instanceof Request ? input.method : "GET")).toUpperCase();
+      if (url.endsWith("/api/nodes") && method === "GET") {
+        return Response.json({
+          localNodeId: "local-1",
+          nodes: [
+            {
+              nodeId: "local-1",
+              name: "Missing Epoch",
+              role: "local",
+              state: "online",
+              supportsCommandIntake: true,
+              capabilities: [],
+            },
+            {
+              nodeId: "empty-epoch",
+              name: "Empty Epoch",
+              role: "node",
+              state: "online",
+              nodeEpoch: "",
+              supportsCommandIntake: true,
+              capabilities: [],
+            },
+          ],
+        });
+      }
+      legacyCalls.push(`${method} ${url}`);
+      return Response.json({ ok: true });
+    });
+
+    const intake = new CommandIntake(
+      (id) => shell.getNode(id),
+      undefined,
+      (id) => shell.isNodeCatalogConfirmed(id),
+    );
+    const api = createZavodApi(
+      createApiClient({ baseUrl: "https://hub.example", fetch: fetchMock }),
+      "https://hub.example",
+      fetchMock,
+      intake,
+    );
+    const shell: ShellStore = new ShellStore({ send: () => true }, api);
+    await shell.loadNodes();
+
+    expect(shell.isNodeCatalogConfirmed("local-1")).toBe(true);
+    expect(shell.isNodeCatalogConfirmed("empty-epoch")).toBe(true);
+    expect(intake.routeFor("local-1")).toEqual({ kind: "unknown" });
+    expect(intake.routeFor("empty-epoch")).toEqual({ kind: "unknown" });
+
+    await expect(api.stopSession("local-1", "sess-1")).rejects.toMatchObject({ status: 503, isUncertain: false });
+    await expect(api.detachProject("empty-epoch", "sess-1", "repo-a", "bind-1")).rejects.toMatchObject({ status: 503, isUncertain: false });
+    await expect(api.createPeerInvite({ name: "Laptop" })).rejects.toMatchObject({ status: 503, isUncertain: false });
+    await expect(api.removePeer("peer-1", "outbound", "bind-p1")).rejects.toMatchObject({ status: 503, isUncertain: false });
+    expect(legacyCalls).toEqual([]);
+    expect(intake.legacyWarning).toBe(false);
   });
 });
 

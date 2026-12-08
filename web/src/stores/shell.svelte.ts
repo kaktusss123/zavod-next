@@ -1,4 +1,4 @@
-import { SvelteMap } from "svelte/reactivity";
+import { SvelteMap, SvelteSet } from "svelte/reactivity";
 import type {
   Capabilities,
   NodeCursor,
@@ -52,6 +52,7 @@ export class ShellStore {
   private liveRevision = 0;
   private nextSnapshotSeq = 0;
   private readonly nodeRevisions = new SvelteMap<string, number>();
+  private readonly catalogNodes = new SvelteSet<string>();
 
   constructor(
     transport: ShellTransport,
@@ -87,16 +88,27 @@ export class ShellStore {
       if (request !== this.catalogRequest) return;
       this.localNodeId = res.localNodeId;
       const nextNodes: Record<string, NodeInfo> = {};
+      const nextCatalogNodes: Record<string, true> = {};
       for (const node of res.nodes) {
         nextNodes[node.nodeId] = node;
+        nextCatalogNodes[node.nodeId] = true;
       }
       // REST supplies catalog metadata, while newer WS frames own liveness and epoch.
       for (const [nodeId, current] of Object.entries(this.nodes)) {
         const listed = nextNodes[nodeId];
         if ((this.nodeRevisions.get(nodeId) ?? 0) > revision) {
-          nextNodes[nodeId] = listed
-            ? { ...listed, state: current.state, nodeEpoch: current.nodeEpoch }
-            : current;
+          if (listed) {
+            nextNodes[nodeId] = { ...listed, state: current.state, nodeEpoch: current.nodeEpoch };
+            const epochDiverged =
+              listed.nodeEpoch !== undefined &&
+              current.nodeEpoch !== undefined &&
+              listed.nodeEpoch !== current.nodeEpoch;
+            if (epochDiverged) {
+              delete nextCatalogNodes[nodeId];
+            }
+          } else {
+            nextNodes[nodeId] = current;
+          }
         } else if (!listed) {
           delete this.sessionsByNode[nodeId];
           delete this.shellCursor[nodeId];
@@ -117,6 +129,10 @@ export class ShellStore {
         }
       }
       this.nodes = nextNodes;
+      this.catalogNodes.clear();
+      for (const nodeId of Object.keys(nextCatalogNodes)) {
+        this.catalogNodes.add(nodeId);
+      }
     } catch (err) {
       if (request === this.catalogRequest) {
         this.error = err instanceof Error ? err.message : "Failed to load nodes";
@@ -157,6 +173,9 @@ export class ShellStore {
         ) {
           return;
         }
+        const prevEpoch = this.getNodeEpoch(frame.nodeId);
+        const epochChanged =
+          prevEpoch !== undefined && frame.nodeEpoch !== prevEpoch;
         const previous = cursor ? this.sessionsByNode[frame.nodeId] : undefined;
         const removedIds = previous
           ? findRemovedSessionIds(previous, frame.items)
@@ -169,7 +188,10 @@ export class ShellStore {
         this.nodeSnapshotSeq[frame.nodeId] = ++this.nextSnapshotSeq;
         this.nodeLastSyncedAt[frame.nodeId] = Date.now();
         this.nodeSummarySynced[frame.nodeId] = true;
-        this.updateLiveNode(frame.nodeId, "online", frame.nodeEpoch);
+        this.updateLiveNode(frame.nodeId, "online", frame.nodeEpoch, epochChanged);
+        if (epochChanged) {
+          void this.loadNodes();
+        }
         if (removedIds.length > 0) {
           this.onSessionsRemoved?.(frame.nodeId, removedIds);
         }
@@ -224,8 +246,8 @@ export class ShellStore {
         if (frame.state !== "online" || epochChanged) {
           this.nodeSummarySynced[frame.nodeId] = false;
         }
-        this.updateLiveNode(frame.nodeId, frame.state, frame.nodeEpoch);
-        if (!existing || (frame.state === "online" && existing.role === "node")) {
+        this.updateLiveNode(frame.nodeId, frame.state, frame.nodeEpoch, epochChanged);
+        if (!existing || epochChanged || (frame.state === "online" && existing.role === "node")) {
           void this.loadNodes();
         }
         return;
@@ -245,8 +267,12 @@ export class ShellStore {
     nodeId: string,
     state: NodeInfo["state"],
     epoch?: string,
+    epochChanged = false,
   ): void {
     this.nodeRevisions.set(nodeId, ++this.liveRevision);
+    if (epochChanged) {
+      this.catalogNodes.delete(nodeId);
+    }
     const existing = this.nodes[nodeId];
     this.nodes[nodeId] = {
       ...(existing ?? { nodeId, name: nodeId, role: "node", capabilities: [] }),
@@ -257,6 +283,10 @@ export class ShellStore {
 
   getNode(nodeId: string): NodeInfo | undefined {
     return this.nodes[nodeId];
+  }
+
+  isNodeCatalogConfirmed(nodeId: string): boolean {
+    return this.catalogNodes.has(nodeId);
   }
 
   getNodeEpoch(nodeId: string): string | undefined {

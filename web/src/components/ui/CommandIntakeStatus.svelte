@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { ApiError } from "../../lib/api.js";
   import type { CommandIntake, IntakeAddress, IntakeNotice } from "../../lib/commandIntake.svelte.js";
   import Button from "./Button.svelte";
 
@@ -12,7 +13,7 @@
     onOpenSession: (nodeId: string, sessionId: string) => void;
     revokeInvite?: (
       inviteId: string,
-      owner?: Pick<IntakeAddress, "nodeId" | "nodeEpoch">,
+      owner?: IntakeAddress,
     ) => Promise<void>;
     isPhone?: boolean;
   } = $props();
@@ -86,8 +87,11 @@
     try {
       await revokeInvite(notice.lostInviteId, notice.address);
       intake.dismiss(notice.address);
-    } catch {
-      revokeError = "Не удалось отозвать приглашение. Проверьте соединение и повторите.";
+    } catch (err) {
+      revokeError =
+        err instanceof ApiError && err.isConflict && notice.staleEpoch
+          ? "Поколение владельца изменилось. Дождитесь обновления списка машин и повторите отзыв."
+          : "Не удалось отозвать приглашение. Проверьте соединение и повторите.";
     }
   }
 

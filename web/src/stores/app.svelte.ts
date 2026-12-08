@@ -57,6 +57,7 @@ export function createAppStores(options?: {
       }
       return shell.getSessionSummary(nodeId, sessionId)?.title;
     },
+    (nodeId) => shell.isNodeCatalogConfirmed(nodeId),
   );
   const api: ZavodApi = options?.api ?? createZavodApi(undefined, "", undefined, intake);
   const ws = new WSStore(options?.wsOptions);

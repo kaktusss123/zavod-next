@@ -1,7 +1,9 @@
 import { mount, unmount } from "svelte";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { NodeInfo } from "../../../gen/client.js";
+import { createApiClient, type NodeInfo } from "../../../gen/client.js";
+import { createZavodApi } from "../../../lib/api.js";
 import { CommandIntake, type IntakeAddress, type IntakeReceipt } from "../../../lib/commandIntake.svelte.js";
+import { ShellStore } from "../../../stores/shell.svelte.js";
 import { flushAll } from "../../__tests__/shellFixtures.js";
 import CommandIntakeStatus from "../CommandIntakeStatus.svelte";
 
@@ -251,6 +253,333 @@ describe("CommandIntakeStatus (Neon F3, F4, Sol F6, F7)", () => {
       await flushAll();
       expect(intake.notices).toEqual([]);
       expect(window.localStorage.length).toBe(0);
+    } finally {
+      unmount(component);
+      intake.destroy();
+    }
+  });
+
+  it("revokes a recovered lost invite through real ShellStore + REST while GET /api/nodes is held and shell.snapshot inserted a placeholder (A5b Neon F4)", async () => {
+    const ownerAddr: IntakeAddress = {
+      nodeId: "owner-node",
+      nodeEpoch: "epoch-1",
+      commandId: "0194f0ab-7c1d-7000-8000-000000009041",
+    };
+    window.localStorage.setItem(
+      `zavod.command.v1.${JSON.stringify([ownerAddr.nodeId, ownerAddr.nodeEpoch, ownerAddr.commandId])}`,
+      "",
+    );
+
+    const catalogResolvers: Array<(response: Response) => void> = [];
+    const revokeCalls: Array<{ url: string; method: string; body: unknown }> = [];
+    const fetchMock = vi.fn<typeof fetch>(async (input, init) => {
+      const url = input instanceof Request ? input.url : String(input);
+      const method = (init?.method ?? (input instanceof Request ? input.method : "GET")).toUpperCase();
+
+      if (url.endsWith("/api/nodes") && method === "GET") {
+        return new Promise<Response>((resolve) => {
+          catalogResolvers.push(resolve);
+        });
+      }
+      if (url.endsWith(`/api/nodes/${ownerAddr.nodeId}/commands/${ownerAddr.nodeEpoch}/${ownerAddr.commandId}`) && method === "GET") {
+        return new Response(JSON.stringify({
+          ...ownerAddr,
+          operation: "create_peer_invite",
+          state: "applied",
+          replayed: true,
+          resultId: "inv-recovered-42",
+        } satisfies IntakeReceipt), { status: 200, headers: { "Content-Type": "application/json" } });
+      }
+      if (url.includes(`/api/nodes/${ownerAddr.nodeId}/commands/`) && method === "POST") {
+        const bodyText = typeof init?.body === "string" ? init.body : "";
+        const parsed = JSON.parse(bodyText) as { operation: string; body?: { inviteId?: string } };
+        revokeCalls.push({ url, method, body: parsed });
+        const parts = url.split("/");
+        const commandId = parts[parts.length - 1]!;
+        const nodeEpoch = parts[parts.length - 2]!;
+        return new Response(JSON.stringify({
+          nodeId: ownerAddr.nodeId,
+          nodeEpoch,
+          commandId,
+          operation: parsed.operation,
+          state: "applied",
+          replayed: false,
+        } satisfies IntakeReceipt), { status: 200, headers: { "Content-Type": "application/json" } });
+      }
+      throw new Error(`Unexpected fetch: ${method} ${url}`);
+    });
+
+    const intake = new CommandIntake(
+      (id) => shell.getNode(id),
+      undefined,
+      (id) => shell.isNodeCatalogConfirmed(id),
+    );
+    const api = createZavodApi(
+      createApiClient({ baseUrl: "https://hub.example", fetch: fetchMock }),
+      "https://hub.example",
+      fetchMock,
+      intake,
+    );
+    const shell: ShellStore = new ShellStore({ send: () => true }, api);
+
+    const pendingCatalog = shell.loadNodes();
+    await vi.waitFor(() => expect(catalogResolvers).toHaveLength(1));
+    // Real shell.snapshot inserts a placeholder NodeInfo with nodeEpoch and no supportsCommandIntake.
+    shell.handleFrame({
+      type: "shell.snapshot",
+      nodeId: ownerAddr.nodeId,
+      nodeEpoch: ownerAddr.nodeEpoch,
+      seq: 1,
+      items: [],
+    });
+    expect(shell.getNode(ownerAddr.nodeId)?.nodeEpoch).toBe(ownerAddr.nodeEpoch);
+    expect(shell.getNode(ownerAddr.nodeId)?.supportsCommandIntake).toBeUndefined();
+
+    intake.start();
+    const component = mount(CommandIntakeStatus, {
+      target: host,
+      props: {
+        intake,
+        onOpenSession: vi.fn(),
+        revokeInvite: api.revokePeerInvite,
+      },
+    });
+    try {
+      await vi.waitFor(() => expect(intake.notices[0]?.lostInviteId).toBe("inv-recovered-42"));
+      await flushAll();
+
+      (host.querySelector("button[aria-expanded]") as HTMLButtonElement).click();
+      await flushAll();
+      const revokeBtn = Array.from(host.querySelectorAll("button")).find((b) =>
+        b.textContent?.includes("Отозвать недоставленное приглашение"),
+      ) as HTMLButtonElement;
+      expect(revokeBtn).toBeDefined();
+
+      revokeBtn.click();
+      await vi.waitFor(() => expect(revokeCalls).toHaveLength(1));
+      expect(revokeCalls[0]?.url).toContain(`/api/nodes/${ownerAddr.nodeId}/commands/${ownerAddr.nodeEpoch}/`);
+      expect(revokeCalls[0]?.body).toEqual({
+        operation: "revoke_peer_invite",
+        body: { inviteId: "inv-recovered-42" },
+      });
+      await vi.waitFor(() => expect(intake.notices).toEqual([]));
+      expect(host.querySelector('[role="alert"]')).toBeNull();
+      expect(intake.legacyWarning).toBe(false);
+    } finally {
+      catalogResolvers.shift()?.(new Response(JSON.stringify({ localNodeId: "other-local", nodes: [] }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      }));
+      await pendingCatalog;
+      unmount(component);
+      intake.destroy();
+    }
+  });
+
+  it("keeps receipt epoch instead of newer snapshot epoch, surfaces 409 error, and succeeds after catalog loads (A5b Neon F4)", async () => {
+    const ownerAddr: IntakeAddress = {
+      nodeId: "owner-node",
+      nodeEpoch: "epoch-1",
+      commandId: "0194f0ab-7c1d-7000-8000-000000009042",
+    };
+    window.localStorage.setItem(
+      `zavod.command.v1.${JSON.stringify([ownerAddr.nodeId, ownerAddr.nodeEpoch, ownerAddr.commandId])}`,
+      "",
+    );
+
+    const catalogResolvers: Array<(response: Response) => void> = [];
+    const postUrls: string[] = [];
+    const fetchMock = vi.fn<typeof fetch>(async (input, init) => {
+      const url = input instanceof Request ? input.url : String(input);
+      const method = (init?.method ?? (input instanceof Request ? input.method : "GET")).toUpperCase();
+
+      if (url.endsWith("/api/nodes") && method === "GET") {
+        return new Promise<Response>((resolve) => {
+          catalogResolvers.push(resolve);
+        });
+      }
+      if (url.endsWith(`/api/nodes/${ownerAddr.nodeId}/commands/${ownerAddr.nodeEpoch}/${ownerAddr.commandId}`) && method === "GET") {
+        return new Response(JSON.stringify({
+          ...ownerAddr,
+          operation: "create_peer_invite",
+          state: "applied",
+          replayed: true,
+          resultId: "inv-epoch-check",
+        } satisfies IntakeReceipt), { status: 200, headers: { "Content-Type": "application/json" } });
+      }
+      if (url.includes(`/api/nodes/${ownerAddr.nodeId}/commands/`) && method === "POST") {
+        postUrls.push(url);
+        const parts = url.split("/");
+        const commandId = parts[parts.length - 1]!;
+        const nodeEpoch = parts[parts.length - 2]!;
+        if (nodeEpoch === "epoch-1") {
+          return new Response(JSON.stringify({
+            code: "conflict",
+            message: "node epoch mismatch",
+          }), { status: 409, headers: { "Content-Type": "application/json" } });
+        }
+        return new Response(JSON.stringify({
+          nodeId: ownerAddr.nodeId,
+          nodeEpoch,
+          commandId,
+          operation: "revoke_peer_invite",
+          state: "applied",
+          replayed: false,
+        } satisfies IntakeReceipt), { status: 200, headers: { "Content-Type": "application/json" } });
+      }
+      throw new Error(`Unexpected fetch: ${method} ${url}`);
+    });
+
+    const intake = new CommandIntake(
+      (id) => shell.getNode(id),
+      undefined,
+      (id) => shell.isNodeCatalogConfirmed(id),
+    );
+    const api = createZavodApi(
+      createApiClient({ baseUrl: "https://hub.example", fetch: fetchMock }),
+      "https://hub.example",
+      fetchMock,
+      intake,
+    );
+    const shell: ShellStore = new ShellStore({ send: () => true }, api);
+
+    const pendingCatalog = shell.loadNodes();
+    await vi.waitFor(() => expect(catalogResolvers).toHaveLength(1));
+    // Snapshot announces a newer epoch-2 before catalog returns.
+    shell.handleFrame({
+      type: "shell.snapshot",
+      nodeId: ownerAddr.nodeId,
+      nodeEpoch: "epoch-2",
+      seq: 1,
+      items: [],
+    });
+
+    intake.start();
+    const component = mount(CommandIntakeStatus, {
+      target: host,
+      props: {
+        intake,
+        onOpenSession: vi.fn(),
+        revokeInvite: api.revokePeerInvite,
+      },
+    });
+    try {
+      await vi.waitFor(() => expect(intake.notices[0]?.lostInviteId).toBe("inv-epoch-check"));
+      await flushAll();
+
+      (host.querySelector("button[aria-expanded]") as HTMLButtonElement).click();
+      await flushAll();
+      const getRevokeBtn = () =>
+        Array.from(host.querySelectorAll("button")).find((b) =>
+          b.textContent?.includes("Отозвать недоставленное приглашение"),
+        ) as HTMLButtonElement;
+
+      // First click before catalog: must use receipt's epoch-1, NOT snapshot's epoch-2.
+      getRevokeBtn().click();
+      await vi.waitFor(() => expect(host.querySelector('[role="alert"]')).not.toBeNull());
+      expect(postUrls).toHaveLength(1);
+      expect(postUrls[0]).toContain("/api/nodes/owner-node/commands/epoch-1/");
+      expect(host.querySelector('[role="alert"]')?.textContent).toContain("Поколение владельца изменилось");
+      // Lost-invite notice stays visible for retry after catalog loads.
+      expect(intake.notices[0]?.lostInviteId).toBe("inv-epoch-check");
+
+      // Catalog loads with confirmed epoch-2 and supportsCommandIntake: true.
+      catalogResolvers.shift()!(new Response(JSON.stringify({
+        localNodeId: "other-local",
+        nodes: [{
+          nodeId: "owner-node",
+          name: "Owner",
+          role: "node",
+          state: "online",
+          nodeEpoch: "epoch-2",
+          supportsCommandIntake: true,
+          capabilities: [],
+        }],
+      }), { status: 200, headers: { "Content-Type": "application/json" } }));
+      await pendingCatalog;
+
+      // Retry after catalog: uses confirmed epoch-2, succeeds, clears alert and notice.
+      getRevokeBtn().click();
+      await vi.waitFor(() => expect(intake.notices).toEqual([]));
+      expect(postUrls).toHaveLength(2);
+      expect(postUrls[1]).toContain("/api/nodes/owner-node/commands/epoch-2/");
+      expect(host.querySelector('[role="alert"]')).toBeNull();
+    } finally {
+      unmount(component);
+      intake.destroy();
+    }
+  });
+
+  it("does not misreport an arbitrary HTTP 409 as a stale-epoch error when nodeEpoch did not change", async () => {
+    const ownerAddr: IntakeAddress = {
+      nodeId: "owner-node",
+      nodeEpoch: "epoch-1",
+      commandId: "0194f0ab-7c1d-7000-8000-000000009043",
+    };
+    window.localStorage.setItem(
+      `zavod.command.v1.${JSON.stringify([ownerAddr.nodeId, ownerAddr.nodeEpoch, ownerAddr.commandId])}`,
+      "",
+    );
+
+    const fetchMock = vi.fn<typeof fetch>(async (input, init) => {
+      const url = input instanceof Request ? input.url : String(input);
+      const method = (init?.method ?? (input instanceof Request ? input.method : "GET")).toUpperCase();
+      if (url.endsWith(`/api/nodes/${ownerAddr.nodeId}/commands/${ownerAddr.nodeEpoch}/${ownerAddr.commandId}`) && method === "GET") {
+        return new Response(JSON.stringify({
+          ...ownerAddr,
+          operation: "create_peer_invite",
+          state: "applied",
+          replayed: true,
+          resultId: "inv-conflict-409",
+        } satisfies IntakeReceipt), { status: 200, headers: { "Content-Type": "application/json" } });
+      }
+      if (url.includes(`/api/nodes/${ownerAddr.nodeId}/commands/epoch-1/`) && method === "POST") {
+        return new Response(JSON.stringify({
+          code: "conflict",
+          message: "invite already consumed",
+        }), { status: 409, headers: { "Content-Type": "application/json" } });
+      }
+      throw new Error(`Unexpected fetch: ${method} ${url}`);
+    });
+
+    const intake = new CommandIntake(() => ({
+      ...node,
+      nodeId: "owner-node",
+      nodeEpoch: "epoch-1",
+    }));
+    const api = createZavodApi(
+      createApiClient({ baseUrl: "https://hub.example", fetch: fetchMock }),
+      "https://hub.example",
+      fetchMock,
+      intake,
+    );
+
+    intake.start();
+    const component = mount(CommandIntakeStatus, {
+      target: host,
+      props: {
+        intake,
+        onOpenSession: vi.fn(),
+        revokeInvite: api.revokePeerInvite,
+      },
+    });
+    try {
+      await vi.waitFor(() => expect(intake.notices[0]?.lostInviteId).toBe("inv-conflict-409"));
+      expect(intake.notices[0]?.staleEpoch).toBe(false);
+      await flushAll();
+
+      (host.querySelector("button[aria-expanded]") as HTMLButtonElement).click();
+      await flushAll();
+      const revokeBtn = Array.from(host.querySelectorAll("button")).find((b) =>
+        b.textContent?.includes("Отозвать недоставленное приглашение"),
+      ) as HTMLButtonElement;
+      revokeBtn.click();
+
+      await vi.waitFor(() => expect(host.querySelector('[role="alert"]')).not.toBeNull());
+      const alertText = host.querySelector('[role="alert"]')?.textContent ?? "";
+      expect(alertText).not.toContain("Поколение владельца изменилось");
+      expect(alertText).toContain("Не удалось отозвать приглашение");
+      expect(intake.notices[0]?.lostInviteId).toBe("inv-conflict-409");
     } finally {
       unmount(component);
       intake.destroy();

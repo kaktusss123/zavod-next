@@ -26,7 +26,12 @@ import {
   type ValidationResult,
 } from "./firstSendApi.js";
 
-import type { CommandIntake, IntakeAddress, IntakeReceipt } from "./commandIntake.svelte.js";
+import {
+  IntakeRouteError,
+  type CommandIntake,
+  type IntakeAddress,
+  type IntakeReceipt,
+} from "./commandIntake.svelte.js";
 import { createIntakeApiAdapter } from "./commandIntakeTransport.js";
 import { uuidv7 } from "./uuidv7.js";
 import { supportsGuardedDelivery } from "./steerTarget.js";
@@ -252,7 +257,7 @@ export interface ZavodApi {
   }): Promise<CreatePeerInviteResponse>;
   revokePeerInvite?(
     inviteId: string,
-    owner?: Pick<IntakeAddress, "nodeId" | "nodeEpoch">,
+    owner?: IntakeAddress,
   ): Promise<void>;
   connectPeer(body: ConnectPeerRequest): Promise<OutboundPeerInfo>;
   removePeer(
@@ -295,6 +300,11 @@ function toApiError(
 function wrapNetworkError(err: unknown): ApiError {
   if (err instanceof ApiError) {
     return err;
+  }
+  if (err instanceof IntakeRouteError) {
+    return err.kind === "unknown_node"
+      ? new ApiError(503, "node_offline", err.message)
+      : new ApiError(400, "bad_request", err.message);
   }
   const message =
     err instanceof Error ? err.message : "Network error while contacting server";
@@ -375,6 +385,20 @@ export function createZavodApi(
   const applied = (receipt: IntakeReceipt) => intakeAdapter!.applied(receipt);
   const submissionReceipt = (receipt: IntakeReceipt, mode: Schemas["InputMode"]) =>
     intakeAdapter!.submissionReceipt(receipt, mode);
+
+  function useAddressedRoute(nodeId: string | undefined): boolean {
+    if (!intake) return false;
+    if (!nodeId) {
+      throw new IntakeRouteError("unknown_node", "Сведения о выбранной машине ещё не получены.");
+    }
+    const route = intake.routeFor(nodeId);
+    if (route.kind === "unknown") {
+      throw new IntakeRouteError("unknown_node", "Сведения о выбранной машине ещё не получены.");
+    }
+    if (route.kind === "addressed") return true;
+    intake.legacyWarning = true;
+    return false;
+  }
 
   async function addressedUpload(nodeId: string, sessionId: string, attachmentId: string, file: File): Promise<AttachmentRef | undefined> {
     const receipt = await intake?.upload(nodeId, { sessionId, attachmentId, file }, attachmentId);
@@ -719,9 +743,9 @@ export function createZavodApi(
 
     async detachProject(nodeId, sessionId, name, bindingId) {
       try {
-        if (intake?.supported(nodeId)) {
+        if (useAddressedRoute(nodeId)) {
           if (!bindingId) throw new ApiError(409, "conflict", "Обновите список привязок проекта.");
-          const addressed = await intake.submit(nodeId, {
+          const addressed = await intake!.submit(nodeId, {
             operation: "detach_project", sessionId, body: { bindingId },
           });
           if (addressed) return applied(addressed);
@@ -881,65 +905,89 @@ export function createZavodApi(
     },
 
     async createPeerInvite(body) {
-      const receipt = localNodeId && await intake?.submit(localNodeId, { operation: "create_peer_invite", body });
-      if (receipt) {
-        await applied(receipt);
-        if (receipt.peerInvite) return receipt.peerInvite;
-        throw new ApiError(502, "peer_outcome_uncertain", "Приглашение выдано. Утерянный секрет можно отозвать из квитанции.");
+      try {
+        if (intake) {
+          if (!localNodeId) throw new IntakeRouteError("unknown_node", "Сведения о выбранной машине ещё не получены.");
+          const receipt = await intake.submit(localNodeId, { operation: "create_peer_invite", body });
+          if (receipt) {
+            await applied(receipt);
+            if (receipt.peerInvite) return receipt.peerInvite;
+            throw new ApiError(502, "peer_outcome_uncertain", "Приглашение выдано. Утерянный секрет можно отозвать из квитанции.");
+          }
+        }
+        return await requestJson<CreatePeerInviteResponse>("/api/peer/invites", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(body),
+        });
+      } catch (err) {
+        throw wrapNetworkError(err);
       }
-      return requestJson<CreatePeerInviteResponse>("/api/peer/invites", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(body),
-      });
     },
 
     async revokePeerInvite(inviteId, owner) {
-      const targetNodeId = owner?.nodeId ?? localNodeId;
-      const receipt = targetNodeId
-        ? await intake?.submit(
-          targetNodeId,
-          { operation: "revoke_peer_invite", body: { inviteId } },
-          undefined,
-          owner?.nodeEpoch,
-        )
-        : undefined;
-      if (!receipt) throw new ApiError(400, "bad_request", "Отзыв приглашения недоступен на этой машине.");
-      await applied(receipt);
+      try {
+        if (!intake) throw new ApiError(400, "bad_request", "Отзыв приглашения недоступен на этой машине.");
+        let receipt: IntakeReceipt | undefined;
+        if (owner) {
+          receipt = await intake.revokeRecoveredInvite(inviteId, owner);
+        } else {
+          if (!localNodeId) throw new IntakeRouteError("unknown_node", "Сведения о выбранной машине ещё не получены.");
+          receipt = await intake.submit(localNodeId, {
+            operation: "revoke_peer_invite",
+            body: { inviteId },
+          });
+        }
+        if (!receipt) throw new ApiError(400, "bad_request", "Отзыв приглашения недоступен на этой машине.");
+        await applied(receipt);
+      } catch (err) {
+        throw wrapNetworkError(err);
+      }
     },
 
     async connectPeer(body) {
-      const receipt = localNodeId && await intake?.submit(localNodeId, { operation: "connect_peer", body });
-      if (receipt) {
-        const current = await applied(receipt);
-        const peers = await requestJson<PeersListResponse>("/api/peers", { method: "GET" });
-        const saved = peers.outbound.find((entry) => entry.id === current.resultId);
-        if (!saved) throw new ApiError(409, "conflict", "Это подключение уже изменилось.");
-        return saved;
+      try {
+        if (intake) {
+          if (!localNodeId) throw new IntakeRouteError("unknown_node", "Сведения о выбранной машине ещё не получены.");
+          const receipt = await intake.submit(localNodeId, { operation: "connect_peer", body });
+          if (receipt) {
+            const current = await applied(receipt);
+            const peers = await requestJson<PeersListResponse>("/api/peers", { method: "GET" });
+            const saved = peers.outbound.find((entry) => entry.id === current.resultId);
+            if (!saved) throw new ApiError(409, "conflict", "Это подключение уже изменилось.");
+            return saved;
+          }
+        }
+        return await requestJson<OutboundPeerInfo>("/api/peers/connect", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(body),
+        });
+      } catch (err) {
+        throw wrapNetworkError(err);
       }
-      return requestJson<OutboundPeerInfo>("/api/peers/connect", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(body),
-      });
     },
 
     async removePeer(peerId, direction, bindingId) {
-      if (localNodeId && intake?.supported(localNodeId)) {
-        if (!direction || !bindingId) throw new ApiError(409, "conflict", "Обновите список подключений.");
-        const receipt = await intake.submit(localNodeId, {
-          operation: "disconnect_peer", body: { peerId, direction, bindingId },
-        });
-        if (receipt) {
-          await applied(receipt);
-          return { ok: true };
+      try {
+        if (useAddressedRoute(localNodeId)) {
+          if (!direction || !bindingId) throw new ApiError(409, "conflict", "Обновите список подключений.");
+          const receipt = await intake!.submit(localNodeId!, {
+            operation: "disconnect_peer", body: { peerId, direction, bindingId },
+          });
+          if (receipt) {
+            await applied(receipt);
+            return { ok: true };
+          }
         }
+        const query = direction ? `?direction=${encodeURIComponent(direction)}` : "";
+        return await requestJson<{ ok: boolean }>(
+          `/api/peers/${encodeURIComponent(peerId)}${query}`,
+          { method: "DELETE" },
+        );
+      } catch (err) {
+        throw wrapNetworkError(err);
       }
-      const query = direction ? `?direction=${encodeURIComponent(direction)}` : "";
-      return requestJson<{ ok: boolean }>(
-        `/api/peers/${encodeURIComponent(peerId)}${query}`,
-        { method: "DELETE" },
-      );
     },
   };
 }
