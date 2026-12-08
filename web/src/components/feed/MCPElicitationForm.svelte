@@ -27,7 +27,7 @@
   }
 </script>
 
-<form class="space-y-2.5" onsubmit={submit} oninput={() => { error = ""; }}>
+<form autocomplete="off" class="space-y-2.5" onsubmit={submit} oninput={() => { error = ""; }}>
   <p class="text-xs text-text-secondary">MCP server <strong class="text-text-primary">{elicitation.serverName}</strong></p>
   {#if elicitation.mode === "form"}
     {#each elicitation.fields as field (field.name)}

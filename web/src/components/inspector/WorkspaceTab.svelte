@@ -389,12 +389,13 @@
   {/if}
 
   <!-- Attach form -->
-  <form onsubmit={handleAttach} class="border-t border-border-subtle pt-3 space-y-2">
+  <form autocomplete="off" onsubmit={handleAttach} class="border-t border-border-subtle pt-3 space-y-2">
     <label class="block text-[11px] font-medium text-text-secondary" for="attach-project-path">
       Attach project path
     </label>
     <div class="flex gap-1.5">
       <input
+        autocomplete="off"
         id="attach-project-path"
         type="text"
         value={attachPath}

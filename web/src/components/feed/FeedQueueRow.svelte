@@ -298,6 +298,7 @@
 
     {#if editDraft}
       <form
+        autocomplete="off"
         onsubmit={(e) => {
           e.preventDefault();
           if (canSaveEdit) onSaveEdit(message);
@@ -357,6 +358,7 @@
         {/if}
 
         <textarea
+          autocomplete="off"
           rows={2}
           value={editDraft.text}
           data-testid="queue-edit-textarea"

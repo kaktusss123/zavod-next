@@ -988,6 +988,7 @@
       />
 
       <textarea
+        autocomplete="off"
         bind:this={textareaEl}
         rows={1}
         value={textareaValue}

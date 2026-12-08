@@ -130,6 +130,7 @@
           Свой ответ
         </label>
         <textarea
+          autocomplete="off"
           id={`q-other-${dialog.requestId}-${q.id}`}
           rows="1"
           aria-label={otherFieldAriaLabel(q)}
@@ -168,6 +169,7 @@
   </div>
 {:else}
   <form
+    autocomplete="off"
     id={`q-form-${dialog.requestId}`}
     onsubmit={(e) => {
       e.preventDefault();
@@ -267,6 +269,7 @@
                   </span>
                 </label>
                 <textarea
+                  autocomplete="off"
                   id={`q-field-${dialog.requestId}-${q.id}`}
                   rows="1"
                   aria-label={otherFieldAriaLabel(q)}
@@ -305,6 +308,7 @@
             {q.question}
           </label>
           <textarea
+            autocomplete="off"
             id={`q-field-${dialog.requestId}-${q.id}`}
             rows="1"
             placeholder="Введите ответ…"

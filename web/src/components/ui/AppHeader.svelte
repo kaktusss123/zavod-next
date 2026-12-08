@@ -244,6 +244,7 @@
         </div>
       {:else if editingDraftTitle && firstSend}
         <form
+          autocomplete="off"
           onsubmit={(e) => {
             e.preventDefault();
             saveDraftTitle();
@@ -251,6 +252,7 @@
           class="flex min-w-0 flex-1 items-center gap-1"
         >
           <input
+            autocomplete="off"
             bind:this={draftTitleInputEl}
             type="text"
             bind:value={draftTitleInput}

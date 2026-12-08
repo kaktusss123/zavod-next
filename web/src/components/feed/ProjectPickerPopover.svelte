@@ -257,6 +257,7 @@
         class="pointer-events-none absolute left-2.5 text-text-muted"
       />
       <input
+        autocomplete="off"
         bind:this={searchInputEl}
         type="text"
         bind:value={searchQuery}
@@ -284,6 +285,7 @@
     </div>
 
     <form
+      autocomplete="off"
       onsubmit={(e) => {
         e.preventDefault();
         tryAddManualPath();
@@ -291,6 +293,7 @@
       class="flex items-center gap-1.5"
     >
       <input
+        autocomplete="off"
         type="text"
         bind:value={manualPathInput}
         oninput={() => {

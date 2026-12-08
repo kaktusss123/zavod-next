@@ -209,6 +209,7 @@
 <div class="flex min-w-0 flex-1 items-center gap-2">
   {#if editingTitle}
     <form
+      autocomplete="off"
       bind:this={titleFormEl}
       onsubmit={(e) => {
         e.preventDefault();
@@ -217,6 +218,7 @@
       class="relative flex min-w-0 flex-1 items-center gap-1"
     >
       <input
+        autocomplete="off"
         bind:this={titleInputEl}
         type="text"
         bind:value={titleDraft}

@@ -563,6 +563,7 @@
                     </p>
                   {/if}
                   <textarea
+                    autocomplete="off"
                     rows={questions.length > 0 ? 3 : 2}
                     aria-label="JSON-ответ"
                     value={activeEdit?.rawText ?? buildInitialRawJson(activeDialog, questions)}

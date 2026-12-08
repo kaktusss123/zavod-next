@@ -304,6 +304,7 @@
           Ручной JSON требует отдельного подтверждения перед отправкой
         </p>
         <textarea
+          autocomplete="off"
           rows="3"
           aria-label="JSON-ответ на разрешение"
           data-testid="permission-raw-json-input"
@@ -381,6 +382,7 @@
                   </label>
                 </div>
                 <textarea
+                  autocomplete="off"
                   id={rejectionInputId}
                   rows="2"
                   aria-label="Причина отказа"

@@ -248,6 +248,7 @@
     Отдельное уточнение (не меняет основной черновик и вложения)
   </label>
   <textarea
+    autocomplete="off"
     id={`q-clarify-${requestId}`}
     rows="2"
     data-testid="question-clarification-input"
