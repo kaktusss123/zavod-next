@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { Tabs } from "bits-ui";
+  import { Dialog, Tabs } from "bits-ui";
   import type { InspectorStore } from "../../stores/inspector.svelte.js";
   import type { ReadingStateStore } from "../../stores/readingState.svelte.js";
   import type { SessionStore } from "../../stores/session.svelte.js";
@@ -19,6 +19,8 @@
     writeDisabledReason: string | null;
     activeTab: InspectorTab;
     asSheet?: boolean;
+    panelOpen?: boolean;
+    suppressChangesDismiss?: boolean;
     hasActiveSession: boolean;
     onTabChange: (tab: InspectorTab) => void;
     onOpenDiffFile?: (request: OpenDiffFileRequest) => void;
@@ -33,6 +35,8 @@
     writeDisabledReason,
     activeTab,
     asSheet = false,
+    panelOpen = true,
+    suppressChangesDismiss = false,
     hasActiveSession,
     onTabChange,
     onOpenDiffFile,
@@ -156,29 +160,54 @@
       </Tabs.Content>
     </Tabs.Root>
 
-    {#if activeTab === "changes"}
-      <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
-      <div
-        data-testid="changes-overlay"
-        role="region"
-        aria-label="Changes"
-        class="fixed inset-0 z-40 flex flex-col bg-[#0d0d0c] shadow-2xl min-[961px]:left-[248px] min-[1148px]:left-[min(340px,26vw)] min-[961px]:border-l min-[961px]:border-white/[0.08]"
-        onkeydown={(event) => {
-          if (event.key === "Escape" && !inspector.viewer.open) {
-            event.stopPropagation();
+    {#if activeTab === "changes" && panelOpen}
+      <Dialog.Root
+        open={true}
+        onOpenChange={(next) => {
+          if (!next && !suppressChangesDismiss && !inspector.viewer.open) {
             onTabChange("workspace");
           }
         }}
       >
-        <ChangesTab
-          {session}
-          {inspector}
-          active={true}
-          overlayMode={true}
-          onOpenFile={onOpenDiffFile}
-          onClose={() => onTabChange("workspace")}
-        />
-      </div>
+        <Dialog.Portal>
+          <Dialog.Overlay
+            data-testid="changes-overlay-backdrop"
+            style="z-index: calc(var(--zavod-z-menu) - 1);"
+            class="fixed inset-0 bg-black/45"
+          />
+          <Dialog.Content
+            data-testid="changes-overlay"
+            aria-describedby={undefined}
+            onOpenAutoFocus={(event) => {
+              if (suppressChangesDismiss || inspector.viewer.open) {
+                event.preventDefault();
+              }
+            }}
+            onEscapeKeydown={(event) => {
+              if (suppressChangesDismiss || inspector.viewer.open) {
+                event.preventDefault();
+              }
+            }}
+            onInteractOutside={(event) => {
+              if (suppressChangesDismiss || inspector.viewer.open) {
+                event.preventDefault();
+              }
+            }}
+            style="z-index: var(--zavod-z-menu);"
+            class="fixed inset-0 flex flex-col bg-[#0d0d0c] shadow-2xl min-[961px]:left-[248px] min-[1148px]:left-[min(340px,26vw)] min-[961px]:border-l min-[961px]:border-white/[0.08]"
+          >
+            <Dialog.Title class="sr-only">Changes</Dialog.Title>
+            <ChangesTab
+              {session}
+              {inspector}
+              active={true}
+              overlayMode={true}
+              onOpenFile={onOpenDiffFile}
+              onClose={() => onTabChange("workspace")}
+            />
+          </Dialog.Content>
+        </Dialog.Portal>
+      </Dialog.Root>
     {/if}
   {:else}
     <div

@@ -1,6 +1,6 @@
 <script lang="ts">
   import { Dialog } from "bits-ui";
-  import { onDestroy, tick } from "svelte";
+  import { onDestroy, tick, untrack } from "svelte";
   import type { NodeInfo, Session } from "../../gen/client.js";
   import { isTouchPhoneInput } from "../../lib/composerActions.js";
   import { restoreFocusWithoutTooltip } from "../../lib/focus.js";
@@ -77,6 +77,7 @@
   let undoConflictNotice = $state<string | null>(null);
 
   const resetUndoTimer = new VisibleUndoTimer<SectionResetBatch>();
+  let wasOpen = false;
 
   onDestroy(() => {
     resetUndoTimer.destroy();
@@ -84,6 +85,7 @@
 
   $effect(() => {
     if (!open) {
+      wasOpen = false;
       confirmingResetSection = null;
       pendingLeaveAction = null;
       highlightedFieldId = null;
@@ -91,18 +93,22 @@
       mobileShowingNav = false;
       return;
     }
-    activeSection = initialSectionId;
-    highlightedFieldId = initialFieldId;
-    mobileShowingNav = false;
-    if (initialSectionId === "nodes") {
-      if (initialFieldId?.startsWith("node:")) {
-        selectedNodeId = initialFieldId.slice("node:".length);
-      } else {
+    if (wasOpen) return;
+    wasOpen = true;
+    untrack(() => {
+      activeSection = initialSectionId;
+      highlightedFieldId = initialFieldId;
+      mobileShowingNav = false;
+      if (initialSectionId === "nodes") {
+        if (initialFieldId?.startsWith("node:")) {
+          selectedNodeId = initialFieldId.slice("node:".length);
+        } else {
+          selectedNodeId = activeNode?.nodeId ?? nodes[0]?.nodeId ?? null;
+        }
+      } else if (!selectedNodeId && nodes.length > 0) {
         selectedNodeId = activeNode?.nodeId ?? nodes[0]?.nodeId ?? null;
       }
-    } else if (!selectedNodeId && nodes.length > 0) {
-      selectedNodeId = activeNode?.nodeId ?? nodes[0]?.nodeId ?? null;
-    }
+    });
   });
 
   $effect(() => {

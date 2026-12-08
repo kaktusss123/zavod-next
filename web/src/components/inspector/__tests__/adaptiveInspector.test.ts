@@ -1008,4 +1008,81 @@ describe("Adaptive inspector regressions (1148<->1147, phone, close/reopen, nest
     await flushAll();
     expect(document.querySelector('[data-testid="changes-overlay"]')).toBeNull();
   });
+
+  it("portals Changes overlay outside SidePanel drawer/sheet and closes only Changes on Escape", async () => {
+    const project = makeProject("zavod", "/repo/zavod");
+    const diffFile = {
+      ...makeDiffFile("src/app.ts", "@@ -1 +1 @@\n-old\n+new"),
+      projectName: "zavod",
+    };
+    const fileContent: FileContent = {
+      path: "/repo/zavod/src/app.ts",
+      content: "export const ok = true;\n",
+      sizeBytes: 24,
+      truncated: false,
+      binary: false,
+    };
+
+    const { stores: app, layout } = await mountShell(
+      {
+        getLocalDiff: async () => ({ files: [diffFile], truncated: false }),
+        readSessionFile: async () => fileContent,
+      },
+      1040,
+    );
+    openSession(app, "node-A", "sess-A", [project]);
+    layout.openRight();
+    await flushAll();
+
+    // Open Changes from overlay drawer (1040px): overlay must portal outside right-drawer and #zavod-details.
+    const drawer = document.querySelector<HTMLElement>('[data-testid="right-drawer"]')!;
+    expect(drawer).not.toBeNull();
+    document
+      .querySelector<HTMLButtonElement>('[data-testid="workspace-open-changes-btn"]')!
+      .click();
+    await flushAll();
+
+    const overlay = document.querySelector<HTMLElement>('[data-testid="changes-overlay"]')!;
+    expect(overlay).not.toBeNull();
+    expect(drawer.contains(overlay)).toBe(false);
+    expect(document.getElementById("zavod-details")?.contains(overlay)).toBe(false);
+
+    // Open FileViewerModal on top of Changes: Escape closes ONLY FileViewerModal, leaving Changes open.
+    document
+      .querySelector<HTMLButtonElement>('button[aria-label="Open file src/app.ts"]')!
+      .click();
+    await flushAll();
+    expect(document.querySelector('[data-testid="file-viewer-modal"]')).not.toBeNull();
+
+    document.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }),
+    );
+    await flushAll();
+    expect(document.querySelector('[data-testid="file-viewer-modal"]')).toBeNull();
+    expect(document.querySelector('[data-testid="changes-overlay"]')).not.toBeNull();
+
+    // Next Escape closes ONLY Changes back to Work, leaving the right drawer open.
+    document.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }),
+    );
+    await flushAll();
+    expect(document.querySelector('[data-testid="changes-overlay"]')).toBeNull();
+    expect(layout.rightOpen).toBe(true);
+    expect(document.querySelector('[data-testid="right-drawer"]')).not.toBeNull();
+
+    // Phone bottom sheet (390px): Changes also portals outside details-sheet.
+    layout.setViewportWidth(390);
+    await flushAll();
+    layout.openRight();
+    await flushAll();
+    const sheet = document.querySelector<HTMLElement>('[data-testid="details-sheet"]')!;
+    expect(sheet).not.toBeNull();
+    document
+      .querySelector<HTMLButtonElement>('[data-testid="workspace-open-changes-btn"]')!
+      .click();
+    await flushAll();
+    const phoneOverlay = document.querySelector<HTMLElement>('[data-testid="changes-overlay"]')!;
+    expect(phoneOverlay).not.toBeNull();
+    expect(sheet.contains(phoneOverlay)).toBe(false);
+  });
 });

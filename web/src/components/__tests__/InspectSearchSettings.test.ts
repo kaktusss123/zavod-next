@@ -1051,4 +1051,66 @@ describe("Inspector, search palette, local search, settings reset, filter touch 
       await unmount(mounted);
     }
   });
+
+  it("keeps selected node active in SettingsModal Узлы rail without snapping back to Общие", async () => {
+    const storage = createMemoryStorage();
+    const prefs = new PreferencesStore({ storage });
+    const localNode: NodeInfo = {
+      nodeId: "node-local",
+      name: "Mac Studio",
+      role: "local",
+      state: "online",
+      capabilities: [],
+    };
+    const remoteNode: NodeInfo = {
+      nodeId: "node-remote",
+      name: "agent-dev",
+      role: "node",
+      state: "online",
+      capabilities: [],
+    };
+
+    const mounted = mount(SettingsModal, {
+      target: host,
+      props: {
+        open: true,
+        preferences: prefs,
+        initialSectionId: "delivery",
+        activeNode: localNode,
+        nodes: [localNode, remoteNode],
+        onClose: vi.fn(),
+      },
+    });
+
+    try {
+      await flushAll();
+      const modal = document.querySelector<HTMLElement>('[data-testid="settings-modal"]')!;
+      expect(modal).not.toBeNull();
+
+      // Switch to the second (non-default) node in the Узлы rail.
+      const remoteBtn = modal.querySelector<HTMLButtonElement>(
+        '[data-testid="settings-node-tab-node-remote"]',
+      )!;
+      expect(remoteBtn).not.toBeNull();
+      remoteBtn.click();
+      await flushAll();
+
+      expect(remoteBtn.getAttribute("aria-current")).toBe("page");
+      const title = modal.querySelector<HTMLElement>("[data-dialog-title]")!;
+      expect(title.textContent).toContain("agent-dev");
+      expect(title.textContent).not.toContain("Общие");
+
+      // Switch to the first node and verify it also stays on nodes view.
+      const localBtn = modal.querySelector<HTMLButtonElement>(
+        '[data-testid="settings-node-tab-node-local"]',
+      )!;
+      localBtn.click();
+      await flushAll();
+      expect(localBtn.getAttribute("aria-current")).toBe("page");
+      expect(title.textContent).toContain("Mac Studio");
+    } finally {
+      await unmount(mounted);
+      prefs.destroy();
+    }
+  });
 });

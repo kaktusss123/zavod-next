@@ -1760,7 +1760,7 @@
   <SidePanel
     side="right"
     {layout}
-    suppressDismiss={hasOpenModal()}
+    suppressDismiss={hasOpenModal() || (hasActiveSession && inspectorTab === "changes")}
     onAfterClose={() => shellFocus.handleOverlayAfterClose("right")}
     onUnpinnedByResize={() => void shellFocus.focusToggle("right", false, true)}
     onRestoredPinned={() =>
@@ -1774,6 +1774,8 @@
         {writeDisabledReason}
         activeTab={inspectorTab}
         asSheet={layout.detailsAsSheet}
+        panelOpen={layout.rightOpen}
+        suppressChangesDismiss={hasOpenModal()}
         {hasActiveSession}
         onTabChange={(tab) => (inspectorTab = tab)}
         onOpenDiffFile={handleOpenDiffFile}
