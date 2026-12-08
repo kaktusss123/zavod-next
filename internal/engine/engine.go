@@ -82,16 +82,19 @@ func (rt *sessionRuntime) syncFromStoreLocked(sess domain.Session) {
 // Engine is the single owner of session runtime transitions, two-phase delivery,
 // non-blocking stop, queue dispatch, and post-commit event fan-out.
 type Engine struct {
-	cfg            Config
-	store          domain.Store
-	intakeReceipts intakeReceiptReader
-	intakeCommands intakeCommandStore
-	intakeUploads  intakeUploadStore
-	intakeRecovery intakeRecoveryStore
-	workspace      domain.WorkspaceInspector
-	drivers        map[string]domain.HarnessDriver
-	killer         ProcessKiller
-	broker         *EventBroker
+	cfg                Config
+	store              domain.Store
+	intakeReceipts     intakeReceiptReader
+	intakeCommands     intakeCommandStore
+	intakeUploads      intakeUploadStore
+	intakeRecovery     intakeRecoveryStore
+	secretFiles        secretFileStore
+	secretFingerprints secretFingerprintStore
+	secretStorage      domain.SecretFileStorage
+	workspace          domain.WorkspaceInspector
+	drivers            map[string]domain.HarnessDriver
+	killer             ProcessKiller
+	broker             *EventBroker
 
 	metaMu     sync.RWMutex
 	meta       domain.NodeMeta
@@ -143,25 +146,31 @@ func New(cfg Config) (*Engine, error) {
 	intakeCommands, _ := cfg.Store.(intakeCommandStore)
 	intakeUploads, _ := cfg.Store.(intakeUploadStore)
 	intakeRecovery, _ := cfg.Store.(intakeRecoveryStore)
+	secretFiles, _ := cfg.Store.(secretFileStore)
+	secretFingerprints, _ := cfg.Store.(secretFingerprintStore)
+	secretStorage, _ := cfg.Workspace.(domain.SecretFileStorage)
 
 	baseCtx, baseCancel := context.WithCancel(context.Background())
 	return &Engine{
-		cfg:             cfg,
-		store:           cfg.Store,
-		intakeReceipts:  intakeReceipts,
-		intakeCommands:  intakeCommands,
-		intakeUploads:   intakeUploads,
-		intakeRecovery:  intakeRecovery,
-		workspace:       cfg.Workspace,
-		drivers:         drivers,
-		killer:          cfg.ProcessKiller,
-		broker:          NewEventBroker(cfg.ShellSubscriberBuffer, cfg.SessionSubscriberBuffer),
-		sessions:        make(map[string]*sessionRuntime),
-		deletedRuntimes: make(map[*sessionRuntime]struct{}),
-		manifests:       make(map[string]*manifestSync),
-		inputIntakes:    make(map[inputIntakeKey]chan struct{}),
-		baseCtx:         baseCtx,
-		baseCancel:      baseCancel,
+		cfg:                cfg,
+		store:              cfg.Store,
+		intakeReceipts:     intakeReceipts,
+		intakeCommands:     intakeCommands,
+		intakeUploads:      intakeUploads,
+		intakeRecovery:     intakeRecovery,
+		secretFiles:        secretFiles,
+		secretFingerprints: secretFingerprints,
+		secretStorage:      secretStorage,
+		workspace:          cfg.Workspace,
+		drivers:            drivers,
+		killer:             cfg.ProcessKiller,
+		broker:             NewEventBroker(cfg.ShellSubscriberBuffer, cfg.SessionSubscriberBuffer),
+		sessions:           make(map[string]*sessionRuntime),
+		deletedRuntimes:    make(map[*sessionRuntime]struct{}),
+		manifests:          make(map[string]*manifestSync),
+		inputIntakes:       make(map[inputIntakeKey]chan struct{}),
+		baseCtx:            baseCtx,
+		baseCancel:         baseCancel,
 	}, nil
 }
 
@@ -192,6 +201,10 @@ func (e *Engine) Start(ctx context.Context) error {
 
 	if _, err := e.store.MarkInflightUncertain(ctx); err != nil {
 		return fmt.Errorf("mark inflight uncertain: %w", err)
+	}
+
+	if err := e.pruneSecretFilesOnStart(ctx); err != nil {
+		return err
 	}
 
 	return e.recoverIntakeOnStart(ctx)

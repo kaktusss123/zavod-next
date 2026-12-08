@@ -1,6 +1,12 @@
-import type { FileContent } from "../gen/client.js";
+import type { FileContent, ProjectRef } from "../gen/client.js";
 import type { ZavodApi } from "../lib/api.js";
+import {
+  resolveTargetLine,
+  type FileLineTarget,
+  type LineResolution,
+} from "../lib/diffFiles.js";
 import { isUsableFocusTarget } from "../lib/focus.js";
+import type { FileLinkCandidate } from "../lib/markdown.js";
 import {
   ChangesDiffStore,
   diffFileKey,
@@ -9,6 +15,7 @@ import {
   type ChangesDiffView,
   type ChangesScope,
   type ChangesSessionState,
+  type ChangesViewMode,
   type DiffStaleReason,
   type PatchScrollPosition,
 } from "./changesDiff.svelte.js";
@@ -19,6 +26,7 @@ export {
   type ChangesDiffView,
   type ChangesScope,
   type ChangesSessionState,
+  type ChangesViewMode,
   type DiffStaleReason,
   type PatchScrollPosition,
 };
@@ -29,22 +37,57 @@ export interface WorkspaceSessionState {
   readonly mutationError: string | null;
 }
 
+export interface FileRootIdentity {
+  readonly nodeId: string;
+  readonly nodeEpoch: string | null;
+  readonly sessionId: string;
+  readonly rootKind: "project" | "session";
+  readonly projectName: string | null;
+  readonly bindingId: string | null;
+  readonly canonicalPath: string | null;
+  readonly addedAt: string | null;
+}
+
+export interface OpenFileOptions {
+  readonly root?: FileRootIdentity;
+  readonly targetLine?: FileLineTarget | null;
+  readonly inFileQuery?: string;
+  readonly inFileMatchIndex?: number;
+  readonly scrollTop?: number;
+}
+
 export interface FileViewerState {
   readonly open: boolean;
   readonly nodeId: string | null;
   readonly sessionId: string | null;
   readonly openGeneration: number;
+  readonly root: FileRootIdentity | null;
   readonly fileKey: string | null;
   readonly requestedPath: string;
+  readonly filePath: string;
   readonly loading: boolean;
   readonly error: string | null;
+  readonly stale: boolean;
   readonly file: FileContent | null;
+  readonly targetLine: FileLineTarget | null;
+  readonly lineResolution: LineResolution | null;
+  readonly ambiguousCandidates: readonly FileLinkCandidate[] | null;
+  readonly inFileQuery: string;
+  readonly inFileMatchIndex: number;
+  readonly scrollTop: number;
 }
 
 export interface ViewerFocusTarget {
   readonly triggerEl: HTMLElement | null;
   readonly fileKey: string | null;
   readonly filePath: string | null;
+}
+
+export interface SyncInspectorOptions {
+  readonly nodeEpoch?: string | null;
+  readonly nodeOnline?: boolean;
+  readonly projects?: readonly ProjectRef[];
+  readonly onRootRevoked?: (root: FileRootIdentity) => void;
 }
 
 const DEFAULT_WORKSPACE_STATE: WorkspaceSessionState = Object.freeze({
@@ -58,23 +101,139 @@ const CLOSED_VIEWER_STATE: FileViewerState = Object.freeze({
   nodeId: null,
   sessionId: null,
   openGeneration: -1,
+  root: null,
   fileKey: null,
   requestedPath: "",
+  filePath: "",
   loading: false,
   error: null,
+  stale: false,
   file: null,
+  targetLine: null,
+  lineResolution: null,
+  ambiguousCandidates: null,
+  inFileQuery: "",
+  inFileMatchIndex: 0,
+  scrollTop: 0,
 });
+
+function trimTrailingSlash(path: string): string {
+  return path.length > 1 ? path.replace(/\/+$/, "") : path;
+}
+
+export function buildProjectRootIdentity(
+  nodeId: string,
+  nodeEpoch: string | null,
+  sessionId: string,
+  project: ProjectRef,
+): FileRootIdentity {
+  return {
+    nodeId,
+    nodeEpoch,
+    sessionId,
+    rootKind: "project",
+    projectName: project.name,
+    bindingId: project.bindingId ?? null,
+    canonicalPath: trimTrailingSlash(project.canonicalPath),
+    addedAt: project.addedAt ?? null,
+  };
+}
+
+export function buildSessionRootIdentity(
+  nodeId: string,
+  nodeEpoch: string | null,
+  sessionId: string,
+  workspaceDir: string | null | undefined,
+): FileRootIdentity {
+  return {
+    nodeId,
+    nodeEpoch,
+    sessionId,
+    rootKind: "session",
+    projectName: null,
+    bindingId: null,
+    canonicalPath: workspaceDir ? trimTrailingSlash(workspaceDir) : null,
+    addedAt: null,
+  };
+}
+
+export function isSameFileRoot(a: FileRootIdentity, b: FileRootIdentity): boolean {
+  return (
+    a.nodeId === b.nodeId &&
+    a.nodeEpoch === b.nodeEpoch &&
+    a.sessionId === b.sessionId &&
+    a.rootKind === b.rootKind &&
+    a.projectName === b.projectName &&
+    a.bindingId === b.bindingId &&
+    a.canonicalPath === b.canonicalPath &&
+    a.addedAt === b.addedAt
+  );
+}
+
+/**
+ * Checks whether a captured FileRootIdentity is still authorized by the active
+ * session's node, epoch, and attached project bindings. Rejects detached
+ * projects and same-name rebindings to a different canonical path, bindingId,
+ * or addedAt timestamp.
+ */
+export function isFileRootStillAuthorized(
+  root: FileRootIdentity,
+  session: SessionStore,
+  activeNodeEpoch?: string | null,
+): boolean {
+  if (
+    session.activeNodeId !== root.nodeId ||
+    session.activeSessionId !== root.sessionId ||
+    session.session === null
+  ) {
+    return false;
+  }
+
+  const liveEpoch =
+    activeNodeEpoch ??
+    session.getCursor(root.nodeId, root.sessionId)?.nodeEpoch ??
+    null;
+  if (root.nodeEpoch !== null && liveEpoch !== null && root.nodeEpoch !== liveEpoch) {
+    return false;
+  }
+
+  if (root.rootKind === "project") {
+    return session.projects.some((project) => {
+      if (project.name !== root.projectName) return false;
+      if (
+        root.canonicalPath !== null &&
+        trimTrailingSlash(project.canonicalPath) !== trimTrailingSlash(root.canonicalPath)
+      ) {
+        return false;
+      }
+      if (root.bindingId !== null) {
+        return (project.bindingId ?? null) === root.bindingId;
+      }
+      if (root.addedAt !== null) {
+        return project.addedAt === root.addedAt;
+      }
+      return true;
+    });
+  }
+
+  if (root.canonicalPath !== null && session.session.workspaceDir) {
+    return (
+      trimTrailingSlash(session.session.workspaceDir) ===
+      trimTrailingSlash(root.canonicalPath)
+    );
+  }
+  return true;
+}
 
 /**
  * Single owner of transient inspector UI state across responsive panel mode
  * switches (pinned <-> overlay <-> phone), Details close/reopen, and tab switches.
  *
  * Workspace drafts, pending project mutations, and late errors are addressed by
- * (nodeId, sessionId) in tab memory. Project list mutations are reflected only
- * through ordered WebSocket session events/snapshots/history so unordered HTTP
- * responses never overwrite newer state. Heavy payloads (active diff and opened
- * file content) are kept only for the active session view and dropped on close
- * or session/scope changes.
+ * (nodeId, sessionId) in tab memory. Heavy payloads (active diff and opened
+ * file content) are bound to full root identity (nodeId, nodeEpoch, sessionId,
+ * rootKind, binding/canonicalPath) and invalidated immediately on project detach,
+ * rebinding, node epoch change, or session switch.
  */
 export class InspectorStore {
   private workspaceBySession = $state<Record<string, WorkspaceSessionState>>({});
@@ -195,6 +354,86 @@ export class InspectorStore {
     }
   }
 
+  private resolveRootIdentity(
+    nodeId: string,
+    sessionId: string,
+    requestedPath: string,
+    explicitRoot?: FileRootIdentity,
+  ): FileRootIdentity {
+    const liveEpoch = this.session.getCursor(nodeId, sessionId)?.nodeEpoch ?? null;
+    if (explicitRoot) {
+      return {
+        ...explicitRoot,
+        nodeEpoch: explicitRoot.nodeEpoch ?? liveEpoch,
+      };
+    }
+
+    // Match the narrowest attached project if requestedPath lies inside one.
+    let bestProject: ProjectRef | null = null;
+    for (const proj of this.session.projects) {
+      const root = trimTrailingSlash(proj.canonicalPath);
+      if (requestedPath === root || requestedPath.startsWith(`${root}/`)) {
+        if (!bestProject || root.length > trimTrailingSlash(bestProject.canonicalPath).length) {
+          bestProject = proj;
+        }
+      }
+    }
+    if (bestProject) {
+      return buildProjectRootIdentity(nodeId, liveEpoch, sessionId, bestProject);
+    }
+
+    return buildSessionRootIdentity(
+      nodeId,
+      liveEpoch,
+      sessionId,
+      this.session.session?.workspaceDir,
+    );
+  }
+
+  openAmbiguousFilePicker(
+    nodeId: string,
+    sessionId: string,
+    requestedPath: string,
+    candidates: readonly FileLinkCandidate[],
+    triggerEl?: HTMLElement | null,
+  ): void {
+    this.viewerRequestSeq += 1;
+    const generation = this.session.openGeneration;
+    const liveEpoch = this.session.getCursor(nodeId, sessionId)?.nodeEpoch ?? null;
+
+    this.viewerTriggerEl = isUsableFocusTarget(triggerEl ?? null)
+      ? (triggerEl ?? null)
+      : null;
+    this.viewerTriggerFileKey = null;
+    this.viewerTriggerFilePath = requestedPath;
+
+    this.viewer = {
+      open: true,
+      nodeId,
+      sessionId,
+      openGeneration: generation,
+      root: buildSessionRootIdentity(
+        nodeId,
+        liveEpoch,
+        sessionId,
+        this.session.session?.workspaceDir,
+      ),
+      fileKey: null,
+      requestedPath,
+      filePath: requestedPath,
+      loading: false,
+      error: null,
+      stale: false,
+      file: null,
+      targetLine: null,
+      lineResolution: null,
+      ambiguousCandidates: [...candidates],
+      inFileQuery: "",
+      inFileMatchIndex: 0,
+      scrollTop: 0,
+    };
+  }
+
   async openFile(
     nodeId: string,
     sessionId: string,
@@ -202,9 +441,21 @@ export class InspectorStore {
     requestedPath: string,
     triggerEl?: HTMLElement | null,
     filePath?: string,
+    options?: OpenFileOptions,
   ): Promise<void> {
     const request = ++this.viewerRequestSeq;
     const generation = this.session.openGeneration;
+    const root = this.resolveRootIdentity(nodeId, sessionId, requestedPath, options?.root);
+
+    // Refuse opening immediately if an explicit project root is already detached/unauthorized.
+    if (
+      root.rootKind === "project" &&
+      this.session.session !== null &&
+      !isFileRootStillAuthorized(root, this.session)
+    ) {
+      this.closeFile({ clearFocusTarget: true });
+      return;
+    }
 
     this.viewerTriggerEl = isUsableFocusTarget(triggerEl ?? null)
       ? (triggerEl ?? null)
@@ -212,16 +463,28 @@ export class InspectorStore {
     this.viewerTriggerFileKey = fileKey;
     this.viewerTriggerFilePath = filePath ?? requestedPath;
 
+    const targetLine = options?.targetLine ?? null;
+    const displayPath = filePath ?? requestedPath;
+
     this.viewer = {
       open: true,
       nodeId,
       sessionId,
       openGeneration: generation,
+      root,
       fileKey,
       requestedPath,
+      filePath: displayPath,
       loading: true,
       error: null,
+      stale: false,
       file: null,
+      targetLine,
+      lineResolution: null,
+      ambiguousCandidates: null,
+      inFileQuery: options?.inFileQuery ?? "",
+      inFileMatchIndex: options?.inFileMatchIndex ?? 0,
+      scrollTop: options?.scrollTop ?? 0,
     };
 
     const isCurrent = (): boolean =>
@@ -232,15 +495,23 @@ export class InspectorStore {
       this.viewer.openGeneration === generation &&
       this.session.activeNodeId === nodeId &&
       this.session.activeSessionId === sessionId &&
-      this.session.openGeneration === generation;
+      this.session.openGeneration === generation &&
+      isFileRootStillAuthorized(root, this.session);
 
     try {
       const result = await this.api.readSessionFile(nodeId, sessionId, requestedPath);
       if (!isCurrent()) return;
+      const lines = result.content ? result.content.split("\n") : [];
+      const lineResolution =
+        targetLine && !result.binary
+          ? resolveTargetLine(lines, targetLine, result.truncated)
+          : null;
       this.viewer = {
         ...this.viewer,
         file: result,
         loading: false,
+        stale: false,
+        lineResolution,
       };
     } catch (err) {
       if (!isCurrent()) return;
@@ -250,6 +521,51 @@ export class InspectorStore {
         loading: false,
       };
     }
+  }
+
+  async refreshOpenFile(): Promise<void> {
+    const current = this.viewer;
+    if (!current.open || !current.nodeId || !current.sessionId || !current.root || current.ambiguousCandidates) {
+      return;
+    }
+    if (!isFileRootStillAuthorized(current.root, this.session)) {
+      this.closeFile({ clearFocusTarget: true });
+      return;
+    }
+    await this.openFile(
+      current.nodeId,
+      current.sessionId,
+      current.fileKey ?? current.requestedPath,
+      current.requestedPath,
+      this.viewerTriggerEl,
+      current.filePath,
+      {
+        root: current.root,
+        targetLine: current.targetLine,
+        inFileQuery: current.inFileQuery,
+        inFileMatchIndex: current.inFileMatchIndex,
+        scrollTop: current.scrollTop,
+      },
+    );
+  }
+
+  setViewerInFileSearch(query: string, matchIndex = 0): void {
+    if (!this.viewer.open) return;
+    if (this.viewer.inFileQuery === query && this.viewer.inFileMatchIndex === matchIndex) {
+      return;
+    }
+    this.viewer = {
+      ...this.viewer,
+      inFileQuery: query,
+      inFileMatchIndex: Math.max(0, matchIndex),
+    };
+  }
+
+  setViewerScrollTop(scrollTop: number): void {
+    if (!this.viewer.open) return;
+    const clamped = Number.isFinite(scrollTop) ? Math.max(0, scrollTop) : 0;
+    if (this.viewer.scrollTop === clamped) return;
+    this.viewer = { ...this.viewer, scrollTop: clamped };
   }
 
   closeFile(options?: { clearFocusTarget?: boolean }): void {
@@ -280,16 +596,56 @@ export class InspectorStore {
     sessionId: string | null,
     openGeneration: number,
     hasSession: boolean,
+    options?: SyncInspectorOptions,
   ): void {
-    this.changes.syncActiveSession(nodeId, sessionId, openGeneration, hasSession);
+    const liveEpoch =
+      options?.nodeEpoch ??
+      (nodeId && sessionId ? (this.session.getCursor(nodeId, sessionId)?.nodeEpoch ?? null) : null);
+
+    this.changes.syncActiveSession(
+      nodeId,
+      sessionId,
+      openGeneration,
+      hasSession,
+      liveEpoch,
+      options?.projects ?? this.session.projects,
+    );
+
     if (!this.viewer.open) return;
-    const matches =
+
+    const baseMatches =
       hasSession &&
       this.viewer.nodeId === nodeId &&
       this.viewer.sessionId === sessionId &&
       this.viewer.openGeneration === openGeneration;
-    if (!matches) {
+
+    const rootStillValid =
+      baseMatches &&
+      (this.viewer.root === null ||
+        isFileRootStillAuthorized(this.viewer.root, this.session, liveEpoch));
+
+    if (!baseMatches || !rootStillValid) {
+      const revokedRoot = this.viewer.root;
       this.closeFile({ clearFocusTarget: true });
+      if (revokedRoot) {
+        options?.onRootRevoked?.(revokedRoot);
+      }
+      return;
+    }
+
+    if (options?.nodeOnline === false) {
+      // Cancel any in-flight read when disconnected and mark open file content stale.
+      if (this.viewer.loading) {
+        this.viewerRequestSeq += 1;
+        this.viewer = {
+          ...this.viewer,
+          loading: false,
+          stale: true,
+          error: "Машина недоступна. Повторите чтение после восстановления связи.",
+        };
+      } else if (!this.viewer.stale) {
+        this.viewer = { ...this.viewer, stale: true };
+      }
     }
   }
 

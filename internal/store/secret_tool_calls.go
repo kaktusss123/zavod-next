@@ -517,6 +517,11 @@ func marshalRedactedToolCallPayload(payload domain.ToolCallEventPayload, redacti
 		kind = domain.StreamEventKindToolCall
 	}
 	summary := redaction.toolSummary()
+	var secretFile *domain.SecretFileRef
+	if redaction == secretRedactionExplicit && payload.SecretFile != nil {
+		ref := *payload.SecretFile
+		secretFile = &ref
+	}
 	redacted, err := json.Marshal(domain.ToolCallEventPayload{
 		Kind:          kind,
 		ToolCallID:    payload.ToolCallID,
@@ -525,6 +530,7 @@ func marshalRedactedToolCallPayload(payload domain.ToolCallEventPayload, redacti
 		Status:        payload.Status,
 		Summary:       summary,
 		ChildStreamID: payload.ChildStreamID,
+		SecretFile:    secretFile,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("marshal redacted tool_call event: %w", err)

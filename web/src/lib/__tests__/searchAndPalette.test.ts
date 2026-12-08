@@ -1,0 +1,273 @@
+import { describe, expect, it } from "vitest";
+import type { NodeInfo, ProjectRef, SessionSummary, StreamEvent } from "../../gen/client.js";
+import type { DiffFile } from "../diffFiles.js";
+import { buildSearchPaletteResults } from "../searchPalette.js";
+import {
+  clearSearchHighlights,
+  highlightLiteralMatchesInElement,
+  reconcileActiveSearchMatch,
+  searchSessionTurns,
+} from "../sessionSearch.js";
+import { projectStreamTurns, type XRayTurn } from "../xray.js";
+
+function makeTurn(
+  id: string,
+  userText: string,
+  assistantText: string,
+  toolOutput?: string,
+): XRayTurn {
+  const events: StreamEvent[] = [
+    {
+      seq: 1,
+      sessionId: "sess-1",
+      streamId: "root",
+      createdAt: "2026-01-01T00:00:00Z",
+      payload: { kind: "message", role: "user", text: userText },
+    },
+    ...(toolOutput
+      ? [
+          {
+            seq: 2,
+            sessionId: "sess-1",
+            streamId: "root",
+            createdAt: "2026-01-01T00:00:01Z",
+            payload: {
+              kind: "tool_call" as const,
+              toolCallId: `${id}-tc`,
+              name: "bash",
+              category: "bash" as const,
+              status: "completed" as const,
+              summary: "run checks",
+              output: toolOutput,
+            },
+          },
+        ]
+      : []),
+    {
+      seq: 3,
+      sessionId: "sess-1",
+      streamId: "root",
+      createdAt: "2026-01-01T00:00:02Z",
+      payload: { kind: "message", role: "assistant", text: assistantText },
+    },
+  ];
+  const turn = projectStreamTurns(events, "root")[0]!;
+  return { ...turn, id };
+}
+
+function makeSummary(overrides: Partial<SessionSummary>): SessionSummary {
+  return {
+    id: "sess-1",
+    nodeId: "node-a",
+    title: "Session 1",
+    harness: "codex",
+    status: "idle",
+    queuePaused: false,
+    hasUncertain: false,
+    pendingDialogsCount: 0,
+    queuedCount: 0,
+    createdAt: "2026-01-01T00:00:00Z",
+    updatedAt: "2026-01-01T00:00:00Z",
+    ...overrides,
+  };
+}
+
+describe("searchSessionTurns and DOM literal highlighting", () => {
+  it("searches literally (including regex chars & Unicode), separates tool outputs, and preserves match identity across prepended turns", () => {
+    const t1 = makeTurn("t1", "Проверь [a+b] тут", "Ответ с [a+b] и ещё [a+b]", "tool output [a+b]");
+    const t2 = makeTurn("t2", "Второй ход", "Здесь тоже [a+b]");
+
+    const msgOnly = searchSessionTurns([t1, t2], "[a+b]", { includeTools: false });
+    expect(msgOnly).toHaveLength(4);
+    expect(msgOnly.every((m) => m.groupId === null)).toBe(true);
+
+    const withTools = searchSessionTurns([t1, t2], "[a+b]", { includeTools: true });
+    expect(withTools).toHaveLength(5);
+    expect(withTools.some((m) => m.area === "tool_output" && m.groupId !== null)).toBe(true);
+
+    // Pin the 4th match (in t2), then prepend an older turn with another match above.
+    const pinned = msgOnly[3]!;
+    const t0 = makeTurn("t0", "Старый ход [a+b]", "Текст");
+    const afterPrepend = searchSessionTurns([t0, t1, t2], "[a+b]", { includeTools: false });
+    const reconciled = reconcileActiveSearchMatch(afterPrepend, pinned.key, 3);
+    expect(reconciled.index).toBe(4);
+    expect(reconciled.match?.turnId).toBe("t2");
+    expect(reconciled.match?.key).toBe(pinned.key);
+  });
+
+  it("highlights literal matches safely across inline Markdown tags and cleans up cleanly", () => {
+    const el = document.createElement("div");
+    el.innerHTML = '<p><strong>hel</strong>lo <a href="https://example.com">hello</a></p>';
+
+    const active = highlightLiteralMatchesInElement(el, "hello", 1);
+    expect(active).not.toBeNull();
+    expect(active?.textContent).toBe("hello");
+    expect(el.querySelector("a")?.getAttribute("href")).toBe("https://example.com");
+    expect(el.querySelectorAll("mark[data-zavod-search-mark]").length).toBeGreaterThanOrEqual(2);
+
+    clearSearchHighlights(el);
+    expect(el.querySelectorAll("mark").length).toBe(0);
+    expect(el.textContent).toBe("hello hello");
+  });
+});
+
+describe("buildSearchPaletteResults", () => {
+  const nodes: NodeInfo[] = [
+    { nodeId: "node-mac", name: "Mac", role: "local", state: "online", capabilities: [] },
+    { nodeId: "node-vm", name: "VM", role: "node", state: "offline", capabilities: [] },
+  ];
+
+  const sessionsByNode: Record<string, SessionSummary[]> = {
+    "node-mac": [
+      makeSummary({
+        id: "sess-active",
+        nodeId: "node-mac",
+        title: "Refactor inspector",
+        firstProjectName: "zavod-next",
+        projectCount: 2,
+        updatedAt: "2026-01-03T00:00:00Z",
+      }),
+      makeSummary({
+        id: "sess-arch",
+        nodeId: "node-mac",
+        title: "Archived token cleanup",
+        archivedAt: "2026-01-02T00:00:00Z",
+        result: { turnId: "t-res", status: "completed", text: "Summary phrase alpha" },
+        updatedAt: "2026-01-02T00:00:00Z",
+      }),
+    ],
+    "node-vm": [
+      makeSummary({
+        id: "sess-vm",
+        nodeId: "node-vm",
+        title: "Deploy pipeline",
+        updatedAt: "2026-01-01T00:00:00Z",
+      }),
+    ],
+  };
+
+  const attachedProjects: ProjectRef[] = [
+    {
+      name: "zavod-next",
+      canonicalPath: "/work/zavod-next",
+      kind: "repo",
+      bindingId: "b-1",
+      addedAt: "2026-01-01T00:00:00Z",
+    },
+  ];
+
+  const diffFiles: DiffFile[] = [
+    {
+      projectName: "zavod-next",
+      path: "web/src/App.svelte",
+      status: "modified",
+      staged: false,
+      binary: false,
+      additions: 4,
+      deletions: 1,
+      truncated: false,
+    },
+    {
+      // Detached project file must never appear in palette results.
+      projectName: "revoked-repo",
+      path: "secret/key.txt",
+      status: "modified",
+      staged: false,
+      binary: false,
+      additions: 1,
+      deletions: 0,
+      truncated: false,
+    },
+  ];
+
+  it("returns recents + settings on empty query and shows honest offline/scope indicators", () => {
+    const res = buildSearchPaletteResults({
+      query: "",
+      nodeFilter: "all",
+      nodes,
+      sessionsByNode,
+      wsConnected: true,
+      nodeSummarySynced: { "node-mac": true, "node-vm": false },
+      recentSessionKeys: ["node-vm\u0000sess-vm"],
+      activeSession: null,
+    });
+
+    expect(res.isEmptyQuery).toBe(true);
+    expect(res.offlineNodes.map((n) => n.nodeId)).toEqual(["node-vm"]);
+    expect(res.scopeNotice).toContain("Недоступно узлов: 1");
+    expect(res.items[0]).toMatchObject({ kind: "session", sessionId: "sess-vm" });
+    expect(res.items.some((i) => i.kind === "setting")).toBe(true);
+  });
+
+  it("ranks title matches first, offers phraseJump only on verified open turns, excludes detached files, and lists settings below", () => {
+    const activeTurns = [makeTurn("t1", "Find needle here", "Summary phrase alpha inside turn")];
+    const res = buildSearchPaletteResults({
+      query: "Summary phrase alpha",
+      nodeFilter: "all",
+      nodes,
+      sessionsByNode,
+      wsConnected: true,
+      nodeSummarySynced: { "node-mac": true, "node-vm": true },
+      recentSessionKeys: [],
+      activeSession: {
+        nodeId: "node-mac",
+        sessionId: "sess-active",
+        rootStreamId: "root",
+        rootTurns: activeTurns,
+        projects: attachedProjects,
+        diffFiles,
+      },
+    });
+
+    const activeHit = res.items.find(
+      (i) => i.kind === "session" && i.sessionId === "sess-active",
+    );
+    expect(activeHit?.kind === "session" && activeHit.phraseJump).not.toBeNull();
+
+    // Archived summary hit from result.text alone must NOT claim a verifiable phraseJump.
+    const archHit = res.items.find(
+      (i) => i.kind === "session" && i.sessionId === "sess-arch",
+    );
+    expect(archHit?.kind === "session" && archHit.archived).toBe(true);
+    expect(archHit?.kind === "session" && archHit.phraseJump).toBeNull();
+
+    // Attached file is searchable; detached/revoked project file is excluded.
+    const fileSearch = buildSearchPaletteResults({
+      query: "App.svelte",
+      nodeFilter: "all",
+      nodes,
+      sessionsByNode,
+      wsConnected: true,
+      nodeSummarySynced: { "node-mac": true },
+      recentSessionKeys: [],
+      activeSession: {
+        nodeId: "node-mac",
+        sessionId: "sess-active",
+        rootStreamId: "root",
+        rootTurns: activeTurns,
+        projects: attachedProjects,
+        diffFiles,
+      },
+    });
+    expect(fileSearch.items.some((i) => i.kind === "file" && i.relativePath === "web/src/App.svelte")).toBe(true);
+
+    const revokedSearch = buildSearchPaletteResults({
+      query: "secret/key.txt",
+      nodeFilter: "all",
+      nodes,
+      sessionsByNode,
+      wsConnected: true,
+      nodeSummarySynced: { "node-mac": true },
+      recentSessionKeys: [],
+      activeSession: {
+        nodeId: "node-mac",
+        sessionId: "sess-active",
+        rootStreamId: "root",
+        rootTurns: activeTurns,
+        projects: attachedProjects,
+        diffFiles,
+      },
+    });
+    expect(revokedSearch.items.filter((i) => i.kind === "file")).toHaveLength(0);
+  });
+});

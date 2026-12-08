@@ -1,0 +1,229 @@
+package agy
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/kaktusss123/zavod-next/internal/domain"
+)
+
+func TestAgyPlanUpdateStepsAndContextUsage(t *testing.T) {
+	t.Parallel()
+	sink := recordingSink()
+	s := newSession(Config{}, domain.LaunchSpec{SessionID: "s-1"}, sink, "")
+	s.nativeID = "native-1"
+	s.turn = &activeTurn{
+		id:          "turn-1",
+		cancelWait:  func() {},
+		tools:       make(map[string]toolSnapshot),
+		dialogTools: make(map[string]struct{}),
+	}
+
+	notify := func(update map[string]any) {
+		raw, err := json.Marshal(map[string]any{"sessionId": "native-1", "update": update})
+		if err != nil {
+			t.Fatal(err)
+		}
+		s.handleNotification("session/update", raw)
+	}
+
+	// 1. Confirmed zero context usage (used=0, size=1048576) preserved distinctly from unknown.
+	notify(map[string]any{"sessionUpdate": "usage_update", "used": 0, "size": 1048576})
+	// Invalid size=0 must not overwrite valid pair.
+	notify(map[string]any{"sessionUpdate": "usage_update", "used": 999, "size": 0})
+	if s.turn.contextUsed == nil || *s.turn.contextUsed != 0 || s.turn.contextLimit == nil || *s.turn.contextLimit != 1048576 {
+		t.Fatalf("context pair corrupted: used=%v limit=%v", s.turn.contextUsed, s.turn.contextLimit)
+	}
+
+	// 2. update_steps in_progress must NOT emit plan; completed emits plan with ToolCallID.
+	notify(map[string]any{
+		"sessionUpdate": "tool_call", "toolCallId": "us-1", "name": "update_steps", "status": "in_progress",
+		"rawInput": map[string]any{"steps": []map[string]any{
+			{"title": "Step A", "status": "in_progress"},
+			{"title": "Step B", "status": "pending"},
+		}},
+	})
+	// Partial update omitting rawInput still emits plan on completed.
+	notify(map[string]any{
+		"sessionUpdate": "tool_call_update", "toolCallId": "us-1", "status": "completed",
+	})
+
+	// 3. Failed update_steps with empty steps MUST NOT clear the plan.
+	notify(map[string]any{
+		"sessionUpdate": "tool_call", "toolCallId": "us-2", "name": "update_steps", "status": "in_progress",
+		"rawInput": map[string]any{"steps": []any{}},
+	})
+	notify(map[string]any{
+		"sessionUpdate": "tool_call_update", "toolCallId": "us-2", "status": "failed",
+	})
+
+	// 4. Explicit ACP plan update with empty entries emits explicit clear.
+	notify(map[string]any{"sessionUpdate": "plan", "entries": []any{}})
+
+	// 5. Tool clock semantics: in_progress -> pending clears StartedAt -> resumed in_progress sets fresh StartedAt.
+	notify(map[string]any{"sessionUpdate": "tool_call", "toolCallId": "cmd-1", "name": "run_command", "status": "in_progress"})
+	notify(map[string]any{"sessionUpdate": "tool_call_update", "toolCallId": "cmd-1", "status": "pending"})
+	time.Sleep(5 * time.Millisecond)
+	notify(map[string]any{"sessionUpdate": "tool_call_update", "toolCallId": "cmd-1", "status": "in_progress"})
+	notify(map[string]any{"sessionUpdate": "tool_call_update", "toolCallId": "cmd-1", "status": "cancelled"})
+
+	// 6. Two disjoint session/prompt responses accumulate without losing the first request.
+	in1, out1, cr1, cw1, tot1 := int64(9881), int64(173), int64(0), int64(0), int64(10054)
+	in2, out2, cr2, cw2, tot2 := int64(2346), int64(37), int64(7824), int64(0), int64(10207)
+	s.turn.recordOutcome(true, promptOutcome{
+		turnPayload: domain.TurnEventPayload{Status: domain.TurnStatusCompleted},
+		stopReason:  "end_turn",
+		usage: usageWire{
+			InputTokens: &in1, OutputTokens: &out1,
+			CachedReadTokens: &cr1, CachedWriteTokens: &cw1, TotalTokens: &tot1,
+		},
+	})
+	s.turn.recordOutcome(false, promptOutcome{
+		turnPayload: domain.TurnEventPayload{Status: domain.TurnStatusCompleted},
+		stopReason:  "end_turn",
+		usage: usageWire{
+			InputTokens: &in2, OutputTokens: &out2,
+			CachedReadTokens: &cr2, CachedWriteTokens: &cw2, TotalTokens: &tot2,
+		},
+	})
+	finalUsage := s.turn.finalUsage()
+	if finalUsage == nil || finalUsage.InputTokens != 12227 || finalUsage.OutputTokens != 210 ||
+		finalUsage.CacheReadTokens == nil || *finalUsage.CacheReadTokens != 7824 ||
+		finalUsage.CacheWriteTokens == nil || *finalUsage.CacheWriteTokens != 0 ||
+		finalUsage.TotalTokens == nil || *finalUsage.TotalTokens != 20261 ||
+		finalUsage.ContextUsed == nil || *finalUsage.ContextUsed != 0 ||
+		finalUsage.ContextLimit == nil || *finalUsage.ContextLimit != 1048576 ||
+		finalUsage.UsageScope != domain.TokenUsageScopeTurn {
+		t.Fatalf("unexpected accumulated agy usage: %+v", finalUsage)
+	}
+
+	var plans []domain.PlanEventPayload
+	var cmdEvents []domain.ToolCallEventPayload
+	for len(sink.events) > 0 {
+		ev := <-sink.events
+		switch ev.Kind {
+		case domain.StreamEventKindPlan:
+			var p domain.PlanEventPayload
+			if err := json.Unmarshal(ev.PayloadJSON, &p); err != nil {
+				t.Fatal(err)
+			}
+			plans = append(plans, p)
+		case domain.StreamEventKindToolCall:
+			var tc domain.ToolCallEventPayload
+			if err := json.Unmarshal(ev.PayloadJSON, &tc); err != nil {
+				t.Fatal(err)
+			}
+			if tc.ToolCallID == "cmd-1" {
+				cmdEvents = append(cmdEvents, tc)
+			}
+		}
+	}
+
+	if len(plans) != 2 {
+		t.Fatalf("plans = %d, want 2: %+v", len(plans), plans)
+	}
+	if plans[0].ToolCallID != "us-1" || len(plans[0].Entries) != 2 ||
+		plans[0].Entries[0].Text != "Step A" || plans[0].Entries[0].Status != domain.PlanEntryStatusInProgress {
+		t.Fatalf("unexpected first plan: %+v", plans[0])
+	}
+	if plans[1].Entries == nil || len(plans[1].Entries) != 0 {
+		t.Fatalf("expected explicit empty clear in second plan, got %+v", plans[1])
+	}
+
+	if len(cmdEvents) != 4 {
+		t.Fatalf("cmdEvents = %d, want 4", len(cmdEvents))
+	}
+	if cmdEvents[0].StartedAt == nil || cmdEvents[1].StartedAt != nil ||
+		cmdEvents[2].StartedAt == nil || !cmdEvents[2].StartedAt.After(*cmdEvents[0].StartedAt) ||
+		cmdEvents[3].Status != domain.ToolCallStatusFailed || cmdEvents[3].StatusReason != "cancelled" ||
+		cmdEvents[3].StartedAt == nil || !cmdEvents[3].StartedAt.Equal(*cmdEvents[2].StartedAt) {
+		t.Fatalf("unexpected cmd lifecycle: %+v", cmdEvents)
+	}
+}
+
+func TestAgyChildJournalConfidenceMultiTurnCancellationAndParentDiscovery(t *testing.T) {
+	t.Parallel()
+	appDir := t.TempDir()
+	parentDir := filepath.Join(appDir, "brain", "parent-conv", ".system_generated", "logs")
+	if err := os.MkdirAll(parentDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	parentLog := filepath.Join(parentDir, "transcript.jsonl")
+	parentContent := "" +
+		// Prose outside invoke_subagent must be ignored.
+		`{"type":"GENERIC","content":"Created the following subagent: {\"conversationId\":\"unverified-child\"}"}` + "\n" +
+		// Real invoke_subagent followed by creation envelope (logAbsoluteUri must be ignored).
+		`{"type":"PLANNER_RESPONSE","source":"MODEL","tool_calls":[{"name":"invoke_subagent"}]}` + "\n" +
+		`{"type":"GENERIC","content":"Created At: 2026-01-01\nCreated the following subagent: {\"conversationId\":\"child-verified\",\"logAbsoluteUri\":\"/etc/passwd\"}"}` + "\n" +
+		// Self reference must be ignored.
+		`{"type":"PLANNER_RESPONSE","source":"MODEL","tool_calls":[{"name":"invoke_subagent"}]}` + "\n" +
+		`{"type":"GENERIC","content":"Created the following subagent: {\"conversationId\":\"parent-conv\"}"}` + "\n"
+	if err := os.WriteFile(parentLog, []byte(parentContent), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	discovered := discoverParentJournalChildren(appDir, "parent-conv")
+	if len(discovered) != 1 || discovered[0] != "child-verified" {
+		t.Fatalf("discoverParentJournalChildren = %v, want [child-verified]", discovered)
+	}
+
+	// Test multi-turn child journal: unclosed turn 1 rotates on turn 2 user boundary,
+	// cancelled tool preserves StatusReason="cancelled", cancelled planner ends as interrupted+observed.
+	sink := recordingSink()
+	s := newSession(Config{}, domain.LaunchSpec{SessionID: "s-1", LaunchAttemptID: 3}, sink, appDir)
+	child := childJournal{session: s, streamID: "agy-child-verified"}
+	child.beginTurn(t.Context())
+
+	lines := []string{
+		`{"type":"USER_INPUT","content":"first request"}`,
+		`{"type":"PLANNER_RESPONSE","tool_calls":[{"id":"t1","name":"run_command"}]}`,
+		`{"type":"TOOL_RESULT","call_id":"t1","status":"CANCELLED","content":"aborted"}`,
+		// Turn 1 had no final assistant text; turn 2 USER_INPUT must close turn 1 and open turn 2.
+		`{"type":"USER_INPUT","content":"second request"}`,
+		`{"type":"PLANNER_RESPONSE","status":"CANCELLED","response":"stopped early"}`,
+	}
+	for _, line := range lines {
+		if err := child.apply(t.Context(), []byte(line)); err != nil {
+			t.Fatalf("apply(%s): %v", line, err)
+		}
+	}
+
+	var turns []domain.NewStreamEvent
+	var tools []domain.ToolCallEventPayload
+	for len(sink.events) > 0 {
+		ev := <-sink.events
+		switch ev.Kind {
+		case domain.StreamEventKindTurn:
+			turns = append(turns, ev)
+		case domain.StreamEventKindToolCall:
+			var tc domain.ToolCallEventPayload
+			if err := json.Unmarshal(ev.PayloadJSON, &tc); err != nil {
+				t.Fatal(err)
+			}
+			tools = append(tools, tc)
+		}
+	}
+
+	if len(turns) != 4 {
+		t.Fatalf("expected 4 turn events (start1, end1, start2, end2), got %d", len(turns))
+	}
+	var end1, end2 domain.TurnEventPayload
+	_ = json.Unmarshal(turns[1].PayloadJSON, &end1)
+	_ = json.Unmarshal(turns[3].PayloadJSON, &end2)
+	if turns[0].TurnID == turns[2].TurnID {
+		t.Fatalf("turn 1 and turn 2 collided on same turnID %q", turns[0].TurnID)
+	}
+	if end1.Status != domain.TurnStatusCompleted || end1.OutcomeConfidence != domain.TurnOutcomeConfidenceObserved {
+		t.Fatalf("unexpected end1: %+v", end1)
+	}
+	if end2.Status != domain.TurnStatusInterrupted || end2.ErrorCode != "cancelled" || end2.OutcomeConfidence != domain.TurnOutcomeConfidenceObserved {
+		t.Fatalf("unexpected end2: %+v", end2)
+	}
+	if len(tools) != 2 || tools[0].StartedAt != nil || tools[1].StartedAt != nil ||
+		tools[1].Status != domain.ToolCallStatusFailed || tools[1].StatusReason != "cancelled" {
+		t.Fatalf("unexpected journal tool events: %+v", tools)
+	}
+}

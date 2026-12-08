@@ -63,6 +63,7 @@ const (
 	MethodSaveUpload                 = "save_upload"
 	MethodGetUpload                  = "get_upload"
 	MethodPutUpload                  = "put_upload"
+	MethodListSecretFiles            = "list_secret_files"
 )
 
 // Envelope is the JSON frame exchanged over the peer WebSocket tunnel.

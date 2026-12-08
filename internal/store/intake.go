@@ -187,7 +187,7 @@ func (s *Store) GetAcceptedInput(ctx context.Context, sessionID, attemptID strin
 	if err := json.Unmarshal([]byte(row.PayloadJson), &data); err != nil {
 		return domain.AcceptedInput{}, fmt.Errorf("load accepted input payload: %w", err)
 	}
-	return domain.AcceptedInput{TurnID: row.TurnID, Text: data.Text, Attachments: data.Attachments}, nil
+	return domain.AcceptedInput{TurnID: row.TurnID, Text: data.Text, Attachments: data.Attachments, SecretFiles: data.SecretFiles}, nil
 }
 
 // Pause the entire FIFO after a restore changes owner generation. Keeping

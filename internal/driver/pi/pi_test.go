@@ -398,8 +398,12 @@ func TestStreamingTurnSettlesAfterRetry(t *testing.T) {
 		t.Fatalf("unexpected turn status after retry: %+v", turns)
 	}
 	usage := turns[1].Usage
-	if usage == nil || usage.InputTokens != 12 || usage.OutputTokens != 7 || usage.CacheReadTokens != 4 ||
-		usage.CacheWriteTokens != 2 || usage.TotalTokens != 25 || math.Abs(usage.CostUSD-0.3) > 1e-8 {
+	if usage == nil || usage.InputTokens != 12 || usage.OutputTokens != 7 ||
+		usage.CacheReadTokens == nil || *usage.CacheReadTokens != 4 ||
+		usage.CacheWriteTokens == nil || *usage.CacheWriteTokens != 2 ||
+		usage.TotalTokens == nil || *usage.TotalTokens != 25 ||
+		usage.CostUSD == nil || math.Abs(*usage.CostUSD-0.3) > 1e-8 ||
+		usage.UsageScope != domain.TokenUsageScopeTurn {
 		t.Fatalf("wrong usage: %+v", usage)
 	}
 	if len(messages) != 3 || !messages[0].Delta || !messages[1].Delta || messages[2].Delta || messages[2].Text != "hello" {

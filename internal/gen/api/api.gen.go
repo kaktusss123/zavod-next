@@ -111,6 +111,21 @@ func (e CreatePeerInviteCommandOperation) Valid() bool {
 	}
 }
 
+// Defines values for CreateSecretFileCommandOperation.
+const (
+	CreateSecretFileCommandOperationCreateSecretFile CreateSecretFileCommandOperation = "create_secret_file"
+)
+
+// Valid indicates whether the value is a known member of the CreateSecretFileCommandOperation enum.
+func (e CreateSecretFileCommandOperation) Valid() bool {
+	switch e {
+	case CreateSecretFileCommandOperationCreateSecretFile:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for CreateSessionCommandOperation.
 const (
 	CreateSessionCommandOperationCreateSession CreateSessionCommandOperation = "create_session"
@@ -135,6 +150,21 @@ const (
 func (e DeleteQueuedMessageCommandOperation) Valid() bool {
 	switch e {
 	case DeleteQueuedMessageCommandOperationDeleteQueuedMessage:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for DeleteSecretFileCommandOperation.
+const (
+	DeleteSecretFileCommandOperationDeleteSecretFile DeleteSecretFileCommandOperation = "delete_secret_file"
+)
+
+// Valid indicates whether the value is a known member of the DeleteSecretFileCommandOperation enum.
+func (e DeleteSecretFileCommandOperation) Valid() bool {
+	switch e {
+	case DeleteSecretFileCommandOperationDeleteSecretFile:
 		return true
 	default:
 		return false
@@ -486,6 +516,24 @@ func (e MessageEventPayloadRole) Valid() bool {
 	}
 }
 
+// Defines values for MessagePhase.
+const (
+	MessagePhaseCommentary  MessagePhase = "commentary"
+	MessagePhaseFinalAnswer MessagePhase = "final_answer"
+)
+
+// Valid indicates whether the value is a known member of the MessagePhase enum.
+func (e MessagePhase) Valid() bool {
+	switch e {
+	case MessagePhaseCommentary:
+		return true
+	case MessagePhaseFinalAnswer:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for NodeRole.
 const (
 	NodeRoleHub   NodeRole = "hub"
@@ -624,6 +672,45 @@ const (
 func (e PermissionSchemaType) Valid() bool {
 	switch e {
 	case PermissionSchemaTypeObject:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for PlanEntryStatus.
+const (
+	PlanEntryStatusCancelled  PlanEntryStatus = "cancelled"
+	PlanEntryStatusCompleted  PlanEntryStatus = "completed"
+	PlanEntryStatusInProgress PlanEntryStatus = "in_progress"
+	PlanEntryStatusPending    PlanEntryStatus = "pending"
+)
+
+// Valid indicates whether the value is a known member of the PlanEntryStatus enum.
+func (e PlanEntryStatus) Valid() bool {
+	switch e {
+	case PlanEntryStatusCancelled:
+		return true
+	case PlanEntryStatusCompleted:
+		return true
+	case PlanEntryStatusInProgress:
+		return true
+	case PlanEntryStatusPending:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for PlanEventPayloadKind.
+const (
+	PlanEventPayloadKindPlan PlanEventPayloadKind = "plan"
+)
+
+// Valid indicates whether the value is a known member of the PlanEventPayloadKind enum.
+func (e PlanEventPayloadKind) Valid() bool {
+	switch e {
+	case PlanEventPayloadKindPlan:
 		return true
 	default:
 		return false
@@ -828,6 +915,24 @@ func (e RuntimeSettingsScope) Valid() bool {
 	case RuntimeSettingsScopeSession:
 		return true
 	case RuntimeSettingsScopeThread:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for SecretFileSourceKind.
+const (
+	SecretFileSourceKindManual     SecretFileSourceKind = "manual"
+	SecretFileSourceKindToolOutput SecretFileSourceKind = "tool_output"
+)
+
+// Valid indicates whether the value is a known member of the SecretFileSourceKind enum.
+func (e SecretFileSourceKind) Valid() bool {
+	switch e {
+	case SecretFileSourceKindManual:
+		return true
+	case SecretFileSourceKindToolOutput:
 		return true
 	default:
 		return false
@@ -1185,6 +1290,27 @@ func (e ThinkingEventPayloadKind) Valid() bool {
 	}
 }
 
+// Defines values for TokenUsageScope.
+const (
+	TokenUsageScopeRequest TokenUsageScope = "request"
+	TokenUsageScopeSession TokenUsageScope = "session"
+	TokenUsageScopeTurn    TokenUsageScope = "turn"
+)
+
+// Valid indicates whether the value is a known member of the TokenUsageScope enum.
+func (e TokenUsageScope) Valid() bool {
+	switch e {
+	case TokenUsageScopeRequest:
+		return true
+	case TokenUsageScopeSession:
+		return true
+	case TokenUsageScopeTurn:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for ToolCallCategory.
 const (
 	ToolCallCategoryBash     ToolCallCategory = "bash"
@@ -1272,6 +1398,24 @@ func (e TurnEventPayloadKind) Valid() bool {
 	}
 }
 
+// Defines values for TurnOutcomeConfidence.
+const (
+	TurnOutcomeConfidenceConfirmed TurnOutcomeConfidence = "confirmed"
+	TurnOutcomeConfidenceObserved  TurnOutcomeConfidence = "observed"
+)
+
+// Valid indicates whether the value is a known member of the TurnOutcomeConfidence enum.
+func (e TurnOutcomeConfidence) Valid() bool {
+	switch e {
+	case TurnOutcomeConfidenceConfirmed:
+		return true
+	case TurnOutcomeConfidenceObserved:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for TurnStatus.
 const (
 	TurnStatusCompleted   TurnStatus = "completed"
@@ -1308,6 +1452,21 @@ const (
 func (e UnsubscribeSessionFrameType) Valid() bool {
 	switch e {
 	case UnsubscribeSessionFrameTypeUnsubscribeSession:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for UpdateSecretFileCommandOperation.
+const (
+	UpdateSecretFileCommandOperationUpdateSecretFile UpdateSecretFileCommandOperation = "update_secret_file"
+)
+
+// Valid indicates whether the value is a known member of the UpdateSecretFileCommandOperation enum.
+func (e UpdateSecretFileCommandOperation) Valid() bool {
+	switch e {
+	case UpdateSecretFileCommandOperationUpdateSecretFile:
 		return true
 	default:
 		return false
@@ -1378,6 +1537,14 @@ type Capabilities struct {
 	SupportsThinking     bool                          `json:"supportsThinking"`
 }
 
+// ChildOutcome Structured outcome reported for a specific child stream recipient.
+type ChildOutcome struct {
+	ChildStreamId string        `json:"childStreamId"`
+	Message       *string       `json:"message,omitempty"`
+	Reason        *string       `json:"reason,omitempty"`
+	Status        *StreamStatus `json:"status,omitempty"`
+}
+
 // CommandIntakeReceipt defines model for CommandIntakeReceipt.
 type CommandIntakeReceipt struct {
 	AcceptedAt        *time.Time         `json:"acceptedAt,omitempty"`
@@ -1442,6 +1609,24 @@ type CreatePeerInviteCommandBody struct {
 	TtlSeconds *int64 `json:"ttlSeconds,omitempty"`
 }
 
+// CreateSecretFileCommand defines model for CreateSecretFileCommand.
+type CreateSecretFileCommand struct {
+	Body      CreateSecretFileCommandBody      `json:"body"`
+	Operation CreateSecretFileCommandOperation `json:"operation"`
+	SessionId string                           `json:"sessionId"`
+}
+
+// CreateSecretFileCommandOperation defines model for CreateSecretFileCommand.Operation.
+type CreateSecretFileCommandOperation string
+
+// CreateSecretFileCommandBody defines model for CreateSecretFileCommandBody.
+type CreateSecretFileCommandBody struct {
+	KeepUntilDeleted *bool               `json:"keepUntilDeleted,omitempty"`
+	Name             string              `json:"name"`
+	SecretId         *openapi_types.UUID `json:"secretId,omitempty"`
+	Value            string              `json:"value"`
+}
+
 // CreateSessionCommand defines model for CreateSessionCommand.
 type CreateSessionCommand struct {
 	Body      CreateSessionRequest          `json:"body"`
@@ -1483,6 +1668,21 @@ type DeleteQueuedMessageCommand struct {
 
 // DeleteQueuedMessageCommandOperation defines model for DeleteQueuedMessageCommand.Operation.
 type DeleteQueuedMessageCommandOperation string
+
+// DeleteSecretFileCommand defines model for DeleteSecretFileCommand.
+type DeleteSecretFileCommand struct {
+	Body      DeleteSecretFileCommandBody      `json:"body"`
+	Operation DeleteSecretFileCommandOperation `json:"operation"`
+	SessionId string                           `json:"sessionId"`
+}
+
+// DeleteSecretFileCommandOperation defines model for DeleteSecretFileCommand.Operation.
+type DeleteSecretFileCommandOperation string
+
+// DeleteSecretFileCommandBody defines model for DeleteSecretFileCommandBody.
+type DeleteSecretFileCommandBody struct {
+	SecretId string `json:"secretId"`
+}
 
 // DeleteSessionCommand defines model for DeleteSessionCommand.
 type DeleteSessionCommand struct {
@@ -1703,6 +1903,11 @@ type ListNodesResponse struct {
 	Nodes       []NodeInfo `json:"nodes"`
 }
 
+// ListSecretFilesResponse defines model for ListSecretFilesResponse.
+type ListSecretFilesResponse struct {
+	Items []SecretFile `json:"items"`
+}
+
 // MessageEventPayload defines model for MessageEventPayload.
 type MessageEventPayload struct {
 	Attachments []AttachmentRef `json:"attachments,omitempty"`
@@ -1715,6 +1920,12 @@ type MessageEventPayload struct {
 	InputMode         *InputMode              `json:"inputMode,omitempty"`
 	Kind              MessageEventPayloadKind `json:"kind"`
 
+	// MessageId Optional harness message/item identifier linking streaming deltas and the completed message.
+	MessageId *string `json:"messageId,omitempty"`
+
+	// Phase Optional structured phase of an assistant message when reported by the harness.
+	Phase *MessagePhase `json:"phase,omitempty"`
+
 	// QueueMessageId Optional queued message ID recorded on the initial user message event when dispatched from the queue.
 	QueueMessageId *string `json:"queueMessageId,omitempty"`
 
@@ -1724,6 +1935,7 @@ type MessageEventPayload struct {
 
 	// SavedSettings Optional execution settings snapshot (saved at intake, selected at process launch, sent on the wire, or observed from the runtime).
 	SavedSettings *ExecutionSettings `json:"savedSettings,omitempty"`
+	SecretFiles   []SecretFileRef    `json:"secretFiles,omitempty"`
 	Text          string             `json:"text"`
 }
 
@@ -1732,6 +1944,9 @@ type MessageEventPayloadKind string
 
 // MessageEventPayloadRole defines model for MessageEventPayload.Role.
 type MessageEventPayloadRole string
+
+// MessagePhase Optional structured phase of an assistant message when reported by the harness.
+type MessagePhase string
 
 // ModelInfo defines model for ModelInfo.
 type ModelInfo struct {
@@ -1892,6 +2107,28 @@ type PermissionSchema struct {
 // PermissionSchemaType defines model for PermissionSchema.Type.
 type PermissionSchemaType string
 
+// PlanEntry defines model for PlanEntry.
+type PlanEntry struct {
+	Status     PlanEntryStatus `json:"status"`
+	StepId     *string         `json:"stepId,omitempty"`
+	Text       string          `json:"text"`
+	ToolCallId *string         `json:"toolCallId,omitempty"`
+}
+
+// PlanEntryStatus defines model for PlanEntryStatus.
+type PlanEntryStatus string
+
+// PlanEventPayload Confirmed full replacement of a stream's structured plan entries, including an explicit empty array when cleared.
+type PlanEventPayload struct {
+	Entries     []PlanEntry          `json:"entries"`
+	Explanation *string              `json:"explanation,omitempty"`
+	Kind        PlanEventPayloadKind `json:"kind"`
+	ToolCallId  *string              `json:"toolCallId,omitempty"`
+}
+
+// PlanEventPayloadKind defines model for PlanEventPayload.Kind.
+type PlanEventPayloadKind string
+
 // ProjectKind defines model for ProjectKind.
 type ProjectKind string
 
@@ -1938,6 +2175,7 @@ type QueuedMessage struct {
 	Id              string          `json:"id"`
 	IntakeCommandId string          `json:"intakeCommandId"`
 	Position        int64           `json:"position"`
+	SecretFiles     []SecretFileRef `json:"secretFiles,omitempty"`
 	SessionId       string          `json:"sessionId"`
 
 	// State Automatic dispatch skips blocked items with unverified attachments and oversized items exceeding the request size limit. An oversized item can rejoin the queue after its text is edited to fit.
@@ -2049,6 +2287,30 @@ type RuntimeSettings struct {
 // RuntimeSettingsScope Observation scope for `RuntimeSettings.observed`.
 type RuntimeSettingsScope string
 
+// SecretFile Safe metadata for one session-scoped 0600 secret file. Never contains bytes or filesystem paths.
+type SecretFile struct {
+	CreatedAt        time.Time            `json:"createdAt"`
+	ExpiresAt        *time.Time           `json:"expiresAt"`
+	Id               string               `json:"id"`
+	KeepUntilDeleted bool                 `json:"keepUntilDeleted"`
+	Name             string               `json:"name"`
+	SessionId        string               `json:"sessionId"`
+	SizeBytes        int64                `json:"sizeBytes"`
+	SourceKind       SecretFileSourceKind `json:"sourceKind"`
+	SourceRef        *string              `json:"sourceRef,omitempty"`
+}
+
+// SecretFileRef Compact safe reference to a session-scoped secret file stored in messages, queue items, or tool call history.
+type SecretFileRef struct {
+	Id         string                `json:"id"`
+	Name       string                `json:"name"`
+	SourceKind *SecretFileSourceKind `json:"sourceKind,omitempty"`
+	SourceRef  *string               `json:"sourceRef,omitempty"`
+}
+
+// SecretFileSourceKind defines model for SecretFileSourceKind.
+type SecretFileSourceKind string
+
 // Session defines model for Session.
 type Session struct {
 	// ArchiveRevision Exact session revision (`seq >= 1`) returned on a successful `PATCH` mutating archive state (`guardedArchive` or `archived`), to be passed as `guardedArchive.expectedRevision` for conditional undo. Scoped to a specific node/session pair and its current `nodeEpoch`; an epoch change requires resyncing before relying on it. Clients issuing `guardedArchive` must verify this field and the expected `archivedAt` state in the `200` response before treating the command as succeeded.
@@ -2108,21 +2370,24 @@ type SessionHistoryAckFrameType string
 
 // SessionHistoryFrame Ordered initial session data. The first page carries session metadata. Commit the cursor after the terminal page and acknowledge each accepted page.
 type SessionHistoryFrame struct {
-	BaseSeq   int64                   `json:"baseSeq"`
-	Dialogs   []Dialog                `json:"dialogs,omitempty"`
-	Done      bool                    `json:"done"`
-	Events    []StreamEvent           `json:"events,omitempty"`
-	Index     int64                   `json:"index"`
-	NodeEpoch string                  `json:"nodeEpoch"`
-	NodeId    string                  `json:"nodeId"`
-	Projects  []ProjectRef            `json:"projects,omitempty"`
-	Queue     []QueuedMessage         `json:"queue,omitempty"`
-	Seq       int64                   `json:"seq"`
-	Session   *Session                `json:"session,omitempty"`
-	SessionId string                  `json:"sessionId"`
-	Streams   []Stream                `json:"streams,omitempty"`
-	SubId     string                  `json:"subId"`
-	Type      SessionHistoryFrameType `json:"type"`
+	BaseSeq   int64           `json:"baseSeq"`
+	Dialogs   []Dialog        `json:"dialogs,omitempty"`
+	Done      bool            `json:"done"`
+	Events    []StreamEvent   `json:"events,omitempty"`
+	Index     int64           `json:"index"`
+	NodeEpoch string          `json:"nodeEpoch"`
+	NodeId    string          `json:"nodeId"`
+	Projects  []ProjectRef    `json:"projects,omitempty"`
+	Queue     []QueuedMessage `json:"queue,omitempty"`
+	Seq       int64           `json:"seq"`
+
+	// ServerTime Server UTC wall-clock timestamp when this history frame was encoded.
+	ServerTime *time.Time              `json:"serverTime,omitempty"`
+	Session    *Session                `json:"session,omitempty"`
+	SessionId  string                  `json:"sessionId"`
+	Streams    []Stream                `json:"streams,omitempty"`
+	SubId      string                  `json:"subId"`
+	Type       SessionHistoryFrameType `json:"type"`
 }
 
 // SessionHistoryFrameType defines model for SessionHistoryFrame.Type.
@@ -2160,13 +2425,16 @@ type SessionResyncRequiredFrameType string
 
 // SessionSnapshotFrame defines model for SessionSnapshotFrame.
 type SessionSnapshotFrame struct {
-	NodeEpoch string                   `json:"nodeEpoch"`
-	NodeId    string                   `json:"nodeId"`
-	Seq       int64                    `json:"seq"`
-	SessionId string                   `json:"sessionId"`
-	State     SessionSnapshotState     `json:"state"`
-	SubId     string                   `json:"subId"`
-	Type      SessionSnapshotFrameType `json:"type"`
+	NodeEpoch string `json:"nodeEpoch"`
+	NodeId    string `json:"nodeId"`
+	Seq       int64  `json:"seq"`
+
+	// ServerTime Server UTC wall-clock timestamp when this snapshot frame was encoded.
+	ServerTime *time.Time               `json:"serverTime,omitempty"`
+	SessionId  string                   `json:"sessionId"`
+	State      SessionSnapshotState     `json:"state"`
+	SubId      string                   `json:"subId"`
+	Type       SessionSnapshotFrameType `json:"type"`
 }
 
 // SessionSnapshotFrameType defines model for SessionSnapshotFrame.Type.
@@ -2222,10 +2490,13 @@ type SessionSummary struct {
 	QueuedCount  int32  `json:"queuedCount"`
 
 	// Result Short confirmed outcome preview of the latest root turn. Omitted when no confirmed root turn outcome exists; never inferred from `idle` session status.
-	Result    *SessionResultPreview `json:"result,omitempty"`
-	Status    SessionStatus         `json:"status"`
-	Title     string                `json:"title"`
-	UpdatedAt time.Time             `json:"updatedAt"`
+	Result *SessionResultPreview `json:"result,omitempty"`
+
+	// RunningSubagentCount Number of known subagent streams currently running in this session. Omission indicates unknown count and is distinct from `0`.
+	RunningSubagentCount *int32        `json:"runningSubagentCount,omitempty"`
+	Status               SessionStatus `json:"status"`
+	Title                string        `json:"title"`
+	UpdatedAt            time.Time     `json:"updatedAt"`
 }
 
 // ShellDeltaFrame defines model for ShellDeltaFrame.
@@ -2243,11 +2514,14 @@ type ShellDeltaFrameType string
 
 // ShellSnapshotFrame defines model for ShellSnapshotFrame.
 type ShellSnapshotFrame struct {
-	Items     []SessionSummary       `json:"items"`
-	NodeEpoch string                 `json:"nodeEpoch"`
-	NodeId    string                 `json:"nodeId"`
-	Seq       int64                  `json:"seq"`
-	Type      ShellSnapshotFrameType `json:"type"`
+	Items     []SessionSummary `json:"items"`
+	NodeEpoch string           `json:"nodeEpoch"`
+	NodeId    string           `json:"nodeId"`
+	Seq       int64            `json:"seq"`
+
+	// ServerTime Server UTC wall-clock timestamp when this snapshot frame was encoded.
+	ServerTime *time.Time             `json:"serverTime,omitempty"`
+	Type       ShellSnapshotFrameType `json:"type"`
 }
 
 // ShellSnapshotFrameType defines model for ShellSnapshotFrame.Type.
@@ -2281,6 +2555,7 @@ type SteerSessionRequest struct {
 
 	// QueuedMessage Exact pending queued message reference to atomically promote into the active turn.
 	QueuedMessage *SteerQueuedMessageRef `json:"queuedMessage,omitempty"`
+	SecretFileIds []string               `json:"secretFileIds,omitempty"`
 	Text          *string                `json:"text,omitempty"`
 }
 
@@ -2353,9 +2628,10 @@ type SubmitInputCommandOperation string
 // SubmitInputRequest Legacy input submission payload for `send`, `queue`, or unguarded `steer`.
 // Must not contain `expectedTurnId` or `queuedMessage` (rejected with `400 Bad Request`); use `SteerSessionRequest` on `/steer` for turn-guarded steer or atomic queued-message promotion.
 type SubmitInputRequest struct {
-	Attachments []AttachmentRef `json:"attachments,omitempty"`
-	Mode        InputMode       `json:"mode"`
-	Text        string          `json:"text"`
+	Attachments   []AttachmentRef `json:"attachments,omitempty"`
+	Mode          InputMode       `json:"mode"`
+	SecretFileIds []string        `json:"secretFileIds,omitempty"`
+	Text          string          `json:"text"`
 }
 
 // SubmitInputResponse defines model for SubmitInputResponse.
@@ -2404,13 +2680,26 @@ type ThinkingEventPayload struct {
 // ThinkingEventPayloadKind defines model for ThinkingEventPayload.Kind.
 type ThinkingEventPayloadKind string
 
-// TokenUsage defines model for TokenUsage.
+// TokenUsage Confirmed token usage and/or context window occupancy. Optional numeric fields omit unknown values so confirmed `0` is strictly distinguishable from unknown. `contextUsed` and `contextLimit` are emitted only as a consistent pair with a positive `contextLimit`.
 type TokenUsage struct {
 	CacheReadTokens  *int64 `json:"cacheReadTokens,omitempty"`
 	CacheWriteTokens *int64 `json:"cacheWriteTokens,omitempty"`
-	InputTokens      int64  `json:"inputTokens"`
-	OutputTokens     int64  `json:"outputTokens"`
+	ContextLimit     *int64 `json:"contextLimit,omitempty"`
+	ContextUsed      *int64 `json:"contextUsed,omitempty"`
+
+	// CostEstimated True when `costUsd` is a local/harness estimate rather than provider-billed cost.
+	CostEstimated *bool    `json:"costEstimated,omitempty"`
+	CostUsd       *float64 `json:"costUsd,omitempty"`
+	InputTokens   int64    `json:"inputTokens"`
+	OutputTokens  int64    `json:"outputTokens"`
+	TotalTokens   *int64   `json:"totalTokens,omitempty"`
+
+	// UsageScope Aggregation scope of the reported token counts (`request`, `turn`, or `session`).
+	UsageScope *TokenUsageScope `json:"usageScope,omitempty"`
 }
+
+// TokenUsageScope Aggregation scope of the reported token counts (`request`, `turn`, or `session`).
+type TokenUsageScope string
 
 // ToolCallCategory defines model for ToolCallCategory.
 type ToolCallCategory string
@@ -2418,6 +2707,7 @@ type ToolCallCategory string
 // ToolCallEventPayload defines model for ToolCallEventPayload.
 type ToolCallEventPayload struct {
 	Category        *ToolCallCategory        `json:"category,omitempty"`
+	ChildOutcomes   []ChildOutcome           `json:"childOutcomes,omitempty"`
 	ChildStreamId   *string                  `json:"childStreamId,omitempty"`
 	Cwd             *string                  `json:"cwd,omitempty"`
 	Error           *string                  `json:"error,omitempty"`
@@ -2428,9 +2718,18 @@ type ToolCallEventPayload struct {
 	Output          *string                  `json:"output,omitempty"`
 	OutputTruncated *bool                    `json:"outputTruncated,omitempty"`
 	RawArguments    *string                  `json:"rawArguments,omitempty"`
-	Status          ToolCallStatus           `json:"status"`
-	Summary         *string                  `json:"summary,omitempty"`
-	ToolCallId      string                   `json:"toolCallId"`
+
+	// SecretFile Compact safe reference to a session-scoped secret file stored in messages, queue items, or tool call history.
+	SecretFile *SecretFileRef `json:"secretFile,omitempty"`
+
+	// StartedAt Confirmed execution start timestamp from the owning node or harness. Omitted when only an update/delta or journal observation was seen without confirmed start.
+	StartedAt *time.Time     `json:"startedAt,omitempty"`
+	Status    ToolCallStatus `json:"status"`
+
+	// StatusReason Optional normalized reason refining a terminal status (for example `cancelled`, `declined`, or `interrupted`).
+	StatusReason *string `json:"statusReason,omitempty"`
+	Summary      *string `json:"summary,omitempty"`
+	ToolCallId   string  `json:"toolCallId"`
 }
 
 // ToolCallEventPayloadKind defines model for ToolCallEventPayload.Kind.
@@ -2450,14 +2749,22 @@ type TurnEventPayload struct {
 	ErrorMessage     *string              `json:"errorMessage,omitempty"`
 	Kind             TurnEventPayloadKind `json:"kind"`
 
+	// OutcomeConfidence Whether a terminal turn outcome came from a confirmed protocol signal or a heuristic external observation.
+	OutcomeConfidence *TurnOutcomeConfidence `json:"outcomeConfidence,omitempty"`
+
 	// RuntimeSettings Optional per-turn execution settings across process launch, wire transmission, and runtime observation. `observed` and `scope` are emitted only as a pair when both a non-empty observation and a valid scope are present.
 	RuntimeSettings *RuntimeSettings `json:"runtimeSettings,omitempty"`
 	Status          TurnStatus       `json:"status"`
-	Usage           *TokenUsage      `json:"usage,omitempty"`
+
+	// Usage Confirmed token usage and/or context window occupancy. Optional numeric fields omit unknown values so confirmed `0` is strictly distinguishable from unknown. `contextUsed` and `contextLimit` are emitted only as a consistent pair with a positive `contextLimit`.
+	Usage *TokenUsage `json:"usage,omitempty"`
 }
 
 // TurnEventPayloadKind defines model for TurnEventPayload.Kind.
 type TurnEventPayloadKind string
+
+// TurnOutcomeConfidence Whether a terminal turn outcome came from a confirmed protocol signal or a heuristic external observation.
+type TurnOutcomeConfidence string
 
 // TurnStatus defines model for TurnStatus.
 type TurnStatus string
@@ -2474,6 +2781,22 @@ type UnsubscribeSessionFrameType string
 // UpdateQueuedMessageRequest defines model for UpdateQueuedMessageRequest.
 type UpdateQueuedMessageRequest struct {
 	Text string `json:"text"`
+}
+
+// UpdateSecretFileCommand defines model for UpdateSecretFileCommand.
+type UpdateSecretFileCommand struct {
+	Body      UpdateSecretFileCommandBody      `json:"body"`
+	Operation UpdateSecretFileCommandOperation `json:"operation"`
+	SessionId string                           `json:"sessionId"`
+}
+
+// UpdateSecretFileCommandOperation defines model for UpdateSecretFileCommand.Operation.
+type UpdateSecretFileCommandOperation string
+
+// UpdateSecretFileCommandBody defines model for UpdateSecretFileCommandBody.
+type UpdateSecretFileCommandBody struct {
+	KeepUntilDeleted bool   `json:"keepUntilDeleted"`
+	SecretId         string `json:"secretId"`
 }
 
 // WSClientFrame defines model for WSClientFrame.
@@ -3253,6 +3576,108 @@ func (t *CommandRequest) MergeDisconnectPeerCommand(v DisconnectPeerCommand) err
 	return err
 }
 
+// AsCreateSecretFileCommand returns the union data inside the CommandRequest as a CreateSecretFileCommand
+func (t CommandRequest) AsCreateSecretFileCommand() (CreateSecretFileCommand, error) {
+	var body CreateSecretFileCommand
+	err := runtime.JSONUnmarshal(t.union, &body)
+	return body, err
+}
+
+// FromCreateSecretFileCommand overwrites any union data inside the CommandRequest as the provided CreateSecretFileCommand
+func (t *CommandRequest) FromCreateSecretFileCommand(v CreateSecretFileCommand) error {
+	b, err := runtime.JSONMarshal(v)
+	if err != nil {
+		return err
+	}
+	b, err = runtime.JSONMerge(b, []byte(`{"operation":"create_secret_file"}`))
+	t.union = b
+	return err
+}
+
+// MergeCreateSecretFileCommand performs a merge with any union data inside the CommandRequest, using the provided CreateSecretFileCommand
+func (t *CommandRequest) MergeCreateSecretFileCommand(v CreateSecretFileCommand) error {
+	b, err := runtime.JSONMarshal(v)
+	if err != nil {
+		return err
+	}
+	b, err = runtime.JSONMerge(b, []byte(`{"operation":"create_secret_file"}`))
+	if err != nil {
+		return err
+	}
+
+	merged, err := runtime.JSONMerge(t.union, b)
+	t.union = merged
+	return err
+}
+
+// AsUpdateSecretFileCommand returns the union data inside the CommandRequest as a UpdateSecretFileCommand
+func (t CommandRequest) AsUpdateSecretFileCommand() (UpdateSecretFileCommand, error) {
+	var body UpdateSecretFileCommand
+	err := runtime.JSONUnmarshal(t.union, &body)
+	return body, err
+}
+
+// FromUpdateSecretFileCommand overwrites any union data inside the CommandRequest as the provided UpdateSecretFileCommand
+func (t *CommandRequest) FromUpdateSecretFileCommand(v UpdateSecretFileCommand) error {
+	b, err := runtime.JSONMarshal(v)
+	if err != nil {
+		return err
+	}
+	b, err = runtime.JSONMerge(b, []byte(`{"operation":"update_secret_file"}`))
+	t.union = b
+	return err
+}
+
+// MergeUpdateSecretFileCommand performs a merge with any union data inside the CommandRequest, using the provided UpdateSecretFileCommand
+func (t *CommandRequest) MergeUpdateSecretFileCommand(v UpdateSecretFileCommand) error {
+	b, err := runtime.JSONMarshal(v)
+	if err != nil {
+		return err
+	}
+	b, err = runtime.JSONMerge(b, []byte(`{"operation":"update_secret_file"}`))
+	if err != nil {
+		return err
+	}
+
+	merged, err := runtime.JSONMerge(t.union, b)
+	t.union = merged
+	return err
+}
+
+// AsDeleteSecretFileCommand returns the union data inside the CommandRequest as a DeleteSecretFileCommand
+func (t CommandRequest) AsDeleteSecretFileCommand() (DeleteSecretFileCommand, error) {
+	var body DeleteSecretFileCommand
+	err := runtime.JSONUnmarshal(t.union, &body)
+	return body, err
+}
+
+// FromDeleteSecretFileCommand overwrites any union data inside the CommandRequest as the provided DeleteSecretFileCommand
+func (t *CommandRequest) FromDeleteSecretFileCommand(v DeleteSecretFileCommand) error {
+	b, err := runtime.JSONMarshal(v)
+	if err != nil {
+		return err
+	}
+	b, err = runtime.JSONMerge(b, []byte(`{"operation":"delete_secret_file"}`))
+	t.union = b
+	return err
+}
+
+// MergeDeleteSecretFileCommand performs a merge with any union data inside the CommandRequest, using the provided DeleteSecretFileCommand
+func (t *CommandRequest) MergeDeleteSecretFileCommand(v DeleteSecretFileCommand) error {
+	b, err := runtime.JSONMarshal(v)
+	if err != nil {
+		return err
+	}
+	b, err = runtime.JSONMerge(b, []byte(`{"operation":"delete_secret_file"}`))
+	if err != nil {
+		return err
+	}
+
+	merged, err := runtime.JSONMerge(t.union, b)
+	t.union = merged
+	return err
+}
+
 func (t CommandRequest) Discriminator() (string, error) {
 	var discriminator struct {
 		Discriminator string `json:"operation"`
@@ -3273,10 +3698,14 @@ func (t CommandRequest) ValueByDiscriminator() (any, error) {
 		return t.AsConnectPeerCommand()
 	case "create_peer_invite":
 		return t.AsCreatePeerInviteCommand()
+	case "create_secret_file":
+		return t.AsCreateSecretFileCommand()
 	case "create_session":
 		return t.AsCreateSessionCommand()
 	case "delete_queued_message":
 		return t.AsDeleteQueuedMessageCommand()
+	case "delete_secret_file":
+		return t.AsDeleteSecretFileCommand()
 	case "delete_session":
 		return t.AsDeleteSessionCommand()
 	case "detach_project":
@@ -3301,6 +3730,8 @@ func (t CommandRequest) ValueByDiscriminator() (any, error) {
 		return t.AsStopSessionCommand()
 	case "submit_input":
 		return t.AsSubmitInputCommand()
+	case "update_secret_file":
+		return t.AsUpdateSecretFileCommand()
 	default:
 		return nil, errors.New("unknown discriminator value: " + discriminator)
 	}
@@ -3588,6 +4019,40 @@ func (t *StreamEventPayload) MergeSessionEventPayload(v SessionEventPayload) err
 	return err
 }
 
+// AsPlanEventPayload returns the union data inside the StreamEventPayload as a PlanEventPayload
+func (t StreamEventPayload) AsPlanEventPayload() (PlanEventPayload, error) {
+	var body PlanEventPayload
+	err := runtime.JSONUnmarshal(t.union, &body)
+	return body, err
+}
+
+// FromPlanEventPayload overwrites any union data inside the StreamEventPayload as the provided PlanEventPayload
+func (t *StreamEventPayload) FromPlanEventPayload(v PlanEventPayload) error {
+	b, err := runtime.JSONMarshal(v)
+	if err != nil {
+		return err
+	}
+	b, err = runtime.JSONMerge(b, []byte(`{"kind":"plan"}`))
+	t.union = b
+	return err
+}
+
+// MergePlanEventPayload performs a merge with any union data inside the StreamEventPayload, using the provided PlanEventPayload
+func (t *StreamEventPayload) MergePlanEventPayload(v PlanEventPayload) error {
+	b, err := runtime.JSONMarshal(v)
+	if err != nil {
+		return err
+	}
+	b, err = runtime.JSONMerge(b, []byte(`{"kind":"plan"}`))
+	if err != nil {
+		return err
+	}
+
+	merged, err := runtime.JSONMerge(t.union, b)
+	t.union = merged
+	return err
+}
+
 func (t StreamEventPayload) Discriminator() (string, error) {
 	var discriminator struct {
 		Discriminator string `json:"kind"`
@@ -3606,6 +4071,8 @@ func (t StreamEventPayload) ValueByDiscriminator() (any, error) {
 		return t.AsDialogEventPayload()
 	case "message":
 		return t.AsMessageEventPayload()
+	case "plan":
+		return t.AsPlanEventPayload()
 	case "queue":
 		return t.AsQueueEventPayload()
 	case "session":
@@ -4194,6 +4661,9 @@ type ServerInterface interface {
 	// RestartSession Replace the CLI with the current project roots while preserving the queue pause setting
 	// (POST /api/nodes/{nodeId}/sessions/{id}/restart)
 	RestartSession(w http.ResponseWriter, r *http.Request, nodeId NodeId, id SessionId)
+	// ListSecretFiles List active session-scoped secret file metadata (never returns bytes or paths)
+	// (GET /api/nodes/{nodeId}/sessions/{id}/secrets)
+	ListSecretFiles(w http.ResponseWriter, r *http.Request, nodeId NodeId, id SessionId)
 	// SteerSession Steer a specific active turn (directly or by atomically promoting a versioned queued message)
 	// (POST /api/nodes/{nodeId}/sessions/{id}/steer)
 	SteerSession(w http.ResponseWriter, r *http.Request, nodeId NodeId, id SessionId, params SteerSessionParams)
@@ -4352,6 +4822,12 @@ func (_ Unimplemented) UpdateQueuedMessageVersion(w http.ResponseWriter, r *http
 // RestartSession Replace the CLI with the current project roots while preserving the queue pause setting
 // (POST /api/nodes/{nodeId}/sessions/{id}/restart)
 func (_ Unimplemented) RestartSession(w http.ResponseWriter, r *http.Request, nodeId NodeId, id SessionId) {
+	w.WriteHeader(http.StatusNotImplemented)
+}
+
+// ListSecretFiles List active session-scoped secret file metadata (never returns bytes or paths)
+// (GET /api/nodes/{nodeId}/sessions/{id}/secrets)
+func (_ Unimplemented) ListSecretFiles(w http.ResponseWriter, r *http.Request, nodeId NodeId, id SessionId) {
 	w.WriteHeader(http.StatusNotImplemented)
 }
 
@@ -5441,6 +5917,41 @@ func (siw *ServerInterfaceWrapper) RestartSession(w http.ResponseWriter, r *http
 	handler.ServeHTTP(w, r)
 }
 
+// ListSecretFiles operation middleware
+func (siw *ServerInterfaceWrapper) ListSecretFiles(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "nodeId" -------------
+	var nodeId NodeId
+
+	err = runtime.BindStyledParameterWithOptions("simple", "nodeId", chi.URLParam(r, "nodeId"), &nodeId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: r.URL.RawPath == ""})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "nodeId", Err: err})
+		return
+	}
+
+	// ------------- Path parameter "id" -------------
+	var id SessionId
+
+	err = runtime.BindStyledParameterWithOptions("simple", "id", chi.URLParam(r, "id"), &id, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: r.URL.RawPath == ""})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "id", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.ListSecretFiles(w, r, nodeId, id)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
 // SteerSession operation middleware
 func (siw *ServerInterfaceWrapper) SteerSession(w http.ResponseWriter, r *http.Request) {
 
@@ -5888,6 +6399,9 @@ func HandlerWithOptions(si ServerInterface, options ChiServerOptions) http.Handl
 	})
 	r.Group(func(r chi.Router) {
 		r.Get(options.BaseURL+"/api/nodes/{nodeId}/sessions/{id}/file", wrapper.ReadSessionFile)
+	})
+	r.Group(func(r chi.Router) {
+		r.Get(options.BaseURL+"/api/nodes/{nodeId}/sessions/{id}/secrets", wrapper.ListSecretFiles)
 	})
 	r.Group(func(r chi.Router) {
 		r.Post(options.BaseURL+"/api/nodes/{nodeId}/sessions/{id}/uploads", wrapper.UploadSessionFile)
@@ -8217,6 +8731,101 @@ func (response RestartSession503JSONResponse) VisitRestartSessionResponse(w http
 	return err
 }
 
+type ListSecretFilesRequestObject struct {
+	NodeId NodeId    `json:"nodeId"`
+	Id     SessionId `json:"id"`
+}
+
+type ListSecretFilesResponseObject interface {
+	VisitListSecretFilesResponse(w http.ResponseWriter) error
+}
+
+type ListSecretFiles200JSONResponse ListSecretFilesResponse
+
+func (response ListSecretFiles200JSONResponse) VisitListSecretFilesResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListSecretFiles400JSONResponse struct{ BadRequestJSONResponse }
+
+func (response ListSecretFiles400JSONResponse) VisitListSecretFilesResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.BadRequestJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(400)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListSecretFiles401JSONResponse struct{ UnauthorizedJSONResponse }
+
+func (response ListSecretFiles401JSONResponse) VisitListSecretFilesResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnauthorizedJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListSecretFiles404JSONResponse struct{ NotFoundJSONResponse }
+
+func (response ListSecretFiles404JSONResponse) VisitListSecretFilesResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.NotFoundJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListSecretFiles502JSONResponse struct {
+	PeerOutcomeUncertainJSONResponse
+}
+
+func (response ListSecretFiles502JSONResponse) VisitListSecretFilesResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.PeerOutcomeUncertainJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(502)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListSecretFiles503JSONResponse struct{ NodeOfflineJSONResponse }
+
+func (response ListSecretFiles503JSONResponse) VisitListSecretFilesResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.NodeOfflineJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(503)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
 type SteerSessionRequestObject struct {
 	NodeId NodeId    `json:"nodeId"`
 	Id     SessionId `json:"id"`
@@ -8948,6 +9557,9 @@ type StrictServerInterface interface {
 	// RestartSession Replace the CLI with the current project roots while preserving the queue pause setting
 	// (POST /api/nodes/{nodeId}/sessions/{id}/restart)
 	RestartSession(ctx context.Context, request RestartSessionRequestObject) (RestartSessionResponseObject, error)
+	// ListSecretFiles List active session-scoped secret file metadata (never returns bytes or paths)
+	// (GET /api/nodes/{nodeId}/sessions/{id}/secrets)
+	ListSecretFiles(ctx context.Context, request ListSecretFilesRequestObject) (ListSecretFilesResponseObject, error)
 	// SteerSession Steer a specific active turn (directly or by atomically promoting a versioned queued message)
 	// (POST /api/nodes/{nodeId}/sessions/{id}/steer)
 	SteerSession(ctx context.Context, request SteerSessionRequestObject) (SteerSessionResponseObject, error)
@@ -9708,6 +10320,33 @@ func (sh *strictHandler) RestartSession(w http.ResponseWriter, r *http.Request, 
 		sh.options.ResponseErrorHandlerFunc(w, r, err)
 	} else if validResponse, ok := response.(RestartSessionResponseObject); ok {
 		if err := validResponse.VisitRestartSessionResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// ListSecretFiles operation middleware
+func (sh *strictHandler) ListSecretFiles(w http.ResponseWriter, r *http.Request, nodeId NodeId, id SessionId) {
+	var request ListSecretFilesRequestObject
+
+	request.NodeId = nodeId
+	request.Id = id
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.ListSecretFiles(ctx, request.(ListSecretFilesRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "ListSecretFiles")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(ListSecretFilesResponseObject); ok {
+		if err := validResponse.VisitListSecretFilesResponse(w); err != nil {
 			sh.options.ResponseErrorHandlerFunc(w, r, err)
 		}
 	} else if response != nil {

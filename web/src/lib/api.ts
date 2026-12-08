@@ -141,6 +141,27 @@ export interface ZavodApi {
     attachmentId: string,
     file: File,
   ): Promise<AttachmentRef>;
+  listSecretFiles?(
+    nodeId: string,
+    sessionId: string,
+  ): Promise<Schemas["SecretFile"][]>;
+  createSecretFile?(
+    nodeId: string,
+    sessionId: string,
+    body: Schemas["CreateSecretFileCommandBody"],
+    commandId?: string,
+  ): Promise<IntakeReceipt>;
+  updateSecretFileRetention?(
+    nodeId: string,
+    sessionId: string,
+    secretId: string,
+    keepUntilDeleted: boolean,
+  ): Promise<IntakeReceipt>;
+  deleteSecretFile?(
+    nodeId: string,
+    sessionId: string,
+    secretId: string,
+  ): Promise<IntakeReceipt>;
   createSession(
     nodeId: string,
     idempotencyKey: string,
@@ -612,6 +633,51 @@ export function createZavodApi(
           (data) => validateAttachmentRef(data, attachmentId),
         );
       });
+    },
+
+    listSecretFiles(nodeId, sessionId) {
+      return run(async () => {
+        const res = unwrap(
+          await client.GET("/api/nodes/{nodeId}/sessions/{id}/secrets", {
+            params: { path: { nodeId, id: sessionId } },
+          }),
+        );
+        return res.items ?? [];
+      });
+    },
+
+    createSecretFile(nodeId, sessionId, body, commandId) {
+      return run(async () =>
+        applyCommand(
+          nodeId,
+          {
+            operation: "create_secret_file",
+            sessionId,
+            body,
+          },
+          commandId,
+        ),
+      );
+    },
+
+    updateSecretFileRetention(nodeId, sessionId, secretId, keepUntilDeleted) {
+      return run(async () =>
+        applyCommand(nodeId, {
+          operation: "update_secret_file",
+          sessionId,
+          body: { secretId, keepUntilDeleted },
+        }),
+      );
+    },
+
+    deleteSecretFile(nodeId, sessionId, secretId) {
+      return run(async () =>
+        applyCommand(nodeId, {
+          operation: "delete_secret_file",
+          sessionId,
+          body: { secretId },
+        }),
+      );
     },
 
     async listPeers() {

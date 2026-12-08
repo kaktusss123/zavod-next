@@ -495,6 +495,7 @@
       query={archive.searchQuery}
       statusFilter={archive.statusFilter}
       isFiltering={isGlobalFiltering}
+      {isPhone}
       onQueryChange={updateGlobalQuery}
       onStatusChange={updateStatusFilter}
       onClear={clearGlobalFilter}

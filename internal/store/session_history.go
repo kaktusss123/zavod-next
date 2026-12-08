@@ -235,7 +235,7 @@ const (
 		title, harness, model_id, status, started_at, finished_at FROM streams
 		WHERE session_id = ? ORDER BY started_at, id`
 	historyQueueSQL = `SELECT id, session_id, position, intake_command_id, version,
-		text, attachments_json, state, created_at, updated_at FROM queued_messages
+		text, attachments_json, secret_files_json, state, created_at, updated_at FROM queued_messages
 		WHERE session_id = ? ORDER BY position, created_at, id`
 	historyDialogsSQL = `SELECT request_id, session_id, stream_id, kind, schema_json, payload_json,
 		state, answer_json, created_at, resolved_at FROM dialogs
@@ -265,7 +265,7 @@ func scanHistoryStream(rows *sql.Rows, secrets secretProjectionState) (domain.St
 func scanHistoryQueue(rows *sql.Rows) (domain.QueuedMessage, error) {
 	var r db.QueuedMessage
 	if err := rows.Scan(&r.ID, &r.SessionID, &r.Position, &r.IntakeCommandID, &r.Version,
-		&r.Text, &r.AttachmentsJson, &r.State, &r.CreatedAt, &r.UpdatedAt); err != nil {
+		&r.Text, &r.AttachmentsJson, &r.SecretFilesJson, &r.State, &r.CreatedAt, &r.UpdatedAt); err != nil {
 		return domain.QueuedMessage{}, err
 	}
 	return queuedMessageFromRow(r)

@@ -418,6 +418,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/nodes/{nodeId}/sessions/{id}/secrets": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List active session-scoped secret file metadata (never returns bytes or paths) */
+        get: operations["listSecretFiles"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/nodes/{nodeId}/sessions/{id}/uploads": {
         parameters: {
             query?: never;
@@ -654,6 +671,11 @@ export interface components {
             /** @description Name of the first attached project, when present and known. */
             firstProjectName?: string;
             result?: components["schemas"]["SessionResultPreview"];
+            /**
+             * Format: int32
+             * @description Number of known subagent streams currently running in this session. Omission indicates unknown count and is distinct from `0`.
+             */
+            runningSubagentCount?: number;
             /** Format: date-time */
             createdAt: string;
             /** Format: date-time */
@@ -684,6 +706,33 @@ export interface components {
             /** Format: date-time */
             createdAt: string;
         };
+        /** @enum {string} */
+        SecretFileSourceKind: "manual" | "tool_output";
+        /** @description Safe metadata for one session-scoped 0600 secret file. Never contains bytes or filesystem paths. */
+        SecretFile: {
+            id: string;
+            sessionId: string;
+            name: string;
+            sourceKind: components["schemas"]["SecretFileSourceKind"];
+            sourceRef?: string;
+            /** Format: int64 */
+            sizeBytes: number;
+            keepUntilDeleted: boolean;
+            /** Format: date-time */
+            createdAt: string;
+            /** Format: date-time */
+            expiresAt?: string | null;
+        };
+        /** @description Compact safe reference to a session-scoped secret file stored in messages, queue items, or tool call history. */
+        SecretFileRef: {
+            id: string;
+            name: string;
+            sourceKind?: components["schemas"]["SecretFileSourceKind"];
+            sourceRef?: string;
+        };
+        ListSecretFilesResponse: {
+            items: components["schemas"]["SecretFile"][];
+        };
         QueuedMessage: {
             id: string;
             sessionId: string;
@@ -694,6 +743,7 @@ export interface components {
             version: number;
             text: string;
             attachments?: components["schemas"]["AttachmentRef"][];
+            secretFiles?: components["schemas"]["SecretFileRef"][];
             state: components["schemas"]["QueuedMessageState"];
             /** Format: date-time */
             createdAt: string;
@@ -787,7 +837,7 @@ export interface components {
             addedAt: string;
         };
         /** @description A typed mutation. Resolve target and guard values only at its owning node. */
-        CommandRequest: components["schemas"]["CreateSessionCommand"] | components["schemas"]["PatchSessionCommand"] | components["schemas"]["DeleteSessionCommand"] | components["schemas"]["SubmitInputCommand"] | components["schemas"]["SteerSessionCommand"] | components["schemas"]["EditQueuedMessageCommand"] | components["schemas"]["DeleteQueuedMessageCommand"] | components["schemas"]["ResumeQueueCommand"] | components["schemas"]["StopSessionCommand"] | components["schemas"]["RestartSessionCommand"] | components["schemas"]["RespondDialogCommand"] | components["schemas"]["AttachProjectCommand"] | components["schemas"]["DetachProjectCommand"] | components["schemas"]["CreatePeerInviteCommand"] | components["schemas"]["RevokePeerInviteCommand"] | components["schemas"]["ConnectPeerCommand"] | components["schemas"]["DisconnectPeerCommand"];
+        CommandRequest: components["schemas"]["CreateSessionCommand"] | components["schemas"]["PatchSessionCommand"] | components["schemas"]["DeleteSessionCommand"] | components["schemas"]["SubmitInputCommand"] | components["schemas"]["SteerSessionCommand"] | components["schemas"]["EditQueuedMessageCommand"] | components["schemas"]["DeleteQueuedMessageCommand"] | components["schemas"]["ResumeQueueCommand"] | components["schemas"]["StopSessionCommand"] | components["schemas"]["RestartSessionCommand"] | components["schemas"]["RespondDialogCommand"] | components["schemas"]["AttachProjectCommand"] | components["schemas"]["DetachProjectCommand"] | components["schemas"]["CreatePeerInviteCommand"] | components["schemas"]["RevokePeerInviteCommand"] | components["schemas"]["ConnectPeerCommand"] | components["schemas"]["DisconnectPeerCommand"] | components["schemas"]["CreateSecretFileCommand"] | components["schemas"]["UpdateSecretFileCommand"] | components["schemas"]["DeleteSecretFileCommand"];
         CreatePeerInviteCommand: {
             /**
              * @description discriminator enum property added by openapi-typescript
@@ -933,6 +983,47 @@ export interface components {
             sessionId: string;
             body: components["schemas"]["DetachCommandProject"];
         };
+        CreateSecretFileCommand: {
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            operation: "create_secret_file";
+            sessionId: string;
+            body: components["schemas"]["CreateSecretFileCommandBody"];
+        };
+        CreateSecretFileCommandBody: {
+            /** Format: uuid */
+            secretId?: string;
+            name: string;
+            value: string;
+            keepUntilDeleted?: boolean;
+        };
+        UpdateSecretFileCommand: {
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            operation: "update_secret_file";
+            sessionId: string;
+            body: components["schemas"]["UpdateSecretFileCommandBody"];
+        };
+        UpdateSecretFileCommandBody: {
+            secretId: string;
+            keepUntilDeleted: boolean;
+        };
+        DeleteSecretFileCommand: {
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            operation: "delete_secret_file";
+            sessionId: string;
+            body: components["schemas"]["DeleteSecretFileCommandBody"];
+        };
+        DeleteSecretFileCommandBody: {
+            secretId: string;
+        };
         EditCommandQueuedMessage: {
             id: string;
             /** Format: int64 */
@@ -1067,6 +1158,7 @@ export interface components {
             mode: components["schemas"]["InputMode"];
             text: string;
             attachments?: components["schemas"]["AttachmentRef"][];
+            secretFileIds?: string[];
         };
         /** @description Exact pending queued message reference to atomically promote into the active turn. */
         SteerQueuedMessageRef: {
@@ -1083,6 +1175,7 @@ export interface components {
             expectedTurnId: string;
             text?: string;
             attachments?: components["schemas"]["AttachmentRef"][];
+            secretFileIds?: string[];
             queuedMessage?: components["schemas"]["SteerQueuedMessageRef"];
         };
         SubmitInputResponse: {
@@ -1214,6 +1307,12 @@ export interface components {
             /** @description Scope to which `observed` applies (`thread`, `session`, or `response`); emitted only together with `observed`. */
             scope?: components["schemas"]["RuntimeSettingsScope"];
         };
+        /**
+         * @description Aggregation scope of the reported token counts (`request`, `turn`, or `session`).
+         * @enum {string}
+         */
+        TokenUsageScope: "request" | "turn" | "session";
+        /** @description Confirmed token usage and/or context window occupancy. Optional numeric fields omit unknown values so confirmed `0` is strictly distinguishable from unknown. `contextUsed` and `contextLimit` are emitted only as a consistent pair with a positive `contextLimit`. */
         TokenUsage: {
             /** Format: int64 */
             inputTokens: number;
@@ -1223,6 +1322,17 @@ export interface components {
             cacheReadTokens?: number;
             /** Format: int64 */
             cacheWriteTokens?: number;
+            /** Format: int64 */
+            totalTokens?: number;
+            /** Format: double */
+            costUsd?: number;
+            /** @description True when `costUsd` is a local/harness estimate rather than provider-billed cost. */
+            costEstimated?: boolean;
+            /** Format: int64 */
+            contextUsed?: number;
+            /** Format: int64 */
+            contextLimit?: number;
+            usageScope?: components["schemas"]["TokenUsageScope"];
         };
         StreamEvent: {
             /** Format: int64 */
@@ -1234,7 +1344,12 @@ export interface components {
             createdAt: string;
             payload: components["schemas"]["StreamEventPayload"];
         };
-        StreamEventPayload: components["schemas"]["MessageEventPayload"] | components["schemas"]["ThinkingEventPayload"] | components["schemas"]["ToolCallEventPayload"] | components["schemas"]["TurnEventPayload"] | components["schemas"]["StreamLifecycleEventPayload"] | components["schemas"]["DialogEventPayload"] | components["schemas"]["QueueEventPayload"] | components["schemas"]["SessionEventPayload"];
+        StreamEventPayload: components["schemas"]["MessageEventPayload"] | components["schemas"]["ThinkingEventPayload"] | components["schemas"]["ToolCallEventPayload"] | components["schemas"]["TurnEventPayload"] | components["schemas"]["StreamLifecycleEventPayload"] | components["schemas"]["DialogEventPayload"] | components["schemas"]["QueueEventPayload"] | components["schemas"]["SessionEventPayload"] | components["schemas"]["PlanEventPayload"];
+        /**
+         * @description Optional structured phase of an assistant message when reported by the harness.
+         * @enum {string}
+         */
+        MessagePhase: "commentary" | "final_answer";
         MessageEventPayload: {
             /**
              * @description discriminator enum property added by openapi-typescript
@@ -1244,8 +1359,12 @@ export interface components {
             /** @enum {string} */
             role: "user" | "assistant";
             text: string;
+            /** @description Optional harness message/item identifier linking streaming deltas and the completed message. */
+            messageId?: string;
+            phase?: components["schemas"]["MessagePhase"];
             delta?: boolean;
             attachments?: components["schemas"]["AttachmentRef"][];
+            secretFiles?: components["schemas"]["SecretFileRef"][];
             deliveryAttemptId?: string;
             deliveryState?: components["schemas"]["DeliveryState"];
             /** @description Optional intake mode recorded on the initial user message event for a delivery attempt. */
@@ -1273,6 +1392,13 @@ export interface components {
         ToolCallCategory: "read" | "write" | "edit" | "bash" | "web" | "search" | "subagent" | "other";
         /** @enum {string} */
         ToolCallStatus: "running" | "completed" | "failed";
+        /** @description Structured outcome reported for a specific child stream recipient. */
+        ChildOutcome: {
+            childStreamId: string;
+            status?: components["schemas"]["StreamStatus"];
+            reason?: string;
+            message?: string;
+        };
         ToolCallEventPayload: {
             /**
              * @description discriminator enum property added by openapi-typescript
@@ -1283,6 +1409,13 @@ export interface components {
             name: string;
             category?: components["schemas"]["ToolCallCategory"];
             status: components["schemas"]["ToolCallStatus"];
+            /** @description Optional normalized reason refining a terminal status (for example `cancelled`, `declined`, or `interrupted`). */
+            statusReason?: string;
+            /**
+             * Format: date-time
+             * @description Confirmed execution start timestamp from the owning node or harness. Omitted when only an update/delta or journal observation was seen without confirmed start.
+             */
+            startedAt?: string;
             cwd?: string;
             /** Format: int32 */
             exitCode?: number;
@@ -1294,9 +1427,16 @@ export interface components {
             outputTruncated?: boolean;
             error?: string;
             childStreamId?: string;
+            childOutcomes?: components["schemas"]["ChildOutcome"][];
+            secretFile?: components["schemas"]["SecretFileRef"];
         };
         /** @enum {string} */
         TurnStatus: "started" | "completed" | "interrupted" | "failed" | "uncertain";
+        /**
+         * @description Whether a terminal turn outcome came from a confirmed protocol signal or a heuristic external observation.
+         * @enum {string}
+         */
+        TurnOutcomeConfidence: "confirmed" | "observed";
         TurnEventPayload: {
             /**
              * @description discriminator enum property added by openapi-typescript
@@ -1304,6 +1444,7 @@ export interface components {
              */
             kind: "turn";
             status: components["schemas"]["TurnStatus"];
+            outcomeConfidence?: components["schemas"]["TurnOutcomeConfidence"];
             deliveryAttemptId?: string;
             deliveryState?: components["schemas"]["DeliveryState"];
             deliveryEvidence?: components["schemas"]["DeliveryEvidence"];
@@ -1363,6 +1504,25 @@ export interface components {
             project?: components["schemas"]["ProjectRef"];
             projectName?: string;
             sandboxRestartRequired?: boolean;
+        };
+        /** @enum {string} */
+        PlanEntryStatus: "pending" | "in_progress" | "completed" | "cancelled";
+        PlanEntry: {
+            text: string;
+            status: components["schemas"]["PlanEntryStatus"];
+            stepId?: string;
+            toolCallId?: string;
+        };
+        /** @description Confirmed full replacement of a stream's structured plan entries, including an explicit empty array when cleared. */
+        PlanEventPayload: {
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            kind: "plan";
+            entries: components["schemas"]["PlanEntry"][];
+            explanation?: string;
+            toolCallId?: string;
         };
         NodeCursor: {
             nodeEpoch: string;
@@ -1432,6 +1592,11 @@ export interface components {
             nodeEpoch: string;
             /** Format: int64 */
             seq: number;
+            /**
+             * Format: date-time
+             * @description Server UTC wall-clock timestamp when this snapshot frame was encoded.
+             */
+            serverTime?: string;
             items: components["schemas"]["SessionSummary"][];
         };
         ShellDeltaFrame: {
@@ -1469,6 +1634,11 @@ export interface components {
             nodeEpoch: string;
             /** Format: int64 */
             seq: number;
+            /**
+             * Format: date-time
+             * @description Server UTC wall-clock timestamp when this snapshot frame was encoded.
+             */
+            serverTime?: string;
             state: components["schemas"]["SessionSnapshotState"];
         };
         /** @description Ordered initial session data. The first page carries session metadata. Commit the cursor after the terminal page and acknowledge each accepted page. */
@@ -1489,6 +1659,11 @@ export interface components {
             /** Format: int64 */
             seq: number;
             done: boolean;
+            /**
+             * Format: date-time
+             * @description Server UTC wall-clock timestamp when this history frame was encoded.
+             */
+            serverTime?: string;
             session?: components["schemas"]["Session"];
             streams?: components["schemas"]["Stream"][];
             events?: components["schemas"]["StreamEvent"][];
@@ -2498,6 +2673,36 @@ export interface operations {
             400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            502: components["responses"]["PeerOutcomeUncertain"];
+            503: components["responses"]["NodeOffline"];
+        };
+    };
+    listSecretFiles: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Target node ID or alias `local` */
+                nodeId: components["parameters"]["NodeId"];
+                /** @description Session ID */
+                id: components["parameters"]["SessionId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Active secret file metadata for the session */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ListSecretFilesResponse"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
             404: components["responses"]["NotFound"];
             502: components["responses"]["PeerOutcomeUncertain"];
             503: components["responses"]["NodeOffline"];

@@ -15,7 +15,8 @@ func (s *Session) onUserMessageItem(ctx context.Context, threadID, turnID, clien
 	if strings.TrimSpace(clientID) != clientID {
 		return
 	}
-	if threadID != s.NativeSessionID() || s.streamIDForThread(threadID) != "root" {
+	streamID, ok := s.streamIDForThread(threadID)
+	if !ok || threadID != s.NativeSessionID() || streamID != "root" {
 		return
 	}
 

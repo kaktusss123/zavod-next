@@ -86,6 +86,10 @@ func (s *stubTransportServer) ReadSessionFile(context.Context, api.ReadSessionFi
 	return api.ReadSessionFile200JSONResponse{}, nil
 }
 
+func (s *stubTransportServer) ListSecretFiles(context.Context, api.ListSecretFilesRequestObject) (api.ListSecretFilesResponseObject, error) {
+	return api.ListSecretFiles200JSONResponse{Items: []api.SecretFile{}}, nil
+}
+
 func (s *stubTransportServer) SubmitInput(ctx context.Context, req api.SubmitInputRequestObject) (api.SubmitInputResponseObject, error) {
 	if s.inputHandler != nil {
 		return s.inputHandler(ctx, req)

@@ -1,6 +1,7 @@
 package codex
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -45,6 +46,8 @@ func (s *Session) handleNotification(method string, params json.RawMessage) {
 		s.onToolOutputDelta(ctx, params)
 	case "thread/tokenUsage/updated":
 		s.onTokenUsageUpdated(params)
+	case "turn/plan/updated":
+		s.onPlanUpdated(ctx, params)
 	case "serverRequest/resolved":
 		s.onServerRequestResolved(ctx, params)
 	case "error":
@@ -75,7 +78,10 @@ func (s *Session) handleServerRequest(req transport.IncomingRequest) {
 
 	var hint serverRequestThreadHint
 	_ = json.Unmarshal(req.Params, &hint)
-	streamID := s.streamIDForThread(hint.ThreadID)
+	streamID, ok := s.streamIDForThread(hint.ThreadID)
+	if !ok {
+		streamID = "root"
+	}
 
 	if req.Method == "item/tool/requestUserInput" && hasSecretUserInputQuestion(req.Params) {
 		if err := s.sendSecretInputRejection(req.RawID); err != nil {
@@ -279,7 +285,10 @@ func (s *Session) onThreadStarted(ctx context.Context, params json.RawMessage) {
 	}
 
 	childModel := derefStr(n.Thread.Model)
-	parentStreamID := s.streamIDForThread(*n.Thread.ParentThreadID)
+	parentStreamID, ok := s.streamIDForThread(*n.Thread.ParentThreadID)
+	if !ok {
+		return
+	}
 	s.registerSubagentStream(ctx, n.Thread.ID, parentStreamID, "", pickThreadTitle(n.Thread), childModel, domain.StreamStatusRunning)
 	s.seedObservedThreadModel(n.Thread.ID, childModel)
 }
@@ -289,7 +298,10 @@ func (s *Session) onTurnStarted(ctx context.Context, params json.RawMessage) {
 	if err := json.Unmarshal(params, &n); err != nil || n.Turn.ID == "" {
 		return
 	}
-	streamID := s.streamIDForThread(n.ThreadID)
+	streamID, ok := s.streamIDForThread(n.ThreadID)
+	if !ok {
+		return
+	}
 	var runtimeSettings *domain.RuntimeSettings
 	if streamID == "root" {
 		if n.ThreadID != s.NativeSessionID() {
@@ -319,7 +331,10 @@ func (s *Session) onTurnCompleted(ctx context.Context, params json.RawMessage) {
 	if status == "" {
 		return
 	}
-	streamID := s.streamIDForThread(n.ThreadID)
+	streamID, ok := s.streamIDForThread(n.ThreadID)
+	if !ok {
+		return
+	}
 	var turnErr *turnErrorWire
 	var runtimeSettings *domain.RuntimeSettings
 	if streamID == "root" {
@@ -344,10 +359,11 @@ func (s *Session) onTurnCompleted(ctx context.Context, params json.RawMessage) {
 	}
 
 	payload := domain.TurnEventPayload{
-		Kind:            domain.StreamEventKindTurn,
-		Status:          status,
-		Usage:           s.takeTurnUsage(n.Turn.ID),
-		RuntimeSettings: runtimeSettings,
+		Kind:              domain.StreamEventKindTurn,
+		Status:            status,
+		OutcomeConfidence: domain.TurnOutcomeConfidenceConfirmed,
+		Usage:             s.takeTurnUsage(n.ThreadID, n.Turn.ID),
+		RuntimeSettings:   runtimeSettings,
 	}
 	if n.Turn.Error != nil {
 		payload.ErrorMessage = n.Turn.Error.Message
@@ -370,11 +386,16 @@ func (s *Session) onAgentMessageDelta(ctx context.Context, params json.RawMessag
 	if err := json.Unmarshal(params, &n); err != nil || n.Delta == "" {
 		return
 	}
-	s.emitEvent(ctx, s.streamIDForThread(n.ThreadID), n.TurnID, domain.StreamEventKindMessage, domain.MessageEventPayload{
-		Kind:  domain.StreamEventKindMessage,
-		Role:  "assistant",
-		Text:  n.Delta,
-		Delta: true,
+	streamID, ok := s.streamIDForThread(n.ThreadID)
+	if !ok {
+		return
+	}
+	s.emitEvent(ctx, streamID, n.TurnID, domain.StreamEventKindMessage, domain.MessageEventPayload{
+		Kind:      domain.StreamEventKindMessage,
+		Role:      "assistant",
+		Text:      n.Delta,
+		MessageID: n.ItemID,
+		Delta:     true,
 	})
 }
 
@@ -383,7 +404,11 @@ func (s *Session) onReasoningDelta(ctx context.Context, params json.RawMessage) 
 	if err := json.Unmarshal(params, &n); err != nil || n.Delta == "" {
 		return
 	}
-	s.emitEvent(ctx, s.streamIDForThread(n.ThreadID), n.TurnID, domain.StreamEventKindThinking, domain.ThinkingEventPayload{
+	streamID, ok := s.streamIDForThread(n.ThreadID)
+	if !ok {
+		return
+	}
+	s.emitEvent(ctx, streamID, n.TurnID, domain.StreamEventKindThinking, domain.ThinkingEventPayload{
 		Kind:  domain.StreamEventKindThinking,
 		Text:  n.Delta,
 		Delta: true,
@@ -395,12 +420,17 @@ func (s *Session) onToolOutputDelta(ctx context.Context, params json.RawMessage)
 	if err := json.Unmarshal(params, &n); err != nil || n.ItemID == "" {
 		return
 	}
-
-	s.eventMu.Lock()
-	snap, ok := s.toolCalls[n.ItemID]
+	streamID, ok := s.streamIDForThread(n.ThreadID)
 	if !ok {
+		return
+	}
+
+	key := toolCallKey{threadID: n.ThreadID, itemID: n.ItemID}
+	s.eventMu.Lock()
+	snap, exists := s.toolCalls[key]
+	if !exists {
 		snap = &toolCallSnapshot{name: "bash", category: domain.ToolCallCategoryBash}
-		s.toolCalls[n.ItemID] = snap
+		s.toolCalls[key] = snap
 	}
 	snap.output += n.Delta
 	out, truncated := truncateOutput(snap.output)
@@ -411,6 +441,7 @@ func (s *Session) onToolOutputDelta(ctx context.Context, params json.RawMessage)
 		Name:            snap.name,
 		Category:        snap.category,
 		Status:          domain.ToolCallStatusRunning,
+		StartedAt:       cloneTimePtr(snap.startedAt),
 		Cwd:             snap.cwd,
 		LineCount:       &lines,
 		Summary:         snap.summary,
@@ -420,7 +451,46 @@ func (s *Session) onToolOutputDelta(ctx context.Context, params json.RawMessage)
 	}
 	s.eventMu.Unlock()
 
-	s.emitEvent(ctx, s.streamIDForThread(n.ThreadID), n.TurnID, domain.StreamEventKindToolCall, payload)
+	s.emitEvent(ctx, streamID, n.TurnID, domain.StreamEventKindToolCall, payload)
+}
+
+func (s *Session) onPlanUpdated(ctx context.Context, params json.RawMessage) {
+	var n turnPlanUpdatedNotification
+	if err := json.Unmarshal(params, &n); err != nil {
+		return
+	}
+	streamID, ok := s.streamIDForThread(n.ThreadID)
+	if !ok {
+		return
+	}
+	rawPlan := bytes.TrimSpace(n.Plan)
+	if len(rawPlan) == 0 || rawPlan[0] != '[' {
+		return
+	}
+	var steps []planStepWire
+	if err := json.Unmarshal(rawPlan, &steps); err != nil {
+		return
+	}
+	entries := make([]domain.PlanEntry, 0, len(steps))
+	for _, step := range steps {
+		text := strings.TrimSpace(step.Step)
+		if text == "" {
+			text = strings.TrimSpace(step.Text)
+		}
+		if text == "" {
+			continue
+		}
+		entries = append(entries, domain.PlanEntry{
+			Text:   text,
+			Status: mapCodexPlanStatus(step.Status),
+			StepID: strings.TrimSpace(step.ID),
+		})
+	}
+	s.emitEvent(ctx, streamID, n.TurnID, domain.StreamEventKindPlan, domain.PlanEventPayload{
+		Kind:        domain.StreamEventKindPlan,
+		Entries:     entries,
+		Explanation: strings.TrimSpace(derefStr(n.Explanation)),
+	})
 }
 
 func (s *Session) onTokenUsageUpdated(params json.RawMessage) {
@@ -428,18 +498,56 @@ func (s *Session) onTokenUsageUpdated(params json.RawMessage) {
 	if err := json.Unmarshal(params, &n); err != nil || n.TurnID == "" {
 		return
 	}
-	b := n.TokenUsage.Last
-	if b.InputTokens == 0 && b.OutputTokens == 0 {
-		b = n.TokenUsage.Total
+	if _, ok := s.streamIDForThread(n.ThreadID); !ok {
+		return
 	}
+	key := turnUsageKey{threadID: n.ThreadID, turnID: n.TurnID}
+
 	s.eventMu.Lock()
-	s.turnUsage[n.TurnID] = &domain.TokenUsage{
-		InputTokens:      b.InputTokens,
-		OutputTokens:     b.OutputTokens,
-		CacheReadTokens:  b.CachedInputTokens,
-		CacheWriteTokens: b.CacheWriteInputTokens,
+	defer s.eventMu.Unlock()
+
+	var (
+		usage       *domain.TokenUsage
+		latestTotal *tokenUsageBreakdown
+	)
+	if n.TokenUsage.Total.hasCounts() {
+		total := cloneBreakdown(*n.TokenUsage.Total)
+		latestTotal = &total
+		base, hasBase := s.turnUsageBaseline[key]
+		if !hasBase {
+			if prev, hasPrev := s.threadTotalUsage[n.ThreadID]; hasPrev && breakdownCovers(total, prev) {
+				base = prev
+				hasBase = true
+				s.turnUsageBaseline[key] = base
+			} else if n.TokenUsage.Last.hasCounts() && breakdownCovers(total, *n.TokenUsage.Last) {
+				base = subBreakdown(total, *n.TokenUsage.Last)
+				hasBase = true
+				s.turnUsageBaseline[key] = base
+			}
+		}
+		if hasBase && breakdownCovers(total, base) {
+			delta := subBreakdown(total, base)
+			usage = tokenUsageFromBreakdown(delta, domain.TokenUsageScopeTurn)
+		} else {
+			usage = tokenUsageFromBreakdown(total, domain.TokenUsageScopeSession)
+		}
+	} else if n.TokenUsage.Last.hasCounts() {
+		usage = tokenUsageFromBreakdown(*n.TokenUsage.Last, domain.TokenUsageScopeRequest)
 	}
-	s.eventMu.Unlock()
+	if usage == nil {
+		return
+	}
+	if n.TokenUsage.ModelContextWindow != nil && *n.TokenUsage.ModelContextWindow > 0 && n.TokenUsage.Last != nil {
+		if ctxUsed, ok := contextUsedFromLast(*n.TokenUsage.Last); ok {
+			limit := *n.TokenUsage.ModelContextWindow
+			usage.ContextUsed = &ctxUsed
+			usage.ContextLimit = &limit
+		}
+	}
+	s.turnUsage[key] = turnUsageRecord{
+		usage:       usage,
+		latestTotal: latestTotal,
+	}
 }
 
 func (s *Session) onServerRequestResolved(ctx context.Context, params json.RawMessage) {
@@ -474,7 +582,10 @@ func (s *Session) onErrorNotification(params json.RawMessage) {
 		return
 	}
 	// A non-retrying error provides diagnostics while the turn still owns its slot.
-	streamID := s.streamIDForThread(n.ThreadID)
+	streamID, ok := s.streamIDForThread(n.ThreadID)
+	if !ok {
+		return
+	}
 	if streamID == "root" {
 		if n.ThreadID != s.NativeSessionID() {
 			return
@@ -567,27 +678,151 @@ func (s *Session) emitTurn(ctx context.Context, streamID, turnID string, payload
 	}
 }
 
-func (s *Session) streamIDForThread(threadID string) string {
+func (s *Session) streamIDForThread(threadID string) (string, bool) {
 	if threadID == "" {
-		return "root"
+		return "", false
+	}
+	if rootID := s.NativeSessionID(); rootID != "" && threadID == rootID {
+		return "root", true
 	}
 	s.eventMu.Lock()
 	defer s.eventMu.Unlock()
 	if id, ok := s.streamByThread[threadID]; ok {
-		return id
+		return id, true
 	}
-	return "root"
+	return "", false
 }
 
-func (s *Session) takeTurnUsage(turnID string) *domain.TokenUsage {
+func (s *Session) takeTurnUsage(threadID, turnID string) *domain.TokenUsage {
 	if turnID == "" {
 		return nil
 	}
+	key := turnUsageKey{threadID: threadID, turnID: turnID}
 	s.eventMu.Lock()
 	defer s.eventMu.Unlock()
-	u := s.turnUsage[turnID]
-	delete(s.turnUsage, turnID)
+	rec, ok := s.turnUsage[key]
+	delete(s.turnUsage, key)
+	delete(s.turnUsageBaseline, key)
+	if !ok {
+		return nil
+	}
+	if rec.latestTotal != nil {
+		s.threadTotalUsage[threadID] = *rec.latestTotal
+	}
+	return rec.usage
+}
+
+func cloneInt64Ptr(v *int64) *int64 {
+	if v == nil {
+		return nil
+	}
+	out := *v
+	return &out
+}
+
+func cloneTimePtr(t *time.Time) *time.Time {
+	if t == nil {
+		return nil
+	}
+	out := *t
+	return &out
+}
+
+func cloneBreakdown(b tokenUsageBreakdown) tokenUsageBreakdown {
+	return tokenUsageBreakdown{
+		InputTokens:           cloneInt64Ptr(b.InputTokens),
+		CachedInputTokens:     cloneInt64Ptr(b.CachedInputTokens),
+		CacheWriteInputTokens: cloneInt64Ptr(b.CacheWriteInputTokens),
+		OutputTokens:          cloneInt64Ptr(b.OutputTokens),
+		TotalTokens:           cloneInt64Ptr(b.TotalTokens),
+	}
+}
+
+func breakdownCovers(cur, prev tokenUsageBreakdown) bool {
+	check := func(a, b *int64) bool {
+		if b == nil {
+			return true
+		}
+		if a == nil {
+			return false
+		}
+		return *a >= *b
+	}
+	return check(cur.InputTokens, prev.InputTokens) &&
+		check(cur.OutputTokens, prev.OutputTokens) &&
+		check(cur.CachedInputTokens, prev.CachedInputTokens) &&
+		check(cur.CacheWriteInputTokens, prev.CacheWriteInputTokens) &&
+		check(cur.TotalTokens, prev.TotalTokens)
+}
+
+func subOptInt64(cur, prev *int64) *int64 {
+	if cur == nil {
+		return nil
+	}
+	val := *cur
+	if prev != nil {
+		val -= *prev
+	}
+	if val < 0 {
+		return nil
+	}
+	return &val
+}
+
+func subBreakdown(cur, prev tokenUsageBreakdown) tokenUsageBreakdown {
+	return tokenUsageBreakdown{
+		InputTokens:           subOptInt64(cur.InputTokens, prev.InputTokens),
+		CachedInputTokens:     subOptInt64(cur.CachedInputTokens, prev.CachedInputTokens),
+		CacheWriteInputTokens: subOptInt64(cur.CacheWriteInputTokens, prev.CacheWriteInputTokens),
+		OutputTokens:          subOptInt64(cur.OutputTokens, prev.OutputTokens),
+		TotalTokens:           subOptInt64(cur.TotalTokens, prev.TotalTokens),
+	}
+}
+
+func tokenUsageFromBreakdown(b tokenUsageBreakdown, scope domain.TokenUsageScope) *domain.TokenUsage {
+	if !b.hasCounts() {
+		return nil
+	}
+	u := &domain.TokenUsage{
+		CacheReadTokens:  cloneInt64Ptr(b.CachedInputTokens),
+		CacheWriteTokens: cloneInt64Ptr(b.CacheWriteInputTokens),
+		TotalTokens:      cloneInt64Ptr(b.TotalTokens),
+		UsageScope:       scope,
+	}
+	if b.InputTokens != nil && *b.InputTokens >= 0 {
+		u.InputTokens = *b.InputTokens
+	}
+	if b.OutputTokens != nil && *b.OutputTokens >= 0 {
+		u.OutputTokens = *b.OutputTokens
+	}
 	return u
+}
+
+func contextUsedFromLast(last tokenUsageBreakdown) (int64, bool) {
+	if last.TotalTokens != nil && *last.TotalTokens >= 0 {
+		return *last.TotalTokens, true
+	}
+	if last.InputTokens != nil && *last.InputTokens >= 0 {
+		used := *last.InputTokens
+		if last.OutputTokens != nil && *last.OutputTokens > 0 {
+			used += *last.OutputTokens
+		}
+		return used, true
+	}
+	return 0, false
+}
+
+func mapCodexPlanStatus(status string) domain.PlanEntryStatus {
+	switch status {
+	case "inProgress", "in_progress":
+		return domain.PlanEntryStatusInProgress
+	case "completed":
+		return domain.PlanEntryStatusCompleted
+	case "cancelled", "canceled":
+		return domain.PlanEntryStatusCancelled
+	default:
+		return domain.PlanEntryStatusPending
+	}
 }
 
 func (s *Session) emitEvent(ctx context.Context, streamID, turnID string, kind domain.StreamEventKind, payload any) time.Time {

@@ -177,22 +177,23 @@ func SessionResultPreviewToAPI(r *domain.SessionResultPreview) *api.SessionResul
 
 func SessionSummaryToAPI(s domain.SessionSummary) api.SessionSummary {
 	return api.SessionSummary{
-		Id:                  s.ID,
-		NodeId:              s.NodeID,
-		Title:               s.Title,
-		Harness:             s.Harness,
-		Status:              api.SessionStatus(s.Status),
-		QueuePaused:         s.QueuePaused,
-		HasUncertain:        s.HasUncertain,
-		PendingDialogsCount: int32(s.PendingDialogsCount),
-		QueuedCount:         int32(s.QueuedCount),
-		ArchivedAt:          s.ArchivedAt,
-		Archive:             ArchivePolicyToAPI(s.Archive),
-		ProjectCount:        intToInt32Ptr(s.ProjectCount),
-		FirstProjectName:    cloneNonEmptyStrPtr(s.FirstProjectName),
-		Result:              SessionResultPreviewToAPI(s.Result),
-		CreatedAt:           s.CreatedAt,
-		UpdatedAt:           s.UpdatedAt,
+		Id:                   s.ID,
+		NodeId:               s.NodeID,
+		Title:                s.Title,
+		Harness:              s.Harness,
+		Status:               api.SessionStatus(s.Status),
+		QueuePaused:          s.QueuePaused,
+		HasUncertain:         s.HasUncertain,
+		PendingDialogsCount:  int32(s.PendingDialogsCount),
+		QueuedCount:          int32(s.QueuedCount),
+		ArchivedAt:           s.ArchivedAt,
+		Archive:              ArchivePolicyToAPI(s.Archive),
+		ProjectCount:         intToInt32Ptr(s.ProjectCount),
+		FirstProjectName:     cloneNonEmptyStrPtr(s.FirstProjectName),
+		Result:               SessionResultPreviewToAPI(s.Result),
+		RunningSubagentCount: intToInt32Ptr(s.RunningSubagentCount),
+		CreatedAt:            s.CreatedAt,
+		UpdatedAt:            s.UpdatedAt,
 	}
 }
 
@@ -260,6 +261,45 @@ func AttachmentRefsFromAPI(items []api.AttachmentRef) []domain.AttachmentRef {
 	return out
 }
 
+func SecretFileToAPI(s domain.SecretFile) api.SecretFile {
+	return api.SecretFile{
+		Id:               s.ID,
+		SessionId:        s.SessionID,
+		Name:             s.Name,
+		SourceKind:       api.SecretFileSourceKind(s.SourceKind),
+		SourceRef:        strPtr(s.SourceRef),
+		SizeBytes:        s.SizeBytes,
+		KeepUntilDeleted: s.KeepUntilDeleted,
+		CreatedAt:        s.CreatedAt,
+		ExpiresAt:        s.ExpiresAt,
+	}
+}
+
+func SecretFileRefToAPI(r domain.SecretFileRef) api.SecretFileRef {
+	var kind *api.SecretFileSourceKind
+	if r.SourceKind != "" {
+		k := api.SecretFileSourceKind(r.SourceKind)
+		kind = &k
+	}
+	return api.SecretFileRef{
+		Id:         r.ID,
+		Name:       r.Name,
+		SourceKind: kind,
+		SourceRef:  strPtr(r.SourceRef),
+	}
+}
+
+func SecretFileRefsToAPI(items []domain.SecretFileRef) []api.SecretFileRef {
+	if len(items) == 0 {
+		return nil
+	}
+	out := make([]api.SecretFileRef, 0, len(items))
+	for _, r := range items {
+		out = append(out, SecretFileRefToAPI(r))
+	}
+	return out
+}
+
 func QueuedMessageToAPI(m domain.QueuedMessage) api.QueuedMessage {
 	return api.QueuedMessage{
 		Id:              m.ID,
@@ -269,6 +309,7 @@ func QueuedMessageToAPI(m domain.QueuedMessage) api.QueuedMessage {
 		Version:         m.Version,
 		Text:            m.Text,
 		Attachments:     AttachmentRefsToAPI(m.Attachments),
+		SecretFiles:     SecretFileRefsToAPI(m.SecretFiles),
 		State:           api.QueuedMessageState(m.State),
 		CreatedAt:       m.CreatedAt,
 		UpdatedAt:       m.UpdatedAt,

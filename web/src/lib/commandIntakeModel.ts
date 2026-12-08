@@ -56,6 +56,9 @@ const sessionScopedOperations: ReadonlySet<string> = new Set([
   "attach_project",
   "detach_project",
   "upload_attachment",
+  "create_secret_file",
+  "update_secret_file",
+  "delete_secret_file",
 ]);
 
 export function keyOfAddress(a: IntakeAddress): string {
@@ -219,6 +222,23 @@ export function describeIntakeRequest(
         sessionId: request.sessionId,
         targetLabel: `${getSessionLabel(request.sessionId)} · #${idTail(request.body.bindingId)}`,
         isDirectInput: false,
+      };
+    case "create_secret_file":
+      return {
+        operation: request.operation,
+        sessionId: request.sessionId,
+        targetLabel: `${getSessionLabel(request.sessionId)} · ${request.body.name.trim() || "секретный файл"}`,
+        isDirectInput: false,
+        expectedResultId: request.body.secretId,
+      };
+    case "update_secret_file":
+    case "delete_secret_file":
+      return {
+        operation: request.operation,
+        sessionId: request.sessionId,
+        targetLabel: `${getSessionLabel(request.sessionId)} · #${idTail(request.body.secretId)}`,
+        isDirectInput: false,
+        expectedResultId: request.body.secretId,
       };
     case "delete_session":
     case "resume_queue":

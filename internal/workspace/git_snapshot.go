@@ -50,6 +50,9 @@ type gitSnapshot struct {
 	trackedReady   bool
 	untrackedReady bool
 	gitlinks       map[string]bool
+	secretDirInfo  os.FileInfo
+	workTreePath   string
+	isProtected    func(rootDir, relPath string) bool
 }
 
 func (s *gitSnapshot) close() {
@@ -134,14 +137,18 @@ func (i *Inspector) snapshotGitProject(ctx context.Context, vp *verifiedProject)
 	if err != nil {
 		return nil, err
 	}
+	_, secretDirInfo := i.secretDirIdentity()
 	snapshot := &gitSnapshot{
 		path: dir, workTree: filepath.Join(dir, "work"), gitDir: filepath.Join(dir, "git"),
-		workSource:   vp.workTreeFile,
-		gitSource:    vp.gitDirFile,
-		commonSource: vp.commonDirFile,
-		copier:       snapshotCopier{ctx: ctx, entriesLeft: maxSnapshotEntries, bytesLeft: maxSnapshotCopyBytes},
-		attributes:   make(map[string]bool),
-		useIndexStat: true,
+		workSource:    vp.workTreeFile,
+		gitSource:     vp.gitDirFile,
+		commonSource:  vp.commonDirFile,
+		copier:        snapshotCopier{ctx: ctx, entriesLeft: maxSnapshotEntries, bytesLeft: maxSnapshotCopyBytes},
+		attributes:    make(map[string]bool),
+		useIndexStat:  true,
+		secretDirInfo: secretDirInfo,
+		workTreePath:  vp.canonicalPath,
+		isProtected:   i.isProtectedRootRel,
 	}
 	ok := false
 	defer func() {

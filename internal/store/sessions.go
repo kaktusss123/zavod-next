@@ -461,6 +461,10 @@ func (s *Store) DeleteSessionCommand(ctx context.Context, sessionID string, inta
 		if err := q.MarkCommandTargetsDeleted(ctx, sessionID); err != nil {
 			return fmt.Errorf("preserve command outcomes on deletion: %w", err)
 		}
+		secretStorageNames, err := q.ListSessionSecretStorageNames(ctx, sessionID)
+		if err != nil {
+			return fmt.Errorf("list session secret files before delete: %w", err)
+		}
 		affected, err := q.DeleteSessionByID(ctx, sessionID)
 		if err != nil {
 			return mapSQLiteErr(err, "delete session")
@@ -475,9 +479,10 @@ func (s *Store) DeleteSessionCommand(ctx context.Context, sessionID string, inta
 		}
 
 		res = domain.DeleteResult{
-			SessionID: sessionID,
-			Deleted:   true,
-			Seq:       seq,
+			SessionID:          sessionID,
+			Deleted:            true,
+			Seq:                seq,
+			SecretStorageNames: secretStorageNames,
 		}
 		return nil
 	}, func() domain.IntakeResult {

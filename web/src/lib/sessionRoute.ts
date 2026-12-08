@@ -5,7 +5,25 @@ export interface SessionRoute {
 
 export type SessionHistoryMode = "replace" | "push";
 
+/**
+ * Opaque history.state payload stored in browser history.
+ * Detailed navigation snapshots live strictly in tab memory — never in URL or history.state.
+ */
+export interface NavHistoryState {
+  readonly zavodNavKey: string;
+}
+
 const SESSION_HASH_RE = /^#\/nodes\/([^/]+)\/sessions\/([^/?#]+)$/;
+
+export function createNavHistoryState(navKey: string): NavHistoryState {
+  return { zavodNavKey: navKey };
+}
+
+export function readNavHistoryKey(state: unknown): string | null {
+  if (!state || typeof state !== "object") return null;
+  const key = (state as { zavodNavKey?: unknown }).zavodNavKey;
+  return typeof key === "string" && key.length > 0 ? key : null;
+}
 
 export function formatSessionHash(nodeId: string, sessionId: string): string {
   return `#/nodes/${encodeURIComponent(nodeId)}/sessions/${encodeURIComponent(sessionId)}`;
@@ -33,22 +51,30 @@ export function syncSessionHash(
   sessionId: string | null,
   isNotFound: boolean,
   mode: SessionHistoryMode = "replace",
+  navState: NavHistoryState | null = null,
+  forcePush = false,
 ): void {
   if (nodeId && sessionId && !isNotFound) {
     const nextHash = formatSessionHash(nodeId, sessionId);
-    if (window.location.hash !== nextHash) {
-      if (mode === "push") {
-        window.history.pushState(null, "", nextHash);
-      } else {
-        window.history.replaceState(null, "", nextHash);
-      }
-    }
-  } else if (parseSessionHash(window.location.hash)) {
-    const emptyUrl = getEmptyRouteUrl();
+    const hashChanged = window.location.hash !== nextHash;
+
     if (mode === "push") {
-      window.history.pushState(null, "", emptyUrl);
-    } else {
-      window.history.replaceState(null, "", emptyUrl);
+      if (hashChanged || forcePush) {
+        window.history.pushState(navState, "", nextHash);
+      }
+    } else if (hashChanged) {
+      window.history.replaceState(navState, "", nextHash);
     }
+    return;
+  }
+
+  const hasSessionHash = parseSessionHash(window.location.hash) !== null;
+  if (mode === "push") {
+    if (hasSessionHash || forcePush) {
+      const targetUrl = hasSessionHash ? getEmptyRouteUrl() : window.location.href;
+      window.history.pushState(navState, "", targetUrl);
+    }
+  } else if (hasSessionHash) {
+    window.history.replaceState(navState, "", getEmptyRouteUrl());
   }
 }

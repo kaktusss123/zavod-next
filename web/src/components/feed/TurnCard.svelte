@@ -30,7 +30,9 @@
     dialogAnswerMode?: DialogAckMode;
     readingState?: ReadingStateStore;
     streamAddress?: ReadingStreamAddress | null;
+    defaultActionGroupExpanded?: boolean;
     onInspectSubagent?: (streamId: string) => void;
+    onOpenFileLink?: (href: string, triggerEl: HTMLElement | null) => void;
   }
 
   let {
@@ -41,10 +43,12 @@
     dialogAnswerMode,
     readingState,
     streamAddress = null,
+    defaultActionGroupExpanded = false,
     onInspectSubagent,
+    onOpenFileLink,
   }: Props = $props();
 
-  // Collapsed by default per Inline X-Ray specification.
+  // Collapsed by default unless browser preference overrides it.
   let localExpandedGroups = $state<Record<string, boolean>>({});
 
   const primaryUserMessageId = $derived(
@@ -58,10 +62,11 @@
   );
 
   function isGroupExpanded(groupId: string): boolean {
-    if (readingState && streamAddress) {
-      return readingState.isGroupExpanded(streamAddress, groupId);
-    }
-    return Boolean(localExpandedGroups[groupId]);
+    const toggled =
+      readingState && streamAddress
+        ? readingState.isGroupExpanded(streamAddress, groupId)
+        : Boolean(localExpandedGroups[groupId]);
+    return defaultActionGroupExpanded ? !toggled : toggled;
   }
 
   function toggleGroup(groupId: string): void {
@@ -185,7 +190,7 @@
         data-message-id={msg.id}
       >
         {#if msg.text}
-          <MarkdownBody content={msg.text} />
+          <MarkdownBody content={msg.text} {onOpenFileLink} />
         {/if}
         {#if msg.streaming}
           <span

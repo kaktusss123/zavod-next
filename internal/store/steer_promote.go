@@ -48,8 +48,8 @@ func (s *Store) promoteQueuedForDirectInputTx(
 	if err != nil {
 		return domain.QueuedMessage{}, domain.StreamEvent{}, err
 	}
-	if !domain.HasInputContent(msg.Text, msg.Attachments) {
-		return domain.QueuedMessage{}, domain.StreamEvent{}, fmt.Errorf("%w: queued message %q has no text or attachments to steer", domain.ErrBadRequest, ref.ID)
+	if !domain.HasInputContent(msg.Text, msg.Attachments) && len(msg.SecretFiles) == 0 {
+		return domain.QueuedMessage{}, domain.StreamEvent{}, fmt.Errorf("%w: queued message %q has no text, attachments, or secret files to steer", domain.ErrBadRequest, ref.ID)
 	}
 	affected, err := q.DeleteQueuedMessageByID(ctx, db.DeleteQueuedMessageByIDParams{
 		ID:        ref.ID,

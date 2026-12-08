@@ -23,6 +23,7 @@ import {
 export interface SessionDraft {
   text: string;
   uploads: SessionUploadItem[];
+  selectedSecretFileIds: string[];
   pendingSubmission: PendingSubmission | null;
   submitting: boolean;
   deliveryAttemptId: string | null;
@@ -52,6 +53,7 @@ export function defaultSessionDraft(): SessionDraft {
   return {
     text: "",
     uploads: [],
+    selectedSecretFileIds: [],
     ...IDLE_SUBMISSION_FIELDS,
     stopEpoch: 0,
     draftEditSeq: 0,
@@ -116,6 +118,7 @@ function clearConfirmedSubmission(
     ...IDLE_SUBMISSION_FIELDS,
     text: shouldClearDraft ? "" : draft.text,
     uploads: shouldClearDraft ? [] : draft.uploads,
+    selectedSecretFileIds: shouldClearDraft ? [] : draft.selectedSecretFileIds,
   });
   notifyClarificationSettled(
     host,

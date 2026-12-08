@@ -125,6 +125,7 @@ type QueuedMessage struct {
 	State           string
 	CreatedAt       string
 	UpdatedAt       string
+	SecretFilesJson string
 }
 
 type RuntimeLease struct {
@@ -135,6 +136,19 @@ type RuntimeLease struct {
 	ProcessIdentity string
 	StartedAt       string
 	SafeThroughSeq  int64
+}
+
+type SecretFile struct {
+	ID               string
+	SessionID        string
+	Name             string
+	SourceKind       string
+	SourceRef        string
+	StorageName      string
+	SizeBytes        int64
+	KeepUntilDeleted int64
+	CreatedAt        string
+	ExpiresAt        sql.NullString
 }
 
 type Session struct {
@@ -203,6 +217,7 @@ type ShellSessionSummary struct {
 	ResultTurnID        string
 	ResultStatus        string
 	ResultText          string
+	RunningSubagents    int64
 }
 
 type Stream struct {

@@ -271,6 +271,10 @@ func (i *Inspector) collectTrackedDiffStreaming(
 		if err := ctx.Err(); err != nil {
 			return err
 		}
+		if i.isProtectedRootRel(vp.canonicalPath, filepath.FromSlash(entry.path)) ||
+			(entry.oldPath != "" && i.isProtectedRootRel(vp.canonicalPath, filepath.FromSlash(entry.oldPath))) {
+			continue
+		}
 		decision := pag.classifyNext()
 		if decision < 0 {
 			continue
@@ -314,11 +318,16 @@ func (i *Inspector) collectUntrackedDiffStreaming(
 	if vp.snapshot != nil {
 		workRoot = vp.snapshot
 	}
-	counts := parsePorcelainV1Z(statusRes.stdout)
+	counts := parsePorcelainV1ZFiltered(statusRes.stdout, func(entryPath string) bool {
+		return i.isProtectedRootRel(vp.canonicalPath, filepath.FromSlash(entryPath))
+	})
 	sort.Strings(counts.untracked)
 	for _, relPath := range counts.untracked {
 		if err := ctx.Err(); err != nil {
 			return err
+		}
+		if i.isProtectedRootRel(vp.canonicalPath, filepath.FromSlash(relPath)) {
+			continue
 		}
 		// Validate path containment and regular-file eligibility without opening or reading file contents.
 		if !isEligibleUntrackedFile(workRoot, relPath) {

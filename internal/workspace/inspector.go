@@ -92,6 +92,7 @@ func WithClock(clock func() time.Time) Option {
 // and strictly read-only git inspection.
 type Inspector struct {
 	dataDir           string
+	secretFilesDir    string
 	maxUploadBytes    int64
 	maxFileReadBytes  int64
 	maxDiffBytes      int

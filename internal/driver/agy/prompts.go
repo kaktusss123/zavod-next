@@ -45,6 +45,9 @@ type activeTurn struct {
 	stopping          bool
 	thinking          bool
 	usage             *domain.TokenUsage
+	snapshotUsage     *domain.TokenUsage
+	contextUsed       *int64
+	contextLimit      *int64
 	tools             map[string]toolSnapshot // protected by Session.eventMu
 	dialogTools       map[string]struct{}     // protected by Session.eventMu
 }
@@ -376,11 +379,56 @@ func (turn *activeTurn) recordOutcome(primary bool, outcome promptOutcome) {
 		turn.primaryStopReason = outcome.stopReason
 		turn.primaryFailed = payload.Status == domain.TurnStatusFailed
 	}
-	outcome.usage.apply(&turn.usage)
+	outcome.usage.accumulate(&turn.usage)
 	if turn.result.Status == "" || payload.Status == domain.TurnStatusInterrupted ||
 		(payload.Status == domain.TurnStatusFailed && turn.result.Status == domain.TurnStatusCompleted) {
 		turn.result = payload
 	}
+}
+
+func (turn *activeTurn) finalUsage() *domain.TokenUsage {
+	var out *domain.TokenUsage
+	if turn.usage != nil {
+		u := *turn.usage
+		out = &u
+	}
+	if turn.snapshotUsage != nil {
+		if out == nil {
+			u := *turn.snapshotUsage
+			out = &u
+		} else {
+			// Fill any fields reported only via session/update snapshots when
+			// prompt replies omitted them (e.g. cancelled prompt replies).
+			if out.InputTokens == 0 && turn.snapshotUsage.InputTokens > 0 {
+				out.InputTokens = turn.snapshotUsage.InputTokens
+			}
+			if out.OutputTokens == 0 && turn.snapshotUsage.OutputTokens > 0 {
+				out.OutputTokens = turn.snapshotUsage.OutputTokens
+			}
+			if out.CacheReadTokens == nil && turn.snapshotUsage.CacheReadTokens != nil {
+				v := *turn.snapshotUsage.CacheReadTokens
+				out.CacheReadTokens = &v
+			}
+			if out.CacheWriteTokens == nil && turn.snapshotUsage.CacheWriteTokens != nil {
+				v := *turn.snapshotUsage.CacheWriteTokens
+				out.CacheWriteTokens = &v
+			}
+			if out.TotalTokens == nil && turn.snapshotUsage.TotalTokens != nil {
+				v := *turn.snapshotUsage.TotalTokens
+				out.TotalTokens = &v
+			}
+		}
+	}
+	if turn.contextUsed != nil && turn.contextLimit != nil && *turn.contextUsed >= 0 && *turn.contextLimit > 0 {
+		if out == nil {
+			out = &domain.TokenUsage{}
+		}
+		used := *turn.contextUsed
+		limit := *turn.contextLimit
+		out.ContextUsed = &used
+		out.ContextLimit = &limit
+	}
+	return out
 }
 
 func (s *Session) detachTurnLocked(turn *activeTurn) (domain.TurnEventPayload, []*pendingDialog) {
@@ -408,7 +456,8 @@ func (s *Session) detachTurnLocked(turn *activeTurn) (domain.TurnEventPayload, [
 		payload = domain.TurnEventPayload{Status: domain.TurnStatusInterrupted}
 	}
 	payload.Kind = domain.StreamEventKindTurn
-	payload.Usage = turn.usage
+	payload.OutcomeConfidence = domain.TurnOutcomeConfidenceConfirmed
+	payload.Usage = turn.finalUsage()
 	payload.RuntimeSettings = s.runtimeSettingsLocked()
 	return payload, s.removeTurnDialogsLocked(turn)
 }

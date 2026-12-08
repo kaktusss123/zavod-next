@@ -205,6 +205,7 @@ func (s *Store) BeginDirectInput(
 		nowStr := formatTime(now)
 		text := req.Text
 		attachments := req.Attachments
+		secretFiles := req.SecretFiles
 		var (
 			queueMessageID string
 			queueEv        *domain.StreamEvent
@@ -219,6 +220,7 @@ func (s *Store) BeginDirectInput(
 			}
 			text = promoted.Text
 			attachments = promoted.Attachments
+			secretFiles = promoted.SecretFiles
 			queueMessageID = promoted.ID
 			queueEv = &qEv
 		}
@@ -265,6 +267,7 @@ func (s *Store) BeginDirectInput(
 			Role:                "user",
 			Text:                text,
 			Attachments:         attachments,
+			SecretFiles:         secretFiles,
 			DeliveryAttemptID:   attemptID,
 			DeliveryState:       domain.DeliveryStateDispatching,
 			InputMode:           req.Mode,
@@ -571,7 +574,7 @@ func (s *Store) finalizeQueuedDeliveryTx(
 	case domain.DeliveryStateNotSent:
 		nextState := domain.QueuedMessageStateQueued
 		switch {
-		case errCode == domain.DeliveryErrorAttachmentVerificationFailed:
+		case errCode == domain.DeliveryErrorAttachmentVerificationFailed || errCode == domain.DeliveryErrorSecretFileUnavailable:
 			nextState = domain.QueuedMessageStateBlocked
 		case errCode == domain.DeliveryErrorPayloadTooLarge:
 			nextState = domain.QueuedMessageStateOversized

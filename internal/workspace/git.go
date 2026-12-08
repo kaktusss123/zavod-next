@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 
 	"github.com/kaktusss123/zavod-next/internal/domain"
@@ -118,7 +119,9 @@ func (i *Inspector) inspectSingleProject(ctx context.Context, p domain.ProjectRe
 		return status
 	}
 
-	counts := parsePorcelainV1Z(statusRes.stdout)
+	counts := parsePorcelainV1ZFiltered(statusRes.stdout, func(entryPath string) bool {
+		return i.isProtectedRootRel(vp.canonicalPath, filepath.FromSlash(entryPath))
+	})
 	status.StagedCount = counts.staged
 	status.UnstagedCount = counts.unstaged
 	status.UntrackedCount = len(counts.untracked)
@@ -245,7 +248,7 @@ func readBoundedStdout(r io.Reader, limit int) ([]byte, bool, error) {
 	return buf, false, nil
 }
 
-func parsePorcelainV1Z(raw []byte) porcelainCounts {
+func parsePorcelainV1ZFiltered(raw []byte, skip func(string) bool) porcelainCounts {
 	var counts porcelainCounts
 	entries := bytes.Split(raw, []byte{0})
 	for idx := 0; idx < len(entries); idx++ {
@@ -256,6 +259,19 @@ func parsePorcelainV1Z(raw []byte) porcelainCounts {
 		x := rec[0]
 		y := rec[1]
 		entryPath := string(rec[3:])
+		oldPath := ""
+
+		// In porcelain v1 -z, rename/copy records are followed by an extra NUL-terminated original path.
+		if (x != '?' || y != '?') && (x != '!' || y != '!') && (x == 'R' || x == 'C' || y == 'R' || y == 'C') {
+			if idx+1 < len(entries) {
+				oldPath = string(entries[idx+1])
+			}
+			idx++
+		}
+
+		if skip != nil && ((entryPath != "" && skip(entryPath)) || (oldPath != "" && skip(oldPath))) {
+			continue
+		}
 
 		if x == '?' && y == '?' {
 			if entryPath != "" {
@@ -265,11 +281,6 @@ func parsePorcelainV1Z(raw []byte) porcelainCounts {
 		}
 		if x == '!' && y == '!' {
 			continue
-		}
-
-		// In porcelain v1 -z, rename/copy records are followed by an extra NUL-terminated original path.
-		if x == 'R' || x == 'C' || y == 'R' || y == 'C' {
-			idx++
 		}
 
 		if x != ' ' && x != '?' {

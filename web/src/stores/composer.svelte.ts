@@ -1,6 +1,7 @@
 import type { QueuedMessage, StreamEvent } from "../gen/client.js";
 import type { ValidatedSubmitInputResponse, ZavodApi } from "../lib/api.js";
 import { SessionParamController } from "../lib/composerSessionParams.svelte.js";
+import { SecretFilesStore } from "./secretFiles.svelte.js";
 import {
   defaultSessionDraft,
   executeSessionSubmission,
@@ -42,6 +43,7 @@ export type { SessionUploadItem, SessionUploadStatus } from "../lib/sessionUploa
 export class ComposerStore {
   sessionDrafts = $state<Record<string, SessionDraft>>({});
   readonly sessionParams = new SessionParamController();
+  readonly secretFiles: SecretFilesStore;
 
   private readonly api: ZavodApi;
   private readonly generateId: () => string;
@@ -62,6 +64,7 @@ export class ComposerStore {
   ) {
     this.api = api;
     this.generateId = generateId;
+    this.secretFiles = new SecretFilesStore(api, generateId);
     this.submissionHost = {
       api: this.api,
       readDraft: (key) => this.sessionDrafts[key],
@@ -131,12 +134,50 @@ export class ComposerStore {
     };
   }
 
+  toggleSecretFile(nodeId: string, sessionId: string, secretId: string): void {
+    const key = sessionAddressKey(nodeId, sessionId);
+    const current = this.sessionDrafts[key] ?? defaultSessionDraft();
+    const exists = current.selectedSecretFileIds.includes(secretId);
+    this.sessionDrafts[key] = {
+      ...current,
+      selectedSecretFileIds: exists
+        ? current.selectedSecretFileIds.filter((id) => id !== secretId)
+        : [...current.selectedSecretFileIds, secretId],
+      draftEditSeq: current.draftEditSeq + 1,
+    };
+  }
+
+  removeSecretFile(nodeId: string, sessionId: string, secretId: string): void {
+    const key = sessionAddressKey(nodeId, sessionId);
+    const current = this.sessionDrafts[key];
+    if (!current || !current.selectedSecretFileIds.includes(secretId)) return;
+    this.sessionDrafts[key] = {
+      ...current,
+      selectedSecretFileIds: current.selectedSecretFileIds.filter((id) => id !== secretId),
+      draftEditSeq: current.draftEditSeq + 1,
+    };
+  }
+
+  pruneSecretFiles(nodeId: string, sessionId: string, activeIds: readonly string[]): void {
+    const key = sessionAddressKey(nodeId, sessionId);
+    const current = this.sessionDrafts[key];
+    if (!current || current.selectedSecretFileIds.length === 0) return;
+    const next = current.selectedSecretFileIds.filter((id) => activeIds.includes(id));
+    if (next.length === current.selectedSecretFileIds.length) return;
+    this.sessionDrafts[key] = {
+      ...current,
+      selectedSecretFileIds: next,
+      draftEditSeq: current.draftEditSeq + 1,
+    };
+  }
+
   clearSessions(nodeId: string, removedIds: readonly string[]): void {
     if (removedIds.length === 0) return;
     this.sessionParams.clearSessions(nodeId, removedIds);
     let draftsChanged = false;
     const nextDrafts = { ...this.sessionDrafts };
     for (const sessionId of removedIds) {
+      this.secretFiles.clearSession(nodeId, sessionId);
       const key = sessionAddressKey(nodeId, sessionId);
       this.bumpSessionGeneration(key);
       if (key in nextDrafts) {
@@ -271,13 +312,15 @@ export class ComposerStore {
     const current = this.getDraft(nodeId, sessionId);
     if (hasIncompleteSessionUploads(current.uploads)) return null;
     const attachments = getAcceptedAttachments(current.uploads).map((att) => ({ ...att }));
-    if (!current.text.trim() && attachments.length === 0) return null;
+    const secretFileIds = [...current.selectedSecretFileIds];
+    if (!current.text.trim() && attachments.length === 0 && secretFileIds.length === 0) return null;
 
     return this.submitOrReplay(nodeId, sessionId, {
       mode,
       expectedTurnId: options?.expectedTurnId,
       text: current.text,
       attachments,
+      secretFileIds,
       fromDraft: true,
       draftEditSeq: current.draftEditSeq,
       stopEpoch: current.stopEpoch,
@@ -388,6 +431,7 @@ export class ComposerStore {
       readonly expectedTurnId?: string;
       readonly text: string;
       readonly attachments: readonly PendingSubmission["attachments"][number][];
+      readonly secretFileIds?: readonly string[];
       readonly fromDraft: boolean;
       readonly dialogRequestId?: string;
       readonly draftEditSeq?: number;
@@ -414,6 +458,7 @@ export class ComposerStore {
           params.text,
           params.attachments,
           expectedTurnId,
+          params.secretFileIds ?? [],
         )
       ) {
         return this.retryInput(nodeId, sessionId);
@@ -429,6 +474,7 @@ export class ComposerStore {
       expectedTurnId,
       text: params.text,
       attachments: params.attachments,
+      secretFileIds: params.secretFileIds,
       fromDraft: params.fromDraft,
       dialogRequestId: params.dialogRequestId,
       requestSeq: ++this.requestSeq,

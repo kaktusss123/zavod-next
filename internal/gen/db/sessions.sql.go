@@ -306,7 +306,7 @@ func (q *Queries) GetSessionResultProjection(ctx context.Context, sessionID stri
 }
 
 const getShellSession = `-- name: GetShellSession :one
-SELECT id, title, harness, status, queue_paused, archived_at, created_at, updated_at, has_uncertain, pending_dialogs_count, queued_count, archive_revision, has_live_dialog, has_dispatching, has_queued_message, has_non_runnable_queue, project_count, first_project_name, result_turn_id, result_status, result_text FROM shell_session_summaries
+SELECT id, title, harness, status, queue_paused, archived_at, created_at, updated_at, has_uncertain, pending_dialogs_count, queued_count, archive_revision, has_live_dialog, has_dispatching, has_queued_message, has_non_runnable_queue, project_count, first_project_name, result_turn_id, result_status, result_text, running_subagents FROM shell_session_summaries
 WHERE id = ?
 `
 
@@ -335,6 +335,7 @@ func (q *Queries) GetShellSession(ctx context.Context, id string) (ShellSessionS
 		&i.ResultTurnID,
 		&i.ResultStatus,
 		&i.ResultText,
+		&i.RunningSubagents,
 	)
 	return i, err
 }
@@ -585,7 +586,7 @@ func (q *Queries) ListSessionsNeedingResultProjectionSync(ctx context.Context) (
 }
 
 const listShellSessions = `-- name: ListShellSessions :many
-SELECT id, title, harness, status, queue_paused, archived_at, created_at, updated_at, has_uncertain, pending_dialogs_count, queued_count, archive_revision, has_live_dialog, has_dispatching, has_queued_message, has_non_runnable_queue, project_count, first_project_name, result_turn_id, result_status, result_text FROM shell_session_summaries
+SELECT id, title, harness, status, queue_paused, archived_at, created_at, updated_at, has_uncertain, pending_dialogs_count, queued_count, archive_revision, has_live_dialog, has_dispatching, has_queued_message, has_non_runnable_queue, project_count, first_project_name, result_turn_id, result_status, result_text, running_subagents FROM shell_session_summaries
 ORDER BY updated_at DESC, id ASC
 `
 
@@ -620,6 +621,7 @@ func (q *Queries) ListShellSessions(ctx context.Context) ([]ShellSessionSummary,
 			&i.ResultTurnID,
 			&i.ResultStatus,
 			&i.ResultText,
+			&i.RunningSubagents,
 		); err != nil {
 			return nil, err
 		}

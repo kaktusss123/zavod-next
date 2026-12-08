@@ -22,13 +22,29 @@ type pendingDialog struct {
 	params json.RawMessage
 }
 
+type toolCallKey struct {
+	threadID string
+	itemID   string
+}
+
+type turnUsageKey struct {
+	threadID string
+	turnID   string
+}
+
+type turnUsageRecord struct {
+	usage       *domain.TokenUsage
+	latestTotal *tokenUsageBreakdown
+}
+
 type toolCallSnapshot struct {
-	name     string
-	category domain.ToolCallCategory
-	cwd      string
-	summary  string
-	rawArgs  string
-	output   string
+	name      string
+	category  domain.ToolCallCategory
+	cwd       string
+	summary   string
+	rawArgs   string
+	output    string
+	startedAt *time.Time
 }
 
 type childTurnError struct {
@@ -68,16 +84,18 @@ type Session struct {
 	outcomeWG             sync.WaitGroup
 
 	// eventMu protects stream routing, dialogs, tool calls, usage, observed thread settings, and child turn errors.
-	eventMu         sync.Mutex
-	streamByThread  map[string]string
-	subagentStreams map[string]domain.Stream
-	threadObserved  map[string]*domain.ExecutionSettings
-	childTurnErrors map[string]childTurnError
-	pendingDialogs  map[string]pendingDialog
-	pendingByRPCID  map[string]string
-	dialogsClosed   bool
-	toolCalls       map[string]*toolCallSnapshot
-	turnUsage       map[string]*domain.TokenUsage
+	eventMu           sync.Mutex
+	streamByThread    map[string]string
+	subagentStreams   map[string]domain.Stream
+	threadObserved    map[string]*domain.ExecutionSettings
+	childTurnErrors   map[string]childTurnError
+	pendingDialogs    map[string]pendingDialog
+	pendingByRPCID    map[string]string
+	dialogsClosed     bool
+	toolCalls         map[toolCallKey]*toolCallSnapshot
+	turnUsage         map[turnUsageKey]turnUsageRecord
+	turnUsageBaseline map[turnUsageKey]tokenUsageBreakdown
+	threadTotalUsage  map[string]tokenUsageBreakdown
 
 	closeOnce sync.Once
 	closeCh   chan struct{}
@@ -96,8 +114,10 @@ func newSession(cfg Config, spec domain.LaunchSpec, sink domain.DriverEventSink)
 		childTurnErrors:       make(map[string]childTurnError),
 		pendingDialogs:        make(map[string]pendingDialog),
 		pendingByRPCID:        make(map[string]string),
-		toolCalls:             make(map[string]*toolCallSnapshot),
-		turnUsage:             make(map[string]*domain.TokenUsage),
+		toolCalls:             make(map[toolCallKey]*toolCallSnapshot),
+		turnUsage:             make(map[turnUsageKey]turnUsageRecord),
+		turnUsageBaseline:     make(map[turnUsageKey]tokenUsageBreakdown),
+		threadTotalUsage:      make(map[string]tokenUsageBreakdown),
 		closeCh:               make(chan struct{}),
 	}
 }

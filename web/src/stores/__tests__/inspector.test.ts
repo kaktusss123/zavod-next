@@ -1100,4 +1100,163 @@ describe("InspectorStore addressing, WS authority, bounded cache, and viewer lif
     inspector.destroy();
     expect(inspector.getWorkspaceScrollTop("node-A", "sess-B")).toBe(0);
   });
+
+  it("invalidates open file viewer, in-flight reads, and active diff on project detach, same-name rebind, and nodeEpoch change", async () => {
+    const lateFile = deferred<FileContent>();
+    const readSessionFile = vi
+      .fn<ZavodApi["readSessionFile"]>()
+      .mockResolvedValueOnce({
+        path: "/repo/a/src/app.ts",
+        content: "secret-repo-a-content",
+        sizeBytes: 21,
+        binary: false,
+        truncated: false,
+      })
+      .mockReturnValueOnce(lateFile.promise);
+
+    const api = createMockApi({
+      readSessionFile,
+      getLocalDiff: vi.fn<ZavodApi["getLocalDiff"]>().mockResolvedValue({
+        files: [makeDiffFile("src/app.ts", { projectName: "repo-a" })],
+        truncated: false,
+      }),
+    });
+    const session = new SessionStore(createFakeTransport(), api);
+    const inspector = new InspectorStore(session, api);
+    const onRootRevoked = vi.fn();
+
+    const projA: ProjectRef = {
+      name: "repo-a",
+      canonicalPath: "/repo/a",
+      kind: "repo",
+      bindingId: "bind-1",
+      addedAt: "2026-01-01T00:00:00Z",
+    };
+    const subId = openWithSnapshot(session, "node-A", "sess-A", [projA]);
+
+    const scope = makeScope(session);
+    await inspector.changes.refresh(scope);
+    expect(inspector.changes.getView(scope).data?.files).toHaveLength(1);
+
+    await inspector.openFile(
+      "node-A",
+      "sess-A",
+      "k1",
+      "/repo/a/src/app.ts",
+      null,
+      "src/app.ts",
+    );
+    inspector.setViewerInFileSearch("secret", 0);
+    expect(inspector.viewer.open).toBe(true);
+    expect(inspector.viewer.file?.content).toBe("secret-repo-a-content");
+
+    // Detach repo-a via WS -> open file, in-file search, and cached diff are cleared immediately.
+    session.handleFrame({
+      type: "session.events",
+      subId,
+      nodeId: "node-A",
+      sessionId: "sess-A",
+      nodeEpoch: "epoch-1",
+      events: [
+        {
+          seq: 2,
+          sessionId: "sess-A",
+          streamId: "stream-root",
+          createdAt: "2026-01-01T00:01:00Z",
+          payload: {
+            kind: "session",
+            action: "project_detached",
+            projectName: "repo-a",
+          },
+        },
+      ],
+    });
+    inspector.syncActiveSession(
+      session.activeNodeId,
+      session.activeSessionId,
+      session.openGeneration,
+      session.session !== null,
+      { nodeEpoch: "epoch-1", projects: session.projects, onRootRevoked },
+    );
+
+    expect(inspector.viewer.open).toBe(false);
+    expect(inspector.viewer.file).toBeNull();
+    expect(inspector.viewer.inFileQuery).toBe("");
+    expect(inspector.changes.getView(scope).data).toBeNull();
+    expect(onRootRevoked).toHaveBeenCalledTimes(1);
+
+    // Re-attach a DIFFERENT directory under the same project name "repo-a".
+    const projARebound: ProjectRef = {
+      name: "repo-a",
+      canonicalPath: "/repo/a-new",
+      kind: "repo",
+      bindingId: "bind-2",
+      addedAt: "2026-01-01T00:02:00Z",
+    };
+    session.projects = [projARebound];
+    const pendingRebound = inspector.openFile(
+      "node-A",
+      "sess-A",
+      "k2",
+      "/repo/a-new/src/app.ts",
+      null,
+      "src/app.ts",
+    );
+
+    // Change nodeEpoch while read is in flight -> late response must be dropped!
+    inspector.syncActiveSession(
+      session.activeNodeId,
+      session.activeSessionId,
+      session.openGeneration,
+      session.session !== null,
+      { nodeEpoch: "epoch-2", projects: session.projects, onRootRevoked },
+    );
+    expect(inspector.viewer.open).toBe(false);
+
+    lateFile.resolve({
+      path: "/repo/a-new/src/app.ts",
+      content: "late-response-must-be-dropped",
+      sizeBytes: 29,
+      binary: false,
+      truncated: false,
+    });
+    await pendingRebound;
+    expect(inspector.viewer.open).toBe(false);
+    expect(inspector.viewer.file).toBeNull();
+
+    inspector.destroy();
+  });
+
+  it("aggregates truncation flags across multi-page diffs so earlier page truncation is never overwritten", async () => {
+    const getLocalDiff = vi
+      .fn<ZavodApi["getLocalDiff"]>()
+      .mockResolvedValueOnce({
+        files: [makeDiffFile("src/p1.ts", { truncated: true })],
+        nextCursor: "50",
+        truncated: true,
+      })
+      .mockResolvedValueOnce({
+        files: [makeDiffFile("src/p2.ts", { truncated: false })],
+        truncated: false,
+      });
+
+    const api = createMockApi({ getLocalDiff });
+    const session = new SessionStore(createFakeTransport(), api);
+    const inspector = new InspectorStore(session, api);
+
+    openWithSnapshot(session, "node-A", "sess-A", [makeProject("repo-a", "/repo/a")]);
+    const scope = makeScope(session);
+
+    await inspector.changes.refresh(scope);
+    expect(inspector.changes.getView(scope).data?.truncated).toBe(true);
+
+    await inspector.changes.loadMore(scope);
+    const view = inspector.changes.getView(scope);
+    expect(view.data?.files.map((f) => f.path)).toEqual(["src/p1.ts", "src/p2.ts"]);
+    expect(view.data?.truncated).toBe(true);
+    expect(view.hasTruncatedPatches).toBe(true);
+    expect(view.incomplete).toBe(true);
+
+    inspector.destroy();
+  });
 });

@@ -1,6 +1,6 @@
 <script lang="ts">
   import { AlertCircle, X } from "lucide-svelte";
-  import { untrack } from "svelte";
+  import { tick, untrack } from "svelte";
   import type { Session, Stream, StreamEvent } from "../../gen/client.js";
   import type { DialogAckMode } from "../../lib/dialogAnswers.js";
   import {
@@ -11,6 +11,11 @@
     FeedReadingController,
     type VirtualListHandle,
   } from "../../lib/feedReadingController.js";
+  import {
+    clearSearchHighlights,
+    highlightLiteralMatchesInElement,
+    type SessionSearchMatch,
+  } from "../../lib/sessionSearch.js";
   import {
     isTurnActiveInFeed,
     projectStreamTurns,
@@ -56,7 +61,12 @@
     queueFeed?: FeedQueueView | null;
     nested?: boolean;
     reserveScrollbarGutter?: boolean;
+    defaultActionGroupExpanded?: boolean;
+    searchQuery?: string;
+    activeSearchMatch?: SessionSearchMatch | null;
+    searchJumpSeq?: number;
     onInspectSubagent?: (streamId: string) => void;
+    onOpenFileLink?: (href: string, triggerEl: HTMLElement | null) => void;
     onScrollbarWidthChange?: (width: number) => void;
   }
 
@@ -76,7 +86,12 @@
     queueFeed = null,
     nested = false,
     reserveScrollbarGutter = false,
+    defaultActionGroupExpanded = false,
+    searchQuery = "",
+    activeSearchMatch = null,
+    searchJumpSeq = 0,
     onInspectSubagent,
+    onOpenFileLink,
     onScrollbarWidthChange,
   }: Props = $props();
 
@@ -246,6 +261,80 @@
       ro.disconnect();
     };
   });
+
+  // Jump to active local search match (expanding hidden groups) and apply safe text-node highlights.
+  $effect(() => {
+    const query = searchQuery;
+    const activeMatch = activeSearchMatch;
+    const seq = searchJumpSeq;
+    const container = scrollEl;
+    const list = virtualList;
+    const addr = streamAddress;
+    void seq;
+    void turns;
+    if (nested || !container) return;
+
+    if (!query) {
+      clearSearchHighlights(container);
+      return;
+    }
+
+    if (activeMatch) {
+      untrack(() => {
+        // Expand collapsed action group or tool output when jumping to a hidden match.
+        if (readingState && addr) {
+          if (activeMatch.groupId) {
+            const currentlyExpanded = defaultActionGroupExpanded
+              ? !readingState.isGroupExpanded(addr, activeMatch.groupId)
+              : readingState.isGroupExpanded(addr, activeMatch.groupId);
+            if (!currentlyExpanded) {
+              readingState.toggleGroup(addr, activeMatch.groupId);
+            }
+          }
+          if (
+            activeMatch.toolId &&
+            activeMatch.area === "tool_output" &&
+            !readingState.isToolExpanded(addr, activeMatch.toolId, "more")
+          ) {
+            readingState.toggleTool(addr, activeMatch.toolId, "more");
+          }
+        }
+        controller.cancel();
+        list?.setPinnedToBottom(false);
+        list?.scrollToIndex(activeMatch.turnIndex, { align: "center" });
+      });
+    }
+
+    let cancelled = false;
+    void tick().then(() => {
+      if (cancelled || !container.isConnected) return;
+      clearSearchHighlights(container);
+      let activeMark: HTMLElement | null = null;
+      const segments = container.querySelectorAll<HTMLElement>("[data-segment-id]");
+      for (const segEl of segments) {
+        const segId = segEl.dataset.segmentId ?? "";
+        const turnEl = segEl.closest<HTMLElement>("[data-turn-id]");
+        const turnId = turnEl?.dataset.turnId ?? "";
+        const isActiveSeg = Boolean(
+          activeMatch &&
+            activeMatch.turnId === turnId &&
+            activeMatch.segmentId === segId,
+        );
+        const found = highlightLiteralMatchesInElement(
+          segEl,
+          query,
+          isActiveSeg ? activeMatch!.occurrenceInSegment : null,
+        );
+        if (found) activeMark = found;
+      }
+      activeMark?.scrollIntoView?.({ block: "center" });
+    });
+
+    return () => {
+      cancelled = true;
+      clearSearchHighlights(container);
+    };
+  });
 </script>
 
 {#if feedRows.length === 0}
@@ -265,7 +354,9 @@
         {dialogAnswerMode}
         {readingState}
         {streamAddress}
+        {defaultActionGroupExpanded}
         {onInspectSubagent}
+        {onOpenFileLink}
       />
     {/each}
   </div>
@@ -326,7 +417,9 @@
                 {dialogAnswerMode}
                 {readingState}
                 {streamAddress}
+                {defaultActionGroupExpanded}
                 {onInspectSubagent}
+                {onOpenFileLink}
               />
             </div>
           {:else if queueFeed}

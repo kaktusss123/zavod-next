@@ -152,6 +152,17 @@ func (h *Hub) DeleteSession(ctx context.Context, nodeID, sessionID string) error
 	return h.callRPC(ctx, nodeID, MethodDeleteSession, sessionIDReq{SessionID: sessionID}, nil)
 }
 
+func (h *Hub) ListSecretFiles(ctx context.Context, nodeID, sessionID string) ([]domain.SecretFile, error) {
+	var res []domain.SecretFile
+	if err := h.callRPC(ctx, nodeID, MethodListSecretFiles, sessionIDReq{SessionID: sessionID}, &res); err != nil {
+		return nil, err
+	}
+	if res == nil {
+		res = []domain.SecretFile{}
+	}
+	return res, nil
+}
+
 func (h *Hub) SubmitInput(ctx context.Context, nodeID string, cmd domain.SubmitInputCmd) (domain.SubmitInputResult, error) {
 	var res domain.SubmitInputResult
 	err := h.callRPC(ctx, nodeID, MethodSubmitInput, cmd, &res)

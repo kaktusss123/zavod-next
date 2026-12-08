@@ -48,7 +48,7 @@ func (q *Queries) DeleteQueuedMessageByID(ctx context.Context, arg DeleteQueuedM
 
 const getFirstQueuedForDispatch = `-- name: GetFirstQueuedForDispatch :one
 SELECT id, session_id, position, intake_command_id, version,
-       text, attachments_json, state, created_at, updated_at
+       text, attachments_json, state, created_at, updated_at, secret_files_json
 FROM queued_messages
 WHERE session_id = ? AND state = 'queued'
 ORDER BY position ASC, created_at ASC
@@ -69,6 +69,7 @@ func (q *Queries) GetFirstQueuedForDispatch(ctx context.Context, sessionID strin
 		&i.State,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.SecretFilesJson,
 	)
 	return i, err
 }
@@ -88,7 +89,7 @@ func (q *Queries) GetNextQueuePosition(ctx context.Context, sessionID string) (i
 
 const getQueuedMessage = `-- name: GetQueuedMessage :one
 SELECT id, session_id, position, intake_command_id, version,
-       text, attachments_json, state, created_at, updated_at
+       text, attachments_json, state, created_at, updated_at, secret_files_json
 FROM queued_messages
 WHERE id = ? AND session_id = ?
 `
@@ -112,6 +113,7 @@ func (q *Queries) GetQueuedMessage(ctx context.Context, arg GetQueuedMessagePara
 		&i.State,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.SecretFilesJson,
 	)
 	return i, err
 }
@@ -119,10 +121,10 @@ func (q *Queries) GetQueuedMessage(ctx context.Context, arg GetQueuedMessagePara
 const insertQueuedMessage = `-- name: InsertQueuedMessage :exec
 INSERT INTO queued_messages (
     id, session_id, position, intake_command_id, version,
-    text, attachments_json, state, created_at, updated_at
+    text, attachments_json, secret_files_json, state, created_at, updated_at
 ) VALUES (
     ?, ?, ?, ?, ?,
-    ?, ?, ?, ?, ?
+    ?, ?, ?, ?, ?, ?
 )
 `
 
@@ -134,6 +136,7 @@ type InsertQueuedMessageParams struct {
 	Version         int64
 	Text            string
 	AttachmentsJson string
+	SecretFilesJson string
 	State           string
 	CreatedAt       string
 	UpdatedAt       string
@@ -148,6 +151,7 @@ func (q *Queries) InsertQueuedMessage(ctx context.Context, arg InsertQueuedMessa
 		arg.Version,
 		arg.Text,
 		arg.AttachmentsJson,
+		arg.SecretFilesJson,
 		arg.State,
 		arg.CreatedAt,
 		arg.UpdatedAt,
@@ -157,7 +161,7 @@ func (q *Queries) InsertQueuedMessage(ctx context.Context, arg InsertQueuedMessa
 
 const listQueuedMessagesBySession = `-- name: ListQueuedMessagesBySession :many
 SELECT id, session_id, position, intake_command_id, version,
-       text, attachments_json, state, created_at, updated_at
+       text, attachments_json, state, created_at, updated_at, secret_files_json
 FROM queued_messages
 WHERE session_id = ?
 ORDER BY position ASC, created_at ASC
@@ -183,6 +187,7 @@ func (q *Queries) ListQueuedMessagesBySession(ctx context.Context, sessionID str
 			&i.State,
 			&i.CreatedAt,
 			&i.UpdatedAt,
+			&i.SecretFilesJson,
 		); err != nil {
 			return nil, err
 		}

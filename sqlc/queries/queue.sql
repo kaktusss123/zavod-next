@@ -6,21 +6,21 @@ WHERE session_id = ?;
 -- name: InsertQueuedMessage :exec
 INSERT INTO queued_messages (
     id, session_id, position, intake_command_id, version,
-    text, attachments_json, state, created_at, updated_at
+    text, attachments_json, secret_files_json, state, created_at, updated_at
 ) VALUES (
     ?, ?, ?, ?, ?,
-    ?, ?, ?, ?, ?
+    ?, ?, ?, ?, ?, ?
 );
 
 -- name: GetQueuedMessage :one
 SELECT id, session_id, position, intake_command_id, version,
-       text, attachments_json, state, created_at, updated_at
+       text, attachments_json, state, created_at, updated_at, secret_files_json
 FROM queued_messages
 WHERE id = ? AND session_id = ?;
 
 -- name: ListQueuedMessagesBySession :many
 SELECT id, session_id, position, intake_command_id, version,
-       text, attachments_json, state, created_at, updated_at
+       text, attachments_json, state, created_at, updated_at, secret_files_json
 FROM queued_messages
 WHERE session_id = ?
 ORDER BY position ASC, created_at ASC;
@@ -46,7 +46,7 @@ WHERE session_id = ? AND state = 'paused';
 
 -- name: GetFirstQueuedForDispatch :one
 SELECT id, session_id, position, intake_command_id, version,
-       text, attachments_json, state, created_at, updated_at
+       text, attachments_json, state, created_at, updated_at, secret_files_json
 FROM queued_messages
 WHERE session_id = ? AND state = 'queued'
 ORDER BY position ASC, created_at ASC

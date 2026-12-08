@@ -254,22 +254,23 @@ type Session struct {
 }
 
 type SessionSummary struct {
-	ID                  string
-	NodeID              string
-	Title               string
-	Harness             string
-	Status              SessionStatus
-	QueuePaused         bool
-	HasUncertain        bool
-	PendingDialogsCount int
-	QueuedCount         int
-	ArchivedAt          *time.Time
-	Archive             *ArchivePolicy        `json:",omitempty"`
-	ProjectCount        *int                  `json:",omitempty"`
-	FirstProjectName    *string               `json:",omitempty"`
-	Result              *SessionResultPreview `json:",omitempty"`
-	CreatedAt           time.Time
-	UpdatedAt           time.Time
+	ID                   string
+	NodeID               string
+	Title                string
+	Harness              string
+	Status               SessionStatus
+	QueuePaused          bool
+	HasUncertain         bool
+	PendingDialogsCount  int
+	QueuedCount          int
+	ArchivedAt           *time.Time
+	Archive              *ArchivePolicy        `json:",omitempty"`
+	ProjectCount         *int                  `json:",omitempty"`
+	FirstProjectName     *string               `json:",omitempty"`
+	Result               *SessionResultPreview `json:",omitempty"`
+	RunningSubagentCount *int                  `json:",omitempty"`
+	CreatedAt            time.Time
+	UpdatedAt            time.Time
 }
 
 type LaunchReservation struct {
@@ -353,6 +354,7 @@ type QueuedMessage struct {
 	Version         int64
 	Text            string
 	Attachments     []AttachmentRef
+	SecretFiles     []SecretFileRef
 	State           QueuedMessageState
 	CreatedAt       time.Time
 	UpdatedAt       time.Time

@@ -41,6 +41,7 @@ export interface PendingSubmission {
   readonly expectedTurnId?: string;
   readonly text: string;
   readonly attachments: readonly AttachmentRef[];
+  readonly secretFileIds?: readonly string[];
   readonly fromDraft: boolean;
   readonly dialogRequestId?: string;
   readonly requestSeq: number;
@@ -68,6 +69,7 @@ export function freezePendingSubmission(params: {
   readonly expectedTurnId?: string;
   readonly text: string;
   readonly attachments: readonly AttachmentRef[];
+  readonly secretFileIds?: readonly string[];
   readonly fromDraft: boolean;
   readonly dialogRequestId?: string;
   readonly requestSeq: number;
@@ -77,6 +79,10 @@ export function freezePendingSubmission(params: {
   const frozenAttachments = Object.freeze(
     params.attachments.map((att) => Object.freeze({ ...att })),
   );
+  const frozenSecretFileIds =
+    params.secretFileIds && params.secretFileIds.length > 0
+      ? Object.freeze([...params.secretFileIds])
+      : undefined;
   return Object.freeze({
     commandId: params.commandId,
     nodeId: params.nodeId,
@@ -85,6 +91,7 @@ export function freezePendingSubmission(params: {
     ...(params.expectedTurnId ? { expectedTurnId: params.expectedTurnId } : {}),
     text: params.text,
     attachments: frozenAttachments,
+    ...(frozenSecretFileIds ? { secretFileIds: frozenSecretFileIds } : {}),
     fromDraft: params.fromDraft,
     ...(params.dialogRequestId ? { dialogRequestId: params.dialogRequestId } : {}),
     requestSeq: params.requestSeq,
@@ -99,11 +106,15 @@ export function matchesSubmissionContent(
   pending: PendingSubmission,
   text: string,
   attachments: readonly AttachmentRef[],
+  secretFileIds: readonly string[] = [],
 ): boolean {
+  const pendingSecrets = pending.secretFileIds ?? [];
   return (
     pending.text === text &&
     pending.attachments.length === attachments.length &&
-    pending.attachments.every((att, idx) => att.id === attachments[idx]?.id)
+    pending.attachments.every((att, idx) => att.id === attachments[idx]?.id) &&
+    pendingSecrets.length === secretFileIds.length &&
+    pendingSecrets.every((id, idx) => id === secretFileIds[idx])
   );
 }
 
@@ -116,6 +127,7 @@ export function shouldClearDraftAfterConfirm(
   submission: PendingSubmission,
   latest: {
     readonly text: string;
+    readonly selectedSecretFileIds?: readonly string[];
     readonly draftEditSeq: number;
     readonly stopEpoch: number;
   },
@@ -135,7 +147,12 @@ export function shouldClearDraftAfterConfirm(
   ) {
     return false;
   }
-  return matchesSubmissionContent(submission, latest.text, acceptedAttachments);
+  return matchesSubmissionContent(
+    submission,
+    latest.text,
+    acceptedAttachments,
+    latest.selectedSecretFileIds ?? [],
+  );
 }
 
 export function matchesPendingSubmission(
@@ -144,11 +161,12 @@ export function matchesPendingSubmission(
   text: string,
   attachments: readonly AttachmentRef[],
   expectedTurnId?: string,
+  secretFileIds: readonly string[] = [],
 ): boolean {
   return (
     pending.mode === mode &&
     (pending.expectedTurnId ?? undefined) === expectedTurnId &&
-    matchesSubmissionContent(pending, text, attachments)
+    matchesSubmissionContent(pending, text, attachments, secretFileIds)
   );
 }
 
@@ -164,6 +182,10 @@ export async function dispatchSessionSubmission(
   const attachments =
     submission.attachments.length > 0
       ? submission.attachments.map((att) => ({ ...att }))
+      : undefined;
+  const secretFileIds =
+    submission.secretFileIds && submission.secretFileIds.length > 0
+      ? [...submission.secretFileIds]
       : undefined;
 
   if (submission.mode === "steer") {
@@ -182,6 +204,7 @@ export async function dispatchSessionSubmission(
         expectedTurnId: submission.expectedTurnId,
         text: submission.text,
         ...(attachments ? { attachments } : {}),
+        ...(secretFileIds ? { secretFileIds } : {}),
       },
     );
   }
@@ -194,6 +217,7 @@ export async function dispatchSessionSubmission(
       mode: submission.mode,
       text: submission.text,
       ...(attachments ? { attachments } : {}),
+      ...(secretFileIds ? { secretFileIds } : {}),
     },
   );
 }
@@ -300,6 +324,13 @@ export function normalizeSubmissionError(err: unknown): NormalizedSubmitError {
       };
     }
     if (err.isNotFound) {
+      if (err.message.includes("secret_file_unavailable") || err.message.includes("secret file")) {
+        return {
+          message: "Выбранный секретный файл удалён или истёк. Обновите выбор перед отправкой.",
+          code: err.code,
+          isUncertain: false,
+        };
+      }
       return {
         message: "Сессия не найдена.",
         code: err.code,

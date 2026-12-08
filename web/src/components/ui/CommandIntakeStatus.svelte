@@ -1,12 +1,20 @@
 <script lang="ts">
+  import { tick } from "svelte";
   import { ApiError } from "../../lib/api.js";
   import type { CommandIntake, IntakeAddress, IntakeNotice } from "../../lib/commandIntake.svelte.js";
+  import {
+    isDisabledControl,
+    isFocusableElement,
+    isUsableFocusTarget,
+    restoreFocusWithoutTooltip,
+  } from "../../lib/focus.js";
   import Button from "./Button.svelte";
 
   let {
     intake,
     onOpenSession,
     revokeInvite,
+    onFocusFallback,
     isPhone = false,
   }: {
     intake: CommandIntake;
@@ -15,11 +23,14 @@
       inviteId: string,
       owner?: IntakeAddress,
     ) => Promise<void>;
+    onFocusFallback?: () => HTMLElement | null;
     isPhone?: boolean;
   } = $props();
 
   let expanded = $state(false);
   let revokeError = $state<string | null>(null);
+  let sectionEl = $state<HTMLElement | null>(null);
+  let toggleButtonEl = $state<HTMLButtonElement | null>(null);
   const panelId = "command-intake-panel";
 
   const actionButtonClass = $derived(
@@ -81,12 +92,63 @@
     }
   }
 
-  async function revokeRecoveredInvite(notice: IntakeNotice): Promise<void> {
+  function findLogicalFallback(originContainer: HTMLElement | null): HTMLElement | null {
+    const provided = onFocusFallback?.() ?? null;
+    if (isFocusableElement(provided)) return provided;
+    const scope = originContainer?.closest("main") ?? document.querySelector("main") ?? document.body;
+    if (!scope) return null;
+    const candidates = scope.querySelectorAll<HTMLElement>(
+      'textarea:not([disabled]), button:not([disabled]), a[href], input:not([disabled]), [tabindex]:not([tabindex="-1"])',
+    );
+    for (const candidate of candidates) {
+      if (originContainer?.contains(candidate)) continue;
+      if (isFocusableElement(candidate) && !isDisabledControl(candidate)) {
+        return candidate;
+      }
+    }
+    return null;
+  }
+
+  async function dismissNoticeWithFocusRecovery(
+    address: IntakeAddress,
+    dismissedIndex: number,
+  ): Promise<void> {
+    const container = sectionEl;
+    const active = document.activeElement;
+    const hadFocusInside = Boolean(
+      container && active && (active === container || container.contains(active)),
+    );
+    intake.dismiss(address);
+    if (!hadFocusInside) return;
+    await tick();
+    if (isUsableFocusTarget(document.activeElement)) return;
+    if (sectionEl?.isConnected) {
+      const remainingEntries = sectionEl.querySelectorAll<HTMLLIElement>("li.entry");
+      if (remainingEntries.length > 0) {
+        const nextIdx = Math.min(dismissedIndex, remainingEntries.length - 1);
+        const nextBtn = remainingEntries[nextIdx]?.querySelector<HTMLElement>("button:not([disabled])");
+        if (isFocusableElement(nextBtn)) {
+          restoreFocusWithoutTooltip(nextBtn);
+          return;
+        }
+      }
+      if (isFocusableElement(toggleButtonEl)) {
+        restoreFocusWithoutTooltip(toggleButtonEl);
+        return;
+      }
+    }
+    restoreFocusWithoutTooltip(findLogicalFallback(container));
+  }
+
+  async function revokeRecoveredInvite(
+    notice: IntakeNotice,
+    noticeIndex: number,
+  ): Promise<void> {
     if (!notice.lostInviteId || !revokeInvite) return;
     revokeError = null;
     try {
       await revokeInvite(notice.lostInviteId, notice.address);
-      intake.dismiss(notice.address);
+      await dismissNoticeWithFocusRecovery(notice.address, noticeIndex);
     } catch (err) {
       revokeError =
         err instanceof ApiError && err.isConflict && notice.staleEpoch
@@ -98,11 +160,23 @@
   const hasContent = $derived(
     intake.storageWarning || intake.notices.length > 0,
   );
+
+  $effect(() => {
+    if (!hasContent && expanded) {
+      expanded = false;
+    }
+  });
 </script>
 
 {#if hasContent}
-  <section class="intake-status" data-testid="command-intake-status" aria-label="Сверка команд">
+  <section
+    bind:this={sectionEl}
+    class="intake-status"
+    data-testid="command-intake-status"
+    aria-label="Сверка команд"
+  >
     <button
+      bind:this={toggleButtonEl}
       type="button"
       class={toggleButtonClass}
       aria-expanded={expanded}
@@ -126,7 +200,7 @@
       <div id={panelId} class="intake-panel">
         {#if intake.notices.length > 0}
           <ul class="entry-list">
-            {#each intake.notices as notice (JSON.stringify(notice.address))}
+            {#each intake.notices as notice, noticeIndex (JSON.stringify(notice.address))}
               {@const kind = operationLabel(notice)}
               <li class="entry">
                 <div class="entry-title">{kind} · {notice.targetLabel}</div>
@@ -174,7 +248,7 @@
                       size="sm"
                       variant="secondary"
                       class={actionButtonClass}
-                      onclick={() => void revokeRecoveredInvite(notice)}
+                      onclick={() => void revokeRecoveredInvite(notice, noticeIndex)}
                     >
                       Отозвать недоставленное приглашение
                     </Button>
@@ -183,7 +257,7 @@
                     size="sm"
                     variant="secondary"
                     class={actionButtonClass}
-                    onclick={() => intake.dismiss(notice.address)}
+                    onclick={() => void dismissNoticeWithFocusRecovery(notice.address, noticeIndex)}
                   >
                     {notice.isFinalClose ? "Закрыть" : "Скрыть в этой вкладке"}
                   </Button>

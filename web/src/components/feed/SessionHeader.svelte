@@ -33,6 +33,7 @@
     node?: NodeInfo;
     writeEnabled: boolean;
     isPhone?: boolean;
+    onOpenLocalSearch?: () => void;
   }
 
   let {
@@ -45,6 +46,7 @@
     node,
     writeEnabled,
     isPhone = false,
+    onOpenLocalSearch,
   }: Props = $props();
 
   let menuOpen = $state(false);
@@ -310,6 +312,22 @@
 
             <!-- Session actions -->
             <div class="space-y-1">
+              {#if onOpenLocalSearch}
+                <button
+                  type="button"
+                  data-testid="session-header-search-btn"
+                  onclick={() => {
+                    menuOpen = false;
+                    onOpenLocalSearch();
+                  }}
+                  class="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs text-text-primary transition-colors hover:bg-bg-hover cursor-pointer {isPhone
+                    ? 'min-h-[44px]'
+                    : ''}"
+                >
+                  <Icon name="search" size={14} class="text-text-secondary" />
+                  <span>Поиск в разговоре</span>
+                </button>
+              {/if}
               {#if writeEnabled}
                 <button
                   type="button"

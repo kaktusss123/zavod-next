@@ -1,8 +1,9 @@
-import type { WorkspaceDiff } from "../gen/client.js";
+import type { ProjectRef, WorkspaceDiff } from "../gen/client.js";
 import {
   appendUniqueDiffFiles,
   createDiffKeySet,
   diffFileKey,
+  projectRootKey,
 } from "../lib/diffFiles.js";
 import type { SessionStore } from "./session.svelte.js";
 
@@ -12,6 +13,8 @@ export interface PatchScrollPosition {
   scrollTop: number;
   scrollLeft: number;
 }
+
+export type ChangesViewMode = "list" | "tree";
 
 export interface ChangesSessionState {
   readonly projectFilter: string;
@@ -26,6 +29,7 @@ export interface ChangesScope {
   readonly nodeId: string;
   readonly sessionId: string;
   readonly openGeneration: number;
+  readonly nodeEpoch?: string | null;
   readonly scopeKey: string;
   readonly project: string;
   readonly revision: number;
@@ -43,6 +47,8 @@ export interface ChangesDiffView {
   readonly stale: boolean;
   readonly staleReason: DiffStaleReason | null;
   readonly notice: string | null;
+  readonly hasTruncatedPatches: boolean;
+  readonly incomplete: boolean;
 }
 
 interface InFlightRequest {
@@ -55,6 +61,7 @@ interface ActiveDiffEntry {
   readonly nodeId: string;
   readonly sessionId: string;
   readonly openGeneration: number;
+  readonly nodeEpoch: string | null;
   readonly scopeKey: string;
   readonly data: WorkspaceDiff | null;
   readonly dataRevision: number | null;
@@ -91,6 +98,8 @@ const EMPTY_DIFF_VIEW: ChangesDiffView = Object.freeze({
   stale: false,
   staleReason: null,
   notice: null,
+  hasTruncatedPatches: false,
+  incomplete: false,
 });
 
 const DIFF_PAGE_LIMIT = 50;
@@ -122,16 +131,19 @@ export function omitSessionEntries<T>(
 
 /**
  * Owns Changes tab view state (filter, expanded paths with patch scroll offsets,
- * list scroll position) and the single active-scope diff payload/request lifecycle
- * across panel remounts.
+ * list scroll position, path filter, tree/list mode) and the single active-scope
+ * diff payload/request lifecycle across panel remounts.
  *
- * Heavy diff payloads are kept only for the active (nodeId, sessionId,
+ * Heavy diff payloads are kept only for the active (nodeId, nodeEpoch, sessionId,
  * openGeneration, scopeKey). Multi-page refreshes reload pages 1..N from fresh
- * cursors and publish atomically; duplicate keys caused by numeric cursor shift
- * are never published.
+ * cursors, preserve truncation/incompleteness flags from every earlier page, and
+ * publish atomically; duplicate keys caused by numeric cursor shift are never
+ * published.
  */
 export class ChangesDiffStore {
   private bySession = $state<Record<string, ChangesSessionState>>({});
+  private pathFilterBySession = $state<Record<string, string>>({});
+  private viewModeBySession = $state<Record<string, ChangesViewMode>>({});
   private activeDiff = $state.raw<ActiveDiffEntry | null>(null);
   private requestSeq = 0;
   private refreshTimer: ReturnType<typeof setTimeout> | null = null;
@@ -148,6 +160,48 @@ export class ChangesDiffStore {
     return this.bySession[makeSessionKey(nodeId, sessionId)] ?? DEFAULT_CHANGES_STATE;
   }
 
+  getPathFilter(nodeId: string | null, sessionId: string | null): string {
+    if (!nodeId || !sessionId) return "";
+    return this.pathFilterBySession[makeSessionKey(nodeId, sessionId)] ?? "";
+  }
+
+  setPathFilter(nodeId: string, sessionId: string, query: string): void {
+    const key = makeSessionKey(nodeId, sessionId);
+    if ((this.pathFilterBySession[key] ?? "") === query) return;
+    if (!query) {
+      const next = { ...this.pathFilterBySession };
+      delete next[key];
+      this.pathFilterBySession = next;
+      return;
+    }
+    this.pathFilterBySession = { ...this.pathFilterBySession, [key]: query };
+  }
+
+  getViewMode(nodeId: string | null, sessionId: string | null): ChangesViewMode {
+    if (!nodeId || !sessionId) return "list";
+    return this.viewModeBySession[makeSessionKey(nodeId, sessionId)] ?? "list";
+  }
+
+  setViewMode(nodeId: string, sessionId: string, mode: ChangesViewMode): void {
+    const key = makeSessionKey(nodeId, sessionId);
+    if ((this.viewModeBySession[key] ?? "list") === mode) return;
+    this.viewModeBySession = { ...this.viewModeBySession, [key]: mode };
+  }
+
+  getActiveDiffFiles(nodeId: string | null, sessionId: string | null): readonly WorkspaceDiff["files"][number][] {
+    if (
+      !nodeId ||
+      !sessionId ||
+      !this.activeDiff ||
+      this.activeDiff.nodeId !== nodeId ||
+      this.activeDiff.sessionId !== sessionId ||
+      !this.activeDiff.data
+    ) {
+      return [];
+    }
+    return this.activeDiff.data.files;
+  }
+
   private isActiveProjectsReady(nodeId: string, sessionId: string): boolean {
     return (
       !this.destroyed &&
@@ -157,6 +211,10 @@ export class ChangesDiffStore {
       this.session.session.id === sessionId &&
       !this.session.loading
     );
+  }
+
+  private currentNodeEpoch(nodeId: string, sessionId: string): string | null {
+    return this.session.getCursor(nodeId, sessionId)?.nodeEpoch ?? null;
   }
 
   private isProjectAvailable(
@@ -244,6 +302,28 @@ export class ChangesDiffStore {
     };
   }
 
+  expandAllPaths(nodeId: string, sessionId: string, fileKeys: readonly string[]): void {
+    const key = makeSessionKey(nodeId, sessionId);
+    const current = this.bySession[key] ?? DEFAULT_CHANGES_STATE;
+    const nextExpanded: Record<string, PatchScrollPosition> = { ...current.expandedPaths };
+    let changed = false;
+    for (const fileKey of fileKeys) {
+      if (!Object.prototype.hasOwnProperty.call(nextExpanded, fileKey)) {
+        nextExpanded[fileKey] = { scrollTop: 0, scrollLeft: 0 };
+        changed = true;
+      }
+    }
+    if (!changed) return;
+    this.bySession[key] = { ...current, expandedPaths: nextExpanded };
+  }
+
+  collapseAllPaths(nodeId: string, sessionId: string): void {
+    const key = makeSessionKey(nodeId, sessionId);
+    const current = this.bySession[key];
+    if (!current || Object.keys(current.expandedPaths).length === 0) return;
+    this.bySession[key] = { ...current, expandedPaths: {} };
+  }
+
   getPatchScroll(
     nodeId: string | null,
     sessionId: string | null,
@@ -293,6 +373,14 @@ export class ChangesDiffStore {
     this.activeDiff = null;
   }
 
+  private isEpochMatch(scope: ChangesScope): boolean {
+    const liveEpoch = this.currentNodeEpoch(scope.nodeId, scope.sessionId);
+    if (scope.nodeEpoch && liveEpoch && scope.nodeEpoch !== liveEpoch) {
+      return false;
+    }
+    return true;
+  }
+
   private isCurrentAddress(scope: ChangesScope): boolean {
     return (
       !this.destroyed &&
@@ -300,7 +388,8 @@ export class ChangesDiffStore {
       Boolean(scope.sessionId) &&
       this.session.activeNodeId === scope.nodeId &&
       this.session.activeSessionId === scope.sessionId &&
-      this.session.openGeneration === scope.openGeneration
+      this.session.openGeneration === scope.openGeneration &&
+      this.isEpochMatch(scope)
     );
   }
 
@@ -319,12 +408,18 @@ export class ChangesDiffStore {
     entry: ActiveDiffEntry | null,
     scope: ChangesScope,
   ): entry is ActiveDiffEntry {
+    if (entry === null) return false;
+    const scopeEpoch = scope.nodeEpoch ?? this.currentNodeEpoch(scope.nodeId, scope.sessionId);
+    const epochMatches =
+      entry.nodeEpoch === null ||
+      scopeEpoch === null ||
+      entry.nodeEpoch === scopeEpoch;
     return (
-      entry !== null &&
       entry.nodeId === scope.nodeId &&
       entry.sessionId === scope.sessionId &&
       entry.openGeneration === scope.openGeneration &&
-      entry.scopeKey === scope.scopeKey
+      entry.scopeKey === scope.scopeKey &&
+      epochMatches
     );
   }
 
@@ -366,6 +461,13 @@ export class ChangesDiffStore {
       }
     }
 
+    const hasTruncatedPatches = Boolean(
+      entry.data?.files.some((file) => file.truncated),
+    );
+    const incomplete = Boolean(
+      entry.data?.truncated || entry.data?.nextCursor || hasTruncatedPatches,
+    );
+
     return {
       data: entry.data,
       dataRevision: entry.dataRevision,
@@ -378,6 +480,8 @@ export class ChangesDiffStore {
       stale,
       staleReason,
       notice: entry.notice,
+      hasTruncatedPatches,
+      incomplete,
     };
   }
 
@@ -468,11 +572,14 @@ export class ChangesDiffStore {
     append: boolean,
   ): Promise<void> {
     const requestId = ++this.requestSeq;
+    const resolvedEpoch =
+      scope.nodeEpoch ?? this.currentNodeEpoch(scope.nodeId, scope.sessionId);
 
     this.activeDiff = {
       nodeId: scope.nodeId,
       sessionId: scope.sessionId,
       openGeneration: scope.openGeneration,
+      nodeEpoch: resolvedEpoch,
       scopeKey: scope.scopeKey,
       data: existing?.data ?? null,
       dataRevision: existing?.dataRevision ?? null,
@@ -486,8 +593,11 @@ export class ChangesDiffStore {
     };
 
     try {
+      const resolveRootKey = (file: WorkspaceDiff["files"][number]): string =>
+        projectRootKey(this.session.projects.find((p) => p.name === file.projectName));
       const files = append && existing?.data ? [...existing.data.files] : [];
-      const seen = createDiffKeySet(files);
+      const seen = createDiffKeySet(files, resolveRootKey);
+      let anyTruncated = append && existing?.data ? existing.data.truncated : false;
       let cursor = append ? existing?.data?.nextCursor : undefined;
       const maxPages = append ? 1 : Math.max(1, existing?.pages ?? 1);
       const basePages = append ? (existing?.pages ?? 0) : 0;
@@ -502,11 +612,12 @@ export class ChangesDiffStore {
         });
         if (!res || !this.isCurrentRequest(requestId, scope)) return;
 
-        if (!appendUniqueDiffFiles(files, seen, res.files)) {
+        if (!appendUniqueDiffFiles(files, seen, res.files, resolveRootKey)) {
           this.failActiveDiff(append, CURSOR_SHIFT_ERROR, true);
           return;
         }
 
+        anyTruncated = anyTruncated || res.truncated;
         lastRes = res;
         loadedPages = basePages + page;
         cursor = res.nextCursor;
@@ -518,7 +629,7 @@ export class ChangesDiffStore {
       const needsReconcile = append && current.reconcileAfterInFlight;
       this.activeDiff = {
         ...current,
-        data: { ...lastRes, files },
+        data: { ...lastRes, files, truncated: anyTruncated },
         dataRevision: scope.revision,
         pages: loadedPages,
         error: null,
@@ -550,6 +661,22 @@ export class ChangesDiffStore {
     if (nextBySession) {
       this.bySession = nextBySession;
     }
+    const nextPathFilters = omitSessionEntries(
+      this.pathFilterBySession,
+      nodeId,
+      sessionIds,
+    );
+    if (nextPathFilters) {
+      this.pathFilterBySession = nextPathFilters;
+    }
+    const nextViewModes = omitSessionEntries(
+      this.viewModeBySession,
+      nodeId,
+      sessionIds,
+    );
+    if (nextViewModes) {
+      this.viewModeBySession = nextViewModes;
+    }
     if (
       this.activeDiff &&
       this.activeDiff.nodeId === nodeId &&
@@ -564,15 +691,41 @@ export class ChangesDiffStore {
     sessionId: string | null,
     openGeneration: number,
     hasSession: boolean,
+    nodeEpoch?: string | null,
+    projects?: readonly ProjectRef[],
   ): void {
-    if (
-      this.activeDiff &&
-      (!hasSession ||
+    if (this.activeDiff) {
+      const epochChanged = Boolean(
+        this.activeDiff.nodeEpoch &&
+          nodeEpoch &&
+          this.activeDiff.nodeEpoch !== nodeEpoch,
+      );
+      const addressChanged =
+        !hasSession ||
         this.activeDiff.nodeId !== nodeId ||
         this.activeDiff.sessionId !== sessionId ||
-        this.activeDiff.openGeneration !== openGeneration)
-    ) {
-      this.resetActiveDiff();
+        this.activeDiff.openGeneration !== openGeneration;
+
+      // Drop stale diff immediately if any project represented in the cached diff was detached.
+      let detachedProjectInDiff = false;
+      if (
+        !addressChanged &&
+        !epochChanged &&
+        projects &&
+        this.activeDiff.data &&
+        this.activeDiff.data.files.length > 0 &&
+        nodeId &&
+        sessionId &&
+        this.isActiveProjectsReady(nodeId, sessionId)
+      ) {
+        detachedProjectInDiff = this.activeDiff.data.files.some(
+          (f) => f.projectName && !projects.some((p) => p.name === f.projectName),
+        );
+      }
+
+      if (addressChanged || epochChanged || detachedProjectInDiff) {
+        this.resetActiveDiff();
+      }
     }
     if (hasSession) {
       this.reconcileProjectFilter(nodeId, sessionId);

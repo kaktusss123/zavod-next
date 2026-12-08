@@ -18,24 +18,27 @@ type IntakeAddress struct {
 type IntakeOperation string
 
 const (
-	IntakeCreate        IntakeOperation = "create_session"
-	IntakePatch         IntakeOperation = "patch_session"
-	IntakeDelete        IntakeOperation = "delete_session"
-	IntakeInput         IntakeOperation = "submit_input"
-	IntakeSteer         IntakeOperation = "steer_session"
-	IntakeEditQueue     IntakeOperation = "edit_queued_message"
-	IntakeDeleteQueue   IntakeOperation = "delete_queued_message"
-	IntakeResumeQueue   IntakeOperation = "resume_queue"
-	IntakeStop          IntakeOperation = "stop_session"
-	IntakeRestart       IntakeOperation = "restart_session"
-	IntakeRespond       IntakeOperation = "respond_dialog"
-	IntakeAttachProject IntakeOperation = "attach_project"
-	IntakeDetachProject IntakeOperation = "detach_project"
-	IntakeUpload        IntakeOperation = "upload_attachment"
-	IntakeInvite        IntakeOperation = "create_peer_invite"
-	IntakeRevokeInvite  IntakeOperation = "revoke_peer_invite"
-	IntakeConnect       IntakeOperation = "connect_peer"
-	IntakeDisconnect    IntakeOperation = "disconnect_peer"
+	IntakeCreate           IntakeOperation = "create_session"
+	IntakePatch            IntakeOperation = "patch_session"
+	IntakeDelete           IntakeOperation = "delete_session"
+	IntakeInput            IntakeOperation = "submit_input"
+	IntakeSteer            IntakeOperation = "steer_session"
+	IntakeEditQueue        IntakeOperation = "edit_queued_message"
+	IntakeDeleteQueue      IntakeOperation = "delete_queued_message"
+	IntakeResumeQueue      IntakeOperation = "resume_queue"
+	IntakeStop             IntakeOperation = "stop_session"
+	IntakeRestart          IntakeOperation = "restart_session"
+	IntakeRespond          IntakeOperation = "respond_dialog"
+	IntakeAttachProject    IntakeOperation = "attach_project"
+	IntakeDetachProject    IntakeOperation = "detach_project"
+	IntakeUpload           IntakeOperation = "upload_attachment"
+	IntakeInvite           IntakeOperation = "create_peer_invite"
+	IntakeRevokeInvite     IntakeOperation = "revoke_peer_invite"
+	IntakeConnect          IntakeOperation = "connect_peer"
+	IntakeDisconnect       IntakeOperation = "disconnect_peer"
+	IntakeCreateSecretFile IntakeOperation = "create_secret_file"
+	IntakeUpdateSecretFile IntakeOperation = "update_secret_file"
+	IntakeDeleteSecretFile IntakeOperation = "delete_secret_file"
 )
 
 type IntakeSubmission struct {
@@ -100,6 +103,7 @@ type AcceptedInput struct {
 	TurnID      string
 	Text        string
 	Attachments []AttachmentRef
+	SecretFiles []SecretFileRef
 }
 
 type IntakeService interface {

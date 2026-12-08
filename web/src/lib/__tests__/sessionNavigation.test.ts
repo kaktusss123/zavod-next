@@ -264,4 +264,99 @@ describe("Authoritative not_found cleanup via SessionStore and hash sync via Ses
       app.destroy();
     }
   });
+
+  it("stores only opaque keys in history.state without leaking queries/paths to URL, supports Back/Forward, returnToSearch, returnToMessage, and purges revoked file roots", () => {
+    const app = createAppStores({ api: createMockApi() });
+    const { session, readingState } = app;
+    const restoredSteps: Array<{ kind: string; query?: string; filePath?: string; revokedReason?: string }> = [];
+    const nav = new SessionNavigationController(session, readingState, {
+      onRestoreStep: (step) => {
+        restoredSteps.push({
+          kind: step.kind,
+          query: step.palette?.query,
+          filePath: step.file?.filePath,
+          revokedReason: step.revokedReason,
+        });
+      },
+    });
+    const unmountNav = nav.mount();
+
+    try {
+      nav.selectSession("node-a", "sess-1");
+      const fileRoot = {
+        nodeId: "node-a",
+        nodeEpoch: "epoch-1",
+        sessionId: "sess-1",
+        rootKind: "project" as const,
+        projectName: "repo-a",
+        bindingId: "b-1",
+        canonicalPath: "/work/repo-a",
+        addedAt: "2026-01-01T00:00:00Z",
+      };
+
+      const fileStep = nav.pushViewStep({
+        kind: "file",
+        file: {
+          root: fileRoot,
+          fileKey: "k1",
+          requestedPath: "/work/repo-a/secret/credentials.ts",
+          filePath: "secret/credentials.ts",
+          targetLine: { line: 146 },
+          scrollTop: 0,
+          inFileQuery: "TOP_SECRET_QUERY",
+          inFileMatchIndex: 1,
+        },
+      });
+
+      // Verify URL and history.state NEVER leak file paths, queries, or selections.
+      expect(window.location.href).not.toContain("credentials");
+      expect(window.location.href).not.toContain("TOP_SECRET_QUERY");
+      expect(window.history.state).toEqual({ zavodNavKey: fileStep.key });
+
+      const paletteStep = nav.pushViewStep({
+        kind: "palette",
+        palette: {
+          query: "sensitive-search-text",
+          nodeFilter: "all",
+          selectedIndex: 2,
+          scrollTop: 80,
+        },
+      });
+      expect(window.location.href).not.toContain("sensitive-search-text");
+      expect(window.history.state).toEqual({ zavodNavKey: paletteStep.key });
+
+      nav.pushViewStep({
+        kind: "settings",
+        settings: { sectionId: "delivery", fieldId: "busySubmitMode" },
+      });
+
+      const summary = nav.getReturnSummary();
+      expect(summary.canReturnToSearch).toBe(true);
+      expect(summary.canReturnToMessage).toBe(true);
+
+      // Return to search restores palette query in memory.
+      expect(nav.returnToSearch()).toBe(true);
+      expect(restoredSteps.at(-1)).toMatchObject({
+        kind: "palette",
+        query: "sensitive-search-text",
+      });
+
+      // Return to message restores originating session step.
+      expect(nav.returnToMessage()).toBe(true);
+      expect(restoredSteps.at(-1)).toMatchObject({ kind: "session" });
+
+      // Detach project root -> simulate popstate back to fileStep -> revokedReason prevents restoring file.
+      nav.invalidateRoot(fileRoot);
+      window.history.replaceState({ zavodNavKey: fileStep.key }, "", formatSessionHash("node-a", "sess-1"));
+      window.dispatchEvent(new PopStateEvent("popstate"));
+      // Coalesce duplicate hashchange for same signature.
+      window.dispatchEvent(new HashChangeEvent("hashchange"));
+
+      expect(restoredSteps.at(-1)?.filePath).toBeUndefined();
+      expect(restoredSteps.at(-1)?.revokedReason).toContain("repo-a");
+    } finally {
+      unmountNav();
+      app.destroy();
+    }
+  });
 });

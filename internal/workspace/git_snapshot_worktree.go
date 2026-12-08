@@ -144,6 +144,9 @@ func (s *gitSnapshot) copyTrackedPath(gitBin string, source *os.File, name strin
 	if !validSnapshotPath(name) {
 		return fmt.Errorf("%w: invalid Git work tree entry", domain.ErrForbidden)
 	}
+	if s.isProtected != nil && s.isProtected(s.workTreePath, filepath.FromSlash(name)) {
+		return nil
+	}
 	dir := source
 	defer func() {
 		if dir != source {
@@ -307,6 +310,15 @@ func (s *gitSnapshot) markUntrackedDir(source *os.File, name string, children *[
 		return err
 	}
 	defer func() { _ = dir.Close() }()
+
+	if s.secretDirInfo != nil {
+		if dirInfo, statErr := dir.Stat(); statErr == nil && os.SameFile(dirInfo, s.secretDirInfo) {
+			return nil
+		}
+	}
+	if name != "." && s.isProtected != nil && s.isProtected(s.workTreePath, filepath.FromSlash(name)) {
+		return nil
+	}
 
 	dst := filepath.Join(s.workTree, name)
 	if name != "." {
@@ -503,6 +515,15 @@ func (s *gitSnapshot) Open(name string) (*os.File, error) {
 		return nil, err
 	}
 	defer func() { _ = dir.Close() }()
+
+	if s.secretDirInfo != nil {
+		if dirInfo, statErr := dir.Stat(); statErr == nil && os.SameFile(dirInfo, s.secretDirInfo) {
+			return nil, domain.ErrForbidden
+		}
+	}
+	if name != "." && s.isProtected != nil && s.isProtected(s.workTreePath, filepath.FromSlash(name)) {
+		return nil, domain.ErrForbidden
+	}
 	fd, err := unix.Openat(int(dir.Fd()), path.Base(name), unix.O_RDONLY|unix.O_NONBLOCK|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
 	if err != nil {
 		return nil, err

@@ -84,6 +84,7 @@
   import DraftStatusPanel from "./DraftStatusPanel.svelte";
   import SessionAttachmentsList from "./SessionAttachmentsList.svelte";
   import SessionParamErrorAlerts from "./SessionParamErrorAlerts.svelte";
+  import SessionSecretFilesPanel from "./SessionSecretFilesPanel.svelte";
   import SessionSubmissionAlerts from "./SessionSubmissionAlerts.svelte";
 
   interface Props {
@@ -163,6 +164,7 @@
   let previewTriggerEl: HTMLElement | null = null;
   let applyRestartSnapshot = $state<SavedSessionSettingsSnapshot | null>(null);
   let applyRestartTriggerEl: HTMLElement | null = null;
+  let secretPanelOpen = $state(false);
 
   const popup = new ComposerPopupController(["@", "/"]);
   const fileDrop = new FileDropTracker();
@@ -228,6 +230,7 @@
     popup.reset();
     fileDrop.reset();
     previewTarget = null;
+    secretPanelOpen = false;
 
     selectionCache.restoreViewport(
       key,
@@ -347,9 +350,16 @@
       sessionStopDisabledReason === null &&
       isBusySession,
   );
+  const sessionSecrets = $derived(
+    mode === "session" && nodeId && activeSessionId
+      ? composer.secretFiles.getState(nodeId, activeSessionId)
+      : null,
+  );
   const hasSessionInput = $derived(
     mode === "session" &&
-      (sessionDraft.text.trim().length > 0 || acceptedAttachments.length > 0),
+      (sessionDraft.text.trim().length > 0 ||
+        acceptedAttachments.length > 0 ||
+        sessionDraft.selectedSecretFileIds.length > 0),
   );
   const canContinueAfterStop = $derived(
     mode === "session" &&
@@ -893,6 +903,54 @@
         />
       </SessionSubmissionAlerts>
 
+      <SessionSecretFilesPanel
+        open={secretPanelOpen}
+        items={sessionSecrets?.items ?? []}
+        selectedIds={sessionDraft.selectedSecretFileIds}
+        loading={sessionSecrets?.loading ?? false}
+        saving={sessionSecrets?.saving ?? false}
+        busyId={sessionSecrets?.busyId ?? null}
+        error={sessionSecrets?.error ?? null}
+        canWrite={canWriteSession}
+        {isPhone}
+        onClose={() => {
+          secretPanelOpen = false;
+        }}
+        onRefresh={() => {
+          void composer.secretFiles.refresh(nodeId, activeSessionId).then((items) => {
+            composer.pruneSecretFiles(
+              nodeId,
+              activeSessionId,
+              items.map((item) => item.id),
+            );
+          });
+        }}
+        onCreate={async (params) => {
+          const createdId = await composer.secretFiles.create(nodeId, activeSessionId, params);
+          if (createdId) {
+            composer.toggleSecretFile(nodeId, activeSessionId, createdId);
+            return true;
+          }
+          return false;
+        }}
+        onToggleSelect={(secretId) =>
+          composer.toggleSecretFile(nodeId, activeSessionId, secretId)}
+        onToggleKeepUntilDeleted={(secretId, nextValue) =>
+          void composer.secretFiles.setKeepUntilDeleted(
+            nodeId,
+            activeSessionId,
+            secretId,
+            nextValue,
+          )}
+        onDelete={(secretId) => {
+          void composer.secretFiles.remove(nodeId, activeSessionId, secretId).then((removed) => {
+            if (removed) {
+              composer.removeSecretFile(nodeId, activeSessionId, secretId);
+            }
+          });
+        }}
+      />
+
       <SessionAttachmentsList
         uploads={sessionDraft.uploads}
         canWrite={canWriteSession}
@@ -1028,6 +1086,52 @@
               <Icon name="plus" size={16} />
             </button>
           </Tooltip>
+
+          {#if mode === "session" && nodeId && activeSessionId}
+            {@const selectedSecretCount = sessionDraft.selectedSecretFileIds.length}
+            <Tooltip
+              text="Секретные файлы задачи"
+              detail={selectedSecretCount > 0 ? `Выбрано: ${selectedSecretCount}` : undefined}
+              disabled={activePopupOpen}
+              placement="top"
+            >
+              <button
+                type="button"
+                data-testid="composer-secrets-btn"
+                aria-expanded={secretPanelOpen ? "true" : "false"}
+                aria-label="Секретные файлы задачи"
+                onclick={() => {
+                  const nextOpen = !secretPanelOpen;
+                  secretPanelOpen = nextOpen;
+                  if (nextOpen) {
+                    void composer.secretFiles
+                      .refresh(nodeId, activeSessionId)
+                      .then((items) => {
+                        composer.pruneSecretFiles(
+                          nodeId,
+                          activeSessionId,
+                          items.map((item) => item.id),
+                        );
+                      });
+                  }
+                }}
+                class="relative inline-flex shrink-0 items-center justify-center rounded-full text-text-secondary transition-colors hover:bg-bg-hover hover:text-text-primary cursor-pointer {secretPanelOpen ||
+                selectedSecretCount > 0
+                  ? 'bg-bg-hover text-text-primary'
+                  : ''} {isPhone ? 'h-11 w-11' : 'h-8 w-8'}"
+              >
+                <Icon name="lock-keyhole" size={15} />
+                {#if selectedSecretCount > 0}
+                  <span
+                    data-testid="composer-secrets-count"
+                    class="absolute -top-0.5 -right-0.5 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-accent px-1 text-[10px] font-semibold text-white"
+                  >
+                    {selectedSecretCount}
+                  </span>
+                {/if}
+              </button>
+            </Tooltip>
+          {/if}
 
           <ComposerAccessMenu
             bind:open={() => activeMenu === "access", (v) => setMenuOpen("access", v)}

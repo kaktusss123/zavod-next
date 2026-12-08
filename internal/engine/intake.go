@@ -108,9 +108,22 @@ func (e *Engine) AcceptCommand(ctx context.Context, submission domain.IntakeSubm
 	if request.Operation == "" || (request.Operation == domain.IntakeCreate) == (request.SessionID != "") {
 		return domain.IntakeReceipt{}, fmt.Errorf("%w: operation and its session address are required", domain.ErrBadRequest)
 	}
+	var fingerprint string
+	if request.Operation == domain.IntakeCreateSecretFile {
+		if e.secretFingerprints == nil {
+			return domain.IntakeReceipt{}, domain.ErrUnsupportedCapability
+		}
+		// Never store an unsalted digest of potentially low-entropy secret values in SQLite.
+		fingerprint, err = e.secretFingerprints.PeerCommandFingerprint(normalized)
+		if err != nil {
+			return domain.IntakeReceipt{}, fmt.Errorf("fingerprint secret command: %w", err)
+		}
+	} else {
+		fingerprint = fmt.Sprintf("%x", sha256.Sum256(normalized))
+	}
 	identity := domain.IntakeIdentity{
 		Address: submission.Address, Operation: request.Operation,
-		Fingerprint: fmt.Sprintf("%x", sha256.Sum256(normalized)),
+		Fingerprint: fingerprint,
 	}
 	return e.acceptIntake(ctx, identity, func() error {
 		return e.executeIntake(ctx, &identity, request)
@@ -202,9 +215,10 @@ func (e *Engine) executeIntake(ctx context.Context, identity *domain.IntakeIdent
 		return e.deleteSession(ctx, r.SessionID, identity)
 	case domain.IntakeInput:
 		var payload struct {
-			Mode        domain.InputMode
-			Text        string
-			Attachments []domain.AttachmentRef
+			Mode          domain.InputMode
+			Text          string
+			Attachments   []domain.AttachmentRef
+			SecretFileIDs []string
 		}
 		if err := decodeIntakeObject(r.Body, &payload); err != nil {
 			return err
@@ -215,6 +229,7 @@ func (e *Engine) executeIntake(ctx context.Context, identity *domain.IntakeIdent
 		_, err := e.SubmitInput(ctx, domain.SubmitInputCmd{
 			Intake: identity, SessionID: r.SessionID, CommandID: identity.Address.CommandID,
 			Mode: payload.Mode, Text: payload.Text, Attachments: payload.Attachments,
+			SecretFileIDs: payload.SecretFileIDs,
 		})
 		return err
 	case domain.IntakeSteer:
@@ -222,6 +237,7 @@ func (e *Engine) executeIntake(ctx context.Context, identity *domain.IntakeIdent
 			ExpectedTurnID string
 			Text           *string
 			Attachments    []domain.AttachmentRef
+			SecretFileIDs  []string
 			QueuedMessage  *domain.SteerQueuedMessageRef
 		}
 		if err := decodeIntakeObject(r.Body, &payload); err != nil {
@@ -230,7 +246,8 @@ func (e *Engine) executeIntake(ctx context.Context, identity *domain.IntakeIdent
 		_, err := e.SteerSession(ctx, domain.SteerSessionCmd{
 			Intake: identity, SessionID: r.SessionID, CommandID: identity.Address.CommandID,
 			ExpectedTurnID: payload.ExpectedTurnID, Text: payload.Text,
-			Attachments: payload.Attachments, QueuedMessage: payload.QueuedMessage,
+			Attachments: payload.Attachments, SecretFileIDs: payload.SecretFileIDs,
+			QueuedMessage: payload.QueuedMessage,
 		})
 		return err
 	case domain.IntakeRespond:
@@ -306,6 +323,43 @@ func (e *Engine) executeIntake(ctx context.Context, identity *domain.IntakeIdent
 			return err
 		}
 		return e.detachProject(ctx, r.SessionID, payload.BindingID, identity)
+	case domain.IntakeCreateSecretFile:
+		var payload struct {
+			SecretID         string
+			Name             string
+			Value            string
+			KeepUntilDeleted bool
+		}
+		if err := decodeIntakeObject(r.Body, &payload); err != nil {
+			return err
+		}
+		_, err := e.createSecretFile(ctx, domain.CreateSecretFileCmd{
+			Intake:           identity,
+			SecretID:         payload.SecretID,
+			SessionID:        r.SessionID,
+			Name:             payload.Name,
+			SourceKind:       domain.SecretFileSourceManual,
+			KeepUntilDeleted: payload.KeepUntilDeleted,
+		}, []byte(payload.Value))
+		return err
+	case domain.IntakeUpdateSecretFile:
+		var payload struct {
+			SecretID         string
+			KeepUntilDeleted bool
+		}
+		if err := decodeIntakeObject(r.Body, &payload); err != nil {
+			return err
+		}
+		_, err := e.updateSecretFileRetention(ctx, r.SessionID, payload.SecretID, payload.KeepUntilDeleted, identity)
+		return err
+	case domain.IntakeDeleteSecretFile:
+		var payload struct {
+			SecretID string
+		}
+		if err := decodeIntakeObject(r.Body, &payload); err != nil {
+			return err
+		}
+		return e.deleteSecretFile(ctx, r.SessionID, payload.SecretID, identity)
 	default:
 		return domain.ErrUnsupportedCapability
 	}

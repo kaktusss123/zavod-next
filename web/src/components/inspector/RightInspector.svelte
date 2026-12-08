@@ -6,7 +6,7 @@
   import Badge from "../ui/Badge.svelte";
   import Icon from "../ui/Icon.svelte";
   import Tooltip from "../ui/Tooltip.svelte";
-  import ChangesTab from "./ChangesTab.svelte";
+  import ChangesTab, { type OpenDiffFileRequest } from "./ChangesTab.svelte";
   import SubagentTab from "./SubagentTab.svelte";
   import WorkspaceTab from "./WorkspaceTab.svelte";
 
@@ -21,6 +21,7 @@
     asSheet?: boolean;
     hasActiveSession: boolean;
     onTabChange: (tab: InspectorTab) => void;
+    onOpenDiffFile?: (request: OpenDiffFileRequest) => void;
     onClose: () => void;
     closeButtonEl?: HTMLButtonElement | null;
   }
@@ -34,6 +35,7 @@
     asSheet = false,
     hasActiveSession,
     onTabChange,
+    onOpenDiffFile,
     onClose,
     closeButtonEl = $bindable(null),
   }: Props = $props();
@@ -120,7 +122,12 @@
       </Tabs.Content>
 
       <Tabs.Content value="changes" class="min-h-0 flex-1 overflow-hidden">
-        <ChangesTab {session} {inspector} active={activeTab === "changes"} />
+        <ChangesTab
+          {session}
+          {inspector}
+          active={activeTab === "changes"}
+          onOpenFile={onOpenDiffFile}
+        />
       </Tabs.Content>
 
       <Tabs.Content value="subagent" class="min-h-0 flex-1 overflow-hidden">

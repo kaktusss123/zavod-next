@@ -776,4 +776,84 @@ describe("ChangesTab request lifecycle, stale retention, pagination, and focus r
       stores.destroy();
     }
   });
+
+  it("refuses silent fallback to session root when project disappears, blocks opening deleted files, and distinguishes non-git dir from clean empty diff", async () => {
+    const readSessionFile = vi.fn<ZavodApi["readSessionFile"]>();
+    const getLocalDiff = vi
+      .fn<ZavodApi["getLocalDiff"]>()
+      .mockResolvedValueOnce({
+        files: [
+          {
+            projectName: "missing-repo",
+            path: "src/secret.ts",
+            status: "modified",
+            staged: false,
+            additions: 1,
+            deletions: 0,
+            binary: false,
+            truncated: false,
+            patch: "@@ -1 +1 @@\n+x",
+          },
+          {
+            projectName: "repo-a",
+            path: "src/removed.ts",
+            status: "deleted",
+            staged: false,
+            additions: 0,
+            deletions: 2,
+            binary: false,
+            truncated: false,
+            patch: "@@ -1,2 +0,0 @@\n-a\n-b",
+          },
+        ],
+        truncated: false,
+      })
+      .mockResolvedValueOnce({ files: [], truncated: false });
+
+    const stores = createTestStores({ getLocalDiff, readSessionFile });
+    activateSession(stores);
+    stores.session.projects = [
+      { name: "repo-a", canonicalPath: "/repo/a", kind: "repo", addedAt: "2026-01-01T00:00:00Z" },
+    ];
+
+    const activeMount = mount(ChangesTab, {
+      target: host,
+      props: {
+        session: stores.session,
+        inspector: stores.inspector,
+        active: true,
+      },
+    });
+
+    try {
+      await flushAll();
+
+      // Clicking a file whose project is missing must NOT call readSessionFile with bare file.path.
+      host.querySelector<HTMLButtonElement>('button[aria-label="Open file src/secret.ts"]')!.click();
+      await flushAll();
+      expect(readSessionFile).not.toHaveBeenCalled();
+      expect(host.querySelector('[data-testid="changes-focus-loss-notice"]')?.textContent).toContain(
+        "missing-repo",
+      );
+
+      // Clicking a deleted file must NOT silently open a same-named current file on disk.
+      host.querySelector<HTMLButtonElement>('button[aria-label="Open file src/removed.ts"]')!.click();
+      await flushAll();
+      expect(readSessionFile).not.toHaveBeenCalled();
+      expect(host.querySelector('[data-testid="changes-focus-loss-notice"]')?.textContent).toContain(
+        "deleted",
+      );
+
+      // Switching attached projects to a plain non-git directory shows Git unavailable instead of clean empty.
+      stores.session.projects = [
+        { name: "plain-dir", canonicalPath: "/tmp/plain", kind: "dir", addedAt: "2026-01-01T00:00:00Z" },
+      ];
+      await flushAll();
+      expect(host.querySelector('[data-testid="changes-git-unavailable"]')).not.toBeNull();
+      expect(host.querySelector('[data-testid="changes-empty-clean"]')).toBeNull();
+    } finally {
+      unmount(activeMount);
+      stores.destroy();
+    }
+  });
 });

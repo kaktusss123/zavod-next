@@ -11,7 +11,10 @@ import (
 	"github.com/kaktusss123/zavod-next/internal/domain"
 )
 
-var _ domain.DriverEventSink = (*driverSink)(nil)
+var (
+	_ domain.DriverEventSink       = (*driverSink)(nil)
+	_ domain.SecretFileCaptureSink = (*driverSink)(nil)
+)
 
 type driverSink struct {
 	engine          *Engine
@@ -33,6 +36,13 @@ func (s *driverSink) isStale() bool {
 	s.rt.mu.Lock()
 	defer s.rt.mu.Unlock()
 	return s.rt.deleted || s.rt.activeLaunchID != s.launchAttemptID
+}
+
+func (s *driverSink) CaptureSecretToolOutput(ctx context.Context, name, sourceRef string, data []byte) (domain.SecretFileRef, error) {
+	if s.isStale() {
+		return domain.SecretFileRef{}, domain.ErrLaunchSuperseded
+	}
+	return s.engine.CaptureToolOutputSecret(ctx, s.sessionID, name, sourceRef, data)
 }
 
 func (s *driverSink) OnStreamUpsert(ctx context.Context, stream domain.Stream) error {

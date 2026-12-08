@@ -420,6 +420,17 @@ func (s *localResponder) dispatchRPC(ctx context.Context, method string, raw jso
 		}
 		return eng.GetUpload(ctx, req.SessionID, req.AttachmentID)
 
+	case MethodListSecretFiles:
+		svc, ok := eng.(domain.SecretFileService)
+		if !ok {
+			return nil, domain.ErrUnsupportedCapability
+		}
+		var req sessionIDReq
+		if err := json.Unmarshal(raw, &req); err != nil {
+			return nil, fmt.Errorf("%w: %w", domain.ErrBadRequest, err)
+		}
+		return svc.ListSecretFiles(ctx, req.SessionID)
+
 	default:
 		return nil, fmt.Errorf("%w: unknown peer method %q", domain.ErrBadRequest, method)
 	}

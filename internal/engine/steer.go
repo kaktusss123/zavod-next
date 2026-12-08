@@ -14,6 +14,8 @@ type steerDeliveryParams struct {
 	sessionID     string
 	text          string
 	attachments   []domain.AttachmentRef
+	secretRefs    []domain.SecretFileRef
+	secretFileIDs []string
 	queuedMessage *domain.SteerQueuedMessageRef
 	rt            *sessionRuntime
 	target        directInputTarget
@@ -65,15 +67,20 @@ func (e *Engine) SteerSession(ctx context.Context, cmd domain.SteerSessionCmd) (
 		return domain.SubmitInputResult{}, err
 	}
 
-	text, rawAttachments := cmd.TextValue(), cmd.Attachments
+	text, rawAttachments, secretIDs := cmd.TextValue(), cmd.Attachments, cmd.SecretFileIDs
 	if cmd.QueuedMessage != nil {
 		queued, err := e.loadPromotableQueuedMessage(ctx, cmd.SessionID, *cmd.QueuedMessage)
 		if err != nil {
 			return domain.SubmitInputResult{}, err
 		}
 		text, rawAttachments = queued.Text, queued.Attachments
+		secretIDs = secretFileIDsFromRefs(queued.SecretFiles)
 	}
-	attachments, err := e.prepareInput(ctx, sess, domain.InputModeSteer, text, rawAttachments)
+	secretRefs, resolvedSecrets, err := e.resolveSecretFilesForUse(ctx, sess.ID, secretIDs)
+	if err != nil {
+		return domain.SubmitInputResult{}, err
+	}
+	attachments, err := e.prepareInput(ctx, sess, domain.InputModeSteer, formatDriverInputText(text, resolvedSecrets), rawAttachments)
 	if err != nil {
 		return domain.SubmitInputResult{}, err
 	}
@@ -85,6 +92,8 @@ func (e *Engine) SteerSession(ctx context.Context, cmd domain.SteerSessionCmd) (
 		sessionID:     cmd.SessionID,
 		text:          text,
 		attachments:   attachments,
+		secretRefs:    secretRefs,
+		secretFileIDs: secretIDs,
 		queuedMessage: cmd.QueuedMessage,
 		rt:            rt,
 		target:        target,
@@ -107,8 +116,8 @@ func (e *Engine) loadPromotableQueuedMessage(
 	if queued.Version != ref.Version {
 		return domain.QueuedMessage{}, fmt.Errorf("queued message %q version %d does not match expected %d: %w", queued.ID, queued.Version, ref.Version, domain.ErrConflict)
 	}
-	if !domain.HasInputContent(queued.Text, queued.Attachments) {
-		return domain.QueuedMessage{}, fmt.Errorf("%w: queued message %q has no text or attachments to steer", domain.ErrBadRequest, queued.ID)
+	if !domain.HasInputContent(queued.Text, queued.Attachments) && len(queued.SecretFiles) == 0 {
+		return domain.QueuedMessage{}, fmt.Errorf("%w: queued message %q has no text, attachments, or secret files to steer", domain.ErrBadRequest, queued.ID)
 	}
 	return queued, nil
 }
@@ -178,6 +187,7 @@ func (e *Engine) executeSteerDelivery(ctx context.Context, p steerDeliveryParams
 		Mode:          domain.InputModeSteer,
 		Text:          p.text,
 		Attachments:   stripAttachmentData(p.attachments),
+		SecretFiles:   p.secretRefs,
 		QueuedMessage: p.queuedMessage,
 	})
 	if err != nil {
@@ -211,6 +221,12 @@ func (e *Engine) runSteerDelivery(ctx context.Context, p steerDeliveryParams, at
 		return domain.SubmitInputResult{}, err
 	}
 
+	_, resolvedSecrets, err := e.resolveSecretFilesForUse(ctx, p.sessionID, p.secretFileIDs)
+	if err != nil {
+		e.finishUnsentIntake(attemptID, domain.DeliveryErrorSecretFileUnavailable)
+		return domain.SubmitInputResult{}, err
+	}
+
 	if err := e.markIntakeWritePossible(ctx, p.intake); err != nil {
 		e.finishUnsentIntake(attemptID, "write_not_authorized")
 		return domain.SubmitInputResult{}, err
@@ -228,7 +244,7 @@ func (e *Engine) runSteerDelivery(ctx context.Context, p steerDeliveryParams, at
 
 	outcome := ds.Steer(ctx, domain.TurnInput{
 		TurnID:      turnID,
-		Text:        p.text,
+		Text:        formatDriverInputText(p.text, resolvedSecrets),
 		Attachments: p.attachments,
 	}, guard)
 

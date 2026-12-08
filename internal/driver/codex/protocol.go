@@ -165,19 +165,40 @@ type deltaNotification struct {
 }
 
 type tokenUsageBreakdown struct {
-	InputTokens           int64 `json:"inputTokens"`
-	CachedInputTokens     int64 `json:"cachedInputTokens"`
-	CacheWriteInputTokens int64 `json:"cacheWriteInputTokens"`
-	OutputTokens          int64 `json:"outputTokens"`
+	InputTokens           *int64 `json:"inputTokens,omitempty"`
+	CachedInputTokens     *int64 `json:"cachedInputTokens,omitempty"`
+	CacheWriteInputTokens *int64 `json:"cacheWriteInputTokens,omitempty"`
+	OutputTokens          *int64 `json:"outputTokens,omitempty"`
+	TotalTokens           *int64 `json:"totalTokens,omitempty"`
+}
+
+func (b *tokenUsageBreakdown) hasCounts() bool {
+	return b != nil && (b.InputTokens != nil || b.OutputTokens != nil || b.TotalTokens != nil ||
+		b.CachedInputTokens != nil || b.CacheWriteInputTokens != nil)
 }
 
 type threadTokenUsageNotification struct {
 	ThreadID   string `json:"threadId"`
 	TurnID     string `json:"turnId"`
 	TokenUsage struct {
-		Total tokenUsageBreakdown `json:"total"`
-		Last  tokenUsageBreakdown `json:"last"`
+		Total              *tokenUsageBreakdown `json:"total,omitempty"`
+		Last               *tokenUsageBreakdown `json:"last,omitempty"`
+		ModelContextWindow *int64               `json:"modelContextWindow,omitempty"`
 	} `json:"tokenUsage"`
+}
+
+type planStepWire struct {
+	ID     string `json:"id,omitempty"`
+	Step   string `json:"step,omitempty"`
+	Text   string `json:"text,omitempty"`
+	Status string `json:"status,omitempty"`
+}
+
+type turnPlanUpdatedNotification struct {
+	ThreadID    string          `json:"threadId"`
+	TurnID      string          `json:"turnId"`
+	Explanation *string         `json:"explanation,omitempty"`
+	Plan        json.RawMessage `json:"plan"`
 }
 
 type errorNotification struct {
@@ -223,11 +244,13 @@ type collabAgentStateWire struct {
 }
 
 type threadItemWire struct {
-	Type string `json:"type"`
-	ID   string `json:"id"`
+	Type        string `json:"type"`
+	ID          string `json:"id"`
+	StartedAtMs *int64 `json:"startedAtMs,omitempty"`
 
 	// agentMessage / plan
-	Text string `json:"text,omitempty"`
+	Text  string `json:"text,omitempty"`
+	Phase string `json:"phase,omitempty"`
 
 	// reasoning
 	Summary []string `json:"summary,omitempty"`

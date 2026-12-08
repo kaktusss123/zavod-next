@@ -33,6 +33,7 @@
     isSessionRoute?: boolean;
     onToggleLeft: () => void;
     onToggleRight: () => void;
+    onOpenLocalSearch?: () => void;
     leftToggleEl?: HTMLButtonElement | null;
     rightToggleEl?: HTMLButtonElement | null;
   }
@@ -54,6 +55,7 @@
     isSessionRoute = false,
     onToggleLeft,
     onToggleRight,
+    onOpenLocalSearch,
     leftToggleEl = $bindable(null),
     rightToggleEl = $bindable(null),
   }: Props = $props();
@@ -231,6 +233,7 @@
             {node}
             {writeEnabled}
             isPhone={layout.isPhone}
+            {onOpenLocalSearch}
           />
         {/key}
       {:else if isSessionRoute}

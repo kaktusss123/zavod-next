@@ -254,11 +254,12 @@ func (s *Server) SubmitInput(ctx context.Context, req api.SubmitInputRequestObje
 		return nil, fmt.Errorf("%w: request body is required", domain.ErrBadRequest)
 	}
 	cmd := domain.SubmitInputCmd{
-		CommandID:   req.Params.IdempotencyKey,
-		SessionID:   req.Id,
-		Mode:        domain.InputMode(req.Body.Mode),
-		Text:        req.Body.Text,
-		Attachments: convert.AttachmentRefsFromAPI(req.Body.Attachments),
+		CommandID:     req.Params.IdempotencyKey,
+		SessionID:     req.Id,
+		Mode:          domain.InputMode(req.Body.Mode),
+		Text:          req.Body.Text,
+		Attachments:   convert.AttachmentRefsFromAPI(req.Body.Attachments),
+		SecretFileIDs: req.Body.SecretFileIds,
 	}
 
 	isLocal, err := s.isLocalNode(ctx, req.NodeId)
@@ -304,6 +305,7 @@ func (s *Server) SteerSession(ctx context.Context, req api.SteerSessionRequestOb
 		ExpectedTurnID: req.Body.ExpectedTurnId,
 		Text:           req.Body.Text,
 		Attachments:    attachments,
+		SecretFileIDs:  req.Body.SecretFileIds,
 		QueuedMessage:  queuedRef,
 	}
 	if err := cmd.Validate(); err != nil {

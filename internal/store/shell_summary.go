@@ -55,6 +55,7 @@ func shellSummaryFromRow(nodeID string, r db.ShellSessionSummary) (domain.Sessio
 	policy := archivePolicyFromSummaryRow(r)
 
 	projectCount := int(r.ProjectCount)
+	runningSubagentCount := int(r.RunningSubagents)
 	var firstProjectName *string
 	if projectCount > 0 && r.FirstProjectName != "" {
 		name := r.FirstProjectName
@@ -74,21 +75,22 @@ func shellSummaryFromRow(nodeID string, r db.ShellSessionSummary) (domain.Sessio
 	}
 
 	return domain.SessionSummary{
-		ID:                  r.ID,
-		NodeID:              nodeID,
-		Title:               r.Title,
-		Harness:             r.Harness,
-		Status:              status,
-		QueuePaused:         r.QueuePaused != 0,
-		HasUncertain:        r.HasUncertain != 0,
-		PendingDialogsCount: int(r.PendingDialogsCount),
-		QueuedCount:         int(r.QueuedCount),
-		ArchivedAt:          archivedAt,
-		Archive:             &policy,
-		ProjectCount:        &projectCount,
-		FirstProjectName:    firstProjectName,
-		Result:              result,
-		CreatedAt:           createdAt,
-		UpdatedAt:           updatedAt,
+		ID:                   r.ID,
+		NodeID:               nodeID,
+		Title:                r.Title,
+		Harness:              r.Harness,
+		Status:               status,
+		QueuePaused:          r.QueuePaused != 0,
+		HasUncertain:         r.HasUncertain != 0,
+		PendingDialogsCount:  int(r.PendingDialogsCount),
+		QueuedCount:          int(r.QueuedCount),
+		ArchivedAt:           archivedAt,
+		Archive:              &policy,
+		ProjectCount:         &projectCount,
+		FirstProjectName:     firstProjectName,
+		Result:               result,
+		RunningSubagentCount: &runningSubagentCount,
+		CreatedAt:            createdAt,
+		UpdatedAt:            updatedAt,
 	}, nil
 }

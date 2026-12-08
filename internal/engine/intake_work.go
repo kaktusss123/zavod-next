@@ -105,7 +105,14 @@ func (e *Engine) recoverIntakeInput(ctx context.Context, p domain.PendingIntake)
 		e.finishUnsentIntake(p.AttemptID, "target_unavailable")
 		return
 	}
-	attachments, err := e.prepareInput(ctx, sess, domain.InputModeSend, input.Text, input.Attachments)
+	secretIDs := secretFileIDsFromRefs(input.SecretFiles)
+	_, resolvedSecrets, err := e.resolveSecretFilesForUse(ctx, p.SessionID, secretIDs)
+	if err != nil {
+		e.finishUnsentIntake(p.AttemptID, domain.DeliveryErrorSecretFileUnavailable)
+		return
+	}
+	driverText := formatDriverInputText(input.Text, resolvedSecrets)
+	attachments, err := e.prepareInput(ctx, sess, domain.InputModeSend, driverText, input.Attachments)
 	if err != nil {
 		e.finishUnsentIntake(p.AttemptID, "input_no_longer_available")
 		return
@@ -125,9 +132,13 @@ func (e *Engine) recoverIntakeInput(ctx context.Context, p domain.PendingIntake)
 	e.startIntakeWorkLocked(func(workCtx context.Context) {
 		_, err := e.runDirectSend(workCtx, directSendWork{
 			cmd: domain.SubmitInputCmd{
-				Intake:    &domain.IntakeIdentity{Address: p.Address, Operation: p.Operation},
-				SessionID: p.SessionID, CommandID: p.Address.CommandID,
-				Mode: domain.InputModeSend, Text: input.Text, Attachments: attachments,
+				Intake:        &domain.IntakeIdentity{Address: p.Address, Operation: p.Operation},
+				SessionID:     p.SessionID,
+				CommandID:     p.Address.CommandID,
+				Mode:          domain.InputModeSend,
+				Text:          input.Text,
+				Attachments:   attachments,
+				SecretFileIDs: secretIDs,
 			},
 			session: sess, rt: rt, stopGen: target.stopGen, turnID: input.TurnID,
 			paused: paused, attemptID: p.AttemptID,

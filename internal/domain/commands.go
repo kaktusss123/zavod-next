@@ -95,9 +95,10 @@ func (cmd PatchSessionCmd) MutatesArchive() bool {
 }
 
 type DeleteResult struct {
-	SessionID string
-	Deleted   bool
-	Seq       int64
+	SessionID          string
+	Deleted            bool
+	Seq                int64
+	SecretStorageNames []string `json:"-"`
 }
 
 type BeginDirectInputReq struct {
@@ -111,6 +112,7 @@ type BeginDirectInputReq struct {
 	Mode          InputMode
 	Text          string
 	Attachments   []AttachmentRef
+	SecretFiles   []SecretFileRef
 	QueuedMessage *SteerQueuedMessageRef
 }
 
@@ -130,6 +132,7 @@ type EnqueueCmd struct {
 	MessageID   string
 	Text        string
 	Attachments []AttachmentRef
+	SecretFiles []SecretFileRef
 }
 
 type QueuedDispatchLease struct {
@@ -194,13 +197,14 @@ type DialogAnswerLease struct {
 }
 
 type SubmitInputCmd struct {
-	Intake      *IntakeIdentity `json:"-"`
-	CommandID   string
-	BodyHash    string
-	SessionID   string
-	Mode        InputMode
-	Text        string
-	Attachments []AttachmentRef
+	Intake        *IntakeIdentity `json:"-"`
+	CommandID     string
+	BodyHash      string
+	SessionID     string
+	Mode          InputMode
+	Text          string
+	Attachments   []AttachmentRef
+	SecretFileIDs []string
 }
 
 const (
@@ -223,6 +227,7 @@ type SteerSessionCmd struct {
 	ExpectedTurnID string                 `json:"expectedTurnId"`
 	Text           *string                `json:"text,omitempty"`
 	Attachments    []AttachmentRef        `json:"attachments,omitempty"`
+	SecretFileIDs  []string               `json:"secretFileIds,omitempty"`
 	QueuedMessage  *SteerQueuedMessageRef `json:"queuedMessage,omitempty"`
 }
 
@@ -239,6 +244,11 @@ func HasInputContent(text string, attachments []AttachmentRef) bool {
 	return strings.TrimSpace(text) != "" || len(attachments) > 0
 }
 
+// HasInputContentWithSecrets reports whether an input carries text, attachments, or secret file references.
+func HasInputContentWithSecrets(text string, attachments []AttachmentRef, secretFileIDs []string) bool {
+	return HasInputContent(text, attachments) || len(secretFileIDs) > 0
+}
+
 // Validate enforces structural invariants for SteerSessionCmd across HTTP, peer, and engine boundaries.
 func (cmd SteerSessionCmd) Validate() error {
 	if strings.TrimSpace(cmd.SessionID) == "" {
@@ -251,8 +261,8 @@ func (cmd SteerSessionCmd) Validate() error {
 		return fmt.Errorf("%w: expectedTurnId is required", ErrBadRequest)
 	}
 	if cmd.QueuedMessage != nil {
-		if cmd.Text != nil || cmd.Attachments != nil {
-			return fmt.Errorf("%w: queuedMessage cannot be combined with text or attachments", ErrBadRequest)
+		if cmd.Text != nil || cmd.Attachments != nil || len(cmd.SecretFileIDs) > 0 {
+			return fmt.Errorf("%w: queuedMessage cannot be combined with text, attachments, or secretFileIds", ErrBadRequest)
 		}
 		if cmd.QueuedMessage.ID == "" || strings.TrimSpace(cmd.QueuedMessage.ID) != cmd.QueuedMessage.ID {
 			return fmt.Errorf("%w: queuedMessage.id is required", ErrBadRequest)
@@ -262,8 +272,8 @@ func (cmd SteerSessionCmd) Validate() error {
 		}
 		return nil
 	}
-	if !HasInputContent(cmd.TextValue(), cmd.Attachments) {
-		return fmt.Errorf("%w: steer requires non-empty text, attachments, or queuedMessage", ErrBadRequest)
+	if !HasInputContentWithSecrets(cmd.TextValue(), cmd.Attachments, cmd.SecretFileIDs) {
+		return fmt.Errorf("%w: steer requires non-empty text, attachments, secretFileIds, or queuedMessage", ErrBadRequest)
 	}
 	return nil
 }
@@ -289,14 +299,20 @@ func (cmd SteerSessionCmd) RequestBodyHash() (string, error) {
 	if len(attachments) == 0 {
 		attachments = nil
 	}
+	secretFileIDs := cmd.SecretFileIDs
+	if len(secretFileIDs) == 0 {
+		secretFileIDs = nil
+	}
 	raw, err := json.Marshal(struct {
 		ExpectedTurnID string
 		Text           string
 		Attachments    []AttachmentRef
+		SecretFileIDs  []string `json:",omitempty"`
 	}{
 		ExpectedTurnID: cmd.ExpectedTurnID,
 		Text:           cmd.TextValue(),
 		Attachments:    attachments,
+		SecretFileIDs:  secretFileIDs,
 	})
 	if err != nil {
 		return "", err
@@ -349,12 +365,17 @@ func (cmd SubmitInputCmd) MatchesLegacyBodyHash(hash string, saved []AttachmentR
 }
 
 func (cmd SubmitInputCmd) hashWithAttachments(attachments []AttachmentRef) (string, error) {
+	secretFileIDs := cmd.SecretFileIDs
+	if len(secretFileIDs) == 0 {
+		secretFileIDs = nil
+	}
 	raw, err := json.Marshal(struct {
-		Mode        InputMode
-		Text        string
-		Attachments []AttachmentRef
+		Mode          InputMode
+		Text          string
+		Attachments   []AttachmentRef
+		SecretFileIDs []string `json:",omitempty"`
 	}{
-		Mode: cmd.Mode, Text: cmd.Text, Attachments: attachments,
+		Mode: cmd.Mode, Text: cmd.Text, Attachments: attachments, SecretFileIDs: secretFileIDs,
 	})
 	if err != nil {
 		return "", err

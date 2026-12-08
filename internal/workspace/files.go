@@ -85,7 +85,7 @@ func (i *Inspector) readAuthorizedAbs(
 		return domain.FileContent{}, fmt.Errorf("%w: path refers to a directory", domain.ErrBadRequest)
 	}
 
-	return readFileFromRoot(ctx, matchedRoot, matchedRel, cleanReq, i.maxFileReadBytes)
+	return i.readFileFromRoot(ctx, matchedRoot, matchedRel, cleanReq, i.maxFileReadBytes)
 }
 
 func (i *Inspector) readAuthorizedRel(
@@ -107,7 +107,7 @@ func (i *Inspector) readAuthorizedRel(
 			if p.Name == "" || p.CanonicalPath == "" || p.Name != firstSeg {
 				continue
 			}
-			res, err := readFileFromRoot(ctx, p.CanonicalPath, filepath.FromSlash(rest), cleanRel, i.maxFileReadBytes)
+			res, err := i.readFileFromRoot(ctx, p.CanonicalPath, filepath.FromSlash(rest), cleanRel, i.maxFileReadBytes)
 			if err == nil {
 				return res, nil
 			}
@@ -117,7 +117,7 @@ func (i *Inspector) readAuthorizedRel(
 			// If a project happens to share a name with a directory inside sessionDir,
 			// fall back to sessionDir only on ErrNotFound.
 			if strings.TrimSpace(sessionDir) != "" {
-				sessionRes, sessionErr := readFileFromRoot(ctx, sessionDir, filepath.FromSlash(cleanRel), cleanRel, i.maxFileReadBytes)
+				sessionRes, sessionErr := i.readFileFromRoot(ctx, sessionDir, filepath.FromSlash(cleanRel), cleanRel, i.maxFileReadBytes)
 				if sessionErr == nil || !errors.Is(sessionErr, domain.ErrNotFound) {
 					return sessionRes, sessionErr
 				}
@@ -129,7 +129,7 @@ func (i *Inspector) readAuthorizedRel(
 	if strings.TrimSpace(sessionDir) == "" {
 		return domain.FileContent{}, fmt.Errorf("%w: path is outside authorized workspace", domain.ErrForbidden)
 	}
-	return readFileFromRoot(ctx, sessionDir, filepath.FromSlash(cleanRel), cleanRel, i.maxFileReadBytes)
+	return i.readFileFromRoot(ctx, sessionDir, filepath.FromSlash(cleanRel), cleanRel, i.maxFileReadBytes)
 }
 
 func hasTraversalSegment(p string) bool {
@@ -142,13 +142,16 @@ func hasTraversalSegment(p string) bool {
 	return false
 }
 
-func readFileFromRoot(
+func (i *Inspector) readFileFromRoot(
 	ctx context.Context,
 	rootDir, relPath, displayPath string,
 	maxBytes int64,
 ) (domain.FileContent, error) {
 	if err := ctx.Err(); err != nil {
 		return domain.FileContent{}, err
+	}
+	if i.isProtectedRootRel(rootDir, relPath) {
+		return domain.FileContent{}, fmt.Errorf("%w: path is inside protected secret storage", domain.ErrForbidden)
 	}
 
 	root, err := openVerifiedRoot(rootDir)
@@ -162,6 +165,10 @@ func readFileFromRoot(
 		return domain.FileContent{}, mapRootError(err)
 	}
 	defer func() { _ = f.Close() }()
+
+	if i.isProtectedRootRel(rootDir, relPath) {
+		return domain.FileContent{}, fmt.Errorf("%w: path is inside protected secret storage", domain.ErrForbidden)
+	}
 
 	info, err := f.Stat()
 	if err != nil {

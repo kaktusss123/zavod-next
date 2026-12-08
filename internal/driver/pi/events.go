@@ -57,30 +57,89 @@ type assistantMessage struct {
 	Content       []messageBlock `json:"content"`
 }
 
+type usageCostWire struct {
+	Total             *float64 `json:"total"`
+	TotalFromProvider *bool    `json:"totalFromProvider"`
+}
+
 type usageWire struct {
-	Input       int64 `json:"input"`
-	Output      int64 `json:"output"`
-	CacheRead   int64 `json:"cacheRead"`
-	CacheWrite  int64 `json:"cacheWrite"`
-	TotalTokens int64 `json:"totalTokens"`
-	Cost        struct {
-		Total float64 `json:"total"`
-	} `json:"cost"`
+	Input       *int64         `json:"input"`
+	Output      *int64         `json:"output"`
+	CacheRead   *int64         `json:"cacheRead"`
+	CacheWrite  *int64         `json:"cacheWrite"`
+	TotalTokens *int64         `json:"totalTokens"`
+	Cost        *usageCostWire `json:"cost"`
+}
+
+func addOptInt64(dst **int64, val *int64) {
+	if val == nil || *val < 0 {
+		return
+	}
+	if *dst == nil {
+		v := *val
+		*dst = &v
+		return
+	}
+	v := **dst + *val
+	*dst = &v
 }
 
 func (u *usageWire) accumulate(usage **domain.TokenUsage) {
 	if u == nil {
 		return
 	}
+	hasCost := u.Cost != nil && u.Cost.Total != nil && *u.Cost.Total >= 0
+	if u.Input == nil && u.Output == nil && u.CacheRead == nil && u.CacheWrite == nil && u.TotalTokens == nil && !hasCost {
+		return
+	}
 	if *usage == nil {
 		*usage = &domain.TokenUsage{}
 	}
-	(*usage).InputTokens += u.Input
-	(*usage).OutputTokens += u.Output
-	(*usage).CacheReadTokens += u.CacheRead
-	(*usage).CacheWriteTokens += u.CacheWrite
-	(*usage).TotalTokens += u.TotalTokens
-	(*usage).CostUSD += u.Cost.Total
+	if u.Input != nil && *u.Input >= 0 {
+		(*usage).InputTokens += *u.Input
+	}
+	if u.Output != nil && *u.Output >= 0 {
+		(*usage).OutputTokens += *u.Output
+	}
+	addOptInt64(&(*usage).CacheReadTokens, u.CacheRead)
+	addOptInt64(&(*usage).CacheWriteTokens, u.CacheWrite)
+	addOptInt64(&(*usage).TotalTokens, u.TotalTokens)
+	if hasCost {
+		if (*usage).CostUSD == nil {
+			c := *u.Cost.Total
+			(*usage).CostUSD = &c
+		} else {
+			c := *(*usage).CostUSD + *u.Cost.Total
+			(*usage).CostUSD = &c
+		}
+		if u.Cost.TotalFromProvider != nil {
+			est := !*u.Cost.TotalFromProvider
+			if (*usage).CostEstimated == nil || est {
+				(*usage).CostEstimated = &est
+			}
+		}
+	}
+	(*usage).UsageScope = domain.TokenUsageScopeTurn
+}
+
+func (t *activeTurn) recordUsage(message assistantMessage) {
+	if message.Usage == nil {
+		return
+	}
+	respID := strings.TrimSpace(string(message.ResponseID))
+	if respID != "" {
+		if t.seenUsageResponseIDs == nil {
+			t.seenUsageResponseIDs = make(map[string]struct{})
+		}
+		if _, dup := t.seenUsageResponseIDs[respID]; dup {
+			return
+		}
+		t.seenUsageResponseIDs[respID] = struct{}{}
+	} else if t.messageUsageRecorded {
+		return
+	}
+	t.messageUsageRecorded = true
+	message.Usage.accumulate(&t.usage)
 }
 
 type turnResult struct {
@@ -100,7 +159,10 @@ func (r turnResult) update(stopReason, message string) turnResult {
 }
 
 func (r turnResult) payload() domain.TurnEventPayload {
-	payload := domain.TurnEventPayload{Kind: domain.StreamEventKindTurn}
+	payload := domain.TurnEventPayload{
+		Kind:              domain.StreamEventKindTurn,
+		OutcomeConfidence: domain.TurnOutcomeConfidenceConfirmed,
+	}
 	switch {
 	case r.aborted || r.stopReason == "aborted" || r.stopReason == "cancelled" || r.stopReason == "canceled":
 		payload.Status = domain.TurnStatusInterrupted
@@ -151,6 +213,7 @@ func (s *Session) handleEvent(kind string, raw json.RawMessage) error {
 	s.mu.Unlock()
 
 	if kind == "agent_start" {
+		turn.messageUsageRecorded = false
 		if first {
 			s.emit(turn.id, domain.StreamEventKindTurn, domain.TurnEventPayload{
 				Kind:            domain.StreamEventKindTurn,
@@ -168,6 +231,7 @@ func (s *Session) handleEvent(kind string, raw json.RawMessage) error {
 	case "message_start":
 		if ev.Message.Role == "assistant" {
 			turn.message = messageState{finished: make(map[int]bool)}
+			turn.messageUsageRecorded = false
 		}
 	case "message_update":
 		s.updateMessage(turn, ev.AssistantEvent)
@@ -286,7 +350,7 @@ func (s *Session) endMessage(turn *activeTurn, message assistantMessage) {
 		}
 	}
 	turn.message = messageState{}
-	message.Usage.accumulate(&turn.usage)
+	turn.recordUsage(message)
 	turn.recordObserved(message)
 	turn.attempt = turnResult{stopReason: message.StopReason, message: message.ErrorMessage}
 }
@@ -382,6 +446,10 @@ func (s *Session) onTool(turn *activeTurn, kind string, ev piEvent) {
 			Kind: domain.StreamEventKindToolCall, ToolCallID: ev.ToolCallID,
 			Status: domain.ToolCallStatusRunning,
 		}
+	}
+	if kind == "tool_execution_start" && payload.StartedAt == nil {
+		now := time.Now().UTC()
+		payload.StartedAt = &now
 	}
 	if ev.ToolName != "" {
 		payload.Name = ev.ToolName

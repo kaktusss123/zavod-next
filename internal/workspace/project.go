@@ -194,6 +194,9 @@ func (i *Inspector) CanonicalizeProject(rawPath string) (domain.ProjectRef, erro
 		return domain.ProjectRef{}, fmt.Errorf("canonicalize path: %w", err)
 	}
 	canonical = filepath.Clean(canonical)
+	if i.isProtectedSecretPath(canonical) {
+		return domain.ProjectRef{}, fmt.Errorf("%w: secret storage directory cannot be attached as a project", domain.ErrForbidden)
+	}
 
 	root, rootInfo, err := openVerifiedRootWithInfo(canonical)
 	if err != nil {

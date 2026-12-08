@@ -41,8 +41,12 @@ func TestStartSendAndCancelActivePrompt(t *testing.T) {
 		t.Fatal(err)
 	}
 	stopped, events := terminal(t, sink, "held-turn")
+	wantCacheRead := int64(4)
+	wantCtxUsed := int64(16384)
+	wantCtxLimit := int64(32768)
 	if stopped.Status != domain.TurnStatusInterrupted || !reflect.DeepEqual(stopped.Usage, &domain.TokenUsage{
-		InputTokens: 21, CacheReadTokens: 4, OutputTokens: 9,
+		InputTokens: 21, CacheReadTokens: &wantCacheRead, OutputTokens: 9,
+		ContextUsed: &wantCtxUsed, ContextLimit: &wantCtxLimit, UsageScope: domain.TokenUsageScopeTurn,
 	}) {
 		t.Fatalf("unexpected cancel result %+v", stopped)
 	}
@@ -758,7 +762,7 @@ func TestSteerKeepsUpdatesInOneTurn(t *testing.T) {
 	}
 	result, events := terminal(t, sink, "turn")
 	if result.Status != domain.TurnStatusCompleted || !reflect.DeepEqual(result.Usage, &domain.TokenUsage{
-		InputTokens: 21, OutputTokens: 9,
+		InputTokens: 21, OutputTokens: 9, UsageScope: domain.TokenUsageScopeTurn,
 	}) {
 		t.Fatalf("terminal result: %+v", result)
 	}

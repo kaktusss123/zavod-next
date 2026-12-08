@@ -18,6 +18,7 @@ const (
 	StreamEventKindDialog   StreamEventKind = "dialog"
 	StreamEventKindQueue    StreamEventKind = "queue"
 	StreamEventKindSession  StreamEventKind = "session"
+	StreamEventKindPlan     StreamEventKind = "plan"
 )
 
 // SecretToolCallAddress identifies one concrete (stream, turn, toolCall) candidate
@@ -88,21 +89,43 @@ func NewLaunchRuntimeSettings(spec LaunchSpec) *RuntimeSettings {
 	}
 }
 
+type TokenUsageScope string
+
+const (
+	TokenUsageScopeRequest TokenUsageScope = "request"
+	TokenUsageScopeTurn    TokenUsageScope = "turn"
+	TokenUsageScopeSession TokenUsageScope = "session"
+)
+
 type TokenUsage struct {
-	InputTokens      int64   `json:"inputTokens"`
-	OutputTokens     int64   `json:"outputTokens"`
-	CacheReadTokens  int64   `json:"cacheReadTokens,omitempty"`
-	CacheWriteTokens int64   `json:"cacheWriteTokens,omitempty"`
-	TotalTokens      int64   `json:"totalTokens,omitempty"`
-	CostUSD          float64 `json:"costUsd,omitempty"`
+	InputTokens      int64           `json:"inputTokens"`
+	OutputTokens     int64           `json:"outputTokens"`
+	CacheReadTokens  *int64          `json:"cacheReadTokens,omitempty"`
+	CacheWriteTokens *int64          `json:"cacheWriteTokens,omitempty"`
+	TotalTokens      *int64          `json:"totalTokens,omitempty"`
+	CostUSD          *float64        `json:"costUsd,omitempty"`
+	CostEstimated    *bool           `json:"costEstimated,omitempty"`
+	ContextUsed      *int64          `json:"contextUsed,omitempty"`
+	ContextLimit     *int64          `json:"contextLimit,omitempty"`
+	UsageScope       TokenUsageScope `json:"usageScope,omitempty"`
 }
+
+type MessagePhase string
+
+const (
+	MessagePhaseCommentary  MessagePhase = "commentary"
+	MessagePhaseFinalAnswer MessagePhase = "final_answer"
+)
 
 type MessageEventPayload struct {
 	Kind                StreamEventKind    `json:"kind"`
 	Role                string             `json:"role"`
 	Text                string             `json:"text"`
+	MessageID           string             `json:"messageId,omitempty"`
+	Phase               MessagePhase       `json:"phase,omitempty"`
 	Delta               bool               `json:"delta,omitempty"`
 	Attachments         []AttachmentRef    `json:"attachments,omitempty"`
+	SecretFiles         []SecretFileRef    `json:"secretFiles,omitempty"`
 	DeliveryAttemptID   string             `json:"deliveryAttemptId,omitempty"`
 	DeliveryState       DeliveryState      `json:"deliveryState,omitempty"`
 	InputMode           InputMode          `json:"inputMode,omitempty"`
@@ -140,12 +163,21 @@ const (
 	ToolCallStatusFailed    ToolCallStatus = "failed"
 )
 
+type ChildOutcome struct {
+	ChildStreamID string       `json:"childStreamId"`
+	Status        StreamStatus `json:"status,omitempty"`
+	Reason        string       `json:"reason,omitempty"`
+	Message       string       `json:"message,omitempty"`
+}
+
 type ToolCallEventPayload struct {
 	Kind            StreamEventKind  `json:"kind"`
 	ToolCallID      string           `json:"toolCallId"`
 	Name            string           `json:"name"`
 	Category        ToolCallCategory `json:"category,omitempty"`
 	Status          ToolCallStatus   `json:"status"`
+	StatusReason    string           `json:"statusReason,omitempty"`
+	StartedAt       *time.Time       `json:"startedAt,omitempty"`
 	Cwd             string           `json:"cwd,omitempty"`
 	ExitCode        *int             `json:"exitCode,omitempty"`
 	LineCount       *int             `json:"lineCount,omitempty"`
@@ -155,6 +187,8 @@ type ToolCallEventPayload struct {
 	OutputTruncated bool             `json:"outputTruncated,omitempty"`
 	Error           string           `json:"error,omitempty"`
 	ChildStreamID   string           `json:"childStreamId,omitempty"`
+	ChildOutcomes   []ChildOutcome   `json:"childOutcomes,omitempty"`
+	SecretFile      *SecretFileRef   `json:"secretFile,omitempty"`
 }
 
 type TurnStatus string
@@ -182,16 +216,24 @@ func (s TurnStatus) SubagentStreamStatus() StreamStatus {
 	}
 }
 
+type TurnOutcomeConfidence string
+
+const (
+	TurnOutcomeConfidenceConfirmed TurnOutcomeConfidence = "confirmed"
+	TurnOutcomeConfidenceObserved  TurnOutcomeConfidence = "observed"
+)
+
 type TurnEventPayload struct {
-	Kind              StreamEventKind  `json:"kind"`
-	Status            TurnStatus       `json:"status"`
-	DeliveryAttemptID string           `json:"deliveryAttemptId,omitempty"`
-	DeliveryState     DeliveryState    `json:"deliveryState,omitempty"`
-	DeliveryEvidence  DeliveryEvidence `json:"deliveryEvidence,omitempty"`
-	ErrorCode         string           `json:"errorCode,omitempty"`
-	ErrorMessage      string           `json:"errorMessage,omitempty"`
-	Usage             *TokenUsage      `json:"usage,omitempty"`
-	RuntimeSettings   *RuntimeSettings `json:"runtimeSettings,omitempty"`
+	Kind              StreamEventKind       `json:"kind"`
+	Status            TurnStatus            `json:"status"`
+	OutcomeConfidence TurnOutcomeConfidence `json:"outcomeConfidence,omitempty"`
+	DeliveryAttemptID string                `json:"deliveryAttemptId,omitempty"`
+	DeliveryState     DeliveryState         `json:"deliveryState,omitempty"`
+	DeliveryEvidence  DeliveryEvidence      `json:"deliveryEvidence,omitempty"`
+	ErrorCode         string                `json:"errorCode,omitempty"`
+	ErrorMessage      string                `json:"errorMessage,omitempty"`
+	Usage             *TokenUsage           `json:"usage,omitempty"`
+	RuntimeSettings   *RuntimeSettings      `json:"runtimeSettings,omitempty"`
 }
 
 const maxDeliveryErrorCodeLen = 64
@@ -314,6 +356,29 @@ type SessionEventPayload struct {
 	SandboxRestartRequired *bool                 `json:"sandboxRestartRequired,omitempty"`
 }
 
+type PlanEntryStatus string
+
+const (
+	PlanEntryStatusPending    PlanEntryStatus = "pending"
+	PlanEntryStatusInProgress PlanEntryStatus = "in_progress"
+	PlanEntryStatusCompleted  PlanEntryStatus = "completed"
+	PlanEntryStatusCancelled  PlanEntryStatus = "cancelled"
+)
+
+type PlanEntry struct {
+	Text       string          `json:"text"`
+	Status     PlanEntryStatus `json:"status"`
+	StepID     string          `json:"stepId,omitempty"`
+	ToolCallID string          `json:"toolCallId,omitempty"`
+}
+
+type PlanEventPayload struct {
+	Kind        StreamEventKind `json:"kind"`
+	Entries     []PlanEntry     `json:"entries"`
+	Explanation string          `json:"explanation,omitempty"`
+	ToolCallID  string          `json:"toolCallId,omitempty"`
+}
+
 type ResyncReason string
 
 const (
@@ -324,10 +389,11 @@ const (
 )
 
 type ShellSnapshot struct {
-	NodeID    string
-	NodeEpoch string
-	Seq       int64
-	Items     []SessionSummary
+	NodeID     string
+	NodeEpoch  string
+	Seq        int64
+	ServerTime *time.Time `json:",omitempty"`
+	Items      []SessionSummary
 }
 
 type ShellDelta struct {
@@ -342,6 +408,7 @@ type SessionSnapshot struct {
 	NodeID                 string
 	NodeEpoch              string
 	Seq                    int64
+	ServerTime             *time.Time `json:",omitempty"`
 	Session                Session
 	Streams                []Stream
 	Events                 []StreamEvent

@@ -59,6 +59,10 @@ func (s *Store) EnqueueMessage(
 		if err != nil {
 			return fmt.Errorf("marshal queue attachments: %w", err)
 		}
+		secretFilesJSON, err := marshalSecretFileRefs(cmd.SecretFiles)
+		if err != nil {
+			return fmt.Errorf("marshal queue secret files: %w", err)
+		}
 
 		initialState := domain.QueuedMessageStateQueued
 		if queuePaused {
@@ -73,6 +77,7 @@ func (s *Store) EnqueueMessage(
 			Version:         1,
 			Text:            cmd.Text,
 			AttachmentsJson: attachmentsJSON,
+			SecretFilesJson: secretFilesJSON,
 			State:           string(initialState),
 			CreatedAt:       nowStr,
 			UpdatedAt:       nowStr,
@@ -92,6 +97,7 @@ func (s *Store) EnqueueMessage(
 			Version:         1,
 			Text:            cmd.Text,
 			Attachments:     attachments,
+			SecretFiles:     cmd.SecretFiles,
 			State:           initialState,
 			CreatedAt:       now,
 			UpdatedAt:       now,
@@ -558,6 +564,7 @@ func (s *Store) ClaimNextQueuedForDispatch(
 			Role:              "user",
 			Text:              msg.Text,
 			Attachments:       msg.Attachments,
+			SecretFiles:       msg.SecretFiles,
 			DeliveryAttemptID: attemptID,
 			DeliveryState:     domain.DeliveryStateDispatching,
 			InputMode:         domain.InputModeQueue,
@@ -608,6 +615,10 @@ func queuedMessageFromRow(r db.QueuedMessage) (domain.QueuedMessage, error) {
 	if err != nil {
 		return domain.QueuedMessage{}, fmt.Errorf("unmarshal queued attachments: %w", err)
 	}
+	secretFiles, err := unmarshalSecretFileRefs(r.SecretFilesJson)
+	if err != nil {
+		return domain.QueuedMessage{}, fmt.Errorf("unmarshal queued secret files: %w", err)
+	}
 	return domain.QueuedMessage{
 		ID:              r.ID,
 		SessionID:       r.SessionID,
@@ -616,6 +627,7 @@ func queuedMessageFromRow(r db.QueuedMessage) (domain.QueuedMessage, error) {
 		Version:         r.Version,
 		Text:            r.Text,
 		Attachments:     attachments,
+		SecretFiles:     secretFiles,
 		State:           domain.QueuedMessageState(r.State),
 		CreatedAt:       createdAt,
 		UpdatedAt:       updatedAt,

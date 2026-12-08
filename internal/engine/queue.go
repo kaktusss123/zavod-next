@@ -32,7 +32,12 @@ func (e *Engine) updateQueuedMessage(ctx context.Context, sessionID, msgID strin
 		if err != nil {
 			return domain.QueuedMessage{}, err
 		}
-		if _, err := e.prepareInput(ctx, sess, domain.InputModeSend, text, msg.Attachments); err != nil {
+		_, resolvedSecrets, secretErr := e.resolveSecretFilesForUse(ctx, sessionID, secretFileIDsFromRefs(msg.SecretFiles))
+		checkText := text
+		if secretErr == nil {
+			checkText = formatDriverInputText(text, resolvedSecrets)
+		}
+		if _, err := e.prepareInput(ctx, sess, domain.InputModeSend, checkText, msg.Attachments); err != nil {
 			return domain.QueuedMessage{}, err
 		}
 	}
@@ -243,7 +248,16 @@ func (e *Engine) dispatchOneQueued(rt *sessionRuntime, recovering bool) {
 		}
 	}()
 
-	resolvedAttachments, err := e.prepareInput(ctx, sess, domain.InputModeSend, lease.Message.Text, lease.Message.Attachments)
+	secretIDs := secretFileIDsFromRefs(lease.Message.SecretFiles)
+	_, resolvedSecrets, err := e.resolveSecretFilesForUse(ctx, rt.sessionID, secretIDs)
+	if err != nil {
+		finCtx, cancelFin := newFinalizationContext()
+		defer cancelFin()
+		e.finishAndPublishQueuedDelivery(finCtx, rt, lease.AttemptID, domain.DeliveryStateNotSent, domain.DeliveryErrorSecretFileUnavailable)
+		return
+	}
+
+	resolvedAttachments, err := e.prepareInput(ctx, sess, domain.InputModeSend, formatDriverInputText(lease.Message.Text, resolvedSecrets), lease.Message.Attachments)
 	if err != nil {
 		finCtx, cancelFin := newFinalizationContext()
 		defer cancelFin()
@@ -276,6 +290,17 @@ func (e *Engine) dispatchOneQueued(rt *sessionRuntime, recovering bool) {
 		return
 	}
 
+	// Re-verify secret files right before write authorization in case expiry or deletion
+	// occurred while launching the driver process.
+	_, resolvedSecrets, err = e.resolveSecretFilesForUse(ctx, rt.sessionID, secretIDs)
+	if err != nil {
+		finCtx, cancelFin := newFinalizationContext()
+		e.handleUnsentTurn(finCtx, rt, launchID, stopGen, turnID)
+		e.finishAndPublishQueuedDelivery(finCtx, rt, lease.AttemptID, domain.DeliveryStateNotSent, domain.DeliveryErrorSecretFileUnavailable)
+		cancelFin()
+		return
+	}
+
 	guard := e.deliveryGuard(rt, launchID, lease.AttemptID, func() error {
 		if !rt.isCurrentTurnLocked(launchID, stopGen, turnID) {
 			return domain.ErrLaunchSuperseded
@@ -299,7 +324,7 @@ func (e *Engine) dispatchOneQueued(rt *sessionRuntime, recovering bool) {
 	releaseTurn = false
 	outcome := ds.SendInput(ctx, domain.TurnInput{
 		TurnID:      turnID,
-		Text:        lease.Message.Text,
+		Text:        formatDriverInputText(lease.Message.Text, resolvedSecrets),
 		Attachments: resolvedAttachments,
 	}, guard)
 
@@ -396,7 +421,9 @@ func (e *Engine) finishAndPublishQueuedDelivery(
 		return
 	}
 	if state == domain.DeliveryStateNotSent &&
-		(errCode == domain.DeliveryErrorAttachmentVerificationFailed || errCode == domain.DeliveryErrorPayloadTooLarge) {
+		(errCode == domain.DeliveryErrorAttachmentVerificationFailed ||
+			errCode == domain.DeliveryErrorSecretFileUnavailable ||
+			errCode == domain.DeliveryErrorPayloadTooLarge) {
 		// The rejected item is no longer eligible, so the worker can claim the next one.
 		rt.mu.Lock()
 		rt.queuePending = true

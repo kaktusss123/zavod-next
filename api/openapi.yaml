@@ -819,6 +819,31 @@ paths:
         '503':
           $ref: '#/components/responses/NodeOffline'
 
+  /api/nodes/{nodeId}/sessions/{id}/secrets:
+    get:
+      operationId: listSecretFiles
+      summary: List active session-scoped secret file metadata (never returns bytes or paths)
+      parameters:
+        - $ref: '#/components/parameters/NodeId'
+        - $ref: '#/components/parameters/SessionId'
+      responses:
+        '200':
+          description: Active secret file metadata for the session
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ListSecretFilesResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '502':
+          $ref: '#/components/responses/PeerOutcomeUncertain'
+        '503':
+          $ref: '#/components/responses/NodeOffline'
+
   /api/nodes/{nodeId}/sessions/{id}/uploads:
     post:
       operationId: uploadSessionFile
@@ -1475,6 +1500,11 @@ components:
           description: Name of the first attached project, when present and known.
         result:
           $ref: '#/components/schemas/SessionResultPreview'
+        runningSubagentCount:
+          type: integer
+          format: int32
+          minimum: 0
+          description: Number of known subagent streams currently running in this session. Omission indicates unknown count and is distinct from `0`.
         createdAt:
           type: string
           format: date-time
@@ -1530,6 +1560,70 @@ components:
           type: string
           format: date-time
 
+    SecretFileSourceKind:
+      type: string
+      enum: [manual, tool_output]
+
+    SecretFile:
+      type: object
+      description: Safe metadata for one session-scoped 0600 secret file. Never contains bytes or filesystem paths.
+      required:
+        - id
+        - sessionId
+        - name
+        - sourceKind
+        - sizeBytes
+        - keepUntilDeleted
+        - createdAt
+      properties:
+        id:
+          type: string
+        sessionId:
+          type: string
+        name:
+          type: string
+        sourceKind:
+          $ref: '#/components/schemas/SecretFileSourceKind'
+        sourceRef:
+          type: string
+        sizeBytes:
+          type: integer
+          format: int64
+        keepUntilDeleted:
+          type: boolean
+        createdAt:
+          type: string
+          format: date-time
+        expiresAt:
+          type: string
+          format: date-time
+          nullable: true
+
+    SecretFileRef:
+      type: object
+      description: Compact safe reference to a session-scoped secret file stored in messages, queue items, or tool call history.
+      required:
+        - id
+        - name
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+        sourceKind:
+          $ref: '#/components/schemas/SecretFileSourceKind'
+        sourceRef:
+          type: string
+
+    ListSecretFilesResponse:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/SecretFile'
+
     QueuedMessage:
       type: object
       required:
@@ -1561,6 +1655,10 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/AttachmentRef'
+        secretFiles:
+          type: array
+          items:
+            $ref: '#/components/schemas/SecretFileRef'
         state:
           $ref: '#/components/schemas/QueuedMessageState'
         createdAt:
@@ -1784,6 +1882,9 @@ components:
         - $ref: '#/components/schemas/RevokePeerInviteCommand'
         - $ref: '#/components/schemas/ConnectPeerCommand'
         - $ref: '#/components/schemas/DisconnectPeerCommand'
+        - $ref: '#/components/schemas/CreateSecretFileCommand'
+        - $ref: '#/components/schemas/UpdateSecretFileCommand'
+        - $ref: '#/components/schemas/DeleteSecretFileCommand'
       discriminator:
         propertyName: operation
         mapping:
@@ -1804,6 +1905,9 @@ components:
           revoke_peer_invite: '#/components/schemas/RevokePeerInviteCommand'
           connect_peer: '#/components/schemas/ConnectPeerCommand'
           disconnect_peer: '#/components/schemas/DisconnectPeerCommand'
+          create_secret_file: '#/components/schemas/CreateSecretFileCommand'
+          update_secret_file: '#/components/schemas/UpdateSecretFileCommand'
+          delete_secret_file: '#/components/schemas/DeleteSecretFileCommand'
 
     CreatePeerInviteCommand:
       type: object
@@ -2021,6 +2125,86 @@ components:
           minLength: 1
         body:
           $ref: '#/components/schemas/DetachCommandProject'
+
+    CreateSecretFileCommand:
+      type: object
+      additionalProperties: false
+      required: [operation, sessionId, body]
+      properties:
+        operation:
+          type: string
+          enum: [create_secret_file]
+        sessionId:
+          type: string
+          minLength: 1
+        body:
+          $ref: '#/components/schemas/CreateSecretFileCommandBody'
+
+    CreateSecretFileCommandBody:
+      type: object
+      additionalProperties: false
+      required: [name, value]
+      properties:
+        secretId:
+          type: string
+          format: uuid
+        name:
+          type: string
+          minLength: 1
+          maxLength: 120
+        value:
+          type: string
+          minLength: 1
+        keepUntilDeleted:
+          type: boolean
+
+    UpdateSecretFileCommand:
+      type: object
+      additionalProperties: false
+      required: [operation, sessionId, body]
+      properties:
+        operation:
+          type: string
+          enum: [update_secret_file]
+        sessionId:
+          type: string
+          minLength: 1
+        body:
+          $ref: '#/components/schemas/UpdateSecretFileCommandBody'
+
+    UpdateSecretFileCommandBody:
+      type: object
+      additionalProperties: false
+      required: [secretId, keepUntilDeleted]
+      properties:
+        secretId:
+          type: string
+          minLength: 1
+        keepUntilDeleted:
+          type: boolean
+
+    DeleteSecretFileCommand:
+      type: object
+      additionalProperties: false
+      required: [operation, sessionId, body]
+      properties:
+        operation:
+          type: string
+          enum: [delete_secret_file]
+        sessionId:
+          type: string
+          minLength: 1
+        body:
+          $ref: '#/components/schemas/DeleteSecretFileCommandBody'
+
+    DeleteSecretFileCommandBody:
+      type: object
+      additionalProperties: false
+      required: [secretId]
+      properties:
+        secretId:
+          type: string
+          minLength: 1
 
     EditCommandQueuedMessage:
       type: object
@@ -2266,6 +2450,11 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/AttachmentRef'
+        secretFileIds:
+          type: array
+          items:
+            type: string
+            minLength: 1
 
     SteerQueuedMessageRef:
       type: object
@@ -2297,6 +2486,11 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/AttachmentRef'
+        secretFileIds:
+          type: array
+          items:
+            type: string
+            minLength: 1
         queuedMessage:
           $ref: '#/components/schemas/SteerQueuedMessageRef'
 
@@ -2564,22 +2758,57 @@ components:
           $ref: '#/components/schemas/RuntimeSettingsScope'
           description: Scope to which `observed` applies (`thread`, `session`, or `response`); emitted only together with `observed`.
 
+    TokenUsageScope:
+      type: string
+      description: Aggregation scope of the reported token counts (`request`, `turn`, or `session`).
+      enum: [request, turn, session]
+
     TokenUsage:
       type: object
+      description: >-
+        Confirmed token usage and/or context window occupancy. Optional numeric
+        fields omit unknown values so confirmed `0` is strictly distinguishable
+        from unknown. `contextUsed` and `contextLimit` are emitted only as a
+        consistent pair with a positive `contextLimit`.
       required: [inputTokens, outputTokens]
       properties:
         inputTokens:
           type: integer
           format: int64
+          minimum: 0
         outputTokens:
           type: integer
           format: int64
+          minimum: 0
         cacheReadTokens:
           type: integer
           format: int64
+          minimum: 0
         cacheWriteTokens:
           type: integer
           format: int64
+          minimum: 0
+        totalTokens:
+          type: integer
+          format: int64
+          minimum: 0
+        costUsd:
+          type: number
+          format: double
+          minimum: 0
+        costEstimated:
+          type: boolean
+          description: True when `costUsd` is a local/harness estimate rather than provider-billed cost.
+        contextUsed:
+          type: integer
+          format: int64
+          minimum: 0
+        contextLimit:
+          type: integer
+          format: int64
+          minimum: 1
+        usageScope:
+          $ref: '#/components/schemas/TokenUsageScope'
 
     StreamEvent:
       type: object
@@ -2610,6 +2839,7 @@ components:
         - $ref: '#/components/schemas/DialogEventPayload'
         - $ref: '#/components/schemas/QueueEventPayload'
         - $ref: '#/components/schemas/SessionEventPayload'
+        - $ref: '#/components/schemas/PlanEventPayload'
       discriminator:
         propertyName: kind
         mapping:
@@ -2621,6 +2851,12 @@ components:
           dialog: '#/components/schemas/DialogEventPayload'
           queue: '#/components/schemas/QueueEventPayload'
           session: '#/components/schemas/SessionEventPayload'
+          plan: '#/components/schemas/PlanEventPayload'
+
+    MessagePhase:
+      type: string
+      description: Optional structured phase of an assistant message when reported by the harness.
+      enum: [commentary, final_answer]
 
     MessageEventPayload:
       type: object
@@ -2634,12 +2870,21 @@ components:
           enum: [user, assistant]
         text:
           type: string
+        messageId:
+          type: string
+          description: Optional harness message/item identifier linking streaming deltas and the completed message.
+        phase:
+          $ref: '#/components/schemas/MessagePhase'
         delta:
           type: boolean
         attachments:
           type: array
           items:
             $ref: '#/components/schemas/AttachmentRef'
+        secretFiles:
+          type: array
+          items:
+            $ref: '#/components/schemas/SecretFileRef'
         deliveryAttemptId:
           type: string
         deliveryState:
@@ -2682,6 +2927,20 @@ components:
       type: string
       enum: [running, completed, failed]
 
+    ChildOutcome:
+      type: object
+      description: Structured outcome reported for a specific child stream recipient.
+      required: [childStreamId]
+      properties:
+        childStreamId:
+          type: string
+        status:
+          $ref: '#/components/schemas/StreamStatus'
+        reason:
+          type: string
+        message:
+          type: string
+
     ToolCallEventPayload:
       type: object
       required: [kind, toolCallId, name, status]
@@ -2697,6 +2956,13 @@ components:
           $ref: '#/components/schemas/ToolCallCategory'
         status:
           $ref: '#/components/schemas/ToolCallStatus'
+        statusReason:
+          type: string
+          description: Optional normalized reason refining a terminal status (for example `cancelled`, `declined`, or `interrupted`).
+        startedAt:
+          type: string
+          format: date-time
+          description: Confirmed execution start timestamp from the owning node or harness. Omitted when only an update/delta or journal observation was seen without confirmed start.
         cwd:
           type: string
         exitCode:
@@ -2717,10 +2983,21 @@ components:
           type: string
         childStreamId:
           type: string
+        childOutcomes:
+          type: array
+          items:
+            $ref: '#/components/schemas/ChildOutcome'
+        secretFile:
+          $ref: '#/components/schemas/SecretFileRef'
 
     TurnStatus:
       type: string
       enum: [started, completed, interrupted, failed, uncertain]
+
+    TurnOutcomeConfidence:
+      type: string
+      description: Whether a terminal turn outcome came from a confirmed protocol signal or a heuristic external observation.
+      enum: [confirmed, observed]
 
     TurnEventPayload:
       type: object
@@ -2731,6 +3008,8 @@ components:
           enum: [turn]
         status:
           $ref: '#/components/schemas/TurnStatus'
+        outcomeConfidence:
+          $ref: '#/components/schemas/TurnOutcomeConfidence'
         deliveryAttemptId:
           type: string
         deliveryState:
@@ -2820,6 +3099,40 @@ components:
           type: string
         sandboxRestartRequired:
           type: boolean
+
+    PlanEntryStatus:
+      type: string
+      enum: [pending, in_progress, completed, cancelled]
+
+    PlanEntry:
+      type: object
+      required: [text, status]
+      properties:
+        text:
+          type: string
+        status:
+          $ref: '#/components/schemas/PlanEntryStatus'
+        stepId:
+          type: string
+        toolCallId:
+          type: string
+
+    PlanEventPayload:
+      type: object
+      description: Confirmed full replacement of a stream's structured plan entries, including an explicit empty array when cleared.
+      required: [kind, entries]
+      properties:
+        kind:
+          type: string
+          enum: [plan]
+        entries:
+          type: array
+          items:
+            $ref: '#/components/schemas/PlanEntry'
+        explanation:
+          type: string
+        toolCallId:
+          type: string
 
     # -------------------------------------------------------------------------
     # WebSocket protocol frames (ARCHITECTURE.md §4)
@@ -2977,6 +3290,10 @@ components:
         seq:
           type: integer
           format: int64
+        serverTime:
+          type: string
+          format: date-time
+          description: Server UTC wall-clock timestamp when this snapshot frame was encoded.
         items:
           type: array
           items:
@@ -3037,6 +3354,10 @@ components:
         seq:
           type: integer
           format: int64
+        serverTime:
+          type: string
+          format: date-time
+          description: Server UTC wall-clock timestamp when this snapshot frame was encoded.
         state:
           $ref: '#/components/schemas/SessionSnapshotState'
 
@@ -3067,6 +3388,10 @@ components:
           format: int64
         done:
           type: boolean
+        serverTime:
+          type: string
+          format: date-time
+          description: Server UTC wall-clock timestamp when this history frame was encoded.
         session:
           $ref: '#/components/schemas/Session'
         streams:
