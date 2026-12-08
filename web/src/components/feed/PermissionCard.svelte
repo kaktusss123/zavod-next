@@ -127,9 +127,13 @@
     data-testid={`permission-option-${opt.kind}`}
     data-permission-option={opt.key}
     aria-describedby={describedBy}
-    class={opt.exactAnswerJson === undefined
+    class="{opt.kind === 'allow_once'
+      ? '!border-[#ece9dc] !bg-[#ece9dc] !text-[#181816] hover:!bg-[#f7f4e9]'
+      : opt.tone === 'secondary'
+        ? '!border-[#413f37] !bg-[#24231f] !text-[#e5e4de] hover:!bg-[#37352e] hover:!text-white'
+        : ''} {opt.exactAnswerJson === undefined
       ? touchBtnClass
-      : `${touchBtnClass} h-auto! min-h-8 max-w-full py-1.5 text-left whitespace-pre-wrap [overflow-wrap:anywhere]`}
+      : `${touchBtnClass} h-auto! min-h-8 max-w-full py-1.5 text-left whitespace-pre-wrap [overflow-wrap:anywhere]`}"
     disabled={!canWrite}
     onclick={(e) => triggerOption(opt, e)}
   >
@@ -144,10 +148,10 @@
   data-testid="permission-dock"
   data-dialog-id={dialog.requestId}
   data-permission-mode={spec.mode}
-  class="permission-card rounded-[12px] border border-focus-ring/45 bg-bg-canvas p-[15px] focus:outline-none"
+  class="permission-card mb-[7px] max-h-[38dvh] overflow-auto rounded-[15px] border border-[#625034] bg-[#1b1a16] px-[15px] py-[12px] text-[#e5e4de] transition-colors focus-within:border-[#b38e50] focus:outline-none"
 >
   <div class="flex flex-wrap items-start justify-between gap-2">
-    <h2 class="min-w-0 flex-1 text-[15px] font-normal leading-snug text-text-primary whitespace-pre-wrap break-words [overflow-wrap:anywhere]">
+    <h2 class="min-w-0 flex-1 text-[16px] font-semibold leading-snug text-[#ecebe6] whitespace-pre-wrap break-words [overflow-wrap:anywhere]">
       {spec.title}
     </h2>
 
@@ -157,7 +161,7 @@
           type="button"
           data-testid="permission-remaining-btn"
           onclick={actions.onCollapseToGate}
-          class="inline-flex shrink-0 items-center gap-1 rounded-md border border-focus-ring/35 bg-status-waiting-soft px-2 py-0.5 text-xs font-medium tabular-nums text-focus-ring hover:opacity-90 cursor-pointer {touchBtnClass}"
+          class="inline-flex shrink-0 items-center gap-1 rounded-[7px] border border-[#625034] bg-[#24231f] px-2 py-0.5 text-xs font-medium tabular-nums text-[#e4bf82] hover:bg-[#37352e] cursor-pointer {touchBtnClass}"
         >
           Ещё {remainingCount}
         </button>
@@ -169,7 +173,7 @@
             data-testid="permission-mode-toggle-btn"
             aria-pressed={isJsonMode}
             onclick={actions.onToggleJsonMode}
-            class="shrink-0 rounded-md border border-border-subtle px-2 py-0.5 font-mono text-xs text-text-secondary transition-colors hover:bg-bg-hover hover:text-text-primary cursor-pointer {touchBtnClass}"
+            class="shrink-0 rounded-[7px] border border-[#413f37] bg-[#24231f] px-2 py-0.5 font-mono text-xs text-[#c6c4ba] transition-colors hover:bg-[#37352e] hover:text-white cursor-pointer {touchBtnClass}"
           >
             {isJsonMode ? "Форма" : "JSON"}
           </button>
@@ -179,7 +183,7 @@
             data-testid="permission-raw-view-btn"
             aria-expanded={showRawProposal}
             onclick={() => (showRawProposal = !showRawProposal)}
-            class="shrink-0 rounded-md px-1.5 py-0.5 font-mono text-xs text-text-muted transition-colors hover:bg-bg-hover hover:text-text-primary cursor-pointer {touchBtnClass}"
+            class="shrink-0 rounded-[7px] px-1.5 py-0.5 font-mono text-xs text-[#c6c4ba] transition-colors hover:bg-[#37352e] hover:text-white cursor-pointer {touchBtnClass}"
           >
             JSON
           </button>
@@ -188,11 +192,11 @@
     </div>
   </div>
 
-  <div class="mt-1.5 space-y-1.5">
+  <div class="mt-2 space-y-1.5">
     {#if spec.description}
       <p
         data-testid="permission-description"
-        class="text-[14px] leading-snug text-text-secondary whitespace-pre-wrap break-words [overflow-wrap:anywhere]"
+        class="text-[14px] leading-snug text-[#c6c4ba] whitespace-pre-wrap break-words [overflow-wrap:anywhere]"
       >
         {spec.description}
       </p>
@@ -201,28 +205,28 @@
     {#if spec.command}
       <pre
         data-testid="permission-command"
-        class="max-h-40 overflow-y-auto font-mono text-[14px] leading-snug text-text-primary whitespace-pre-wrap break-words [overflow-wrap:anywhere]"
+        class="my-1.5 max-h-40 overflow-y-auto rounded-[8px] border border-[rgba(240,236,224,0.07)] bg-[#10100f] p-[9px] font-mono text-[13.5px] leading-snug text-[#ecebe6] whitespace-pre-wrap break-words [overflow-wrap:anywhere]"
       >{spec.command}</pre>
     {/if}
 
     {#if spec.cwd}
       <p
         data-testid="permission-cwd"
-        class="text-[14px] leading-snug text-text-primary break-words [overflow-wrap:anywhere]"
+        class="text-[13px] leading-snug text-[#c6c4ba] break-words [overflow-wrap:anywhere]"
       >
-        Каталог · <span class="font-mono whitespace-pre-wrap">{spec.cwd}</span>
+        Каталог · <span class="font-mono text-[#ecebe6] whitespace-pre-wrap">{spec.cwd}</span>
       </p>
     {/if}
 
     {#if spec.actionDetails}
       <pre
         data-testid="permission-details"
-        class="max-h-40 overflow-y-auto rounded-lg border border-border-subtle bg-bg-code px-2.5 py-1.5 font-mono text-xs leading-relaxed text-text-primary whitespace-pre-wrap break-words [overflow-wrap:anywhere]"
+        class="max-h-40 overflow-y-auto rounded-[8px] border border-[rgba(240,236,224,0.07)] bg-[#10100f] p-[9px] font-mono text-xs leading-relaxed text-[#ecebe6] whitespace-pre-wrap break-words [overflow-wrap:anywhere]"
       >{formatJsonSafe(spec.actionDetails)}</pre>
     {/if}
 
     {#if !spec.secretBlocked && !hasActionDetails}
-      <p data-testid="permission-unknown-details" class="text-xs text-text-secondary">
+      <p data-testid="permission-unknown-details" class="text-xs text-[#c6c4ba]">
         Сведения о действии не указаны.
       </p>
     {/if}
@@ -230,7 +234,7 @@
     {#if spec.permissionsPayload}
       <pre
         data-testid="permission-requested-json"
-        class="max-h-36 overflow-y-auto rounded-lg border border-border-subtle bg-bg-code px-2.5 py-2 font-mono text-xs leading-relaxed text-text-primary whitespace-pre-wrap break-words [overflow-wrap:anywhere]"
+        class="max-h-36 overflow-y-auto rounded-[8px] border border-[rgba(240,236,224,0.07)] bg-[#10100f] p-[9px] font-mono text-xs leading-relaxed text-[#ecebe6] whitespace-pre-wrap break-words [overflow-wrap:anywhere]"
       >{formatJsonSafe(spec.permissionsPayload)}</pre>
     {/if}
 
@@ -311,7 +315,7 @@
           value={rawText}
           oninput={(e) => actions.onRawInput(e.currentTarget.value)}
           disabled={!canWrite}
-          class="w-full rounded-lg border border-border-default bg-bg-code p-2 font-mono text-xs text-text-primary focus:border-focus-ring focus:outline-none"
+          class="w-full rounded-[8px] border border-[#716752] bg-[#181817] p-[7px] font-mono text-xs text-[#ecebe6] focus:border-[#e3bd7b] focus:outline-none"
         ></textarea>
         <Button
           variant="secondary"
@@ -390,7 +394,7 @@
                   data-testid="permission-rejection-input"
                   bind:value={rejectionText}
                   disabled={!canWrite}
-                  class="w-full rounded-lg border border-border-default bg-bg-code p-2 font-mono text-xs text-text-primary focus:border-focus-ring focus:outline-none"
+                  class="w-full rounded-[8px] border border-[#716752] bg-[#181817] p-[7px] font-mono text-xs text-[#ecebe6] focus:border-[#e3bd7b] focus:outline-none"
                 ></textarea>
               </div>
             {:else}
@@ -454,6 +458,11 @@
 </section>
 
 <style>
+  .permission-card :global(:focus-visible) {
+    outline: 2px solid #eabd78;
+    outline-offset: 1px;
+  }
+
   @container zavod-permission-pane (max-height: 480px) {
     .permission-card {
       padding: 10px 12px;

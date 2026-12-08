@@ -239,9 +239,9 @@
             disabled={isDisabled}
             data-testid="composer-model"
             aria-label={triggerAriaLabel}
-            class="inline-flex min-w-0 max-w-full items-center gap-1.5 rounded-lg text-[14px] leading-[20.3px] text-text-primary transition-colors hover:bg-bg-hover data-[state=open]:bg-bg-hover disabled:cursor-not-allowed disabled:opacity-45 cursor-pointer {isPhone
-              ? 'min-h-[44px] min-w-[44px] shrink justify-end px-1.5 py-1'
-              : 'h-8 px-2'} {hasConflict ? 'ring-1 ring-status-warning/60' : ''}"
+            class="inline-flex min-w-0 max-w-full items-center gap-[7px] rounded-[7px] text-[14px] leading-[18px] font-medium text-[#d2d2d2] transition-colors hover:bg-[#202020] hover:text-white data-[state=open]:bg-[#202020] data-[state=open]:text-white disabled:cursor-not-allowed disabled:opacity-45 cursor-pointer {isPhone
+              ? 'min-h-[44px] min-w-[44px] shrink justify-end px-2 py-1'
+              : 'min-h-[28px] px-2 py-[5px]'} {hasConflict ? 'ring-1 ring-[#efb17e]/60' : ''}"
           >
             {#if harness}
               <ExecutorIcon
@@ -253,21 +253,21 @@
 
             {#if isPhone}
               <span class="flex min-w-0 flex-col items-end leading-tight">
-                <span class="max-w-full truncate text-[13px] font-medium {modelUnavailable || harnessUnavailable ? 'text-status-warning' : 'text-text-primary'}">
+                <span class="max-w-full truncate text-[13px] font-medium {modelUnavailable || harnessUnavailable ? 'text-[#efb17e]' : 'text-inherit'}">
                   {modelLabel}
                 </span>
                 {#if thinkingLevel}
-                  <span class="max-w-full truncate text-[11px] {thinkingUnavailable ? 'text-status-warning' : 'text-text-muted'}">
+                  <span class="max-w-full truncate text-[11px] font-normal {thinkingUnavailable ? 'text-[#efb17e]' : 'text-[#aaaaaa]'}">
                     {thinkingLevel}
                   </span>
                 {/if}
               </span>
             {:else}
-              <span class="max-w-[180px] truncate font-medium {modelUnavailable || harnessUnavailable ? 'text-status-warning' : 'text-text-primary'}">
+              <span class="max-w-[180px] truncate font-medium {modelUnavailable || harnessUnavailable ? 'text-[#efb17e]' : 'text-inherit'}">
                 {modelLabel}
               </span>
               {#if thinkingLevel}
-                <span class="shrink-0 text-[13px] {thinkingUnavailable ? 'text-status-warning' : 'text-text-muted'}">
+                <span class="shrink-0 text-[13px] font-normal {thinkingUnavailable ? 'text-[#efb17e]' : 'text-[#aaaaaa]'}">
                   {thinkingLevel}
                 </span>
               {/if}
@@ -299,10 +299,10 @@
           }}
           data-testid="composer-model-menu"
           style="z-index: var(--zavod-z-menu);"
-          class="z-[var(--zavod-z-menu)] flex w-[min(308px,calc(100vw-16px))] max-h-[min(420px,var(--bits-popover-content-available-height,calc(100dvh-24px)),70vh)] flex-col overflow-hidden rounded-xl border border-white/10 bg-[#141413] shadow-2xl focus:outline-none"
+          class="z-[var(--zavod-z-menu)] flex w-[min(340px,calc(100vw-16px))] max-h-[min(420px,var(--bits-popover-content-available-height,calc(100dvh-24px)),70vh)] flex-col overflow-hidden rounded-[13px] border border-[#383838] bg-[#151515] text-[#eeeeee] shadow-[0_12px_36px_rgba(0,0,0,0.44),0_2px_6px_rgba(0,0,0,0.31)] focus:outline-none"
         >
           {#if hasPinnedHeader}
-            <div class="shrink-0 space-y-2 border-b border-border-subtle px-2.5 py-2">
+            <div class="shrink-0 space-y-2 border-b border-[#303030] p-[7px]">
               {#if hasConflict}
                 <div
                   role="alert"
@@ -359,10 +359,10 @@
 
               {#if mode === "draft" && capabilitiesList.length > 0}
                 <div>
-                  <div class="px-0.5 pb-1.5 text-[11px] font-medium text-text-muted">
+                  <div class="px-2 py-1 text-[13px] font-normal text-[#b7b7b7]">
                     Среда запуска
                   </div>
-                  <div class="flex flex-wrap gap-1.5">
+                  <div class="flex flex-wrap gap-[3px]">
                     {#each capabilitiesList as cap (cap.harness)}
                       {@const active = cap.harness === harness}
                       <button
@@ -370,11 +370,11 @@
                         aria-pressed={active}
                         disabled={disabled || (capabilitiesList.length <= 1 && active)}
                         onclick={() => onSelectHarness?.(cap.harness)}
-                        class="inline-flex items-center gap-1.5 rounded-lg border px-2 py-1 text-xs transition-colors cursor-pointer disabled:cursor-default {isPhone
+                        class="inline-flex items-center gap-1.5 rounded-[7px] px-[9px] py-[6px] text-[13.5px] leading-[19px] transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[#9ebce3] disabled:cursor-default {isPhone
                           ? 'min-h-[44px] px-3'
-                          : ''} {active
-                          ? 'border-border-strong bg-bg-active text-text-primary font-medium'
-                          : 'border-border-subtle bg-bg-surface text-text-secondary hover:bg-bg-hover hover:text-text-primary'}"
+                          : 'min-h-[33px]'} {active
+                          ? 'bg-[#252525] text-white shadow-[inset_0_0_0_1px_#414141]'
+                          : 'bg-transparent text-[#e5e5e5] hover:bg-[#303030]'}"
                       >
                         <ExecutorIcon
                           harness={cap.harness}
@@ -387,12 +387,12 @@
                   </div>
                 </div>
               {:else if mode === "session" && harness}
-                <div class="flex items-center justify-between px-0.5 text-[11px] text-text-muted">
+                <div class="flex items-center justify-between px-2 py-1 text-[13px] text-[#b7b7b7]">
                   <span>Среда закреплена</span>
-                  <span class="inline-flex items-center gap-1 font-medium text-text-secondary">
+                  <span class="inline-flex items-center gap-1.5 font-medium text-[#e5e5e5]">
                     <ExecutorIcon
                       {harness}
-                      size={12}
+                      size={13}
                       class={getExecutorAccentClass(harness)}
                     />
                     {harness}
@@ -403,21 +403,21 @@
           {/if}
 
           {#if (activeCapability && (models.length > 0 || !modelUnavailable)) || (mode === "session" && !activeCapability)}
-            <div class="min-h-0 flex-1 overflow-y-auto overscroll-contain px-1.5 py-1.5">
+            <div class="min-h-0 flex-1 overflow-y-auto overscroll-contain p-[7px]">
               {#if activeCapability && (models.length > 0 || !modelUnavailable)}
-                <div class="px-2 pt-0.5 pb-1 text-[11px] font-medium text-text-muted">
+                <div class="mb-1 px-2 py-[6px] text-[13px] font-normal text-[#b7b7b7]">
                   Модель
                 </div>
                 {#if modelSavedText}
                   <div
                     data-testid="composer-model-saved-note"
-                    class="mx-1 mb-1.5 rounded-md border border-border-subtle bg-bg-surface px-2.5 py-1.5 text-[11px] leading-snug text-text-secondary"
+                    class="mx-1 mb-1.5 rounded-[7px] border border-[#303030] bg-[#1d1d1d] px-2.5 py-1.5 text-[12px] leading-snug text-[#cccccc]"
                   >
                     {modelSavedText}
                   </div>
                 {/if}
                 {#if models.length === 0}
-                  <div class="mx-1 rounded-lg bg-bg-surface px-2.5 py-2 text-xs text-text-secondary">
+                  <div class="mx-1 rounded-[7px] bg-[#1d1d1d] px-2.5 py-2 text-[13px] text-[#cccccc]">
                     Используется модель среды по умолчанию.
                   </div>
                 {:else}
@@ -432,19 +432,19 @@
                         aria-pressed={active}
                         disabled={disabled || modelSaving}
                         onclick={() => void handleModelClick(model)}
-                        class="flex w-full items-center justify-between gap-2 rounded-lg px-2 py-1.5 text-left text-[13px] transition-colors hover:bg-bg-hover disabled:opacity-45 cursor-pointer {isPhone
-                          ? 'min-h-[44px] py-2'
-                          : ''} {active
-                          ? 'bg-bg-active text-text-primary font-medium'
+                        class="flex w-full items-center justify-between gap-[5px] rounded-[7px] px-[9px] py-[6px] text-left text-[13.5px] leading-[19px] font-normal transition-colors hover:bg-[#303030] focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[#9ebce3] disabled:opacity-45 cursor-pointer {isPhone
+                          ? 'min-h-[44px]'
+                          : 'min-h-[33px]'} {active
+                          ? 'bg-[#252525] text-white'
                           : attempted
                             ? attemptedUncertain
-                              ? 'border border-status-uncertain/40 bg-status-uncertain-soft/35 text-text-primary'
-                              : 'border border-status-danger/35 bg-status-danger-soft/40 text-text-primary'
-                            : 'text-text-secondary hover:text-text-primary'}"
+                              ? 'border border-status-uncertain/40 bg-status-uncertain-soft/35 text-[#e5e5e5]'
+                              : 'border border-status-danger/35 bg-status-danger-soft/40 text-[#e5e5e5]'
+                            : 'bg-transparent text-[#e5e5e5]'}"
                       >
                         <span class="min-w-0 break-words [overflow-wrap:anywhere]">{model.displayName}</span>
                         {#if active}
-                          <Icon name="check" size={14} class="shrink-0 text-accent" />
+                          <Icon name="check" size={15} class="shrink-0 text-[#eaeaea]" />
                         {:else if attempted}
                           <span
                             class="shrink-0 text-[10px] {attemptedUncertain
@@ -459,10 +459,10 @@
                   </div>
                 {/if}
               {:else if mode === "session" && !activeCapability}
-                <div class="mx-1 rounded-lg bg-bg-surface px-2.5 py-2 text-[11px] leading-snug text-text-secondary break-words [overflow-wrap:anywhere]">
+                <div class="mx-1 rounded-[7px] bg-[#1d1d1d] px-2.5 py-2 text-[12px] leading-snug text-[#cccccc] break-words [overflow-wrap:anywhere]">
                   Каталог моделей недоступен на этом узле.
                   {#if modelId}
-                    <div class="mt-0.5 text-text-primary">
+                    <div class="mt-0.5 text-[#eeeeee]">
                       Сохранено: {modelId}{thinkingLevel ? ` · ${thinkingLevel}` : ""}
                     </div>
                   {/if}
@@ -472,21 +472,21 @@
           {/if}
 
           {#if hasPinnedFooter}
-            <div class="shrink-0 space-y-2 border-t border-border-subtle bg-[#121211] px-2.5 py-2">
+            <div class="shrink-0 space-y-2 border-t border-[#303030] bg-[#151515] p-[7px]">
               {#if thinkingLevels.length > 0}
                 <div>
-                  <div class="px-0.5 pb-1.5 text-[11px] font-medium text-text-muted">
+                  <div class="mb-1 px-2 py-[4px] text-[13px] font-normal text-[#b7b7b7]">
                     Глубина рассуждения
                   </div>
                   {#if thinkingSavedText}
                     <div
                       data-testid="composer-thinking-saved-note"
-                      class="mb-1.5 rounded-md border border-border-subtle bg-bg-surface px-2.5 py-1.5 text-[11px] leading-snug text-text-secondary"
+                      class="mb-1.5 rounded-[7px] border border-[#303030] bg-[#1d1d1d] px-2.5 py-1.5 text-[12px] leading-snug text-[#cccccc]"
                     >
                       {thinkingSavedText}
                     </div>
                   {/if}
-                  <div class="flex flex-wrap gap-1.5">
+                  <div class="flex flex-wrap gap-[3px]">
                     {#each thinkingLevels as level (level)}
                       {@const active = level === thinkingLevel}
                       {@const attempted =
@@ -497,15 +497,15 @@
                         aria-pressed={active}
                         disabled={disabled || thinkingSaving}
                         onclick={() => void handleThinkingClick(level)}
-                        class="rounded-lg border px-2.5 py-1 text-xs transition-colors cursor-pointer disabled:opacity-45 {isPhone
+                        class="rounded-[7px] border-0 px-[9px] py-[6px] text-[13px] leading-[19px] font-normal transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[#9ebce3] disabled:opacity-45 {isPhone
                           ? 'min-h-[44px] px-3'
-                          : ''} {active
-                          ? 'border-border-strong bg-bg-active text-text-primary font-medium'
+                          : 'min-h-[33px]'} {active
+                          ? 'bg-[#252525] text-white shadow-[inset_0_0_0_1px_#414141]'
                           : attempted
                             ? attemptedUncertain
-                              ? 'border-status-uncertain/45 bg-status-uncertain-soft/35 text-text-primary'
-                              : 'border-status-danger/45 bg-status-danger-soft/40 text-text-primary'
-                            : 'border-border-subtle bg-bg-surface text-text-secondary hover:bg-bg-hover hover:text-text-primary'}"
+                              ? 'border border-status-uncertain/45 bg-status-uncertain-soft/35 text-[#e5e5e5]'
+                              : 'border border-status-danger/45 bg-status-danger-soft/40 text-[#e5e5e5]'
+                            : 'bg-transparent text-[#bbbbbb] hover:bg-[#303030] hover:text-white'}"
                       >
                         {level}
                       </button>

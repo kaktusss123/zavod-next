@@ -38,7 +38,7 @@
   {#if !nodeOnline}
     <div
       role="status"
-      class="flex items-center justify-between gap-2 rounded-md border border-status-danger/30 bg-status-danger-soft px-3 py-2 text-xs text-status-danger"
+      class="flex items-center justify-between gap-2 rounded-[8px] border border-[#ffdf9f]/20 bg-[#433720] px-3 py-1.5 text-[13px] leading-[18px] text-[#ffdf9f]"
     >
       <div class="flex items-center gap-2">
         <WifiOff class="h-3.5 w-3.5 shrink-0" />
@@ -54,7 +54,7 @@
     <div
       role="alert"
       data-testid="active-uncertain-banner"
-      class="flex flex-wrap items-center justify-between gap-2 rounded-md border border-status-uncertain/35 bg-status-uncertain-soft px-3 py-2 text-xs text-status-uncertain"
+      class="flex flex-wrap items-center justify-between gap-2 rounded-[8px] border border-[#d6b996]/35 bg-[#d6b996]/14 px-3 py-1.5 text-[13px] leading-[18px] text-[#d6b996]"
     >
       <div class="flex min-w-0 flex-1 basis-52 items-start gap-2">
         <AlertTriangle class="mt-0.5 h-3.5 w-3.5 shrink-0" />
@@ -74,7 +74,7 @@
   {#if resyncing}
     <div
       role="status"
-      class="flex items-center gap-2 rounded-md border border-accent/30 bg-accent-soft px-3 py-1.5 text-xs text-accent"
+      class="flex items-center gap-2 rounded-[8px] border border-[rgba(240,236,224,0.1)] bg-[#181816] px-3 py-1.5 text-[13px] leading-[18px] text-[#94c7f2]"
     >
       <RefreshCw class="h-3.5 w-3.5 shrink-0 animate-spin" />
       <span>
@@ -84,7 +84,7 @@
   {/if}
 
   {#if restartError}
-    <div role="alert" class="rounded-md border border-status-danger/30 bg-status-danger-soft px-3 py-1.5 text-xs text-status-danger">
+    <div role="alert" class="rounded-[8px] border border-[#ef6b60]/35 bg-[#ef6b60]/14 px-3 py-1.5 text-[13px] leading-[18px] text-[#ef6b60]">
       Не удалось перезапустить процесс сессии. {restartError}
     </div>
   {/if}
@@ -92,7 +92,7 @@
   {#if sandboxRestartRequired || restarting}
     <div
       role="status"
-      class="flex flex-wrap items-center justify-between gap-2 rounded-md border border-status-warning/30 bg-status-warning-soft px-3 py-1.5 text-xs text-status-warning"
+      class="flex flex-wrap items-center justify-between gap-2 rounded-[8px] border border-[#ffdf9f]/20 bg-[#433720] px-3 py-1.5 text-[13px] leading-[18px] text-[#ffdf9f]"
     >
       <div class="flex min-w-0 flex-1 basis-52 items-center gap-2">
         <ShieldAlert class="h-3.5 w-3.5 shrink-0" />

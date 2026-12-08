@@ -418,6 +418,7 @@
         {turn}
         {streams}
         allEvents={events}
+        isFirstTurn={index === 0}
         isActiveTurn={isTurnActive(turn, index)}
         {isOffline}
         serverTimeOffsetMs={serverTimeOffsetMs}
@@ -438,7 +439,7 @@
         <div
           role="status"
           data-testid="offline-snapshot-banner"
-          class="zavod-column-shell flex items-center gap-2 rounded-md border border-status-warning/35 bg-status-warning-soft px-3 py-1.5 text-xs text-status-warning"
+          class="zavod-column-shell flex items-center gap-2 rounded-[8px] border border-[#ffdf9f]/20 bg-[#433720] px-3 py-1.5 text-[13px] leading-[18px] text-[#ffdf9f]"
         >
           <AlertCircle class="h-3.5 w-3.5 shrink-0" />
           <span>
@@ -491,7 +492,7 @@
         }}
         onLayoutChange={() => controller.onLayoutChange()}
         onUserScroll={() => controller.onUserScroll()}
-        class="h-full px-[var(--zavod-col-gutter,24px)] {reserveScrollbarGutter
+        class="zavod-feed-scroll h-full pt-[20px] pb-[18px] px-[var(--zavod-col-gutter,24px)] {reserveScrollbarGutter
           ? '[scrollbar-gutter:stable]'
           : ''}"
         contentClass="zavod-column-shell"
@@ -506,6 +507,7 @@
                 turn={entry.turn}
                 {streams}
                 allEvents={events}
+                isFirstTurn={entry.turnIndex === 0}
                 isActiveTurn={isTurnActive(entry.turn, entry.turnIndex)}
                 {isOffline}
                 serverTimeOffsetMs={serverTimeOffsetMs}
@@ -530,11 +532,11 @@
         rootPlan.inProgressEntry ??
         rootPlan.entries.find((e) => e.status === "pending") ??
         rootPlan.entries[rootPlan.entries.length - 1]}
-      <div class="zavod-column-track shrink-0 border-t border-border-subtle/70 bg-bg-canvas/95 py-1.5">
+      <div class="zavod-column-track shrink-0 pt-1.5 pb-1">
         <div
           data-testid="feed-plan-strip"
           data-previous-turn={rootPlan.isFromPreviousTurn ? "true" : "false"}
-          class="zavod-column-shell flex items-center justify-between gap-2.5 rounded-lg border border-border-subtle bg-bg-panel/90 px-2.5 py-1.5 text-xs"
+          class="zavod-column-shell flex items-center justify-between gap-2.5 rounded-[11px] border border-[rgba(240,236,224,0.07)] bg-[#181816] px-3 py-2 text-[13px] leading-[18px]"
         >
           <div class="flex min-w-0 flex-1 items-center gap-2">
             <ListChecks class="h-3.5 w-3.5 shrink-0 text-accent" />
@@ -593,5 +595,19 @@
       var(--color-border-strong, #666) 2px,
       var(--color-border-strong, #666) 3.5px
     );
+  }
+
+  :global([data-testid="stream-feed"] mark[data-zavod-search-mark]) {
+    background: #39443b;
+    color: #f4f6f3;
+    border-radius: 2px;
+    padding: 0 2px;
+  }
+
+  :global([data-testid="stream-feed"] mark[data-zavod-search-active="true"]) {
+    background: #87deb3;
+    color: #101512;
+    border-radius: 2px;
+    padding: 0 2px;
   }
 </style>

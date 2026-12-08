@@ -43,11 +43,11 @@
   );
 
   const bubbleClasses: Readonly<Record<UserBubbleVariant, string>> = {
-    normal: "border border-border-subtle bg-user-bg",
-    pending_steer: "border border-dashed border-border-strong bg-user-bg/75",
-    warning: "border border-status-warning/45 bg-user-bg",
-    uncertain: "border border-status-uncertain/45 bg-user-bg",
-    danger: "border border-status-danger/45 bg-user-bg",
+    normal: "border border-[#40594e] bg-[#293f37]",
+    pending_steer: "border border-dashed border-[#5c786c] bg-[#293f37]/75",
+    warning: "border border-status-warning/50 bg-[#293f37]",
+    uncertain: "border border-status-uncertain/50 bg-[#293f37]",
+    danger: "border border-status-danger/50 bg-[#293f37]",
   };
 
   const noticeClasses: Readonly<Record<DeliveryNoticeTone, string>> = {
@@ -77,16 +77,16 @@
   data-queue-message-id={message.queueMessageId}
   data-delivery-outcome={message.delivery?.outcome}
   data-steer-pending={view.isPendingSteer ? "true" : undefined}
-  class="group/user-msg ml-auto flex w-full max-w-[85%] min-w-0 flex-col items-end gap-1"
+  class="group/user-msg ml-auto flex w-full max-w-[78%] min-w-0 flex-col items-end gap-1"
 >
   <div
     data-user-bubble="true"
-    class="w-fit max-w-full min-w-0 rounded-[22px] px-3.5 py-2.5 text-user-text {bubbleClasses[view.bubbleVariant]}"
+    class="w-fit max-w-full min-w-0 rounded-[22px] pt-[10px] pr-[14px] pb-[10px] pl-[13px] text-[#f0f5ef] {bubbleClasses[view.bubbleVariant]}"
   >
     {#if message.text || (message.attachments.length === 0 && (message.secretFiles?.length ?? 0) === 0)}
       <div
         data-message-body="true"
-        class="whitespace-pre-wrap break-words [overflow-wrap:anywhere] text-[15px] leading-[1.55] text-user-text"
+        class="whitespace-pre-wrap break-words [overflow-wrap:anywhere] text-[15px] leading-[1.55] font-normal text-[#f0f5ef]"
       >
         {message.text}
       </div>
@@ -117,7 +117,7 @@
       : '[@media(hover:hover)]:opacity-0 [@media(hover:hover)]:group-hover/user-msg:opacity-100 [@media(hover:hover)]:group-focus-within/user-msg:opacity-100 [@media(hover:hover)]:has-[[aria-expanded=true]]:opacity-100'}"
   >
     {#if formattedTime}
-      <time datetime={message.createdAt} class="tabular-nums text-text-faint">
+      <time datetime={message.createdAt} class="text-[13px] leading-[20px] tabular-nums text-[#999a95]">
         {formattedTime}
       </time>
     {/if}

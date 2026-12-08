@@ -47,7 +47,7 @@
   let isComposing = $state(false);
 
   const textareaBaseClass = $derived(
-    `w-full resize-none rounded-lg border bg-bg-field px-2.5 py-1.5 text-[13px] leading-snug text-text-primary placeholder:text-text-secondary/80 focus:border-focus-ring focus:outline-none focus-visible:outline-2 focus-visible:outline-focus-ring focus-visible:outline-offset-1 disabled:opacity-50 ${
+    `w-full resize-none rounded-[8px] border bg-[#181817] px-2.5 py-[7px] text-[14px] leading-snug text-[#ecebe6] placeholder:text-[#999992] focus:border-[#e3bd7b] focus:outline-none focus-visible:outline-2 focus-visible:outline-[#eabd78] focus-visible:outline-offset-1 disabled:opacity-50 ${
       isPhone ? "min-h-[44px]" : "min-h-[36px]"
     }`,
   );
@@ -90,14 +90,14 @@
   <div class="space-y-2">
     <div class="space-y-0.5">
       {#if q.header && q.header !== q.question}
-        <p class="text-[11px] font-medium text-text-secondary">{q.header}</p>
+        <p class="text-[12px] font-medium text-[#e4bf82]">{q.header}</p>
       {/if}
-      <p class="text-[14px] leading-snug text-text-primary">
+      <p class="text-[16px] font-semibold leading-snug text-[#ecebe6]">
         {q.question}
       </p>
     </div>
 
-    <div class="space-y-1" role="group" aria-label={q.question}>
+    <div class="space-y-1.5" role="group" aria-label={q.question}>
       {#each q.options as opt (opt.label)}
         <button
           type="button"
@@ -105,15 +105,15 @@
           disabled={!canWrite}
           onkeydown={handleOptionKeydown}
           onclick={(e) => onSubmitSingleOption(q, opt.label, e)}
-          class="w-full rounded-lg border border-border-default bg-bg-elevated/85 px-3 py-1.5 text-left transition-colors hover:border-focus-ring/60 hover:bg-bg-hover focus-visible:outline-2 focus-visible:outline-focus-ring disabled:cursor-not-allowed disabled:opacity-50 cursor-pointer {isPhone
+          class="w-full rounded-[8px] border border-[#413f37] bg-[#24231f] px-3 py-2 text-left transition-colors hover:border-[#625034] hover:bg-[#37352e] hover:text-white focus-visible:outline-2 focus-visible:outline-[#eabd78] disabled:cursor-not-allowed disabled:opacity-50 cursor-pointer {isPhone
             ? 'min-h-[44px] py-2'
             : ''}"
         >
-          <span class="block text-[13px] font-medium text-text-primary">
+          <span class="block text-[14px] font-medium text-[#ecebe6]">
             {opt.label}
           </span>
           {#if opt.description}
-            <span class="mt-0.5 block text-[12px] leading-snug text-text-secondary">
+            <span class="mt-0.5 block text-[13px] leading-snug text-[#c6c4ba]">
               {opt.description}
             </span>
           {/if}
@@ -122,10 +122,10 @@
     </div>
 
     {#if q.isOther}
-      <div class="space-y-1.5 border-t border-border-subtle/80 pt-2">
+      <div class="space-y-1.5 border-t border-[#413f37]/70 pt-2">
         <label
           for={`q-other-${dialog.requestId}-${q.id}`}
-          class="block text-[12px] font-medium text-text-secondary"
+          class="block text-[12px] font-medium text-[#c6c4ba]"
         >
           Свой ответ
         </label>
@@ -150,14 +150,14 @@
             })}
           onkeydown={(e) =>
             handleTextareaKeydown(e, () => onSubmitSingleCustom(q))}
-          class="{textareaBaseClass} border-border-default"
+          class="{textareaBaseClass} border-[#716752]"
         ></textarea>
         <div>
           <Button
             variant="secondary"
             size="sm"
             data-testid="question-submit-btn"
-            class={touchBtnClass}
+            class="!border-[#ece9dc] !bg-[#ece9dc] !text-[#181816] hover:!bg-[#f7f4e9] {touchBtnClass}"
             disabled={!canWrite || !(qDraft.otherText ?? "").trim()}
             onclick={(e) => onSubmitSingleCustom(q, e)}
           >
@@ -207,9 +207,9 @@
                 : undefined}
               <label
                 data-question-option={opt.label}
-                class="flex w-full items-start gap-2.5 rounded-lg border px-3 py-1.5 text-left transition-colors has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-focus-ring {selected
-                  ? 'border-focus-ring bg-bg-active'
-                  : 'border-border-default bg-bg-elevated/75 hover:bg-bg-hover'} {isPhone
+                class="flex w-full items-start gap-2.5 rounded-[8px] border px-3 py-2 text-left transition-colors has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-[#eabd78] {selected
+                  ? 'border-[#b38e50] bg-[#302e27]'
+                  : 'border-[#413f37] bg-[#24231f] hover:bg-[#37352e]'} {isPhone
                   ? 'min-h-[44px] py-2'
                   : ''} {!canWrite ? 'cursor-not-allowed opacity-50' : 'cursor-pointer'}"
               >
@@ -248,9 +248,9 @@
               <div class="space-y-1">
                 <label
                   data-question-option-other="true"
-                  class="flex w-full items-center gap-2.5 rounded-lg border px-3 py-1.5 text-left transition-colors has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-focus-ring {qDraft.useOther
-                    ? 'border-focus-ring bg-bg-active'
-                    : 'border-border-default bg-bg-elevated/75 hover:bg-bg-hover'} {isPhone
+                  class="flex w-full items-center gap-2.5 rounded-[8px] border px-3 py-2 text-left transition-colors has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-[#eabd78] {qDraft.useOther
+                    ? 'border-[#b38e50] bg-[#302e27]'
+                    : 'border-[#413f37] bg-[#24231f] hover:bg-[#37352e]'} {isPhone
                     ? 'min-h-[44px] py-2'
                     : ''} {!canWrite ? 'cursor-not-allowed opacity-50' : 'cursor-pointer'}"
                 >
@@ -289,8 +289,8 @@
                     })}
                   onkeydown={(e) => handleTextareaKeydown(e, onSubmitCompound)}
                   class="{textareaBaseClass} {qDraft.useOther
-                    ? 'border-focus-ring'
-                    : 'border-border-default'}"
+                    ? 'border-[#e3bd7b]'
+                    : 'border-[#716752]'}"
                 ></textarea>
               </div>
             {/if}
@@ -325,7 +325,7 @@
                 otherText: e.currentTarget.value,
               })}
             onkeydown={(e) => handleTextareaKeydown(e, onSubmitCompound)}
-            class="{textareaBaseClass} border-border-default"
+            class="{textareaBaseClass} border-[#716752]"
           ></textarea>
         {/if}
       </fieldset>

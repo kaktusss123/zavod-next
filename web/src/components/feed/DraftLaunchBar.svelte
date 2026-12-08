@@ -107,7 +107,7 @@
 
 <div
   data-testid="draft-launch-bar"
-  class="flex flex-wrap items-center gap-2 pl-1"
+  class="flex flex-wrap items-center gap-[2px] pl-[3px] text-[#acacac]"
 >
   {#if showNodePicker}
     <Tooltip
@@ -130,17 +130,17 @@
               disabled={firstSend.isLaunchLocked}
               data-testid="draft-node"
               aria-label={nodeAriaLabel}
-              class="inline-flex max-w-full items-center gap-1.5 rounded-lg px-2 text-[14px] leading-[20.3px] transition-colors hover:bg-bg-hover disabled:cursor-not-allowed disabled:opacity-50 cursor-pointer {isPhone
-                ? 'min-h-[44px] py-2'
-                : 'h-8'} {nodeIsOffline
+              class="inline-flex max-w-full items-center gap-[7px] rounded-[7px] px-[9px] py-[6px] text-[13px] leading-[18px] font-normal transition-colors hover:bg-[#202020] data-[state=open]:bg-[#202020] disabled:cursor-not-allowed disabled:opacity-50 cursor-pointer {isPhone
+                ? 'min-h-[44px]'
+                : 'min-h-[30px]'} {nodeIsOffline
                 ? 'text-status-warning'
-                : 'text-text-secondary hover:text-text-primary'}"
+                : 'text-[#b8b8b8] hover:text-[#f2f2f2] data-[state=open]:text-[#f2f2f2]'}"
             >
               <span class="truncate">{nodeLabel}</span>
               {#if nodeIsOffline}
                 <Icon name="wifi-off" size={13} class="shrink-0 text-status-warning" />
               {/if}
-              <Icon name="chevron-down" size={13} class="shrink-0 opacity-75" />
+              <Icon name="chevron-down" size={12} class="shrink-0 text-[#888888]" />
             </button>
           {/snippet}
         </Popover.Trigger>
@@ -159,30 +159,30 @@
             }}
             data-testid="draft-node-menu"
             style="z-index: var(--zavod-z-menu);"
-            class="z-[var(--zavod-z-menu)] w-[min(320px,calc(100vw-16px))] max-h-[min(320px,calc(100dvh-24px))] overflow-y-auto overscroll-contain rounded-xl border border-border-default bg-bg-elevated p-1.5 shadow-xl focus:outline-none"
+            class="z-[var(--zavod-z-menu)] w-[min(288px,calc(100vw-16px))] max-h-[min(320px,calc(100dvh-24px))] overflow-y-auto overscroll-contain rounded-[13px] border border-[#383838] bg-[#151515] p-[5px] text-[#ededed] shadow-[0_12px_36px_rgba(0,0,0,0.44),0_2px_6px_rgba(0,0,0,0.31)] focus:outline-none"
           >
-            <div class="px-2 py-1 text-[11px] font-medium text-text-muted">
+            <div class="px-2.5 py-1.5 text-[12px] font-normal text-[#b7b7b7]">
               Машина запуска
             </div>
             {#if !nodesLoaded && nodesLoading}
-              <div class="px-2 py-1.5 text-xs text-text-secondary">
+              <div class="px-2.5 py-1.5 text-xs text-[#aaaaaa]">
                 Загрузка списка машин…
               </div>
             {:else if !nodesLoaded && nodesError}
-              <div class="px-2 py-1.5 text-xs text-status-warning">
+              <div class="px-2.5 py-1.5 text-xs text-status-warning">
                 Не удалось загрузить каталог машин.
               </div>
             {/if}
             {#if nodes.length === 0}
               {#if nodesLoaded}
-                <div class="px-2 py-2 text-xs text-text-secondary">
+                <div class="px-2.5 py-2 text-xs text-[#aaaaaa]">
                   Нет подключённых машин.
                 </div>
               {/if}
             {:else}
               <div class="space-y-0.5">
                 {#if effectiveNodeId && !selectedNode}
-                  <div class="flex items-start gap-2 rounded-lg bg-status-warning-soft px-2 py-1.5 text-xs text-status-warning">
+                  <div class="flex items-start gap-2 rounded-[8px] bg-status-warning-soft px-2.5 py-1.5 text-xs text-status-warning">
                     <Icon name="wifi-off" size={13} class="mt-0.5 shrink-0" />
                     <span class="min-w-0 break-all">Недоступна ({effectiveNodeId})</span>
                   </div>
@@ -198,13 +198,13 @@
                     aria-label={duplicate
                       ? `${node.name}, ID ${node.nodeId}${offline ? " (не в сети)" : ""}`
                       : `${node.name}${offline ? " (не в сети)" : ""}`}
-                    class="flex w-full items-start justify-between gap-2 rounded-lg px-2 py-1.5 text-left text-[13px] transition-colors hover:bg-bg-hover cursor-pointer {isPhone
-                      ? 'min-h-[44px] py-2'
+                    class="flex w-full items-start justify-between gap-2 rounded-[8px] px-[11px] py-[9px] text-left text-[14px] leading-[19px] transition-colors hover:bg-[#303030] hover:text-white focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[#9ebce3] cursor-pointer {isPhone
+                      ? 'min-h-[44px]'
                       : ''} {active
-                      ? 'bg-bg-active text-text-primary font-medium'
-                      : 'text-text-secondary hover:text-text-primary'}"
+                      ? 'bg-[#232323] text-white'
+                      : 'text-[#ededed]'}"
                   >
-                    <span class="flex min-w-0 items-start gap-2">
+                    <span class="flex min-w-0 items-start gap-2.5">
                       <span
                         class="mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full {offline
                           ? 'bg-status-warning'
@@ -215,7 +215,7 @@
                           {duplicate ? formatNodeDisplayName(node, nodes) : node.name}
                         </span>
                         {#if duplicate}
-                          <span class="block break-all font-mono text-[10px] leading-snug text-text-muted">
+                          <span class="block break-all font-mono text-[10px] leading-snug text-[#aaaaaa]">
                             {node.nodeId}
                           </span>
                         {/if}
@@ -226,7 +226,7 @@
                         <span class="text-[11px] text-status-warning">не в сети</span>
                       {/if}
                       {#if active}
-                        <Icon name="check" size={14} class="text-accent" />
+                        <Icon name="check" size={15} class="text-[#eaeaea]" />
                       {/if}
                     </span>
                   </button>
@@ -234,14 +234,14 @@
               </div>
             {/if}
 
-            <div class="mt-1.5 border-t border-border-subtle pt-1.5">
+            <div class="mt-1.5 border-t border-[#303030] pt-1.5">
               <button
                 type="button"
                 onclick={() => {
                   nodeMenuOpen = false;
                   onOpenPeers(nodeTriggerEl);
                 }}
-                class="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-xs text-text-secondary transition-colors hover:bg-bg-hover hover:text-text-primary cursor-pointer {isPhone
+                class="flex w-full items-center gap-2 rounded-[8px] px-[11px] py-[8px] text-left text-[13px] text-[#dddddd] transition-colors hover:bg-[#303030] hover:text-white focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[#9ebce3] cursor-pointer {isPhone
                   ? 'min-h-[44px]'
                   : ''}"
               >

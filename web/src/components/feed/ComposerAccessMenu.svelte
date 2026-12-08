@@ -165,13 +165,15 @@
               : metadataChanged
                 ? ' (требуется подтверждение)'
                 : ''}"
-            class="inline-flex items-center justify-center rounded-lg text-[14px] leading-[20.3px] transition-colors hover:bg-bg-hover data-[state=open]:bg-bg-hover disabled:cursor-not-allowed disabled:opacity-45 cursor-pointer {isPhone
+            class="inline-flex items-center justify-center rounded-[7px] text-[13px] leading-[18px] font-normal transition-colors hover:bg-[#202020] data-[state=open]:bg-[#202020] disabled:cursor-not-allowed disabled:opacity-45 cursor-pointer {isPhone
               ? 'h-11 w-11 shrink-0 p-0'
-              : 'h-8 min-w-0 max-w-[200px] gap-1.5 px-2'} {isElevated || metadataChanged || needsExplicitChoice || (canClear && valueUnavailable)
-              ? 'text-status-warning hover:text-status-warning'
-              : 'text-text-secondary hover:text-text-primary'}"
+              : 'min-h-[28px] min-w-0 max-w-[200px] gap-[5px] px-2 py-[5px]'} {isElevated
+              ? 'text-[#d6b996] hover:text-[#e6ccb0]'
+              : metadataChanged || needsExplicitChoice || (canClear && valueUnavailable)
+                ? 'text-[#efb17e] hover:text-[#f5c49b]'
+                : 'text-[#aaaaaa] hover:text-white data-[state=open]:text-white'}"
           >
-            <Icon name={iconName} size={isPhone ? 16 : 14} class="shrink-0" />
+            <Icon name={iconName} size={isPhone ? 16 : 15} class="shrink-0" />
             {#if !isPhone}
               <span class="min-w-0 truncate">{label}</span>
             {/if}
@@ -196,13 +198,13 @@
           }}
           data-testid="composer-access-menu"
           style="z-index: var(--zavod-z-menu);"
-          class="z-[var(--zavod-z-menu)] flex w-[min(296px,calc(100vw-16px))] max-h-[min(320px,var(--bits-popover-content-available-height,calc(100dvh-24px)))] flex-col overflow-hidden rounded-xl border border-white/10 bg-[#141413] shadow-2xl focus:outline-none"
+          class="z-[var(--zavod-z-menu)] flex w-[min(310px,calc(100vw-16px))] max-h-[min(360px,var(--bits-popover-content-available-height,calc(100dvh-24px)))] flex-col overflow-hidden rounded-[13px] border border-[#383838] bg-[#151515] p-[5px] text-[#eeeeee] shadow-[0_12px_36px_rgba(0,0,0,0.44),0_2px_6px_rgba(0,0,0,0.31)] focus:outline-none"
         >
-          <div class="shrink-0 px-3 pt-2 pb-1 text-[11px] font-medium text-text-muted">
+          <div class="shrink-0 px-[11px] pt-1.5 pb-1 text-[13px] font-normal text-[#b7b7b7]">
             Режим доступа
           </div>
 
-          <div class="min-h-0 flex-1 overflow-y-auto overscroll-contain px-1.5 pb-1.5">
+          <div class="min-h-0 flex-1 overflow-y-auto overscroll-contain">
             {#if savedText}
               <div
                 data-testid="composer-access-saved-note"
@@ -249,7 +251,7 @@
               </div>
             {/if}
 
-            <div class="space-y-0.5">
+            <div class="grid gap-[2px]">
               {#each modes as mode (mode)}
                 {@const meta = getPermissionModeMeta(mode, permissionModeKinds)}
                 {@const modeDisplayLabel = formatFallbackPermissionLabel(mode, meta.label)}
@@ -262,29 +264,29 @@
                   data-permission-mode={mode}
                   data-elevated={meta.elevated ? "true" : "false"}
                   onclick={() => void handleSelect(mode)}
-                  class="flex w-full min-w-0 items-start gap-2 rounded-lg px-2 py-1.5 text-left transition-colors hover:bg-bg-hover disabled:opacity-45 cursor-pointer {isPhone
-                    ? 'min-h-[44px] py-2'
+                  class="flex w-full min-w-0 items-start gap-[10px] rounded-[8px] px-[11px] py-[10px] text-left transition-colors hover:bg-[#303030] focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[#9ebce3] disabled:opacity-45 cursor-pointer {isPhone
+                    ? 'min-h-[44px]'
                     : ''} {active
-                    ? 'bg-bg-active'
+                    ? 'bg-[#252525]'
                     : attempted
                       ? failedAttemptUncertain
                         ? 'border border-status-uncertain/40 bg-status-uncertain-soft/35'
                         : 'border border-status-danger/35 bg-status-danger-soft/40'
-                      : ''}"
+                      : 'bg-transparent'}"
                 >
                   <Icon
                     name={meta.icon}
-                    size={14}
-                    class="mt-0.5 shrink-0 {meta.elevated
-                      ? 'text-status-warning'
-                      : 'text-text-secondary'}"
+                    size={15}
+                    class="mt-[2px] shrink-0 {meta.elevated
+                      ? 'text-[#efb17e]'
+                      : 'text-[#d8d8d8]'}"
                   />
                   <span class="min-w-0 flex-1">
                     <span class="flex min-w-0 flex-wrap items-baseline gap-x-1.5 gap-y-0.5">
                       <span
-                        class="min-w-0 max-w-full whitespace-pre-wrap [overflow-wrap:anywhere] text-[13px] leading-[18px] font-medium {meta.elevated
-                          ? 'text-status-warning'
-                          : 'text-text-primary'}"
+                        class="min-w-0 max-w-full whitespace-pre-wrap [overflow-wrap:anywhere] text-[14px] leading-[19px] font-medium {meta.elevated
+                          ? 'text-[#efb17e]'
+                          : 'text-[#f0f0f0]'}"
                       >{modeDisplayLabel}</span>
                       {#if attempted}
                         <span
@@ -294,10 +296,10 @@
                         >{failedAttemptUncertain ? "исход неизвестен" : "отклонено"}</span>
                       {/if}
                     </span>
-                    <span class="block min-w-0 whitespace-pre-wrap [overflow-wrap:anywhere] text-[11px] leading-[15px] text-text-secondary">{meta.description}</span>
+                    <span class="mt-[3px] block min-w-0 whitespace-pre-wrap [overflow-wrap:anywhere] text-[12.5px] leading-[1.4] font-normal text-[#adadad]">{meta.description}</span>
                   </span>
                   {#if active}
-                    <Icon name="check" size={14} class="mt-0.5 shrink-0 text-accent" />
+                    <Icon name="check" size={15} class="mt-[2px] shrink-0 text-[#eaeaea]" />
                   {/if}
                 </button>
               {/each}

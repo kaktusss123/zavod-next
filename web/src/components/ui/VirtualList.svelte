@@ -467,9 +467,9 @@
       type="button"
       onclick={handleJumpToBottom}
       aria-label="К свежему тексту"
-      class="absolute right-5 bottom-4 z-10 inline-flex items-center gap-1.5 rounded-full border border-border-default bg-bg-panel/95 px-3 py-1.5 text-xs font-medium text-text-primary shadow-md backdrop-blur transition-colors hover:border-border-strong hover:bg-bg-hover cursor-pointer"
+      class="zavod-latest-pill inline-flex items-center gap-1.5 text-[14px] leading-[18px] font-medium whitespace-nowrap transition-colors cursor-pointer"
     >
-      <ArrowDown class="h-3.5 w-3.5" />
+      <ArrowDown class="h-3.5 w-3.5 shrink-0" />
       <span>К свежему тексту</span>
     </button>
   {/if}
@@ -479,5 +479,29 @@
   .virtual-scroll-region:focus-visible {
     outline: 1px solid var(--zavod-focus-ring);
     outline-offset: -1px;
+  }
+
+  .zavod-latest-pill {
+    position: absolute;
+    bottom: 12px;
+    left: 50%;
+    transform: translateX(-50%);
+    z-index: 9;
+    border: 1px solid #535952;
+    border-radius: 22px;
+    background: #232722;
+    color: #ffffff;
+    padding: 10px 18px;
+    box-shadow: 0 4px 14px rgba(0, 0, 0, 0.53);
+  }
+
+  .zavod-latest-pill:hover {
+    background: #2c312b;
+    border-color: #656c64;
+  }
+
+  .zavod-latest-pill:focus-visible {
+    outline: 2px solid #efbd69;
+    outline-offset: 2px;
   }
 </style>

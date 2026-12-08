@@ -322,6 +322,13 @@
         session.status === "stopping" ||
         session.status === "waiting_input"),
   );
+  const showComposerRunline = $derived(
+    (mode === "session" &&
+      wsConnected &&
+      session !== null &&
+      (session.status === "running" || sessionStore.restarting)) ||
+      (mode === "draft" && wsConnected && firstSend.busy),
+  );
   const steerAvailability = $derived(
     resolveSteerAvailability({
       session: mode === "session" ? session : null,
@@ -993,10 +1000,15 @@
       ondragover={(e) => fileDrop.onDragOver(e, attachDisabled)}
       ondragleave={(e) => fileDrop.onDragLeave(e)}
       ondrop={(e) => fileDrop.onDrop(e, ingestFiles)}
-      class="composer-field-box relative rounded-[22px] border bg-bg-field px-[11px] pt-[10px] pb-[9px] transition-colors focus-within:border-border-strong {fileDrop.dragging
-        ? 'border-accent bg-bg-surface'
-        : 'border-border-default'}"
+      class="composer-field-box relative rounded-[22px] px-[11px] pt-[10px] pb-[9px] transition-[box-shadow,background-color] {fileDrop.dragging
+        ? 'is-dragging'
+        : ''}"
     >
+      {#if showComposerRunline}
+        <div class="zavod-composer-runline" aria-hidden="true">
+          <div class="zavod-composer-runline-bar"></div>
+        </div>
+      {/if}
       <ComposerPopup
         open={activePopupOpen}
         listId={popupListId}
@@ -1059,16 +1071,16 @@
         placeholder={modeView.placeholder}
         class="composer-textarea block w-full [field-sizing:content] {centered
           ? 'min-h-[52px]'
-          : 'min-h-[30px]'} max-h-[28dvh] overflow-y-auto resize-none bg-transparent px-1.5 pt-[6px] pb-0 text-[16px] leading-[23.68px] text-text-primary placeholder:text-text-secondary focus:outline-none read-only:opacity-60"
+          : 'min-h-[36px]'} max-h-[28dvh] overflow-y-auto resize-none rounded-[8px] border-0 bg-transparent px-[5px] py-[6px] text-[16px] leading-[1.48] text-[#e5e4de] placeholder:text-[#8e8e88] focus:outline-none read-only:opacity-60"
       ></textarea>
 
       <div
         data-testid="composer-controls-row"
-        class="composer-controls-row flex items-center justify-between pt-3 {isPhone
-          ? 'flex-nowrap gap-1'
-          : 'flex-wrap gap-2'}"
+        class="composer-controls-row mt-[8px] flex items-center justify-between gap-[5px] {isPhone
+          ? 'flex-nowrap'
+          : 'flex-wrap'}"
       >
-        <div class="flex min-w-0 items-center gap-1 {isPhone ? 'shrink-0' : ''}">
+        <div class="flex min-w-0 items-center gap-[5px] {isPhone ? 'shrink-0' : ''}">
           <input
             bind:this={fileInputEl}
             type="file"
@@ -1093,8 +1105,8 @@
               onclick={toggleMaterialMenu}
               onkeydown={(e) => handlePopupNavigationKey(e)}
               aria-label="Добавить материалы"
-              class="inline-flex shrink-0 items-center justify-center rounded-full text-text-secondary transition-colors hover:bg-bg-hover hover:text-text-primary disabled:cursor-not-allowed disabled:opacity-45 cursor-pointer {activePopupOpen && !isCommandPopup
-                ? 'bg-bg-hover text-text-primary'
+              class="inline-flex shrink-0 items-center justify-center rounded-[7px] text-[#c3c3c3] transition-colors hover:bg-[#202020] hover:text-white disabled:cursor-not-allowed disabled:opacity-45 cursor-pointer {activePopupOpen && !isCommandPopup
+                ? 'bg-[#202020] text-white'
                 : ''} {isPhone ? 'h-11 w-11' : 'h-8 w-8'}"
             >
               <Icon name="plus" size={16} />
@@ -1157,10 +1169,10 @@
                       });
                   }
                 }}
-                class="relative inline-flex shrink-0 items-center justify-center rounded-full transition-colors hover:bg-bg-hover hover:text-text-primary disabled:cursor-not-allowed disabled:opacity-40 cursor-pointer {secretPanelOpen ||
+                class="relative inline-flex shrink-0 items-center justify-center rounded-[7px] transition-colors hover:bg-[#202020] hover:text-white disabled:cursor-not-allowed disabled:opacity-40 cursor-pointer {secretPanelOpen ||
                 selectedSecretCount > 0
-                  ? 'bg-bg-hover text-text-primary'
-                  : 'text-text-faint'} {isPhone ? 'h-11 w-11' : 'h-8 w-8'}"
+                  ? 'bg-[#202020] text-white'
+                  : 'text-[#c3c3c3]'} {isPhone ? 'h-11 w-11' : 'h-8 w-8'}"
               >
                 <Icon name="lock-keyhole" size={14} />
                 {#if selectedSecretCount > 0}
@@ -1293,6 +1305,27 @@
 </footer>
 
 <style>
+  .composer-field-box {
+    background: #101010;
+    box-shadow: inset 0 0 0 1px #303030;
+    overflow: clip;
+    overflow-clip-margin: border-box;
+  }
+
+  .composer-field-box:focus-within {
+    box-shadow: inset 0 0 0 1px #545452;
+  }
+
+  .composer-field-box.is-dragging {
+    background: #161816;
+    box-shadow: inset 0 0 0 1px var(--lamp-run, #4fd69c);
+  }
+
+  .composer-field-box :global(button:focus-visible) {
+    outline: 2px solid #f2c785;
+    outline-offset: -2px;
+  }
+
   @keyframes zavod-draft-bar-fade {
     from {
       opacity: 1;
@@ -1330,7 +1363,7 @@
     }
 
     .composer-controls-row {
-      padding-top: 6px;
+      margin-top: 6px;
     }
   }
 </style>
