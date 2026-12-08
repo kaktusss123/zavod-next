@@ -443,7 +443,7 @@
               aria-labelledby="peers-tab-connect"
               class="mt-3.5"
             >
-              <form onsubmit={handleConnectSubmit} class="space-y-3">
+              <form onsubmit={handleConnectSubmit} autocomplete="off" class="space-y-3">
               <p class="text-[11px] text-text-muted">
                 Paste a <span class="font-mono text-text-secondary">zavod://join?...</span> invite code or CLI join command into either field to fill both automatically.
               </p>
@@ -502,6 +502,7 @@
                   type="text"
                   bind:value={connectName}
                   disabled={connecting}
+                  autocomplete="off"
                   placeholder={peersData?.localNode.name ?? "e.g. work-mac"}
                   class="mt-1 w-full rounded-md border border-border-default bg-bg-surface px-2.5 py-1.5 text-xs text-text-primary placeholder:text-text-faint focus:border-accent focus:outline-none"
                 />
@@ -550,7 +551,7 @@
               aria-labelledby="peers-tab-invite"
               class="mt-3.5 space-y-3"
             >
-              <form onsubmit={handleInviteSubmit} class="space-y-3">
+              <form onsubmit={handleInviteSubmit} autocomplete="off" class="space-y-3">
                 <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
                   <div>
                     <label
@@ -564,6 +565,7 @@
                       type="text"
                       bind:value={invitePeerName}
                       disabled={generatingInvite}
+                      autocomplete="off"
                       placeholder="e.g. work-mac"
                       class="mt-1 w-full rounded-md border border-border-default bg-bg-surface px-2.5 py-1.5 text-xs text-text-primary placeholder:text-text-faint focus:border-accent focus:outline-none"
                     />
