@@ -14,6 +14,7 @@ import (
 	"github.com/coder/websocket"
 
 	"github.com/kaktusss123/zavod-next/internal/domain"
+	"github.com/kaktusss123/zavod-next/internal/transport/history"
 )
 
 const (
@@ -280,7 +281,7 @@ func (c *Client) connectAndServe(ctx context.Context) error {
 		if wCtx.Err() != nil {
 			return wCtx.Err()
 		}
-		if isClosed(gate) {
+		if history.IsInvalidated(gate) {
 			return errDeliveryInvalidated
 		}
 		// A subscription may be canceled while its write is in flight. Its context

@@ -18,25 +18,6 @@ import (
 
 var errDeliveryInvalidated = errors.New("session delivery invalidated")
 
-func isClosed(ch <-chan struct{}) bool {
-	if ch == nil {
-		return false
-	}
-	select {
-	case <-ch:
-		return true
-	default:
-		return false
-	}
-}
-
-func sessionInvalidated(sub domain.SessionSubscription) <-chan struct{} {
-	if guard, ok := sub.(domain.SessionDeliveryGuard); ok {
-		return guard.Invalidated()
-	}
-	return nil
-}
-
 type clientSubEntry struct {
 	cancel     context.CancelFunc
 	historyAck history.Ack
@@ -134,7 +115,7 @@ func (s *localResponder) writeEnvelopeGated(ctx context.Context, gate <-chan str
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
-	if isClosed(gate) {
+	if history.IsInvalidated(gate) {
 		return errDeliveryInvalidated
 	}
 	raw, err := json.Marshal(env)
@@ -151,7 +132,7 @@ func (s *localResponder) writeFrame(ctx context.Context, gate <-chan struct{}, m
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
-	if isClosed(gate) {
+	if history.IsInvalidated(gate) {
 		return errDeliveryInvalidated
 	}
 	return s.writeFrameFn(ctx, gate, messageType, raw)
@@ -603,7 +584,7 @@ func (s *localResponder) runSessionSub(subCtx context.Context, entry *clientSubE
 		return
 	}
 
-	invalidated := sessionInvalidated(sub)
+	invalidated := history.Invalidated(sub)
 	init := sub.Initial()
 	nodeID, nodeEpoch := init.NodeID, init.NodeEpoch
 	if init.Snapshot != nil {

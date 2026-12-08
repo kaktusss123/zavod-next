@@ -2,13 +2,11 @@ package store
 
 import (
 	"bytes"
-	"cmp"
 	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"slices"
 	"strings"
 	"time"
 
@@ -181,114 +179,6 @@ func isDialogKeyInSet(streamID string, schemaJSON []byte, secrets secretToolCall
 	return ok && secrets.contains(streamID, turnID, toolCallID)
 }
 
-func extractSecretToolCallKeys(sessionID string, events []domain.NewStreamEvent) []secretToolCallKey {
-	var keys []secretToolCallKey
-	for _, ne := range events {
-		if strings.TrimSpace(ne.SecretToolCallID) == "" || strings.TrimSpace(ne.TurnID) == "" {
-			continue
-		}
-		keys = append(keys, secretToolCallKey{
-			streamID:   resolveStreamID(sessionID, ne.StreamID),
-			turnID:     ne.TurnID,
-			toolCallID: ne.SecretToolCallID,
-		})
-	}
-	return keys
-}
-
-func (s *Store) recordVolatileSecretToolCalls(sessionID string, events []domain.NewStreamEvent) {
-	keys := extractSecretToolCallKeys(sessionID, events)
-	if len(keys) == 0 {
-		return
-	}
-	s.secretMu.Lock()
-	defer s.secretMu.Unlock()
-	if s.volatileSecrets == nil {
-		s.volatileSecrets = make(map[string]secretToolCallSet)
-	}
-	set := s.volatileSecrets[sessionID]
-	if set == nil {
-		set = make(secretToolCallSet, len(keys))
-		s.volatileSecrets[sessionID] = set
-	}
-	for _, k := range keys {
-		set[k] = struct{}{}
-	}
-}
-
-func (s *Store) clearVolatileSecretToolCalls(sessionID string, events []domain.NewStreamEvent) {
-	s.clearVolatileSecretKeys(sessionID, extractSecretToolCallKeys(sessionID, events))
-}
-
-func (s *Store) clearVolatileSecretKeys(sessionID string, keys []secretToolCallKey) {
-	if len(keys) == 0 {
-		return
-	}
-	s.secretMu.Lock()
-	defer s.secretMu.Unlock()
-	set := s.volatileSecrets[sessionID]
-	if len(set) == 0 {
-		return
-	}
-	for _, k := range keys {
-		delete(set, k)
-	}
-	if len(set) == 0 {
-		delete(s.volatileSecrets, sessionID)
-	}
-}
-
-func (s *Store) snapshotVolatileSecretKeys(sessionID string) []secretToolCallKey {
-	s.secretMu.Lock()
-	defer s.secretMu.Unlock()
-	set := s.volatileSecrets[sessionID]
-	if len(set) == 0 {
-		return nil
-	}
-	keys := make([]secretToolCallKey, 0, len(set))
-	for k := range set {
-		keys = append(keys, k)
-	}
-	slices.SortFunc(keys, func(a, b secretToolCallKey) int {
-		if c := cmp.Compare(a.streamID, b.streamID); c != 0 {
-			return c
-		}
-		if c := cmp.Compare(a.turnID, b.turnID); c != 0 {
-			return c
-		}
-		return cmp.Compare(a.toolCallID, b.toolCallID)
-	})
-	return keys
-}
-
-func (s *Store) clearSessionVolatileSecrets(sessionID string) {
-	s.secretMu.Lock()
-	delete(s.volatileSecrets, sessionID)
-	s.secretMu.Unlock()
-}
-
-func (s *Store) hasVolatileSecretToolCall(sessionID, streamID, turnID, toolCallID string) bool {
-	s.secretMu.Lock()
-	defer s.secretMu.Unlock()
-	return s.volatileSecrets[sessionID].contains(streamID, turnID, toolCallID)
-}
-
-func (s *Store) mergeVolatileSecretToolCalls(sessionID string, set secretToolCallSet) (secretToolCallSet, bool) {
-	s.secretMu.Lock()
-	defer s.secretMu.Unlock()
-	volatile := s.volatileSecrets[sessionID]
-	if len(volatile) == 0 {
-		return set, false
-	}
-	if set == nil {
-		set = make(secretToolCallSet, len(volatile))
-	}
-	for k := range volatile {
-		set[k] = struct{}{}
-	}
-	return set, true
-}
-
 func (s *Store) loadSecretProjectionTx(
 	ctx context.Context,
 	q *db.Queries,
@@ -321,7 +211,10 @@ func (s *Store) loadSecretProjectionTx(
 			}
 		}
 	}
-	merged, hasVolatile := s.mergeVolatileSecretToolCalls(sessionID, set)
+	merged, hasVolatile, err := s.resolveVolatileSecretToolCallsTx(ctx, q, sessionID, set)
+	if err != nil {
+		return secretProjectionState{}, err
+	}
 
 	state := secretProjectionState{
 		keys:                 merged,
@@ -642,39 +535,4 @@ func (s *Store) applyExistingSecretMarkTx(
 		return &committed, true, nil
 	}
 	return nil, false, domain.ErrNotFound
-}
-
-func (s *Store) flushVolatileSecretsTx(
-	ctx context.Context,
-	q *db.Queries,
-	sessionID string,
-	now time.Time,
-) ([]secretToolCallKey, int64, error) {
-	keys := s.snapshotVolatileSecretKeys(sessionID)
-	if len(keys) == 0 {
-		return nil, 0, nil
-	}
-	flushed := make([]secretToolCallKey, 0, len(keys))
-	var maxSeq int64
-	for _, k := range keys {
-		ev, _, err := s.applyExistingSecretMarkTx(ctx, q, sessionID, k.streamID, domain.NewStreamEvent{
-			StreamID:               k.streamID,
-			TurnID:                 k.turnID,
-			Kind:                   domain.StreamEventKindToolCall,
-			SecretToolCallID:       k.toolCallID,
-			SecretMarkExistingOnly: true,
-		}, now)
-		if errors.Is(err, domain.ErrNotFound) {
-			flushed = append(flushed, k)
-			continue
-		}
-		if err != nil {
-			return nil, 0, err
-		}
-		if ev != nil && ev.Seq > maxSeq {
-			maxSeq = ev.Seq
-		}
-		flushed = append(flushed, k)
-	}
-	return flushed, maxSeq, nil
 }

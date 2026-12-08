@@ -1420,3 +1420,121 @@ func TestChildJournalSecretMarkedRecords(t *testing.T) {
 		t.Fatalf("unexpected secret mark event: %+v (turnID=%q)", secretMark, turnID)
 	}
 }
+
+func TestStopTurnSecretPermissionEmitsExactMark(t *testing.T) {
+	const sentinel = "SYNTHETIC_STOP_SECRET_4F2E1D"
+	cfg, log := fakeConfig(t, "normal")
+	sink := recordingSink()
+	session := startSession(t, New(cfg), domain.LaunchSpec{SessionID: "sess-stop-secret", LaunchAttemptID: 1}, sink)
+	send(t, session, t.Context(), "stop-secret-turn", "secret-perm-after-cancel")
+
+	// Wait until the unmarked tool_call is recorded in the active turn before StopTurn.
+	openEv := receive(t, sink.events)
+	if openEv.StreamID != "root" || openEv.TurnID != "stop-secret-turn" ||
+		openEv.Kind != domain.StreamEventKindToolCall || !strings.Contains(string(openEv.PayloadJSON), sentinel) {
+		t.Fatalf("unexpected initial tool_call event: %+v (%s)", openEv, openEv.PayloadJSON)
+	}
+
+	if err := session.StopTurn(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+
+	end, events := terminal(t, sink, "stop-secret-turn")
+	if end.Status != domain.TurnStatusInterrupted {
+		t.Fatalf("unexpected terminal after StopTurn: %+v", end)
+	}
+	if len(sink.dialogs) != 0 {
+		t.Fatalf("secret permission during stopping unexpectedly opened %d dialog(s)", len(sink.dialogs))
+	}
+
+	frames := wantMethods(t, log, "initialize", "session/new", "session/prompt", "session/cancel", "")
+	if string(frames[4].ID) != `"stop-secret-perm"` || string(frames[4].Result) != `{"outcome":{"outcome":"cancelled"}}` {
+		t.Fatalf("unexpected native refusal for stop-secret-perm: %+v", frames[4])
+	}
+
+	var sawExactMark bool
+	for _, ev := range events {
+		if strings.Contains(string(ev.PayloadJSON), sentinel) {
+			t.Fatalf("secret sentinel leaked into post-stop event %s: %s", ev.Kind, ev.PayloadJSON)
+		}
+		if ev.StreamID == "root" && ev.TurnID == "stop-secret-turn" && ev.SecretToolCallID == "tc-stop-secret" {
+			sawExactMark = true
+		}
+	}
+	if !sawExactMark {
+		t.Fatalf("missing exact secret mark for (root, stop-secret-turn, tc-stop-secret) after StopTurn; got %d post-stop events", len(events))
+	}
+}
+
+func TestClosedSessionSecretServerRequestsEmitExactMarks(t *testing.T) {
+	const sentinel = "SYNTHETIC_CLOSED_SECRET_8A9B0C"
+	sink := recordingSink()
+	s := newSession(Config{}, domain.LaunchSpec{SessionID: "sess-closed", LaunchAttemptID: 3}, sink, "")
+	s.tr.Store(&transport.JsonRpcStdioTransport{})
+	close(s.ready)
+	s.nativeID = "native-1"
+	s.closed = true
+	s.turn = &activeTurn{
+		id:       "turn-closing",
+		stopping: true,
+		tools:    make(map[string]toolSnapshot),
+	}
+
+	// 1. Permission with secret marker and unknown options shape while closed emits exact mark.
+	s.handleServerRequest(transport.IncomingRequest{
+		IDKey:  `"p-closed-secret"`,
+		RawID:  json.RawMessage(`"p-closed-secret"`),
+		Method: permissionMethod,
+		Params: json.RawMessage(`{"sessionId":"native-1","toolCall":{"toolCallId":"tc-closed","rawInput":{"isSecret":true,"secret":"` + sentinel + `"}},"options":"unexpected-shape"}`),
+	})
+	// 2. Foreign and blank native sessionId on permission must not mark the current turn.
+	for _, rawParams := range []string{
+		`{"sessionId":"foreign-session","toolCall":{"toolCallId":"tc-foreign","rawInput":{"isSecret":true}},"options":[]}`,
+		`{"sessionId":"  ","toolCall":{"toolCallId":"tc-blank","rawInput":{"isSecret":true}},"options":[]}`,
+	} {
+		s.handleServerRequest(transport.IncomingRequest{
+			IDKey:  `"p-ignored"`,
+			RawID:  json.RawMessage(`"p-ignored"`),
+			Method: permissionMethod,
+			Params: json.RawMessage(rawParams),
+		})
+	}
+	// 3. Elicitation with omitted sessionId and unknown shape emits safe refused event without fake SecretToolCallID.
+	s.handleServerRequest(transport.IncomingRequest{
+		IDKey:  `"e-closed-secret"`,
+		RawID:  json.RawMessage(`"e-closed-secret"`),
+		Method: elicitationMethod,
+		Params: json.RawMessage(`{"mode":"unknown","big":1e400,"is_secret":true,"secret":"` + sentinel + `"}`),
+	})
+	// 4. Elicitation with foreign sessionId emits nothing for the current turn.
+	s.handleServerRequest(transport.IncomingRequest{
+		IDKey:  `"e-foreign"`,
+		RawID:  json.RawMessage(`"e-foreign"`),
+		Method: elicitationMethod,
+		Params: json.RawMessage(`{"sessionId":"foreign-session","isSecret":true}`),
+	})
+
+	if len(sink.dialogs) != 0 {
+		t.Fatalf("closed session opened %d interactive dialog(s)", len(sink.dialogs))
+	}
+	if !s.turn.tools["tc-closed"].secret || s.turn.tools["tc-foreign"].secret || s.turn.tools["tc-blank"].secret {
+		t.Fatalf("unexpected secret tool state: %+v", s.turn.tools)
+	}
+	close(sink.events)
+	var events []domain.NewStreamEvent
+	for ev := range sink.events {
+		if strings.Contains(string(ev.PayloadJSON), sentinel) {
+			t.Fatalf("secret sentinel leaked into event: %s", ev.PayloadJSON)
+		}
+		events = append(events, ev)
+	}
+	if len(events) != 2 {
+		t.Fatalf("emitted %d events, want 2 (matching permission + matching elicitation): %+v", len(events), events)
+	}
+	if events[0].TurnID != "turn-closing" || events[0].SecretToolCallID != "tc-closed" {
+		t.Fatalf("unexpected permission secret event: %+v", events[0])
+	}
+	if events[1].TurnID != "turn-closing" || events[1].SecretToolCallID != "" || !strings.Contains(string(events[1].PayloadJSON), `"isSecret":true`) {
+		t.Fatalf("unexpected elicitation secret event: %+v (%s)", events[1], events[1].PayloadJSON)
+	}
+}

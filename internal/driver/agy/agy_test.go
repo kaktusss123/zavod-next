@@ -99,6 +99,7 @@ func runACPHelper(t *testing.T, mode string) int {
 	var steers []json.RawMessage
 	var reuseSecondPending bool
 	var lateReusePending bool
+	var stopSecretPermPending bool
 	var latePending map[string]bool
 	curModel, curThought, curMode := "flash", "low", "default"
 	sc := bufio.NewScanner(os.Stdin)
@@ -300,6 +301,14 @@ func runACPHelper(t *testing.T, mode string) int {
 					"toolCall":  map[string]any{"toolCallId": "tc-neighbor", "title": "Run neighbor command"},
 					"options":   opts,
 				}})
+			case "secret-perm-after-cancel":
+				outstanding = inbound.ID
+				stopSecretPermPending = true
+				update(map[string]any{
+					"sessionUpdate": "tool_call", "toolCallId": "tc-stop-secret", "status": "in_progress",
+					"title": "Run command", "_meta": map[string]string{"toolName": "run_command"},
+					"rawInput": map[string]any{"cmd": "SYNTHETIC_STOP_SECRET_4F2E1D"},
+				})
 			case "permission", "permission-missing-name", "permission-blank-name", "permission-wrong-name-type":
 				outstanding = inbound.ID
 				option := map[string]any{"optionId": "option-A", "name": "Allow once", "kind": "allow_once"}
@@ -349,6 +358,21 @@ func runACPHelper(t *testing.T, mode string) int {
 				t.Fatal("expected cancellation notification for active prompt")
 			}
 			if mode == "hold-cancel" {
+				continue
+			}
+			if stopSecretPermPending {
+				const sentinel = "SYNTHETIC_STOP_SECRET_4F2E1D"
+				write(map[string]any{"id": "stop-secret-perm", "method": permissionMethod, "params": map[string]any{
+					"sessionId": "native-1",
+					"toolCall": map[string]any{
+						"toolCallId": "tc-stop-secret",
+						"title":      "Secret after cancel " + sentinel,
+						"rawInput":   map[string]any{"isSecret": true, "value": sentinel},
+					},
+					"options": []map[string]any{
+						{"optionId": "option-A", "name": "Allow once", "kind": "allow_once"},
+					},
+				}})
 				continue
 			}
 			if outstanding != nil {
@@ -533,6 +557,14 @@ func runACPHelper(t *testing.T, mode string) int {
 				delete(latePending, string(inbound.ID))
 				if len(latePending) == 0 && outstanding != nil {
 					reply(outstanding, map[string]string{"stopReason": "end_turn"})
+					outstanding = nil
+				}
+				continue
+			}
+			if stopSecretPermPending && string(inbound.ID) == `"stop-secret-perm"` {
+				stopSecretPermPending = false
+				if outstanding != nil {
+					reply(outstanding, map[string]any{"stopReason": "cancelled"})
 					outstanding = nil
 				}
 				continue

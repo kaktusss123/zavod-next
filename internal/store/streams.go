@@ -204,16 +204,21 @@ func (s *Store) AppendEvents(
 
 	out := make([]domain.StreamEvent, 0, len(events))
 	var (
-		provenVolatile []domain.NewStreamEvent
-		flushedKeys    []secretToolCallKey
+		sessionFound bool
+		provenInTx   map[secretToolCallKey]bool
+		absentInTx   secretToolCallKey
+		flushedKeys  []secretToolCallKey
 	)
 	err := s.withWriterTx(ctx, func(q *db.Queries) error {
 		out = out[:0]
-		provenVolatile = provenVolatile[:0]
+		sessionFound = false
+		provenInTx = nil
+		absentInTx = secretToolCallKey{}
 		flushedKeys = flushedKeys[:0]
 		if _, err := q.GetSessionActiveLaunch(ctx, sessionID); err != nil {
 			return mapSQLiteErr(err, "append events session lookup")
 		}
+		sessionFound = true
 
 		now := s.now()
 		for _, ne := range events {
@@ -223,9 +228,19 @@ func (s *Store) AppendEvents(
 				createdAt = now
 			}
 			if ne.SecretMarkExistingOnly {
+				key := secretToolCallKey{
+					streamID:   resolvedStream,
+					turnID:     ne.TurnID,
+					toolCallID: ne.SecretToolCallID,
+				}
 				ev, proven, err := s.applyExistingSecretMarkTx(ctx, q, sessionID, resolvedStream, ne, createdAt)
 				if proven {
-					provenVolatile = append(provenVolatile, ne)
+					if provenInTx == nil {
+						provenInTx = make(map[secretToolCallKey]bool, 1)
+					}
+					provenInTx[key] = true
+				} else if errors.Is(err, domain.ErrNotFound) {
+					absentInTx = key
 				}
 				if err != nil {
 					return err
@@ -289,15 +304,8 @@ func (s *Store) AppendEvents(
 		}), "touch session updated_at")
 	})
 	if err != nil {
-		if !errors.Is(err, domain.ErrNotFound) {
-			toRecord := make([]domain.NewStreamEvent, 0, len(events))
-			for _, ne := range events {
-				if !ne.SecretMarkExistingOnly {
-					toRecord = append(toRecord, ne)
-				}
-			}
-			toRecord = append(toRecord, provenVolatile...)
-			s.recordVolatileSecretToolCalls(sessionID, toRecord)
+		if !errors.Is(err, domain.ErrNotFound) || sessionFound {
+			s.recordFailedSecretMarks(ctx, sessionID, events, provenInTx, absentInTx)
 		}
 		return nil, err
 	}

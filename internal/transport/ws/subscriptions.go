@@ -9,6 +9,7 @@ import (
 	"github.com/kaktusss123/zavod-next/internal/domain"
 	"github.com/kaktusss123/zavod-next/internal/gen/api"
 	"github.com/kaktusss123/zavod-next/internal/transport/convert"
+	"github.com/kaktusss123/zavod-next/internal/transport/history"
 	"github.com/kaktusss123/zavod-next/internal/transport/peer"
 )
 
@@ -407,13 +408,6 @@ func (c *client) handleUnsubscribeSession(subID string) {
 	c.mu.Unlock()
 }
 
-func sessionInvalidated(sub domain.SessionSubscription) <-chan struct{} {
-	if guard, ok := sub.(domain.SessionDeliveryGuard); ok {
-		return guard.Invalidated()
-	}
-	return nil
-}
-
 func (c *client) launchSessionSub(subCtx context.Context, entry *activeSessionSub, afterEpoch string, afterSeq int64) {
 	go func() {
 		defer c.wg.Done()
@@ -467,7 +461,7 @@ func (c *client) launchSessionSub(subCtx context.Context, entry *activeSessionSu
 			return
 		}
 
-		invalidated := sessionInvalidated(sub)
+		invalidated := history.Invalidated(sub)
 		sendPendingResync := func() {
 			if reason := sub.Initial().ResyncReason; reason != "" {
 				if raw, encErr := encodeSessionResync(entry.subID, entry.clientNodeID, entry.sessionID, reason); encErr == nil {
@@ -506,7 +500,7 @@ func (c *client) launchSessionSub(subCtx context.Context, entry *activeSessionSu
 				return
 			}
 			if !c.enqueueSessionData(subCtx, invalidated, raw, hint) {
-				if isClosed(invalidated) {
+				if history.IsInvalidated(invalidated) {
 					sendPendingResync()
 				}
 				return
@@ -518,7 +512,7 @@ func (c *client) launchSessionSub(subCtx context.Context, entry *activeSessionSu
 				return
 			}
 			if !c.enqueueSessionData(subCtx, invalidated, raw, hint) {
-				if isClosed(invalidated) {
+				if history.IsInvalidated(invalidated) {
 					sendPendingResync()
 				}
 				return
@@ -554,7 +548,7 @@ func (c *client) launchSessionSub(subCtx context.Context, entry *activeSessionSu
 					continue
 				}
 				if !c.enqueueSessionData(subCtx, invalidated, raw, hint) {
-					if isClosed(invalidated) {
+					if history.IsInvalidated(invalidated) {
 						sendPendingResync()
 					}
 					return

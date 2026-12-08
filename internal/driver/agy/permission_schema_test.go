@@ -48,10 +48,14 @@ func TestAgyPermissionSchemaAndMetadata(t *testing.T) {
 		]
 	}`)
 
+	parsed := parseServerRequest(permissionMethod, reqParams)
+	if !parsed.matchesSession("native-1") || parsed.isSecretForTools(nil) || parsed.toolCallID != "tc-sleep" {
+		t.Fatalf("parseServerRequest failed: %+v", parsed)
+	}
 	pending := &pendingDialog{request: transport.IncomingRequest{Method: permissionMethod, Params: reqParams}}
-	dlg, nativeID, secretID, secret, ok := buildPermissionDialog(pending, "local-turn-42", nil)
-	if !ok || secret || nativeID != "native-1" || secretID != "" || dlg.Kind != "confirm" {
-		t.Fatalf("buildPermissionDialog failed: ok=%v secret=%v nativeID=%q secretID=%q kind=%q", ok, secret, nativeID, secretID, dlg.Kind)
+	dlg, ok := buildPermissionDialog(pending, "local-turn-42", parsed)
+	if !ok || dlg.Kind != "confirm" {
+		t.Fatalf("buildPermissionDialog failed: ok=%v kind=%q", ok, dlg.Kind)
 	}
 
 	meta, opts := decodePermissionSchema(t, dlg.SchemaJSON)
@@ -172,10 +176,14 @@ func TestAgyPermissionConflictPreservesEnvelopeAndRawToolCall(t *testing.T) {
 		]
 	}`)
 
+	parsed := parseServerRequest(permissionMethod, reqParams)
+	if !parsed.matchesSession("native-1") || parsed.isSecretForTools(nil) {
+		t.Fatalf("parseServerRequest failed: %+v", parsed)
+	}
 	pending := &pendingDialog{request: transport.IncomingRequest{Method: permissionMethod, Params: reqParams}}
-	dlg, nativeID, _, secret, ok := buildPermissionDialog(pending, "turn-conflict", nil)
-	if !ok || secret || nativeID != "native-1" || dlg.Kind != "confirm" {
-		t.Fatalf("buildPermissionDialog failed: ok=%v secret=%v nativeID=%q kind=%q", ok, secret, nativeID, dlg.Kind)
+	dlg, ok := buildPermissionDialog(pending, "turn-conflict", parsed)
+	if !ok || dlg.Kind != "confirm" {
+		t.Fatalf("buildPermissionDialog failed: ok=%v kind=%q", ok, dlg.Kind)
 	}
 
 	meta, opts := decodePermissionSchema(t, dlg.SchemaJSON)
@@ -230,10 +238,14 @@ func TestAgyPermissionOptionsCollisionsAndLiveValidation(t *testing.T) {
 			{"optionId": "id-deny", "name": "Deny", "kind": "reject_once"}
 		]
 	}`)
+	parsed := parseServerRequest(permissionMethod, reqParams)
+	if !parsed.matchesSession("native-1") || parsed.isSecretForTools(nil) {
+		t.Fatalf("parseServerRequest failed: %+v", parsed)
+	}
 	pending := &pendingDialog{request: transport.IncomingRequest{Method: permissionMethod, Params: reqParams}}
-	dlg, _, _, secret, ok := buildPermissionDialog(pending, "turn-c", nil)
-	if !ok || secret {
-		t.Fatalf("buildPermissionDialog failed: ok=%v secret=%v", ok, secret)
+	dlg, ok := buildPermissionDialog(pending, "turn-c", parsed)
+	if !ok {
+		t.Fatalf("buildPermissionDialog failed: ok=%v", ok)
 	}
 	_, opts := decodePermissionSchema(t, dlg.SchemaJSON)
 	if len(opts) != 4 ||
@@ -247,13 +259,18 @@ func TestAgyPermissionOptionsCollisionsAndLiveValidation(t *testing.T) {
 	}
 
 	// Persistent-only ACP options open a cancel-only dialog with descriptive unavailable options.
+	poParams := json.RawMessage(`{"sessionId":"s","options":[{"optionId":"a","name":"Always allow","kind":"allow_always"},{"optionId":"b","name":"Always deny","kind":"reject_always"}]}`)
+	poParsed := parseServerRequest(permissionMethod, poParams)
+	if !poParsed.matchesSession("s") || poParsed.isSecretForTools(nil) {
+		t.Fatalf("persistent-only parseServerRequest failed: %+v", poParsed)
+	}
 	persistentOnly := &pendingDialog{request: transport.IncomingRequest{
 		Method: permissionMethod,
-		Params: json.RawMessage(`{"sessionId":"s","options":[{"optionId":"a","name":"Always allow","kind":"allow_always"},{"optionId":"b","name":"Always deny","kind":"reject_always"}]}`),
+		Params: poParams,
 	}}
-	poDlg, poNativeID, _, poSecret, poOK := buildPermissionDialog(persistentOnly, "turn-c", nil)
-	if !poOK || poSecret || poNativeID != "s" || len(persistentOnly.decisions) != 0 {
-		t.Fatalf("persistent-only dialog must open cancel-only: ok=%v secret=%v nativeID=%q decisions=%+v", poOK, poSecret, poNativeID, persistentOnly.decisions)
+	poDlg, poOK := buildPermissionDialog(persistentOnly, "turn-c", poParsed)
+	if !poOK || len(persistentOnly.decisions) != 0 {
+		t.Fatalf("persistent-only dialog must open cancel-only: ok=%v decisions=%+v", poOK, persistentOnly.decisions)
 	}
 	_, poOpts := decodePermissionSchema(t, poDlg.SchemaJSON)
 	wantCancelOnly := []domain.PermissionDecisionOption{
@@ -285,9 +302,14 @@ func TestAgyPermissionOptionsCollisionsAndLiveValidation(t *testing.T) {
 		"missing sessionId":           `{"options":[{"optionId":"a","name":"A","kind":"allow_once"}]}`,
 		"non-object toolCall":         `{"sessionId":"s","toolCall":"not-an-object","options":[{"optionId":"a","name":"A","kind":"allow_once"}]}`,
 	} {
-		p := &pendingDialog{request: transport.IncomingRequest{Method: permissionMethod, Params: json.RawMessage(badReq)}}
-		if _, _, _, secret, ok := buildPermissionDialog(p, "turn-c", nil); ok || secret {
-			t.Fatalf("%s must be rejected without secret flag: ok=%v secret=%v", name, ok, secret)
+		raw := json.RawMessage(badReq)
+		parsed := parseServerRequest(permissionMethod, raw)
+		p := &pendingDialog{request: transport.IncomingRequest{Method: permissionMethod, Params: raw}}
+		if _, ok := buildPermissionDialog(p, "turn-c", parsed); ok || parsed.hasSecretMarker {
+			t.Fatalf("%s must be rejected without secret flag: ok=%v secret=%v", name, ok, parsed.hasSecretMarker)
+		}
+		if name == "missing sessionId" && parsed.validAddress {
+			t.Fatalf("missing sessionId must not have validAddress")
 		}
 	}
 
@@ -338,34 +360,42 @@ func TestAgySecretMarkedRequestsRefusedBeforeOpen(t *testing.T) {
 			wantSecretID: "tc-3",
 		},
 	} {
-		p := &pendingDialog{request: transport.IncomingRequest{Method: permissionMethod, Params: json.RawMessage(params.raw)}}
-		dlg, nativeID, secretID, secret, ok := buildPermissionDialog(p, "turn-secret", nil)
-		if ok || !secret || nativeID != "native-1" || secretID != params.wantSecretID || len(dlg.PayloadJSON) != 0 || len(dlg.SchemaJSON) != 0 {
-			t.Fatalf("%s: expected refusal with secretID=%q, got ok=%v secret=%v nativeID=%q secretID=%q payload=%s", name, params.wantSecretID, ok, secret, nativeID, secretID, dlg.PayloadJSON)
+		parsed := parseServerRequest(permissionMethod, json.RawMessage(params.raw))
+		if !parsed.matchesSession("native-1") || !parsed.hasSecretMarker || !parsed.isSecretForTools(nil) || parsed.toolCallID != params.wantSecretID {
+			t.Fatalf("%s: expected refusal with toolCallID=%q, got %+v", name, params.wantSecretID, parsed)
 		}
 	}
 
-	knownSecretReq := &pendingDialog{request: transport.IncomingRequest{
-		Method: permissionMethod,
-		Params: json.RawMessage(`{"sessionId":"native-1","toolCall":{"toolCallId":"tc-prior","title":"Unmarked repeat"},"options":[{"optionId":"a","name":"Allow","kind":"allow_once"}]}`),
-	}}
-	if dlg, nativeID, secretID, secret, ok := buildPermissionDialog(knownSecretReq, "turn-secret", func(id string) bool { return id == "tc-prior" }); ok || !secret || nativeID != "native-1" || secretID != "tc-prior" || len(dlg.PayloadJSON) != 0 {
-		t.Fatalf("unmarked permission for known secret toolCallId must be refused: ok=%v secret=%v nativeID=%q secretID=%q", ok, secret, nativeID, secretID)
+	knownTools := map[string]toolSnapshot{"tc-prior": {secret: true}}
+	knownSecretRaw := json.RawMessage(`{"sessionId":"native-1","toolCall":{"toolCallId":"tc-prior","title":"Unmarked repeat"},"options":[{"optionId":"a","name":"Allow","kind":"allow_once"}]}`)
+	knownParsed := parseServerRequest(permissionMethod, knownSecretRaw)
+	if !knownParsed.matchesSession("native-1") || knownParsed.hasSecretMarker || !knownParsed.isSecretForTools(knownTools) || knownParsed.toolCallID != "tc-prior" {
+		t.Fatalf("unmarked permission for known secret toolCallId must be refused: %+v", knownParsed)
 	}
 
+	nonSecretRaw := json.RawMessage(`{"sessionId":"native-1","toolCall":{"toolCallId":"tc-ok","rawInput":{"isSecret":false,"CommandLine":"echo ok"}},"options":[{"optionId":"a","name":"Allow","kind":"allow_once"}]}`)
+	nonSecretParsed := parseServerRequest(permissionMethod, nonSecretRaw)
+	if !nonSecretParsed.matchesSession("native-1") || nonSecretParsed.isSecretForTools(knownTools) {
+		t.Fatalf("explicit isSecret=false must not be treated as secret: %+v", nonSecretParsed)
+	}
 	nonSecret := &pendingDialog{request: transport.IncomingRequest{
 		Method: permissionMethod,
-		Params: json.RawMessage(`{"sessionId":"native-1","toolCall":{"toolCallId":"tc-ok","rawInput":{"isSecret":false,"CommandLine":"echo ok"}},"options":[{"optionId":"a","name":"Allow","kind":"allow_once"}]}`),
+		Params: nonSecretRaw,
 	}}
-	if _, _, secretID, secret, ok := buildPermissionDialog(nonSecret, "turn-ok", nil); !ok || secret || secretID != "" {
-		t.Fatalf("explicit isSecret=false must remain openable: ok=%v secret=%v secretID=%q", ok, secret, secretID)
+	if _, ok := buildPermissionDialog(nonSecret, "turn-ok", nonSecretParsed); !ok {
+		t.Fatalf("explicit isSecret=false must remain openable")
 	}
 
+	secretElicitRaw := json.RawMessage(`{"sessionId":"native-1","mode":"form","message":"Enter value","requestedSchema":{"type":"object","properties":{"secret":{"type":"string","is_secret":true}}}}`)
+	secretElicitParsed := parseServerRequest(elicitationMethod, secretElicitRaw)
+	if !secretElicitParsed.matchesSession("native-1") || !secretElicitParsed.hasSecretMarker || !secretElicitParsed.isSecretForTools(nil) {
+		t.Fatalf("secret-marked elicitation must be refused: %+v", secretElicitParsed)
+	}
 	secretElicit := &pendingDialog{request: transport.IncomingRequest{
 		Method: elicitationMethod,
-		Params: json.RawMessage(`{"sessionId":"native-1","mode":"form","message":"Enter value","requestedSchema":{"type":"object","properties":{"secret":{"type":"string","is_secret":true}}}}`),
+		Params: secretElicitRaw,
 	}}
-	if dlg, nativeID, secret, ok := buildElicitationDialog(secretElicit); ok || !secret || nativeID != "native-1" || len(dlg.PayloadJSON) != 0 {
-		t.Fatalf("secret-marked elicitation must be refused: ok=%v secret=%v nativeID=%q payload=%s", ok, secret, nativeID, dlg.PayloadJSON)
+	if dlg, ok := buildElicitationDialog(secretElicit, secretElicitParsed); ok || len(dlg.PayloadJSON) != 0 {
+		t.Fatalf("secret-marked elicitation must not build dialog payload: ok=%v payload=%s", ok, dlg.PayloadJSON)
 	}
 }

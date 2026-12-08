@@ -4,6 +4,8 @@ import (
 	"context"
 	"sync"
 	"time"
+
+	"github.com/kaktusss123/zavod-next/internal/domain"
 )
 
 // Ack tracks the one in-flight page for a session subscription.
@@ -45,5 +47,27 @@ func (a *Ack) Receive(index int64) {
 	if a.done != nil && a.index == index {
 		close(a.done)
 		a.done = nil
+	}
+}
+
+// Invalidated returns the delivery-invalidation channel for sub, or nil if
+// the subscription does not expose a delivery guard.
+func Invalidated(sub domain.SessionSubscription) <-chan struct{} {
+	if guard, ok := sub.(domain.SessionDeliveryGuard); ok {
+		return guard.Invalidated()
+	}
+	return nil
+}
+
+// IsInvalidated reports whether a delivery-invalidation channel has closed.
+func IsInvalidated(ch <-chan struct{}) bool {
+	if ch == nil {
+		return false
+	}
+	select {
+	case <-ch:
+		return true
+	default:
+		return false
 	}
 }

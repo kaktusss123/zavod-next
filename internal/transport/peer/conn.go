@@ -10,6 +10,7 @@ import (
 	"github.com/coder/websocket"
 
 	"github.com/kaktusss123/zavod-next/internal/domain"
+	"github.com/kaktusss123/zavod-next/internal/transport/history"
 )
 
 type rpcResult struct {
@@ -237,7 +238,7 @@ func (pc *peerConn) writeRawLocked(ctx context.Context, gate <-chan struct{}, me
 	if ctx.Err() != nil {
 		return false, ctx.Err()
 	}
-	if isClosed(gate) {
+	if history.IsInvalidated(gate) {
 		return false, errDeliveryInvalidated
 	}
 

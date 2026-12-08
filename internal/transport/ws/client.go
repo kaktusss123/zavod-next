@@ -43,18 +43,6 @@ type outboundFrame struct {
 	invalidated <-chan struct{}
 }
 
-func isClosed(ch <-chan struct{}) bool {
-	if ch == nil {
-		return false
-	}
-	select {
-	case <-ch:
-		return true
-	default:
-		return false
-	}
-}
-
 type resyncHint struct {
 	subID     string
 	nodeID    string
@@ -256,7 +244,7 @@ func (c *client) writeLoop() {
 			if frame.subCtx != nil && frame.subCtx.Err() != nil {
 				continue
 			}
-			if isClosed(frame.invalidated) {
+			if history.IsInvalidated(frame.invalidated) {
 				continue
 			}
 			wCtx, cancel := context.WithTimeout(c.drainCtx, c.h.writeTimeout)
@@ -305,7 +293,7 @@ func (c *client) enqueueSessionData(subCtx context.Context, invalidated <-chan s
 }
 
 func (c *client) enqueueFrame(frame outboundFrame, hint *resyncHint) bool {
-	if c.ctx.Err() != nil || (frame.subCtx != nil && frame.subCtx.Err() != nil) || isClosed(frame.invalidated) {
+	if c.ctx.Err() != nil || (frame.subCtx != nil && frame.subCtx.Err() != nil) || history.IsInvalidated(frame.invalidated) {
 		return false
 	}
 	select {

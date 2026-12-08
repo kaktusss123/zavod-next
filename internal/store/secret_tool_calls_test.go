@@ -750,18 +750,29 @@ func TestSecretToolCallVolatileBarrierAndCursorForcedBaseline(t *testing.T) {
 		t.Fatalf("ReadEventsAfter after repeat secret mark = (%d, hasMore=%v, err=%v), want (1, false, nil)", len(evs), hasMore, err)
 	}
 
-	// Failed SQLite lookup for SecretMarkExistingOnly must not record an unverified address
-	// in volatileSecrets, while normal active marks still keep the volatile barrier.
+	// Failed SQLite write for an absent SecretMarkExistingOnly address preserves the real
+	// context error while proving absence via the independent read pool so no unverified
+	// address is recorded in volatileSecrets.
 	cancelledCtx, cancel := context.WithCancel(ctx)
 	cancel()
 	if _, err := reopened.AppendEvents(cancelledCtx, sessionID, []domain.NewStreamEvent{{
 		StreamID: "root", TurnID: "t-unverified", Kind: domain.StreamEventKindToolCall,
 		SecretToolCallID: "tc-unverified", SecretMarkExistingOnly: true,
-	}}); err == nil {
-		t.Fatal("expected cancelled SecretMarkExistingOnly AppendEvents to fail")
+	}}); !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancelled absent SecretMarkExistingOnly AppendEvents = %v, want context.Canceled", err)
 	}
 	if reopened.hasVolatileSecretToolCall(sessionID, rootStreamID(sessionID), "t-unverified", "tc-unverified") {
-		t.Fatal("failed SQLite lookup unexpectedly recorded unverified address in volatileSecrets")
+		t.Fatal("proven-absent lookup unexpectedly recorded address in volatileSecrets")
+	}
+	// Single-element negative control with live context returns ErrNotFound and records nothing.
+	if _, err := reopened.AppendEvents(ctx, sessionID, []domain.NewStreamEvent{{
+		StreamID: "root", TurnID: "t-unverified", Kind: domain.StreamEventKindToolCall,
+		SecretToolCallID: "tc-unverified", SecretMarkExistingOnly: true,
+	}}); !errors.Is(err, domain.ErrNotFound) {
+		t.Fatalf("live absent SecretMarkExistingOnly AppendEvents = %v, want ErrNotFound", err)
+	}
+	if reopened.hasVolatileSecretToolCall(sessionID, rootStreamID(sessionID), "t-unverified", "tc-unverified") {
+		t.Fatal("absent SecretMarkExistingOnly unexpectedly recorded address in volatileSecrets")
 	}
 }
 
@@ -1234,6 +1245,382 @@ func TestSecretExplicitPrecedenceOverUncertainAndScopedChildProjection(t *testin
 		}
 		if ev.TurnID == "t1" && ev.Kind == domain.StreamEventKindToolCall && strings.Contains(string(ev.PayloadJSON), uncertainSecretToolSummary) {
 			t.Fatalf("explicit secret tool_call fell back to uncertain reason: %s", ev.PayloadJSON)
+		}
+	}
+}
+
+func TestSecretMarkExistingOnlyPreTxFailureRetainsProtection(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "pre-tx-secret.sqlite")
+	const (
+		sessionID = "sess-pre-tx"
+		sentinel  = "SYNTHETIC_PRE_TX_SECRET_6D5C4B"
+	)
+
+	s, err := Open(ctx, path, WithNodeID("node-1"), WithNodeEpoch("epoch-1"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = s.Close() }()
+	if _, err := s.CreateSession(ctx, domain.CreateSessionCmd{
+		SessionID: sessionID, Title: "Pre-Tx Secret Failure", Harness: "agy",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	res, err := s.ReserveLaunch(ctx, sessionID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if valid, err := s.RecordRuntimeLease(ctx, res, domain.RuntimeLease{PID: 404, PGID: 404}); err != nil || !valid {
+		t.Fatalf("RecordRuntimeLease = (%v, %v)", valid, err)
+	}
+
+	toolRaw, err := json.Marshal(domain.ToolCallEventPayload{
+		Kind:         domain.StreamEventKindToolCall,
+		ToolCallID:   "tc-pre-tx",
+		Name:         "run_command",
+		Category:     domain.ToolCallCategoryBash,
+		Status:       domain.ToolCallStatusRunning,
+		Summary:      "Run " + sentinel,
+		RawArguments: `{"cmd":"` + sentinel + `"}`,
+		Output:       "out " + sentinel,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.AppendEvents(ctx, sessionID, []domain.NewStreamEvent{{
+		StreamID: "root", TurnID: "t1", Kind: domain.StreamEventKindToolCall, PayloadJSON: toolRaw,
+	}}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Prove the full original payload is visible before the late secret mark fails.
+	beforeSnap, err := s.ReadSessionSnapshot(ctx, sessionID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var sawOriginal bool
+	for _, ev := range beforeSnap.Events {
+		if ev.TurnID == "t1" && ev.Kind == domain.StreamEventKindToolCall && strings.Contains(string(ev.PayloadJSON), sentinel) {
+			sawOriginal = true
+			break
+		}
+	}
+	if !sawOriginal {
+		t.Fatal("expected unredacted tool_call in snapshot before pre-tx failure")
+	}
+
+	// Occupy the single writer connection so AppendEvents fails before entering the writer tx.
+	conn, err := s.writer.Conn(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	busyCtx, cancel := context.WithTimeout(ctx, 25*time.Millisecond)
+	_, appendErr := s.AppendEvents(busyCtx, sessionID, []domain.NewStreamEvent{{
+		StreamID:               "root",
+		TurnID:                 "t1",
+		Kind:                   domain.StreamEventKindToolCall,
+		SecretToolCallID:       "tc-pre-tx",
+		SecretMarkExistingOnly: true,
+	}})
+	cancel()
+	if err := conn.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if appendErr == nil || !errors.Is(appendErr, context.DeadlineExceeded) || !strings.Contains(appendErr.Error(), "begin write tx") {
+		t.Fatalf("AppendEvents while writer conn occupied = %v, want begin write tx deadline exceeded", appendErr)
+	}
+
+	// Writer is available again before FinalizeRuntime. Pre-finalization snapshot must not leak.
+	preFinSnap, err := s.ReadSessionSnapshot(ctx, sessionID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, ev := range preFinSnap.Events {
+		if strings.Contains(string(ev.PayloadJSON), sentinel) {
+			t.Errorf("sentinel leaked before FinalizeRuntime in seq=%d: %s", ev.Seq, ev.PayloadJSON)
+		}
+	}
+
+	// Finalize on the confirmed lease, then close and reopen Store to verify durable protection.
+	if _, err := s.FinalizeRuntime(ctx, domain.RuntimeFinalization{
+		SessionID:       sessionID,
+		ConfirmedLaunch: res.LaunchAttemptID,
+	}); err != nil {
+		t.Fatalf("FinalizeRuntime: %v", err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	reopened, err := Open(ctx, path)
+	if err != nil {
+		t.Fatalf("reopen DB: %v", err)
+	}
+	defer func() { _ = reopened.Close() }()
+
+	afterSnap, err := reopened.ReadSessionSnapshot(ctx, sessionID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var sawSafeTool bool
+	for _, ev := range afterSnap.Events {
+		if strings.Contains(string(ev.PayloadJSON), sentinel) {
+			t.Fatalf("sentinel leaked after FinalizeRuntime and reopen in seq=%d: %s", ev.Seq, ev.PayloadJSON)
+		}
+		if ev.TurnID == "t1" && ev.Kind == domain.StreamEventKindToolCall {
+			var tc domain.ToolCallEventPayload
+			if err := json.Unmarshal(ev.PayloadJSON, &tc); err != nil {
+				t.Fatal(err)
+			}
+			if tc.ToolCallID == "tc-pre-tx" {
+				if tc.Name != "tool" || tc.RawArguments != "" || tc.Output != "" {
+					t.Fatalf("tool_call not safely redacted after reopen: %+v", tc)
+				}
+				sawSafeTool = true
+			}
+		}
+	}
+	if !sawSafeTool {
+		t.Fatal("expected safely redacted tc-pre-tx event after reopen")
+	}
+}
+
+func TestSecretMarkExistingOnlyDualFailureResolvesWithoutNeighborLeak(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "dual-fail-secret.sqlite")
+	const (
+		sessionID = "sess-dual-fail"
+		sentinel  = "SYNTHETIC_DUAL_FAIL_SECRET_3E2D1C"
+	)
+
+	s, err := Open(ctx, path, WithNodeID("node-1"), WithNodeEpoch("epoch-1"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = s.Close() }()
+	if _, err := s.CreateSession(ctx, domain.CreateSessionCmd{
+		SessionID: sessionID, Title: "Dual Failure Secret", Harness: "agy",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	res, err := s.ReserveLaunch(ctx, sessionID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if valid, err := s.RecordRuntimeLease(ctx, res, domain.RuntimeLease{PID: 505, PGID: 505}); err != nil || !valid {
+		t.Fatalf("RecordRuntimeLease = (%v, %v)", valid, err)
+	}
+
+	toolPayload := func(summary, args string) json.RawMessage {
+		raw, err := json.Marshal(domain.ToolCallEventPayload{
+			Kind:         domain.StreamEventKindToolCall,
+			ToolCallID:   "tc-shared",
+			Name:         "run_command",
+			Category:     domain.ToolCallCategoryBash,
+			Status:       domain.ToolCallStatusRunning,
+			Summary:      summary,
+			RawArguments: args,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return raw
+	}
+	if _, err := s.AppendEvents(ctx, sessionID, []domain.NewStreamEvent{
+		{StreamID: "root", TurnID: "t1", Kind: domain.StreamEventKindToolCall, PayloadJSON: toolPayload("Run "+sentinel, `{"cmd":"`+sentinel+`"}`)},
+		{StreamID: "root", TurnID: "t2", Kind: domain.StreamEventKindToolCall, PayloadJSON: toolPayload("neighbor-visible", `{"cmd":"neighbor-visible"}`)},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Simulate both write and read paths unavailable for existing (t1) and absent (t-missing) closing marks.
+	savedReaders := s.readers
+	s.readers = nil
+	cancelledCtx, cancel := context.WithCancel(ctx)
+	cancel()
+	for _, turnID := range []string{"t1", "t-missing"} {
+		if _, err := s.AppendEvents(cancelledCtx, sessionID, []domain.NewStreamEvent{{
+			StreamID: "root", TurnID: turnID, Kind: domain.StreamEventKindToolCall,
+			SecretToolCallID: "tc-shared", SecretMarkExistingOnly: true,
+		}}); err == nil || errors.Is(err, domain.ErrNotFound) {
+			t.Fatalf("dual-failure AppendEvents(%s) = %v, want non-ErrNotFound error", turnID, err)
+		}
+	}
+	s.readers = savedReaders
+
+	// Once readable, ReadSessionSnapshot proves t1 (redacted) and preserves t2 neighbor
+	// without mutating volatileSecrets from a read snapshot; writer flush owns cleanup.
+	snap, err := s.ReadSessionSnapshot(ctx, sessionID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var sawNeighbor bool
+	for _, ev := range snap.Events {
+		if strings.Contains(string(ev.PayloadJSON), sentinel) {
+			t.Fatalf("sentinel leaked after dual-failure read resolution in seq=%d: %s", ev.Seq, ev.PayloadJSON)
+		}
+		if ev.TurnID == "t2" && strings.Contains(string(ev.PayloadJSON), "neighbor-visible") {
+			sawNeighbor = true
+		}
+	}
+	if !sawNeighbor {
+		t.Fatal("neighbor tool_call in t2 was unexpectedly masked")
+	}
+	if !s.hasVolatileSecretToolCall(sessionID, rootStreamID(sessionID), "t-missing", "tc-shared") {
+		t.Fatal("read snapshot must not mutate volatileSecrets before writer flush")
+	}
+
+	// Persistent write failure keeps runtime lease intact and projection fail-closed.
+	if _, err := s.writer.ExecContext(ctx, `
+		CREATE TRIGGER fail_dual_secret_flush
+		BEFORE INSERT ON stream_events
+		WHEN NEW.secret_tool_call_id <> ''
+		BEGIN
+			SELECT RAISE(ABORT, 'disk full');
+		END;
+	`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.FinalizeRuntime(ctx, domain.RuntimeFinalization{
+		SessionID: sessionID, ConfirmedLaunch: res.LaunchAttemptID,
+	}); err == nil {
+		t.Fatal("expected FinalizeRuntime to fail while secret flush is blocked")
+	}
+	leases, err := s.ListStaleLeases(ctx)
+	if err != nil || len(leases) != 1 {
+		t.Fatalf("lease was released despite failed secret flush: leases=%+v err=%v", leases, err)
+	}
+
+	// After recovery, FinalizeRuntime flushes t1 durably without inventing a row for t-missing.
+	if _, err := s.writer.ExecContext(ctx, `DROP TRIGGER fail_dual_secret_flush`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.FinalizeRuntime(ctx, domain.RuntimeFinalization{
+		SessionID: sessionID, ConfirmedLaunch: res.LaunchAttemptID,
+	}); err != nil {
+		t.Fatalf("FinalizeRuntime after recovery: %v", err)
+	}
+	if s.hasVolatileSecretToolCall(sessionID, rootStreamID(sessionID), "t-missing", "tc-shared") {
+		t.Fatal("absent address remained in volatileSecrets after writer flush")
+	}
+	var missingRows int
+	if err := s.readers.QueryRowContext(ctx, `SELECT COUNT(*) FROM stream_events WHERE session_id = ? AND turn_id = 't-missing'`, sessionID).Scan(&missingRows); err != nil {
+		t.Fatal(err)
+	}
+	if missingRows != 0 {
+		t.Fatalf("absent address fabricated %d stream_events row(s)", missingRows)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	reopened, err := Open(ctx, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = reopened.Close() }()
+	afterSnap, err := reopened.ReadSessionSnapshot(ctx, sessionID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, ev := range afterSnap.Events {
+		if strings.Contains(string(ev.PayloadJSON), sentinel) {
+			t.Fatalf("sentinel leaked after FinalizeRuntime and reopen in seq=%d: %s", ev.Seq, ev.PayloadJSON)
+		}
+	}
+}
+
+func TestSecretMarkBatchRetainsProvenMarkOnSiblingNotFound(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "batch-sibling-not-found.sqlite")
+	const (
+		sessionID = "sess-batch-nf"
+		sentinel  = "SYNTHETIC_BATCH_NF_SECRET_9A8B7C"
+	)
+
+	s, err := Open(ctx, path, WithNodeID("node-1"), WithNodeEpoch("epoch-1"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = s.Close() }()
+	if _, err := s.CreateSession(ctx, domain.CreateSessionCmd{
+		SessionID: sessionID, Title: "Batch Sibling NotFound", Harness: "agy",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	res, err := s.ReserveLaunch(ctx, sessionID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if valid, err := s.RecordRuntimeLease(ctx, res, domain.RuntimeLease{PID: 606, PGID: 606}); err != nil || !valid {
+		t.Fatalf("RecordRuntimeLease = (%v, %v)", valid, err)
+	}
+
+	toolRaw, err := json.Marshal(domain.ToolCallEventPayload{
+		Kind:         domain.StreamEventKindToolCall,
+		ToolCallID:   "tc-existing",
+		Name:         "run_command",
+		Category:     domain.ToolCallCategoryBash,
+		Status:       domain.ToolCallStatusRunning,
+		Summary:      "Run " + sentinel,
+		RawArguments: `{"cmd":"` + sentinel + `"}`,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.AppendEvents(ctx, sessionID, []domain.NewStreamEvent{{
+		StreamID: "root", TurnID: "t1", Kind: domain.StreamEventKindToolCall, PayloadJSON: toolRaw,
+	}}); err != nil {
+		t.Fatal(err)
+	}
+
+	// First element is proven present in tx; second element fails with ErrNotFound and rolls back.
+	if _, err := s.AppendEvents(ctx, sessionID, []domain.NewStreamEvent{
+		{StreamID: "root", TurnID: "t1", Kind: domain.StreamEventKindToolCall, SecretToolCallID: "tc-existing", SecretMarkExistingOnly: true},
+		{StreamID: "root", TurnID: "t-missing", Kind: domain.StreamEventKindToolCall, SecretToolCallID: "tc-missing", SecretMarkExistingOnly: true},
+	}); !errors.Is(err, domain.ErrNotFound) {
+		t.Fatalf("batch AppendEvents = %v, want ErrNotFound", err)
+	}
+	if !s.hasVolatileSecretToolCall(sessionID, rootStreamID(sessionID), "t1", "tc-existing") {
+		t.Fatal("proven mark for tc-existing was lost when sibling returned ErrNotFound")
+	}
+	if s.hasVolatileSecretToolCall(sessionID, rootStreamID(sessionID), "t-missing", "tc-missing") {
+		t.Fatal("absent sibling was unexpectedly recorded in volatileSecrets")
+	}
+
+	snap, err := s.ReadSessionSnapshot(ctx, sessionID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, ev := range snap.Events {
+		if strings.Contains(string(ev.PayloadJSON), sentinel) {
+			t.Fatalf("sentinel leaked after batch ErrNotFound in seq=%d: %s", ev.Seq, ev.PayloadJSON)
+		}
+	}
+
+	if _, err := s.FinalizeRuntime(ctx, domain.RuntimeFinalization{
+		SessionID: sessionID, ConfirmedLaunch: res.LaunchAttemptID,
+	}); err != nil {
+		t.Fatalf("FinalizeRuntime: %v", err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	reopened, err := Open(ctx, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = reopened.Close() }()
+	afterSnap, err := reopened.ReadSessionSnapshot(ctx, sessionID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, ev := range afterSnap.Events {
+		if strings.Contains(string(ev.PayloadJSON), sentinel) {
+			t.Fatalf("sentinel leaked after reopen in seq=%d: %s", ev.Seq, ev.PayloadJSON)
 		}
 	}
 }
