@@ -401,7 +401,7 @@ func (s *Session) emitTerminal(turn *activeTurn, payload domain.TurnEventPayload
 	for _, dlg := range dialogs {
 		s.cancelOpenedDialog(ctx, dlg)
 	}
-	s.emit(ctx, "root", turn.id, domain.StreamEventKindTurn, payload)
+	_ = s.emit(ctx, "root", turn.id, domain.StreamEventKindTurn, payload)
 }
 
 func (s *Session) emitPromptWritten(turnID, attemptID string, primary bool) {

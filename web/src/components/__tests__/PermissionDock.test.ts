@@ -1246,4 +1246,147 @@ describe("PermissionDock sequencing, confirmation, gestures, and recovery", () =
       unmount(component);
     }
   });
+
+  it("restores focus on external permission close without stealing composer or modal focus", async () => {
+    const respondDialog = vi.fn<ZavodApi["respondDialog"]>();
+    const stores = createTestStores({ respondDialog });
+    vi.spyOn(stores.ws, "send").mockReturnValue(true);
+    const layout = new LayoutStore({ viewportWidth: 1365, storage: null });
+    const component = mount(App, {
+      target: host,
+      props: { stores, layout, autoStart: false },
+    });
+
+    try {
+      // 1. Sole opened permission answered externally while focus is on a decision button -> focus moves to composer
+      const p1 = makeVerifiedPermission({ requestId: "perm-ext-1", sessionId: "sess-f5" });
+      const sub1 = await openSnapshot(stores, {
+        session: { id: "sess-f5" },
+        dialogs: [p1],
+        seq: 1,
+      });
+      const allowBtn = host.querySelector<HTMLButtonElement>(
+        '[data-testid="permission-option-allow_once"]',
+      )!;
+      allowBtn.focus();
+      expect(document.activeElement).toBe(allowBtn);
+
+      stores.session.handleFrame({
+        type: "session.events",
+        subId: sub1,
+        nodeId: "node-local",
+        sessionId: "sess-f5",
+        nodeEpoch: "epoch-1",
+        events: [
+          {
+            seq: 2,
+            sessionId: "sess-f5",
+            streamId: "stream-root",
+            createdAt: "2026-12-07T00:00:02Z",
+            payload: {
+              kind: "dialog",
+              dialog: { ...p1, state: "answered", answerJson: { decision: "accept" } },
+              commandId: "other-tab-cmd-1",
+            },
+          },
+        ],
+      });
+      await flushAll();
+      expect(host.querySelector('[data-testid="dialogs-region"]')).toBeNull();
+      expect(document.activeElement).toBe(
+        host.querySelector('textarea[aria-label="Message to agent"]'),
+      );
+
+      // 2. Opened permission answered externally while another remains -> focus moves to gate bar without auto-opening next
+      const p2a = makeVerifiedPermission({ requestId: "perm-ext-2a", sessionId: "sess-f5-multi" });
+      const p2b = makeVerifiedPermission({ requestId: "perm-ext-2b", sessionId: "sess-f5-multi" });
+      const sub2 = await openSnapshot(stores, {
+        session: { id: "sess-f5-multi" },
+        dialogs: [p2a, p2b],
+        seq: 1,
+      });
+      host
+        .querySelector<HTMLButtonElement>(
+          '[data-testid="permission-gate-item"][data-dialog-id="perm-ext-2a"] [data-testid="permission-open-btn"]',
+        )!
+        .click();
+      await flushAll();
+      const cancelBtn = host.querySelector<HTMLButtonElement>(
+        '[data-testid="permission-option-cancel"]',
+      )!;
+      cancelBtn.focus();
+      expect(document.activeElement).toBe(cancelBtn);
+
+      stores.session.handleFrame({
+        type: "session.events",
+        subId: sub2,
+        nodeId: "node-local",
+        sessionId: "sess-f5-multi",
+        nodeEpoch: "epoch-1",
+        events: [
+          {
+            seq: 2,
+            sessionId: "sess-f5-multi",
+            streamId: "stream-root",
+            createdAt: "2026-12-07T00:00:02Z",
+            payload: {
+              kind: "dialog",
+              dialog: { ...p2a, state: "cancelled" },
+            },
+          },
+        ],
+      });
+      await flushAll();
+      expect(host.querySelector('[data-testid="permission-dock"]')).toBeNull();
+      expect(document.activeElement).toBe(
+        host.querySelector('[data-testid="permission-gate-bar"]'),
+      );
+
+      // 3. External close while user is typing in composer must never steal focus to remaining gate bar
+      const p3a = makeVerifiedPermission({ requestId: "perm-ext-3a", sessionId: "sess-f5-keep" });
+      const p3b = makeVerifiedPermission({ requestId: "perm-ext-3b", sessionId: "sess-f5-keep" });
+      const sub3 = await openSnapshot(stores, {
+        session: { id: "sess-f5-keep" },
+        dialogs: [p3a, p3b],
+        seq: 1,
+      });
+      host
+        .querySelector<HTMLButtonElement>(
+          '[data-testid="permission-gate-item"][data-dialog-id="perm-ext-3a"] [data-testid="permission-open-btn"]',
+        )!
+        .click();
+      await flushAll();
+      const composer = host.querySelector<HTMLTextAreaElement>(
+        'textarea[aria-label="Message to agent"]',
+      )!;
+      composer.focus();
+      expect(document.activeElement).toBe(composer);
+
+      stores.session.handleFrame({
+        type: "session.events",
+        subId: sub3,
+        nodeId: "node-local",
+        sessionId: "sess-f5-keep",
+        nodeEpoch: "epoch-1",
+        events: [
+          {
+            seq: 2,
+            sessionId: "sess-f5-keep",
+            streamId: "stream-root",
+            createdAt: "2026-12-07T00:00:02Z",
+            payload: {
+              kind: "dialog",
+              dialog: { ...p3a, state: "answered", answerJson: { decision: "decline" } },
+            },
+          },
+        ],
+      });
+      await flushAll();
+      expect(document.activeElement).toBe(composer);
+      expect(host.querySelector('[data-testid="permission-gate-bar"]')).not.toBeNull();
+      expect(respondDialog).not.toHaveBeenCalled();
+    } finally {
+      unmount(component);
+    }
+  });
 });

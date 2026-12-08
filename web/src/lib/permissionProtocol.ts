@@ -196,15 +196,34 @@ export function hasPermissionSchemaExtension(schemaJson: unknown): boolean {
   );
 }
 
-const DECISION_CONFLICTING_KEYWORDS = ["const", "enum", "oneOf"] as const;
-const BRANCH_CONFLICTING_KEYWORDS = ["enum", "oneOf", "anyOf"] as const;
+const PERMISSION_SCHEMA_KEYS = new Set<string>([
+  "type",
+  "required",
+  "properties",
+  "x-zavod-permission",
+]);
+const PERMISSION_PROPERTIES_KEYS = new Set<string>(["decision"]);
+const DECISION_SCHEMA_KEYS = new Set<string>(["anyOf"]);
+const DECISION_BRANCH_KEYS = new Set<string>(["const", "x-zavod-option"]);
+
+function hasExactKeys(
+  record: Record<string, unknown>,
+  allowed: ReadonlySet<string>,
+): boolean {
+  const keys = Object.keys(record);
+  if (keys.length !== allowed.size) return false;
+  return keys.every((key) => allowed.has(key));
+}
 
 /**
- * Validates unknown JSON against the OpenAPI `PermissionSchema` contract in one
- * boundary function. Callers use the validated structure only when non-null.
+ * Validates unknown JSON against the closed structural grammar emitted by
+ * `BuildPermissionDialog` in one boundary function. Unknown descriptive
+ * metadata keys remain allowed only inside `x-zavod-permission` and
+ * `x-zavod-option`. Callers use the validated structure only when non-null.
  */
 export function parsePermissionSchema(schemaJson: unknown): PermissionSchema | null {
-  if (!isRecord(schemaJson) || getOwnRecordValue(schemaJson, "type") !== "object") return null;
+  if (!isRecord(schemaJson) || !hasExactKeys(schemaJson, PERMISSION_SCHEMA_KEYS)) return null;
+  if (getOwnRecordValue(schemaJson, "type") !== "object") return null;
   const required = getOwnRecordValue(schemaJson, "required");
   if (
     !Array.isArray(required) ||
@@ -214,9 +233,9 @@ export function parsePermissionSchema(schemaJson: unknown): PermissionSchema | n
     return null;
   }
   const props = getOwnRecordValue(schemaJson, "properties");
-  const decision = isRecord(props) ? getOwnRecordValue(props, "decision") : undefined;
-  if (!isRecord(decision)) return null;
-  if (DECISION_CONFLICTING_KEYWORDS.some((kw) => Object.hasOwn(decision, kw))) return null;
+  if (!isRecord(props) || !hasExactKeys(props, PERMISSION_PROPERTIES_KEYS)) return null;
+  const decision = getOwnRecordValue(props, "decision");
+  if (!isRecord(decision) || !hasExactKeys(decision, DECISION_SCHEMA_KEYS)) return null;
   const anyOfRaw = getOwnRecordValue(decision, "anyOf");
   if (!Array.isArray(anyOfRaw) || anyOfRaw.length === 0) return null;
 
@@ -227,19 +246,13 @@ export function parsePermissionSchema(schemaJson: unknown): PermissionSchema | n
 
   const anyOf: PermissionSchema["properties"]["decision"]["anyOf"] = [];
   for (const branch of anyOfRaw) {
-    if (!isRecord(branch)) return null;
-    if (BRANCH_CONFLICTING_KEYWORDS.some((kw) => Object.hasOwn(branch, kw))) return null;
-    if (
-      !Object.hasOwn(branch, "const") ||
-      branch["const"] === undefined ||
-      branch["const"] === null
-    ) {
-      return null;
-    }
-    if (canonicalJson(branch["const"]) === null) return null;
+    if (!isRecord(branch) || !hasExactKeys(branch, DECISION_BRANCH_KEYS)) return null;
+    const constVal = getOwnRecordValue(branch, "const");
+    if (constVal === undefined || constVal === null) return null;
+    if (canonicalJson(constVal) === null) return null;
     const optionMeta = validateOptionMetadata(getOwnRecordValue(branch, "x-zavod-option"));
     if (!optionMeta) return null;
-    anyOf.push({ const: branch["const"], "x-zavod-option": optionMeta });
+    anyOf.push({ const: constVal, "x-zavod-option": optionMeta });
   }
 
   return {
@@ -379,7 +392,7 @@ export function extractPayloadUnavailableOptions(
   return out;
 }
 
-export function isLegacyAgyAcpConfirm(
+export function isLegacyAcpConfirm(
   schemaJson: Record<string, unknown>,
   payload: Record<string, unknown>,
 ): boolean {

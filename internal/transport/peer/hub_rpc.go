@@ -91,6 +91,9 @@ func (h *Hub) subscribeSession(ctx context.Context, nodeID, sessionID, afterEpoc
 		if cause := context.Cause(historyCtx); cause != nil {
 			err = cause
 		}
+		if errors.Is(err, errHistoryResync) {
+			return sub, nil
+		}
 		if err != nil {
 			sub.Close()
 			return nil, err

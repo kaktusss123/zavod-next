@@ -146,6 +146,53 @@ func (q *Queries) ListDialogsBySession(ctx context.Context, sessionID string) ([
 	return items, nil
 }
 
+const listDialogsBySessionAndStream = `-- name: ListDialogsBySessionAndStream :many
+SELECT request_id, session_id, stream_id, kind, schema_json, payload_json,
+       state, answer_json, created_at, resolved_at
+FROM dialogs
+WHERE session_id = ? AND stream_id = ?
+ORDER BY created_at ASC, request_id ASC
+`
+
+type ListDialogsBySessionAndStreamParams struct {
+	SessionID string
+	StreamID  string
+}
+
+func (q *Queries) ListDialogsBySessionAndStream(ctx context.Context, arg ListDialogsBySessionAndStreamParams) ([]Dialog, error) {
+	rows, err := q.db.QueryContext(ctx, listDialogsBySessionAndStream, arg.SessionID, arg.StreamID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []Dialog{}
+	for rows.Next() {
+		var i Dialog
+		if err := rows.Scan(
+			&i.RequestID,
+			&i.SessionID,
+			&i.StreamID,
+			&i.Kind,
+			&i.SchemaJson,
+			&i.PayloadJson,
+			&i.State,
+			&i.AnswerJson,
+			&i.CreatedAt,
+			&i.ResolvedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const markAnsweringDialogsUncertain = `-- name: MarkAnsweringDialogsUncertain :execrows
 UPDATE dialogs
 SET state = 'uncertain', resolved_at = ?

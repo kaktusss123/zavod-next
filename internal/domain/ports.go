@@ -108,6 +108,13 @@ type SessionSubscription interface {
 	Close()
 }
 
+// SessionDeliveryGuard exposes a channel closed synchronously when queued or
+// in-memory projection data for a subscription must no longer start
+// transmission. Control frames such as resync_required remain independent.
+type SessionDeliveryGuard interface {
+	Invalidated() <-chan struct{}
+}
+
 // EngineService is the primary application port implemented by internal/engine and called by internal/transport.
 type EngineService interface {
 	NodeInfo(ctx context.Context) (NodeInfo, error)

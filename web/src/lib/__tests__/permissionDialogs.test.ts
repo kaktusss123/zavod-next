@@ -217,47 +217,79 @@ describe("permissionDialogs invariants", () => {
     expect(damagedSpec.options).toEqual([]);
     expect(damagedSpec.canUseRawJson).toBe(false);
 
-    // Conflicting decision/branch keywords and null const match Store grammar and stay blocked
-    const conflictingSchemas: Record<string, unknown>[] = [
-      {
-        type: "object",
-        required: ["decision"],
-        properties: {
-          decision: {
-            enum: ["decline"],
-            anyOf: [{ const: "accept", "x-zavod-option": { kind: "allow_once" } }],
-          },
-        },
-        "x-zavod-permission": { command: "git status" },
-      },
-      {
-        type: "object",
-        required: ["decision"],
-        properties: {
-          decision: {
-            anyOf: [
-              {
-                const: "accept",
-                oneOf: [{ const: "decline" }],
-                "x-zavod-option": { kind: "allow_once" },
+    // Unknown descriptive metadata inside x-zavod-permission and x-zavod-option stays valid alongside composite const
+    const descriptiveMetaSchema = {
+      type: "object",
+      required: ["decision"],
+      properties: {
+        decision: {
+          anyOf: [
+            {
+              const: { rule: ["git", "status"] },
+              "x-zavod-option": {
+                kind: "allow_rule",
+                prefix: ["git", "status"],
+                futureTag: "v2",
               },
-            ],
-          },
+            },
+          ],
         },
-        "x-zavod-permission": { command: "git status" },
       },
-      makeVerifiedSchema([{ const: null, "x-zavod-option": { kind: "allow_once" } }]),
-      {
+      "x-zavod-permission": { command: "git status", futureHint: { note: "ok" } },
+    };
+    expect(parsePermissionSchema(descriptiveMetaSchema)).not.toBeNull();
+    const descriptiveSpec = inspectPermissionDialog(
+      makeDialog({
+        kind: "confirm",
+        schemaJson: descriptiveMetaSchema,
+        payloadJson: { availableDecisions: [{ rule: ["git", "status"] }] },
+      }),
+    );
+    expect(descriptiveSpec.mode).toBe("verified_confirm");
+    expect(descriptiveSpec.options).toHaveLength(1);
+
+    // Closed structural grammar matches Go store: unsupported keywords, incompatible types, and invalid metadata stay blocked
+    const mutateSchema = (
+      mutate: (
+        root: Record<string, unknown>,
+        props: Record<string, unknown>,
+        decision: Record<string, unknown>,
+        branch: Record<string, unknown>,
+      ) => void,
+    ): Record<string, unknown> => {
+      const branch: Record<string, unknown> = {
+        const: "accept",
+        "x-zavod-option": { kind: "allow_once" },
+      };
+      const decision: Record<string, unknown> = { anyOf: [branch] };
+      const props: Record<string, unknown> = { decision };
+      const root: Record<string, unknown> = {
         type: "object",
-        required: ["decision", "reason"],
-        properties: {
-          decision: {
-            anyOf: [{ const: "accept", "x-zavod-option": { kind: "allow_once" } }],
-          },
-          reason: { type: "string" },
-        },
+        required: ["decision"],
+        properties: props,
         "x-zavod-permission": { command: "git status" },
-      },
+      };
+      mutate(root, props, decision, branch);
+      return root;
+    };
+    const conflictingSchemas: Record<string, unknown>[] = [
+      mutateSchema((_, __, decision) => { decision["type"] = "number"; }),
+      mutateSchema((_, __, ___, branch) => { branch["type"] = "number"; }),
+      mutateSchema((root) => { root["additionalProperties"] = false; }),
+      mutateSchema((_, props) => { props["reason"] = { type: "string" }; }),
+      mutateSchema((_, __, decision) => { decision["enum"] = ["decline"]; }),
+      mutateSchema((_, __, ___, branch) => { branch["oneOf"] = [{ const: "decline" }]; }),
+      mutateSchema((_, __, ___, branch) => { branch["const"] = null; }),
+      mutateSchema((root, props) => {
+        root["required"] = ["decision", "reason"];
+        props["reason"] = { type: "string" };
+      }),
+      mutateSchema((_, __, ___, branch) => { delete branch["x-zavod-option"]; }),
+      mutateSchema((_, __, ___, branch) => { branch["x-zavod-option"] = { kind: "always" }; }),
+      mutateSchema((_, __, ___, branch) => {
+        branch["x-zavod-option"] = { kind: "allow_rule", prefix: ["   "] };
+      }),
+      mutateSchema((root) => { delete root["x-zavod-permission"]; }),
     ];
     for (const badSchema of conflictingSchemas) {
       expect(parsePermissionSchema(badSchema)).toBeNull();

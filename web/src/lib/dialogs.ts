@@ -20,6 +20,10 @@ export interface UserInputQuestion {
 export const SECRET_INPUT_BLOCKED_MESSAGE =
   "Secret questions require a protected input surface";
 
+export const CRASH_RECOVERY_REDACTION_REASON = "crash_recovery_uncertain";
+export const CRASH_RECOVERY_REDACTED_DIALOG_LABEL =
+  "Данные скрыты после аварийного завершения запуска";
+
 export interface UserInputDialogSpec {
   questions: UserInputQuestion[];
   secretBlocked: boolean;
@@ -251,6 +255,15 @@ export function isUserInputSecretBlocked(dialog: Dialog): boolean {
     classifyDialog(dialog) === "user_input" &&
     inspectUserInputDialog(dialog).secretBlocked
   );
+}
+
+export function resolveSecretDialogRedactionLabel(dialog: Dialog): string | null {
+  const payload = isRecord(dialog.payloadJson) ? dialog.payloadJson : null;
+  if (!payload) return null;
+  return getOwnRecordValue(payload, "redactionReason") ===
+    CRASH_RECOVERY_REDACTION_REASON
+    ? CRASH_RECOVERY_REDACTED_DIALOG_LABEL
+    : null;
 }
 
 export function resolveUserInputQuestionValue(

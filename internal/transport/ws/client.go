@@ -38,8 +38,21 @@ type peerShellState struct {
 }
 
 type outboundFrame struct {
-	raw    []byte
-	subCtx context.Context
+	raw         []byte
+	subCtx      context.Context
+	invalidated <-chan struct{}
+}
+
+func isClosed(ch <-chan struct{}) bool {
+	if ch == nil {
+		return false
+	}
+	select {
+	case <-ch:
+		return true
+	default:
+		return false
+	}
 }
 
 type resyncHint struct {
@@ -215,6 +228,9 @@ func (c *client) writeLoop() {
 			if frame.subCtx != nil && frame.subCtx.Err() != nil {
 				continue
 			}
+			if isClosed(frame.invalidated) {
+				continue
+			}
 			wCtx, cancel := context.WithTimeout(c.drainCtx, c.h.writeTimeout)
 			err := c.conn.Write(wCtx, websocket.MessageText, frame.raw)
 			cancel()
@@ -256,8 +272,12 @@ func (c *client) enqueueSubscription(subCtx context.Context, raw []byte, hint *r
 	return c.enqueueFrame(outboundFrame{raw: raw, subCtx: subCtx}, hint)
 }
 
+func (c *client) enqueueSessionData(subCtx context.Context, invalidated <-chan struct{}, raw []byte, hint *resyncHint) bool {
+	return c.enqueueFrame(outboundFrame{raw: raw, subCtx: subCtx, invalidated: invalidated}, hint)
+}
+
 func (c *client) enqueueFrame(frame outboundFrame, hint *resyncHint) bool {
-	if c.ctx.Err() != nil || (frame.subCtx != nil && frame.subCtx.Err() != nil) {
+	if c.ctx.Err() != nil || (frame.subCtx != nil && frame.subCtx.Err() != nil) || isClosed(frame.invalidated) {
 		return false
 	}
 	select {

@@ -274,11 +274,14 @@ func (c *Client) connectAndServe(ctx context.Context) error {
 	defer connCancel()
 
 	var writeMu sync.Mutex
-	writeFrameFn := func(wCtx context.Context, messageType websocket.MessageType, raw []byte) error {
+	writeFrameFn := func(wCtx context.Context, gate <-chan struct{}, messageType websocket.MessageType, raw []byte) error {
 		writeMu.Lock()
 		defer writeMu.Unlock()
 		if wCtx.Err() != nil {
 			return wCtx.Err()
+		}
+		if isClosed(gate) {
+			return errDeliveryInvalidated
 		}
 		// A subscription may be canceled while its write is in flight. Its context
 		// fences new writes, while only the connection context can abort the socket.
@@ -305,7 +308,7 @@ func (c *Client) connectAndServe(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if err := writeFrameFn(ctx, websocket.MessageText, helloRaw); err != nil {
+	if err := writeFrameFn(ctx, nil, websocket.MessageText, helloRaw); err != nil {
 		return err
 	}
 

@@ -1,6 +1,9 @@
 import type { Dialog } from "../gen/client.js";
 import type { DialogAckMode, DialogState } from "./dialogAnswers.js";
-import { getOwnRecordValue } from "./dialogs.js";
+import {
+  getOwnRecordValue,
+  resolveSecretDialogRedactionLabel,
+} from "./dialogs.js";
 import {
   canonicalJson,
   formatOptionMeta,
@@ -265,7 +268,9 @@ export function buildPermissionHistoryEntry(
         state: dialog.state,
         mode: "blocked",
         kindLabel: "Разрешение",
-        title: "Запрос разрешения со скрытыми полями",
+        title:
+          resolveSecretDialogRedactionLabel(dialog) ??
+          "Запрос разрешения со скрытыми полями",
         secretRedacted: true,
       },
     };

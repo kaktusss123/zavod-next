@@ -12,8 +12,9 @@ import (
 var errHistoryResync = errors.New("session history resync required")
 
 var (
-	_ domain.ShellSubscription   = (*shellSubscription)(nil)
-	_ domain.SessionSubscription = (*sessionSubscription)(nil)
+	_ domain.ShellSubscription    = (*shellSubscription)(nil)
+	_ domain.SessionSubscription  = (*sessionSubscription)(nil)
+	_ domain.SessionDeliveryGuard = (*sessionSubscription)(nil)
 )
 
 // EventBroker fans out post-commit StreamEvents and ShellDeltas to independent bounded subscribers.
@@ -80,9 +81,10 @@ type sessionSubscription struct {
 	initial           domain.SessionSyncInit
 	events            chan domain.StreamEvent
 	resync            chan domain.ResyncReason
+	invalidated       chan struct{}
+	invalidatedClosed bool
 	ready             bool
 	closed            bool
-	overflowed        bool
 	invalidatedReason domain.ResyncReason
 	lastSeq           int64
 	pending           []domain.StreamEvent
@@ -101,6 +103,24 @@ func (s *sessionSubscription) Events() <-chan domain.StreamEvent {
 
 func (s *sessionSubscription) Resync() <-chan domain.ResyncReason {
 	return s.resync
+}
+
+func (s *sessionSubscription) Invalidated() <-chan struct{} {
+	return s.invalidated
+}
+
+func (s *sessionSubscription) resyncReason() domain.ResyncReason {
+	s.broker.mu.Lock()
+	defer s.broker.mu.Unlock()
+	return s.invalidatedReason
+}
+
+func (s *sessionSubscription) markInvalidatedLocked() {
+	if s.invalidatedClosed || s.invalidated == nil {
+		return
+	}
+	s.invalidatedClosed = true
+	close(s.invalidated)
 }
 
 func (s *sessionSubscription) Err() error {
@@ -198,16 +218,18 @@ func (b *EventBroker) prepareSessionSub(sessionID string, cancelHistory context.
 
 	b.nextID++
 	sub := &sessionSubscription{
-		id:        b.nextID,
-		sessionID: sessionID,
-		broker:    b,
-		events:    make(chan domain.StreamEvent, b.sessionBuf),
-		resync:    make(chan domain.ResyncReason, 1),
+		id:          b.nextID,
+		sessionID:   sessionID,
+		broker:      b,
+		events:      make(chan domain.StreamEvent, b.sessionBuf),
+		resync:      make(chan domain.ResyncReason, 1),
+		invalidated: make(chan struct{}),
 
 		cancelHistory: cancelHistory,
 	}
 	if b.brokerClosed {
 		sub.closed = true
+		sub.markInvalidatedLocked()
 		close(sub.events)
 		close(sub.resync)
 		return sub
@@ -225,6 +247,7 @@ func (b *EventBroker) activateSessionSub(sub *sessionSubscription, lastSeq int64
 	b.mu.Lock()
 	defer b.mu.Unlock()
 
+	sub.cancelHistory = nil
 	sub.initial = init
 	sub.lastSeq = lastSeq
 	if sub.closed {
@@ -240,15 +263,7 @@ func (b *EventBroker) activateSessionSub(sub *sessionSubscription, lastSeq int64
 			NodeEpoch:    init.NodeEpoch,
 			ResyncReason: reason,
 		}
-		if init.Snapshot != nil || len(init.Events) > 0 {
-			b.closeSessionSubLocked(sub)
-			return
-		}
 		b.triggerResyncLocked(sub, reason)
-		return
-	}
-	if sub.overflowed {
-		b.triggerResyncLocked(sub, domain.ResyncReasonBackpressure)
 		return
 	}
 	pending := sub.pending
@@ -274,13 +289,16 @@ func (b *EventBroker) activateSessionSub(sub *sessionSubscription, lastSeq int64
 
 func (b *EventBroker) newImmediateResyncSub(sessionID string, init domain.SessionSyncInit) *sessionSubscription {
 	sub := &sessionSubscription{
-		sessionID: sessionID,
-		broker:    b,
-		initial:   init,
-		events:    make(chan domain.StreamEvent),
-		resync:    make(chan domain.ResyncReason, 1),
-		closed:    true,
+		sessionID:         sessionID,
+		broker:            b,
+		initial:           init,
+		events:            make(chan domain.StreamEvent),
+		resync:            make(chan domain.ResyncReason, 1),
+		invalidated:       make(chan struct{}),
+		invalidatedClosed: true,
+		closed:            true,
 	}
+	close(sub.invalidated)
 	close(sub.events)
 	close(sub.resync)
 	return sub
@@ -305,6 +323,8 @@ func (b *EventBroker) closeSessionSubLocked(sub *sessionSubscription) {
 	}
 	sub.closed = true
 	sub.pending = nil
+	sub.cancelHistory = nil
+	sub.markInvalidatedLocked()
 	if subs := b.sessionSubs[sub.sessionID]; subs != nil {
 		delete(subs, sub.id)
 		if len(subs) == 0 {
@@ -326,6 +346,29 @@ func (b *EventBroker) triggerResyncLocked(sub *sessionSubscription, reason domai
 	b.closeSessionSubLocked(sub)
 }
 
+func (b *EventBroker) invalidateReadySubLocked(sub *sessionSubscription, reason domain.ResyncReason) {
+	if sub.closed {
+		return
+	}
+	select {
+	case sub.resync <- reason:
+	default:
+	}
+	sub.markInvalidatedLocked()
+	drainSessionEvents(sub.events)
+	b.closeSessionSubLocked(sub)
+}
+
+func drainSessionEvents(ch chan domain.StreamEvent) {
+	for {
+		select {
+		case <-ch:
+		default:
+			return
+		}
+	}
+}
+
 // InvalidateSession forces all active and activating subscribers for sessionID
 // to resync with the given reason without affecting other sessions or NodeEpoch.
 func (b *EventBroker) InvalidateSession(sessionID string, reason domain.ResyncReason) {
@@ -342,12 +385,13 @@ func (b *EventBroker) InvalidateSession(sessionID string, reason domain.ResyncRe
 		if !sub.ready {
 			sub.invalidatedReason = reason
 			sub.pending = nil
+			sub.markInvalidatedLocked()
 			if sub.cancelHistory != nil {
 				sub.cancelHistory(errHistoryResync)
 			}
 			continue
 		}
-		b.triggerResyncLocked(sub, reason)
+		b.invalidateReadySubLocked(sub, reason)
 	}
 }
 
@@ -412,8 +456,16 @@ func (b *EventBroker) PublishSessionEvent(ev domain.StreamEvent) {
 			continue
 		}
 		if !sub.ready {
+			if sub.invalidatedReason != "" {
+				continue
+			}
 			if len(sub.pending) >= b.sessionBuf {
-				sub.overflowed = true
+				sub.invalidatedReason = domain.ResyncReasonBackpressure
+				sub.pending = nil
+				sub.markInvalidatedLocked()
+				if sub.cancelHistory != nil {
+					sub.cancelHistory(errHistoryResync)
+				}
 			} else {
 				sub.pending = append(sub.pending, ev)
 			}

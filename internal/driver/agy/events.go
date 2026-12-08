@@ -123,12 +123,12 @@ func (s *Session) handleNotification(method string, raw json.RawMessage) {
 			s.mu.Lock()
 			turn.thinking = true
 			s.mu.Unlock()
-			s.emit(ctx, "root", turnID, domain.StreamEventKindThinking, domain.ThinkingEventPayload{
+			_ = s.emit(ctx, "root", turnID, domain.StreamEventKindThinking, domain.ThinkingEventPayload{
 				Kind: domain.StreamEventKindThinking, Text: text, Delta: true,
 			})
 		} else {
 			s.endThinking(ctx, turn)
-			s.emit(ctx, "root", turnID, domain.StreamEventKindMessage, domain.MessageEventPayload{
+			_ = s.emit(ctx, "root", turnID, domain.StreamEventKindMessage, domain.MessageEventPayload{
 				Kind: domain.StreamEventKindMessage, Role: "assistant", Text: text, Delta: true,
 			})
 		}
@@ -145,7 +145,7 @@ func (s *Session) handleNotification(method string, raw json.RawMessage) {
 			secretDialogs := s.markToolCallSecretLocked(turn, update.ID)
 			s.mu.Unlock()
 			s.endThinking(ctx, turn)
-			s.emitSecretToolCall(ctx, "root", turnID, update.ID, mapToolCallStatus(update.Status, tool.payload.Status))
+			s.emitSecretToolCall(ctx, "root", turnID, update.ID, tool.payload.ChildStreamID, mapToolCallStatus(update.Status, tool.payload.Status))
 			for _, dlg := range secretDialogs {
 				go s.cancelNativeDialog(dlg)
 			}
@@ -153,17 +153,21 @@ func (s *Session) handleNotification(method string, raw json.RawMessage) {
 		}
 		s.endThinking(ctx, turn)
 		tool.apply(update.toolUpdate, update.Content)
+		var startChild func(linked bool)
 		if tool.payload.Category == domain.ToolCallCategorySubagent && tool.payload.ChildStreamID == "" {
 			id := conversationID(update.RawOutput)
 			if id == "" {
 				id = conversationID(update.Content)
 			}
 			if id != "" {
-				tool.payload.ChildStreamID = s.observeChild(id, update.ID, tool.payload.Summary)
+				tool.payload.ChildStreamID, startChild = s.prepareChild(id, update.ID, tool.payload.Summary)
 			}
 		}
 		turn.tools[update.ID] = tool
-		s.emit(ctx, "root", turnID, domain.StreamEventKindToolCall, tool.payload)
+		emitErr := s.emit(ctx, "root", turnID, domain.StreamEventKindToolCall, tool.payload)
+		if startChild != nil {
+			startChild(emitErr == nil)
+		}
 	case "plan", "usage_update":
 		// ACP plan entries have no canonical event shape. Preserve any
 		// per-turn usage fields supplied alongside plan or usage metadata.
@@ -180,7 +184,7 @@ func (s *Session) endThinking(ctx context.Context, turn *activeTurn) {
 	turn.thinking = false
 	s.mu.Unlock()
 	if thinking {
-		s.emit(ctx, "root", turn.id, domain.StreamEventKindThinking, domain.ThinkingEventPayload{
+		_ = s.emit(ctx, "root", turn.id, domain.StreamEventKindThinking, domain.ThinkingEventPayload{
 			Kind: domain.StreamEventKindThinking, Delta: true, Finished: true,
 		})
 	}
@@ -370,16 +374,21 @@ func mapToolCallStatus(rawStatus string, prev domain.ToolCallStatus) domain.Tool
 	}
 }
 
-func (s *Session) emitSecretToolCall(ctx context.Context, streamID, turnID, toolCallID string, status domain.ToolCallStatus) {
+func (s *Session) emitSecretToolCall(ctx context.Context, streamID, turnID, toolCallID, childStreamID string, status domain.ToolCallStatus) {
 	if s.sink == nil {
 		return
 	}
+	category := domain.ToolCallCategoryOther
+	if childStreamID != "" {
+		category = domain.ToolCallCategorySubagent
+	}
 	raw, err := json.Marshal(domain.ToolCallEventPayload{
-		Kind:       domain.StreamEventKindToolCall,
-		ToolCallID: toolCallID,
-		Name:       "tool",
-		Category:   domain.ToolCallCategoryOther,
-		Status:     status,
+		Kind:          domain.StreamEventKindToolCall,
+		ToolCallID:    toolCallID,
+		Name:          "tool",
+		Category:      category,
+		Status:        status,
+		ChildStreamID: childStreamID,
 	})
 	if err != nil {
 		return
@@ -393,13 +402,13 @@ func (s *Session) emitSecretToolCall(ctx context.Context, streamID, turnID, tool
 	})
 }
 
-func (s *Session) emit(ctx context.Context, streamID, turnID string, kind domain.StreamEventKind, payload any) {
+func (s *Session) emit(ctx context.Context, streamID, turnID string, kind domain.StreamEventKind, payload any) error {
 	if s.sink == nil {
-		return
+		return nil
 	}
 	raw, err := json.Marshal(payload)
 	if err != nil {
-		return
+		return err
 	}
-	_ = s.sink.OnEvent(ctx, domain.NewStreamEvent{StreamID: streamID, TurnID: turnID, Kind: kind, PayloadJSON: raw})
+	return s.sink.OnEvent(ctx, domain.NewStreamEvent{StreamID: streamID, TurnID: turnID, Kind: kind, PayloadJSON: raw})
 }

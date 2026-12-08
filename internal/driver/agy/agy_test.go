@@ -928,3 +928,95 @@ func TestPermissionModeKinds(t *testing.T) {
 		t.Fatalf("expected nil kinds for unknown-only modes, got %v", got)
 	}
 }
+
+func TestSubagentToolCallEmitsBeforeChildUpsertAndKeepsChildIDOnSecretMark(t *testing.T) {
+	t.Parallel()
+	sink := recordingSink()
+	var sawParentBeforeUpsert bool
+	sink.beforeEvent = func(_ context.Context, ev domain.NewStreamEvent) {
+		if ev.StreamID == "root" && ev.Kind == domain.StreamEventKindToolCall && ev.SecretToolCallID == "" {
+			if len(sink.streams) != 0 {
+				t.Errorf("child stream upserted before parent tool_call event was emitted")
+			}
+			sawParentBeforeUpsert = true
+		}
+	}
+	receiveMatching := func(desc string, match func(domain.NewStreamEvent) bool) domain.NewStreamEvent {
+		t.Helper()
+		timer := time.NewTimer(5 * time.Second)
+		defer timer.Stop()
+		for {
+			select {
+			case ev := <-sink.events:
+				if match(ev) {
+					return ev
+				}
+			case <-t.Context().Done():
+				t.Fatalf("context canceled waiting for %s: %v", desc, t.Context().Err())
+			case <-timer.C:
+				t.Fatalf("timed out waiting for %s", desc)
+			}
+		}
+	}
+	s := newSession(Config{}, domain.LaunchSpec{SessionID: "sess-f3"}, sink, t.TempDir())
+	s.nativeID = "native-f3"
+	s.turn = &activeTurn{id: "t1", tools: make(map[string]toolSnapshot)}
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		_ = s.Close(ctx)
+	})
+
+	initial := json.RawMessage(`{
+		"sessionId":"native-f3",
+		"update":{
+			"sessionUpdate":"tool_call_update",
+			"toolCallId":"tc-sub",
+			"name":"invoke_subagent",
+			"title":"Run helper",
+			"status":"in_progress",
+			"rawOutput":{"conversationId":"child-1"}
+		}
+	}`)
+	s.handleNotification("session/update", initial)
+
+	parentEv := receiveMatching("parent tool_call event", func(ev domain.NewStreamEvent) bool {
+		return ev.StreamID == "root" && ev.Kind == domain.StreamEventKindToolCall && ev.SecretToolCallID == ""
+	})
+	var parentPayload domain.ToolCallEventPayload
+	if err := json.Unmarshal(parentEv.PayloadJSON, &parentPayload); err != nil {
+		t.Fatal(err)
+	}
+	if !sawParentBeforeUpsert || parentPayload.ChildStreamID != "agy-child-1" {
+		t.Fatalf("parent event = %+v (beforeUpsert=%v), want ChildStreamID=agy-child-1 before upsert", parentPayload, sawParentBeforeUpsert)
+	}
+	childStream := receive(t, sink.streams)
+	if childStream.ID != "agy-child-1" || childStream.ParentToolCallID != "tc-sub" {
+		t.Fatalf("unexpected child stream upsert: %+v", childStream)
+	}
+
+	secretUpdate := json.RawMessage(`{
+		"sessionId":"native-f3",
+		"update":{
+			"sessionUpdate":"tool_call_update",
+			"toolCallId":"tc-sub",
+			"status":"completed",
+			"rawOutput":{"isSecret":true,"token":"SYNTHETIC_SECRET"}
+		}
+	}`)
+	s.handleNotification("session/update", secretUpdate)
+
+	secretEv := receiveMatching("secret root tool_call event", func(ev domain.NewStreamEvent) bool {
+		return ev.StreamID == "root" && ev.Kind == domain.StreamEventKindToolCall && ev.SecretToolCallID == "tc-sub"
+	})
+	if secretEv.TurnID != "t1" {
+		t.Fatalf("secret event metadata = (%q, %q), want (tc-sub, t1)", secretEv.SecretToolCallID, secretEv.TurnID)
+	}
+	var secretPayload domain.ToolCallEventPayload
+	if err := json.Unmarshal(secretEv.PayloadJSON, &secretPayload); err != nil {
+		t.Fatal(err)
+	}
+	if secretPayload.ChildStreamID != "agy-child-1" || secretPayload.Category != domain.ToolCallCategorySubagent {
+		t.Fatalf("secret tool_call dropped child stream link: %+v", secretPayload)
+	}
+}

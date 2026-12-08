@@ -17,25 +17,26 @@ func validateDialogAnswer(dlg domain.Dialog, rawAnswer json.RawMessage) error {
 	if domain.HasSecretMarkerJSON(dlg.PayloadJSON) || domain.HasSecretMarkerJSON(dlg.SchemaJSON) {
 		return fmt.Errorf("secret-marked dialog cannot be answered in plaintext store: %w", domain.ErrForbidden)
 	}
-	schema := decodeOptionalJSONObject(dlg.SchemaJSON)
-	payload := decodeOptionalJSONObject(dlg.PayloadJSON)
-	requiredFields := stringSliceField(schema, "required")
-	kind := strings.ToLower(strings.TrimSpace(dlg.Kind))
-	isUserInput := kind == "user_input" || slices.Contains(requiredFields, "answers")
-
 	trimmed := bytes.TrimSpace(rawAnswer)
 	if len(trimmed) == 0 {
 		return fmt.Errorf("dialog answer must be a JSON object: %w", domain.ErrBadRequest)
 	}
 
-	// Older Codex sessions stored these requests as confirm dialogs.
-	isMCPElicitation := kind == domain.DialogKindMCPElicitation || (kind == "confirm" && payload["serverName"] != nil && payload["mode"] != nil)
-
-	if !isMCPElicitation && !isUserInput && kind != "permissions" && isApprovalKind(kind) {
-		if _, isPermissionSchema := schema["x-zavod-permission"]; isPermissionSchema {
-			return validatePermissionSchemaAnswer(dlg.SchemaJSON, dlg.PayloadJSON, trimmed, requiredFields)
+	kind := strings.ToLower(strings.TrimSpace(dlg.Kind))
+	isExplicitMCP := kind == domain.DialogKindMCPElicitation
+	if !isExplicitMCP && kind != "user_input" && kind != "permissions" && isApprovalKind(kind) {
+		if schemaNum, present, err := decodeJSONObjectWithNumbers(dlg.SchemaJSON); err == nil && present && hasPermissionSchemaExtension(schemaNum) {
+			return validatePermissionSchemaAnswer(schemaNum, dlg.PayloadJSON, trimmed)
 		}
 	}
+
+	payload := decodeOptionalJSONObject(dlg.PayloadJSON)
+	// Older Codex sessions stored these requests as confirm dialogs.
+	isMCPElicitation := isExplicitMCP || (kind == "confirm" && payload["serverName"] != nil && payload["mode"] != nil)
+
+	schema := decodeOptionalJSONObject(dlg.SchemaJSON)
+	requiredFields := stringSliceField(schema, "required")
+	isUserInput := kind == "user_input" || slices.Contains(requiredFields, "answers")
 
 	var answer map[string]any
 	if err := json.Unmarshal(trimmed, &answer); err != nil || answer == nil {
@@ -143,16 +144,59 @@ func validateApprovalAnswer(answer, schema, payload map[string]any) error {
 	}
 }
 
-func validatePermissionSchemaAnswer(rawSchema, rawPayload, rawAnswer json.RawMessage, requiredFields []string) error {
+func hasPermissionSchemaExtension(schema map[string]any) bool {
+	if schema == nil {
+		return false
+	}
+	if _, ok := schema["x-zavod-permission"]; ok {
+		return true
+	}
+	props, _ := schema["properties"].(map[string]any)
+	decision, _ := props["decision"].(map[string]any)
+	anyOf, _ := decision["anyOf"].([]any)
+	for _, item := range anyOf {
+		if branch, ok := item.(map[string]any); ok {
+			if _, hasOpt := branch["x-zavod-option"]; hasOpt {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// permissionSchemaDecisionConsts enforces the closed structural key grammar
+// emitted by domain.BuildPermissionDialog; descriptive x-* metadata are only
+// checked to be JSON objects (display field typing is validated in the browser).
+func permissionSchemaDecisionConsts(schema map[string]any) ([]any, error) {
+	typ, _ := schema["type"].(string)
+	req, _ := schema["required"].([]any)
+	props, _ := schema["properties"].(map[string]any)
+	meta, _ := schema["x-zavod-permission"].(map[string]any)
+	if len(schema) != 4 || typ != "object" || len(req) != 1 || req[0] != "decision" || len(props) != 1 || meta == nil {
+		return nil, fmt.Errorf("permission dialog schema is invalid: %w", domain.ErrBadRequest)
+	}
+	decision, _ := props["decision"].(map[string]any)
+	rawAnyOf, _ := decision["anyOf"].([]any)
+	if len(decision) != 1 || len(rawAnyOf) == 0 {
+		return nil, fmt.Errorf("permission dialog schema decision is invalid: %w", domain.ErrBadRequest)
+	}
+	consts := make([]any, 0, len(rawAnyOf))
+	for _, item := range rawAnyOf {
+		branch, _ := item.(map[string]any)
+		optMeta, _ := branch["x-zavod-option"].(map[string]any)
+		constVal := branch["const"]
+		if len(branch) != 2 || constVal == nil || optMeta == nil {
+			return nil, fmt.Errorf("permission dialog schema anyOf branch is invalid: %w", domain.ErrBadRequest)
+		}
+		consts = append(consts, constVal)
+	}
+	return consts, nil
+}
+
+func validatePermissionSchemaAnswer(schema map[string]any, rawPayload, rawAnswer json.RawMessage) error {
 	answer, present, err := decodeJSONObjectWithNumbers(rawAnswer)
 	if err != nil || !present {
 		return fmt.Errorf("dialog answer must be a JSON object: %w", domain.ErrBadRequest)
-	}
-	for _, field := range requiredFields {
-		val, exists := answer[field]
-		if !exists || val == nil {
-			return fmt.Errorf("dialog answer missing required field %q: %w", field, domain.ErrBadRequest)
-		}
 	}
 	if len(answer) != 1 {
 		return fmt.Errorf("permission dialog answer must contain only decision field: %w", domain.ErrBadRequest)
@@ -163,15 +207,6 @@ func validatePermissionSchemaAnswer(rawSchema, rawPayload, rawAnswer json.RawMes
 	}
 	if s, ok := decisionVal.(string); ok && strings.TrimSpace(s) == "" {
 		return fmt.Errorf("permission dialog answer.decision must not be empty: %w", domain.ErrBadRequest)
-	}
-
-	schema, _, err := decodeJSONObjectWithNumbers(rawSchema)
-	if err != nil {
-		return fmt.Errorf("permission dialog schema is invalid: %w", domain.ErrBadRequest)
-	}
-	meta, ok := schema["x-zavod-permission"].(map[string]any)
-	if !ok || meta == nil {
-		return fmt.Errorf("permission dialog schema x-zavod-permission must be an object: %w", domain.ErrBadRequest)
 	}
 
 	consts, err := permissionSchemaDecisionConsts(schema)
@@ -202,44 +237,6 @@ func validatePermissionSchemaAnswer(rawSchema, rawPayload, rawAnswer json.RawMes
 	}
 
 	return nil
-}
-
-func permissionSchemaDecisionConsts(schema map[string]any) ([]any, error) {
-	props, ok := schema["properties"].(map[string]any)
-	if !ok || props == nil {
-		return nil, fmt.Errorf("permission dialog schema missing properties: %w", domain.ErrBadRequest)
-	}
-	decisionProp, ok := props["decision"].(map[string]any)
-	if !ok || decisionProp == nil {
-		return nil, fmt.Errorf("permission dialog schema missing decision property: %w", domain.ErrBadRequest)
-	}
-	for _, conflicting := range []string{"const", "enum", "oneOf"} {
-		if _, has := decisionProp[conflicting]; has {
-			return nil, fmt.Errorf("permission dialog schema decision has conflicting keyword %q: %w", conflicting, domain.ErrBadRequest)
-		}
-	}
-	rawAnyOf, ok := decisionProp["anyOf"].([]any)
-	if !ok || len(rawAnyOf) == 0 {
-		return nil, fmt.Errorf("permission dialog schema decision requires non-empty anyOf: %w", domain.ErrBadRequest)
-	}
-	consts := make([]any, 0, len(rawAnyOf))
-	for _, item := range rawAnyOf {
-		branch, ok := item.(map[string]any)
-		if !ok || branch == nil {
-			return nil, fmt.Errorf("permission dialog schema anyOf branch must be an object: %w", domain.ErrBadRequest)
-		}
-		for _, conflicting := range []string{"enum", "oneOf", "anyOf"} {
-			if _, has := branch[conflicting]; has {
-				return nil, fmt.Errorf("permission dialog schema anyOf branch has conflicting keyword %q: %w", conflicting, domain.ErrBadRequest)
-			}
-		}
-		constVal, hasConst := branch["const"]
-		if !hasConst || constVal == nil {
-			return nil, fmt.Errorf("permission dialog schema anyOf branch missing const: %w", domain.ErrBadRequest)
-		}
-		consts = append(consts, constVal)
-	}
-	return consts, nil
 }
 
 func matchesApprovalDecision(decisionVal any, allowed []any) bool {

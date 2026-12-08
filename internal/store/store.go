@@ -280,6 +280,19 @@ func (s *Store) appendEventTx(
 	payload any,
 	createdAt time.Time,
 ) (domain.StreamEvent, error) {
+	return s.appendEventWithSecretMetaTx(ctx, q, sessionID, streamID, turnID, kind, payload, createdAt, "", -1)
+}
+
+func (s *Store) appendEventWithSecretMetaTx(
+	ctx context.Context,
+	q *db.Queries,
+	sessionID, streamID, turnID string,
+	kind domain.StreamEventKind,
+	payload any,
+	createdAt time.Time,
+	secretToolCallID string,
+	secretUncertainAfterSeq int64,
+) (domain.StreamEvent, error) {
 	seq, err := q.IncrementLastSeq(ctx)
 	if err != nil {
 		return domain.StreamEvent{}, fmt.Errorf("increment last seq: %w", err)
@@ -292,16 +305,32 @@ func (s *Store) appendEventTx(
 	if createdAt.IsZero() {
 		createdAt = s.now()
 	}
-	if err := q.InsertStreamEvent(ctx, db.InsertStreamEventParams{
-		Seq:         seq,
-		SessionID:   sessionID,
-		StreamID:    resolvedStream,
-		TurnID:      turnID,
-		Kind:        string(kind),
-		PayloadJson: string(raw),
-		CreatedAt:   formatTime(createdAt),
-	}); err != nil {
-		return domain.StreamEvent{}, mapSQLiteErr(err, "insert stream event")
+	if secretToolCallID == "" && secretUncertainAfterSeq < 0 {
+		if err := q.InsertStreamEvent(ctx, db.InsertStreamEventParams{
+			Seq:         seq,
+			SessionID:   sessionID,
+			StreamID:    resolvedStream,
+			TurnID:      turnID,
+			Kind:        string(kind),
+			PayloadJson: string(raw),
+			CreatedAt:   formatTime(createdAt),
+		}); err != nil {
+			return domain.StreamEvent{}, mapSQLiteErr(err, "insert stream event")
+		}
+	} else {
+		if err := q.InsertSecretStreamEvent(ctx, db.InsertSecretStreamEventParams{
+			Seq:                     seq,
+			SessionID:               sessionID,
+			StreamID:                resolvedStream,
+			TurnID:                  turnID,
+			Kind:                    string(kind),
+			PayloadJson:             string(raw),
+			CreatedAt:               formatTime(createdAt),
+			SecretToolCallID:        secretToolCallID,
+			SecretUncertainAfterSeq: secretUncertainAfterSeq,
+		}); err != nil {
+			return domain.StreamEvent{}, mapSQLiteErr(err, "insert secret stream event")
+		}
 	}
 
 	ev := domain.StreamEvent{

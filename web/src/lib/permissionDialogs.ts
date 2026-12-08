@@ -17,7 +17,7 @@ import {
   extractDeniedRejection,
   extractPayloadUnavailableOptions,
   hasPermissionSchemaExtension,
-  isLegacyAgyAcpConfirm,
+  isLegacyAcpConfirm,
   isPermissionSecretBlocked,
   isRecord,
   isUnverifiedPersistentNativeOption,
@@ -530,7 +530,7 @@ function inspectLegacyOrRaw(
       ? (rawAvailable as unknown[])
       : extractLegacySchemaDecisions(schemaObj);
     const emptyDecisionList = hasAvailable && rawList.length === 0;
-    const legacyAcpConfirm = isLegacyAgyAcpConfirm(schemaObj, payload);
+    const legacyAcpConfirm = isLegacyAcpConfirm(schemaObj, payload);
     const allowEditableRejection = schemaAllowsEditableDeniedRejection(schemaObj);
 
     const seen = new Set<string>();

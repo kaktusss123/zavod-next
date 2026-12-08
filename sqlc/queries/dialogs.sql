@@ -26,6 +26,13 @@ FROM dialogs
 WHERE session_id = ?
 ORDER BY created_at ASC, request_id ASC;
 
+-- name: ListDialogsBySessionAndStream :many
+SELECT request_id, session_id, stream_id, kind, schema_json, payload_json,
+       state, answer_json, created_at, resolved_at
+FROM dialogs
+WHERE session_id = ? AND stream_id = ?
+ORDER BY created_at ASC, request_id ASC;
+
 -- name: MarkDialogAnswering :execrows
 UPDATE dialogs
 SET state = 'answering', answer_json = ?

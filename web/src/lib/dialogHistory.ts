@@ -5,7 +5,11 @@ import {
   type DialogState,
   type QuestionAnswerLine,
 } from "./dialogAnswers.js";
-import { extractDialogPrompt, isUserInputSecretBlocked } from "./dialogs.js";
+import {
+  extractDialogPrompt,
+  isUserInputSecretBlocked,
+  resolveSecretDialogRedactionLabel,
+} from "./dialogs.js";
 
 export interface XRayDialogEntry {
   readonly requestId: string;
@@ -47,6 +51,9 @@ export function buildDialogHistoryEntry(
   },
 ): XRayDialogEntry {
   const secretRedacted = isUserInputSecretBlocked(dialog);
+  const redactionLabel = secretRedacted
+    ? resolveSecretDialogRedactionLabel(dialog)
+    : null;
   return {
     requestId: dialog.requestId,
     streamId: dialog.streamId,
@@ -54,10 +61,12 @@ export function buildDialogHistoryEntry(
     updatedSeq: seq,
     createdAt: dialog.createdAt,
     ...(dialog.resolvedAt ? { resolvedAt: dialog.resolvedAt } : {}),
-    prompt: extractDialogPrompt(dialog),
+    prompt: secretRedacted
+      ? (redactionLabel ?? `Dialog request (${dialog.kind})`)
+      : extractDialogPrompt(dialog),
     state: dialog.state,
     secretRedacted,
-    lines: extractUserInputAnswerLines(dialog),
+    lines: redactionLabel !== null ? [] : extractUserInputAnswerLines(dialog),
     ...(meta?.commandId ? { commandId: meta.commandId } : {}),
     ...(meta?.deliveryAttemptId
       ? { deliveryAttemptId: meta.deliveryAttemptId }

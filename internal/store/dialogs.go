@@ -139,13 +139,13 @@ func (s *Store) BeginDialogAnswer(
 		if err != nil {
 			return err
 		}
-		existingSecret, err := s.isDialogSecretTx(ctx, q, existingRaw.SessionID, existingRaw)
+		existingRedaction, err := s.isDialogSecretTx(ctx, q, existingRaw.SessionID, existingRaw)
 		if err != nil {
 			return err
 		}
 		existingDlg := existingRaw
-		if existingSecret {
-			existingDlg = redactDialog(existingDlg)
+		if existingRedaction.isRedacted() {
+			existingDlg = redactDialogWithReason(existingDlg, existingRedaction)
 		}
 		if existingDlg.State != domain.DialogStatePending {
 			return fmt.Errorf("dialog %q is not pending: %w", req.RequestID, domain.ErrConflict)
@@ -179,7 +179,7 @@ func (s *Store) BeginDialogAnswer(
 		if err != nil {
 			return err
 		}
-		if existingSecret || domain.HasSecretMarkerJSON(dlg.AnswerJSON) {
+		if existingRedaction.isRedacted() || domain.HasSecretMarkerJSON(dlg.AnswerJSON) {
 			dlg = redactDialog(dlg)
 		}
 
@@ -506,21 +506,28 @@ func parseDialogRow(r db.Dialog) (domain.Dialog, error) {
 	}, nil
 }
 
-func dialogFromRow(r db.Dialog, secrets secretToolCallSet) (domain.Dialog, error) {
+func dialogFromRow(r db.Dialog, secrets secretProjectionState) (domain.Dialog, error) {
 	d, err := parseDialogRow(r)
 	if err != nil {
 		return domain.Dialog{}, err
 	}
-	if hasDirectDialogSecretMarker(d.PayloadJSON, d.SchemaJSON, d.AnswerJSON) ||
-		isDialogKeyInSet(d.StreamID, d.SchemaJSON, secrets) {
-		return redactDialog(d), nil
+	if redaction := secrets.dialogRedaction(0, d.StreamID, d.RequestID, d.PayloadJSON, d.SchemaJSON, d.AnswerJSON); redaction.isRedacted() {
+		return redactDialogWithReason(d, redaction), nil
 	}
 	return d, nil
 }
 
 func redactDialog(d domain.Dialog) domain.Dialog {
+	return redactDialogWithReason(d, secretRedactionExplicit)
+}
+
+func redactDialogWithReason(d domain.Dialog, redaction secretRedaction) domain.Dialog {
 	d.SchemaJSON = json.RawMessage(`{}`)
-	d.PayloadJSON = json.RawMessage(`{"isSecret":true}`)
+	if redaction.isUncertain() {
+		d.PayloadJSON = json.RawMessage(uncertainSecretDialogPayload)
+	} else {
+		d.PayloadJSON = json.RawMessage(`{"isSecret":true}`)
+	}
 	d.AnswerJSON = nil
 	return d
 }

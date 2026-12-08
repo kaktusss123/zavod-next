@@ -16,6 +16,27 @@ import (
 	"github.com/kaktusss123/zavod-next/internal/transport/history"
 )
 
+var errDeliveryInvalidated = errors.New("session delivery invalidated")
+
+func isClosed(ch <-chan struct{}) bool {
+	if ch == nil {
+		return false
+	}
+	select {
+	case <-ch:
+		return true
+	default:
+		return false
+	}
+}
+
+func sessionInvalidated(sub domain.SessionSubscription) <-chan struct{} {
+	if guard, ok := sub.(domain.SessionDeliveryGuard); ok {
+		return guard.Invalidated()
+	}
+	return nil
+}
+
 type clientSubEntry struct {
 	cancel     context.CancelFunc
 	historyAck history.Ack
@@ -26,7 +47,7 @@ type clientSubEntry struct {
 type localResponder struct {
 	ctx          context.Context
 	engine       domain.EngineService
-	writeFrameFn func(ctx context.Context, messageType websocket.MessageType, raw []byte) error
+	writeFrameFn func(ctx context.Context, gate <-chan struct{}, messageType websocket.MessageType, raw []byte) error
 	closeNowFn   func()
 	writeTimeout time.Duration
 	binaryFrames bool
@@ -41,7 +62,7 @@ type localResponder struct {
 func newLocalResponder(
 	ctx context.Context,
 	engine domain.EngineService,
-	writeFrameFn func(ctx context.Context, messageType websocket.MessageType, raw []byte) error,
+	writeFrameFn func(ctx context.Context, gate <-chan struct{}, messageType websocket.MessageType, raw []byte) error,
 	closeNowFn func(),
 	writeTimeout time.Duration,
 	binaryFrames bool,
@@ -106,24 +127,34 @@ func (s *localResponder) handleBinaryRPC(ctx context.Context, env Envelope, uplo
 }
 
 func (s *localResponder) writeEnvelope(ctx context.Context, env Envelope) error {
+	return s.writeEnvelopeGated(ctx, nil, env)
+}
+
+func (s *localResponder) writeEnvelopeGated(ctx context.Context, gate <-chan struct{}, env Envelope) error {
 	if ctx.Err() != nil {
 		return ctx.Err()
+	}
+	if isClosed(gate) {
+		return errDeliveryInvalidated
 	}
 	raw, err := json.Marshal(env)
 	if err != nil {
 		return err
 	}
-	return s.writeFrame(ctx, websocket.MessageText, raw)
+	return s.writeFrame(ctx, gate, websocket.MessageText, raw)
 }
 
-func (s *localResponder) writeFrame(ctx context.Context, messageType websocket.MessageType, raw []byte) error {
+func (s *localResponder) writeFrame(ctx context.Context, gate <-chan struct{}, messageType websocket.MessageType, raw []byte) error {
 	if len(raw) > defaultTunnelReadLimit {
 		return domain.ErrPayloadTooLarge
 	}
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
-	return s.writeFrameFn(ctx, messageType, raw)
+	if isClosed(gate) {
+		return errDeliveryInvalidated
+	}
+	return s.writeFrameFn(ctx, gate, messageType, raw)
 }
 
 func (s *localResponder) handleRPC(ctx context.Context, req Envelope, uploadData []byte) {
@@ -572,6 +603,7 @@ func (s *localResponder) runSessionSub(subCtx context.Context, entry *clientSubE
 		return
 	}
 
+	invalidated := sessionInvalidated(sub)
 	init := sub.Initial()
 	nodeID, nodeEpoch := init.NodeID, init.NodeEpoch
 	if init.Snapshot != nil {
@@ -587,7 +619,12 @@ func (s *localResponder) runSessionSub(subCtx context.Context, entry *clientSubE
 		return
 	}
 	if !req.HistoryPages || !s.historyPages {
-		if err = s.writeSessionInitial(subCtx, env.ID, init); err != nil {
+		if writeErr := s.writeSessionInitial(subCtx, invalidated, env.ID, init); writeErr != nil {
+			if errors.Is(writeErr, errDeliveryInvalidated) {
+				s.sendPendingSessionResync(subCtx, sub, env.ID, nodeID, nodeEpoch)
+				return
+			}
+			err = writeErr
 			return
 		}
 	}
@@ -625,12 +662,16 @@ func (s *localResponder) runSessionSub(subCtx context.Context, entry *clientSubE
 			if err != nil {
 				continue
 			}
-			if err := s.writeEnvelope(subCtx, Envelope{
+			if writeErr := s.writeEnvelopeGated(subCtx, invalidated, Envelope{
 				Type:    FrameSessionEvents,
 				ID:      env.ID,
 				Payload: raw,
-			}); err != nil {
-				if errors.Is(err, domain.ErrPayloadTooLarge) {
+			}); writeErr != nil {
+				if errors.Is(writeErr, errDeliveryInvalidated) {
+					s.sendPendingSessionResync(subCtx, sub, env.ID, nodeID, nodeEpoch)
+					return
+				}
+				if errors.Is(writeErr, domain.ErrPayloadTooLarge) {
 					s.sendSessionResync(subCtx, env.ID, nodeID, nodeEpoch, domain.ResyncReasonBackpressure)
 				}
 				return
@@ -639,7 +680,21 @@ func (s *localResponder) runSessionSub(subCtx context.Context, entry *clientSubE
 	}
 }
 
-func (s *localResponder) writeSessionInitial(ctx context.Context, id string, init domain.SessionSyncInit) error {
+func (s *localResponder) sendPendingSessionResync(ctx context.Context, sub domain.SessionSubscription, subID, nodeID, nodeEpoch string) {
+	if reason := sub.Initial().ResyncReason; reason != "" {
+		s.sendSessionResync(ctx, subID, nodeID, nodeEpoch, reason)
+		return
+	}
+	select {
+	case reason, ok := <-sub.Resync():
+		if ok && reason != "" {
+			s.sendSessionResync(ctx, subID, nodeID, nodeEpoch, reason)
+		}
+	case <-ctx.Done():
+	}
+}
+
+func (s *localResponder) writeSessionInitial(ctx context.Context, gate <-chan struct{}, id string, init domain.SessionSyncInit) error {
 	kind := FrameSessionSnapshot
 	var payload any = init.Snapshot
 	if init.Snapshot == nil {
@@ -658,15 +713,15 @@ func (s *localResponder) writeSessionInitial(ctx context.Context, id string, ini
 		return sessionInitTooLarge()
 	}
 	if !s.binaryFrames || len(raw) <= sessionChunkBytes {
-		return s.writeEnvelope(ctx, Envelope{Type: kind, ID: id, Payload: raw})
+		return s.writeEnvelopeGated(ctx, gate, Envelope{Type: kind, ID: id, Payload: raw})
 	}
 
 	// Each part takes the socket lock independently, so other subscriptions
 	// and RPC responses can proceed before a large history finishes.
-	return s.writeSessionParts(ctx, id, kind, raw)
+	return s.writeSessionParts(ctx, gate, id, kind, raw)
 }
 
-func (s *localResponder) writeSessionParts(ctx context.Context, id string, kind FrameType, raw []byte) error {
+func (s *localResponder) writeSessionParts(ctx context.Context, gate <-chan struct{}, id string, kind FrameType, raw []byte) error {
 	header := binaryHeader{Envelope: Envelope{Type: kind, ID: id}, Total: len(raw)}
 	for header.Offset = 0; header.Offset < len(raw); header.Offset += sessionChunkBytes {
 		end := min(header.Offset+sessionChunkBytes, len(raw))
@@ -674,7 +729,7 @@ func (s *localResponder) writeSessionParts(ctx context.Context, id string, kind 
 		if err != nil {
 			return err
 		}
-		if err := s.writeFrame(ctx, websocket.MessageBinary, frame); err != nil {
+		if err := s.writeFrame(ctx, gate, websocket.MessageBinary, frame); err != nil {
 			return err
 		}
 	}
@@ -690,7 +745,7 @@ func (s *localResponder) writeHistoryPage(ctx context.Context, id string, page d
 		return fmt.Errorf("%w: a session history page exceeds %d bytes", domain.ErrPayloadTooLarge, maxSessionInitBytes)
 	}
 	if len(raw) > sessionChunkBytes {
-		return s.writeSessionParts(ctx, id, FrameSessionHistory, raw)
+		return s.writeSessionParts(ctx, nil, id, FrameSessionHistory, raw)
 	}
 	return s.writeEnvelope(ctx, Envelope{Type: FrameSessionHistory, ID: id, Payload: raw})
 }

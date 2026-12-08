@@ -108,6 +108,7 @@ type RuntimeLease struct {
 	Pgid            int64
 	ProcessIdentity string
 	StartedAt       string
+	SafeThroughSeq  int64
 }
 
 type SecretToolCall struct {
@@ -199,11 +200,13 @@ type Stream struct {
 }
 
 type StreamEvent struct {
-	Seq         int64
-	SessionID   string
-	StreamID    string
-	TurnID      string
-	Kind        string
-	PayloadJson string
-	CreatedAt   string
+	Seq                     int64
+	SessionID               string
+	StreamID                string
+	TurnID                  string
+	Kind                    string
+	PayloadJson             string
+	CreatedAt               string
+	SecretToolCallID        string
+	SecretUncertainAfterSeq int64
 }

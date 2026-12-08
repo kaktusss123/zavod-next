@@ -37,7 +37,6 @@
     canWrite: boolean;
     writeDisabledReason: string | null;
     isPhone?: boolean;
-    onDecisionSubmitted?: (target: { nodeId: string; sessionId: string }) => void;
   }
 
   let {
@@ -49,7 +48,6 @@
     canWrite,
     writeDisabledReason,
     isPhone = false,
-    onDecisionSubmitted,
   }: Props = $props();
 
   let dockEl = $state<HTMLElement | null>(null);
@@ -330,7 +328,6 @@
       answer,
       { streamId: dialog.streamId, summaryText, isSecret: false },
     );
-    onDecisionSubmitted?.({ nodeId, sessionId });
   }
 
   function handleOptionClick(

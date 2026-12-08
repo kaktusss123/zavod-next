@@ -45,6 +45,7 @@ func (h *Hub) receiveSessionHistory(ctx context.Context, sub *remoteSessionSub, 
 				return err
 			}
 			if page.Done {
+				sub.clearCancelHistory()
 				return nil
 			}
 			index++

@@ -40,45 +40,55 @@ type sessionInitResult struct {
 	err  error
 }
 
+var errHistoryResync = errors.New("session history resync required")
+
 // remoteSessionSub implements domain.SessionSubscription backed by a peer WebSocket tunnel.
 type remoteSessionSub struct {
-	id        string
-	nodeID    string
-	pc        *peerConn
-	initial   domain.SessionSyncInit
-	initCh    chan sessionInitResult
-	historyCh chan json.RawMessage
-	events    chan domain.StreamEvent
-	resync    chan domain.ResyncReason
+	id          string
+	nodeID      string
+	pc          *peerConn
+	initial     domain.SessionSyncInit
+	initCh      chan sessionInitResult
+	historyCh   chan json.RawMessage
+	events      chan domain.StreamEvent
+	resync      chan domain.ResyncReason
+	invalidated chan struct{}
 
 	cancelHistory context.CancelCauseFunc
 
-	mu           sync.Mutex
-	err          error
-	initDone     bool
-	initPartKind FrameType
-	initParts    []byte
-	closed       bool
-	closeOnce    sync.Once
+	mu                sync.Mutex
+	err               error
+	initDone          bool
+	initPartKind      FrameType
+	initParts         []byte
+	invalidatedClosed bool
+	closed            bool
+	closeOnce         sync.Once
 }
 
-var _ domain.SessionSubscription = (*remoteSessionSub)(nil)
+var (
+	_ domain.SessionSubscription  = (*remoteSessionSub)(nil)
+	_ domain.SessionDeliveryGuard = (*remoteSessionSub)(nil)
+)
 
 func newRemoteSessionSub(id, nodeID string, pc *peerConn, bufSize int) *remoteSessionSub {
 	if bufSize <= 0 {
 		bufSize = 128
 	}
 	return &remoteSessionSub{
-		id:     id,
-		nodeID: nodeID,
-		pc:     pc,
-		initCh: make(chan sessionInitResult, 1),
-		events: make(chan domain.StreamEvent, bufSize),
-		resync: make(chan domain.ResyncReason, 1),
+		id:          id,
+		nodeID:      nodeID,
+		pc:          pc,
+		initCh:      make(chan sessionInitResult, 1),
+		events:      make(chan domain.StreamEvent, bufSize),
+		resync:      make(chan domain.ResyncReason, 1),
+		invalidated: make(chan struct{}),
 	}
 }
 
 func (s *remoteSessionSub) Initial() domain.SessionSyncInit {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	return s.initial
 }
 
@@ -88,6 +98,24 @@ func (s *remoteSessionSub) Events() <-chan domain.StreamEvent {
 
 func (s *remoteSessionSub) Resync() <-chan domain.ResyncReason {
 	return s.resync
+}
+
+func (s *remoteSessionSub) Invalidated() <-chan struct{} {
+	return s.invalidated
+}
+
+func (s *remoteSessionSub) clearCancelHistory() {
+	s.mu.Lock()
+	s.cancelHistory = nil
+	s.mu.Unlock()
+}
+
+func (s *remoteSessionSub) markInvalidatedLocked() {
+	if s.invalidatedClosed || s.invalidated == nil {
+		return
+	}
+	s.invalidatedClosed = true
+	close(s.invalidated)
 }
 
 func (s *remoteSessionSub) Err() error {
@@ -212,31 +240,74 @@ func (s *remoteSessionSub) deliverEvents(events []domain.StreamEvent) {
 			case s.resync <- domain.ResyncReasonBackpressure:
 			default:
 			}
+			if s.cancelHistory != nil {
+				s.cancelHistory(errHistoryResync)
+				s.cancelHistory = nil
+			}
 			s.closeChannelsLocked()
 			return
 		}
 	}
 }
 
-func (s *remoteSessionSub) deliverResync(reason domain.ResyncReason) {
+func (s *remoteSessionSub) deliverResyncFrame(nodeEpoch string, reason domain.ResyncReason) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.closed {
 		return
 	}
-	select {
-	case s.resync <- reason:
-	default:
+	if !s.initDone {
+		s.initDone = true
+		init := domain.SessionSyncInit{
+			NodeID:       s.nodeID,
+			NodeEpoch:    nodeEpoch,
+			ResyncReason: reason,
+		}
+		s.initial = init
+		select {
+		case s.initCh <- sessionInitResult{init: init}:
+		default:
+		}
+	} else {
+		select {
+		case s.resync <- reason:
+		default:
+		}
+	}
+	if reason == domain.ResyncReasonSeqGap {
+		s.markInvalidatedLocked()
+		drainStreamEvents(s.events)
+	}
+	if s.cancelHistory != nil {
+		s.cancelHistory(errHistoryResync)
+		s.cancelHistory = nil
 	}
 	s.closeChannelsLocked()
 }
 
+func drainStreamEvents(ch chan domain.StreamEvent) {
+	for {
+		select {
+		case <-ch:
+		default:
+			return
+		}
+	}
+}
+
 func (s *remoteSessionSub) closeLocal(initErr error) {
 	s.mu.Lock()
-	if !s.closed && errors.Is(initErr, domain.ErrNotFound) {
-		s.err = initErr
+	if !s.closed {
+		if errors.Is(initErr, domain.ErrNotFound) {
+			s.err = initErr
+		}
 		if s.cancelHistory != nil {
-			s.cancelHistory(initErr)
+			cancelErr := initErr
+			if cancelErr == nil {
+				cancelErr = domain.ErrNodeOffline
+			}
+			s.cancelHistory(cancelErr)
+			s.cancelHistory = nil
 		}
 	}
 	if !s.initDone {
@@ -258,6 +329,7 @@ func (s *remoteSessionSub) closeChannelsLocked() {
 		return
 	}
 	s.closed = true
+	s.markInvalidatedLocked()
 	s.releaseInitialPartsLocked()
 	if s.historyCh != nil {
 		select {

@@ -10,6 +10,23 @@ import (
 	"database/sql"
 )
 
+const advanceRuntimeLeaseSafeThroughSeq = `-- name: AdvanceRuntimeLeaseSafeThroughSeq :exec
+UPDATE runtime_leases
+SET safe_through_seq = ?1
+WHERE session_id = ?2
+  AND safe_through_seq < ?1
+`
+
+type AdvanceRuntimeLeaseSafeThroughSeqParams struct {
+	SafeThroughSeq int64
+	SessionID      string
+}
+
+func (q *Queries) AdvanceRuntimeLeaseSafeThroughSeq(ctx context.Context, arg AdvanceRuntimeLeaseSafeThroughSeqParams) error {
+	_, err := q.db.ExecContext(ctx, advanceRuntimeLeaseSafeThroughSeq, arg.SafeThroughSeq, arg.SessionID)
+	return err
+}
+
 const clearSessionArchivedAt = `-- name: ClearSessionArchivedAt :execrows
 UPDATE sessions
 SET archived_at = NULL, updated_at = ?
@@ -82,6 +99,27 @@ func (q *Queries) GetDeletedCreateCommandHash(ctx context.Context, commandID str
 	var body_hash string
 	err := row.Scan(&body_hash)
 	return body_hash, err
+}
+
+const getRuntimeLeaseBySession = `-- name: GetRuntimeLeaseBySession :one
+SELECT session_id, launch_attempt_id, pid, pgid, process_identity, started_at, safe_through_seq
+FROM runtime_leases
+WHERE session_id = ?
+`
+
+func (q *Queries) GetRuntimeLeaseBySession(ctx context.Context, sessionID string) (RuntimeLease, error) {
+	row := q.db.QueryRowContext(ctx, getRuntimeLeaseBySession, sessionID)
+	var i RuntimeLease
+	err := row.Scan(
+		&i.SessionID,
+		&i.LaunchAttemptID,
+		&i.Pid,
+		&i.Pgid,
+		&i.ProcessIdentity,
+		&i.StartedAt,
+		&i.SafeThroughSeq,
+	)
+	return i, err
 }
 
 const getRuntimeLeaseLaunchBySession = `-- name: GetRuntimeLeaseLaunchBySession :one
@@ -469,7 +507,7 @@ func (q *Queries) ListRootResultEventsPage(ctx context.Context, arg ListRootResu
 }
 
 const listRuntimeLeases = `-- name: ListRuntimeLeases :many
-SELECT session_id, launch_attempt_id, pid, pgid, process_identity, started_at
+SELECT session_id, launch_attempt_id, pid, pgid, process_identity, started_at, safe_through_seq
 FROM runtime_leases
 ORDER BY started_at ASC, session_id ASC
 `
@@ -490,6 +528,7 @@ func (q *Queries) ListRuntimeLeases(ctx context.Context) ([]RuntimeLease, error)
 			&i.Pgid,
 			&i.ProcessIdentity,
 			&i.StartedAt,
+			&i.SafeThroughSeq,
 		); err != nil {
 			return nil, err
 		}
@@ -822,14 +861,19 @@ func (q *Queries) UpdateSessionRuntime(ctx context.Context, arg UpdateSessionRun
 }
 
 const upsertRuntimeLease = `-- name: UpsertRuntimeLease :exec
-INSERT INTO runtime_leases (session_id, launch_attempt_id, pid, pgid, process_identity, started_at)
-VALUES (?, ?, ?, ?, ?, ?)
+INSERT INTO runtime_leases (session_id, launch_attempt_id, pid, pgid, process_identity, started_at, safe_through_seq)
+VALUES (?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT(session_id) DO UPDATE SET
     launch_attempt_id = excluded.launch_attempt_id,
     pid = excluded.pid,
     pgid = excluded.pgid,
     process_identity = excluded.process_identity,
-    started_at = excluded.started_at
+    started_at = excluded.started_at,
+    safe_through_seq = CASE
+        WHEN runtime_leases.launch_attempt_id = excluded.launch_attempt_id
+        THEN runtime_leases.safe_through_seq
+        ELSE excluded.safe_through_seq
+    END
 `
 
 type UpsertRuntimeLeaseParams struct {
@@ -839,6 +883,7 @@ type UpsertRuntimeLeaseParams struct {
 	Pgid            int64
 	ProcessIdentity string
 	StartedAt       string
+	SafeThroughSeq  int64
 }
 
 func (q *Queries) UpsertRuntimeLease(ctx context.Context, arg UpsertRuntimeLeaseParams) error {
@@ -849,6 +894,7 @@ func (q *Queries) UpsertRuntimeLease(ctx context.Context, arg UpsertRuntimeLease
 		arg.Pgid,
 		arg.ProcessIdentity,
 		arg.StartedAt,
+		arg.SafeThroughSeq,
 	)
 	return err
 }

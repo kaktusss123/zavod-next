@@ -139,33 +139,49 @@ func openChildJournal(appDir, childID string) (*os.File, error) {
 	return f, nil
 }
 
-func (s *Session) observeChild(id, parentToolID, title string) string {
+// prepareChild reserves the child stream ID before the parent tool_call is
+// emitted and returns a starter so OnStreamUpsert cannot race ahead of the
+// parent tool_call row that proves the (stream, turn, toolCallId) -> childStreamId link.
+// If the parent tool_call failed to persist (linked == false), the child stream
+// still starts with a neutral title so unlinked summary text is never exposed.
+func (s *Session) prepareChild(id, parentToolID, title string) (string, func(linked bool)) {
 	if s.sink == nil || s.journalDir == "" || (s.cfg.EnableJournalObserver != nil && !*s.cfg.EnableJournalObserver) {
-		return ""
+		return "", nil
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.closed || id == s.nativeID {
-		return ""
+		return "", nil
 	}
 	if stream := s.journals[id]; stream != "" {
-		return stream
+		return stream, nil
 	}
 	if len(s.journals) >= maxObservedChildren {
-		return ""
+		return "", nil
 	}
 	streamID := "agy-" + id
 	s.journals[id] = streamID
-	s.journalWG.Add(1)
-	go func() {
-		defer s.journalWG.Done()
-		s.readChild(s.journalCtx, id, domain.Stream{
-			ID: streamID, SessionID: s.spec.SessionID, ParentStreamID: "root", ParentToolCallID: parentToolID,
-			Role: domain.StreamRoleSubagent, Title: firstText(title, "Subagent"), Harness: HarnessName,
-			Status: domain.StreamStatusRunning, StartedAt: time.Now().UTC(),
-		})
-	}()
-	return streamID
+	stream := domain.Stream{
+		ID: streamID, SessionID: s.spec.SessionID, ParentStreamID: "root", ParentToolCallID: parentToolID,
+		Role: domain.StreamRoleSubagent, Title: firstText(title, "Subagent"), Harness: HarnessName,
+		Status: domain.StreamStatusRunning, StartedAt: time.Now().UTC(),
+	}
+	return streamID, func(linked bool) {
+		if !linked {
+			stream.Title = "Subagent"
+		}
+		s.mu.Lock()
+		if s.closed {
+			s.mu.Unlock()
+			return
+		}
+		s.journalWG.Add(1)
+		s.mu.Unlock()
+		go func() {
+			defer s.journalWG.Done()
+			s.readChild(s.journalCtx, id, stream)
+		}()
+	}
 }
 
 func (s *Session) readChild(ctx context.Context, id string, stream domain.Stream) {
@@ -338,7 +354,7 @@ func (c *childJournal) apply(ctx context.Context, line []byte) error {
 		} else {
 			if row.Thinking != "" {
 				c.beginTurn(ctx)
-				c.session.emit(ctx, c.streamID, c.turnID, domain.StreamEventKindThinking, domain.ThinkingEventPayload{
+				_ = c.session.emit(ctx, c.streamID, c.turnID, domain.StreamEventKindThinking, domain.ThinkingEventPayload{
 					Kind: domain.StreamEventKindThinking, Text: row.Thinking, Finished: true,
 				})
 			}
@@ -367,7 +383,7 @@ func (c *childJournal) apply(ctx context.Context, line []byte) error {
 				}
 				c.beginTurn(ctx)
 				c.tools = append(c.tools, childTool{snapshot: tool, step: step})
-				c.session.emit(ctx, c.streamID, c.turnID, domain.StreamEventKindToolCall, tool.payload)
+				_ = c.session.emit(ctx, c.streamID, c.turnID, domain.StreamEventKindToolCall, tool.payload)
 			}
 		}
 		if text != "" && len(row.ToolCalls) == 0 && !slices.ContainsFunc(c.tools, func(t childTool) bool { return !t.snapshot.secret }) {
@@ -453,7 +469,7 @@ func (c *childJournal) toolResult(ctx context.Context, row journalRecord, secret
 		status = "failed"
 	}
 	if secret {
-		c.session.emitSecretToolCall(ctx, c.streamID, c.turnID, tool.payload.ToolCallID, mapToolCallStatus(status, tool.payload.Status))
+		c.session.emitSecretToolCall(ctx, c.streamID, c.turnID, tool.payload.ToolCallID, "", mapToolCallStatus(status, tool.payload.Status))
 		return
 	}
 	output := row.Output
@@ -461,13 +477,13 @@ func (c *childJournal) toolResult(ctx context.Context, row journalRecord, secret
 		output = row.Content
 	}
 	tool.apply(toolUpdate{ID: tool.payload.ToolCallID, Status: status, RawOutput: output}, nil)
-	c.session.emit(ctx, c.streamID, c.turnID, domain.StreamEventKindToolCall, tool.payload)
+	_ = c.session.emit(ctx, c.streamID, c.turnID, domain.StreamEventKindToolCall, tool.payload)
 }
 
 func (c *childJournal) message(ctx context.Context, role, text string) {
 	if text != "" {
 		c.beginTurn(ctx)
-		c.session.emit(ctx, c.streamID, c.turnID, domain.StreamEventKindMessage, domain.MessageEventPayload{
+		_ = c.session.emit(ctx, c.streamID, c.turnID, domain.StreamEventKindMessage, domain.MessageEventPayload{
 			Kind: domain.StreamEventKindMessage, Role: role, Text: text,
 		})
 	}
@@ -489,7 +505,7 @@ func (c *childJournal) endTurn(ctx context.Context, status domain.TurnStatus, er
 }
 
 func (c *childJournal) turn(ctx context.Context, status domain.TurnStatus, errorCode string) {
-	c.session.emit(ctx, c.streamID, c.turnID, domain.StreamEventKindTurn, domain.TurnEventPayload{
+	_ = c.session.emit(ctx, c.streamID, c.turnID, domain.StreamEventKindTurn, domain.TurnEventPayload{
 		Kind: domain.StreamEventKindTurn, Status: status, ErrorCode: errorCode,
 	})
 }

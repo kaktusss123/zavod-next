@@ -49,10 +49,14 @@ func (e *Engine) StreamSessionHistory(ctx context.Context, sessionID, afterEpoch
 		return nil, subErr
 	}
 	if errors.Is(err, errHistoryResync) {
+		reason := sub.resyncReason()
+		if reason == "" {
+			reason = domain.ResyncReasonSeqGap
+		}
 		sub.Close()
 		init := domain.SessionSyncInit{
 			NodeEpoch:    header.NodeEpoch,
-			ResyncReason: domain.ResyncReasonSeqGap,
+			ResyncReason: reason,
 		}
 		if meta, mErr := e.nodeMeta(ctx); mErr == nil {
 			init.NodeID = meta.NodeID

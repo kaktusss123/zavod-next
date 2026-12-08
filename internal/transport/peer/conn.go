@@ -81,8 +81,8 @@ func (pc *peerConn) attachResponder(engine domain.EngineService, binaryFrames, h
 	pc.responder = newLocalResponder(
 		pc.ctx,
 		engine,
-		func(ctx context.Context, messageType websocket.MessageType, raw []byte) error {
-			_, err := pc.writeFrame(ctx, messageType, raw)
+		func(ctx context.Context, gate <-chan struct{}, messageType websocket.MessageType, raw []byte) error {
+			_, err := pc.writeFrameGated(ctx, gate, messageType, raw)
 			return err
 		},
 		func() {
@@ -208,10 +208,14 @@ func (pc *peerConn) writeChecked(ctx context.Context, env Envelope) (sent bool, 
 }
 
 func (pc *peerConn) writeFrame(ctx context.Context, messageType websocket.MessageType, raw []byte) (bool, error) {
+	return pc.writeFrameGated(ctx, nil, messageType, raw)
+}
+
+func (pc *peerConn) writeFrameGated(ctx context.Context, gate <-chan struct{}, messageType websocket.MessageType, raw []byte) (bool, error) {
 	pc.writeMu.Lock()
 	defer pc.writeMu.Unlock()
 
-	return pc.writeRawLocked(ctx, messageType, raw)
+	return pc.writeRawLocked(ctx, gate, messageType, raw)
 }
 
 func (pc *peerConn) writeEnvelopeLocked(ctx context.Context, env Envelope) error {
@@ -219,11 +223,11 @@ func (pc *peerConn) writeEnvelopeLocked(ctx context.Context, env Envelope) error
 	if err != nil {
 		return err
 	}
-	_, err = pc.writeRawLocked(ctx, websocket.MessageText, raw)
+	_, err = pc.writeRawLocked(ctx, nil, websocket.MessageText, raw)
 	return err
 }
 
-func (pc *peerConn) writeRawLocked(ctx context.Context, messageType websocket.MessageType, raw []byte) (sent bool, err error) {
+func (pc *peerConn) writeRawLocked(ctx context.Context, gate <-chan struct{}, messageType websocket.MessageType, raw []byte) (sent bool, err error) {
 	if len(raw) > defaultTunnelReadLimit {
 		return false, domain.ErrPayloadTooLarge
 	}
@@ -232,6 +236,9 @@ func (pc *peerConn) writeRawLocked(ctx context.Context, messageType websocket.Me
 	}
 	if ctx.Err() != nil {
 		return false, ctx.Err()
+	}
+	if isClosed(gate) {
+		return false, errDeliveryInvalidated
 	}
 
 	writeCtx, cancel := context.WithTimeout(pc.ctx, pc.hub.writeTimeout)
@@ -422,13 +429,7 @@ func (pc *peerConn) handleIncoming(env Envelope) {
 		sub := pc.sessionSubs[env.ID]
 		pc.mu.Unlock()
 		if sub != nil {
-			if !sub.deliverInit(domain.SessionSyncInit{
-				NodeID:       pc.peerID,
-				NodeEpoch:    p.NodeEpoch,
-				ResyncReason: p.Reason,
-			}, nil) {
-				sub.deliverResync(p.Reason)
-			}
+			sub.deliverResyncFrame(p.NodeEpoch, p.Reason)
 		}
 
 	case FrameSessionError:

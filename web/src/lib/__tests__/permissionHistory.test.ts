@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { Dialog, StreamEvent } from "../../gen/client.js";
 import { formatDialogDeliveryStatus } from "../dialogAnswers.js";
+import { buildDialogHistoryEntry } from "../dialogHistory.js";
 import { isDialogInFlight } from "../dialogReconciliation.js";
 import { formatPermissionExecutionText } from "../permissionHistory.js";
 import {
@@ -487,6 +488,31 @@ describe("permissionHistory projection and toolCallId correlation", () => {
         decision: undefined,
       },
     },
+    {
+      name: "crash-recovery redacted confirm maps only fixed reason code and ignores raw payload fields",
+      dialog: {
+        requestId: "perm-crash-redacted",
+        sessionId: "sess-1",
+        streamId: "root",
+        kind: "confirm",
+        schemaJson: {},
+        payloadJson: {
+          isSecret: true,
+          redactionReason: "crash_recovery_uncertain",
+          title: "never-leak-raw-title",
+        },
+        state: "cancelled",
+        createdAt: "2026-12-07T00:00:00Z",
+      },
+      expected: {
+        state: "cancelled",
+        mode: "blocked",
+        secretRedacted: true,
+        title: "Данные скрыты после аварийного завершения запуска",
+        decision: undefined,
+      },
+      forbiddenText: "never-leak-raw-title",
+    },
   ])("$name", ({ dialog, expected, forbiddenText, deliveryLabel }) => {
     const events: StreamEvent[] = [
       makeToolEvent(1, "tc-1", "completed", { exitCode: 0 }),
@@ -765,5 +791,36 @@ describe("permissionHistory projection and toolCallId correlation", () => {
       oldTurn?.segments.some((s) => s.kind === "permission_history" && s.entry.requestId === "perm-late"),
     ).toBe(true);
     expect(nextTurn?.assistantMessages.map((m) => m.text)).toEqual(["Belongs to t-next"]);
+  });
+
+  it("maps crash-recovery reason code in secret question history without leaking raw payload fields", () => {
+    const base: Dialog = {
+      requestId: "q-crash",
+      sessionId: "sess-1",
+      streamId: "root",
+      kind: "user_input",
+      schemaJson: {},
+      payloadJson: {
+        isSecret: true,
+        redactionReason: "crash_recovery_uncertain",
+        title: "never-leak-question-title",
+      },
+      state: "cancelled",
+      createdAt: "2026-12-07T00:00:00Z",
+    };
+
+    const crashEntry = buildDialogHistoryEntry(base, 1);
+    expect(crashEntry.secretRedacted).toBe(true);
+    expect(crashEntry.prompt).toBe("Данные скрыты после аварийного завершения запуска");
+    expect(crashEntry.lines).toEqual([]);
+    expect(JSON.stringify(crashEntry)).not.toContain("never-leak-question-title");
+
+    const plainSecretEntry = buildDialogHistoryEntry(
+      { ...base, requestId: "q-secret", payloadJson: { isSecret: true, title: "never-leak-plain" } },
+      2,
+    );
+    expect(plainSecretEntry.secretRedacted).toBe(true);
+    expect(plainSecretEntry.prompt).toBe("Dialog request (user_input)");
+    expect(JSON.stringify(plainSecretEntry)).not.toContain("never-leak-plain");
   });
 });

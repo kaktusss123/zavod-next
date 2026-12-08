@@ -20,6 +20,7 @@
   import {
     hasActivePermissionSurface,
     hasVisibleDialogSurface,
+    isDialogReadyForDecision,
   } from "./lib/dialogReconciliation.js";
   import { buildFeedQueueView } from "./lib/feedQueueView.js";
   import {
@@ -32,6 +33,7 @@
     isUsableFocusTarget,
     restoreFocusWithoutTooltip,
   } from "./lib/focus.js";
+  import { isPermissionDialog } from "./lib/permissionDialogs.js";
   import { computeSidebarSignals, sessionAddressKey } from "./lib/sessionList.js";
   import { SessionNavigationController } from "./lib/sessionNavigation.js";
   import { findLastTurnLaunchSettings } from "./lib/sessionRuntimeSettings.js";
@@ -610,16 +612,89 @@
     );
   }
 
-  function handlePermissionDecisionSubmitted(target: {
-    nodeId: string;
-    sessionId: string;
-  }): void {
-    const expectedGeneration = app.session.openGeneration;
+  interface OpenedPermissionFocusRef {
+    readonly nodeId: string;
+    readonly sessionId: string;
+    readonly openGeneration: number;
+    readonly requestId: string;
+  }
+
+  const activeOpenedPermission = $derived.by<OpenedPermissionFocusRef | null>(() => {
+    const nodeId = app.session.activeNodeId;
+    const sessionId = app.session.session?.id;
+    if (!isSessionRoute || !nodeId || !sessionId || !hasDialogSurface) return null;
+    const openedId = app.dialogs.getOpenedPermissionId(nodeId, sessionId);
+    if (!openedId) return null;
+    const dlg = app.session.dialogs.find(
+      (d) =>
+        d.requestId === openedId &&
+        isPermissionDialog(d) &&
+        isDialogReadyForDecision(
+          d,
+          app.dialogs.getOperation(nodeId, sessionId, d.requestId),
+        ),
+    );
+    if (!dlg) return null;
+    return {
+      nodeId,
+      sessionId,
+      openGeneration: app.session.openGeneration,
+      requestId: dlg.requestId,
+    };
+  });
+
+  let trackedOpenedPermission: OpenedPermissionFocusRef | null = null;
+
+  $effect.pre(() => {
+    const next = activeOpenedPermission;
+    const prev = trackedOpenedPermission;
+    trackedOpenedPermission = next;
+    if (!prev || next !== null) return;
+
+    untrack(() => {
+      if (
+        app.session.activeNodeId !== prev.nodeId ||
+        app.session.activeSessionId !== prev.sessionId ||
+        app.session.openGeneration !== prev.openGeneration
+      ) {
+        return;
+      }
+      // Manual collapse to the waiting gate keeps the dialog ready and restores its own trigger focus.
+      const stillReady = app.session.dialogs.some(
+        (d) =>
+          d.requestId === prev.requestId &&
+          isPermissionDialog(d) &&
+          isDialogReadyForDecision(
+            d,
+            app.dialogs.getOperation(prev.nodeId, prev.sessionId, d.requestId),
+          ),
+      );
+      if (stillReady) return;
+
+      const cardEl =
+        dialogsRegionEl?.querySelector<HTMLElement>('[data-testid="permission-dock"]') ?? null;
+      const active = typeof document !== "undefined" ? document.activeElement : null;
+      const focusInsideCard = Boolean(
+        cardEl &&
+          cardEl.dataset.dialogId === prev.requestId &&
+          active &&
+          cardEl.contains(active),
+      );
+      const focusAlreadyDropped = !cardEl && !isUsableFocusTarget(active);
+      if (!focusInsideCard && !focusAlreadyDropped) return;
+
+      schedulePermissionCloseFocusReturn(prev);
+    });
+  });
+
+  function schedulePermissionCloseFocusReturn(
+    target: OpenedPermissionFocusRef,
+  ): void {
     void tick().then(() => {
       if (
         app.session.activeNodeId !== target.nodeId ||
         app.session.activeSessionId !== target.sessionId ||
-        app.session.openGeneration !== expectedGeneration ||
+        app.session.openGeneration !== target.openGeneration ||
         app.session.subscriptionError === "not_found"
       ) {
         return;
@@ -879,7 +954,6 @@
           resyncing={app.session.resyncing}
           clarificationTarget={dialogClarificationTarget}
           isPhone={layout.isPhone}
-          onPermissionDecisionSubmitted={handlePermissionDecisionSubmitted}
           onReconcileSession={() => {
             if (app.session.activeNodeId && app.session.activeSessionId) {
               app.session.resubscribe(true);

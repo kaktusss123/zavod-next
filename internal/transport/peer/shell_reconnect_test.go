@@ -64,7 +64,9 @@ func TestLocalResponderShellFailureClosesLiveTunnelOnlyForActiveSub(t *testing.T
 		r := newLocalResponder(
 			context.Background(),
 			&stubPeerShellEngine{onSubscribe: onSub},
-			onWrite,
+			func(ctx context.Context, _ <-chan struct{}, mt websocket.MessageType, raw []byte) error {
+				return onWrite(ctx, mt, raw)
+			},
 			func() { closed.Add(1) },
 			time.Second,
 			false,

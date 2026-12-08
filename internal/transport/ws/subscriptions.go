@@ -407,6 +407,13 @@ func (c *client) handleUnsubscribeSession(subID string) {
 	c.mu.Unlock()
 }
 
+func sessionInvalidated(sub domain.SessionSubscription) <-chan struct{} {
+	if guard, ok := sub.(domain.SessionDeliveryGuard); ok {
+		return guard.Invalidated()
+	}
+	return nil
+}
+
 func (c *client) launchSessionSub(subCtx context.Context, entry *activeSessionSub, afterEpoch string, afterSeq int64) {
 	go func() {
 		defer c.wg.Done()
@@ -460,6 +467,25 @@ func (c *client) launchSessionSub(subCtx context.Context, entry *activeSessionSu
 			return
 		}
 
+		invalidated := sessionInvalidated(sub)
+		sendPendingResync := func() {
+			if reason := sub.Initial().ResyncReason; reason != "" {
+				if raw, encErr := encodeSessionResync(entry.subID, entry.clientNodeID, entry.sessionID, reason); encErr == nil {
+					c.enqueueSubscription(subCtx, raw, hint)
+				}
+				return
+			}
+			select {
+			case reason, ok := <-sub.Resync():
+				if ok && reason != "" {
+					if raw, encErr := encodeSessionResync(entry.subID, entry.clientNodeID, entry.sessionID, reason); encErr == nil {
+						c.enqueueSubscription(subCtx, raw, hint)
+					}
+				}
+			case <-subCtx.Done():
+			}
+		}
+
 		init := sub.Initial()
 		nodeEpoch := init.NodeEpoch
 		switch {
@@ -476,13 +502,25 @@ func (c *client) launchSessionSub(subCtx context.Context, entry *activeSessionSu
 				nodeEpoch = init.Snapshot.NodeEpoch
 			}
 			raw, encErr := encodeSessionSnapshot(entry.subID, entry.clientNodeID, *init.Snapshot)
-			if encErr != nil || !c.enqueueSubscription(subCtx, raw, hint) {
+			if encErr != nil {
+				return
+			}
+			if !c.enqueueSessionData(subCtx, invalidated, raw, hint) {
+				if isClosed(invalidated) {
+					sendPendingResync()
+				}
 				return
 			}
 		default:
 			// A batch with no new events still acknowledges successful catch-up.
 			raw, encErr := encodeSessionEvents(entry.subID, entry.clientNodeID, entry.sessionID, nodeEpoch, init.Events)
-			if encErr != nil || !c.enqueueSubscription(subCtx, raw, hint) {
+			if encErr != nil {
+				return
+			}
+			if !c.enqueueSessionData(subCtx, invalidated, raw, hint) {
+				if isClosed(invalidated) {
+					sendPendingResync()
+				}
 				return
 			}
 		}
@@ -515,7 +553,10 @@ func (c *client) launchSessionSub(subCtx context.Context, entry *activeSessionSu
 				if encErr != nil {
 					continue
 				}
-				if !c.enqueueSubscription(subCtx, raw, hint) {
+				if !c.enqueueSessionData(subCtx, invalidated, raw, hint) {
+					if isClosed(invalidated) {
+						sendPendingResync()
+					}
 					return
 				}
 			}

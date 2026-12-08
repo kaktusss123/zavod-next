@@ -124,6 +124,39 @@ func TestBeginDialogAnswerPermissionSchemaRejectsBeforeCaptureAndAllowsValidRetr
 	}); !errors.Is(err, domain.ErrConflict) {
 		t.Fatalf("expected ErrConflict on body_hash mismatch, got %v", err)
 	}
+
+	// Contradictory permission schema (e.g. decision.type: "number" with string const) must be rejected before capture.
+	contradictoryDlg := domain.Dialog{
+		RequestID:   "req-perm-contradictory",
+		SessionID:   "sess-perm-strict",
+		Kind:        "confirm",
+		SchemaJSON:  json.RawMessage(`{"type":"object","required":["decision"],"properties":{"decision":{"type":"number","anyOf":[{"const":"accept","x-zavod-option":{"kind":"allow_once"}}]}},"x-zavod-permission":{"command":"ls -la"}}`),
+		PayloadJSON: json.RawMessage(`{"availableDecisions":["accept"]}`),
+	}
+	if _, err := s.OpenDialog(ctx, contradictoryDlg); err != nil {
+		t.Fatalf("OpenDialog contradictory: %v", err)
+	}
+	if _, err := s.BeginDialogAnswer(ctx, domain.BeginDialogAnswerReq{
+		CommandID:  "cmd-contradictory",
+		BodyHash:   "hash-contradictory",
+		SessionID:  "sess-perm-strict",
+		RequestID:  "req-perm-contradictory",
+		AnswerJSON: json.RawMessage(`{"decision":"accept"}`),
+	}); !errors.Is(err, domain.ErrBadRequest) {
+		t.Fatalf("contradictory schema: expected ErrBadRequest, got %v", err)
+	}
+	snap, err := s.ReadSessionSnapshot(ctx, "sess-perm-strict")
+	if err != nil {
+		t.Fatalf("ReadSessionSnapshot contradictory: %v", err)
+	}
+	for _, d := range snap.Dialogs {
+		if d.RequestID == "req-perm-contradictory" && d.State != domain.DialogStatePending {
+			t.Fatalf("contradictory schema dialog captured: state=%s", d.State)
+		}
+	}
+	if rec, err := s.LookupReceipt(ctx, "cmd-contradictory", opRespondDialog, "req-perm-contradictory", "hash-contradictory"); err != nil || rec != nil {
+		t.Fatalf("contradictory schema wrote receipt: rec=%+v err=%v", rec, err)
+	}
 }
 
 func TestValidatePermissionSchemaAnswer(t *testing.T) {
@@ -156,8 +189,22 @@ func TestValidatePermissionSchemaAnswer(t *testing.T) {
 		base.PayloadJSON = json.RawMessage(payload)
 		return base
 	}
-	rawDlg := func(schema, payload string) domain.Dialog {
-		return domain.Dialog{Kind: "confirm", SchemaJSON: json.RawMessage(schema), PayloadJSON: json.RawMessage(payload)}
+	mutateSchema := func(mutate func(root, props, decision, branch map[string]any)) domain.Dialog {
+		branch := map[string]any{"const": "accept", "x-zavod-option": map[string]any{"kind": "allow_once"}}
+		decision := map[string]any{"anyOf": []any{branch}}
+		props := map[string]any{"decision": decision}
+		root := map[string]any{
+			"type":               "object",
+			"required":           []any{"decision"},
+			"properties":         props,
+			"x-zavod-permission": map[string]any{"command": "git status"},
+		}
+		mutate(root, props, decision, branch)
+		rawSchema, err := json.Marshal(root)
+		if err != nil {
+			t.Fatalf("marshal mutated schema: %v", err)
+		}
+		return domain.Dialog{Kind: "confirm", SchemaJSON: rawSchema, PayloadJSON: json.RawMessage(`{"availableDecisions":["accept"]}`)}
 	}
 
 	for _, tc := range []struct {
@@ -224,28 +271,153 @@ func TestValidatePermissionSchemaAnswer(t *testing.T) {
 			wantErr: domain.ErrBadRequest,
 		},
 		{
-			name:    "corrupted_permission_meta",
-			dlg:     rawDlg(`{"type":"object","required":["decision"],"properties":{"decision":{"anyOf":[{"const":"accept"}]}},"x-zavod-permission":null}`, `{"availableDecisions":["accept"]}`),
+			name: "unknown_descriptive_metadata_allowed",
+			dlg: mutateSchema(func(root, _, _, branch map[string]any) {
+				root["x-zavod-permission"].(map[string]any)["futureHint"] = map[string]any{"note": "ok"}
+				branch["x-zavod-option"].(map[string]any)["futureTag"] = "v2"
+			}),
+			answer: `{"decision":"accept"}`,
+		},
+		{
+			name: "corrupted_permission_meta",
+			dlg: mutateSchema(func(root, _, _, _ map[string]any) {
+				root["x-zavod-permission"] = nil
+			}),
 			answer:  `{"decision":"accept"}`,
 			wantErr: domain.ErrBadRequest,
 		},
 		{
-			name:    "missing_anyof",
-			dlg:     rawDlg(`{"type":"object","required":["decision"],"properties":{"decision":{}},"x-zavod-permission":{}}`, `{"availableDecisions":["accept"]}`),
+			name: "missing_anyof",
+			dlg: mutateSchema(func(_, _, decision, _ map[string]any) {
+				delete(decision, "anyOf")
+			}),
 			answer:  `{"decision":"accept"}`,
 			wantErr: domain.ErrBadRequest,
 		},
 		{
-			name:    "anyof_branch_missing_const",
-			dlg:     rawDlg(`{"type":"object","required":["decision"],"properties":{"decision":{"anyOf":[{"const":"accept"},{"type":"string"}]}},"x-zavod-permission":{}}`, `{"availableDecisions":["accept"]}`),
+			name: "anyof_branch_missing_const",
+			dlg: mutateSchema(func(_, _, decision, branch map[string]any) {
+				decision["anyOf"] = []any{branch, map[string]any{"type": "string", "x-zavod-option": map[string]any{"kind": "deny_once"}}}
+			}),
 			answer:  `{"decision":"accept"}`,
 			wantErr: domain.ErrBadRequest,
 		},
 		{
-			name:    "conflicting_enum_alongside_anyof",
-			dlg:     rawDlg(`{"type":"object","required":["decision"],"properties":{"decision":{"enum":["accept"],"anyOf":[{"const":"accept"}]}},"x-zavod-permission":{}}`, `{"availableDecisions":["accept"]}`),
+			name: "null_const",
+			dlg: mutateSchema(func(_, _, _, branch map[string]any) {
+				branch["const"] = nil
+			}),
 			answer:  `{"decision":"accept"}`,
 			wantErr: domain.ErrBadRequest,
+		},
+		{
+			name: "decision_incompatible_type",
+			dlg: mutateSchema(func(_, _, decision, _ map[string]any) {
+				decision["type"] = "number"
+			}),
+			answer:  `{"decision":"accept"}`,
+			wantErr: domain.ErrBadRequest,
+		},
+		{
+			name: "branch_incompatible_type",
+			dlg: mutateSchema(func(_, _, _, branch map[string]any) {
+				branch["type"] = "number"
+			}),
+			answer:  `{"decision":"accept"}`,
+			wantErr: domain.ErrBadRequest,
+		},
+		{
+			name: "extra_root_keyword",
+			dlg: mutateSchema(func(root, _, _, _ map[string]any) {
+				root["additionalProperties"] = false
+			}),
+			answer:  `{"decision":"accept"}`,
+			wantErr: domain.ErrBadRequest,
+		},
+		{
+			name: "extra_property_in_properties",
+			dlg: mutateSchema(func(_, props, _, _ map[string]any) {
+				props["reason"] = map[string]any{"type": "string"}
+			}),
+			answer:  `{"decision":"accept"}`,
+			wantErr: domain.ErrBadRequest,
+		},
+		{
+			name: "extra_required_field",
+			dlg: mutateSchema(func(root, _, _, _ map[string]any) {
+				root["required"] = []any{"decision", "reason"}
+			}),
+			answer:  `{"decision":"accept"}`,
+			wantErr: domain.ErrBadRequest,
+		},
+		{
+			name: "required_answers_stays_in_permission_branch",
+			dlg: mutateSchema(func(root, _, _, _ map[string]any) {
+				root["required"] = []any{"answers"}
+			}),
+			answer:  `{"answers":{}}`,
+			wantErr: domain.ErrBadRequest,
+		},
+		{
+			name: "conflicting_enum_alongside_anyof",
+			dlg: mutateSchema(func(_, _, decision, _ map[string]any) {
+				decision["enum"] = []any{"accept"}
+			}),
+			answer:  `{"decision":"accept"}`,
+			wantErr: domain.ErrBadRequest,
+		},
+		{
+			name: "conflicting_branch_oneof",
+			dlg: mutateSchema(func(_, _, _, branch map[string]any) {
+				branch["oneOf"] = []any{map[string]any{"const": "decline"}}
+			}),
+			answer:  `{"decision":"accept"}`,
+			wantErr: domain.ErrBadRequest,
+		},
+		{
+			name: "missing_option_metadata",
+			dlg: mutateSchema(func(_, _, _, branch map[string]any) {
+				delete(branch, "x-zavod-option")
+			}),
+			answer:  `{"decision":"accept"}`,
+			wantErr: domain.ErrBadRequest,
+		},
+		{
+			name: "option_extension_without_root_meta",
+			dlg: mutateSchema(func(root, _, _, _ map[string]any) {
+				delete(root, "x-zavod-permission")
+			}),
+			answer:  `{"decision":"accept"}`,
+			wantErr: domain.ErrBadRequest,
+		},
+		{
+			name:   "permission_schema_confirm_beats_legacy_mcp_payload_heuristic",
+			dlg:    withPayload(basicDlg, `{"serverName":"tracker","mode":"url","availableDecisions":["accept","decline"]}`),
+			answer: `{"decision":"accept"}`,
+		},
+		{
+			name:    "permission_schema_confirm_rejects_mcp_answer_despite_mcp_payload_fields",
+			dlg:     withPayload(basicDlg, `{"serverName":"tracker","mode":"url","availableDecisions":["accept","decline"]}`),
+			answer:  `{"action":"decline"}`,
+			wantErr: domain.ErrBadRequest,
+		},
+		{
+			name: "explicit_mcp_elicitation_kind_is_not_approval",
+			dlg: domain.Dialog{
+				Kind:        domain.DialogKindMCPElicitation,
+				SchemaJSON:  basicDlg.SchemaJSON,
+				PayloadJSON: json.RawMessage(`{"serverName":"tracker","mode":"url"}`),
+			},
+			answer: `{"action":"decline"}`,
+		},
+		{
+			name: "legacy_confirm_without_permission_extension_keeps_mcp_heuristic",
+			dlg: domain.Dialog{
+				Kind:        "confirm",
+				SchemaJSON:  json.RawMessage(`{}`),
+				PayloadJSON: json.RawMessage(`{"serverName":"tracker","mode":"url"}`),
+			},
+			answer: `{"action":"decline"}`,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
