@@ -59,11 +59,11 @@
 <aside
   id="zavod-details"
   aria-label="Session details"
-  class="flex h-full w-full flex-col bg-bg-panel text-text-primary"
+  class="zavod-details flex h-full w-full flex-col bg-[#111110] text-[#ecebe6]"
 >
   <!-- 50px header matching desktop/sheet reference: close button at right: 6px, top: 10px -->
-  <div class="relative flex h-[var(--zavod-header-height)] shrink-0 items-center justify-between pr-[6px] pl-3.5">
-    <h2 class="text-[14px] font-medium text-text-primary">Session details</h2>
+  <div class="relative flex h-[var(--zavod-header-height)] shrink-0 items-center justify-between pr-[6px] pl-[14px]">
+    <h2 class="zavod-details-heading text-[14px] text-[#ecebe6]">Session details</h2>
 
     <Tooltip text="Hide session details" placement="left">
       <button
@@ -74,7 +74,7 @@
         aria-expanded="true"
         aria-controls="zavod-details"
         data-testid="details-close-btn"
-        class="inline-flex shrink-0 items-center justify-center rounded-md text-text-secondary transition-colors hover:bg-bg-hover hover:text-text-primary cursor-pointer {asSheet
+        class="inline-flex shrink-0 items-center justify-center rounded-md text-[#999992] transition-colors hover:bg-[rgba(240,236,224,0.05)] hover:text-[#ecebe6] cursor-pointer {asSheet
           ? 'h-11 w-11'
           : 'h-7 w-7'}"
       >
@@ -93,28 +93,28 @@
       onValueChange={(v) => onTabChange(v as InspectorTab)}
       class="flex min-h-0 flex-1 flex-col"
     >
-      <div class="border-b border-white/[0.07]">
-        <Tabs.List class="flex items-center gap-5 px-3.5">
+      <div class="zavod-rl-tabs-wrap">
+        <Tabs.List class="zavod-rl-tabs">
           <Tabs.Trigger
             value="workspace"
-            class="relative inline-flex shrink-0 items-center gap-1.5 pt-1 pb-2.5 text-[13px] whitespace-nowrap text-text-secondary transition-colors cursor-pointer hover:text-text-primary data-[state=active]:font-medium data-[state=active]:text-text-primary after:pointer-events-none after:absolute after:inset-x-0 after:bottom-[-1px] after:h-[1.5px] after:bg-transparent data-[state=active]:after:bg-[#ecebe6]"
+            class="zavod-rl-tab {asSheet ? 'is-sheet' : ''}"
           >
             Work
             {#if session.sandboxRestartRequired}
               <span
                 aria-label="Restart required"
-                class="h-1.5 w-1.5 shrink-0 rounded-full bg-status-warning"
+                class="h-1.5 w-1.5 shrink-0 rounded-full bg-[#e3a33b]"
               ></span>
             {/if}
           </Tabs.Trigger>
 
           <Tabs.Trigger
             value="subagent"
-            class="relative inline-flex shrink-0 items-center gap-1.5 pt-1 pb-2.5 text-[13px] whitespace-nowrap text-text-secondary transition-colors cursor-pointer hover:text-text-primary data-[state=active]:font-medium data-[state=active]:text-text-primary after:pointer-events-none after:absolute after:inset-x-0 after:bottom-[-1px] after:h-[1.5px] after:bg-transparent data-[state=active]:after:bg-[#ecebe6]"
+            class="zavod-rl-tab {asSheet ? 'is-sheet' : ''}"
           >
             Agents
             {#if subagentCount > 0}
-              <span class="text-[12px] font-normal text-text-muted tabular-nums">
+              <span class="zavod-rl-tab-count">
                 {subagentCount}
               </span>
             {/if}
@@ -122,7 +122,7 @@
 
           <Tabs.Trigger
             value="usage"
-            class="relative inline-flex shrink-0 items-center gap-1.5 pt-1 pb-2.5 text-[13px] whitespace-nowrap text-text-secondary transition-colors cursor-pointer hover:text-text-primary data-[state=active]:font-medium data-[state=active]:text-text-primary after:pointer-events-none after:absolute after:inset-x-0 after:bottom-[-1px] after:h-[1.5px] after:bg-transparent data-[state=active]:after:bg-[#ecebe6]"
+            class="zavod-rl-tab {asSheet ? 'is-sheet' : ''}"
           >
             Usage
           </Tabs.Trigger>
@@ -155,9 +155,89 @@
   {:else}
     <div
       data-testid="details-empty-state"
-      class="px-3.5 py-4 text-sm leading-relaxed text-text-secondary"
+      class="px-[14px] py-4 text-[13px] leading-[1.5] text-[#999992]"
     >
       Здесь появятся план, файлы и исполнители новой сессии.
     </div>
   {/if}
 </aside>
+
+<style>
+  .zavod-details {
+    font-family: var(--font-sans);
+    font-size: 14px;
+    line-height: 21px;
+  }
+
+  .zavod-details-heading {
+    font-family: var(--font-sans);
+    font-weight: 550;
+  }
+
+  .zavod-rl-tabs-wrap {
+    margin: 0 14px 8px;
+    border-bottom: 1px solid rgba(240, 236, 224, 0.07);
+  }
+
+  .zavod-details :global(.zavod-rl-tabs) {
+    display: flex;
+    align-items: center;
+    gap: 16px;
+  }
+
+  .zavod-details :global(.zavod-rl-tab) {
+    position: relative;
+    display: inline-flex;
+    flex-shrink: 0;
+    align-items: center;
+    gap: 5px;
+    padding: 8px 0;
+    margin-bottom: -1px;
+    border: 0;
+    border-bottom: 2px solid transparent;
+    background: transparent;
+    font-family: var(--font-sans);
+    font-size: 12px;
+    line-height: 18px;
+    font-weight: 400;
+    color: #999992;
+    white-space: nowrap;
+    cursor: pointer;
+    transition: color 120ms ease;
+  }
+
+  .zavod-details :global(.zavod-rl-tab:hover) {
+    color: #ecebe6;
+  }
+
+  .zavod-details :global(.zavod-rl-tab[data-state="active"]) {
+    color: #ecebe6;
+    border-bottom-color: #bdbeb8;
+  }
+
+  .zavod-details :global(.zavod-rl-tab:focus-visible) {
+    outline: 2px solid #4fd69c;
+    outline-offset: -2px;
+  }
+
+  .zavod-details :global(.zavod-rl-tab.is-sheet) {
+    min-height: 44px;
+    min-width: 44px;
+    justify-content: center;
+  }
+
+  @media (max-width: 960px) {
+    .zavod-details :global(.zavod-rl-tab) {
+      min-height: 44px;
+      min-width: 44px;
+      justify-content: center;
+    }
+  }
+
+  .zavod-rl-tab-count {
+    font-size: 12px;
+    line-height: 18px;
+    color: #999992;
+    font-variant-numeric: tabular-nums;
+  }
+</style>

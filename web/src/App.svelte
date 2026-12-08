@@ -1818,7 +1818,7 @@
           }
         }}
         style="z-index: var(--zavod-z-menu);"
-        class="fixed inset-0 flex flex-col bg-[#0d0d0c] shadow-2xl min-[961px]:left-[248px] min-[1148px]:left-[min(340px,26vw)] min-[961px]:border-l min-[961px]:border-white/[0.08]"
+        class="fixed inset-0 flex flex-col bg-[#10100f] text-[#ecece7] shadow-[-18px_0_45px_rgba(0,0,0,0.4)] min-[961px]:left-[248px] min-[1148px]:left-[min(340px,26vw)] min-[961px]:border-l min-[961px]:border-[#393937]"
       >
         <Dialog.Title class="sr-only">Changes</Dialog.Title>
         {#key app.session.openGeneration}

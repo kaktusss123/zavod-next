@@ -339,7 +339,7 @@
     <Dialog.Overlay
       data-testid="file-viewer-backdrop"
       style="z-index: calc(var(--zavod-z-modal) - 1);"
-      class="fixed inset-0 bg-black/45"
+      class="fixed inset-0 bg-black/30"
     />
     <Dialog.Content
       bind:ref={dialogEl}
@@ -363,11 +363,11 @@
           }
         : undefined}
       style="z-index: var(--zavod-z-modal);"
-      class="fixed inset-y-0 left-0 right-0 flex flex-col overflow-hidden bg-[#0c0c0b] shadow-2xl min-[961px]:left-[248px] min-[961px]:border-l min-[961px]:border-white/[0.08] min-[1148px]:left-[340px]"
+      class="zavod-file-viewer fixed inset-y-0 left-0 right-0 flex flex-col overflow-hidden bg-[#10100f] text-[#ecece7] shadow-[-18px_0_45px_rgba(0,0,0,0.4)] min-[961px]:left-[248px] min-[961px]:border-l min-[961px]:border-[#393937] min-[1148px]:left-[340px]"
     >
-      <!-- Top bar matching reader.png (desktop 50px) and file.png (phone stacked) -->
+      <!-- Top bar matching #wideK surface (desktop 50px) and phone stacked -->
       {#if isPhone}
-        <div class="shrink-0 border-b border-white/[0.07] bg-[#111110] px-3 py-2 space-y-1.5">
+        <div class="shrink-0 border-b border-[rgba(255,255,255,0.095)] bg-[#10100f] px-3 py-2 space-y-1.5">
           <div class="flex items-center justify-between gap-2">
             <div class="flex min-w-0 items-center gap-1">
               {#if canReturnToMessage && onReturnToMessage}
@@ -375,7 +375,7 @@
                   type="button"
                   data-testid="file-viewer-return-message-btn"
                   onclick={onReturnToMessage}
-                  class="inline-flex min-h-[44px] items-center gap-1.5 rounded-md px-1.5 text-[13px] text-[#999992] transition-colors hover:text-[#ecebe6] cursor-pointer"
+                  class="inline-flex min-h-[44px] items-center gap-1.5 rounded-[6px] px-1.5 text-[13px] text-[#aaa9a2] transition-colors hover:bg-[#20201e] hover:text-[#ecebe6] cursor-pointer"
                 >
                   <ArrowLeft class="h-3.5 w-3.5 shrink-0" />
                   К сообщению
@@ -385,7 +385,7 @@
                   type="button"
                   data-testid="file-viewer-back-btn"
                   onclick={onGoBack}
-                  class="inline-flex min-h-[44px] items-center gap-1.5 rounded-md px-1.5 text-[13px] text-[#999992] transition-colors hover:text-[#ecebe6] cursor-pointer"
+                  class="inline-flex min-h-[44px] items-center gap-1.5 rounded-[6px] px-1.5 text-[13px] text-[#aaa9a2] transition-colors hover:bg-[#20201e] hover:text-[#ecebe6] cursor-pointer"
                 >
                   <ArrowLeft class="h-3.5 w-3.5 shrink-0" />
                   Назад
@@ -396,7 +396,7 @@
                   type="button"
                   data-testid="file-viewer-back-btn"
                   onclick={onGoBack}
-                  class="inline-flex min-h-[44px] items-center rounded-md px-2 text-[12px] text-[#767670] hover:text-[#ecebe6] cursor-pointer"
+                  class="inline-flex min-h-[44px] items-center rounded-[6px] px-2 text-[12px] text-[#999992] hover:bg-[#20201e] hover:text-[#ecebe6] cursor-pointer"
                 >
                   Назад
                 </button>
@@ -406,7 +406,7 @@
                   type="button"
                   data-testid="file-viewer-return-search-btn"
                   onclick={onReturnToSearch}
-                  class="inline-flex min-h-[44px] items-center rounded-md px-2 text-[12px] text-[#999992] hover:text-[#ecebe6] cursor-pointer"
+                  class="inline-flex min-h-[44px] items-center rounded-[6px] px-2 text-[12px] text-[#aaa9a2] hover:bg-[#20201e] hover:text-[#ecebe6] cursor-pointer"
                 >
                   К поиску
                 </button>
@@ -415,7 +415,7 @@
 
             <Dialog.Close
               bind:ref={closeButtonEl}
-              class="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-md text-[#999992] hover:bg-white/[0.06] hover:text-[#ecebe6] cursor-pointer"
+              class="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-[6px] text-[#aaa9a2] hover:bg-[#20201e] hover:text-[#ecebe6] cursor-pointer"
               aria-label="Close file viewer"
             >
               <X class="h-4 w-4" />
@@ -427,13 +427,13 @@
               {#if displayPath.dir}
                 <span class="text-[#999992]">{displayPath.dir}</span>
               {/if}
-              <span class="font-semibold text-[#ecebe6]">{displayPath.name}</span>
+              <span class="font-[550] text-[#ecebe6]">{displayPath.name}</span>
             </Dialog.Title>
             {#if onOpenChanges}
               <button
                 type="button"
                 onclick={onOpenChanges}
-                class="shrink-0 text-[13px] text-[#999992] hover:text-[#ecebe6] cursor-pointer"
+                class="shrink-0 rounded-[6px] bg-[#20201e] px-2.5 py-1 text-[12px] text-[#ecece7] hover:bg-[#30302d] cursor-pointer"
               >
                 Изменения
               </button>
@@ -449,9 +449,9 @@
                   aria-label="Поиск в файле"
                   aria-expanded={searchOpen}
                   onclick={() => (searchOpen ? closeInFileSearch() : void openInFileSearch())}
-                  class="inline-flex h-11 w-11 items-center justify-center rounded-md text-[#999992] hover:bg-white/[0.06] hover:text-[#ecebe6] cursor-pointer {searchOpen
-                    ? 'bg-white/[0.08] text-[#ecebe6]'
-                    : ''}"
+                  class="inline-flex h-11 w-11 items-center justify-center rounded-[6px] transition-colors cursor-pointer {searchOpen
+                    ? 'bg-[#21382f] text-[#82dfb3]'
+                    : 'text-[#aaa9a2] hover:bg-[#20201e] hover:text-[#ecebe6]'}"
                 >
                   <Search class="h-4 w-4" />
                 </button>
@@ -463,7 +463,7 @@
                   aria-label="Обновить файл"
                   disabled={loading}
                   onclick={onRefresh}
-                  class="inline-flex h-11 w-11 items-center justify-center rounded-md text-[#999992] hover:bg-white/[0.06] hover:text-[#ecebe6] disabled:opacity-45 cursor-pointer"
+                  class="inline-flex h-11 w-11 items-center justify-center rounded-[6px] text-[#aaa9a2] hover:bg-[#20201e] hover:text-[#ecebe6] disabled:opacity-45 cursor-pointer"
                 >
                   <RefreshCw class="h-4 w-4 {loading ? 'animate-spin' : ''}" />
                 </button>
@@ -472,7 +472,7 @@
 
             <div class="flex flex-wrap items-center gap-1">
               {#if root}
-                <span data-testid="file-viewer-root-badge" class="font-mono text-[11px] text-[#767670]">
+                <span data-testid="file-viewer-root-badge" class="font-mono text-[11px] text-[#aaa9a2]">
                   {root.rootKind === "project" ? (root.projectName ?? "project") : "session"}
                 </span>
               {/if}
@@ -491,14 +491,14 @@
           </div>
         </div>
       {:else}
-        <div class="flex h-[var(--zavod-header-height)] shrink-0 items-center justify-between gap-3 border-b border-white/[0.07] bg-[#111110] px-4">
+        <div class="flex h-[var(--zavod-header-height)] shrink-0 items-center justify-between gap-3 border-b border-[rgba(255,255,255,0.095)] bg-[#10100f] px-4">
           <div class="flex min-w-0 flex-1 items-center gap-3">
             {#if canReturnToMessage && onReturnToMessage}
               <button
                 type="button"
                 data-testid="file-viewer-return-message-btn"
                 onclick={onReturnToMessage}
-                class="inline-flex shrink-0 items-center gap-1.5 rounded-md py-1 text-[13px] text-[#999992] transition-colors hover:text-[#ecebe6] cursor-pointer [@media(pointer:coarse)]:min-h-[44px]"
+                class="inline-flex shrink-0 items-center gap-1.5 rounded-[6px] px-1.5 py-1 text-[13px] text-[#aaa9a2] transition-colors hover:bg-[#20201e] hover:text-[#ecebe6] cursor-pointer [@media(pointer:coarse)]:min-h-[44px]"
               >
                 <ArrowLeft class="h-3.5 w-3.5 shrink-0" />
                 К сообщению
@@ -508,7 +508,7 @@
                 type="button"
                 data-testid="file-viewer-back-btn"
                 onclick={onGoBack}
-                class="inline-flex shrink-0 items-center gap-1.5 rounded-md py-1 text-[13px] text-[#999992] transition-colors hover:text-[#ecebe6] cursor-pointer [@media(pointer:coarse)]:min-h-[44px]"
+                class="inline-flex shrink-0 items-center gap-1.5 rounded-[6px] px-1.5 py-1 text-[13px] text-[#aaa9a2] transition-colors hover:bg-[#20201e] hover:text-[#ecebe6] cursor-pointer [@media(pointer:coarse)]:min-h-[44px]"
               >
                 <ArrowLeft class="h-3.5 w-3.5 shrink-0" />
                 Назад
@@ -520,7 +520,7 @@
                 type="button"
                 data-testid="file-viewer-back-btn"
                 onclick={onGoBack}
-                class="inline-flex shrink-0 items-center rounded-md px-1.5 py-1 text-[12px] text-[#767670] transition-colors hover:text-[#ecebe6] cursor-pointer [@media(pointer:coarse)]:min-h-[44px]"
+                class="inline-flex shrink-0 items-center rounded-[6px] px-1.5 py-1 text-[12px] text-[#999992] transition-colors hover:bg-[#20201e] hover:text-[#ecebe6] cursor-pointer [@media(pointer:coarse)]:min-h-[44px]"
               >
                 Назад
               </button>
@@ -531,7 +531,7 @@
                 type="button"
                 data-testid="file-viewer-return-search-btn"
                 onclick={onReturnToSearch}
-                class="inline-flex shrink-0 items-center rounded-md px-1.5 py-1 text-[13px] text-[#999992] transition-colors hover:text-[#ecebe6] cursor-pointer [@media(pointer:coarse)]:min-h-[44px]"
+                class="inline-flex shrink-0 items-center rounded-[6px] px-1.5 py-1 text-[13px] text-[#aaa9a2] transition-colors hover:bg-[#20201e] hover:text-[#ecebe6] cursor-pointer [@media(pointer:coarse)]:min-h-[44px]"
               >
                 К поиску
               </button>
@@ -547,13 +547,13 @@
                 {#if displayPath.dir}
                   <span class="text-[#999992]">{displayPath.dir}</span>
                 {/if}
-                <span class="font-semibold text-[#ecebe6]">{displayPath.name}</span>
+                <span class="font-[550] text-[#ecebe6]">{displayPath.name}</span>
               </Dialog.Title>
             </Tooltip>
 
             <div class="flex shrink-0 items-center gap-1.5">
               {#if root}
-                <span data-testid="file-viewer-root-badge" class="hidden sm:inline font-mono text-[11px] text-[#767670]">
+                <span data-testid="file-viewer-root-badge" class="hidden sm:inline font-mono text-[11px] text-[#aaa9a2]">
                   {root.rootKind === "project" ? (root.projectName ?? "project") : "session"}
                 </span>
               {/if}
@@ -576,7 +576,7 @@
               <button
                 type="button"
                 onclick={onOpenChanges}
-                class="rounded-md px-2 py-1 text-[13px] text-[#999992] transition-colors hover:bg-white/[0.06] hover:text-[#ecebe6] cursor-pointer"
+                class="rounded-[6px] bg-[#20201e] px-2.5 py-[5px] text-[12px] text-[#ecece7] transition-colors hover:bg-[#30302d] cursor-pointer"
               >
                 Изменения
               </button>
@@ -588,9 +588,9 @@
                 aria-label="Поиск в файле"
                 aria-expanded={searchOpen}
                 onclick={() => (searchOpen ? closeInFileSearch() : void openInFileSearch())}
-                class="inline-flex h-8 w-8 items-center justify-center rounded-lg text-[#999992] transition-colors hover:bg-white/[0.06] hover:text-[#ecebe6] cursor-pointer [@media(pointer:coarse)]:h-11 [@media(pointer:coarse)]:w-11 {searchOpen
-                  ? 'border border-white/[0.08] bg-white/[0.08] text-[#ecebe6]'
-                  : ''}"
+                class="inline-flex h-7 w-7 items-center justify-center rounded-[6px] transition-colors cursor-pointer [@media(pointer:coarse)]:h-11 [@media(pointer:coarse)]:w-11 {searchOpen
+                  ? 'bg-[#21382f] text-[#82dfb3]'
+                  : 'bg-[#20201e] text-[#ecece7] hover:bg-[#30302d]'}"
               >
                 <Search class="h-3.5 w-3.5" />
               </button>
@@ -602,14 +602,14 @@
                 aria-label="Обновить файл"
                 disabled={loading}
                 onclick={onRefresh}
-                class="inline-flex h-8 w-8 items-center justify-center rounded-lg text-[#999992] transition-colors hover:bg-white/[0.06] hover:text-[#ecebe6] disabled:opacity-45 cursor-pointer [@media(pointer:coarse)]:h-11 [@media(pointer:coarse)]:w-11"
+                class="inline-flex h-7 w-7 items-center justify-center rounded-[6px] bg-[#20201e] text-[#ecece7] transition-colors hover:bg-[#30302d] disabled:opacity-45 cursor-pointer [@media(pointer:coarse)]:h-11 [@media(pointer:coarse)]:w-11"
               >
                 <RefreshCw class="h-3.5 w-3.5 {loading ? 'animate-spin' : ''}" />
               </button>
             {/if}
             <Dialog.Close
               bind:ref={closeButtonEl}
-              class="inline-flex h-8 w-8 items-center justify-center rounded-lg text-[#999992] transition-colors hover:bg-white/[0.06] hover:text-[#ecebe6] cursor-pointer [@media(pointer:coarse)]:h-11 [@media(pointer:coarse)]:w-11"
+              class="inline-flex h-7 w-7 items-center justify-center rounded-[6px] bg-[#20201e] text-[#ecece7] transition-colors hover:bg-[#30302d] cursor-pointer [@media(pointer:coarse)]:h-11 [@media(pointer:coarse)]:w-11"
               aria-label="Close file viewer"
             >
               <X class="h-4 w-4" />
@@ -618,14 +618,14 @@
         </div>
       {/if}
 
-      <!-- Search bar matching reader.png -->
+      <!-- Search bar matching #wideK header surface -->
       {#if searchOpen && file && !file.binary}
         <div
           data-testid="file-viewer-search-bar"
-          class="flex flex-wrap items-center gap-2 border-b border-white/[0.07] bg-[#111110] px-4 py-2 text-xs"
+          class="flex flex-wrap items-center gap-2 border-b border-[rgba(255,255,255,0.095)] bg-[#10100f] px-4 py-2 text-xs"
         >
           <div class="relative flex min-w-[160px] flex-1 items-center">
-            <Search class="pointer-events-none absolute left-2.5 h-3.5 w-3.5 text-[#767670]" />
+            <Search class="pointer-events-none absolute left-2.5 h-3.5 w-3.5 text-[#aaa9a2]" />
             <input
               bind:this={searchInputEl}
               type="text"
@@ -645,7 +645,7 @@
                 }
               }}
               placeholder="Найти в файле..."
-              class="w-full rounded-md border border-white/[0.12] bg-[#141413] pl-8 pr-8 text-[#ecebe6] placeholder:text-[#555550] focus:border-[#4fd69c] focus:ring-1 focus:ring-[#4fd69c]/60 focus:outline-none {isPhone
+              class="w-full rounded-[6px] border border-[rgba(255,255,255,0.12)] bg-[#171716] pl-8 pr-8 text-[#ecebe6] placeholder:text-[#5a5852] focus:border-[#4fd69c] focus:outline-none {isPhone
                 ? 'min-h-[44px] py-2 text-sm'
                 : 'py-1.5 text-[13px] [@media(pointer:coarse)]:min-h-[44px]'}"
             />
@@ -657,7 +657,7 @@
                   updateSearch("", 0);
                   searchInputEl?.focus();
                 }}
-                class="absolute right-1.5 inline-flex h-6 w-6 items-center justify-center rounded text-[#999992] hover:bg-white/[0.08] hover:text-[#ecebe6] cursor-pointer"
+                class="absolute right-1.5 inline-flex h-6 w-6 items-center justify-center rounded-[4px] text-[#aaa9a2] hover:bg-[#30302d] hover:text-[#ecebe6] cursor-pointer"
               >
                 <X class="h-3.5 w-3.5" />
               </button>
@@ -666,18 +666,18 @@
 
           <span
             data-testid="file-viewer-search-count"
-            class="text-[12px] text-[#999992] tabular-nums"
+            class="text-[12px] text-[#aaa9a2] tabular-nums"
           >
             {inFileMatches.length > 0 ? `${activeMatchIdx + 1} / ${inFileMatches.length}` : "0"}
           </span>
 
-          <div class="flex items-center gap-0.5">
+          <div class="flex items-center gap-1">
             <button
               type="button"
               aria-label="Предыдущее совпадение"
               disabled={inFileMatches.length === 0}
               onclick={() => stepMatch(-1)}
-              class="inline-flex items-center justify-center rounded-md text-[#999992] transition-colors hover:bg-white/[0.06] hover:text-[#ecebe6] disabled:opacity-35 cursor-pointer {isPhone
+              class="inline-flex items-center justify-center rounded-[6px] bg-[#20201e] text-[#ecece7] transition-colors hover:bg-[#30302d] disabled:opacity-35 cursor-pointer {isPhone
                 ? 'h-11 w-11'
                 : 'h-7 w-7 [@media(pointer:coarse)]:h-11 [@media(pointer:coarse)]:w-11'}"
             >
@@ -688,7 +688,7 @@
               aria-label="Следующее совпадение"
               disabled={inFileMatches.length === 0}
               onclick={() => stepMatch(1)}
-              class="inline-flex items-center justify-center rounded-md text-[#999992] transition-colors hover:bg-white/[0.06] hover:text-[#ecebe6] disabled:opacity-35 cursor-pointer {isPhone
+              class="inline-flex items-center justify-center rounded-[6px] bg-[#20201e] text-[#ecece7] transition-colors hover:bg-[#30302d] disabled:opacity-35 cursor-pointer {isPhone
                 ? 'h-11 w-11'
                 : 'h-7 w-7 [@media(pointer:coarse)]:h-11 [@media(pointer:coarse)]:w-11'}"
             >
@@ -712,7 +712,7 @@
             type="button"
             aria-label="Закрыть поиск в файле"
             onclick={closeInFileSearch}
-            class="inline-flex items-center justify-center rounded-md text-[#999992] transition-colors hover:bg-white/[0.06] hover:text-[#ecebe6] cursor-pointer {isPhone
+            class="inline-flex items-center justify-center rounded-[6px] bg-[#20201e] text-[#ecece7] transition-colors hover:bg-[#30302d] cursor-pointer {isPhone
               ? 'h-11 w-11'
               : 'h-7 w-7 [@media(pointer:coarse)]:h-11 [@media(pointer:coarse)]:w-11'}"
           >
@@ -752,43 +752,43 @@
         </div>
       {/if}
 
-      <!-- Code view matching reader.png & file.png -->
+      <!-- Code view matching #wideK surface -->
       <div
         bind:this={scrollEl}
         onscroll={() => {
           if (scrollEl) onScrollTopChange?.(scrollEl.scrollTop);
         }}
-        class="flex-1 overflow-auto bg-[#0c0c0b] py-3 font-mono text-[13px] leading-[1.6] zavod-file-scroll"
+        class="flex-1 overflow-auto bg-[#10100f] py-3 font-mono text-[13px] leading-[21px] zavod-file-scroll"
       >
         {#if ambiguousCandidates && ambiguousCandidates.length > 0}
           <div
             data-testid="file-viewer-ambiguous-picker"
-            class="space-y-3 px-4 py-2 font-sans text-xs text-[#ecebe6]"
+            class="space-y-3 px-4 py-2 font-sans text-xs text-[#ecece7]"
           >
-            <p class="text-[#999992]">
+            <p class="text-[#aaa9a2]">
               Относительный путь <code class="font-mono text-[#ecebe6]">{requestedPath}</code> соответствует нескольким разрешённым корням. Выберите нужный корень для чтения:
             </p>
-            <div class="space-y-1.5">
+            <div class="space-y-2">
               {#each ambiguousCandidates as candidate (candidate.fullPath)}
                 <button
                   type="button"
                   data-testid="file-viewer-candidate-btn"
                   onclick={() => onSelectAmbiguousCandidate?.(candidate)}
-                  class="flex w-full items-center gap-2.5 rounded-xl border border-white/[0.08] bg-[#161614] px-3.5 py-2.5 text-left transition-colors hover:border-[#4fd69c]/50 hover:bg-[#1c1c1a] cursor-pointer {isPhone
+                  class="flex w-full items-center gap-2.5 rounded-[11px] bg-[#1c1c1a] px-3.5 py-2.5 text-left transition-colors hover:bg-[#262623] cursor-pointer {isPhone
                     ? 'min-h-[44px]'
                     : '[@media(pointer:coarse)]:min-h-[44px]'}"
                 >
                   <FolderOpen class="h-4 w-4 shrink-0 text-[#4fd69c]" />
                   <div class="min-w-0 flex-1">
                     <div class="flex items-center gap-1.5">
-                      <span class="font-medium text-[#ecebe6]">
+                      <span class="font-[550] text-[#ecebe6]">
                         {candidate.rootKind === "project"
                           ? candidate.projectName
                           : "Каталог сессии"}
                       </span>
                       <Badge tone="neutral" mono>{candidate.rootKind}</Badge>
                     </div>
-                    <div class="truncate font-mono text-[11px] text-[#767670]">
+                    <div class="truncate font-mono text-[11px] text-[#aaa9a2]">
                       {candidate.fullPath}{candidate.line ? `:${candidate.line}` : ""}
                     </div>
                   </div>
@@ -797,15 +797,15 @@
             </div>
           </div>
         {:else if loading}
-          <div class="py-10 text-center font-sans text-[13px] text-[#767670]">
+          <div class="py-10 text-center font-sans text-[13px] text-[#aaa9a2]">
             Loading file...
           </div>
         {:else if error}
-          <div class="mx-4 rounded-xl border border-status-danger/30 bg-status-danger-soft p-3.5 font-sans text-xs text-status-danger">
+          <div class="mx-4 rounded-[11px] border border-status-danger/30 bg-status-danger-soft p-3.5 font-sans text-xs text-status-danger">
             {error}
           </div>
         {:else if file?.binary}
-          <div class="py-10 text-center font-sans text-[13px] text-[#767670]">
+          <div class="py-10 text-center font-sans text-[13px] text-[#aaa9a2]">
             Binary file ({file.sizeBytes} bytes) cannot be previewed as text.
           </div>
         {:else if file}
@@ -817,13 +817,13 @@
                 <tr
                   data-line-number={lineNum}
                   data-testid={isTarget ? "file-viewer-target-line" : undefined}
-                  class={isTarget ? "bg-[#162b22]" : "hover:bg-white/[0.025]"}
+                  class={isTarget ? "bg-[#173329]" : "hover:bg-white/[0.025]"}
                 >
-                  <td class="w-12 select-none pr-4 pl-3 text-right align-top text-[12px] text-[#555550] tabular-nums">
+                  <td class="w-12 select-none pr-4 pl-3 text-right align-top text-[12px] text-[#73716a] opacity-75 tabular-nums">
                     {lineNum}
                   </td>
                   <td
-                    class="pr-4 text-[#d6d5cf] {isPhone
+                    class="pr-4 text-[#ecece7] {isPhone
                       ? 'whitespace-pre-wrap break-words'
                       : 'whitespace-pre'}"
                   >{#each splitLineSegments(line, idx) as seg, sIdx (sIdx)}{#if seg.matchIdx !== null}<mark
@@ -832,7 +832,7 @@
                           : "file-viewer-match"}
                         class="rounded-[2px] px-0.5 {seg.matchIdx === activeMatchIdx
                           ? 'bg-[#4fd69c] font-medium text-[#0b0b0a]'
-                          : 'bg-[#254436] text-[#ecebe6]'}"
+                          : 'bg-[#21382f] text-[#a2e5bd]'}"
                       >{seg.text}</mark>{:else}{seg.text}{/if}{/each}</td>
                 </tr>
               {/each}
@@ -845,6 +845,11 @@
 </Dialog.Root>
 
 <style>
+  :global(.zavod-file-viewer button:focus-visible) {
+    outline: 2px solid #4fd69c;
+    outline-offset: -2px;
+  }
+
   .zavod-file-scroll {
     scrollbar-width: thin;
     scrollbar-color: rgba(240, 236, 224, 0.14) transparent;
