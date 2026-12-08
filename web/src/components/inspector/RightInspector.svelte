@@ -1,11 +1,10 @@
 <script lang="ts">
-  import { Dialog, Tabs } from "bits-ui";
+  import { Tabs } from "bits-ui";
   import type { InspectorStore } from "../../stores/inspector.svelte.js";
   import type { ReadingStateStore } from "../../stores/readingState.svelte.js";
   import type { SessionStore } from "../../stores/session.svelte.js";
   import Icon from "../ui/Icon.svelte";
   import Tooltip from "../ui/Tooltip.svelte";
-  import ChangesTab, { type OpenDiffFileRequest } from "./ChangesTab.svelte";
   import SubagentTab from "./SubagentTab.svelte";
   import UsageTab from "./UsageTab.svelte";
   import WorkspaceTab from "./WorkspaceTab.svelte";
@@ -19,11 +18,8 @@
     writeDisabledReason: string | null;
     activeTab: InspectorTab;
     asSheet?: boolean;
-    panelOpen?: boolean;
-    suppressChangesDismiss?: boolean;
     hasActiveSession: boolean;
     onTabChange: (tab: InspectorTab) => void;
-    onOpenDiffFile?: (request: OpenDiffFileRequest) => void;
     onClose: () => void;
     closeButtonEl?: HTMLButtonElement | null;
   }
@@ -35,11 +31,8 @@
     writeDisabledReason,
     activeTab,
     asSheet = false,
-    panelOpen = true,
-    suppressChangesDismiss = false,
     hasActiveSession,
     onTabChange,
-    onOpenDiffFile,
     onClose,
     closeButtonEl = $bindable(null),
   }: Props = $props();
@@ -159,56 +152,6 @@
         <UsageTab {session} />
       </Tabs.Content>
     </Tabs.Root>
-
-    {#if activeTab === "changes" && panelOpen}
-      <Dialog.Root
-        open={true}
-        onOpenChange={(next) => {
-          if (!next && !suppressChangesDismiss && !inspector.viewer.open) {
-            onTabChange("workspace");
-          }
-        }}
-      >
-        <Dialog.Portal>
-          <Dialog.Overlay
-            data-testid="changes-overlay-backdrop"
-            style="z-index: calc(var(--zavod-z-menu) - 1);"
-            class="fixed inset-0 bg-black/45"
-          />
-          <Dialog.Content
-            data-testid="changes-overlay"
-            aria-describedby={undefined}
-            onOpenAutoFocus={(event) => {
-              if (suppressChangesDismiss || inspector.viewer.open) {
-                event.preventDefault();
-              }
-            }}
-            onEscapeKeydown={(event) => {
-              if (suppressChangesDismiss || inspector.viewer.open) {
-                event.preventDefault();
-              }
-            }}
-            onInteractOutside={(event) => {
-              if (suppressChangesDismiss || inspector.viewer.open) {
-                event.preventDefault();
-              }
-            }}
-            style="z-index: var(--zavod-z-menu);"
-            class="fixed inset-0 flex flex-col bg-[#0d0d0c] shadow-2xl min-[961px]:left-[248px] min-[1148px]:left-[min(340px,26vw)] min-[961px]:border-l min-[961px]:border-white/[0.08]"
-          >
-            <Dialog.Title class="sr-only">Changes</Dialog.Title>
-            <ChangesTab
-              {session}
-              {inspector}
-              active={true}
-              overlayMode={true}
-              onOpenFile={onOpenDiffFile}
-              onClose={() => onTabChange("workspace")}
-            />
-          </Dialog.Content>
-        </Dialog.Portal>
-      </Dialog.Root>
-    {/if}
   {:else}
     <div
       data-testid="details-empty-state"

@@ -1,11 +1,14 @@
 <script lang="ts">
+  import { Dialog } from "bits-ui";
   import { onDestroy, onMount, tick, untrack } from "svelte";
   import Composer from "./components/feed/Composer.svelte";
   import DialogsPanel from "./components/feed/DialogsPanel.svelte";
   import StatusBanners from "./components/feed/StatusBanners.svelte";
   import StreamFeed from "./components/feed/StreamFeed.svelte";
   import FileViewerModal from "./components/inspector/FileViewerModal.svelte";
-  import type { OpenDiffFileRequest } from "./components/inspector/ChangesTab.svelte";
+  import ChangesTab, {
+    type OpenDiffFileRequest,
+  } from "./components/inspector/ChangesTab.svelte";
   import RightInspector, {
     type InspectorTab,
   } from "./components/inspector/RightInspector.svelte";
@@ -1774,17 +1777,64 @@
         {writeDisabledReason}
         activeTab={inspectorTab}
         asSheet={layout.detailsAsSheet}
-        panelOpen={layout.rightOpen}
-        suppressChangesDismiss={hasOpenModal()}
         {hasActiveSession}
         onTabChange={(tab) => (inspectorTab = tab)}
-        onOpenDiffFile={handleOpenDiffFile}
         onClose={() => togglePanel("right")}
         bind:closeButtonEl={rightCloseBtn}
       />
     {/key}
   </SidePanel>
 </div>
+
+{#if hasActiveSession && inspectorTab === "changes" && layout.rightOpen}
+  {@const changesDismissSuppressed = hasOpenModal()}
+  <Dialog.Root
+    open={true}
+    onOpenChange={(next) => {
+      if (!next && !changesDismissSuppressed) {
+        inspectorTab = "workspace";
+      }
+    }}
+  >
+    <Dialog.Portal>
+      <Dialog.Overlay
+        data-testid="changes-overlay-backdrop"
+        style="z-index: calc(var(--zavod-z-menu) - 1);"
+        class="fixed inset-0 bg-black/45"
+      />
+      <Dialog.Content
+        data-testid="changes-overlay"
+        aria-describedby={undefined}
+        escapeKeydownBehavior={changesDismissSuppressed
+          ? "defer-otherwise-ignore"
+          : "close"}
+        interactOutsideBehavior={changesDismissSuppressed
+          ? "defer-otherwise-ignore"
+          : "close"}
+        trapFocus={!changesDismissSuppressed}
+        onOpenAutoFocus={(event) => {
+          if (changesDismissSuppressed) {
+            event.preventDefault();
+          }
+        }}
+        style="z-index: var(--zavod-z-menu);"
+        class="fixed inset-0 flex flex-col bg-[#0d0d0c] shadow-2xl min-[961px]:left-[248px] min-[1148px]:left-[min(340px,26vw)] min-[961px]:border-l min-[961px]:border-white/[0.08]"
+      >
+        <Dialog.Title class="sr-only">Changes</Dialog.Title>
+        {#key app.session.openGeneration}
+          <ChangesTab
+            session={app.session}
+            inspector={app.inspector}
+            active={true}
+            overlayMode={true}
+            onOpenFile={handleOpenDiffFile}
+            onClose={() => (inspectorTab = "workspace")}
+          />
+        {/key}
+      </Dialog.Content>
+    </Dialog.Portal>
+  </Dialog.Root>
+{/if}
 
 <PeersModal
   bind:open={peersModalOpen}

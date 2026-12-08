@@ -1028,9 +1028,14 @@ describe("Adaptive inspector regressions (1148<->1147, phone, close/reopen, nest
         getLocalDiff: async () => ({ files: [diffFile], truncated: false }),
         readSessionFile: async () => fileContent,
       },
-      1040,
+      1148,
     );
     openSession(app, "node-A", "sess-A", [project]);
+    await flushAll();
+
+    // Switch to overlay drawer width (1040px) and open right drawer (pinned right stays remembered for 1148 return).
+    layout.setViewportWidth(1040);
+    await flushAll();
     layout.openRight();
     await flushAll();
 
@@ -1047,12 +1052,18 @@ describe("Adaptive inspector regressions (1148<->1147, phone, close/reopen, nest
     expect(drawer.contains(overlay)).toBe(false);
     expect(document.getElementById("zavod-details")?.contains(overlay)).toBe(false);
 
-    // Open FileViewerModal on top of Changes: Escape closes ONLY FileViewerModal, leaving Changes open.
+    // Open FileViewerModal on top of Changes, then resize 1040 -> 1148 (remounts RightInspector/Changes under open FileViewerModal):
+    // Escape must still defer to FileViewerModal and leave Changes open underneath.
     document
       .querySelector<HTMLButtonElement>('button[aria-label="Open file src/app.ts"]')!
       .click();
     await flushAll();
     expect(document.querySelector('[data-testid="file-viewer-modal"]')).not.toBeNull();
+
+    layout.setViewportWidth(1148);
+    await flushAll();
+    expect(document.querySelector('[data-testid="file-viewer-modal"]')).not.toBeNull();
+    expect(document.querySelector('[data-testid="changes-overlay"]')).not.toBeNull();
 
     document.dispatchEvent(
       new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }),
@@ -1061,7 +1072,13 @@ describe("Adaptive inspector regressions (1148<->1147, phone, close/reopen, nest
     expect(document.querySelector('[data-testid="file-viewer-modal"]')).toBeNull();
     expect(document.querySelector('[data-testid="changes-overlay"]')).not.toBeNull();
 
-    // Next Escape closes ONLY Changes back to Work, leaving the right drawer open.
+    // Switch back to overlay width (1040) and verify Escape closes ONLY Changes back to Work, leaving the right drawer open.
+    layout.setViewportWidth(1040);
+    await flushAll();
+    layout.openRight();
+    await flushAll();
+    expect(document.querySelector('[data-testid="changes-overlay"]')).not.toBeNull();
+
     document.dispatchEvent(
       new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }),
     );
