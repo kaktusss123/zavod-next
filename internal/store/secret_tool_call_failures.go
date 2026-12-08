@@ -12,7 +12,8 @@ import (
 	"github.com/kaktusss123/zavod-next/internal/gen/db"
 )
 
-const secretReadLookupTimeout = 150 * time.Millisecond
+// One failed append shares this budget across every unproven address.
+const secretReadLookupBudget = 2 * time.Millisecond
 
 type volatileSecretEntry struct {
 	key        secretToolCallKey
@@ -70,12 +71,10 @@ func (s *Store) lookupExistingSecretAddressReadOnly(
 	if s.readers == nil {
 		return existingSecretAddress{}, errors.New("reader pool unavailable")
 	}
-	lookupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), secretReadLookupTimeout)
-	defer cancel()
 	var existing existingSecretAddress
-	err := s.withReaderTx(lookupCtx, func(q *db.Queries) error {
+	err := s.withReaderTx(ctx, func(q *db.Queries) error {
 		var lookupErr error
-		existing, lookupErr = lookupExistingSecretAddressTx(lookupCtx, q, sessionID, key.streamID, key.turnID, key.toolCallID)
+		existing, lookupErr = lookupExistingSecretAddressTx(ctx, q, sessionID, key.streamID, key.turnID, key.toolCallID)
 		return lookupErr
 	})
 	return existing, err
@@ -92,6 +91,11 @@ func (s *Store) recordFailedSecretMarks(
 		verified   []secretToolCallKey
 		unverified []secretToolCallKey
 	)
+	// This diagnostic read runs while the engine orders publication.
+	// Share a short budget and preserve unproven addresses for the normal
+	// reader projection and writer flush when readers are busy.
+	lookupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), secretReadLookupBudget)
+	defer cancel()
 	for _, ne := range events {
 		key, ok := secretKeyFromEvent(sessionID, ne)
 		if !ok || key == absentInTx {
@@ -101,7 +105,7 @@ func (s *Store) recordFailedSecretMarks(
 			verified = append(verified, key)
 			continue
 		}
-		existing, lookupErr := s.lookupExistingSecretAddressReadOnly(ctx, sessionID, key)
+		existing, lookupErr := s.lookupExistingSecretAddressReadOnly(lookupCtx, sessionID, key)
 		if lookupErr != nil {
 			unverified = append(unverified, key)
 			continue
