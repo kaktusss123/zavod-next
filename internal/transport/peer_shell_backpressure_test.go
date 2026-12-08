@@ -161,6 +161,20 @@ func TestPeerShellBackpressureRecoversOpenBrowserFeed(t *testing.T) {
 	if err != nil || len(fresh.Items) != 1 || fresh.Items[0].Title != "Missed during overflow" {
 		t.Fatalf("snapshot RPC on the still-connected peer: items=%+v err=%v", fresh.Items, err)
 	}
+	recoveredSnapshot := make(chan struct{})
+	var recoveredOnce sync.Once
+	unsubHub := hub.PeerHub.SubscribeHubEvents(func(ev peer.HubEvent) {
+		if ev.Type != peer.HubEventShellSnapshot || ev.NodeID != nodeID || ev.ShellSnapshot == nil {
+			return
+		}
+		if ev.NodeEpoch != fresh.NodeEpoch || ev.ShellSnapshot.Seq != fresh.Seq {
+			return
+		}
+		if len(ev.ShellSnapshot.Items) == 1 && ev.ShellSnapshot.Items[0].Title == "Missed during overflow" {
+			recoveredOnce.Do(func() { close(recoveredSnapshot) })
+		}
+	})
+	defer unsubHub()
 	close(workEngine.release)
 
 	var recoveredShell bool
@@ -190,6 +204,15 @@ func TestPeerShellBackpressureRecoversOpenBrowserFeed(t *testing.T) {
 	}
 	if len(recoveredTitles) != 2 || recoveredTitles[0] != "Buffered" || recoveredTitles[1] != "Missed during overflow" {
 		t.Fatalf("session.events titles during shell resync = %q, want [\"Buffered\" \"Missed during overflow\"]", recoveredTitles)
+	}
+
+	// Wait for the tunnel's own recovered shell.snapshot before patching again;
+	// the browser may have observed an earlier snapshot RPC while the overflowed
+	// tunnel subscription was still restarting.
+	select {
+	case <-recoveredSnapshot:
+	case <-ctx.Done():
+		t.Fatalf("tunnel shell snapshot recovery not observed (epoch=%q seq=%d): %v", fresh.NodeEpoch, fresh.Seq, ctx.Err())
 	}
 
 	// Shell feed resumed on the same tunnel while the session subscription stayed live.
