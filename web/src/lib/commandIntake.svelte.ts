@@ -1,51 +1,58 @@
-import { SvelteMap, SvelteSet } from "svelte/reactivity";
-import type { NodeInfo, Schemas } from "../gen/client.js";
+import { SvelteMap } from "svelte/reactivity";
+import type { NodeInfo } from "../gen/client.js";
+import {
+  INTAKE_STORAGE_PREFIX,
+  addressOfKey,
+  describeIntakeRequest,
+  describeIntakeUpload,
+  hasCommandIntake,
+  idTail,
+  isDirectInput,
+  isFinalCloseStatus,
+  isLostInvite,
+  isNonEmptyString,
+  keyOfAddress,
+  sameFrozenCommand,
+  targetLabelFor,
+  validateIntakeReceipt,
+  type CommandDescriptor,
+  type FrozenCommand,
+  type IntakeAddress,
+  type IntakeReceipt,
+  type IntakeRequest,
+  type IntakeUpload,
+  type RecoveryStatus,
+} from "./commandIntakeModel.js";
 import { uuidv7 } from "./uuidv7.js";
 
-export type IntakeReceipt = Schemas["CommandIntakeReceipt"];
-export type IntakeRequest = Schemas["CommandRequest"];
+export { hasCommandIntake };
+export type {
+  FrozenCommand,
+  IntakeAddress,
+  IntakeReceipt,
+  IntakeRequest,
+  IntakeUpload,
+  RecoveryStatus,
+};
 
-export interface IntakeAddress {
-  readonly nodeId: string;
-  readonly nodeEpoch: string;
-  readonly commandId: string;
-}
-
-interface IntakeUpload {
-  readonly sessionId: string;
-  readonly attachmentId: string;
-  readonly file: File;
-}
-
-type FrozenCommand =
-  | { readonly operation: string; readonly json: string }
-  | { readonly operation: "upload_attachment"; readonly upload: IntakeUpload };
-
-interface IntakeTransport {
+export interface IntakeTransport {
   submit(address: IntakeAddress, command: FrozenCommand, signal: AbortSignal): Promise<IntakeReceipt>;
   lookup(address: IntakeAddress): Promise<IntakeReceipt>;
   errorStatus(error: unknown): number;
 }
 
-const prefix = "zavod.command.v1.";
-const statusValues: ReadonlySet<string> = new Set(["accepted", "applied", "failed", "uncertain"]);
-
-type RecoveryStatus = "sending" | "accepted" | "missing" | "unavailable" | "uncertain" | "failed" | "applied";
-
 export interface IntakeNotice {
   readonly address: IntakeAddress;
-  readonly status: RecoveryStatus;
+  readonly status: Exclude<RecoveryStatus, "sending">;
+  readonly operation?: string;
+  readonly targetLabel: string;
   readonly sessionId?: string;
   readonly lostInviteId?: string;
+  readonly hadPriorReceipt: boolean;
   readonly canRepeat: boolean;
-}
-
-interface RecoveryEntry {
-  readonly address: IntakeAddress;
-  readonly status: RecoveryStatus;
-  readonly command?: FrozenCommand;
-  readonly receipt?: IntakeReceipt;
-  readonly recovering?: boolean;
+  readonly canCheck: boolean;
+  readonly isDirectInput: boolean;
+  readonly isFinalClose: boolean;
 }
 
 interface AwaitingReceipt {
@@ -54,51 +61,72 @@ interface AwaitingReceipt {
   reject(error: unknown): void;
 }
 
-function keyOf(a: IntakeAddress): string {
-  return prefix + JSON.stringify([a.nodeId, a.nodeEpoch, a.commandId]);
+interface CommandEntry {
+  readonly address: IntakeAddress;
+  readonly status: RecoveryStatus;
+  readonly command?: FrozenCommand;
+  readonly descriptor?: CommandDescriptor;
+  readonly receipt?: IntakeReceipt;
+  readonly recovering: boolean;
+  readonly hidden: boolean;
+  readonly inflight?: AwaitingReceipt;
+  readonly checkToken?: symbol;
 }
 
-function addressOf(key: string): IntakeAddress | null {
-  if (!key.startsWith(prefix)) return null;
-  try {
-    const values: unknown = JSON.parse(key.slice(prefix.length));
-    if (!Array.isArray(values) || values.length !== 3 ||
-      values.some((v) => typeof v !== "string" || v.length === 0 || v.length > 256)) {
-      return null;
-    }
-    const [nodeId, nodeEpoch, commandId] = values as string[];
-    return { nodeId, nodeEpoch, commandId };
-  } catch {
-    return null;
-  }
-}
-
-export function hasCommandIntake(node: NodeInfo | undefined | null): node is NodeInfo & { nodeEpoch: string } {
-  return node?.supportsCommandIntake === true && typeof node.nodeEpoch === "string" && node.nodeEpoch.length > 0;
-}
+const prefix = INTAKE_STORAGE_PREFIX;
+const keyOf = keyOfAddress;
+const addressOf = addressOfKey;
 
 export class CommandIntake {
   storageWarning = $state(false);
   legacyWarning = $state(false);
 
   private transport: IntakeTransport | undefined;
-  private readonly entries = new SvelteMap<string, RecoveryEntry>();
+  /** Single reactive registry owning every unresolved command, its in-flight waiter, reconcile guard, and local visibility. */
+  private readonly entries = new SvelteMap<string, CommandEntry>();
+  /** Bounded cache of settled (nodeId, commandId) -> IntakeAddress so getCreationReceipt/getInputReceipt/replays stay addressed across epoch changes. */
   private readonly completed = new SvelteMap<string, IntakeAddress>();
-  private readonly reconciling = new SvelteSet<string>();
-  private readonly awaiting = new SvelteMap<string, AwaitingReceipt>();
-  private readonly hidden = new SvelteSet<string>();
   private interval: number | undefined;
 
-  constructor(private readonly getNode: (nodeId: string) => NodeInfo | undefined | null) {}
+  constructor(
+    private readonly getNode: (nodeId: string) => NodeInfo | undefined | null,
+    private readonly getSessionTitle?: (nodeId: string, sessionId: string) => string | undefined | null,
+  ) {}
+
+  get configured(): boolean {
+    return this.transport !== undefined;
+  }
 
   get notices(): readonly IntakeNotice[] {
-    return [...this.entries.entries()].filter(([key, entry]) => entry.status !== "sending" && !this.hidden.has(key)).map(([, entry]) => ({
-      address: entry.address,
-      status: entry.status,
-      sessionId: entry.receipt?.sessionId,
-      lostInviteId: entry.receipt && isLostInvite(entry.receipt) ? entry.receipt.resultId : undefined,
-      canRepeat: entry.command !== undefined && (entry.status === "missing" || entry.status === "unavailable"),
-    }));
+    const result: IntakeNotice[] = [];
+    for (const entry of this.entries.values()) {
+      if (entry.status === "sending" || entry.hidden) continue;
+      const staleEpoch = this.isStaleEpoch(entry.address);
+      const canCheck =
+        entry.status === "accepted" ||
+        entry.status === "missing" ||
+        entry.status === "unavailable" ||
+        this.canUncertainResolve(entry);
+      const canRepeat =
+        entry.command !== undefined &&
+        entry.receipt === undefined &&
+        !staleEpoch &&
+        (entry.status === "missing" || entry.status === "unavailable");
+      result.push({
+        address: entry.address,
+        status: entry.status,
+        operation: entry.descriptor?.operation ?? entry.receipt?.operation,
+        targetLabel: targetLabelFor(entry.address, entry.descriptor, entry.receipt),
+        sessionId: entry.receipt?.sessionId ?? entry.descriptor?.sessionId,
+        lostInviteId: entry.receipt && isLostInvite(entry.receipt) ? entry.receipt.resultId : undefined,
+        hadPriorReceipt: entry.receipt !== undefined,
+        canRepeat,
+        canCheck,
+        isDirectInput: isDirectInput(entry.descriptor, entry.receipt),
+        isFinalClose: isFinalCloseStatus(entry.status),
+      });
+    }
+    return result;
   }
 
   supported(nodeId: string): boolean {
@@ -125,38 +153,69 @@ export class CommandIntake {
     this.interval = undefined;
   }
 
-  async submit(nodeId: string, request: IntakeRequest, commandId = uuidv7()): Promise<IntakeReceipt | undefined> {
-    return this.send(nodeId, commandId, { operation: request.operation, json: JSON.stringify(request) });
+  async submit(
+    nodeId: string,
+    request: IntakeRequest,
+    commandId = uuidv7(),
+    fallbackNodeEpoch?: string,
+  ): Promise<IntakeReceipt | undefined> {
+    const descriptor = describeIntakeRequest(request, (sid) => this.sessionLabel(nodeId, sid));
+    return this.send(
+      nodeId,
+      commandId,
+      { operation: request.operation, json: JSON.stringify(request) },
+      descriptor,
+      fallbackNodeEpoch,
+    );
   }
 
   async upload(nodeId: string, upload: IntakeUpload, commandId: string): Promise<IntakeReceipt | undefined> {
-    return this.send(nodeId, commandId, { operation: "upload_attachment", upload });
+    const descriptor = describeIntakeUpload(upload, this.sessionLabel(nodeId, upload.sessionId));
+    return this.send(nodeId, commandId, { operation: "upload_attachment", upload }, descriptor);
   }
 
   async lookupKnown(nodeId: string, commandId: string): Promise<IntakeReceipt | undefined> {
     const existing = this.findAddress(nodeId, commandId);
     if (!existing || !this.transport) return undefined;
-    return this.checkReceipt(existing, await this.transport.lookup(existing));
+    const entry = this.entries.get(keyOf(existing));
+    return validateIntakeReceipt(existing, await this.transport.lookup(existing), {
+      operation: entry?.descriptor?.operation ?? entry?.receipt?.operation,
+      descriptor: entry?.descriptor,
+      fromLookup: true,
+    });
   }
 
   async lookup(address: IntakeAddress): Promise<IntakeReceipt | undefined> {
     if (!this.transport) return undefined;
-    return this.checkReceipt(address, await this.transport.lookup(address));
+    const entry = this.entries.get(keyOf(address));
+    return validateIntakeReceipt(address, await this.transport.lookup(address), {
+      operation: entry?.descriptor?.operation ?? entry?.receipt?.operation,
+      descriptor: entry?.descriptor,
+      fromLookup: true,
+    });
   }
 
   async waitForResult(receipt: IntakeReceipt): Promise<IntakeReceipt> {
+    const key = keyOf(receipt);
     for (let delay = 50; receipt.state === "accepted" && delay <= 1600; delay *= 2) {
       await new Promise<void>((resolve) => setTimeout(resolve, delay));
       const next = await this.lookup(receipt);
-      if (next) this.observe(receipt, next);
+      const current = this.entries.get(key);
+      if (current && isFinalCloseStatus(current.status) && current.receipt) {
+        return current.receipt;
+      }
+      if (next && current && !isFinalCloseStatus(current.status)) {
+        this.observe(receipt, next);
+      }
       receipt = next ?? receipt;
     }
     return receipt;
   }
 
+  /** Polls only active transient states; uncertain and stale_epoch never auto-poll. */
   readonly refresh = (): void => {
     for (const entry of this.entries.values()) {
-      if (entry.status !== "failed" && entry.status !== "applied") {
+      if (entry.status === "accepted" || entry.status === "missing" || entry.status === "unavailable") {
         void this.reconcile(entry.address);
       }
     }
@@ -165,35 +224,68 @@ export class CommandIntake {
   async reconcile(address: IntakeAddress): Promise<void> {
     if (!this.transport) return;
     const key = keyOf(address);
-    const entry = this.entries.get(key);
-    if (!entry || this.reconciling.has(key)) return;
-    this.reconciling.add(key);
+    const startEntry = this.entries.get(key);
+    if (!startEntry || startEntry.checkToken !== undefined) return;
+    const checkToken = Symbol("reconcile");
+    this.entries.set(key, { ...startEntry, checkToken });
     try {
-      const receipt = this.checkReceipt(address, await this.transport.lookup(address), entry.command?.operation ?? entry.receipt?.operation);
-      if (this.entries.get(key) === entry) {
-        const waiting = this.awaiting.get(key);
-        // Only the original POST can deliver an invitation's one-time token.
-        // A lookup may finish recovery once that bounded wait has ended.
-        if (waiting && isLostInvite(receipt)) return;
-        this.awaiting.delete(key);
-        this.observe(address, receipt);
-        waiting?.resolve(receipt);
-      }
+      const receipt = validateIntakeReceipt(address, await this.transport.lookup(address), {
+        operation: startEntry.command?.operation ?? startEntry.receipt?.operation,
+        descriptor: startEntry.descriptor,
+        fromLookup: true,
+      });
+      const current = this.entries.get(key);
+      if (!current || current.checkToken !== checkToken) return;
+      // Only the original POST can deliver an invitation's one-time token.
+      if (current.inflight && isLostInvite(receipt)) return;
+      const waiter = current.inflight;
+      this.observe(address, receipt);
+      waiter?.resolve(receipt);
     } catch (error) {
-      if (this.entries.get(key) === entry) {
-        const missing = this.transport.errorStatus(error) === 404 && entry.receipt === undefined;
-        this.entries.set(key, { ...entry, status: missing ? "missing" : "unavailable" });
+      const current = this.entries.get(key);
+      if (!current || current.checkToken !== checkToken) return;
+      // While the original POST/PUT is in flight, it owns negative transitions.
+      if (current.inflight) return;
+
+      const status = this.transport.errorStatus(error);
+      // Older hubs before cross-epoch GET return 409 for a superseded nodeEpoch.
+      if (status === 409) {
+        this.entries.set(key, { ...current, status: "stale_epoch", checkToken: undefined });
+        return;
       }
+      if (status === 404) {
+        if (this.isStaleEpoch(address)) {
+          this.entries.set(key, { ...current, status: "stale_epoch", checkToken: undefined });
+          return;
+        }
+        if (current.receipt === undefined) {
+          this.entries.set(key, { ...current, status: "missing", checkToken: undefined });
+          return;
+        }
+      }
+      if (current.status === "uncertain") {
+        this.entries.set(key, { ...current, checkToken: undefined });
+        return;
+      }
+      this.entries.set(key, { ...current, status: "unavailable", checkToken: undefined });
     } finally {
-      this.reconciling.delete(key);
+      const after = this.entries.get(key);
+      if (after?.checkToken === checkToken) this.entries.set(key, { ...after, checkToken: undefined });
     }
   }
 
   async repeat(address: IntakeAddress): Promise<void> {
     const entry = this.entries.get(keyOf(address));
-    if (!entry?.command || entry.status === "sending" || entry.receipt !== undefined) return;
+    if (
+      !entry?.command ||
+      entry.status === "sending" ||
+      entry.receipt !== undefined ||
+      this.isStaleEpoch(address)
+    ) {
+      return;
+    }
     try {
-      await this.sendFrozen(address, entry.command);
+      await this.sendFrozen(address, entry.command, entry.descriptor);
     } catch {
       // Keep the addressed status available for the next reconciliation.
     }
@@ -202,28 +294,43 @@ export class CommandIntake {
   dismiss(address: IntakeAddress): void {
     const key = keyOf(address);
     const entry = this.entries.get(key);
-    if (entry?.status === "applied" || entry?.status === "failed") {
-      if (entry.receipt && isLostInvite(entry.receipt)) this.clearPersisted(address);
+    if (!entry) return;
+    if (isFinalCloseStatus(entry.status)) {
+      this.clearPersisted(address);
       this.entries.delete(key);
-      this.hidden.delete(key);
     } else {
-      this.hidden.add(key);
+      this.entries.set(key, { ...entry, hidden: true });
     }
   }
 
-  private async send(nodeId: string, commandId: string, command: FrozenCommand): Promise<IntakeReceipt | undefined> {
+  private async send(
+    nodeId: string,
+    commandId: string,
+    command: FrozenCommand,
+    descriptor: CommandDescriptor,
+    fallbackNodeEpoch?: string,
+  ): Promise<IntakeReceipt | undefined> {
     const previous = this.findAddress(nodeId, commandId);
-    if (previous) return this.sendFrozen(previous, command);
+    if (previous) return this.sendFrozen(previous, command, descriptor);
     const node = this.getNode(nodeId);
-    if (!node) throw new Error("Сведения о выбранной машине ещё не получены.");
+    if (!node) {
+      if (isNonEmptyString(fallbackNodeEpoch)) {
+        return this.sendFrozen({ nodeId, nodeEpoch: fallbackNodeEpoch, commandId }, command, descriptor);
+      }
+      throw new Error("Сведения о выбранной машине ещё не получены.");
+    }
     if (!hasCommandIntake(node)) {
       this.legacyWarning = true;
       return undefined;
     }
-    return this.sendFrozen({ nodeId, nodeEpoch: node.nodeEpoch, commandId }, command);
+    return this.sendFrozen({ nodeId, nodeEpoch: node.nodeEpoch, commandId }, command, descriptor);
   }
 
-  private async sendFrozen(address: IntakeAddress, command: FrozenCommand): Promise<IntakeReceipt> {
+  private async sendFrozen(
+    address: IntakeAddress,
+    command: FrozenCommand,
+    descriptor?: CommandDescriptor,
+  ): Promise<IntakeReceipt> {
     const transport = this.transport;
     if (!transport) throw new Error("Command transport is unavailable");
     const key = keyOf(address);
@@ -231,29 +338,46 @@ export class CommandIntake {
     if (original?.command && !sameFrozenCommand(original.command, command)) {
       throw new Error("Изменённое действие требует нового идентификатора.");
     }
-    const running = this.awaiting.get(key);
-    if (running) return running.promise;
+    if (original?.inflight) return original.inflight.promise;
     if (original?.receipt) {
-      const receipt = this.checkReceipt(address, await transport.lookup(address), original.receipt.operation);
+      const receipt = validateIntakeReceipt(address, await transport.lookup(address), {
+        operation: original.receipt.operation,
+        descriptor: original.descriptor,
+        fromLookup: true,
+      });
       this.observe(address, receipt);
       return receipt;
     }
-    const frozen = original?.command ?? command;
-    this.entries.set(key, { address, command: frozen, status: "sending", recovering: original?.recovering });
-    this.hidden.delete(key);
-    this.persist(address);
 
+    const frozen = original?.command ?? command;
+    const frozenDescriptor = original?.descriptor ?? descriptor;
     const abort = new AbortController();
     const waiter = createReceiptWaiter();
-    this.awaiting.set(key, waiter);
+    this.entries.set(key, {
+      address,
+      command: frozen,
+      descriptor: frozenDescriptor,
+      status: "sending",
+      recovering: original?.recovering ?? false,
+      hidden: false,
+      inflight: waiter,
+    });
+    this.persist(address);
+
     const firstLookup = setTimeout(() => void this.reconcile(address), 450);
-    const stopWaiting = setTimeout(() => waiter.reject(new Error("Ответ на команду задерживается. Идёт сверка с владельцем.")), 7500);
+    const stopWaiting = setTimeout(
+      () => waiter.reject(new Error("Ответ на команду задерживается. Идёт сверка с владельцем.")),
+      7500,
+    );
 
     void transport.submit(address, frozen, abort.signal).then(
       (result) => {
-        if (this.awaiting.get(key) !== waiter) return;
+        if (this.entries.get(key)?.inflight !== waiter) return;
         try {
-          const receipt = this.checkReceipt(address, result, frozen.operation);
+          const receipt = validateIntakeReceipt(address, result, {
+            operation: frozen.operation,
+            descriptor: frozenDescriptor,
+          });
           this.observe(address, receipt);
           waiter.resolve(receipt);
         } catch (error) {
@@ -261,28 +385,35 @@ export class CommandIntake {
         }
       },
       (error: unknown) => {
-        if (this.awaiting.get(key) === waiter) waiter.reject(error);
+        if (this.entries.get(key)?.inflight === waiter) waiter.reject(error);
       },
     );
 
     try {
       const receipt = await waiter.promise;
-      // A lookup can prove acceptance while the original POST is still waiting.
       abort.abort();
       return receipt;
     } catch (error) {
       const entry = this.entries.get(key);
       if (entry && !entry.receipt) {
         const status = transport.errorStatus(error);
-        if (status >= 400 && status < 500 && status !== 404 && original === undefined && entry.status === "sending") {
+        const definiteClientRejection =
+          status >= 400 && status < 500 && status !== 404 && status !== 408 && status !== 429;
+        if (definiteClientRejection && original === undefined && !entry.recovering && entry.status === "sending") {
           this.entries.delete(key);
           this.clearPersisted(address);
         } else {
-          this.entries.set(key, { ...entry, status: entry.status === "missing" ? "missing" : "unavailable", recovering: true });
+          const nextStatus: RecoveryStatus = original?.status === "missing" ? "missing" : "unavailable";
+          this.entries.set(key, {
+            ...entry,
+            status: nextStatus,
+            recovering: true,
+            inflight: undefined,
+            checkToken: undefined,
+          });
         }
       }
-      if (frozen.operation === "create_peer_invite") {
-        if (this.awaiting.get(key) === waiter) this.awaiting.delete(key);
+      if (frozen.operation === "create_peer_invite" && this.entries.has(key)) {
         abort.abort();
         void this.reconcile(address);
       }
@@ -290,26 +421,62 @@ export class CommandIntake {
     } finally {
       clearTimeout(firstLookup);
       clearTimeout(stopWaiting);
-      if (this.awaiting.get(key) === waiter) this.awaiting.delete(key);
+      const current = this.entries.get(key);
+      if (current?.inflight === waiter) {
+        this.entries.set(key, { ...current, inflight: undefined });
+      }
     }
   }
 
   private observe(address: IntakeAddress, receipt: IntakeReceipt): void {
     const key = keyOf(address);
+    const existing = this.entries.get(key);
     const lostInvite = isLostInvite(receipt);
-    const recovering = this.entries.get(key)?.recovering || lostInvite;
+    const recovering = (existing?.recovering ?? false) || lostInvite;
     if (receipt.state === "applied" || receipt.state === "failed") {
       this.remember(address);
       if (!lostInvite) this.clearPersisted(address);
-      if ((receipt.state === "failed" || recovering) && !this.hidden.has(key)) {
-        this.entries.set(key, { address, status: receipt.state, receipt });
+      if ((receipt.state === "failed" || recovering) && !(existing?.hidden ?? false)) {
+        this.entries.set(key, {
+          address,
+          status: receipt.state,
+          descriptor: existing?.descriptor,
+          receipt,
+          recovering,
+          hidden: false,
+        });
       } else {
         this.entries.delete(key);
-        this.hidden.delete(key);
       }
     } else {
-      this.entries.set(key, { address, status: receipt.state, receipt, recovering });
+      this.entries.set(key, {
+        address,
+        status: receipt.state,
+        descriptor: existing?.descriptor,
+        receipt,
+        recovering,
+        hidden: existing?.hidden ?? false,
+      });
     }
+  }
+
+  private isStaleEpoch(address: IntakeAddress): boolean {
+    const node = this.getNode(address.nodeId);
+    return typeof node?.nodeEpoch === "string" && node.nodeEpoch.length > 0 && node.nodeEpoch !== address.nodeEpoch;
+  }
+
+  private canUncertainResolve(entry: CommandEntry): boolean {
+    return (
+      entry.status === "uncertain" &&
+      isNonEmptyString(entry.receipt?.deliveryAttemptId) &&
+      entry.receipt.targetDeleted !== true &&
+      !this.isStaleEpoch(entry.address)
+    );
+  }
+
+  private sessionLabel(nodeId: string, sessionId: string): string {
+    const title = this.getSessionTitle?.(nodeId, sessionId)?.trim();
+    return title && title.length > 0 ? title : `задача ${idTail(sessionId)}`;
   }
 
   private findAddress(nodeId: string, commandId: string): IntakeAddress | undefined {
@@ -325,15 +492,6 @@ export class CommandIntake {
       const oldest = this.completed.keys().next().value;
       if (oldest !== undefined) this.completed.delete(oldest);
     }
-  }
-
-  private checkReceipt(address: IntakeAddress, receipt: IntakeReceipt, operation?: string): IntakeReceipt {
-    if (!receipt || receipt.nodeId !== address.nodeId || receipt.nodeEpoch !== address.nodeEpoch ||
-      receipt.commandId !== address.commandId || typeof receipt.operation !== "string" ||
-      (operation !== undefined && operation !== receipt.operation) || !statusValues.has(receipt.state)) {
-      throw new Error("Unexpected command receipt");
-    }
-    return receipt;
   }
 
   private persist(address: IntakeAddress): void {
@@ -368,19 +526,32 @@ export class CommandIntake {
   private restoreAddress(key: string): void {
     const address = addressOf(key);
     if (address && !this.entries.has(key)) {
-      this.entries.set(key, { address, status: "unavailable", recovering: true });
+      this.entries.set(key, {
+        address,
+        status: "unavailable",
+        recovering: true,
+        hidden: false,
+      });
     }
   }
 
   private readonly onStorage = (event: StorageEvent): void => {
+    if (event.storageArea !== null && event.storageArea !== window.localStorage) return;
+    // External localStorage.clear() (key === null) does not prove any command settled.
     if (event.key === null || !event.key.startsWith(prefix)) return;
-    if (event.newValue !== null) this.restoreAddress(event.key);
+    if (event.newValue === null) {
+      const entry = this.entries.get(event.key);
+      if (!entry || entry.inflight) return;
+      // Drop cross-tab restored entries and settled/lost-invite entries when another tab
+      // clears the shared key, without erasing an unconfirmed frozen body owned by this tab.
+      if (!entry.command || (entry.receipt !== undefined && isLostInvite(entry.receipt))) {
+        this.entries.delete(event.key);
+      }
+      return;
+    }
+    this.restoreAddress(event.key);
     this.refresh();
   };
-}
-
-function isLostInvite(receipt: IntakeReceipt): boolean {
-  return receipt.operation === "create_peer_invite" && receipt.state === "applied" && !receipt.peerInvite;
 }
 
 function createReceiptWaiter(): AwaitingReceipt {
@@ -391,11 +562,4 @@ function createReceiptWaiter(): AwaitingReceipt {
     reject = rejectPromise;
   });
   return { promise, resolve, reject };
-}
-
-function sameFrozenCommand(left: FrozenCommand, right: FrozenCommand): boolean {
-  if ("json" in left && "json" in right) return left.json === right.json;
-  return "upload" in left && "upload" in right &&
-    left.upload.sessionId === right.upload.sessionId && left.upload.attachmentId === right.upload.attachmentId &&
-    left.upload.file === right.upload.file;
 }

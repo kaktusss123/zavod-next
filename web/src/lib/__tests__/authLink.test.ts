@@ -1,9 +1,12 @@
 import { describe, expect, it, vi } from "vitest";
 import {
+  bootstrapOperatorApp,
   confirmOperatorLink,
   INVALID_LINK_MESSAGE,
+  isOperatorAuthHash,
   UNCERTAIN_CONFIRM_MESSAGE,
   UNSUPPORTED_SERVER_MESSAGE,
+  type AuthBootstrapEnv,
   type AuthLinkEnv,
 } from "../authLink";
 
@@ -236,5 +239,139 @@ describe("confirmOperatorLink", () => {
       message: UNCERTAIN_CONFIRM_MESSAGE,
     });
     expect(failFetch).toHaveBeenCalledTimes(1);
+  });
+});
+
+function makeBootstrapEnv(initialHash: string, fetchImpl: typeof fetch): {
+  env: AuthBootstrapEnv;
+  target: EventTarget;
+  reload: ReturnType<typeof vi.fn>;
+  replaceState: ReturnType<typeof vi.fn>;
+  setHash: (nextHash: string) => void;
+} {
+  const target = new EventTarget();
+  const reload = vi.fn();
+  const replaceState = vi.fn((_state: unknown, _title: string, url?: string | URL | null) => {
+    const next = typeof url === "string" ? url : "";
+    const hashIdx = next.indexOf("#");
+    location.hash = hashIdx >= 0 ? next.slice(hashIdx) : "";
+    location.href = `https://home.example:7420/${location.hash}`;
+  });
+  const location = {
+    hash: initialHash,
+    href: `https://home.example:7420/${initialHash}`,
+    pathname: "/",
+    search: "",
+    reload,
+  };
+  return {
+    env: {
+      location,
+      history: { state: null, replaceState },
+      fetch: fetchImpl,
+      addEventListener: target.addEventListener.bind(target) as Window["addEventListener"],
+      removeEventListener: target.removeEventListener.bind(target) as Window["removeEventListener"],
+    },
+    target,
+    reload,
+    replaceState,
+    setHash(nextHash: string) {
+      location.hash = nextHash;
+      location.href = `https://home.example:7420/${nextHash}`;
+    },
+  };
+}
+
+describe("bootstrapOperatorApp hashchange reload boundary", () => {
+  it.each([
+    ["one-time link", "#/auth/redeem?id=sess-2&code=secret-2"],
+    ["legacy link", "#/auth/redeem?token=legacy-2"],
+  ])("hides running UI, stops propagation, and reloads on %s hashchange without in-place fetch", async (_label, authHash) => {
+    const events: string[] = [];
+    const fetchMock = vi.fn();
+    const { env, target, reload, setHash } = makeBootstrapEnv("", fetchMock as unknown as typeof fetch);
+    reload.mockImplementation(() => {
+      events.push("reload");
+    });
+
+    const mountApp = vi.fn(() => {
+      events.push("mountApp");
+    });
+    const hideUi = vi.fn(() => {
+      events.push("hideUi");
+    });
+    const showError = vi.fn();
+
+    const cleanup = bootstrapOperatorApp({ env, hideUi, mountApp, showError });
+    const downstreamListener = vi.fn();
+    target.addEventListener("hashchange", downstreamListener);
+
+    try {
+      await Promise.resolve();
+      expect(mountApp).toHaveBeenCalledTimes(1);
+
+      // Normal session hash does not reload or block downstream listeners.
+      setHash("#/nodes/n1/sessions/s1");
+      target.dispatchEvent(new Event("hashchange"));
+      expect(isOperatorAuthHash(env.location.hash)).toBe(false);
+      expect(hideUi).not.toHaveBeenCalled();
+      expect(reload).not.toHaveBeenCalled();
+      expect(downstreamListener).toHaveBeenCalledTimes(1);
+
+      // Auth hashchange hides UI before reload and suppresses downstream listeners.
+      setHash(authHash);
+      target.dispatchEvent(new Event("hashchange"));
+      expect(events).toEqual(["mountApp", "hideUi", "reload"]);
+      expect(downstreamListener).toHaveBeenCalledTimes(1);
+      expect(fetchMock).not.toHaveBeenCalled();
+      expect(showError).not.toHaveBeenCalled();
+    } finally {
+      cleanup();
+    }
+  });
+
+  it("drops late Link 1 exchange results when Link 2 arrives on hashchange before Link 1 settles", async () => {
+    let resolveExchange!: (resp: Response) => void;
+    const fetchMock = vi
+      .fn()
+      .mockImplementationOnce(() => new Promise<Response>((resolve) => { resolveExchange = resolve; }))
+      .mockResolvedValueOnce(
+        jsonResponse({
+          authenticated: true,
+          mode: "session",
+          sessionId: "sess-1",
+          cookieSessionId: "sess-1",
+        }),
+      );
+
+    const { env, target, reload, setHash } = makeBootstrapEnv(
+      "#/auth/redeem?id=sess-1&code=code-1",
+      fetchMock as unknown as typeof fetch,
+    );
+    const hideUi = vi.fn();
+    const mountApp = vi.fn();
+    const showError = vi.fn();
+
+    const cleanup = bootstrapOperatorApp({ env, hideUi, mountApp, showError });
+    try {
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+
+      // Link 2 arrives while Link 1's POST /api/auth/exchange is still in flight.
+      setHash("#/auth/redeem?id=sess-2&code=code-2");
+      target.dispatchEvent(new Event("hashchange"));
+      expect(hideUi).toHaveBeenCalledTimes(1);
+      expect(reload).toHaveBeenCalledTimes(1);
+
+      // Link 1's late 200 + status must not mount App or show an error.
+      resolveExchange(jsonResponse({ ok: true, sessionId: "sess-1" }));
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+
+      expect(mountApp).not.toHaveBeenCalled();
+      expect(showError).not.toHaveBeenCalled();
+    } finally {
+      cleanup();
+    }
   });
 });

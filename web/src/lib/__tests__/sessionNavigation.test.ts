@@ -232,4 +232,36 @@ describe("Authoritative not_found cleanup via SessionStore and hash sync via Ses
       app.destroy();
     }
   });
+
+  it("leaves auth-redeem fragments untouched on popstate, hashchange, and reactive syncEffect", () => {
+    const app = createAppStores({ api: createMockApi() });
+    const { session, readingState } = app;
+    const captureSpy = vi.spyOn(readingState, "captureActive");
+    const closeSpy = vi.spyOn(session, "close");
+    const nav = new SessionNavigationController(session, readingState);
+    const unmountNav = nav.mount();
+
+    try {
+      session.open("node-a", "sess-1");
+      nav.syncEffect(session.activeNodeId, session.activeSessionId, false);
+      expect(window.location.hash).toBe(formatSessionHash("node-a", "sess-1"));
+
+      for (const authHash of [
+        "#/auth/redeem?id=sess-2&code=secret-2",
+        "#/auth/redeem?token=legacy-token",
+      ]) {
+        window.history.replaceState(null, "", authHash);
+        window.dispatchEvent(new PopStateEvent("popstate"));
+        window.dispatchEvent(new HashChangeEvent("hashchange"));
+        nav.syncEffect(session.activeNodeId, session.activeSessionId, false);
+
+        expect(window.location.hash).toBe(authHash);
+        expect(captureSpy).not.toHaveBeenCalled();
+        expect(closeSpy).not.toHaveBeenCalled();
+      }
+    } finally {
+      unmountNav();
+      app.destroy();
+    }
+  });
 });

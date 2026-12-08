@@ -1,26 +1,79 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { NodeInfo } from "../../gen/client.js";
+import { ApiError, createZavodApi } from "../api.js";
 import { CommandIntake, type IntakeAddress, type IntakeReceipt } from "../commandIntake.svelte.js";
 
-const address = {
+const address: IntakeAddress = {
   nodeId: "work",
   nodeEpoch: "epoch-1",
-  commandId: "d8177e29-4f67-4bd7-aef8-0e9a745b6031",
+  commandId: "0194f0ab-7c1d-7000-8000-000000006031",
+};
+
+const secondAddress: IntakeAddress = {
+  nodeId: "work",
+  nodeEpoch: "epoch-1",
+  commandId: "0194f0ab-7c1d-7000-8000-000000006032",
 };
 
 const node: NodeInfo = {
-  nodeId: address.nodeId, nodeEpoch: address.nodeEpoch, supportsCommandIntake: true,
-  role: "node", state: "online", name: "Work", capabilities: [],
+  nodeId: address.nodeId,
+  nodeEpoch: address.nodeEpoch,
+  supportsCommandIntake: true,
+  role: "node",
+  state: "online",
+  name: "Work",
+  capabilities: [],
 };
 
-function receipt(state: IntakeReceipt["state"]): IntakeReceipt {
-  return { ...address, operation: "submit_input", sessionId: "session-1", state, replayed: false };
+function deliveryStateFor(state: IntakeReceipt["state"]): IntakeReceipt["deliveryState"] {
+  switch (state) {
+    case "accepted":
+      return "dispatching";
+    case "applied":
+      return "delivered";
+    case "failed":
+      return "not_sent";
+    case "uncertain":
+      return "uncertain";
+  }
+}
+
+function receipt(
+  state: IntakeReceipt["state"],
+  overrides: Partial<IntakeReceipt> = {},
+): IntakeReceipt {
+  const op = overrides.operation ?? "submit_input";
+  const needsDelivery = op === "submit_input" || op === "steer_session" || op === "respond_dialog";
+  return {
+    ...address,
+    operation: op,
+    sessionId: "session-1",
+    state,
+    replayed: false,
+    ...(needsDelivery ? { deliveryAttemptId: "att-1", deliveryState: deliveryStateFor(state) } : {}),
+    ...overrides,
+  };
+}
+
+class StatusError extends Error {
+  constructor(readonly status: number, message: string) {
+    super(message);
+  }
 }
 
 function attachTransport(intake: CommandIntake) {
   const submit = vi.fn<(_address: IntakeAddress, _command: unknown) => Promise<IntakeReceipt>>();
   const lookup = vi.fn<(_address: IntakeAddress) => Promise<IntakeReceipt>>();
-  intake.configure({ submit, lookup, errorStatus: (error) => error === "missing" ? 404 : 0 });
+  intake.configure({
+    submit,
+    lookup,
+    errorStatus: (error) => {
+      if (error === "missing") return 404;
+      if (error instanceof StatusError) return error.status;
+      if (error instanceof ApiError) return error.status;
+      return 0;
+    },
+  });
   return { submit, lookup };
 }
 
@@ -41,6 +94,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.useRealTimers();
   if (originalStorage) Object.defineProperty(window, "localStorage", originalStorage);
   else Reflect.deleteProperty(window, "localStorage");
 });
@@ -87,7 +141,7 @@ describe("addressed command recovery", () => {
     const intake = new CommandIntake(() => node);
     const { submit, lookup } = attachTransport(intake);
     submit.mockResolvedValueOnce(receipt("accepted"));
-    lookup.mockResolvedValueOnce(receipt("uncertain"));
+    lookup.mockResolvedValueOnce(receipt("uncertain", { deliveryAttemptId: "att-1" }));
 
     const result = await intake.submit(node.nodeId, {
       operation: "submit_input", sessionId: "session-1", body: { mode: "send", text: "message" },
@@ -121,7 +175,13 @@ describe("addressed command recovery", () => {
   it("keeps the original POST available for the one-time invitation token", async () => {
     const intake = new CommandIntake(() => node);
     const { submit, lookup } = attachTransport(intake);
-    const invitation = { ...address, operation: "create_peer_invite", state: "applied", replayed: true, resultId: "invite-id" } as const;
+    const invitation = {
+      ...address,
+      operation: "create_peer_invite",
+      state: "applied",
+      replayed: true,
+      resultId: "invite-id",
+    } as const;
     let deliverPost!: (receipt: IntakeReceipt) => void;
     submit.mockReturnValueOnce(new Promise((resolve) => { deliverPost = resolve; }));
     lookup.mockResolvedValueOnce(invitation);
@@ -144,7 +204,13 @@ describe("addressed command recovery", () => {
     const intake = new CommandIntake(() => node);
     const { submit, lookup } = attachTransport(intake);
     submit.mockRejectedValueOnce(new Error("disconnected"));
-    lookup.mockResolvedValue({ ...address, operation: "create_peer_invite", state: "applied", replayed: true, resultId: "invite-id" });
+    lookup.mockResolvedValue({
+      ...address,
+      operation: "create_peer_invite",
+      state: "applied",
+      replayed: true,
+      resultId: "invite-id",
+    });
     await expect(intake.submit(node.nodeId, {
       operation: "create_peer_invite", body: { name: "Work" },
     }, address.commandId)).rejects.toThrow("disconnected");
@@ -180,5 +246,765 @@ describe("addressed command recovery", () => {
       ...message, body: { ...message.body, text: "edited" },
     }, address.commandId)).rejects.toThrow("нового идентификатора");
     expect(submit).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("Neon F1 — active POST/PUT owns negative transitions and 4xx cleanup", () => {
+  it.each([400, 409] as const)(
+    "cleans up delayed primary POST %i after early 404 GET without false missing and preserves other client keys",
+    async (statusCode) => {
+      vi.useFakeTimers();
+      const otherClientKey = `zavod.command.v1.${JSON.stringify(Object.values(secondAddress))}`;
+      window.localStorage.setItem(otherClientKey, "");
+
+      const intake = new CommandIntake(() => node);
+      const { submit, lookup } = attachTransport(intake);
+      let rejectPost!: (err: unknown) => void;
+      submit.mockReturnValueOnce(new Promise((_resolve, reject) => { rejectPost = reject; }));
+      lookup.mockRejectedValueOnce(new StatusError(404, "not found"));
+
+      const pending = intake.submit(node.nodeId, {
+        operation: "edit_queued_message",
+        sessionId: "session-1",
+        body: { id: "msg-1", version: 2, text: "updated" },
+      }, address.commandId);
+      const expectation = expect(pending).rejects.toMatchObject({ status: statusCode });
+
+      await vi.advanceTimersByTimeAsync(500);
+      expect(lookup).toHaveBeenCalledTimes(1);
+      expect(intake.notices).toEqual([]);
+
+      rejectPost(new StatusError(statusCode, `rejected ${statusCode}`));
+      await expectation;
+
+      expect(intake.notices).toEqual([]);
+      expect(window.localStorage.length).toBe(1);
+      expect(window.localStorage.key(0)).toBe(otherClientKey);
+    },
+  );
+
+  it("cleans up delayed primary PUT 413 after early 404 GET without flashing missing", async () => {
+    vi.useFakeTimers();
+    const intake = new CommandIntake(() => node);
+    const { submit, lookup } = attachTransport(intake);
+    let rejectPut!: (err: unknown) => void;
+    submit.mockReturnValueOnce(new Promise((_resolve, reject) => { rejectPut = reject; }));
+    lookup.mockRejectedValueOnce(new StatusError(404, "not found"));
+
+    const file = new File(["payload"], "big.bin", { type: "application/octet-stream" });
+    const pending = intake.upload(node.nodeId, {
+      sessionId: "session-1",
+      attachmentId: address.commandId,
+      file,
+    }, address.commandId);
+    const expectation = expect(pending).rejects.toMatchObject({ status: 413 });
+
+    await vi.advanceTimersByTimeAsync(500);
+    expect(lookup).toHaveBeenCalledTimes(1);
+    expect(intake.notices).toEqual([]);
+
+    rejectPut(new StatusError(413, "payload too large"));
+    await expectation;
+
+    expect(intake.notices).toEqual([]);
+    expect(window.localStorage.length).toBe(0);
+  });
+
+  it("does not flip to unavailable on early network GET failure while POST is active", async () => {
+    vi.useFakeTimers();
+    const intake = new CommandIntake(() => node);
+    const { submit, lookup } = attachTransport(intake);
+    let resolvePost!: (r: IntakeReceipt) => void;
+    submit.mockReturnValueOnce(new Promise((resolve) => { resolvePost = resolve; }));
+    lookup.mockRejectedValueOnce(new Error("transient network glitch"));
+
+    const pending = intake.submit(node.nodeId, {
+      operation: "stop_session",
+      sessionId: "session-1",
+    }, address.commandId);
+
+    await vi.advanceTimersByTimeAsync(500);
+    expect(lookup).toHaveBeenCalledTimes(1);
+    expect(intake.notices).toEqual([]);
+
+    resolvePost(receipt("applied", { operation: "stop_session" }));
+    await expect(pending).resolves.toMatchObject({ state: "applied" });
+    expect(intake.notices).toEqual([]);
+    expect(window.localStorage.length).toBe(0);
+  });
+
+  it("does not erase an already unclear intention when a subsequent repeat gets 409", async () => {
+    const intake = new CommandIntake(() => node);
+    const { submit } = attachTransport(intake);
+    submit
+      .mockRejectedValueOnce(new Error("network drop"))
+      .mockRejectedValueOnce(new StatusError(409, "conflict on repeat"));
+
+    await expect(intake.submit(node.nodeId, {
+      operation: "stop_session",
+      sessionId: "session-1",
+    }, address.commandId)).rejects.toThrow("network drop");
+    expect(intake.notices[0]?.status).toBe("unavailable");
+    expect(window.localStorage.length).toBe(1);
+
+    await intake.repeat(address);
+    expect(intake.notices).toHaveLength(1);
+    expect(intake.notices[0]?.status).toBe("unavailable");
+    expect(window.localStorage.length).toBe(1);
+  });
+});
+
+describe("Neon F2 & Sol F7 — uncertain trajectories and stale nodeEpoch lifecycle", () => {
+  it("recovers an old-epoch receipt when owner GET returns 200 (Sol F7 positive control)", async () => {
+    const currentNode: NodeInfo = { ...node, nodeEpoch: "epoch-2" };
+    const intake = new CommandIntake(() => currentNode);
+    const { lookup } = attachTransport(intake);
+    window.localStorage.setItem(`zavod.command.v1.${JSON.stringify(Object.values(address))}`, "");
+    lookup.mockResolvedValueOnce(receipt("applied", { nodeEpoch: "epoch-1" }));
+
+    intake.start();
+    try {
+      await vi.waitFor(() => expect(intake.notices[0]?.status).toBe("applied"));
+      expect(window.localStorage.length).toBe(0);
+    } finally {
+      intake.destroy();
+    }
+  });
+
+  it("stops polling and disables repeat when owner epoch changed and GET returns 404", async () => {
+    vi.useFakeTimers();
+    let currentNode: NodeInfo = { ...node, nodeEpoch: "epoch-1" };
+    const intake = new CommandIntake(() => currentNode);
+    const { submit, lookup } = attachTransport(intake);
+    submit.mockRejectedValueOnce(new Error("network drop"));
+
+    await expect(intake.submit(node.nodeId, {
+      operation: "stop_session",
+      sessionId: "session-1",
+    }, address.commandId)).rejects.toThrow("network drop");
+
+    currentNode = { ...node, nodeEpoch: "epoch-2" };
+    lookup.mockRejectedValue(new StatusError(404, "not found"));
+
+    intake.start();
+    try {
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(intake.notices[0]).toMatchObject({
+        status: "stale_epoch",
+        hadPriorReceipt: false,
+        canRepeat: false,
+        canCheck: false,
+        isFinalClose: true,
+      });
+
+      await intake.repeat(address);
+      expect(submit).toHaveBeenCalledTimes(1);
+
+      const callsBefore = lookup.mock.calls.length;
+      await vi.advanceTimersByTimeAsync(10_000);
+      intake.refresh();
+      await Promise.resolve();
+      expect(lookup).toHaveBeenCalledTimes(callsBefore);
+
+      expect(window.localStorage.length).toBe(1);
+      intake.dismiss(address);
+      expect(intake.notices).toEqual([]);
+      expect(window.localStorage.length).toBe(0);
+    } finally {
+      intake.destroy();
+    }
+  });
+
+  it("stops polling on stale-epoch 404 even when a prior accepted receipt was already observed", async () => {
+    vi.useFakeTimers();
+    let currentNode: NodeInfo = { ...node, nodeEpoch: "epoch-1" };
+    const intake = new CommandIntake(() => currentNode);
+    const { submit, lookup } = attachTransport(intake);
+    submit.mockResolvedValueOnce(receipt("accepted"));
+
+    await intake.submit(node.nodeId, {
+      operation: "submit_input",
+      sessionId: "session-1",
+      body: { mode: "send", text: "hello" },
+    }, address.commandId);
+
+    currentNode = { ...node, nodeEpoch: "epoch-2" };
+    lookup.mockRejectedValue(new StatusError(404, "not found in restored backup"));
+
+    intake.start();
+    try {
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(intake.notices[0]).toMatchObject({
+        status: "stale_epoch",
+        hadPriorReceipt: true,
+        canRepeat: false,
+        canCheck: false,
+        isFinalClose: true,
+      });
+      const callsBefore = lookup.mock.calls.length;
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(lookup).toHaveBeenCalledTimes(callsBefore);
+    } finally {
+      intake.destroy();
+    }
+  });
+
+  it("treats old-hub 409 on GET as stale_epoch and stops polling", async () => {
+    vi.useFakeTimers();
+    const intake = new CommandIntake(() => node);
+    const { lookup } = attachTransport(intake);
+    window.localStorage.setItem(`zavod.command.v1.${JSON.stringify(Object.values(address))}`, "");
+    lookup.mockRejectedValue(new StatusError(409, "different node generation"));
+
+    intake.start();
+    try {
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(intake.notices[0]?.status).toBe("stale_epoch");
+      expect(intake.notices[0]?.canCheck).toBe(false);
+      expect(intake.notices[0]?.canRepeat).toBe(false);
+
+      const callsBefore = lookup.mock.calls.length;
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(lookup).toHaveBeenCalledTimes(callsBefore);
+
+      intake.dismiss(address);
+      expect(window.localStorage.length).toBe(0);
+    } finally {
+      intake.destroy();
+    }
+  });
+
+  it("distinguishes temporary 503 unavailability on old epoch from missing receipt while forbidding repeat", async () => {
+    let currentNode: NodeInfo = { ...node, nodeEpoch: "epoch-1" };
+    const intake = new CommandIntake(() => currentNode);
+    const { submit, lookup } = attachTransport(intake);
+    submit.mockRejectedValueOnce(new Error("drop"));
+
+    await expect(intake.submit(node.nodeId, {
+      operation: "stop_session",
+      sessionId: "session-1",
+    }, address.commandId)).rejects.toThrow("drop");
+
+    currentNode = { ...node, nodeEpoch: "epoch-2" };
+    lookup
+      .mockRejectedValueOnce(new StatusError(503, "node offline"))
+      .mockResolvedValueOnce(receipt("applied", { operation: "stop_session", nodeEpoch: "epoch-1" }));
+
+    await intake.reconcile(address);
+    expect(intake.notices[0]?.status).toBe("unavailable");
+    expect(intake.notices[0]?.canRepeat).toBe(false);
+    expect(intake.notices[0]?.canCheck).toBe(true);
+
+    await intake.reconcile(address);
+    expect(intake.notices[0]?.status).toBe("applied");
+    expect(window.localStorage.length).toBe(0);
+  });
+
+  it("stops polling for terminal standalone uncertain and clears key on explicit close", async () => {
+    vi.useFakeTimers();
+    const intake = new CommandIntake(() => node);
+    const { submit, lookup } = attachTransport(intake);
+    submit.mockResolvedValueOnce(receipt("uncertain", {
+      operation: "connect_peer",
+      sessionId: undefined,
+      deliveryAttemptId: undefined,
+      deliveryState: undefined,
+    }));
+
+    await intake.submit(node.nodeId, {
+      operation: "connect_peer",
+      body: { hubUrl: "https://hub.example", token: "tok", name: "Home" },
+    }, address.commandId);
+
+    intake.start();
+    try {
+      expect(intake.notices[0]).toMatchObject({
+        status: "uncertain",
+        canCheck: false,
+        isFinalClose: true,
+      });
+
+      await vi.advanceTimersByTimeAsync(10_000);
+      intake.refresh();
+      await Promise.resolve();
+      expect(lookup).not.toHaveBeenCalled();
+
+      expect(window.localStorage.length).toBe(1);
+      intake.dismiss(address);
+      expect(intake.notices).toEqual([]);
+      expect(window.localStorage.length).toBe(0);
+    } finally {
+      intake.destroy();
+    }
+  });
+
+  it("stops automatic polling for delivery-attempt uncertain while allowing manual reconcile to observe FinishDelivery", async () => {
+    vi.useFakeTimers();
+    const intake = new CommandIntake(() => node);
+    const { submit, lookup } = attachTransport(intake);
+    submit.mockResolvedValueOnce(receipt("uncertain", { deliveryAttemptId: "att-42" }));
+
+    await intake.submit(node.nodeId, {
+      operation: "submit_input",
+      sessionId: "session-1",
+      body: { mode: "send", text: "hello" },
+    }, address.commandId);
+
+    intake.start();
+    try {
+      expect(intake.notices[0]).toMatchObject({
+        status: "uncertain",
+        canCheck: true,
+        isFinalClose: true,
+      });
+
+      // Neither periodic 2.5s timer nor automatic refresh() polls uncertain.
+      await vi.advanceTimersByTimeAsync(10_000);
+      intake.refresh();
+      await Promise.resolve();
+      expect(lookup).not.toHaveBeenCalled();
+
+      // Explicit manual reconcile observes FinishDelivery -> applied and clears persisted key.
+      lookup.mockResolvedValueOnce(receipt("applied", { deliveryAttemptId: "att-42", deliveryState: "delivered" }));
+      await intake.reconcile(address);
+      expect(lookup).toHaveBeenCalledTimes(1);
+      expect(intake.notices).toEqual([]);
+      expect(window.localStorage.length).toBe(0);
+    } finally {
+      intake.destroy();
+    }
+  });
+});
+
+function dispatchStorage(init: {
+  key: string | null;
+  oldValue?: string | null;
+  newValue?: string | null;
+  storageArea?: Storage | null;
+}): void {
+  const event = new StorageEvent("storage", {
+    key: init.key,
+    oldValue: init.oldValue ?? null,
+    newValue: init.newValue ?? null,
+  });
+  if ("storageArea" in init) {
+    Object.defineProperty(event, "storageArea", { value: init.storageArea });
+  }
+  window.dispatchEvent(event);
+}
+
+describe("Sol F4 & storage boundaries — cross-tab key removal, key===null, and storageArea", () => {
+  it("cancels an in-flight GET and removes stale lost-invite notice when another tab deletes the key", async () => {
+    const key = `zavod.command.v1.${JSON.stringify(Object.values(address))}`;
+    window.localStorage.setItem(key, "");
+
+    const tab2 = new CommandIntake(() => node);
+    const { lookup } = attachTransport(tab2);
+    let resolveLookup!: (r: IntakeReceipt) => void;
+    lookup.mockReturnValueOnce(new Promise((resolve) => { resolveLookup = resolve; }));
+
+    tab2.start();
+    try {
+      expect(lookup).toHaveBeenCalledTimes(1);
+
+      window.localStorage.removeItem(key);
+      dispatchStorage({ key, oldValue: "", newValue: null, storageArea: window.localStorage });
+
+      resolveLookup({
+        ...address,
+        operation: "create_peer_invite",
+        state: "applied",
+        replayed: true,
+        resultId: "invite-id",
+      });
+      await Promise.resolve();
+      await Promise.resolve();
+
+      expect(tab2.notices).toEqual([]);
+    } finally {
+      tab2.destroy();
+    }
+  });
+
+  it("ignores external localStorage.clear() (key===null), sessionStorage events, and preserves own frozen body", async () => {
+    const intake = new CommandIntake(() => node);
+    const { submit } = attachTransport(intake);
+    submit.mockRejectedValueOnce(new Error("drop")).mockResolvedValueOnce(receipt("applied"));
+
+    await expect(intake.submit(node.nodeId, {
+      operation: "submit_input",
+      sessionId: "session-1",
+      body: { mode: "send", text: "keep me" },
+    }, address.commandId)).rejects.toThrow("drop");
+
+    const key = `zavod.command.v1.${JSON.stringify(Object.values(address))}`;
+    intake.start();
+    try {
+      // External localStorage.clear() must not wipe in-memory body.
+      dispatchStorage({ key: null, storageArea: window.localStorage });
+      expect(intake.notices).toHaveLength(1);
+      expect(intake.notices[0]?.canRepeat).toBe(true);
+
+      // sessionStorage event must be ignored completely.
+      dispatchStorage({ key, oldValue: "", newValue: null, storageArea: window.sessionStorage });
+      expect(intake.notices).toHaveLength(1);
+
+      // External deletion of a specific key must not erase an unconfirmed frozen body owned by this tab.
+      dispatchStorage({ key, oldValue: "", newValue: null, storageArea: window.localStorage });
+      expect(intake.notices).toHaveLength(1);
+      expect(intake.notices[0]?.canRepeat).toBe(true);
+
+      await intake.repeat(address);
+      expect(submit).toHaveBeenCalledTimes(2);
+    } finally {
+      intake.destroy();
+    }
+  });
+});
+
+describe("Sol receipt validation — malformed receipts do not clear persisted keys", () => {
+  it.each([
+    [
+      "create_session missing sessionId",
+      { operation: "create_session" as const, body: { harness: "codex" } },
+      { ...address, operation: "create_session", state: "applied" as const, replayed: false },
+    ],
+    [
+      "create_peer_invite missing resultId",
+      { operation: "create_peer_invite" as const, body: { name: "Work" } },
+      { ...address, operation: "create_peer_invite", state: "applied" as const, replayed: false },
+    ],
+    [
+      "create_peer_invite mismatched peerInvite.id",
+      { operation: "create_peer_invite" as const, body: { name: "Work" } },
+      {
+        ...address,
+        operation: "create_peer_invite",
+        state: "applied" as const,
+        replayed: false,
+        resultId: "inv-1",
+        peerInvite: { id: "inv-other", name: "Work", token: "tok", expiresAt: "2026-12-08T12:00:00Z" },
+      },
+    ],
+    [
+      "connect_peer missing resultId",
+      { operation: "connect_peer" as const, body: { hubUrl: "https://h", token: "t" } },
+      { ...address, operation: "connect_peer", state: "applied" as const, replayed: false },
+    ],
+    [
+      "delete_session targetDeleted=false",
+      { operation: "delete_session" as const, sessionId: "session-1" },
+      {
+        ...address,
+        operation: "delete_session",
+        sessionId: "session-1",
+        state: "applied" as const,
+        replayed: false,
+        targetDeleted: false,
+      },
+    ],
+    [
+      "direct submit_input missing deliveryAttemptId",
+      { operation: "submit_input" as const, sessionId: "session-1", body: { mode: "send" as const, text: "hi" } },
+      { ...address, operation: "submit_input", sessionId: "session-1", state: "applied" as const, replayed: false },
+    ],
+    [
+      "patch_session guardedArchive missing seq",
+      {
+        operation: "patch_session" as const,
+        sessionId: "session-1",
+        body: { guardedArchive: { action: "hide" as const, expectedRevision: 3 } },
+      },
+      { ...address, operation: "patch_session", sessionId: "session-1", state: "applied" as const, replayed: false },
+    ],
+  ])("rejects malformed %s before clearing localStorage", async (_label, request, badReceipt) => {
+    const intake = new CommandIntake(() => node);
+    const { submit } = attachTransport(intake);
+    submit.mockResolvedValueOnce(badReceipt as IntakeReceipt);
+
+    await expect(intake.submit(node.nodeId, request, address.commandId)).rejects.toThrow(
+      "Unexpected command receipt",
+    );
+    expect(window.localStorage.length).toBe(1);
+  });
+
+  it("rejects peerInvite returned on GET lookup", async () => {
+    const key = `zavod.command.v1.${JSON.stringify(Object.values(address))}`;
+    window.localStorage.setItem(key, "");
+    const intake = new CommandIntake(() => node);
+    const { lookup } = attachTransport(intake);
+    lookup.mockResolvedValueOnce({
+      ...address,
+      operation: "create_peer_invite",
+      state: "applied",
+      replayed: true,
+      resultId: "inv-1",
+      peerInvite: { id: "inv-1", name: "Work", token: "forged-on-get", expiresAt: "2026-12-08T12:00:00Z" },
+    });
+
+    await expect(intake.lookup(address)).rejects.toThrow("Unexpected command receipt");
+    expect(window.localStorage.length).toBe(1);
+  });
+});
+
+describe("Sol F6 — UUIDv7 tail distinction, frozen titles, and direct input distinction", () => {
+  it("keeps same-millisecond UUIDv7 IDs and identical task titles distinguishable without persisting text", async () => {
+    let title = "Release pipeline";
+    const intake = new CommandIntake(() => node, () => title);
+    const { submit } = attachTransport(intake);
+    submit.mockRejectedValueOnce(new Error("drop")).mockRejectedValueOnce(new Error("drop"));
+
+    await expect(intake.submit(node.nodeId, {
+      operation: "submit_input",
+      sessionId: "session-1",
+      body: { mode: "send", text: "secret prompt text" },
+    }, address.commandId)).rejects.toThrow("drop");
+
+    // Same task title and same UUIDv7 time prefix, different trailing random bits.
+    await expect(intake.submit(node.nodeId, {
+      operation: "submit_input",
+      sessionId: "session-1",
+      body: { mode: "queue", text: "queued text" },
+    }, secondAddress.commandId)).rejects.toThrow("drop");
+
+    // Late projection rename must not mutate frozen labels.
+    title = "Renamed later";
+
+    expect(intake.notices).toHaveLength(2);
+    expect(intake.notices[0]).toMatchObject({
+      targetLabel: "Release pipeline · #00006031",
+      isDirectInput: true,
+    });
+    expect(intake.notices[1]).toMatchObject({
+      targetLabel: "Release pipeline · #00006032",
+      isDirectInput: false,
+    });
+    expect(intake.notices[0]?.targetLabel).not.toBe(intake.notices[1]?.targetLabel);
+
+    for (let i = 0; i < window.localStorage.length; i++) {
+      const k = window.localStorage.key(i)!;
+      expect(k).not.toContain("secret");
+      expect(k).not.toContain("Release");
+      expect(window.localStorage.getItem(k)).toBe("");
+    }
+  });
+});
+
+describe("Neon F4 — revokePeerInvite uses notice owner even before listNodes", () => {
+  it("revokes using notice.address before listNodes completes and uses owner current epoch once loaded", async () => {
+    const nodeState: { current?: NodeInfo } = {};
+    const intake = new CommandIntake((id) => (id === nodeState.current?.nodeId ? nodeState.current : undefined));
+    const fetchMock = vi.fn<typeof fetch>(async (input, init) => {
+      const url = String(input);
+      expect(url).toContain("/api/nodes/owner-node/commands/epoch-1/");
+      expect(init?.method).toBe("POST");
+      const commandId = url.split("/").pop()!;
+      return new Response(JSON.stringify({
+        nodeId: "owner-node",
+        nodeEpoch: "epoch-1",
+        commandId,
+        operation: "revoke_peer_invite",
+        state: "applied",
+        replayed: false,
+      }), { status: 200, headers: { "Content-Type": "application/json" } });
+    });
+
+    const api = createZavodApi(undefined, "", fetchMock, intake);
+    await api.revokePeerInvite!("invite-123", { nodeId: "owner-node", nodeEpoch: "epoch-1" });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+
+    nodeState.current = {
+      ...node,
+      nodeId: "owner-node",
+      nodeEpoch: "epoch-2",
+    };
+    fetchMock.mockImplementationOnce(async (input) => {
+      const url = String(input);
+      expect(url).toContain("/api/nodes/owner-node/commands/epoch-2/");
+      const commandId = url.split("/").pop()!;
+      return new Response(JSON.stringify({
+        nodeId: "owner-node",
+        nodeEpoch: "epoch-2",
+        commandId,
+        operation: "revoke_peer_invite",
+        state: "applied",
+        replayed: false,
+      }), { status: 200, headers: { "Content-Type": "application/json" } });
+    });
+    await api.revokePeerInvite!("invite-456", { nodeId: "owner-node", nodeEpoch: "epoch-1" });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe("CommandIntake active reconcile token and waitForResult stale-close guard", () => {
+  it("ignores a stale GET from an earlier entry generation so the active GET resolves the in-flight repeat POST", async () => {
+    const intake = new CommandIntake(() => node);
+    const { submit, lookup } = attachTransport(intake);
+
+    submit.mockRejectedValueOnce(new Error("initial drop"));
+    await expect(
+      intake.submit(
+        node.nodeId,
+        { operation: "submit_input", sessionId: "session-1", body: { mode: "send", text: "hello" } },
+        address.commandId,
+      ),
+    ).rejects.toThrow("initial drop");
+
+    let resolveG1!: (r: IntakeReceipt) => void;
+    let resolveG2!: (r: IntakeReceipt) => void;
+    lookup
+      .mockReturnValueOnce(new Promise((resolve) => { resolveG1 = resolve; }))
+      .mockReturnValueOnce(new Promise((resolve) => { resolveG2 = resolve; }));
+
+    // G1 starts against the first entry generation.
+    const g1Done = intake.reconcile(address);
+    expect(lookup).toHaveBeenCalledTimes(1);
+
+    // Entry is replaced by repeat() with a new in-flight POST that stays pending.
+    let settlePost!: (r: IntakeReceipt) => void;
+    submit.mockReturnValueOnce(new Promise((resolve) => { settlePost = resolve; }));
+    let repeatSettled = false;
+    const repeatPromise = intake.repeat(address).then(() => {
+      repeatSettled = true;
+    });
+
+    // G2 starts against the new entry generation.
+    const g2Done = intake.reconcile(address);
+    expect(lookup).toHaveBeenCalledTimes(2);
+
+    // Stale G1 finishes first with an earlier "accepted" receipt: must NOT observe,
+    // must NOT release repeat's POST, and must NOT clear G2's active token.
+    resolveG1(receipt("accepted"));
+    await g1Done;
+    await Promise.resolve();
+    expect(repeatSettled).toBe(false);
+    expect(intake.notices).toEqual([]);
+
+    // Active G2 finishes with "applied": must reach observe() and release repeat's POST.
+    resolveG2(receipt("applied"));
+    await g2Done;
+    await repeatPromise;
+
+    expect(repeatSettled).toBe(true);
+    expect(intake.notices).toHaveLength(1);
+    expect(intake.notices[0]?.status).toBe("applied");
+    expect(window.localStorage.length).toBe(0);
+
+    // Silence unused resolver reference.
+    settlePost(receipt("applied"));
+  });
+
+  it("negative control: a stale GET settling after an already-proven outcome does not degrade it, and a stale GET rejection does not clear G2", async () => {
+    const intake = new CommandIntake(() => node);
+    const { submit, lookup } = attachTransport(intake);
+
+    submit.mockRejectedValueOnce(new Error("initial drop"));
+    await expect(
+      intake.submit(
+        node.nodeId,
+        { operation: "submit_input", sessionId: "session-1", body: { mode: "send", text: "hello" } },
+        address.commandId,
+      ),
+    ).rejects.toThrow("initial drop");
+
+    let rejectG1!: (err: unknown) => void;
+    let resolveG2!: (r: IntakeReceipt) => void;
+    lookup
+      .mockReturnValueOnce(new Promise((_resolve, reject) => { rejectG1 = reject; }))
+      .mockReturnValueOnce(new Promise((resolve) => { resolveG2 = resolve; }));
+
+    const g1Done = intake.reconcile(address);
+
+    submit.mockReturnValueOnce(new Promise(() => {}));
+    const repeatPromise = intake.repeat(address);
+    const g2Done = intake.reconcile(address);
+
+    // Stale G1 fails first: must NOT clear G2's active token.
+    rejectG1(new Error("stale network error"));
+    await g1Done;
+
+    // Active G2 succeeds with "applied" and releases repeat.
+    resolveG2(receipt("applied"));
+    await g2Done;
+    await repeatPromise;
+    expect(intake.notices[0]?.status).toBe("applied");
+
+    // Another stale GET resolving late after entry is already settled must not degrade it.
+    let resolveG3!: (r: IntakeReceipt) => void;
+    const intake2 = new CommandIntake(() => node);
+    const t2 = attachTransport(intake2);
+    t2.submit.mockRejectedValueOnce(new Error("drop"));
+    await expect(
+      intake2.submit(
+        node.nodeId,
+        { operation: "submit_input", sessionId: "session-1", body: { mode: "send", text: "second" } },
+        address.commandId,
+      ),
+    ).rejects.toThrow("drop");
+    t2.lookup
+      .mockReturnValueOnce(new Promise((resolve) => { resolveG3 = resolve; }))
+      .mockResolvedValueOnce(receipt("applied"));
+    const staleBeforeReplace = intake2.reconcile(address);
+    t2.submit.mockReturnValueOnce(new Promise(() => {}));
+    const rep2 = intake2.repeat(address);
+    await intake2.reconcile(address);
+    await rep2;
+    expect(intake2.notices[0]?.status).toBe("applied");
+
+    resolveG3(receipt("accepted"));
+    await staleBeforeReplace;
+    expect(intake2.notices[0]?.status).toBe("applied");
+  });
+
+  it("waitForResult late stale response does not reopen an entry already closed by reconcile", async () => {
+    vi.useFakeTimers();
+    try {
+      const intake = new CommandIntake(() => node);
+      const { submit, lookup } = attachTransport(intake);
+
+      const accepted = receipt("accepted");
+      submit.mockResolvedValueOnce(accepted);
+      const first = await intake.submit(
+        node.nodeId,
+        { operation: "submit_input", sessionId: "session-1", body: { mode: "send", text: "hello" } },
+        address.commandId,
+      );
+      expect(first?.state).toBe("accepted");
+      expect(intake.notices).toHaveLength(1);
+
+      let resolveWaitLookup!: (r: IntakeReceipt) => void;
+      lookup
+        .mockReturnValueOnce(new Promise((resolve) => { resolveWaitLookup = resolve; }))
+        .mockResolvedValueOnce(receipt("applied"));
+
+      const waitPromise = intake.waitForResult(first!);
+      await vi.advanceTimersByTimeAsync(50);
+      expect(lookup).toHaveBeenCalledTimes(1);
+
+      // Shared reconcile settles and closes the entry while waitForResult's lookup is still in flight.
+      await intake.reconcile(address);
+      expect(intake.notices).toEqual([]);
+      expect(window.localStorage.length).toBe(0);
+
+      // Late stale "accepted" response for waitForResult must NOT reopen the closed entry
+      // even immediately before any subsequent poll completes.
+      lookup.mockResolvedValue(receipt("applied"));
+      resolveWaitLookup(receipt("accepted"));
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(intake.notices).toEqual([]);
+      expect(window.localStorage.length).toBe(0);
+
+      await vi.runAllTimersAsync();
+      await waitPromise;
+
+      expect(intake.notices).toEqual([]);
+      expect(window.localStorage.length).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

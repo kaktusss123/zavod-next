@@ -27,6 +27,7 @@ import {
 } from "./firstSendApi.js";
 
 import type { CommandIntake, IntakeAddress, IntakeReceipt } from "./commandIntake.svelte.js";
+import { createIntakeApiAdapter } from "./commandIntakeTransport.js";
 import { uuidv7 } from "./uuidv7.js";
 import { supportsGuardedDelivery } from "./steerTarget.js";
 
@@ -249,7 +250,10 @@ export interface ZavodApi {
     name: string;
     ttlSeconds?: number;
   }): Promise<CreatePeerInviteResponse>;
-  revokePeerInvite?(inviteId: string): Promise<void>;
+  revokePeerInvite?(
+    inviteId: string,
+    owner?: Pick<IntakeAddress, "nodeId" | "nodeEpoch">,
+  ): Promise<void>;
   connectPeer(body: ConnectPeerRequest): Promise<OutboundPeerInfo>;
   removePeer(
     peerId: string,
@@ -360,60 +364,17 @@ export function createZavodApi(
     }
   }
 
-  const commandPath = ({ nodeId, nodeEpoch, commandId }: IntakeAddress): string =>
-    `/api/nodes/${encodeURIComponent(nodeId)}/commands/${encodeURIComponent(nodeEpoch)}/${encodeURIComponent(commandId)}`;
-
-  intake?.configure({
-    async submit(address, command, signal) {
-      const path = commandPath(address);
-      if ("json" in command) {
-        return requestJson<IntakeReceipt>(path, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: command.json,
-          signal,
-          cache: "no-store",
-        });
-      }
-      const { sessionId, attachmentId, file } = command.upload;
-      const form = new FormData();
-      form.append("file", file);
-      return requestJson<IntakeReceipt>(
-        `${path}/uploads/${encodeURIComponent(sessionId)}/${encodeURIComponent(attachmentId)}`,
-        { method: "PUT", body: form, signal, cache: "no-store" },
-      );
-    },
-    lookup(address) {
-      return requestJson<IntakeReceipt>(commandPath(address), {
-        method: "GET", cache: "no-store", signal: AbortSignal.timeout(3500),
-      });
-    },
-    errorStatus: (error) => error instanceof ApiError ? error.status : 0,
-  });
-
-  async function applied(receipt: IntakeReceipt): Promise<IntakeReceipt> {
-    const current = receipt.state === "accepted" ? await intake?.waitForResult(receipt) ?? receipt : receipt;
-    if (current.state === "applied") return current;
-    if (current.state === "failed") {
-      throw new ApiError(409, "conflict", "Владелец подтвердил, что действие не выполнено.");
-    }
-    throw new ApiError(502, "peer_outcome_uncertain", "Команда принята. Результат пока не подтверждён.");
-  }
-
-  function submissionReceipt(
-    receipt: IntakeReceipt,
-    mode: Schemas["InputMode"],
-  ): ValidatedSubmitInputResponse {
-    return {
-      commandId: receipt.commandId,
-      mode,
-      accepted: true,
-      addressed: true,
-      replayed: receipt.replayed,
-      deliveryAttemptId: receipt.deliveryAttemptId,
-      deliveryState: receipt.deliveryState,
-    };
-  }
+  const intakeAdapter = intake
+    ? createIntakeApiAdapter(intake, {
+      requestJson,
+      errorStatus: (error) => (error instanceof ApiError ? error.status : 0),
+      createConflictError: (message) => new ApiError(409, "conflict", message),
+      createUncertainError: (message) => new ApiError(502, "peer_outcome_uncertain", message),
+    })
+    : undefined;
+  const applied = (receipt: IntakeReceipt) => intakeAdapter!.applied(receipt);
+  const submissionReceipt = (receipt: IntakeReceipt, mode: Schemas["InputMode"]) =>
+    intakeAdapter!.submissionReceipt(receipt, mode);
 
   async function addressedUpload(nodeId: string, sessionId: string, attachmentId: string, file: File): Promise<AttachmentRef | undefined> {
     const receipt = await intake?.upload(nodeId, { sessionId, attachmentId, file }, attachmentId);
@@ -933,8 +894,16 @@ export function createZavodApi(
       });
     },
 
-    async revokePeerInvite(inviteId) {
-      const receipt = localNodeId && await intake?.submit(localNodeId, { operation: "revoke_peer_invite", body: { inviteId } });
+    async revokePeerInvite(inviteId, owner) {
+      const targetNodeId = owner?.nodeId ?? localNodeId;
+      const receipt = targetNodeId
+        ? await intake?.submit(
+          targetNodeId,
+          { operation: "revoke_peer_invite", body: { inviteId } },
+          undefined,
+          owner?.nodeEpoch,
+        )
+        : undefined;
       if (!receipt) throw new ApiError(400, "bad_request", "Отзыв приглашения недоступен на этой машине.");
       await applied(receipt);
     },

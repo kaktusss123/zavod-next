@@ -43,8 +43,21 @@ export function createAppStores(options?: {
   commandRecoveryStorage?: KeyValueStorage | null;
   queuePromoteStorage?: KeyValueStorage | null;
   preferencesStorage?: PreferencesStorage | null;
+  legacyRecoveryRestoreOnly?: boolean;
 }): AppStores {
-  const intake = new CommandIntake((nodeId) => shell.getNode(nodeId));
+  const intake = new CommandIntake(
+    (nodeId) => shell.getNode(nodeId),
+    (nodeId, sessionId) => {
+      if (
+        session.activeNodeId === nodeId &&
+        session.activeSessionId === sessionId &&
+        session.session?.title
+      ) {
+        return session.session.title;
+      }
+      return shell.getSessionSummary(nodeId, sessionId)?.title;
+    },
+  );
   const api: ZavodApi = options?.api ?? createZavodApi(undefined, "", undefined, intake);
   const ws = new WSStore(options?.wsOptions);
   const readingState = new ReadingStateStore();
@@ -59,9 +72,11 @@ export function createAppStores(options?: {
       : options && "queuePromoteStorage" in options
         ? options.queuePromoteStorage
         : undefined;
-  const restoreOnly = options?.api === undefined;
+  // Legacy full-body recovery stores only restore pre-existing records when
+  // CommandIntake is active, unless explicitly overridden by configuration.
+  const restoreOnly = options?.legacyRecoveryRestoreOnly ?? intake.configured;
   const commandRecovery = new SessionCommandRecoveryLedger(commandRecoveryStorage, restoreOnly);
-  const session = new SessionStore(
+  const session: SessionStore = new SessionStore(
     ws,
     api,
     undefined,

@@ -83,7 +83,7 @@
 
   let workspaceScopeKey = $derived(
     `${session.activeNodeId ?? ""}:${session.activeSessionId ?? ""}:${session.projects
-      .map((p) => `${p.name}:${p.canonicalPath}:${p.kind}`)
+      .map((p) => `${p.bindingId ?? ""}:${p.name}:${p.canonicalPath}:${p.kind}`)
       .join("|")}`,
   );
 
@@ -182,11 +182,11 @@
     }
   }
 
-  async function handleDetach(name: string): Promise<void> {
+  async function handleDetach(name: string, bindingId?: string): Promise<void> {
     const nodeId = session.activeNodeId;
     const sessionId = session.activeSessionId;
     if (!nodeId || !sessionId || mutating || !canWrite) return;
-    const detached = await inspector.detachProject(nodeId, sessionId, name);
+    const detached = await inspector.detachProject(nodeId, sessionId, name, bindingId);
     if (
       detached &&
       session.activeNodeId === nodeId &&
@@ -271,7 +271,7 @@
   <!-- Project cards -->
   {#if workspace && workspace.projects.length > 0}
     <div class="space-y-2">
-      {#each workspace.projects as item (item.project.name)}
+      {#each workspace.projects as item (item.project.bindingId ?? item.project.name)}
         <div class="rounded-md border border-border-subtle bg-bg-surface p-2.5">
           <div class="flex items-start justify-between gap-2">
             <div class="min-w-0">
@@ -298,7 +298,7 @@
                 variant="ghost"
                 size="xs"
                 disabled={!canWrite || mutating}
-                onclick={() => handleDetach(item.project.name)}
+                onclick={() => handleDetach(item.project.name, item.project.bindingId)}
                 aria-label="Detach project {item.project.name}"
               >
                 <Trash2 class="h-3 w-3 text-status-danger" />
@@ -345,7 +345,7 @@
     </div>
   {:else if session.projects.length > 0}
     <div class="space-y-2">
-      {#each session.projects as proj (proj.name)}
+      {#each session.projects as proj (proj.bindingId ?? proj.name)}
         <div class="rounded-md border border-border-subtle bg-bg-surface p-2.5">
           <div class="flex items-center justify-between gap-2">
             <div class="min-w-0">
@@ -367,7 +367,7 @@
                 variant="ghost"
                 size="xs"
                 disabled={!canWrite || mutating}
-                onclick={() => handleDetach(proj.name)}
+                onclick={() => handleDetach(proj.name, proj.bindingId)}
                 aria-label="Detach project {proj.name}"
               >
                 <Trash2 class="h-3 w-3 text-status-danger" />

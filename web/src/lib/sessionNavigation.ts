@@ -1,5 +1,6 @@
 import type { ReadingStateStore } from "../stores/readingState.svelte.js";
 import type { SessionStore } from "../stores/session.svelte.js";
+import { isOperatorAuthHash } from "./authLink.js";
 import {
   formatSessionHash,
   parseSessionHash,
@@ -98,11 +99,14 @@ export class SessionNavigationController {
     activeSessionId: string | null,
     isNotFound: boolean,
   ): void {
-    if (!this.ready) return;
+    if (!this.ready || isOperatorAuthHash(window.location.hash)) return;
     syncSessionHash(activeNodeId, activeSessionId, isNotFound, "replace");
   }
 
   private syncFromLocation(): void {
+    if (isOperatorAuthHash(window.location.hash)) {
+      return;
+    }
     const route = parseSessionHash(window.location.hash);
     if (route) {
       if (

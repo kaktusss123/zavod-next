@@ -8,7 +8,59 @@ export interface AuthLinkEnv {
   fetch: typeof fetch;
 }
 
+export interface AuthBootstrapEnv extends AuthLinkEnv {
+  location: Pick<Location, "hash" | "href" | "pathname" | "search" | "reload">;
+  addEventListener: Window["addEventListener"];
+  removeEventListener: Window["removeEventListener"];
+}
+
+export interface AuthBootstrapOptions {
+  env?: AuthBootstrapEnv;
+  hideUi: () => void;
+  mountApp: () => void;
+  showError: (message: string) => void;
+}
+
 const REDEEM_ROUTE = "#/auth/redeem?";
+
+export function isOperatorAuthHash(hash: string): boolean {
+  return hash.startsWith(REDEEM_ROUTE);
+}
+
+export function bootstrapOperatorApp(options: AuthBootstrapOptions): () => void {
+  const env = options.env ?? window;
+  let reloading = false;
+
+  const handleHashChange = (event: Event): void => {
+    if (!isOperatorAuthHash(env.location.hash)) {
+      return;
+    }
+    event.stopImmediatePropagation?.();
+    if (reloading) {
+      return;
+    }
+    reloading = true;
+    options.hideUi();
+    env.location.reload();
+  };
+
+  env.addEventListener("hashchange", handleHashChange);
+
+  void confirmOperatorLink(env).then((result) => {
+    if (reloading || isOperatorAuthHash(env.location.hash)) {
+      return;
+    }
+    if (result.ok) {
+      options.mountApp();
+    } else {
+      options.showError(result.message);
+    }
+  });
+
+  return () => {
+    env.removeEventListener("hashchange", handleHashChange);
+  };
+}
 
 export const INVALID_LINK_MESSAGE =
   "Ссылка для входа недействительна, просрочена, отозвана или уже использована. Откройте новую действующую ссылку для входа.";
@@ -32,7 +84,7 @@ interface AuthStatusBody {
 }
 
 export async function confirmOperatorLink(env: AuthLinkEnv = window): Promise<AuthLinkResult> {
-  if (!env.location.hash.startsWith(REDEEM_ROUTE)) {
+  if (!isOperatorAuthHash(env.location.hash)) {
     return { ok: true };
   }
 
