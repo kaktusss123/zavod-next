@@ -42,7 +42,7 @@ func (e *stubLocalShellEngine) SubscribeShell(ctx context.Context) (domain.Shell
 	return e.onSubscribe(ctx)
 }
 
-func dialLocalShellWS(t *testing.T, ctx context.Context, onSubscribe func(context.Context) (domain.ShellSubscription, error)) *websocket.Conn {
+func dialLocalShellWS(t *testing.T, ctx context.Context, onSubscribe func(context.Context) (domain.ShellSubscription, error)) (*ws.Handler, *websocket.Conn) {
 	t.Helper()
 	h := ws.NewHandler(ws.Config{Engine: &stubLocalShellEngine{onSubscribe: onSubscribe}})
 	srv := httptest.NewServer(h)
@@ -55,7 +55,7 @@ func dialLocalShellWS(t *testing.T, ctx context.Context, onSubscribe func(contex
 		t.Fatalf("dial: %v", err)
 	}
 	t.Cleanup(func() { _ = conn.CloseNow() })
-	return conn
+	return h, conn
 }
 
 func sendSubscribeShell(t *testing.T, ctx context.Context, conn *websocket.Conn) {
@@ -102,6 +102,21 @@ func readWSFrame(t *testing.T, ctx context.Context, conn *websocket.Conn) (strin
 	return disc, frame
 }
 
+func expectCloseFrame(t *testing.T, ctx context.Context, conn *websocket.Conn, wantCode websocket.StatusCode, wantReason string) {
+	t.Helper()
+	_, _, err := conn.Read(ctx)
+	if err == nil {
+		t.Fatalf("expected WS close frame (%v, %q), but Read succeeded", wantCode, wantReason)
+	}
+	var closeErr websocket.CloseError
+	if !errors.As(err, &closeErr) {
+		t.Fatalf("expected WS close frame (%v, %q), got err=%v", wantCode, wantReason, err)
+	}
+	if closeErr.Code != wantCode || closeErr.Reason != wantReason {
+		t.Fatalf("expected close frame (%v, %q), got (%v, %q)", wantCode, wantReason, closeErr.Code, closeErr.Reason)
+	}
+}
+
 func TestLocalShellSubscribeFailureClosesLiveWS(t *testing.T) {
 	var calls atomic.Int32
 	sub1 := &stubShellSub{
@@ -112,7 +127,7 @@ func TestLocalShellSubscribeFailureClosesLiveWS(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
-	conn := dialLocalShellWS(t, ctx, func(context.Context) (domain.ShellSubscription, error) {
+	_, conn := dialLocalShellWS(t, ctx, func(context.Context) (domain.ShellSubscription, error) {
 		if calls.Add(1) == 1 {
 			return sub1, nil
 		}
@@ -127,16 +142,55 @@ func TestLocalShellSubscribeFailureClosesLiveWS(t *testing.T) {
 	// Trigger resync -> 2nd SubscribeShell fails -> live WS must close for reconnect.
 	sub1.Close()
 
-	_, _, err := conn.Read(ctx)
-	if err == nil {
-		t.Fatal("expected WS to close after SubscribeShell resync failure, but Read succeeded")
-	}
-	if status := websocket.CloseStatus(err); status != websocket.StatusGoingAway && status != websocket.StatusNormalClosure {
-		t.Fatalf("expected WS close frame after SubscribeShell resync failure, got status=%v err=%v", status, err)
-	}
+	expectCloseFrame(t, ctx, conn, websocket.StatusGoingAway, "local shell subscribe failed")
 	if got := calls.Load(); got != 2 {
 		t.Fatalf("expected 2 SubscribeShell calls, got %d", got)
 	}
+}
+
+func TestHandlerCloseCancelsSubBeforeCloseACK(t *testing.T) {
+	sub := &stubShellSub{
+		snap:   domain.ShellSnapshot{NodeID: "local-1", NodeEpoch: "epoch-1", Seq: 1},
+		events: make(chan domain.ShellDelta),
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	h, conn := dialLocalShellWS(t, ctx, func(context.Context) (domain.ShellSubscription, error) {
+		return sub, nil
+	})
+
+	sendSubscribeShell(t, ctx, conn)
+	if disc, _ := readWSFrame(t, ctx, conn); disc != "shell.snapshot" {
+		t.Fatalf("expected shell.snapshot, got %q", disc)
+	}
+
+	// Handler.Close must return without waiting for the client's close ACK,
+	// and active subscriptions must stop immediately before the client reads.
+	closeDone := make(chan error, 1)
+	go func() {
+		closeDone <- h.Close()
+	}()
+	select {
+	case err := <-closeDone:
+		if err != nil {
+			t.Fatalf("Handler.Close: %v", err)
+		}
+	case <-ctx.Done():
+		t.Fatalf("Handler.Close blocked waiting for close ACK: %v", ctx.Err())
+	}
+
+	select {
+	case _, ok := <-sub.events:
+		if ok {
+			t.Fatal("expected shell subscription to close, received delta instead")
+		}
+	case <-ctx.Done():
+		t.Fatalf("timed out waiting for shell subscription to stop before close ACK: %v", ctx.Err())
+	}
+
+	// Reading later must still observe the server's close frame cleanly.
+	expectCloseFrame(t, ctx, conn, websocket.StatusGoingAway, "server shutting down")
 }
 
 func TestReplacedLocalShellSubDoesNotCloseLiveWS(t *testing.T) {
@@ -150,7 +204,7 @@ func TestReplacedLocalShellSubDoesNotCloseLiveWS(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
-	conn := dialLocalShellWS(t, ctx, func(ctx context.Context) (domain.ShellSubscription, error) {
+	_, conn := dialLocalShellWS(t, ctx, func(ctx context.Context) (domain.ShellSubscription, error) {
 		if calls.Add(1) == 1 {
 			close(firstEntered)
 			<-ctx.Done()

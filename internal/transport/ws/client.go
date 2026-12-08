@@ -92,6 +92,8 @@ type client struct {
 
 	mu          sync.Mutex
 	closing     bool
+	closeCode   websocket.StatusCode
+	closeReason string
 	shellStop   context.CancelFunc
 	sessionSubs map[string]*activeSessionSub
 
@@ -105,7 +107,7 @@ type client struct {
 
 func newClient(h *Handler, conn *websocket.Conn) *client {
 	ctx, cancel := context.WithCancel(context.Background())
-	drainCtx, drainCancel := context.WithCancel(ctx)
+	drainCtx, drainCancel := context.WithCancel(context.Background())
 	return &client{
 		h:           h,
 		conn:        conn,
@@ -153,9 +155,14 @@ func (c *client) run(reqCtx context.Context) {
 }
 
 func (c *client) shutdown(code websocket.StatusCode, reason string) {
+	c.mu.Lock()
+	if !c.closing {
+		c.closing = true
+		c.closeCode = code
+		c.closeReason = reason
+	}
+	c.mu.Unlock()
 	c.cancel()
-	c.drainCancel()
-	_ = c.conn.Close(code, reason)
 }
 
 func (c *client) closeForReconnect(subCtx context.Context, reason string) {
@@ -170,15 +177,31 @@ func (c *client) closeForReconnect(subCtx context.Context, reason string) {
 		return
 	}
 	c.closing = true
+	c.closeCode = websocket.StatusGoingAway
+	c.closeReason = reason
 	c.mu.Unlock()
-	c.shutdown(websocket.StatusGoingAway, reason)
+	c.cancel()
+}
+
+func (c *client) finishClose() {
+	c.mu.Lock()
+	code, reason := c.closeCode, c.closeReason
+	c.mu.Unlock()
+	if code == 0 {
+		code = websocket.StatusNormalClosure
+		reason = "closed"
+	}
+	_ = c.conn.Close(code, reason)
 }
 
 func (c *client) readLoop() {
 	for {
-		_, raw, err := c.conn.Read(c.ctx)
+		_, raw, err := c.conn.Read(c.drainCtx)
 		if err != nil {
 			return
+		}
+		if c.ctx.Err() != nil {
+			continue
 		}
 		var frame api.WSClientFrame
 		if err := json.Unmarshal(raw, &frame); err != nil {
@@ -210,13 +233,14 @@ func (c *client) readLoop() {
 }
 
 func (c *client) writeLoop() {
+	defer c.drainCancel()
 	for {
 		select {
 		case <-c.bpCh:
 			c.finishBackpressure(false)
 			return
 		case <-c.ctx.Done():
-			_ = c.conn.Close(websocket.StatusNormalClosure, "closed")
+			c.finishClose()
 			return
 		case frame := <-c.sendCh:
 			select {
@@ -224,6 +248,10 @@ func (c *client) writeLoop() {
 				c.finishBackpressure(false)
 				return
 			default:
+			}
+			if c.ctx.Err() != nil {
+				c.finishClose()
+				return
 			}
 			if frame.subCtx != nil && frame.subCtx.Err() != nil {
 				continue
