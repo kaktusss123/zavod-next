@@ -54,7 +54,7 @@
               </Button>
             {/if}
             <Button size="sm" variant="secondary" onclick={() => intake.dismiss(notice.address)}>
-              {notice.status === "applied" || notice.status === "failed" ? "Закрыть" : "Скрыть без отмены"}
+              {notice.status === "applied" || notice.status === "failed" ? "Закрыть" : "Скрыть в этой вкладке"}
             </Button>
           </div>
         </div>

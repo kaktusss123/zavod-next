@@ -359,13 +359,14 @@ export function createZavodApi(
     `/api/nodes/${encodeURIComponent(nodeId)}/commands/${encodeURIComponent(nodeEpoch)}/${encodeURIComponent(commandId)}`;
 
   intake?.configure({
-    async submit(address, command) {
+    async submit(address, command, signal) {
       const path = commandPath(address);
       if ("json" in command) {
         return requestJson<IntakeReceipt>(path, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: command.json,
+          signal,
           cache: "no-store",
         });
       }
@@ -374,7 +375,7 @@ export function createZavodApi(
       form.append("file", file);
       return requestJson<IntakeReceipt>(
         `${path}/uploads/${encodeURIComponent(sessionId)}/${encodeURIComponent(attachmentId)}`,
-        { method: "PUT", body: form, cache: "no-store" },
+        { method: "PUT", body: form, signal, cache: "no-store" },
       );
     },
     lookup(address) {

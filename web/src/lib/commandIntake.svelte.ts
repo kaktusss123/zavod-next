@@ -22,7 +22,7 @@ type FrozenCommand =
   | { readonly operation: "upload_attachment"; readonly upload: IntakeUpload };
 
 interface IntakeTransport {
-  submit(address: IntakeAddress, command: FrozenCommand): Promise<IntakeReceipt>;
+  submit(address: IntakeAddress, command: FrozenCommand, signal: AbortSignal): Promise<IntakeReceipt>;
   lookup(address: IntakeAddress): Promise<IntakeReceipt>;
   errorStatus(error: unknown): number;
 }
@@ -45,6 +45,12 @@ interface RecoveryEntry {
   readonly command?: FrozenCommand;
   readonly receipt?: IntakeReceipt;
   readonly recovering?: boolean;
+}
+
+interface AwaitingReceipt {
+  readonly promise: Promise<IntakeReceipt>;
+  resolve(receipt: IntakeReceipt): void;
+  reject(error: unknown): void;
 }
 
 function keyOf(a: IntakeAddress): string {
@@ -78,12 +84,14 @@ export class CommandIntake {
   private readonly entries = new SvelteMap<string, RecoveryEntry>();
   private readonly completed = new SvelteMap<string, IntakeAddress>();
   private readonly reconciling = new SvelteSet<string>();
+  private readonly awaiting = new SvelteMap<string, AwaitingReceipt>();
+  private readonly hidden = new SvelteSet<string>();
   private interval: number | undefined;
 
   constructor(private readonly getNode: (nodeId: string) => NodeInfo | undefined | null) {}
 
   get notices(): readonly IntakeNotice[] {
-    return [...this.entries.values()].filter((entry) => entry.status !== "sending").map((entry) => ({
+    return [...this.entries.entries()].filter(([key, entry]) => entry.status !== "sending" && !this.hidden.has(key)).map(([, entry]) => ({
       address: entry.address,
       status: entry.status,
       sessionId: entry.receipt?.sessionId,
@@ -146,7 +154,7 @@ export class CommandIntake {
 
   readonly refresh = (): void => {
     for (const entry of this.entries.values()) {
-      if (entry.status !== "sending" && entry.status !== "failed" && entry.status !== "applied") {
+      if (entry.status !== "failed" && entry.status !== "applied") {
         void this.reconcile(entry.address);
       }
     }
@@ -159,8 +167,13 @@ export class CommandIntake {
     if (!entry || this.reconciling.has(key)) return;
     this.reconciling.add(key);
     try {
-      const receipt = this.checkReceipt(address, await this.transport.lookup(address));
-      if (this.entries.get(key) === entry) this.observe(address, receipt);
+      const receipt = this.checkReceipt(address, await this.transport.lookup(address), entry.command?.operation ?? entry.receipt?.operation);
+      if (this.entries.get(key) === entry) {
+        const waiting = this.awaiting.get(key);
+        this.awaiting.delete(key);
+        this.observe(address, receipt);
+        waiting?.resolve(receipt);
+      }
     } catch (error) {
       if (this.entries.get(key) === entry) {
         const missing = this.transport.errorStatus(error) === 404 && entry.receipt === undefined;
@@ -182,8 +195,14 @@ export class CommandIntake {
   }
 
   dismiss(address: IntakeAddress): void {
-    this.entries.delete(keyOf(address));
-    this.clearPersisted(address);
+    const key = keyOf(address);
+    const entry = this.entries.get(key);
+    if (entry?.status === "applied" || entry?.status === "failed") {
+      this.entries.delete(key);
+      this.hidden.delete(key);
+    } else {
+      this.hidden.add(key);
+    }
   }
 
   private async send(nodeId: string, commandId: string, command: FrozenCommand): Promise<IntakeReceipt | undefined> {
@@ -199,37 +218,68 @@ export class CommandIntake {
   }
 
   private async sendFrozen(address: IntakeAddress, command: FrozenCommand): Promise<IntakeReceipt> {
-    if (!this.transport) throw new Error("Command transport is unavailable");
+    const transport = this.transport;
+    if (!transport) throw new Error("Command transport is unavailable");
     const key = keyOf(address);
     const original = this.entries.get(key);
     if (original?.command && !sameFrozenCommand(original.command, command)) {
       throw new Error("Изменённое действие требует нового идентификатора.");
     }
+    const running = this.awaiting.get(key);
+    if (running) return running.promise;
     if (original?.receipt) {
-      const receipt = this.checkReceipt(address, await this.transport.lookup(address), original.receipt.operation);
+      const receipt = this.checkReceipt(address, await transport.lookup(address), original.receipt.operation);
       this.observe(address, receipt);
       return receipt;
     }
     const frozen = original?.command ?? command;
-    const entry: RecoveryEntry = {
-      address, command: frozen, status: "sending", recovering: original?.recovering,
-    };
-    this.entries.set(key, entry);
+    this.entries.set(key, { address, command: frozen, status: "sending", recovering: original?.recovering });
+    this.hidden.delete(key);
     this.persist(address);
+
+    const abort = new AbortController();
+    const waiter = createReceiptWaiter();
+    this.awaiting.set(key, waiter);
+    const firstLookup = setTimeout(() => void this.reconcile(address), 450);
+    const stopWaiting = setTimeout(() => waiter.reject(new Error("Ответ на команду задерживается. Идёт сверка с владельцем.")), 7500);
+
+    void transport.submit(address, frozen, abort.signal).then(
+      (result) => {
+        if (this.awaiting.get(key) !== waiter) return;
+        try {
+          const receipt = this.checkReceipt(address, result, frozen.operation);
+          this.observe(address, receipt);
+          waiter.resolve(receipt);
+        } catch (error) {
+          waiter.reject(error);
+        }
+      },
+      (error: unknown) => {
+        if (this.awaiting.get(key) === waiter) waiter.reject(error);
+      },
+    );
+
     try {
-      const receipt = this.checkReceipt(address, await this.transport.submit(address, frozen), frozen.operation);
-      if (this.entries.get(key) === entry) this.observe(address, receipt);
+      const receipt = await waiter.promise;
+      // A lookup can prove acceptance while the original POST is still waiting.
+      abort.abort();
       return receipt;
     } catch (error) {
-      if (this.entries.get(key) === entry) {
-        const status = this.transport.errorStatus(error);
-        if (status >= 400 && status < 500 && status !== 404 && original === undefined) {
-          this.dismiss(address);
+      const entry = this.entries.get(key);
+      if (entry && !entry.receipt) {
+        const status = transport.errorStatus(error);
+        if (status >= 400 && status < 500 && status !== 404 && original === undefined && entry.status === "sending") {
+          this.entries.delete(key);
+          this.clearPersisted(address);
         } else {
-          this.entries.set(key, { ...entry, status: "unavailable", recovering: true });
+          this.entries.set(key, { ...entry, status: entry.status === "missing" ? "missing" : "unavailable", recovering: true });
         }
       }
       throw error;
+    } finally {
+      clearTimeout(firstLookup);
+      clearTimeout(stopWaiting);
+      if (this.awaiting.get(key) === waiter) this.awaiting.delete(key);
     }
   }
 
@@ -239,10 +289,11 @@ export class CommandIntake {
     if (receipt.state === "applied" || receipt.state === "failed") {
       this.remember(address);
       this.clearPersisted(address);
-      if (receipt.state === "failed" || recovering) {
+      if ((receipt.state === "failed" || recovering) && !this.hidden.has(key)) {
         this.entries.set(key, { address, status: receipt.state, receipt });
       } else {
         this.entries.delete(key);
+        this.hidden.delete(key);
       }
     } else {
       this.entries.set(key, { address, status: receipt.state, receipt, recovering });
@@ -314,6 +365,16 @@ export class CommandIntake {
     if (event.newValue !== null) this.restoreAddress(event.key);
     this.refresh();
   };
+}
+
+function createReceiptWaiter(): AwaitingReceipt {
+  let resolve!: AwaitingReceipt["resolve"];
+  let reject!: AwaitingReceipt["reject"];
+  const promise = new Promise<IntakeReceipt>((resolvePromise, rejectPromise) => {
+    resolve = resolvePromise;
+    reject = rejectPromise;
+  });
+  return { promise, resolve, reject };
 }
 
 function sameFrozenCommand(left: FrozenCommand, right: FrozenCommand): boolean {

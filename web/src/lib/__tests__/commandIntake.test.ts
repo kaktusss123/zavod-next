@@ -72,7 +72,7 @@ describe("addressed command recovery", () => {
 
       await original.repeat(address);
       expect(submit).toHaveBeenCalledTimes(2);
-      expect(submit.mock.calls[0]).toEqual(submit.mock.calls[1]);
+      expect(submit.mock.calls[0].slice(0, 2)).toEqual(submit.mock.calls[1].slice(0, 2));
 
       await restored.reconcile(address);
       expect(restored.notices[0]?.status).toBe("applied");
@@ -98,6 +98,36 @@ describe("addressed command recovery", () => {
     expect(submit).toHaveBeenCalledTimes(1);
     await intake.reconcile(address);
     expect(intake.notices[0]?.status).toBe("uncertain");
+    expect(window.localStorage.length).toBe(1);
+  });
+
+  it("settles a held POST from the owner GET and ignores its older response", async () => {
+    const intake = new CommandIntake(() => node);
+    const { submit, lookup } = attachTransport(intake);
+    let deliverPost!: (receipt: IntakeReceipt) => void;
+    submit.mockReturnValueOnce(new Promise((resolve) => { deliverPost = resolve; }));
+    lookup.mockResolvedValueOnce(receipt("applied"));
+    const submission = intake.submit(node.nodeId, {
+      operation: "submit_input", sessionId: "session-1", body: { mode: "send", text: "message" },
+    }, address.commandId);
+    await intake.reconcile(address);
+    await expect(submission).resolves.toMatchObject({ state: "applied" });
+    deliverPost(receipt("accepted"));
+    await Promise.resolve();
+    expect(intake.notices).toEqual([]);
+    expect(window.localStorage.length).toBe(0);
+  });
+
+  it("dismisses unresolved status in one tab without removing the durable ID", async () => {
+    const intake = new CommandIntake(() => node);
+    const { submit } = attachTransport(intake);
+    submit.mockRejectedValueOnce(new Error("disconnected"));
+    await expect(intake.submit(node.nodeId, {
+      operation: "submit_input", sessionId: "session-1", body: { mode: "send", text: "message" },
+    }, address.commandId)).rejects.toThrow("disconnected");
+    expect(intake.notices).toHaveLength(1);
+    intake.dismiss(address);
+    expect(intake.notices).toHaveLength(0);
     expect(window.localStorage.length).toBe(1);
   });
 
