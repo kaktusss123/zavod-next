@@ -385,7 +385,7 @@
     {wsConnected}
     {isPhone}
     {archive}
-    gapClass="flex flex-col gap-[4px]"
+    gapClass="flex flex-col gap-[6px]"
     onSelect={onSelectSession}
     onArchive={handleArchiveItem}
     onRestore={handleRestoreItem}

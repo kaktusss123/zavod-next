@@ -2,7 +2,6 @@
   import { Dialog } from "bits-ui";
   import { Delete, Search, WifiOff, X } from "lucide-svelte";
   import { tick } from "svelte";
-  import { getExecutorAccentClass } from "../../lib/executors.js";
   import { restoreFocusWithoutTooltip } from "../../lib/focus.js";
   import {
     splitHighlightSegments,
@@ -109,13 +108,13 @@
     }
     switch (item.tone) {
       case "running":
-        return "var(--lamp-run, #4fd69c)";
+        return "#4fd69c";
       case "result":
-        return "var(--lamp-outcome, #94c7f2)";
+        return "#73b7ff";
       case "attention":
-        return "var(--lamp-wait, #e3a33b)";
+        return "#ffc658";
       case "error":
-        return "var(--lamp-fault, #ef6b60)";
+        return "#ff766e";
       case "calm":
         return null;
     }
@@ -124,11 +123,8 @@
   function sessionIconToneClass(
     item: Extract<PaletteItem, { kind: "session" }>,
   ): string {
-    if (item.offline || item.archived) {
+    if (item.offline || item.archived || item.tone === "calm") {
       return "palIconMutedL";
-    }
-    if (item.tone === "calm") {
-      return getExecutorAccentClass(item.harness);
     }
     return "";
   }
@@ -341,14 +337,22 @@
           </div>
         {:else}
           {#if groupedItems.sessions.length > 0}
-            <div role="group" aria-labelledby={sessionsGroupHeadingId}>
-              <div
-                id={sessionsGroupHeadingId}
-                role="presentation"
-                class="secHeadL"
-              >
-                {result.isEmptyQuery ? "Недавние" : "Сессии"}
-              </div>
+            <div
+              role="group"
+              aria-labelledby={result.isEmptyQuery
+                ? sessionsGroupHeadingId
+                : undefined}
+              aria-label={result.isEmptyQuery ? undefined : "Сессии"}
+            >
+              {#if result.isEmptyQuery}
+                <div
+                  id={sessionsGroupHeadingId}
+                  role="presentation"
+                  class="secHeadL"
+                >
+                  Недавние
+                </div>
+              {/if}
               {#each groupedItems.sessions as entry (entry.item.id)}
                 {@const item = entry.item}
                 {@const idx = entry.index}
@@ -383,7 +387,11 @@
                   >
                     <div class="palMainL">
                       <span class="palIconBoxL {sessionIconToneClass(item)}">
-                        <ExecutorIcon harness={item.harness} size={15} />
+                        <ExecutorIcon
+                          harness={item.harness}
+                          size={15}
+                          variant="status"
+                        />
                       </span>
 
                       <div class="palBodyL">
@@ -433,7 +441,7 @@
                             />
                           </span>
                           <span class="palIdL">
-                            {@render highlighted(item.nodeLabel)}{#if item.projectLabel} · {@render highlighted(item.projectLabel)}{/if}{#if item.disambiguator} · <span class="palDisambigL">{item.disambiguator}</span>{/if}
+                            {@render highlighted(item.nodeLabel)}{#if item.projectLabel}&nbsp;· {@render highlighted(item.projectLabel)}{/if}{#if item.disambiguator}&nbsp;· <span class="palDisambigL">{item.disambiguator}</span>{/if}
                           </span>
                         </div>
                       </div>
@@ -451,11 +459,10 @@
                   {#if item.phraseJump}
                     <div class="palHitRowL">
                       <div class="palHitL">
-                        <span class="palKindL">
-                          {phraseAreaPrefix(item.phraseJump.area)}
-                        </span>
                         <span class="palQuoteL">
-                          {@render highlighted(item.phraseJump.snippet)}
+                          <span class="palKindL">
+                            {phraseAreaPrefix(item.phraseJump.area)}&nbsp;·&nbsp;
+                          </span>{@render highlighted(item.phraseJump.snippet)}
                         </span>
                       </div>
                       <button
@@ -517,7 +524,7 @@
                       </span>
                       <span class="palOptSepL"> · </span>
                       <span class="palOptPreL">
-                        {item.projectName}{#if item.oldPath && item.oldPath !== item.relativePath} ← <span class="palFileOldL">{item.oldPath}</span>{/if}
+                        {item.projectName}{#if item.oldPath && item.oldPath !== item.relativePath}&nbsp;← <span class="palFileOldL">{item.oldPath}</span>{/if}
                       </span>
                     </span>
                   </button>
@@ -582,25 +589,25 @@
   :global(.zavod-palette-backdrop) {
     position: fixed;
     inset: 0;
-    background: rgba(6, 7, 6, 0.56);
-    backdrop-filter: blur(2px);
-    -webkit-backdrop-filter: blur(2px);
+    background: rgba(6, 7, 6, 0.62);
+    backdrop-filter: blur(3px);
+    -webkit-backdrop-filter: blur(3px);
   }
 
   :global(.zavod-palette-dialog) {
-    --pal-bg: #131513;
+    --pal-bg: #141513;
     --pal-surface: #1a1d1a;
     --pal-hover: rgba(255, 255, 255, 0.045);
     --pal-active: rgba(255, 255, 255, 0.085);
-    --pal-ring: rgba(255, 255, 255, 0.09);
-    --pal-hair: rgba(255, 255, 255, 0.07);
+    --pal-ring: #2c2d2a;
+    --pal-hair: rgba(255, 255, 255, 0.08);
     --pal-text: #eceee9;
     --pal-text-2: #bcc1ba;
     --pal-text-3: #868c85;
     --pal-text-4: #626861;
     --pal-warn: #d9be94;
     --good: var(--lamp-run, #4fd69c);
-    --bench: #131513;
+    --bench: #141513;
     position: fixed;
     top: min(11vh, 92px);
     left: 50%;
@@ -613,12 +620,11 @@
     flex-direction: column;
     background: var(--pal-bg);
     color: var(--pal-text);
-    border: 0;
+    border: 1px solid #2c2d2a;
     border-radius: 14px;
     box-shadow:
       0 24px 64px rgba(0, 0, 0, 0.62),
-      0 4px 16px rgba(0, 0, 0, 0.35),
-      0 0 0 1px var(--pal-ring);
+      0 4px 16px rgba(0, 0, 0, 0.35);
     font: 400 14px/1.35 system-ui, -apple-system, sans-serif;
     -webkit-font-smoothing: antialiased;
     overflow: hidden;
@@ -652,7 +658,7 @@
   }
 
   :global(.zavod-palette-dialog :focus-visible) {
-    outline: 2px solid var(--good, #4fd69c);
+    outline: 2px solid #f2c785;
     outline-offset: -2px;
   }
 
@@ -901,7 +907,7 @@
   }
 
   .palIconMutedL {
-    color: var(--pal-text-3);
+    color: #999992;
   }
 
   .rowL.sessionZ[data-old="false"]:not([data-st="idle"]) .palIconBoxL {
@@ -961,14 +967,14 @@
 
   .barsZ i {
     display: block;
-    width: 2px;
+    width: 2.5px;
     height: 10px;
     border-radius: 1px;
-    background: var(--good, #4fd69c);
+    background: #4fd69c;
   }
 
   .barsZ i.barFaultZ {
-    background: var(--lamp-fault, #ef6b60);
+    background: #ff766e;
   }
 
   .palTagL {
@@ -1142,8 +1148,8 @@
   }
 
   .palMarkL {
-    background: rgba(79, 214, 156, 0.24);
-    color: #ecfff5;
+    background: #224b3a;
+    color: #e8f8f0;
     border-radius: 3px;
     padding: 0 2px;
   }

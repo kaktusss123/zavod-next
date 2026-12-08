@@ -345,7 +345,7 @@
             data-testid="draft-title"
             disabled={!firstSend || firstSend.isLaunchLocked}
             onclick={() => void startDraftTitleEdit()}
-            class="zavod-draft-title-btn inline-flex min-w-0 max-w-full items-center gap-[9px] rounded-[7px] px-[9px] py-[7px] text-left disabled:cursor-default cursor-pointer"
+            class="zavod-draft-title-btn inline-flex min-w-0 max-w-full items-center rounded-[7px] px-[9px] py-[7px] text-left disabled:cursor-default cursor-pointer"
           >
             <h1
               data-testid="new-session-title"
@@ -353,9 +353,6 @@
             >
               {firstSend?.draft.title.trim() || "Новая сессия"}
             </h1>
-            {#if firstSend && !firstSend.isLaunchLocked}
-              <Icon name="pencil" size={12} class="shrink-0 text-text-faint opacity-70" />
-            {/if}
           </button>
         </Tooltip>
       {/if}

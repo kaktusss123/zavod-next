@@ -126,7 +126,7 @@
   );
 
   const showPreview = $derived(
-    tone !== "running" && sanitizedPreview.length > 0,
+    (tone === "result" || tone === "error") && sanitizedPreview.length > 0,
   );
 
   const archiveBlock = $derived(
@@ -192,10 +192,10 @@
             onclick={() => onSelect(item.nodeId, item.id)}
             class="zavod-session-select-btn"
           >
-            <!-- Line 1: executor icon + 2-line clamped title -->
+            <!-- Line 1: status-colored executor mark + strict 1-line truncated title -->
             <div class="zavod-card-title-row">
               <span class="zavod-card-icon-wrap">
-                <ExecutorIcon harness={item.harness} size={15} />
+                <ExecutorIcon harness={item.harness} size={15} variant="status" />
               </span>
               <span class="zavod-card-title">
                 {item.title || item.id}
@@ -262,18 +262,6 @@
                   >
                     <Icon name="triangle-alert" size={11} />
                     <span class="sr-only">Неопределённая доставка</span>
-                  </span>
-                {/if}
-
-                {#if item.pendingDialogsCount > 0}
-                  <span
-                    data-testid="card-dialogs-indicator"
-                    class="inline-flex shrink-0 items-center gap-0.5 tabular-nums {stale || isArchived
-                      ? 'text-text-muted'
-                      : 'text-status-waiting'}"
-                  >
-                    <Icon name="circle-alert" size={11} />
-                    <span>{item.pendingDialogsCount}</span>
                   </span>
                 {/if}
 
@@ -449,11 +437,11 @@
 
 <style>
   .zavod-session-card {
-    --sig: var(--chalk-2, #bdbeb8);
-    --sub: #b1b5b6;
+    --sig: #999992;
+    --sub: #8c8b85;
     position: relative;
     border: 0;
-    border-radius: 8px;
+    border-radius: 10px;
     background: transparent;
     box-shadow: none;
     color: var(--chalk, #ecebe6);
@@ -463,73 +451,78 @@
   }
 
   .zavod-session-card[data-tone="running"] {
-    --sig: var(--lamp-run, #4fd69c);
+    --sig: #4fd69c;
   }
 
   .zavod-session-card[data-tone="attention"] {
-    --sig: var(--lamp-wait, #e3a33b);
+    --sig: #ffc658;
   }
 
   .zavod-session-card[data-tone="error"] {
-    --sig: var(--lamp-fault, #ef6b60);
+    --sig: #ff766e;
   }
 
   .zavod-session-card[data-tone="result"] {
-    --sig: var(--lamp-outcome, #94c7f2);
+    --sig: #73b7ff;
   }
 
   .zavod-session-card[data-tone="calm"] {
-    --sig: var(--chalk-2, #bdbeb8);
+    --sig: #999992;
   }
 
-  /* Status-tinted non-idle active cards */
-  .zavod-session-card[data-archived="false"][data-stale="false"]:is(
-      [data-tone="running"],
-      [data-tone="attention"],
-      [data-tone="error"],
-      [data-tone="result"]
-    ) {
-    background: color-mix(in srgb, var(--sig) 10%, var(--bench, #111110));
-    box-shadow: none;
+  /* Soft status-tinted fills for non-idle live cards */
+  .zavod-session-card[data-archived="false"][data-stale="false"][data-tone="running"] {
+    background: rgba(79, 214, 156, 0.08);
+  }
+
+  .zavod-session-card[data-archived="false"][data-stale="false"][data-tone="result"] {
+    background: rgba(115, 183, 255, 0.09);
+  }
+
+  .zavod-session-card[data-archived="false"][data-stale="false"][data-tone="attention"] {
+    background: rgba(255, 198, 88, 0.1);
+  }
+
+  .zavod-session-card[data-archived="false"][data-stale="false"][data-tone="error"] {
+    background: rgba(255, 118, 110, 0.1);
   }
 
   .zavod-session-card[data-archived="false"][data-stale="true"] {
-    --sig: var(--chalk-3, #999992);
+    --sig: #999992;
     background: transparent;
   }
 
   .zavod-session-card[data-archived="false"][data-tone="calm"]:hover,
   .zavod-session-card[data-archived="false"][data-stale="true"]:hover {
-    background: var(--zavod-bg-hover, rgba(240, 236, 224, 0.035));
+    background: rgba(240, 236, 224, 0.04);
   }
 
   .zavod-session-card[data-archived="false"][data-active="true"][data-tone="calm"],
   .zavod-session-card[data-archived="false"][data-active="true"][data-stale="true"] {
-    background: var(--zavod-bg-active, rgba(240, 236, 224, 0.05));
+    background: rgba(240, 236, 224, 0.05);
   }
 
   /* Archived cards */
   .zavod-session-card[data-archived="true"] {
-    --sig: #abaead;
-    background: #262626;
+    --sig: #999992;
+    background: #222321;
     color: #abaead;
   }
 
-  .zavod-session-card:hover {
-    filter: brightness(1.14);
+  .zavod-session-card[data-archived="false"][data-stale="false"]:not([data-tone="calm"]):hover {
+    filter: brightness(1.12);
   }
 
   .zavod-session-card[data-active="true"],
   .zavod-session-card:has([data-session-select-btn="true"][aria-current="true"]) {
-    outline: 1px solid #b8bab6;
-    outline-offset: -1px;
+    box-shadow: inset 0 0 0 1px rgba(240, 236, 224, 0.32);
   }
 
   .zavod-session-select-btn {
     display: block;
     width: 100%;
     border: 0;
-    border-radius: 8px;
+    border-radius: 10px;
     padding: 8px 10px;
     background: transparent;
     color: inherit;
@@ -543,38 +536,42 @@
     padding-right: 50px;
   }
 
+  .zavod-session-select-btn:focus {
+    outline: none;
+  }
+
   .zavod-session-select-btn:focus-visible {
-    outline: 2px solid var(--zavod-focus-ring, #4fd69c);
+    outline: 2px solid #f2c785;
     outline-offset: -2px;
   }
 
   .zavod-card-title-row {
     display: flex;
-    align-items: flex-start;
-    gap: 8px;
+    align-items: center;
+    gap: 7px;
+    min-width: 0;
   }
 
   .zavod-card-icon-wrap {
     display: inline-flex;
     flex: none;
-    margin-top: 2px;
+    align-items: center;
+    justify-content: center;
     color: var(--sig);
   }
 
   .zavod-card-title {
-    display: -webkit-box;
-    -webkit-line-clamp: 2;
-    line-clamp: 2;
-    -webkit-box-orient: vertical;
-    overflow: hidden;
+    display: block;
     min-width: 0;
     flex: 1;
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
     font-family: var(--sans, system-ui, sans-serif);
-    font-size: 14px;
-    font-weight: 460;
-    line-height: 18px;
+    font-size: 13.5px;
+    font-weight: 400;
+    line-height: 19px;
     color: var(--chalk, #ecebe6);
-    overflow-wrap: anywhere;
   }
 
   .zavod-session-card[data-archived="true"] .zavod-card-title {
@@ -587,11 +584,11 @@
     line-clamp: 2;
     -webkit-box-orient: vertical;
     overflow: hidden;
-    margin: 3px 0 0;
-    font-size: 13px;
+    margin: 4px 0 0;
+    font-size: 12px;
     font-weight: 400;
-    line-height: 17px;
-    color: #c1c3c0;
+    line-height: 16.5px;
+    color: #9c9b95;
     overflow-wrap: anywhere;
   }
 
@@ -604,15 +601,15 @@
     align-items: center;
     justify-content: space-between;
     gap: 8px;
-    margin-top: 4px;
+    margin-top: 5px;
     font-size: 12px;
     font-weight: 400;
-    line-height: 18px;
+    line-height: 16px;
     color: var(--sub);
   }
 
   .zavod-card-meta[data-has-preview="true"] {
-    margin-top: 5px;
+    margin-top: 6px;
   }
 
   .zavod-session-card[data-archived="true"] .zavod-card-meta {
@@ -620,7 +617,7 @@
   }
 
   .zavod-card-node-icon {
-    color: var(--chalk-4, #5a5852);
+    color: #6b6a64;
   }
 
   .zavod-card-offline {
@@ -652,19 +649,19 @@
     display: inline-flex;
     flex: none;
     align-items: center;
-    gap: 3px;
+    gap: 2.5px;
   }
 
   .zavod-card-pip {
     display: block;
-    width: 4px;
+    width: 2.5px;
     height: 10px;
     border-radius: 1px;
-    background: #67c78b;
+    background: #4fd69c;
   }
 
   .zavod-card-pip-error {
-    background: var(--lamp-fault, #ef6b60);
+    background: #ff766e;
   }
 
   .zavod-card-action {

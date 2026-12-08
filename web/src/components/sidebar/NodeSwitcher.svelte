@@ -152,9 +152,14 @@
   <div
     data-testid="node-switcher-region"
     onkeydown={handleKeydown}
-    class="zavod-node-switcher-region shrink-0 border-b border-border-subtle px-2 {isPhone
+    class="zavod-node-switcher-region shrink-0 px-2 {open ||
+    offlineNodes.length > 0
+      ? 'border-b border-border-subtle'
+      : ''} {isPhone
       ? 'py-1'
-      : 'pt-[1px] pb-[4px]'}"
+      : open || offlineNodes.length > 0
+        ? 'pt-[1px] pb-[6px]'
+        : 'pt-[1px] pb-[2px]'}"
   >
     {#if nodes.length > 1}
       <button
@@ -191,36 +196,36 @@
 
         <span
           data-testid="node-switcher-counters"
-          class="flex shrink-0 items-center gap-2 text-[12px] leading-[18px] tabular-nums text-text-secondary"
+          class="flex shrink-0 items-center gap-2 text-[12px] leading-[18px] tabular-nums text-text-muted"
         >
           {#if selectedCounts.waiting > 0}
             <Tooltip text="Ждут ответа: {selectedCounts.waiting}" placement="bottom">
-              <span data-signal="waiting" class="inline-flex items-center gap-1">
-                <span aria-hidden="true" class="h-1.5 w-1.5 rounded-full bg-status-waiting"></span>
+              <span data-signal="waiting" class="inline-flex items-center gap-[3px]">
+                <span aria-hidden="true" class="h-[5px] w-[5px] rounded-full bg-[#ffc658]"></span>
                 <span aria-hidden="true">{selectedCounts.waiting}</span>
               </span>
             </Tooltip>
           {/if}
           {#if selectedCounts.error > 0}
             <Tooltip text="Ошибки: {selectedCounts.error}" placement="bottom">
-              <span data-signal="error" class="inline-flex items-center gap-1">
-                <span aria-hidden="true" class="h-1.5 w-1.5 rounded-full bg-status-danger"></span>
+              <span data-signal="error" class="inline-flex items-center gap-[3px]">
+                <span aria-hidden="true" class="h-[5px] w-[5px] rounded-full bg-[#ff766e]"></span>
                 <span aria-hidden="true">{selectedCounts.error}</span>
               </span>
             </Tooltip>
           {/if}
           {#if selectedCounts.result > 0}
             <Tooltip text="Есть результат: {selectedCounts.result}" placement="bottom">
-              <span data-signal="result" class="inline-flex items-center gap-1">
-                <span aria-hidden="true" class="h-1.5 w-1.5 rounded-full bg-accent"></span>
+              <span data-signal="result" class="inline-flex items-center gap-[3px]">
+                <span aria-hidden="true" class="h-[5px] w-[5px] rounded-full bg-[#73b7ff]"></span>
                 <span aria-hidden="true">{selectedCounts.result}</span>
               </span>
             </Tooltip>
           {/if}
           {#if selectedCounts.running > 0}
             <Tooltip text="В работе: {selectedCounts.running}" placement="bottom">
-              <span data-signal="running" class="inline-flex items-center gap-1">
-                <span aria-hidden="true" class="h-1.5 w-1.5 rounded-full bg-status-running"></span>
+              <span data-signal="running" class="inline-flex items-center gap-[3px]">
+                <span aria-hidden="true" class="h-[5px] w-[5px] rounded-full bg-[#4fd69c]"></span>
                 <span aria-hidden="true">{selectedCounts.running}</span>
               </span>
             </Tooltip>
@@ -235,7 +240,7 @@
           role="group"
           aria-label="Фильтр по узлам"
           data-testid="node-switcher-list"
-          class="mt-1 max-h-[min(220px,34dvh)] space-y-0.5 overflow-y-auto overscroll-contain rounded-lg border border-border-subtle bg-bg-surface/70 p-1"
+          class="mt-0.5 max-h-[min(220px,34dvh)] space-y-0.5 overflow-y-auto overscroll-contain"
         >
           <button
             type="button"
@@ -319,9 +324,9 @@
                     {#if counts.waiting > 0}
                       <span
                         data-signal="waiting"
-                        class="inline-flex items-center gap-0.5 text-status-waiting"
+                        class="inline-flex items-center gap-[3px] text-text-muted"
                       >
-                        <span aria-hidden="true" class="h-1.5 w-1.5 rounded-full bg-status-waiting"></span>
+                        <span aria-hidden="true" class="h-[5px] w-[5px] rounded-full bg-[#ffc658]"></span>
                         <span class="sr-only">Ждут ответа: {counts.waiting}</span>
                         <span aria-hidden="true">{counts.waiting}</span>
                       </span>
@@ -329,9 +334,9 @@
                     {#if counts.error > 0}
                       <span
                         data-signal="error"
-                        class="inline-flex items-center gap-0.5 text-status-danger"
+                        class="inline-flex items-center gap-[3px] text-text-muted"
                       >
-                        <span aria-hidden="true" class="h-1.5 w-1.5 rounded-full bg-status-danger"></span>
+                        <span aria-hidden="true" class="h-[5px] w-[5px] rounded-full bg-[#ff766e]"></span>
                         <span class="sr-only">Ошибки: {counts.error}</span>
                         <span aria-hidden="true">{counts.error}</span>
                       </span>
@@ -339,9 +344,9 @@
                     {#if counts.result > 0}
                       <span
                         data-signal="result"
-                        class="inline-flex items-center gap-0.5 text-accent"
+                        class="inline-flex items-center gap-[3px] text-text-muted"
                       >
-                        <span aria-hidden="true" class="h-1.5 w-1.5 rounded-full bg-accent"></span>
+                        <span aria-hidden="true" class="h-[5px] w-[5px] rounded-full bg-[#73b7ff]"></span>
                         <span class="sr-only">Есть результат: {counts.result}</span>
                         <span aria-hidden="true">{counts.result}</span>
                       </span>
@@ -349,9 +354,9 @@
                     {#if counts.running > 0}
                       <span
                         data-signal="running"
-                        class="inline-flex items-center gap-0.5 text-status-running"
+                        class="inline-flex items-center gap-[3px] text-text-muted"
                       >
-                        <span aria-hidden="true" class="h-1.5 w-1.5 rounded-full bg-status-running"></span>
+                        <span aria-hidden="true" class="h-[5px] w-[5px] rounded-full bg-[#4fd69c]"></span>
                         <span class="sr-only">В работе: {counts.running}</span>
                         <span aria-hidden="true">{counts.running}</span>
                       </span>
@@ -379,7 +384,7 @@
           type="button"
           data-testid="offline-node-banner-{offlineNode.nodeId}"
           onclick={(e) => onOpenPeers(e.currentTarget)}
-          class="mt-1 flex w-full items-center justify-between gap-1 rounded-md px-1.5 text-left text-[11px] text-status-warning transition-colors hover:bg-bg-hover cursor-pointer {isPhone
+          class="mt-1 flex w-full items-center justify-between gap-1 rounded-md px-1.5 text-left text-[12px] text-[#e2b376] transition-colors hover:bg-bg-hover cursor-pointer {isPhone
             ? 'min-h-[44px] py-2'
             : 'py-1'}"
         >
@@ -391,7 +396,7 @@
       {:else}
         <div
           data-testid="offline-node-banner-{offlineNode.nodeId}"
-          class="mt-1 truncate px-1.5 text-[11px] text-status-warning {isPhone
+          class="mt-1 truncate px-1.5 text-[12px] text-[#e2b376] {isPhone
             ? 'py-2'
             : 'py-1'}"
         >

@@ -43,7 +43,7 @@
     wsConnected,
     isPhone,
     archive,
-    gapClass = "space-y-[5px]",
+    gapClass = "flex flex-col gap-[6px]",
     onSelect,
     onArchive,
     onRestore,
