@@ -138,31 +138,15 @@ SELECT launch_attempt_id
 FROM runtime_leases
 WHERE session_id = ?;
 
--- name: GetRuntimeLeaseBySession :one
-SELECT session_id, launch_attempt_id, pid, pgid, process_identity, started_at, safe_through_seq
-FROM runtime_leases
-WHERE session_id = ?;
-
 -- name: UpsertRuntimeLease :exec
-INSERT INTO runtime_leases (session_id, launch_attempt_id, pid, pgid, process_identity, started_at, safe_through_seq)
-VALUES (?, ?, ?, ?, ?, ?, ?)
+INSERT INTO runtime_leases (session_id, launch_attempt_id, pid, pgid, process_identity, started_at)
+VALUES (?, ?, ?, ?, ?, ?)
 ON CONFLICT(session_id) DO UPDATE SET
     launch_attempt_id = excluded.launch_attempt_id,
     pid = excluded.pid,
     pgid = excluded.pgid,
     process_identity = excluded.process_identity,
-    started_at = excluded.started_at,
-    safe_through_seq = CASE
-        WHEN runtime_leases.launch_attempt_id = excluded.launch_attempt_id
-        THEN runtime_leases.safe_through_seq
-        ELSE excluded.safe_through_seq
-    END;
-
--- name: AdvanceRuntimeLeaseSafeThroughSeq :exec
-UPDATE runtime_leases
-SET safe_through_seq = sqlc.arg(safe_through_seq)
-WHERE session_id = sqlc.arg(session_id)
-  AND safe_through_seq < sqlc.arg(safe_through_seq);
+    started_at = excluded.started_at;
 
 -- name: DeleteRuntimeLeaseByLaunch :execrows
 DELETE FROM runtime_leases

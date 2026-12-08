@@ -16,10 +16,9 @@ func TestAgyPlanUpdateStepsAndContextUsage(t *testing.T) {
 	s := newSession(Config{}, domain.LaunchSpec{SessionID: "s-1"}, sink, "")
 	s.nativeID = "native-1"
 	s.turn = &activeTurn{
-		id:          "turn-1",
-		cancelWait:  func() {},
-		tools:       make(map[string]toolSnapshot),
-		dialogTools: make(map[string]struct{}),
+		id:         "turn-1",
+		cancelWait: func() {},
+		tools:      make(map[string]toolSnapshot),
 	}
 
 	notify := func(update map[string]any) {

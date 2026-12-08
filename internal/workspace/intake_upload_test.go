@@ -37,14 +37,16 @@ func TestPruneUploadStagesKeepsOnlyPendingPreparation(t *testing.T) {
 		t.Fatal(err)
 	}
 	registry := filepath.Join(dataDir, "upload-registry", sessionID)
-	mustNotExist(t, filepath.Join(registry, "command-"+testUUIDv7A))
+	mustNotExist(t, filepath.Join(registry, "command-"+testUUIDv7A+".stage.json"))
+	mustNotExist(t, filepath.Join(sessionDir, "uploads", ".intake-"+testUUIDv7A+".tmp"))
 	if err := inspector.ApplyIntakeUpload(ctx, sessionDir, testUUIDv7B, testUUIDv7C); err != nil {
 		t.Fatal(err)
 	}
 	if err := inspector.PruneIntakeUploadStages(ctx, nil); err != nil {
 		t.Fatal(err)
 	}
-	mustNotExist(t, filepath.Join(registry, "command-"+testUUIDv7B))
+	mustNotExist(t, filepath.Join(registry, "command-"+testUUIDv7B+".stage.json"))
+	mustNotExist(t, filepath.Join(sessionDir, "uploads", ".intake-"+testUUIDv7B+".tmp"))
 	attachment, err := inspector.GetUpload(ctx, sessionDir, testUUIDv7C)
 	if err != nil || attachment.ID != testUUIDv7C || attachment.SizeBytes != int64(len("staged attachment")) {
 		t.Fatalf("published attachment after cleanup: %+v, %v", attachment, err)

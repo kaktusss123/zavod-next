@@ -11,7 +11,6 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"time"
 
@@ -90,10 +89,6 @@ type Store struct {
 	historySpoolBytes atomic.Int64
 	clock             func() time.Time
 	intakeKeyPath     string
-
-	secretMu                 sync.Mutex
-	volatileSecrets          map[string]map[secretToolCallKey]bool // true = awaiting DB proof
-	volatileUncertainSecrets map[string]secretToolCallSet
 }
 
 // Open opens a SQLite WAL database with separated 1-writer and N-reader pools,
@@ -283,7 +278,7 @@ func (s *Store) appendEventTx(
 	payload any,
 	createdAt time.Time,
 ) (domain.StreamEvent, error) {
-	return s.appendEventWithSecretMetaTx(ctx, q, sessionID, streamID, turnID, kind, payload, createdAt, "", -1)
+	return s.appendEventWithSecretMetaTx(ctx, q, sessionID, streamID, turnID, kind, payload, createdAt, "")
 }
 
 func (s *Store) appendEventWithSecretMetaTx(
@@ -294,7 +289,6 @@ func (s *Store) appendEventWithSecretMetaTx(
 	payload any,
 	createdAt time.Time,
 	secretToolCallID string,
-	secretUncertainAfterSeq int64,
 ) (domain.StreamEvent, error) {
 	seq, err := q.IncrementLastSeq(ctx)
 	if err != nil {
@@ -308,7 +302,7 @@ func (s *Store) appendEventWithSecretMetaTx(
 	if createdAt.IsZero() {
 		createdAt = s.now()
 	}
-	if secretToolCallID == "" && secretUncertainAfterSeq < 0 {
+	if secretToolCallID == "" {
 		if err := q.InsertStreamEvent(ctx, db.InsertStreamEventParams{
 			Seq:         seq,
 			SessionID:   sessionID,
@@ -322,15 +316,14 @@ func (s *Store) appendEventWithSecretMetaTx(
 		}
 	} else {
 		if err := q.InsertSecretStreamEvent(ctx, db.InsertSecretStreamEventParams{
-			Seq:                     seq,
-			SessionID:               sessionID,
-			StreamID:                resolvedStream,
-			TurnID:                  turnID,
-			Kind:                    string(kind),
-			PayloadJson:             string(raw),
-			CreatedAt:               formatTime(createdAt),
-			SecretToolCallID:        secretToolCallID,
-			SecretUncertainAfterSeq: secretUncertainAfterSeq,
+			Seq:              seq,
+			SessionID:        sessionID,
+			StreamID:         resolvedStream,
+			TurnID:           turnID,
+			Kind:             string(kind),
+			PayloadJson:      string(raw),
+			CreatedAt:        formatTime(createdAt),
+			SecretToolCallID: secretToolCallID,
 		}); err != nil {
 			return domain.StreamEvent{}, mapSQLiteErr(err, "insert secret stream event")
 		}

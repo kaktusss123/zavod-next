@@ -32,7 +32,7 @@ func (s *Store) sanitizeStreamWithCheckTx(ctx context.Context, q *db.Queries, st
 	if err != nil {
 		return domain.Stream{}, err
 	}
-	if len(secrets.keys) == 0 && len(secrets.uncertainKeys) == 0 && len(secrets.uncertainWindows) == 0 {
+	if len(secrets.keys) == 0 {
 		return stream, nil
 	}
 	if err := populateSecretChildStreamsTx(ctx, q, stream.SessionID, &secrets, checkSubagentRows); err != nil {
@@ -46,9 +46,9 @@ func (s *Store) isToolCallAddressSecretTx(
 	q *db.Queries,
 	sessionID, streamID, turnID, toolCallID string,
 	batchSecrets secretToolCallSet,
-) (alreadyDurable bool, redaction secretRedaction, err error) {
+) (alreadyDurable bool, isSecret bool, err error) {
 	if streamID == "" || strings.TrimSpace(turnID) == "" || strings.TrimSpace(toolCallID) == "" {
-		return false, secretRedactionNone, nil
+		return false, false, nil
 	}
 	marked, err := q.HasSecretToolCall(ctx, db.HasSecretToolCallParams{
 		SessionID:  sessionID,
@@ -57,41 +57,18 @@ func (s *Store) isToolCallAddressSecretTx(
 		ToolCallID: toolCallID,
 	})
 	if err != nil {
-		return false, secretRedactionNone, fmt.Errorf("check secret tool call %q: %w", toolCallID, err)
+		return false, false, fmt.Errorf("check secret tool call %q: %w", toolCallID, err)
 	}
 	if marked != 0 {
-		return true, secretRedactionExplicit, nil
+		return true, true, nil
 	}
 	if batchSecrets.contains(streamID, turnID, toolCallID) {
-		return false, secretRedactionExplicit, nil
+		return false, true, nil
 	}
-	if needsProof, tracked := s.volatileSecretProof(sessionID, streamID, turnID, toolCallID); tracked {
-		if !needsProof {
-			return false, secretRedactionExplicit, nil
-		}
-		proof, err := lookupExistingSecretAddressTx(ctx, q, sessionID, streamID, turnID, toolCallID)
-		if err != nil {
-			return false, secretRedactionNone, err
-		}
-		if proof.found {
-			return false, secretRedactionExplicit, nil
-		}
-	}
-	if s.isVolatileUncertain(sessionID, streamID, turnID, toolCallID) {
-		return false, secretRedactionAddressUncertain, nil
-	}
-	uncertainKeys, _, _, err := s.loadUncertainSecretStateTx(ctx, q, sessionID)
-	if err != nil {
-		return false, secretRedactionNone, err
-	}
-	if uncertainKeys.contains(streamID, turnID, toolCallID) {
-		return false, secretRedactionAddressUncertain, nil
-	}
-	return false, secretRedactionNone, nil
+	return false, false, nil
 }
 
-// inspectEventForSecret parses secret markers and consistent tool-call addressing
-// once per event, shared by batch pre-scan, rollback tracking, and write redaction.
+// inspectEventForSecret parses secret markers and consistent tool-call addressing once per event.
 func inspectEventForSecret(sessionID, streamID string, ne domain.NewStreamEvent) parsedEventSecret {
 	var info parsedEventSecret
 	if strings.TrimSpace(ne.SecretToolCallID) != "" && strings.TrimSpace(ne.TurnID) != "" {
@@ -130,15 +107,12 @@ func inspectEventForSecret(sessionID, streamID string, ne domain.NewStreamEvent)
 			domain.HasSecretMarkerJSON(ne.PayloadJSON)
 		if dTurnID, dToolCallID, ok := extractPermissionSchemaKey(dp.Dialog.SchemaJSON); ok {
 			// Only bind a permission dialog's derived address when it agrees with
-			// the event's own stream and turn metadata; never promote a mismatched
-			// schema key into a durable mark on another turn or stream.
+			// the event's own stream and turn metadata.
 			turnConsistent := strings.TrimSpace(ne.TurnID) == "" || ne.TurnID == dTurnID
 			streamConsistent := dp.Dialog.StreamID == "" || resolveStreamID(sessionID, dp.Dialog.StreamID) == streamID
-			if turnConsistent && streamConsistent {
-				if !info.hasKey {
-					info.key = secretToolCallKey{streamID: streamID, turnID: dTurnID, toolCallID: dToolCallID}
-					info.hasKey = true
-				}
+			if turnConsistent && streamConsistent && !info.hasKey {
+				info.key = secretToolCallKey{streamID: streamID, turnID: dTurnID, toolCallID: dToolCallID}
+				info.hasKey = true
 			}
 		}
 	}
@@ -148,17 +122,15 @@ func inspectEventForSecret(sessionID, streamID string, ne domain.NewStreamEvent)
 func collectBatchSecretKeys(sessionID string, events []domain.NewStreamEvent) secretToolCallSet {
 	var keys secretToolCallSet
 	for _, ne := range events {
-		if ne.SecretMarkExistingOnly {
-			continue
-		}
-		key, ok := eventSecretKey(sessionID, ne)
-		if !ok {
+		streamID := resolveStreamID(sessionID, ne.StreamID)
+		info := inspectEventForSecret(sessionID, streamID, ne)
+		if !info.hasKey || (!info.explicitMark && !info.directSecret) {
 			continue
 		}
 		if keys == nil {
 			keys = make(secretToolCallSet)
 		}
-		keys[key] = struct{}{}
+		keys[info.key] = struct{}{}
 	}
 	return keys
 }
@@ -199,10 +171,10 @@ func (s *Store) prepareEventForWriteTx(
 	info := inspectEventForSecret(sessionID, streamID, ne)
 	var (
 		alreadyDurable bool
-		addrRedaction  secretRedaction
+		addrSecret     bool
 	)
 	if info.hasKey {
-		alreadyDurable, addrRedaction, err = s.isToolCallAddressSecretTx(
+		alreadyDurable, addrSecret, err = s.isToolCallAddressSecretTx(
 			ctx, q, sessionID, info.key.streamID, info.key.turnID, info.key.toolCallID, batchSecrets,
 		)
 		if err != nil {
@@ -210,11 +182,7 @@ func (s *Store) prepareEventForWriteTx(
 		}
 	}
 
-	redaction := addrRedaction
-	if info.directSecret || info.explicitMark {
-		redaction = secretRedactionExplicit
-	}
-	if !redaction.isRedacted() {
+	if !addrSecret && !info.directSecret && !info.explicitMark {
 		return turnID, payload, "", false, nil
 	}
 
@@ -228,14 +196,14 @@ func (s *Store) prepareEventForWriteTx(
 		if info.toolCall != nil {
 			tc = *info.toolCall
 		}
-		payload, err = marshalRedactedToolCallPayload(tc, redaction)
+		payload, err = marshalRedactedToolCallPayload(tc)
 		if err != nil {
 			return "", nil, "", false, err
 		}
 	case domain.StreamEventKindDialog:
 		if info.dialog != nil {
 			dp := *info.dialog
-			dp.Dialog = redactDialogWithReason(dp.Dialog, redaction)
+			dp.Dialog = redactDialog(dp.Dialog)
 			payload, err = json.Marshal(dp)
 			if err != nil {
 				return "", nil, "", false, fmt.Errorf("marshal redacted dialog event: %w", err)

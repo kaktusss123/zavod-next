@@ -53,14 +53,11 @@ func TestAgyMarkedToolOutputCaptureAndNoInvention(t *testing.T) {
 
 	sink := &captureTestSink{}
 	sess := &Session{
-		nativeID:           "nat-1",
-		sink:               sink,
-		completedToolTurns: make(map[string][]string),
-		uncertainToolCalls: make(map[string]toolSecretHistory),
+		nativeID: "nat-1",
+		sink:     sink,
 		turn: &activeTurn{
-			id:          "turn-1",
-			tools:       make(map[string]toolSnapshot),
-			dialogTools: make(map[string]struct{}),
+			id:    "turn-1",
+			tools: make(map[string]toolSnapshot),
 		},
 	}
 
@@ -97,22 +94,6 @@ func TestAgyMarkedToolOutputCaptureAndNoInvention(t *testing.T) {
 	})
 	sess.handleNotification("session/update", rawNoBytes)
 
-	// 3. Ambiguous late mark (toolCallId appeared in 2 prior turns) WITH bytes -> NEVER capture!
-	sess.completedToolTurns["ambig-call"] = []string{"turn-old-1", "turn-old-2"}
-	rawAmbig, _ := json.Marshal(map[string]any{
-		"sessionId": "nat-1",
-		"update": map[string]any{
-			"sessionUpdate": "tool_call_update",
-			"toolCallId":    "ambig-call",
-			"status":        "completed",
-			"rawOutput": map[string]any{
-				"isSecret": true,
-				"output":   "AMBIGUOUS-BYTES-MUST-NOT-CAPTURE",
-			},
-		},
-	})
-	sess.handleNotification("session/update", rawAmbig)
-
 	sink.mu.Lock()
 	defer sink.mu.Unlock()
 	if len(sink.captured) != 1 {
@@ -122,7 +103,7 @@ func TestAgyMarkedToolOutputCaptureAndNoInvention(t *testing.T) {
 		t.Fatalf("captured[0] = %+v", sink.captured[0])
 	}
 	for _, ev := range sink.events {
-		if strings.Contains(string(ev.PayloadJSON), secretBytes) || strings.Contains(string(ev.PayloadJSON), "AMBIGUOUS-BYTES") {
+		if strings.Contains(string(ev.PayloadJSON), secretBytes) {
 			t.Fatalf("emitted event leaked secret bytes: %s", string(ev.PayloadJSON))
 		}
 	}

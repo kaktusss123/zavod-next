@@ -117,7 +117,7 @@ func TestTwoNodePeerUploadAtFileLimit(t *testing.T) {
 		uploaded.Name != "attachment.bin" || uploaded.SizeBytes != int64(len(data)) {
 		t.Fatalf("upload at file limit: %d %s (%v)", status, raw, err)
 	}
-	stored, err := os.ReadFile(filepath.Join(node.dataDir, "upload-registry", sessionID, uploaded.Id+".blob"))
+	stored, err := os.ReadFile(filepath.Join(node.dataDir, "sessions", sessionID, filepath.FromSlash(uploaded.RelativePath)))
 	if err != nil || !bytes.Equal(stored, data) {
 		t.Fatalf("persisted upload: got %d bytes (%v), want original %d bytes", len(stored), err, len(data))
 	}

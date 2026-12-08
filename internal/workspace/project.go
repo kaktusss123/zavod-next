@@ -26,15 +26,11 @@ type verifiedProject struct {
 	gitDirFile    *os.File
 	dotGitInfo    os.FileInfo
 	commonDirFile *os.File
-	snapshot      *gitSnapshot
 }
 
 func (v *verifiedProject) close() {
 	if v == nil {
 		return
-	}
-	if v.snapshot != nil {
-		v.snapshot.close()
 	}
 	if v.commonDirFile != nil {
 		_ = v.commonDirFile.Close()

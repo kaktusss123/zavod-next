@@ -211,16 +211,9 @@ type WorkspaceInspector interface {
 	SaveUpload(ctx context.Context, sessionDir, filename, mimeType string, content io.Reader) (AttachmentRef, error)
 	PutUpload(ctx context.Context, sessionDir, attachmentID, filename, mimeType string, content io.Reader) (AttachmentRef, error)
 	GetUpload(ctx context.Context, sessionDir, attachmentID string) (AttachmentRef, error)
-	// ResolveUpload verifies private upload metadata and file identity. It calls
-	// prepare with the authoritative reference before reading the blob. A nil
+	// ResolveUpload verifies upload metadata and file identity. It calls
+	// prepare with the authoritative reference before reading bytes. A nil
 	// prepare or a true result returns a caller-owned copy of the verified bytes.
-	// Missing or invalid private records return ErrForbidden. I/O failures
-	// retain their underlying cause.
+	// Missing or invalid records return ErrForbidden. I/O failures retain their cause.
 	ResolveUpload(ctx context.Context, sessionDir, attachmentID string, prepare func(AttachmentRef) (bool, error)) (AttachmentRef, []byte, error)
-	// VerifyPublicUpload checks that a registered non-image upload still has a
-	// safe regular public copy inside <sessionDir>/uploads/ matching the private
-	// blob bytes. Images are delivered from private bytes and pass without
-	// inspecting the public copy. A passing check does not guarantee immutability
-	// after it returns, because the path can still change before an executor reads it.
-	VerifyPublicUpload(ctx context.Context, sessionDir, attachmentID string) error
 }

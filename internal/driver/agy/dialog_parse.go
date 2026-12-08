@@ -124,30 +124,6 @@ func (p parsedServerRequest) isSecretForTools(tools map[string]toolSnapshot) boo
 		(p.method == permissionMethod && p.toolCallID != "" && tools[p.toolCallID].secret)
 }
 
-// withProvenStartToolCall replaces the incoming permission's toolCall fields
-// with a minimal object derived solely from the active turn's proven ordinary
-// tool_call start, preventing unverified fields on the permission RPC from
-// leaking into the opened dialog payload or schema metadata.
-func (p parsedServerRequest) withProvenStartToolCall(start toolSnapshot) parsedServerRequest {
-	safeMap := map[string]any{
-		"toolCallId": p.toolCallID,
-		"rawInput":   start.startRawInputObj,
-	}
-	rawObj := map[string]any{
-		"toolCallId": p.toolCallID,
-		"rawInput":   start.startRawInputRaw,
-	}
-	if start.startTitle != "" {
-		safeMap["title"] = start.startTitle
-		rawObj["title"] = start.startTitle
-	}
-	encoded, _ := json.Marshal(rawObj)
-	p.toolCall = safeMap
-	p.toolCallRaw = encoded
-	p.toolCallInvalid = false
-	return p
-}
-
 func buildPermissionDialog(pending *pendingDialog, turnID string, parsed parsedServerRequest) (domain.Dialog, bool) {
 	var dialog domain.Dialog
 	if parsed.toolCallInvalid {

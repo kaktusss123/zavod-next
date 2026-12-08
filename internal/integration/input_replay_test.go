@@ -55,7 +55,7 @@ func TestDirectInputReplayBypassesStoppedOrUnconfirmedRuntime(t *testing.T) {
 				session, err := st.GetSession(ctx, sessionID)
 				return err == nil && session.Status == wantStatus
 			})
-			if err := os.Remove(filepath.Join(dataDir, "upload-registry", sessionID, ref.ID+".blob")); err != nil {
+			if err := os.Remove(filepath.Join(dataDir, "sessions", sessionID, filepath.FromSlash(ref.RelativePath))); err != nil {
 				t.Fatal(err)
 			}
 

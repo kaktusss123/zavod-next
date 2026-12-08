@@ -402,20 +402,13 @@ func TestPrivateUploadRegistryAndServerMimeDetection(t *testing.T) {
 				t.Fatalf("expected no .meta.json inside session uploads dir, lstat err = %v", err)
 			}
 
-			// Verify private registry directory and file permissions.
+			// Verify private registry directory and metadata permissions (single byte copy lives in uploads/).
 			regDirInfo, err := os.Stat(registryDir)
 			if err != nil {
 				t.Fatalf("stat registryDir: %v", err)
 			}
 			if !regDirInfo.IsDir() || regDirInfo.Mode().Perm() != 0o700 {
 				t.Fatalf("registryDir dir=%v perm=%o, want dir 0700", regDirInfo.IsDir(), regDirInfo.Mode().Perm())
-			}
-			blobInfo, err := os.Lstat(filepath.Join(registryDir, att.ID+".blob"))
-			if err != nil {
-				t.Fatalf("lstat private blob: %v", err)
-			}
-			if blobInfo.Mode().Perm() != 0o400 {
-				t.Fatalf("private blob perm = %o, want 0400", blobInfo.Mode().Perm())
 			}
 			metaInfo, err := os.Lstat(filepath.Join(registryDir, att.ID+".meta.json"))
 			if err != nil {
@@ -481,11 +474,8 @@ func TestSessionUploadTamperAndRegistryIsolation(t *testing.T) {
 		t.Fatalf("SaveUpload: %v", err)
 	}
 
-	// 1. Agent tampers with <sessionDir>/uploads/<id>-<name> AND plants a forged .meta.json inside uploads/.
+	// 1. Agent plants a forged .meta.json inside uploads/ -> ResolveUpload ignores it and returns original bytes.
 	userUploadAbs := filepath.Join(sessionDirA, filepath.FromSlash(att.RelativePath))
-	if err := os.WriteFile(userUploadAbs, []byte("AGENT_TAMPERED_PAYLOAD"), 0o600); err != nil {
-		t.Fatalf("tamper uploaded copy: %v", err)
-	}
 	forgedMeta, _ := json.Marshal(domain.AttachmentRef{
 		ID:           att.ID,
 		Name:         "evil.txt",
@@ -497,36 +487,35 @@ func TestSessionUploadTamperAndRegistryIsolation(t *testing.T) {
 		t.Fatalf("plant forged meta.json in uploads: %v", err)
 	}
 
-	// ResolveUpload MUST ignore sessionDir uploads/ completely and return original server metadata & immutable bytes.
 	gotRef, gotBlob, err := ins.ResolveUpload(ctx, sessionDirA, att.ID, nil)
 	if err != nil {
-		t.Fatalf("ResolveUpload after tamper: %v", err)
+		t.Fatalf("ResolveUpload with forged sidecar: %v", err)
 	}
 	if gotRef.MimeType != "image/png" || gotRef.RelativePath != att.RelativePath || gotRef.SizeBytes != int64(len(origPayload)) {
 		t.Fatalf("ResolveUpload returned tampered metadata: %+v", gotRef)
 	}
 	if !bytes.Equal(gotBlob, origPayload) {
-		t.Fatalf("ResolveUpload returned tampered bytes: got %q, want %q", gotBlob, origPayload)
+		t.Fatalf("ResolveUpload returned wrong bytes: got %q, want %q", gotBlob, origPayload)
 	}
 
-	// 2. Agent deletes the file in <sessionDir>/uploads/ completely -> ResolveUpload still succeeds from private registry.
+	// 2. Agent tampers with <sessionDir>/uploads/<id>-<name> -> ResolveUpload rejects via SHA-256/size check.
+	if err := os.WriteFile(userUploadAbs, []byte("AGENT_TAMPERED_PAYLOAD"), 0o600); err != nil {
+		t.Fatalf("tamper uploaded file: %v", err)
+	}
+	if _, _, err := ins.ResolveUpload(ctx, sessionDirA, att.ID, nil); !errors.Is(err, domain.ErrForbidden) {
+		t.Fatalf("ResolveUpload after tamper err = %v, want ErrForbidden", err)
+	}
+
+	// 3. Agent deletes the file in <sessionDir>/uploads/ -> ResolveUpload rejects with ErrForbidden.
 	if err := os.Remove(userUploadAbs); err != nil {
 		t.Fatalf("remove uploaded copy: %v", err)
 	}
-	gotRef2, gotBlob2, err := ins.ResolveUpload(ctx, sessionDirA, att.ID, nil)
-	if err != nil {
-		t.Fatalf("ResolveUpload after deletion of uploads copy: %v", err)
-	}
-	if gotRef2.ID != att.ID || !bytes.Equal(gotBlob2, origPayload) {
-		t.Fatalf("ResolveUpload after deletion mismatch: ref=%+v len=%d", gotRef2, len(gotBlob2))
+	if _, _, err := ins.ResolveUpload(ctx, sessionDirA, att.ID, nil); !errors.Is(err, domain.ErrForbidden) {
+		t.Fatalf("ResolveUpload after deletion err = %v, want ErrForbidden", err)
 	}
 
-	// 3. ReadAuthorizedFile MUST forbid access to <dataDir>/upload-registry/... via abs path, traversal, or symlink.
+	// 4. ReadAuthorizedFile MUST forbid access to <dataDir>/upload-registry/... via abs path, traversal, or symlink.
 	regMetaAbs := filepath.Join(dataDir, "upload-registry", "sess-alpha", att.ID+".meta.json")
-	regBlobAbs := filepath.Join(dataDir, "upload-registry", "sess-alpha", att.ID+".blob")
-	if err := os.Symlink(regBlobAbs, filepath.Join(sessionDirA, "leak-blob")); err != nil {
-		t.Fatalf("symlink leak-blob: %v", err)
-	}
 	if err := os.Symlink(regMetaAbs, filepath.Join(sessionDirA, "leak-meta")); err != nil {
 		t.Fatalf("symlink leak-meta: %v", err)
 	}
@@ -535,8 +524,8 @@ func TestSessionUploadTamperAndRegistryIsolation(t *testing.T) {
 	if err := os.MkdirAll(projDir, 0o755); err != nil {
 		t.Fatalf("mkdir projDir: %v", err)
 	}
-	if err := os.Symlink(regBlobAbs, filepath.Join(projDir, "proj-leak-blob")); err != nil {
-		t.Fatalf("symlink proj-leak-blob: %v", err)
+	if err := os.Symlink(regMetaAbs, filepath.Join(projDir, "proj-leak-meta")); err != nil {
+		t.Fatalf("symlink proj-leak-meta: %v", err)
 	}
 	projRef, err := ins.CanonicalizeProject(projDir)
 	if err != nil {
@@ -546,21 +535,15 @@ func TestSessionUploadTamperAndRegistryIsolation(t *testing.T) {
 
 	forbiddenReads := []string{
 		regMetaAbs,
-		regBlobAbs,
 		"../../upload-registry/sess-alpha/" + att.ID + ".meta.json",
-		"../../upload-registry/sess-alpha/" + att.ID + ".blob",
-		"leak-blob",
 		"leak-meta",
-		filepath.Join(sessionDirA, "leak-blob"),
-		"attached-proj/proj-leak-blob",
+		filepath.Join(sessionDirA, "leak-meta"),
+		"attached-proj/proj-leak-meta",
 	}
 	for _, reqPath := range forbiddenReads {
 		fc, err := ins.ReadAuthorizedFile(ctx, sessionDirA, projects, reqPath)
 		if !errors.Is(err, domain.ErrForbidden) {
 			t.Errorf("ReadAuthorizedFile(%q) error = %v (content=%q), want ErrForbidden", reqPath, err, fc.Content)
-		}
-		if strings.Contains(fc.Content, "IMMUTABLE_PNG_BYTES") {
-			t.Fatalf("ReadAuthorizedFile(%q) leaked private upload registry content", reqPath)
 		}
 	}
 

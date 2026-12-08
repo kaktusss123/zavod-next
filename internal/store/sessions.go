@@ -488,9 +488,6 @@ func (s *Store) DeleteSessionCommand(ctx context.Context, sessionID string, inta
 	}, func() domain.IntakeResult {
 		return domain.IntakeResult{SessionID: sessionID, Seq: res.Seq, TargetDeleted: true}
 	})
-	if err == nil {
-		s.clearSessionVolatileSecrets(sessionID)
-	}
 	return res, err
 }
 

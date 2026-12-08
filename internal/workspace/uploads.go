@@ -1,19 +1,21 @@
 package workspace
 
 import (
-	"bytes"
 	"context"
 	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"mime"
 	"net/http"
 	"os"
 	"path"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"unicode"
 
 	"github.com/google/uuid"
@@ -21,10 +23,13 @@ import (
 	"github.com/kaktusss123/zavod-next/internal/domain"
 )
 
-// SaveUpload saves an uploaded attachment copy inside <sessionDir>/uploads/ for user
-// viewing and stores the authoritative metadata (<id>.meta.json) and immutable byte
-// copy (<id>.blob, mode 0400) strictly outside sessionDir in
-// <dataDir>/upload-registry/<sessionID>/.
+type uploadMetaRecord struct {
+	domain.AttachmentRef
+	SHA256 string `json:"sha256,omitempty"`
+}
+
+// SaveUpload writes an uploaded attachment once into <sessionDir>/uploads/ and
+// records authoritative metadata + SHA-256 in <dataDir>/upload-registry/<sessionID>/.
 func (i *Inspector) SaveUpload(
 	ctx context.Context,
 	sessionDir, filename, mimeType string,
@@ -34,10 +39,8 @@ func (i *Inspector) SaveUpload(
 }
 
 // PutUpload idempotently stores an upload under a client-supplied canonical UUID.
-// A repeat with the same key, normalized filename, computed MIME type, and bytes
-// returns the original private registry record without modifying any files; for
-// non-image uploads the public copy inside <sessionDir>/uploads/ must also still
-// be a safe regular file matching the private bytes.
+// A repeat with matching normalized filename, computed MIME type, and SHA-256
+// returns the original metadata without rewriting files; mismatches return ErrConflict.
 func (i *Inspector) PutUpload(
 	ctx context.Context,
 	sessionDir, attachmentID, filename, mimeType string,
@@ -46,19 +49,39 @@ func (i *Inspector) PutUpload(
 	return i.storeUpload(ctx, sessionDir, attachmentID, filename, mimeType, content, true)
 }
 
-// GetUpload reads authoritative private upload metadata for attachmentID without
-// creating any directories. For non-image uploads it also verifies that the
-// current public copy inside <sessionDir>/uploads/ is a safe regular file
-// matching the private bytes.
+// GetUpload reads authoritative upload metadata without creating directories.
 func (i *Inspector) GetUpload(
 	ctx context.Context,
 	sessionDir, attachmentID string,
 ) (domain.AttachmentRef, error) {
-	return i.getVerifiedUpload(ctx, sessionDir, attachmentID, true, true)
+	if err := ctx.Err(); err != nil {
+		return domain.AttachmentRef{}, err
+	}
+	if err := validateCanonicalAttachmentID(attachmentID); err != nil {
+		return domain.AttachmentRef{}, err
+	}
+	sessionID, dataDir, canonicalSessionDir, err := i.resolveSessionDir(sessionDir)
+	if err != nil {
+		return domain.AttachmentRef{}, err
+	}
+	registryRoot, err := openUploadRegistryRootReadOnly(dataDir, sessionID, true)
+	if err != nil {
+		return domain.AttachmentRef{}, err
+	}
+	defer func() { _ = registryRoot.Close() }()
+
+	meta, err := i.readUploadMeta(ctx, registryRoot, attachmentID, true)
+	if err != nil {
+		return domain.AttachmentRef{}, err
+	}
+	if err := verifyUploadFilePresent(canonicalSessionDir, meta.AttachmentRef); err != nil {
+		return domain.AttachmentRef{}, err
+	}
+	return meta.AttachmentRef, nil
 }
 
-// ResolveUpload verifies attachmentID against server-private metadata and immutable bytes
-// stored strictly outside sessionDir in <dataDir>/upload-registry/<sessionID>/.
+// ResolveUpload verifies authoritative metadata and reads upload bytes on demand
+// from <sessionDir>/uploads/ via os.OpenRoot, verifying SHA-256 when bytes are read.
 func (i *Inspector) ResolveUpload(
 	ctx context.Context,
 	sessionDir, attachmentID string,
@@ -70,7 +93,46 @@ func (i *Inspector) ResolveUpload(
 	if err := validateAttachmentID(attachmentID); err != nil {
 		return domain.AttachmentRef{}, nil, err
 	}
-	return i.loadPrivateUpload(ctx, sessionDir, attachmentID, false, prepare)
+	sessionID, dataDir, canonicalSessionDir, err := i.resolveSessionDir(sessionDir)
+	if err != nil {
+		return domain.AttachmentRef{}, nil, err
+	}
+	registryRoot, err := openUploadRegistryRootReadOnly(dataDir, sessionID, false)
+	if err != nil {
+		return domain.AttachmentRef{}, nil, err
+	}
+	defer func() { _ = registryRoot.Close() }()
+
+	meta, err := i.readUploadMeta(ctx, registryRoot, attachmentID, false)
+	if err != nil {
+		return domain.AttachmentRef{}, nil, err
+	}
+	f, err := openUploadFile(ctx, canonicalSessionDir, meta.AttachmentRef)
+	if err != nil {
+		return domain.AttachmentRef{}, nil, err
+	}
+	defer func() { _ = f.Close() }()
+
+	if prepare != nil {
+		read, err := prepare(meta.AttachmentRef)
+		if err != nil || !read {
+			return meta.AttachmentRef, nil, err
+		}
+	}
+	data, err := readExactUploadBytes(ctx, f, meta.SizeBytes)
+	if err != nil {
+		return domain.AttachmentRef{}, nil, err
+	}
+	if meta.SHA256 != "" {
+		sum := sha256.Sum256(data)
+		if hex.EncodeToString(sum[:]) != meta.SHA256 {
+			return domain.AttachmentRef{}, nil, fmt.Errorf("%w: upload %q digest mismatch", domain.ErrForbidden, attachmentID)
+		}
+	}
+	if meta.IsImage() && resolveUploadMimeType("", data) != meta.MimeType {
+		return domain.AttachmentRef{}, nil, fmt.Errorf("%w: upload %q image type mismatch", domain.ErrForbidden, attachmentID)
+	}
+	return meta.AttachmentRef, data, nil
 }
 
 func (i *Inspector) storeUpload(
@@ -91,92 +153,53 @@ func (i *Inspector) storeUpload(
 		}
 	}
 
-	sessionID, canonicalDataDir, canonicalSessionDir, err := i.resolveSessionDir(sessionDir)
+	sessionID, dataDir, canonicalSessionDir, err := i.resolveSessionDir(sessionDir)
 	if err != nil {
 		return domain.AttachmentRef{}, err
 	}
 
 	safeName := sanitizeUploadFilename(filename)
 	storedName := attachmentID + "-" + safeName
-	blobName := attachmentID + ".blob"
 	metaName := attachmentID + ".meta.json"
 
-	registryRoot, err := ensureUploadRegistryRoot(canonicalDataDir, sessionID)
+	registryRoot, err := ensureUploadRegistryRoot(dataDir, sessionID)
 	if err != nil {
 		return domain.AttachmentRef{}, err
 	}
 	defer func() { _ = registryRoot.Close() }()
 
-	// Check metadata before reserving the blob so an orphan .meta.json never
-	// creates a transient zero-byte .blob that concurrent GET/Resolve could accept.
 	if _, statErr := registryRoot.Lstat(metaName); statErr == nil {
 		if allowIdempotent {
 			return i.verifyExistingPutUpload(ctx, registryRoot, canonicalSessionDir, attachmentID, safeName, mimeType, content)
 		}
 		return domain.AttachmentRef{}, fmt.Errorf("%w: upload metadata already exists", domain.ErrForbidden)
 	} else if !errors.Is(statErr, os.ErrNotExist) {
-		return domain.AttachmentRef{}, fmt.Errorf("stat private upload metadata: %w", mapUploadPathError(statErr))
+		return domain.AttachmentRef{}, fmt.Errorf("stat upload metadata: %w", mapUploadPathError(statErr))
 	}
 
-	// Reserve the private blob exclusively before creating any public copy so
-	// concurrent writers for the same attachmentID cannot race across filenames.
-	dstBlob, err := registryRoot.OpenFile(blobName, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o400)
+	uploadsRoot, err := openSessionUploadsRoot(canonicalSessionDir)
 	if err != nil {
-		if allowIdempotent && errors.Is(err, os.ErrExist) {
-			return i.verifyExistingPutUpload(ctx, registryRoot, canonicalSessionDir, attachmentID, safeName, mimeType, content)
-		}
-		return domain.AttachmentRef{}, fmt.Errorf("create private upload blob: %w", mapRootError(err))
+		return domain.AttachmentRef{}, err
 	}
+	defer func() { _ = uploadsRoot.Close() }()
 
-	var (
-		dstUpload     *os.File
-		uploadsRoot   *os.Root
-		createdUpload bool
-		committed     bool
-	)
+	tmpName := ".upload-" + uuid.NewString() + ".tmp"
+	tmpFile, err := uploadsRoot.OpenFile(tmpName, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	if err != nil {
+		return domain.AttachmentRef{}, fmt.Errorf("create upload temp file: %w", mapRootError(err))
+	}
+	removeTmp := true
 	defer func() {
-		if !committed {
-			if dstUpload != nil {
-				_ = dstUpload.Close()
-			}
-			if dstBlob != nil {
-				_ = dstBlob.Close()
-			}
-			if createdUpload && uploadsRoot != nil {
-				_ = uploadsRoot.Remove(storedName)
-			}
-			_ = registryRoot.Remove(blobName)
+		if tmpFile != nil {
+			_ = tmpFile.Close()
 		}
-		if uploadsRoot != nil {
-			_ = uploadsRoot.Close()
+		if removeTmp {
+			_ = uploadsRoot.Remove(tmpName)
 		}
 	}()
 
-	sessionRoot, err := openVerifiedRoot(canonicalSessionDir)
-	if err != nil {
-		return domain.AttachmentRef{}, fmt.Errorf("open session dir: %w", err)
-	}
-	defer func() { _ = sessionRoot.Close() }()
-
-	if err := ensureContainedDir(sessionRoot, uploadsSubdir, 0o700); err != nil {
-		return domain.AttachmentRef{}, fmt.Errorf("ensure uploads dir: %w", err)
-	}
-
-	uploadsRoot, err = sessionRoot.OpenRoot(uploadsSubdir)
-	if err != nil {
-		return domain.AttachmentRef{}, fmt.Errorf("open uploads dir: %w", mapRootError(err))
-	}
-
-	dstUpload, err = uploadsRoot.OpenFile(storedName, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
-	if err != nil {
-		if errors.Is(err, os.ErrExist) {
-			return domain.AttachmentRef{}, fmt.Errorf("%w: upload file %s already exists", domain.ErrConflict, storedName)
-		}
-		return domain.AttachmentRef{}, fmt.Errorf("create upload file: %w", mapRootError(err))
-	}
-	createdUpload = true
-
-	sizeBytes, sniffHead, err := copyBoundedWithContext(ctx, io.MultiWriter(dstUpload, dstBlob), content, i.maxUploadBytes)
+	h := sha256.New()
+	sizeBytes, sniffHead, err := copyBoundedWithContext(ctx, io.MultiWriter(tmpFile, h), content, i.maxUploadBytes)
 	if err != nil {
 		return domain.AttachmentRef{}, err
 	}
@@ -184,120 +207,715 @@ func (i *Inspector) storeUpload(
 	if strings.HasPrefix(resolvedMime, "image/") && sizeBytes > domain.MaxInlineImageBytes {
 		return domain.AttachmentRef{}, fmt.Errorf("%w: image attachments are limited to %d bytes", domain.ErrPayloadTooLarge, domain.MaxInlineImageBytes)
 	}
-	if err := dstUpload.Sync(); err != nil {
+	if err := tmpFile.Sync(); err != nil {
 		return domain.AttachmentRef{}, fmt.Errorf("sync upload file: %w", err)
 	}
-	if err := dstUpload.Close(); err != nil {
-		dstUpload = nil
+	if err := tmpFile.Close(); err != nil {
+		tmpFile = nil
 		return domain.AttachmentRef{}, fmt.Errorf("close upload file: %w", err)
 	}
-	dstUpload = nil
+	tmpFile = nil
 
-	if err := dstBlob.Chmod(0o400); err != nil {
-		return domain.AttachmentRef{}, fmt.Errorf("chmod private upload blob: %w", err)
+	sumHex := hex.EncodeToString(h.Sum(nil))
+	if err := uploadsRoot.Link(tmpName, storedName); err != nil {
+		if errors.Is(err, os.ErrExist) {
+			if allowIdempotent {
+				return i.verifyExistingPutUploadByDigest(ctx, registryRoot, canonicalSessionDir, attachmentID, safeName, resolvedMime, sizeBytes, sumHex)
+			}
+			return domain.AttachmentRef{}, fmt.Errorf("%w: upload file %s already exists", domain.ErrConflict, storedName)
+		}
+		return domain.AttachmentRef{}, fmt.Errorf("publish upload file: %w", mapRootError(err))
 	}
-	if err := dstBlob.Sync(); err != nil {
-		return domain.AttachmentRef{}, fmt.Errorf("sync private upload blob: %w", err)
-	}
-	if err := dstBlob.Close(); err != nil {
-		dstBlob = nil
-		return domain.AttachmentRef{}, fmt.Errorf("close private upload blob: %w", err)
-	}
-	dstBlob = nil
+	_ = uploadsRoot.Remove(tmpName)
+	removeTmp = false
 
-	att := domain.AttachmentRef{
-		ID:           attachmentID,
-		Name:         safeName,
-		RelativePath: path.Join(uploadsSubdir, storedName),
-		MimeType:     resolvedMime,
-		SizeBytes:    sizeBytes,
-		CreatedAt:    i.clock(),
+	meta := uploadMetaRecord{
+		AttachmentRef: domain.AttachmentRef{
+			ID:           attachmentID,
+			Name:         safeName,
+			RelativePath: path.Join(uploadsSubdir, storedName),
+			MimeType:     resolvedMime,
+			SizeBytes:    sizeBytes,
+			CreatedAt:    i.clock(),
+		},
+		SHA256: sumHex,
 	}
-
-	metaBytes, err := json.Marshal(att)
-	if err != nil {
-		return domain.AttachmentRef{}, fmt.Errorf("marshal upload metadata: %w", err)
+	if err := writeMetaExclusive(registryRoot, metaName, meta); err != nil {
+		_ = uploadsRoot.Remove(storedName)
+		if allowIdempotent && errors.Is(err, os.ErrExist) {
+			return i.verifyExistingPutUploadByDigest(ctx, registryRoot, canonicalSessionDir, attachmentID, safeName, resolvedMime, sizeBytes, sumHex)
+		}
+		if errors.Is(err, os.ErrExist) {
+			return domain.AttachmentRef{}, fmt.Errorf("%w: upload metadata already exists", domain.ErrForbidden)
+		}
+		return domain.AttachmentRef{}, fmt.Errorf("write upload metadata: %w", err)
 	}
-	metaBytes = append(metaBytes, '\n')
-
-	if err := writeFileAtomic(registryRoot, metaName, metaBytes, 0o600); err != nil {
-		return domain.AttachmentRef{}, fmt.Errorf("write private upload metadata: %w", err)
-	}
-	committed = true
 
 	syncDirBestEffort(filepath.Join(canonicalSessionDir, uploadsSubdir))
-	syncDirBestEffort(filepath.Join(canonicalDataDir, uploadRegistrySubdir, sessionID))
-
-	return att, nil
+	syncDirBestEffort(filepath.Join(dataDir, uploadRegistrySubdir, sessionID))
+	return meta.AttachmentRef, nil
 }
 
 func (i *Inspector) verifyExistingPutUpload(
 	ctx context.Context,
 	registryRoot *os.Root,
-	canonicalSessionDir, attachmentID, safeName, mimeType string,
+	canonicalSessionDir, attachmentID, safeName, clientMime string,
 	content io.Reader,
 ) (domain.AttachmentRef, error) {
-	metaName := attachmentID + ".meta.json"
-	if _, err := registryRoot.Lstat(metaName); err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return domain.AttachmentRef{}, fmt.Errorf("%w: upload %q is incomplete or in progress; partial files may remain and retrying does not resolve the uncertainty", domain.ErrConflict, attachmentID)
-		}
-		return domain.AttachmentRef{}, fmt.Errorf("stat private upload entry %s: %w", metaName, mapUploadPathError(err))
-	}
-
-	existingRef, blobFile, err := i.openPrivateUploadRecord(ctx, registryRoot, attachmentID, false)
-	if err != nil {
-		return domain.AttachmentRef{}, err
-	}
-	defer func() { _ = blobFile.Close() }()
-
-	if existingRef.Name != safeName {
-		return domain.AttachmentRef{}, fmt.Errorf("%w: upload %q filename mismatch", domain.ErrConflict, attachmentID)
-	}
-
-	expectedSum, err := hashExactWithContext(ctx, blobFile, existingRef.SizeBytes)
-	if err != nil {
-		return domain.AttachmentRef{}, err
-	}
-	matched, incomingMime, err := compareUploadContentHash(ctx, content, existingRef.SizeBytes, expectedSum, mimeType, i.maxUploadBytes)
-	if err != nil {
-		return domain.AttachmentRef{}, err
-	}
-	if !matched || incomingMime != existingRef.MimeType {
-		return domain.AttachmentRef{}, fmt.Errorf("%w: upload %q payload mismatch", domain.ErrConflict, attachmentID)
-	}
-	if !existingRef.IsImage() {
-		if err := verifyPublicUploadCopy(ctx, canonicalSessionDir, existingRef, nil, &expectedSum); err != nil {
-			return domain.AttachmentRef{}, err
-		}
-	}
-	return existingRef, nil
-}
-
-func compareUploadContentHash(
-	ctx context.Context,
-	src io.Reader,
-	expectedSize int64,
-	expectedSum [sha256.Size]byte,
-	clientMime string,
-	limit int64,
-) (bool, string, error) {
 	h := sha256.New()
-	sizeBytes, sniffHead, err := copyBoundedWithContext(ctx, h, src, limit)
+	sizeBytes, sniffHead, err := copyBoundedWithContext(ctx, h, content, i.maxUploadBytes)
 	if err != nil {
-		return false, "", err
-	}
-	if sizeBytes != expectedSize {
-		return false, "", nil
-	}
-	if !bytes.Equal(h.Sum(nil), expectedSum[:]) {
-		return false, "", nil
+		return domain.AttachmentRef{}, err
 	}
 	resolvedMime := resolveUploadMimeType(clientMime, sniffHead)
 	if strings.HasPrefix(resolvedMime, "image/") && sizeBytes > domain.MaxInlineImageBytes {
-		return false, "", fmt.Errorf("%w: image attachments are limited to %d bytes", domain.ErrPayloadTooLarge, domain.MaxInlineImageBytes)
+		return domain.AttachmentRef{}, fmt.Errorf("%w: image attachments are limited to %d bytes", domain.ErrPayloadTooLarge, domain.MaxInlineImageBytes)
 	}
-	return true, resolvedMime, nil
+	return i.verifyExistingPutUploadByDigest(ctx, registryRoot, canonicalSessionDir, attachmentID, safeName, resolvedMime, sizeBytes, hex.EncodeToString(h.Sum(nil)))
+}
+
+func (i *Inspector) verifyExistingPutUploadByDigest(
+	ctx context.Context,
+	registryRoot *os.Root,
+	canonicalSessionDir, attachmentID, safeName, resolvedMime string,
+	sizeBytes int64,
+	sumHex string,
+) (domain.AttachmentRef, error) {
+	meta, err := i.readUploadMeta(ctx, registryRoot, attachmentID, true)
+	if err != nil {
+		if errors.Is(err, domain.ErrNotFound) {
+			return domain.AttachmentRef{}, fmt.Errorf("%w: upload %q already occupied", domain.ErrConflict, attachmentID)
+		}
+		return domain.AttachmentRef{}, err
+	}
+	if meta.Name != safeName {
+		return domain.AttachmentRef{}, fmt.Errorf("%w: upload %q filename mismatch", domain.ErrConflict, attachmentID)
+	}
+	if meta.SizeBytes != sizeBytes || meta.MimeType != resolvedMime || (meta.SHA256 != "" && meta.SHA256 != sumHex) {
+		return domain.AttachmentRef{}, fmt.Errorf("%w: upload %q payload mismatch", domain.ErrConflict, attachmentID)
+	}
+	if err := verifyUploadFilePresent(canonicalSessionDir, meta.AttachmentRef); err != nil {
+		return domain.AttachmentRef{}, err
+	}
+	return meta.AttachmentRef, nil
+}
+
+// PrepareIntakeUpload stages upload bytes once inside <sessionDir>/uploads/ and
+// writes compact stage metadata in <dataDir>/upload-registry/<sessionID>/.
+func (i *Inspector) PrepareIntakeUpload(ctx context.Context, sessionDir string, req domain.IntakeUploadRequest, data []byte) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if err := validateCanonicalAttachmentID(req.AttachmentID); err != nil {
+		return err
+	}
+	if strings.TrimSpace(req.Filename) == "" {
+		return domain.ErrBadRequest
+	}
+	if int64(len(data)) > i.maxUploadBytes {
+		return domain.ErrPayloadTooLarge
+	}
+	sessionID, dataDir, canonicalSessionDir, err := i.resolveSessionDir(sessionDir)
+	if err != nil {
+		return err
+	}
+	uploadsRoot, err := openSessionUploadsRoot(canonicalSessionDir)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = uploadsRoot.Close() }()
+
+	head := data[:min(512, len(data))]
+	mimeType := resolveUploadMimeType(req.MIMEType, head)
+	if strings.HasPrefix(mimeType, "image/") && len(data) > domain.MaxInlineImageBytes {
+		return domain.ErrPayloadTooLarge
+	}
+	name := sanitizeUploadFilename(req.Filename)
+	sum := sha256.Sum256(data)
+	meta := uploadMetaRecord{
+		AttachmentRef: domain.AttachmentRef{
+			ID:           req.AttachmentID,
+			Name:         name,
+			RelativePath: path.Join(uploadsSubdir, req.AttachmentID+"-"+name),
+			MimeType:     mimeType,
+			SizeBytes:    int64(len(data)),
+			CreatedAt:    i.clock(),
+		},
+		SHA256: hex.EncodeToString(sum[:]),
+	}
+
+	if err := writeFileAtomic(uploadsRoot, intakeStageBlobName(req.Address.CommandID), data, 0o600); err != nil {
+		return err
+	}
+	registryRoot, err := ensureUploadRegistryRoot(dataDir, sessionID)
+	if err != nil {
+		_ = uploadsRoot.Remove(intakeStageBlobName(req.Address.CommandID))
+		return err
+	}
+	defer func() { _ = registryRoot.Close() }()
+
+	encoded, err := json.Marshal(meta)
+	if err != nil {
+		return err
+	}
+	if err := writeFileAtomic(registryRoot, intakeStageMetaName(req.Address.CommandID), append(encoded, '\n'), 0o600); err != nil {
+		_ = uploadsRoot.Remove(intakeStageBlobName(req.Address.CommandID))
+		return err
+	}
+	syncDirBestEffort(filepath.Join(canonicalSessionDir, uploadsSubdir))
+	syncDirBestEffort(filepath.Join(dataDir, uploadRegistrySubdir, sessionID))
+	return nil
+}
+
+// ApplyIntakeUpload atomically publishes a previously staged upload within
+// <sessionDir>/uploads/ and records its metadata in upload-registry.
+func (i *Inspector) ApplyIntakeUpload(ctx context.Context, sessionDir, commandID, attachmentID string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	sessionID, dataDir, canonicalSessionDir, err := i.resolveSessionDir(sessionDir)
+	if err != nil {
+		return err
+	}
+	registryRoot, err := ensureUploadRegistryRoot(dataDir, sessionID)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = registryRoot.Close() }()
+
+	stageBytes, err := readBoundedRootFile(ctx, registryRoot, intakeStageMetaName(commandID), maxMetaReadBytes)
+	if err != nil {
+		return mapRootError(err)
+	}
+	var staged uploadMetaRecord
+	if err := json.Unmarshal(stageBytes, &staged); err != nil {
+		return fmt.Errorf("%w: invalid staged upload metadata", domain.ErrConflict)
+	}
+	publicName := attachmentID + "-" + sanitizeUploadFilename(staged.Name)
+	if staged.ID != attachmentID || staged.RelativePath != path.Join(uploadsSubdir, publicName) {
+		return fmt.Errorf("%w: prepared attachment address changed", domain.ErrConflict)
+	}
+
+	uploadsRoot, err := openSessionUploadsRoot(canonicalSessionDir)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = uploadsRoot.Close() }()
+
+	stageBlob := intakeStageBlobName(commandID)
+	if err := uploadsRoot.Link(stageBlob, publicName); err != nil {
+		if !errors.Is(err, os.ErrExist) {
+			return mapRootError(err)
+		}
+		from, srcErr := uploadsRoot.Lstat(stageBlob)
+		to, dstErr := uploadsRoot.Lstat(publicName)
+		if srcErr != nil || dstErr != nil {
+			return errors.Join(mapRootError(srcErr), mapRootError(dstErr))
+		}
+		if !to.Mode().IsRegular() || !os.SameFile(from, to) {
+			return fmt.Errorf("%w: attachment id already occupied", domain.ErrConflict)
+		}
+	}
+
+	metaName := attachmentID + ".meta.json"
+	if err := writeMetaExclusive(registryRoot, metaName, staged); err != nil {
+		if !errors.Is(err, os.ErrExist) {
+			return err
+		}
+		existing, readErr := i.readUploadMeta(ctx, registryRoot, attachmentID, false)
+		if readErr != nil {
+			return readErr
+		}
+		if existing.Name != staged.Name || existing.MimeType != staged.MimeType ||
+			existing.SizeBytes != staged.SizeBytes || existing.SHA256 != staged.SHA256 {
+			return fmt.Errorf("%w: attachment id already occupied", domain.ErrConflict)
+		}
+	}
+	syncDirBestEffort(filepath.Join(canonicalSessionDir, uploadsSubdir))
+	syncDirBestEffort(filepath.Join(dataDir, uploadRegistrySubdir, sessionID))
+	return nil
+}
+
+// DiscardIntakeUpload removes temporary intake staging files for commandID.
+func (i *Inspector) DiscardIntakeUpload(sessionDir, commandID string) error {
+	sessionID, dataDir, canonicalSessionDir, err := i.resolveSessionDir(sessionDir)
+	if err != nil {
+		return err
+	}
+	var errs error
+	if registryRoot, err := openUploadRegistryRootReadOnly(dataDir, sessionID, true); err == nil {
+		if rmErr := registryRoot.Remove(intakeStageMetaName(commandID)); rmErr != nil && !errors.Is(rmErr, os.ErrNotExist) {
+			errs = errors.Join(errs, rmErr)
+		}
+		_ = registryRoot.Close()
+	} else if !errors.Is(err, domain.ErrNotFound) {
+		errs = errors.Join(errs, err)
+	}
+	if sessionRoot, err := openVerifiedRoot(canonicalSessionDir); err == nil {
+		if uploadsRoot, _, err := openVerifiedSubdir(sessionRoot, uploadsSubdir, filepath.Join(canonicalSessionDir, uploadsSubdir)); err == nil {
+			if rmErr := uploadsRoot.Remove(intakeStageBlobName(commandID)); rmErr != nil && !errors.Is(rmErr, os.ErrNotExist) {
+				errs = errors.Join(errs, rmErr)
+			}
+			_ = uploadsRoot.Close()
+		}
+		_ = sessionRoot.Close()
+	}
+	return errs
+}
+
+// PruneIntakeUploadStages removes orphaned upload stages that have no pending intake receipt.
+func (i *Inspector) PruneIntakeUploadStages(ctx context.Context, pending []domain.PendingIntake) error {
+	dataDir, err := filepath.Abs(i.dataDir)
+	if err != nil {
+		return err
+	}
+	dataDir, err = filepath.EvalSymlinks(dataDir)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	root, err := openVerifiedRoot(dataDir)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = root.Close() }()
+
+	sessions, err := fs.ReadDir(root.FS(), uploadRegistrySubdir)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+
+	retained := make(map[string]struct{}, len(pending))
+	for _, cmd := range pending {
+		if cmd.Operation == domain.IntakeUpload {
+			retained[filepath.Join(cmd.SessionID, intakeStageMetaName(cmd.Address.CommandID))] = struct{}{}
+		}
+	}
+	var failures error
+	for _, sess := range sessions {
+		if err := ctx.Err(); err != nil {
+			return errors.Join(failures, err)
+		}
+		if !sess.IsDir() || validateSessionID(sess.Name()) != nil {
+			continue
+		}
+		failures = errors.Join(failures, pruneSessionUploadStages(dataDir, sess.Name(), retained))
+	}
+	return failures
+}
+
+func pruneSessionUploadStages(dataDir, sessionID string, retained map[string]struct{}) error {
+	registry, err := openUploadRegistryRootReadOnly(dataDir, sessionID, true)
+	if err != nil {
+		if errors.Is(err, domain.ErrNotFound) {
+			return nil
+		}
+		return err
+	}
+	defer func() { _ = registry.Close() }()
+
+	entries, err := fs.ReadDir(registry.FS(), ".")
+	if err != nil {
+		return err
+	}
+	var failures error
+	for _, entry := range entries {
+		rest, hasPrefix := strings.CutPrefix(entry.Name(), "command-")
+		commandID, hasSuffix := strings.CutSuffix(rest, ".stage.json")
+		if entry.IsDir() || !hasPrefix || !hasSuffix || validateCanonicalAttachmentID(commandID) != nil {
+			continue
+		}
+		if _, keep := retained[filepath.Join(sessionID, entry.Name())]; keep {
+			continue
+		}
+		if rmErr := registry.Remove(entry.Name()); rmErr != nil && !errors.Is(rmErr, os.ErrNotExist) {
+			failures = errors.Join(failures, rmErr)
+		}
+		sessionDir := filepath.Join(dataDir, sessionsSubdir, sessionID)
+		if sessionRoot, err := openVerifiedRoot(sessionDir); err == nil {
+			if uploadsRoot, _, err := openVerifiedSubdir(sessionRoot, uploadsSubdir, filepath.Join(sessionDir, uploadsSubdir)); err == nil {
+				_ = uploadsRoot.Remove(intakeStageBlobName(commandID))
+				_ = uploadsRoot.Close()
+			}
+			_ = sessionRoot.Close()
+		}
+	}
+	return failures
+}
+
+func intakeStageMetaName(commandID string) string { return "command-" + commandID + ".stage.json" }
+func intakeStageBlobName(commandID string) string { return ".intake-" + commandID + ".tmp" }
+
+func writeMetaExclusive(registryRoot *os.Root, metaName string, meta uploadMetaRecord) error {
+	encoded, err := json.Marshal(meta)
+	if err != nil {
+		return err
+	}
+	encoded = append(encoded, '\n')
+	tmpMeta := ".meta-" + uuid.NewString() + ".tmp"
+	f, err := registryRoot.OpenFile(tmpMeta, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	if err != nil {
+		return mapRootError(err)
+	}
+	defer func() {
+		if f != nil {
+			_ = f.Close()
+		}
+		_ = registryRoot.Remove(tmpMeta)
+	}()
+	if _, err := f.Write(encoded); err != nil {
+		return err
+	}
+	if err := f.Sync(); err != nil {
+		return err
+	}
+	if err := f.Close(); err != nil {
+		f = nil
+		return err
+	}
+	f = nil
+	if err := registryRoot.Link(tmpMeta, metaName); err != nil {
+		return err
+	}
+	return nil
+}
+
+func (i *Inspector) readUploadMeta(
+	ctx context.Context,
+	registryRoot *os.Root,
+	attachmentID string,
+	allowMissing bool,
+) (uploadMetaRecord, error) {
+	metaName := attachmentID + ".meta.json"
+	data, err := readBoundedRootFile(ctx, registryRoot, metaName, maxMetaReadBytes)
+	if err != nil {
+		if allowMissing && errors.Is(err, os.ErrNotExist) {
+			return uploadMetaRecord{}, fmt.Errorf("upload %q: %w", attachmentID, domain.ErrNotFound)
+		}
+		if errors.Is(err, domain.ErrForbidden) {
+			return uploadMetaRecord{}, err
+		}
+		return uploadMetaRecord{}, mapUploadPathError(err)
+	}
+	var meta uploadMetaRecord
+	if err := json.Unmarshal(data, &meta); err != nil {
+		return uploadMetaRecord{}, fmt.Errorf("%w: invalid upload metadata", domain.ErrForbidden)
+	}
+	if meta.ID != attachmentID || meta.SizeBytes < 0 || meta.SizeBytes > i.maxUploadBytes || !isSafeUploadRelativePath(meta.RelativePath) {
+		return uploadMetaRecord{}, fmt.Errorf("%w: invalid upload metadata fields", domain.ErrForbidden)
+	}
+	return meta, nil
+}
+
+func uploadFileNameFromRef(ref domain.AttachmentRef) (string, error) {
+	name, ok := strings.CutPrefix(ref.RelativePath, uploadsSubdir+"/")
+	if !ok || name == "" || name == "." || name == ".." || strings.ContainsAny(name, `/\`) {
+		return "", fmt.Errorf("%w: invalid upload relative path", domain.ErrForbidden)
+	}
+	return name, nil
+}
+
+func verifyUploadFilePresent(canonicalSessionDir string, ref domain.AttachmentRef) error {
+	name, err := uploadFileNameFromRef(ref)
+	if err != nil {
+		return err
+	}
+	sessionRoot, _, err := openVerifiedRootWithRawError(canonicalSessionDir)
+	if err != nil {
+		return fmt.Errorf("%w: upload %q unavailable", domain.ErrForbidden, ref.ID)
+	}
+	defer func() { _ = sessionRoot.Close() }()
+
+	uploadsRoot, _, err := openVerifiedSubdir(sessionRoot, uploadsSubdir, filepath.Join(canonicalSessionDir, uploadsSubdir))
+	if err != nil {
+		return fmt.Errorf("%w: upload %q unavailable", domain.ErrForbidden, ref.ID)
+	}
+	defer func() { _ = uploadsRoot.Close() }()
+
+	info, err := uploadsRoot.Lstat(name)
+	if err != nil || !info.Mode().IsRegular() || info.Size() != ref.SizeBytes {
+		return fmt.Errorf("%w: upload %q missing or invalid", domain.ErrForbidden, ref.ID)
+	}
+	return nil
+}
+
+func openUploadFile(ctx context.Context, canonicalSessionDir string, ref domain.AttachmentRef) (*os.File, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	name, err := uploadFileNameFromRef(ref)
+	if err != nil {
+		return nil, err
+	}
+	sessionRoot, _, err := openVerifiedRootWithRawError(canonicalSessionDir)
+	if err != nil {
+		return nil, mapUploadPathError(err)
+	}
+	defer func() { _ = sessionRoot.Close() }()
+
+	uploadsRoot, _, err := openVerifiedSubdir(sessionRoot, uploadsSubdir, filepath.Join(canonicalSessionDir, uploadsSubdir))
+	if err != nil {
+		return nil, mapUploadPathError(err)
+	}
+	defer func() { _ = uploadsRoot.Close() }()
+
+	info, err := uploadsRoot.Lstat(name)
+	if err != nil {
+		return nil, mapUploadPathError(err)
+	}
+	if !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("%w: upload file must be a regular file", domain.ErrForbidden)
+	}
+	f, err := uploadsRoot.Open(name)
+	if err != nil {
+		return nil, mapUploadPathError(err)
+	}
+	fInfo, err := f.Stat()
+	if err != nil {
+		_ = f.Close()
+		return nil, err
+	}
+	if !fInfo.Mode().IsRegular() || !os.SameFile(info, fInfo) || fInfo.Size() != ref.SizeBytes {
+		_ = f.Close()
+		return nil, fmt.Errorf("%w: upload file identity or size mismatch", domain.ErrForbidden)
+	}
+	return f, nil
+}
+
+func readBoundedRootFile(ctx context.Context, root *os.Root, name string, limit int64) ([]byte, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	info, err := root.Lstat(name)
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("%w: entry must be a regular file", domain.ErrForbidden)
+	}
+	f, err := root.Open(name)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = f.Close() }()
+	data, truncated, err := readBoundedWithContext(ctx, f, limit)
+	if err != nil {
+		return nil, err
+	}
+	if truncated {
+		return nil, fmt.Errorf("%w: metadata exceeds size limit", domain.ErrForbidden)
+	}
+	return data, nil
+}
+
+func readExactUploadBytes(ctx context.Context, file io.Reader, size int64) ([]byte, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	data := make([]byte, size+1)
+	for offset := 0; offset < int(size); {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		chunkEnd := min(offset+(32<<10), int(size))
+		n, err := io.ReadFull(file, data[offset:chunkEnd])
+		offset += n
+		if err != nil {
+			if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+				return nil, fmt.Errorf("%w: upload size mismatch: %w", domain.ErrForbidden, err)
+			}
+			return nil, fmt.Errorf("read upload bytes: %w", err)
+		}
+	}
+	n, err := file.Read(data[size:])
+	if n != 0 {
+		return nil, fmt.Errorf("%w: upload size mismatch", domain.ErrForbidden)
+	}
+	if err != nil && !errors.Is(err, io.EOF) {
+		return nil, fmt.Errorf("check end of upload: %w", err)
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	return data[:size], nil
+}
+
+func (i *Inspector) resolveSessionDir(sessionDir string) (sessionID, canonicalDataDir, canonicalSessionDir string, err error) {
+	if i.dataDir == "" {
+		return "", "", "", fmt.Errorf("%w: workspace data directory is not configured", domain.ErrForbidden)
+	}
+	if strings.TrimSpace(sessionDir) == "" || !filepath.IsAbs(sessionDir) {
+		return "", "", "", fmt.Errorf("%w: session directory must be absolute", domain.ErrForbidden)
+	}
+	if strings.ContainsRune(sessionDir, '\x00') || hasTraversalSegment(sessionDir) {
+		return "", "", "", fmt.Errorf("%w: invalid session directory", domain.ErrForbidden)
+	}
+	absDataDir, err := filepath.Abs(i.dataDir)
+	if err != nil {
+		return "", "", "", fmt.Errorf("resolve data dir: %w", err)
+	}
+	evalDataDir, err := filepath.EvalSymlinks(absDataDir)
+	if err != nil {
+		return "", "", "", fmt.Errorf("canonicalize data dir: %w", mapUploadPathError(err))
+	}
+	canonicalDataDir = filepath.Clean(evalDataDir)
+
+	sessionsBase := filepath.Join(canonicalDataDir, sessionsSubdir)
+	sessionsLstat, err := os.Lstat(sessionsBase)
+	if err != nil {
+		return "", "", "", fmt.Errorf("stat sessions dir: %w", mapUploadPathError(err))
+	}
+	if sessionsLstat.Mode()&os.ModeSymlink != 0 || !sessionsLstat.IsDir() {
+		return "", "", "", fmt.Errorf("%w: sessions dir must be a real directory", domain.ErrForbidden)
+	}
+
+	cleanSessionDir := filepath.Clean(sessionDir)
+	sessionLstat, err := os.Lstat(cleanSessionDir)
+	if err != nil {
+		return "", "", "", fmt.Errorf("stat session dir: %w", mapUploadPathError(err))
+	}
+	if sessionLstat.Mode()&os.ModeSymlink != 0 || !sessionLstat.IsDir() {
+		return "", "", "", fmt.Errorf("%w: session dir must be a real directory", domain.ErrForbidden)
+	}
+	evalSessionDir, err := filepath.EvalSymlinks(cleanSessionDir)
+	if err != nil {
+		return "", "", "", fmt.Errorf("canonicalize session dir: %w", mapUploadPathError(err))
+	}
+	canonicalSessionDir = filepath.Clean(evalSessionDir)
+	if canonicalSessionDir != cleanSessionDir {
+		return "", "", "", fmt.Errorf("%w: session dir symlink mismatch", domain.ErrForbidden)
+	}
+
+	rel, err := filepath.Rel(sessionsBase, canonicalSessionDir)
+	if err != nil || rel == "." || rel == ".." || strings.ContainsAny(rel, `/\`) {
+		return "", "", "", fmt.Errorf("%w: session dir is outside configured sessions directory", domain.ErrForbidden)
+	}
+	if err := validateSessionID(rel); err != nil {
+		return "", "", "", fmt.Errorf("%w: %w", domain.ErrForbidden, err)
+	}
+	return rel, canonicalDataDir, canonicalSessionDir, nil
+}
+
+func openSessionUploadsRoot(canonicalSessionDir string) (*os.Root, error) {
+	sessionRoot, err := openVerifiedRoot(canonicalSessionDir)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = sessionRoot.Close() }()
+
+	if err := ensureContainedDir(sessionRoot, uploadsSubdir, 0o700); err != nil {
+		return nil, err
+	}
+	uploadsRoot, _, err := openVerifiedSubdir(sessionRoot, uploadsSubdir, filepath.Join(canonicalSessionDir, uploadsSubdir))
+	if err != nil {
+		return nil, mapRootError(err)
+	}
+	return uploadsRoot, nil
+}
+
+func ensureUploadRegistryRoot(canonicalDataDir, sessionID string) (*os.Root, error) {
+	dataRoot, err := openVerifiedRoot(canonicalDataDir)
+	if err != nil {
+		return nil, fmt.Errorf("open data dir: %w", err)
+	}
+	defer func() { _ = dataRoot.Close() }()
+
+	if err := ensureContainedDir(dataRoot, uploadRegistrySubdir, 0o700); err != nil {
+		return nil, fmt.Errorf("ensure upload registry dir: %w", err)
+	}
+	registryBaseRoot, err := dataRoot.OpenRoot(uploadRegistrySubdir)
+	if err != nil {
+		return nil, fmt.Errorf("open upload registry dir: %w", mapRootError(err))
+	}
+	defer func() { _ = registryBaseRoot.Close() }()
+
+	if err := ensureContainedDir(registryBaseRoot, sessionID, 0o700); err != nil {
+		return nil, fmt.Errorf("ensure session upload registry dir: %w", err)
+	}
+	registryRoot, err := registryBaseRoot.OpenRoot(sessionID)
+	if err != nil {
+		return nil, fmt.Errorf("open session upload registry dir: %w", mapRootError(err))
+	}
+	if err := verifyOpenRootPath(registryRoot, filepath.Join(canonicalDataDir, uploadRegistrySubdir, sessionID)); err != nil {
+		_ = registryRoot.Close()
+		return nil, err
+	}
+	return registryRoot, nil
+}
+
+func openUploadRegistryRootReadOnly(canonicalDataDir, sessionID string, allowMissing bool) (*os.Root, error) {
+	dataRoot, _, err := openVerifiedRootWithRawError(canonicalDataDir)
+	if err != nil {
+		return nil, mapRegistryDirError("upload registry", err, false)
+	}
+	defer func() { _ = dataRoot.Close() }()
+
+	regBasePath := filepath.Join(canonicalDataDir, uploadRegistrySubdir)
+	registryBaseRoot, _, err := openVerifiedSubdir(dataRoot, uploadRegistrySubdir, regBasePath)
+	if err != nil {
+		return nil, mapRegistryDirError("upload registry", err, allowMissing)
+	}
+	defer func() { _ = registryBaseRoot.Close() }()
+
+	registryRoot, _, err := openVerifiedSubdir(registryBaseRoot, sessionID, filepath.Join(regBasePath, sessionID))
+	if err != nil {
+		return nil, mapRegistryDirError("session upload registry", err, allowMissing)
+	}
+	return registryRoot, nil
+}
+
+func openVerifiedSubdir(parent *os.Root, name, expectedPath string) (*os.Root, os.FileInfo, error) {
+	info, err := parent.Lstat(name)
+	if err != nil {
+		return nil, nil, err
+	}
+	if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
+		return nil, nil, domain.ErrForbidden
+	}
+	subRoot, err := parent.OpenRoot(name)
+	if err != nil {
+		return nil, nil, err
+	}
+	dotInfo, err := subRoot.Stat(".")
+	if err != nil {
+		_ = subRoot.Close()
+		return nil, nil, err
+	}
+	if !dotInfo.IsDir() || !os.SameFile(info, dotInfo) {
+		_ = subRoot.Close()
+		return nil, nil, domain.ErrForbidden
+	}
+	if err := checkOpenRootPath(subRoot, expectedPath); err != nil {
+		_ = subRoot.Close()
+		return nil, nil, err
+	}
+	return subRoot, dotInfo, nil
+}
+
+func mapRegistryDirError(label string, err error, allowMissing bool) error {
+	if allowMissing && errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("%s: %w", label, domain.ErrNotFound)
+	}
+	mapped := mapUploadPathError(err)
+	if errors.Is(mapped, domain.ErrForbidden) {
+		return fmt.Errorf("%w: %s unavailable", domain.ErrForbidden, label)
+	}
+	return fmt.Errorf("open %s: %w", label, mapped)
+}
+
+func mapUploadPathError(err error) error {
+	var pathErr *os.PathError
+	if errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) ||
+		errors.Is(err, syscall.ELOOP) || errors.Is(err, domain.ErrBadRequest) ||
+		(errors.As(err, &pathErr) && pathErr.Err.Error() == "path escapes from parent") {
+		return fmt.Errorf("%w: %w", domain.ErrForbidden, err)
+	}
+	return err
 }
 
 func validateCanonicalAttachmentID(attachmentID string) error {
@@ -312,18 +930,14 @@ func validateCanonicalAttachmentID(attachmentID string) error {
 }
 
 func validateAttachmentID(attachmentID string) error {
-	if attachmentID == "" || strings.TrimSpace(attachmentID) != attachmentID {
+	if attachmentID == "" || strings.TrimSpace(attachmentID) != attachmentID ||
+		attachmentID == "." || attachmentID == ".." || strings.Contains(attachmentID, "..") ||
+		strings.ContainsAny(attachmentID, `/\`) {
 		return fmt.Errorf("%w: invalid attachment id", domain.ErrForbidden)
-	}
-	if attachmentID == "." || attachmentID == ".." || strings.Contains(attachmentID, "..") {
-		return fmt.Errorf("%w: attachment id contains path traversal", domain.ErrForbidden)
-	}
-	if strings.ContainsAny(attachmentID, `/\`) {
-		return fmt.Errorf("%w: attachment id contains path separator", domain.ErrForbidden)
 	}
 	for _, r := range attachmentID {
 		if r == 0 || r < 0x20 || r == 0x7f || unicode.IsSpace(r) {
-			return fmt.Errorf("%w: attachment id contains invalid character", domain.ErrForbidden)
+			return fmt.Errorf("%w: invalid attachment id", domain.ErrForbidden)
 		}
 	}
 	return nil
@@ -346,23 +960,15 @@ func resolveUploadMimeType(clientMime string, sniffHead []byte) string {
 	if err != nil {
 		detectedMediaType = strings.ToLower(strings.TrimSpace(detected))
 	}
-
-	// Real images are always classified from their magic bytes.
 	if strings.HasPrefix(detectedMediaType, "image/") {
 		return detectedMediaType
 	}
-
 	trimmedClient := strings.TrimSpace(clientMime)
 	if trimmedClient == "" {
 		return detected
 	}
-
 	clientMediaType, _, err := mime.ParseMediaType(trimmedClient)
-	if err != nil {
-		return detected
-	}
-	// Reject spoofed image/* MIME claims for non-image payloads.
-	if strings.HasPrefix(strings.ToLower(clientMediaType), "image/") {
+	if err != nil || strings.HasPrefix(strings.ToLower(clientMediaType), "image/") {
 		return detected
 	}
 	return trimmedClient
@@ -376,7 +982,6 @@ func sanitizeUploadFilename(raw string) string {
 	if base == "" || base == "." || base == ".." || base == "/" {
 		return "upload"
 	}
-
 	var b strings.Builder
 	b.Grow(len(base))
 	lastUnderscore := false
@@ -396,7 +1001,6 @@ func sanitizeUploadFilename(raw string) string {
 			lastUnderscore = true
 		}
 	}
-
 	safe := b.String()
 	for strings.Contains(safe, "..") {
 		safe = strings.ReplaceAll(safe, "..", "_")
@@ -406,7 +1010,6 @@ func sanitizeUploadFilename(raw string) string {
 	if safe == "" {
 		return "upload"
 	}
-
 	if len(safe) > maxSafeNameBytes {
 		ext := path.Ext(safe)
 		if len(ext) > 0 && len(ext) <= 20 && len(ext) < maxSafeNameBytes {
@@ -422,7 +1025,6 @@ func copyBoundedWithContext(ctx context.Context, dst io.Writer, src io.Reader, l
 	buf := make([]byte, uploadCopyBufBytes)
 	var total int64
 	sniff := make([]byte, 0, 512)
-
 	for {
 		if err := ctx.Err(); err != nil {
 			return total, sniff, err
@@ -452,31 +1054,4 @@ func copyBoundedWithContext(ctx context.Context, dst io.Writer, src io.Reader, l
 			return total, sniff, fmt.Errorf("read upload: %w", readErr)
 		}
 	}
-}
-
-func hashExactWithContext(ctx context.Context, src io.Reader, expectedSize int64) ([sha256.Size]byte, error) {
-	var zero [sha256.Size]byte
-	if err := ctx.Err(); err != nil {
-		return zero, err
-	}
-	h := sha256.New()
-	n, _, err := copyBoundedWithContext(ctx, h, src, expectedSize)
-	if err != nil {
-		if ctxErr := ctx.Err(); ctxErr != nil {
-			return zero, ctxErr
-		}
-		if errors.Is(err, domain.ErrPayloadTooLarge) {
-			return zero, fmt.Errorf("%w: upload size mismatch", domain.ErrForbidden)
-		}
-		return zero, err
-	}
-	if ctxErr := ctx.Err(); ctxErr != nil {
-		return zero, ctxErr
-	}
-	if n != expectedSize {
-		return zero, fmt.Errorf("%w: upload size mismatch", domain.ErrForbidden)
-	}
-	var sum [sha256.Size]byte
-	copy(sum[:], h.Sum(nil))
-	return sum, nil
 }

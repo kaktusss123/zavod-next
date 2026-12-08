@@ -54,42 +54,6 @@ func initTestRepo(t *testing.T, dir string) {
 	runGitCmd(t, dir, "commit", "-m", "initial commit")
 }
 
-func TestWorkspaceUsesOnlyLocalGitSettings(t *testing.T) {
-	repoDir := filepath.Join(t.TempDir(), "repo")
-	initTestRepo(t, repoDir)
-	runGitCmd(t, repoDir, "config", "core.filemode", "true")
-	settings := filepath.Join(t.TempDir(), "settings")
-	if err := os.WriteFile(settings, []byte("[core]\n\tfilemode = false\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	runGitCmd(t, repoDir, "config", "include.path", settings)
-	if err := os.Chmod(filepath.Join(repoDir, "base.txt"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-
-	i := workspace.New(t.TempDir())
-	ref, err := i.CanonicalizeProject(repoDir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	projects := []domain.ProjectRef{ref}
-	view, err := i.InspectWorkspace(context.Background(), projects)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if status := view.Projects[0]; status.Error != "" || status.Branch != "main" || status.HeadSHA == "" || status.UnstagedCount != 1 {
-		t.Fatalf("want repository status with the executable-bit change, got %+v", status)
-	}
-
-	diff, err := i.LocalDiff(context.Background(), projects, domain.DiffOpts{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(diff.Files) != 1 || diff.Files[0].Path != "base.txt" || !strings.Contains(diff.Files[0].Patch, "new mode 100755") {
-		t.Fatalf("want executable-bit patch, got %+v", diff.Files)
-	}
-}
-
 func TestCanonicalizeAndInspectRepoAndLinkedWorktree(t *testing.T) {
 	ctx := context.Background()
 	ins := workspace.New(t.TempDir())
@@ -682,83 +646,42 @@ func TestForgedGitDirAndSymlinkRootSwapRejected(t *testing.T) {
 	}
 }
 
-func TestGitUsesPrivateSnapshotDirectories(t *testing.T) {
+func TestGitRunsDirectHardenedReadOnlyFlagsAndEnv(t *testing.T) {
 	ctx := context.Background()
 	realGit, err := exec.LookPath("git")
 	if err != nil {
 		t.Fatalf("lookpath git: %v", err)
 	}
 
-	repoDir := filepath.Join(t.TempDir(), "pinned-repo")
+	repoDir := filepath.Join(t.TempDir(), "hardened-repo")
 	initTestRepo(t, repoDir)
 	if err := os.WriteFile(filepath.Join(repoDir, "base.txt"), []byte("line1\npinned-edit\n"), 0o600); err != nil {
 		t.Fatalf("edit repo base.txt: %v", err)
 	}
-	if err := os.WriteFile(filepath.Join(repoDir, "untracked.txt"), []byte("hello\n"), 0o600); err != nil {
-		t.Fatalf("write repo untracked.txt: %v", err)
-	}
-
-	wtDir := filepath.Join(t.TempDir(), "pinned-wt")
-	runGitCmd(t, repoDir, "worktree", "add", "-b", "feat/pinned-wt", wtDir)
-	if err := os.WriteFile(filepath.Join(wtDir, "wt-staged.txt"), []byte("staged\n"), 0o600); err != nil {
-		t.Fatalf("write wt-staged.txt: %v", err)
-	}
-	runGitCmd(t, wtDir, "add", "wt-staged.txt")
 
 	logFile := filepath.Join(t.TempDir(), "git-invocations.log")
 	wrapperPath := filepath.Join(t.TempDir(), "git-wrapper.sh")
 	wrapperScript := fmt.Sprintf(`#!/bin/sh
-for arg; do
-  case "$arg" in
-    --git-dir=*) git_dir=${arg#--git-dir=} ;;
-    --work-tree=*) work_tree=${arg#--work-tree=} ;;
-  esac
-done
-if [ -n "$git_dir" ]; then
-  commondir=
-  if [ -f "$git_dir/commondir" ]; then commondir=$(cat "$git_dir/commondir"); fi
-  printf '%%s|%%s|%%s|%%s\n' "$git_dir" "$work_tree" "$GIT_COMMON_DIR" "$commondir" >> %q
-fi
+printf 'ENV:NOSYS=%%s,GLOBAL=%%s,LOCKS=%%s,PROMPT=%%s|ARGS:%%s\n' \
+  "$GIT_CONFIG_NOSYSTEM" "$GIT_CONFIG_GLOBAL" "$GIT_OPTIONAL_LOCKS" "$GIT_TERMINAL_PROMPT" "$*" >> %q
 exec %q "$@"
 `, logFile, realGit)
 	if err := os.WriteFile(wrapperPath, []byte(wrapperScript), 0o700); err != nil {
 		t.Fatalf("write git wrapper: %v", err)
 	}
 
-	dataDir, err := filepath.EvalSymlinks(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	ins := workspace.New(dataDir, workspace.WithGitBin(wrapperPath))
+	ins := workspace.New(t.TempDir(), workspace.WithGitBin(wrapperPath))
 	repoRef, err := ins.CanonicalizeProject(repoDir)
 	if err != nil {
-		t.Fatalf("CanonicalizeProject(repo): %v", err)
-	}
-	wtRef, err := ins.CanonicalizeProject(wtDir)
-	if err != nil {
-		t.Fatalf("CanonicalizeProject(wt): %v", err)
+		t.Fatalf("CanonicalizeProject: %v", err)
 	}
 
-	view, err := ins.InspectWorkspace(ctx, []domain.ProjectRef{repoRef, wtRef})
+	view, err := ins.InspectWorkspace(ctx, []domain.ProjectRef{repoRef})
 	if err != nil {
 		t.Fatalf("InspectWorkspace: %v", err)
 	}
-	if len(view.Projects) != 2 || view.Projects[0].Error != "" || view.Projects[1].Error != "" {
+	if len(view.Projects) != 1 || view.Projects[0].Error != "" || view.Projects[0].Branch != "main" || view.Projects[0].UnstagedCount != 1 {
 		t.Fatalf("unexpected InspectWorkspace result: %+v", view.Projects)
-	}
-	if view.Projects[0].Branch != "main" || view.Projects[0].UnstagedCount != 1 || view.Projects[0].UntrackedCount != 1 {
-		t.Fatalf("unexpected repo status: %+v", view.Projects[0])
-	}
-	if view.Projects[1].Branch != "feat/pinned-wt" || view.Projects[1].StagedCount != 1 {
-		t.Fatalf("unexpected worktree status: %+v", view.Projects[1])
-	}
-
-	diff, err := ins.LocalDiff(ctx, []domain.ProjectRef{repoRef, wtRef}, domain.DiffOpts{})
-	if err != nil {
-		t.Fatalf("LocalDiff: %v", err)
-	}
-	if len(diff.Files) != 3 {
-		t.Fatalf("LocalDiff files = %d, want 3: %+v", len(diff.Files), diff.Files)
 	}
 
 	rawLog, err := os.ReadFile(logFile)
@@ -766,32 +689,24 @@ exec %q "$@"
 		t.Fatalf("read invocation log: %v", err)
 	}
 	lines := strings.Split(strings.TrimSpace(string(rawLog)), "\n")
-	if len(lines) < 6 {
-		t.Fatalf("expected >= 6 git invocations, got %d:\n%s", len(lines), string(rawLog))
+	if len(lines) < 3 {
+		t.Fatalf("expected >= 3 git invocations, got %d:\n%s", len(lines), string(rawLog))
 	}
-
-	var sawRepo, sawWT bool
 	for _, line := range lines {
-		fields := strings.Split(line, "|")
-		if len(fields) != 4 {
-			t.Fatalf("invalid Git invocation record: %q", line)
+		for _, want := range []string{
+			"ENV:NOSYS=1,GLOBAL=/dev/null,LOCKS=0,PROMPT=0|",
+			"-C " + repoRef.CanonicalPath,
+			"-c core.fsmonitor=false",
+			"-c diff.external=",
+			"-c core.pager=cat",
+			"-c protocol.ext.allow=never",
+			"-c core.quotepath=false",
+			"-c submodule.recurse=false",
+		} {
+			if !strings.Contains(line, want) {
+				t.Fatalf("git invocation %q missing %q", line, want)
+			}
 		}
-		gitDir, workTree, commonDir, commondir := fields[0], fields[1], fields[2], fields[3]
-		snapshot := filepath.Dir(gitDir)
-		if filepath.Dir(snapshot) != dataDir || gitDir != filepath.Join(snapshot, "git") || workTree != filepath.Join(snapshot, "work") {
-			t.Fatalf("Git did not use private snapshot paths: %q", line)
-		}
-		switch {
-		case commonDir == "" && commondir == "":
-			sawRepo = true
-		case commonDir == filepath.Join(snapshot, "common") && commondir == "../common":
-			sawWT = true
-		default:
-			t.Fatalf("Git did not use the private common directory: %q", line)
-		}
-	}
-	if !sawRepo || !sawWT {
-		t.Fatalf("expected private snapshots for both repo (%v) and worktree (%v):\n%s", sawRepo, sawWT, string(rawLog))
 	}
 }
 
@@ -818,26 +733,16 @@ func TestMidExecutionSwapDiscardsStdoutAndReturnsForbidden(t *testing.T) {
 
 		movedDir := filepath.Join(t.TempDir(), "moved-repo")
 		markerFile := filepath.Join(t.TempDir(), "swapped.marker")
-		branchOutFile := filepath.Join(t.TempDir(), "observed-branch.txt")
 
-		// Swap after the snapshot is prepared. Git must see the original branch
-		// in the snapshot and the inspector must discard the result.
 		wrapperPath := filepath.Join(t.TempDir(), "swap-root-git.sh")
 		wrapperScript := fmt.Sprintf(`#!/bin/sh
-case "$*" in *--git-dir=*) ;; *) exec %q "$@" ;; esac
 if [ ! -f %q ]; then
   touch %q
   mv %q %q
   ln -s %q %q
 fi
-out=$(%q "$@")
-rc=$?
-if [ "$*" != "${*#*symbolic-ref*}" ]; then
-  printf '%%s' "$out" > %q
-fi
-printf '%%s\n' "$out"
-exit $rc
-`, realGit, markerFile, markerFile, repoDir, movedDir, foreignRepo, repoDir, realGit, branchOutFile)
+exec %q "$@"
+`, markerFile, markerFile, repoDir, movedDir, foreignRepo, repoDir, realGit)
 		if err := os.WriteFile(wrapperPath, []byte(wrapperScript), 0o700); err != nil {
 			t.Fatalf("write wrapper: %v", err)
 		}
@@ -857,13 +762,6 @@ exit $rc
 		}
 		if view.Projects[0].Branch != "" || view.Projects[0].HeadSHA != "" || view.Projects[0].Dirty {
 			t.Fatalf("mid-exec root swap leaked status: %+v", view.Projects[0])
-		}
-		observed, err := os.ReadFile(branchOutFile)
-		if err != nil {
-			t.Fatalf("read observed branch: %v", err)
-		}
-		if strings.TrimSpace(string(observed)) != "main" {
-			t.Fatalf("Git should have read original branch 'main' even after path swap, got %q", string(observed))
 		}
 
 		// Restore and test LocalDiff mid-execution swap as well.
@@ -903,14 +801,13 @@ exit $rc
 
 		wrapperPath := filepath.Join(t.TempDir(), "swap-gitdir-git.sh")
 		wrapperScript := fmt.Sprintf(`#!/bin/sh
-case "$*" in *--git-dir=*) ;; *) exec %q "$@" ;; esac
 if [ ! -f %q ]; then
   touch %q
   mv %q %q
   ln -s %q %q
 fi
 exec %q "$@"
-`, realGit, markerFile, markerFile, targetGitDir, movedGitDir, foreignGitDir, targetGitDir, realGit)
+`, markerFile, markerFile, targetGitDir, movedGitDir, foreignGitDir, targetGitDir, realGit)
 		if err := os.WriteFile(wrapperPath, []byte(wrapperScript), 0o700); err != nil {
 			t.Fatalf("write wrapper: %v", err)
 		}

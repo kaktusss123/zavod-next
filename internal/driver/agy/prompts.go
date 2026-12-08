@@ -49,7 +49,6 @@ type activeTurn struct {
 	contextUsed       *int64
 	contextLimit      *int64
 	tools             map[string]toolSnapshot // protected by Session.eventMu
-	dialogTools       map[string]struct{}     // protected by Session.eventMu
 }
 
 type promptOutcome struct {
@@ -84,7 +83,6 @@ func (s *Session) SendInput(ctx context.Context, input domain.TurnInput, guard d
 	turn := &activeTurn{
 		id: input.TurnID, waitCtx: waitCtx, cancelWait: cancelWait,
 		writes: make(map[*promptWrite]struct{}), tools: make(map[string]toolSnapshot),
-		dialogTools: make(map[string]struct{}),
 	}
 	s.turn = turn
 	writer := s.registerPromptLocked(ctx, turn)
@@ -434,23 +432,6 @@ func (turn *activeTurn) finalUsage() *domain.TokenUsage {
 func (s *Session) detachTurnLocked(turn *activeTurn) (domain.TurnEventPayload, []*pendingDialog) {
 	s.turn = nil
 	turn.cancelWait()
-	for toolCallID, snap := range turn.tools {
-		s.recordCompletedToolTurnLocked(toolCallID, turn.id)
-		if snap.secret {
-			_, existed := s.uncertainToolCalls[toolCallID]
-			if !existed && len(s.completedToolTurns[toolCallID]) == 1 && snap.hasStartRawInput {
-				s.uncertainToolCalls[toolCallID] = toolSecretHistory{
-					hasExactPriorStart:  true,
-					exactPriorStartHash: snap.startRawInputHash,
-				}
-			} else {
-				s.uncertainToolCalls[toolCallID] = toolSecretHistory{ambiguous: true}
-			}
-		}
-	}
-	for toolCallID := range turn.dialogTools {
-		s.recordCompletedToolTurnLocked(toolCallID, turn.id)
-	}
 	payload := turn.result
 	if turn.stopping && turn.primaryWritten {
 		payload = domain.TurnEventPayload{Status: domain.TurnStatusInterrupted}

@@ -66,10 +66,6 @@ func (s *Store) RecordRuntimeLease(
 		if startedAt.IsZero() {
 			startedAt = s.now()
 		}
-		meta, err := q.GetNodeMeta(ctx)
-		if err != nil {
-			return fmt.Errorf("get node meta for runtime lease: %w", err)
-		}
 		if err := q.UpsertRuntimeLease(ctx, db.UpsertRuntimeLeaseParams{
 			SessionID:       res.SessionID,
 			LaunchAttemptID: res.LaunchAttemptID,
@@ -77,7 +73,6 @@ func (s *Store) RecordRuntimeLease(
 			Pgid:            int64(lease.PGID),
 			ProcessIdentity: lease.ProcessIdentity,
 			StartedAt:       formatTime(startedAt),
-			SafeThroughSeq:  meta.LastSeq,
 		}); err != nil {
 			return mapSQLiteErr(err, "upsert runtime lease")
 		}
@@ -127,20 +122,11 @@ func (s *Store) RevokeLaunchCommand(ctx context.Context, sessionID string, dialo
 }
 
 func (s *Store) FinalizeRuntime(ctx context.Context, req domain.RuntimeFinalization) ([]domain.StreamEvent, error) {
-	var (
-		events      []domain.StreamEvent
-		flushedKeys []secretToolCallKey
-	)
+	var events []domain.StreamEvent
 	err := s.withWriterTx(ctx, func(q *db.Queries) error {
 		events = events[:0]
-		flushedKeys = flushedKeys[:0]
 		now := s.now()
 		if req.ConfirmedLaunch > 0 {
-			flushed, _, err := s.flushVolatileSecretsTx(ctx, q, req.SessionID, now)
-			if err != nil {
-				return err
-			}
-			flushedKeys = flushed
 			if err := s.clearRuntimeLeaseTx(ctx, q, req.SessionID, req.ConfirmedLaunch); err != nil {
 				return err
 			}
@@ -199,9 +185,6 @@ func (s *Store) FinalizeRuntime(ctx context.Context, req domain.RuntimeFinalizat
 		}
 		return nil
 	})
-	if err == nil && len(flushedKeys) > 0 {
-		s.clearVolatileSecretKeys(req.SessionID, flushedKeys)
-	}
 	return events, err
 }
 
@@ -217,52 +200,8 @@ func (s *Store) appendSessionUpdateTx(ctx context.Context, q *db.Queries, sessio
 
 func (s *Store) ClearRuntimeLease(ctx context.Context, sessionID string, launchID int64) error {
 	return s.withWriterTx(ctx, func(q *db.Queries) error {
-		if err := s.recordUncertainWindowForStaleLeaseTx(ctx, q, sessionID, launchID); err != nil {
-			return err
-		}
 		return s.clearRuntimeLeaseTx(ctx, q, sessionID, launchID)
 	})
-}
-
-func (s *Store) recordUncertainWindowForStaleLeaseTx(ctx context.Context, q *db.Queries, sessionID string, launchID int64) error {
-	leaseRow, err := q.GetRuntimeLeaseBySession(ctx, sessionID)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil
-	}
-	if err != nil {
-		return fmt.Errorf("get runtime lease for recovery: %w", err)
-	}
-	if launchID > 0 && leaseRow.LaunchAttemptID != launchID {
-		return nil
-	}
-	sess, err := getSessionTx(ctx, q, sessionID)
-	if errors.Is(err, domain.ErrNotFound) {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	hasEvents, err := q.HasPotentiallySecretEventsAfter(ctx, db.HasPotentiallySecretEventsAfterParams{
-		SessionID: sessionID,
-		Seq:       leaseRow.SafeThroughSeq,
-	})
-	if err != nil {
-		return fmt.Errorf("check potentially secret events after lease boundary: %w", err)
-	}
-	if hasEvents == 0 {
-		return nil
-	}
-	_, err = s.appendEventWithSecretMetaTx(
-		ctx, q, sessionID, rootStreamID(sessionID), "",
-		domain.StreamEventKindSession,
-		domain.SessionEventPayload{
-			Kind:    domain.StreamEventKindSession,
-			Action:  domain.SessionMutationUpdated,
-			Session: &sess,
-		},
-		s.now(), "", leaseRow.SafeThroughSeq,
-	)
-	return err
 }
 
 func (s *Store) clearRuntimeLeaseTx(ctx context.Context, q *db.Queries, sessionID string, launchID int64) error {
