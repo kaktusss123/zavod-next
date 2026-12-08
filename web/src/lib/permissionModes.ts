@@ -4,11 +4,12 @@ export type PermissionModeKind = Schemas["PermissionModeKind"];
 export type PermissionModeKindsMap = Capabilities["permissionModeKinds"];
 
 export type PermissionModeIconName =
+  | "pencil-line"
   | "shield-off"
-  | "shield-check"
-  | "shield"
+  | "sparkles"
   | "list-checks"
-  | "zap";
+  | "lock-keyhole"
+  | "shield";
 
 export interface PermissionModeMeta {
   readonly label: string;
@@ -29,8 +30,8 @@ const PERMISSION_MODE_KINDS: Readonly<Record<PermissionModeKind, PermissionModeK
   workspace_on_request: {
     label: "По запросу",
     description:
-      "Запись в выбранных каталогах, подтверждение запрашивается по решению исполнителя",
-    icon: "shield-check",
+      "Запись в выбранных каталогах, вне проекта нужно разрешение",
+    icon: "pencil-line",
     defaultEligible: true,
     elevated: false,
   },
@@ -38,13 +39,13 @@ const PERMISSION_MODE_KINDS: Readonly<Record<PermissionModeKind, PermissionModeK
     label: "С проверкой",
     description:
       "Запись в выбранных каталогах, подтверждение для команд вне списка доверенных",
-    icon: "shield",
+    icon: "lock-keyhole",
     defaultEligible: true,
     elevated: false,
   },
   unrestricted: {
     label: "Полный доступ",
-    description: "Полный доступ без подтверждений и ограничений песочницы",
+    description: "Можно менять файлы вне проекта без подтверждений",
     icon: "shield-off",
     defaultEligible: false,
     elevated: true,
@@ -52,7 +53,7 @@ const PERMISSION_MODE_KINDS: Readonly<Record<PermissionModeKind, PermissionModeK
   manual: {
     label: "По умолчанию",
     description: "Обычный режим среды, часть действий требует подтверждения",
-    icon: "shield-check",
+    icon: "pencil-line",
     defaultEligible: true,
     elevated: false,
   },
@@ -60,7 +61,7 @@ const PERMISSION_MODE_KINDS: Readonly<Record<PermissionModeKind, PermissionModeK
     label: "Авто",
     description:
       "Автоматическое выполнение действий без предварительного вопроса в рамках среды",
-    icon: "zap",
+    icon: "sparkles",
     defaultEligible: false,
     elevated: true,
   },
@@ -134,7 +135,7 @@ export function getPermissionModeMeta(
   const spec = PERMISSION_MODE_KINDS[kind];
   return {
     label: spec.label,
-    description: `${spec.description} (${mode}).`,
+    description: `${spec.description}.`,
     icon: spec.icon,
     elevated: spec.elevated,
   };

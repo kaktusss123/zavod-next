@@ -97,45 +97,30 @@ body { font-size: 14px; }
   }
 }
 
-/* Running composer border sweep */
-@keyframes zavod-runline-sweep {
-  0% {
-    transform: translateX(-100%);
+/* Running composer curved top-edge glow clock */
+@keyframes zavod-runline-clock {
+  from {
+    opacity: 0;
   }
-  100% {
-    transform: translateX(350%);
+  to {
+    opacity: 1;
   }
 }
 
 .zavod-composer-runline {
   position: absolute;
-  inset: -1px;
+  inset: 0;
   pointer-events: none;
-  border-radius: var(--zavod-composer-radius);
-  padding: 2px;
-  box-sizing: border-box;
-  overflow: hidden;
-  background: color-mix(in srgb, var(--signal-run) 22%, transparent);
-  -webkit-mask-image:
-    linear-gradient(to bottom, #000 3px, transparent 27px),
-    linear-gradient(#000 0 0),
-    linear-gradient(#000 0 0);
-  -webkit-mask-clip: border-box, content-box, border-box;
-  -webkit-mask-composite: source-in, xor;
-  mask-image:
-    linear-gradient(to bottom, #000 3px, transparent 27px),
-    linear-gradient(#000 0 0),
-    linear-gradient(#000 0 0);
-  mask-clip: border-box, content-box, border-box;
-  mask-composite: intersect, exclude;
+  z-index: 1;
 }
 
 .zavod-composer-runline-bar {
   position: absolute;
-  inset: 0 auto 0 0;
-  width: 32%;
-  background: linear-gradient(90deg, transparent, var(--signal-run), transparent);
-  animation: zavod-runline-sweep 2.4s var(--zavod-panel-ease) infinite;
+  inset: 0;
+  width: 0;
+  height: 0;
+  background: none;
+  animation: zavod-runline-clock 3s linear infinite alternate;
 }
 
 /* Action tick wave animation */
@@ -156,10 +141,8 @@ body { font-size: 14px; }
 
 @media (prefers-reduced-motion: reduce) {
   .zavod-composer-runline-bar {
+    animation: none;
     display: none;
-  }
-  .zavod-composer-runline {
-    background: color-mix(in srgb, var(--signal-run) 70%, transparent);
   }
   .zavod-tick-active {
     animation: none;

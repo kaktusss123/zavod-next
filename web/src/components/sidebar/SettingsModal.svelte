@@ -4,6 +4,7 @@
   import type { NodeInfo, Session } from "../../gen/client.js";
   import { isTouchPhoneInput } from "../../lib/composerActions.js";
   import { restoreFocusWithoutTooltip } from "../../lib/focus.js";
+  import { pickDefaultPermissionMode } from "../../lib/permissionModes.js";
   import {
     SETTINGS_FIELDS,
     SETTINGS_SECTIONS,
@@ -20,6 +21,7 @@
     type SectionResetBatch,
   } from "../../stores/preferences.svelte.js";
   import { VisibleUndoTimer } from "../../stores/undoTimer.svelte.js";
+  import ExecutorIcon from "../ui/ExecutorIcon.svelte";
   import Icon from "../ui/Icon.svelte";
 
   interface Props {
@@ -207,6 +209,7 @@
       nodes[0] ??
       null,
   );
+  const accessNode = $derived(activeNode ?? selectedNode);
 
   const railNeedle = $derived(railQuery.trim().toLowerCase());
 
@@ -976,7 +979,10 @@
                           <div class="ttlM">Среда</div>
                         </div>
                         <div class="ctlM">
-                          <span class="valM monoM">{session.harness}</span>
+                          <span class="valM monoM executorValM">
+                            <ExecutorIcon harness={session.harness} size={16} />
+                            <span>{session.harness}</span>
+                          </span>
                         </div>
                       </div>
                       <div class="rowM">
@@ -1062,7 +1068,10 @@
                           <div class="ttlM">Среда</div>
                         </div>
                         <div class="ctlM">
-                          <span class="valM monoM">{session.harness}</span>
+                          <span class="valM monoM executorValM">
+                            <ExecutorIcon harness={session.harness} size={16} />
+                            <span>{session.harness}</span>
+                          </span>
                         </div>
                       </div>
 
@@ -1111,6 +1120,44 @@
                     </div>
                   {/if}
                 </section>
+
+                {#if accessNode && accessNode.capabilities.length > 0}
+                  <section
+                    class="secM"
+                    aria-labelledby="settings-access-executors-heading"
+                  >
+                    <h3 id="settings-access-executors-heading">
+                      Среды на узле
+                    </h3>
+                    <div class="boxM">
+                      {#each accessNode.capabilities as cap (cap.harness)}
+                        {@const safeDefaultMode = pickDefaultPermissionMode(cap)}
+                        <div class="rowM">
+                          <div class="txtM">
+                            <div class="ttlM">
+                              <ExecutorIcon harness={cap.harness} size={16} />
+                              <span>{cap.harness}</span>
+                            </div>
+                            <div class="hintM">
+                              {cap.permissionModes.length > 0
+                                ? `Доступные режимы: ${cap.permissionModes.join(", ")}`
+                                : "В этой среде доступен один режим работы."}
+                            </div>
+                          </div>
+                          <div class="ctlM">
+                            <span
+                              class="valM {safeDefaultMode ? 'monoM' : ''}"
+                            >
+                              {cap.permissionModes.length === 0
+                                ? "Политика среды"
+                                : (safeDefaultMode?.mode ?? "Выбор вручную")}
+                            </span>
+                          </div>
+                        </div>
+                      {/each}
+                    </div>
+                  </section>
+                {/if}
               {:else}
                 <section class="secM" aria-labelledby="settings-nodes-heading">
                   <div class="secHeadM">
@@ -1197,7 +1244,10 @@
                           {#if selectedNode.capabilities.length > 0}
                             <div class="capListM">
                               {#each selectedNode.capabilities as cap (cap.harness)}
-                                <span class="pillM monoM">{cap.harness}</span>
+                                <span class="pillM monoM">
+                                  <ExecutorIcon harness={cap.harness} size={16} />
+                                  <span>{cap.harness}</span>
+                                </span>
                               {/each}
                             </div>
                           {:else}
@@ -1286,11 +1336,11 @@
   }
 
   :global(.zavod-settings-dialog) {
-    --soot: #050505;
-    --rail: #111111;
-    --lift: #1b1b1b;
-    --seam: rgba(255, 255, 255, 0.08);
-    --seam2: rgba(255, 255, 255, 0.055);
+    --soot: #090908;
+    --rail: #141413;
+    --lift: #1d1e1c;
+    --seam: rgba(240, 236, 224, 0.08);
+    --seam2: rgba(240, 236, 224, 0.07);
     --chalk: #ededed;
     --ash: #8e8e8e;
     --dust: #6b6b6b;
@@ -1677,9 +1727,9 @@
   }
 
   .boxM {
-    border: 1px solid var(--seam);
-    border-radius: 14px;
-    background: #080808;
+    border: 1px solid rgba(240, 236, 224, 0.08);
+    border-radius: 12px;
+    background: #10100f;
     overflow: hidden;
   }
 
@@ -1756,9 +1806,9 @@
     max-width: 100%;
     height: 34px;
     padding: 0 34px 0 12px;
-    border: 1px solid rgba(255, 255, 255, 0.12);
-    border-radius: 9px;
-    background: #0d0d0d;
+    border: 1px solid rgba(240, 236, 224, 0.12);
+    border-radius: 8px;
+    background: #151514;
     color: var(--chalk);
     font: inherit;
     font-size: 14.5px;
@@ -1791,6 +1841,12 @@
     overflow-wrap: anywhere;
   }
 
+  .executorValM {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+  }
+
   .monoM {
     font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
     font-size: 13.5px;
@@ -1799,10 +1855,11 @@
   .pillM {
     display: inline-flex;
     align-items: center;
+    gap: 6px;
     padding: 4px 10px;
     border-radius: 8px;
-    border: 1px solid rgba(255, 255, 255, 0.1);
-    background: #121212;
+    border: 1px solid rgba(240, 236, 224, 0.1);
+    background: #151514;
     color: var(--chalk);
     font-size: 12.5px;
     white-space: nowrap;
@@ -1865,7 +1922,7 @@
   .exM {
     padding: 14px 20px 16px;
     border-top: 1px solid var(--seam2);
-    background: #060606;
+    background: #0c0c0b;
   }
 
   .feedSampleM {

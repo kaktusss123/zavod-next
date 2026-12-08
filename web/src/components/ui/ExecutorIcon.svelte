@@ -1,24 +1,48 @@
 <script lang="ts">
-  import { getExecutorIconUrl } from "../../lib/executors.js";
+  import {
+    getExecutorColorIconUrl,
+    getExecutorIconUrl,
+  } from "../../lib/executors.js";
   import Icon from "./Icon.svelte";
 
   interface Props {
     harness: string;
     size?: number;
+    variant?: "color" | "status";
     class?: string;
   }
 
-  let { harness, size = 14, class: className = "" }: Props = $props();
+  let {
+    harness,
+    size = 14,
+    variant = "color",
+    class: className = "",
+  }: Props = $props();
 
   const normalizedHarness = $derived(harness.trim().toLowerCase());
-  const iconUrl = $derived(getExecutorIconUrl(harness));
-  const maskUrl = $derived(iconUrl ? `url(${JSON.stringify(iconUrl)})` : undefined);
+  const colorIconUrl = $derived(getExecutorColorIconUrl(harness));
+  const statusIconUrl = $derived(getExecutorIconUrl(harness));
+  const maskUrl = $derived(
+    statusIconUrl ? `url(${JSON.stringify(statusIconUrl)})` : undefined,
+  );
 </script>
 
-{#if maskUrl}
+{#if variant === "color" && colorIconUrl}
+  <img
+    src={colorIconUrl}
+    alt=""
+    aria-hidden="true"
+    draggable="false"
+    data-executor-icon={normalizedHarness}
+    data-executor-variant="color"
+    style="width: {size}px; height: {size}px;"
+    class="inline-block shrink-0 select-none object-contain {className}"
+  />
+{:else if maskUrl}
   <span
     aria-hidden="true"
     data-executor-icon={normalizedHarness}
+    data-executor-variant="status"
     style="width: {size}px; height: {size}px;"
     style:--zavod-executor-mask={maskUrl}
     class="zavod-executor-mark inline-block shrink-0 {className}"

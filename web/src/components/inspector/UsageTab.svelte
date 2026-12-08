@@ -36,9 +36,9 @@
       case "normal":
         return "bg-[#4fd69c]";
       case "warning":
-        return "bg-[#e3a33b]";
+        return "bg-[#ffc658]";
       case "danger":
-        return "bg-[#e69a90]";
+        return "bg-[#ff766e]";
     }
   }
 </script>
@@ -214,10 +214,10 @@
             class="zavod-child-row"
           >
             <div class="flex items-center justify-between gap-2">
-              <span class="min-w-0 truncate text-[13px] font-[550] text-[#ecebe6]">
-                {child.title}
-                <span class="font-mono text-[11px] font-normal text-[#aaa9a2]">
-                  ({formatShortStreamId(child.streamId)})
+              <span class="flex min-w-0 items-center gap-1.5 text-[13px] font-medium text-[#ecebe6]">
+                <span class="truncate">{child.title}</span>
+                <span class="shrink-0 rounded-[4px] bg-[#222320] px-1.5 py-[1px] font-mono text-[11px] font-normal text-[#b4b2aa]">
+                  {formatShortStreamId(child.streamId)}
                 </span>
               </span>
               {#if childCost}
@@ -233,7 +233,7 @@
                 <span>cache {formatTokenCount(child.cacheReadTokens)}</span>
               {/if}
               {#if child.isPartial}
-                <span class="text-[#e3a33b]">· {child.scopeLabel}</span>
+                <span class="text-[#ffc658]">· {child.scopeLabel}</span>
               {/if}
             </div>
           </div>
@@ -250,11 +250,11 @@
   }
 
   .zavod-rl-sec {
-    background: #1c1c1a;
-    border: 0;
-    border-radius: 11px;
-    padding: 12px 9px;
-    margin: 0 0 12px;
+    background: #161715;
+    border: 1px solid rgba(240, 236, 224, 0.06);
+    border-radius: 10px;
+    padding: 12px 11px;
+    margin: 0 0 10px;
   }
 
   .zavod-rl-sec-head {
@@ -309,7 +309,7 @@
   }
 
   .zavod-child-row + .zavod-child-row {
-    border-top: 1px solid rgba(240, 236, 224, 0.13);
+    border-top: 1px solid rgba(240, 236, 224, 0.08);
   }
 
   .zavod-metrics-k {

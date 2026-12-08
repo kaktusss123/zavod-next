@@ -6,11 +6,12 @@
     ChevronsDownUp,
     ChevronsUpDown,
     CornerUpRight,
+    File,
     FileCode,
     FileText,
     Folder,
-    FolderTree,
     List,
+    ListTree,
     Minus,
     Plus,
     RefreshCw,
@@ -159,6 +160,19 @@
       : files,
   );
   let summaryCounts = $derived(summarizeDiffFiles(visibleFiles));
+  let effectiveSelectedFileKey = $derived.by(() => {
+    if (visibleFiles.length === 0) return null;
+    if (
+      selectedFileKey &&
+      visibleFiles.some((file) => fileKeyFor(file) === selectedFileKey)
+    ) {
+      return selectedFileKey;
+    }
+    return fileKeyFor(visibleFiles[0]!);
+  });
+  let hasExpandedVisible = $derived(
+    visibleFiles.some((file) => Boolean(expandedPaths[fileKeyFor(file)])),
+  );
 
   let aggregateLineStats = $derived.by(() => {
     const sideMaskByPath: Record<string, number> = Object.create(null);
@@ -201,6 +215,47 @@
     const idx = path.lastIndexOf("/");
     if (idx < 0) return { dir: "", name: path };
     return { dir: path.slice(0, idx + 1), name: path.slice(idx + 1) };
+  }
+
+  function fileTypeIcon(filePath: string): {
+    readonly kind: "code" | "text" | "file";
+    readonly colorClass: string;
+  } {
+    const dot = filePath.lastIndexOf(".");
+    const ext = dot >= 0 ? filePath.slice(dot).toLowerCase() : "";
+    switch (ext) {
+      case ".ts":
+      case ".tsx":
+      case ".mts":
+      case ".cts":
+        return { kind: "code", colorClass: "text-[#5ea6d8]" };
+      case ".js":
+      case ".jsx":
+      case ".mjs":
+      case ".cjs":
+        return { kind: "code", colorClass: "text-[#e5c07b]" };
+      case ".vue":
+        return { kind: "code", colorClass: "text-[#4fd69c]" };
+      case ".svelte":
+        return { kind: "code", colorClass: "text-[#f08c55]" };
+      case ".go":
+      case ".py":
+      case ".rs":
+      case ".sh":
+        return { kind: "code", colorClass: "text-[#73b7ff]" };
+      case ".css":
+      case ".html":
+      case ".json":
+      case ".yaml":
+      case ".yml":
+        return { kind: "code", colorClass: "text-[#b4b2aa]" };
+      case ".md":
+      case ".txt":
+      case ".log":
+        return { kind: "text", colorClass: "text-[#9c9b95]" };
+      default:
+        return { kind: "file", colorClass: "text-[#9c9b95]" };
+    }
   }
 
   interface NavTreeRow {
@@ -548,10 +603,6 @@
     inspector.changes.setViewMode(nodeId, sessionId, mode);
   }
 
-  function toggleViewMode(): void {
-    setNavMode(navViewMode === "list" ? "tree" : "list");
-  }
-
   function toggleDir(dirKey: string): void {
     collapsedDirs = { ...collapsedDirs, [dirKey]: !collapsedDirs[dirKey] };
   }
@@ -657,27 +708,39 @@
   }
 </script>
 
+{#snippet fileGlyph(filePath: string, deleted: boolean, extraClass = "")}
+  {@const meta = fileTypeIcon(filePath)}
+  {@const iconClass = `h-3.5 w-3.5 shrink-0 ${meta.colorClass} ${deleted ? "opacity-75" : ""} ${extraClass}`}
+  {#if meta.kind === "code"}
+    <FileCode class={iconClass} />
+  {:else if meta.kind === "text"}
+    <FileText class={iconClass} />
+  {:else}
+    <File class={iconClass} />
+  {/if}
+{/snippet}
+
 {#snippet statusGlyph(status: DiffFile["status"])}
   {#if status === "added" || status === "untracked"}
     <span
       aria-label={status}
-      class="inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-[4px] bg-[#173329] text-[#77d6a7]"
+      class="inline-flex h-[17px] w-[17px] shrink-0 items-center justify-center rounded-[4px] bg-[#4fd69c] text-[#0c0d0c]"
     >
-      <Plus class="h-2.5 w-2.5" strokeWidth={2.5} />
+      <Plus class="h-2.5 w-2.5" strokeWidth={2.75} />
     </span>
   {:else if status === "deleted"}
     <span
       aria-label="deleted"
-      class="inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-[4px] bg-[#372120] text-[#e69a90]"
+      class="inline-flex h-[17px] w-[17px] shrink-0 items-center justify-center rounded-[4px] bg-[#ff766e] text-[#0c0d0c]"
     >
-      <Minus class="h-2.5 w-2.5" strokeWidth={2.5} />
+      <Minus class="h-2.5 w-2.5" strokeWidth={2.75} />
     </span>
   {:else if status === "renamed"}
     <span
       aria-label="renamed"
-      class="inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-[4px] bg-[rgba(227,163,59,0.16)] text-[#e3a33b]"
+      class="inline-flex h-[17px] w-[17px] shrink-0 items-center justify-center rounded-[4px] bg-[#ffc658] text-[#0c0d0c]"
     >
-      <CornerUpRight class="h-2.5 w-2.5" strokeWidth={2.25} />
+      <CornerUpRight class="h-2.5 w-2.5" strokeWidth={2.5} />
     </span>
   {/if}
 {/snippet}
@@ -685,7 +748,7 @@
 {#snippet diffCard(file: DiffFile)}
   {@const key = fileKeyFor(file)}
   {@const open = Boolean(expandedPaths[key])}
-  {@const selected = selectedFileKey === key}
+  {@const selected = effectiveSelectedFileKey === key}
   {@const parts = splitPathParts(file.path)}
   <div
     data-diff-card-key={key}
@@ -712,16 +775,9 @@
         onclick={() => toggleExpanded(file)}
         class="min-w-0 flex-1 truncate text-left font-mono text-[12.5px] cursor-pointer {file.status ===
         'deleted'
-          ? 'line-through text-[#e69a90]'
-          : 'text-[#ecece7]'}"
-      >
-        {#if parts.dir}
-          <span class={file.status === "deleted" ? "text-[#e69a90]/75" : "text-[#aaa9a2]"}>
-            {parts.dir}
-          </span>
-        {/if}
-        <span class="font-[550]">{parts.name}</span>
-      </button>
+          ? 'line-through text-[#ff766e]'
+          : 'text-[#ecebe6]'}"
+      >{#if parts.dir}<span class={file.status === "deleted" ? "text-[#ff766e]/75" : "text-[#8e8e88]"}>{parts.dir}</span>{/if}<strong class="font-semibold {file.status === 'deleted' ? 'text-[#ff766e]' : 'text-[#ecebe6]'}">{parts.name}</strong></button>
 
       <div class="zavod-delta flex shrink-0 items-center gap-1.5">
         {#if file.staged}
@@ -878,27 +934,27 @@
         {/if}
       </div>
 
-      <div class="flex items-center gap-[5px]">
-        <button
-          type="button"
-          data-testid="changes-expand-all-btn"
-          onclick={expandAllVisible}
-          aria-label="Expand all diffs"
-          class="zavod-review-btn inline-flex items-center gap-1 text-[12px]"
+      <div class="flex items-center">
+        <Tooltip
+          text={hasExpandedVisible ? "Свернуть все" : "Развернуть все"}
+          placement="left"
         >
-          <ChevronsUpDown class="h-3 w-3" />
-          Expand
-        </button>
-        <button
-          type="button"
-          data-testid="changes-collapse-all-btn"
-          onclick={collapseAll}
-          aria-label="Collapse all diffs"
-          class="zavod-review-btn inline-flex items-center gap-1 text-[12px]"
-        >
-          <ChevronsDownUp class="h-3 w-3" />
-          Collapse
-        </button>
+          <button
+            type="button"
+            data-testid={hasExpandedVisible
+              ? "changes-collapse-all-btn"
+              : "changes-expand-all-btn"}
+            onclick={() => (hasExpandedVisible ? collapseAll() : expandAllVisible())}
+            aria-label={hasExpandedVisible ? "Свернуть все правки" : "Развернуть все правки"}
+            class="inline-flex h-7 w-7 items-center justify-center rounded-[6px] text-[#9c9b95] transition-colors hover:bg-[#1c1d1b] hover:text-[#ecebe6] cursor-pointer"
+          >
+            {#if hasExpandedVisible}
+              <ChevronsDownUp class="h-3.5 w-3.5" />
+            {:else}
+              <ChevronsUpDown class="h-3.5 w-3.5" />
+            {/if}
+          </button>
+        </Tooltip>
       </div>
     </div>
   {/if}
@@ -976,20 +1032,38 @@
             placeholder="Имя или путь"
             class="min-w-0 flex-1 rounded-[6px] border border-[rgba(255,255,255,0.095)] bg-[#171716] px-2.5 py-1 text-[12px] text-[#ecece7] placeholder:text-[#73716a] focus:border-[#4fd69c] focus:outline-none"
           />
-          <button
-            type="button"
-            data-testid="changes-view-mode-btn"
-            onclick={toggleViewMode}
-            aria-pressed={navViewMode === "tree"}
-            aria-label={navViewMode === "list" ? "Switch to tree view" : "Switch to flat list"}
-            class="zavod-review-btn inline-flex h-7 w-7 shrink-0 items-center justify-center p-0"
+          <div
+            role="group"
+            aria-label="Режим списка файлов"
+            class="inline-flex shrink-0 items-center rounded-[6px] border border-[rgba(240,236,224,0.08)] bg-[#141413] p-[1px]"
           >
-            {#if navViewMode === "list"}
-              <FolderTree class="h-3.5 w-3.5" />
-            {:else}
+            <button
+              type="button"
+              data-testid="changes-view-mode-btn"
+              onclick={() => setNavMode("tree")}
+              aria-pressed={navViewMode === "tree"}
+              aria-label="Дерево файлов"
+              class="inline-flex h-7 w-7 items-center justify-center rounded-[5px] transition-colors cursor-pointer {navViewMode ===
+              'tree'
+                ? 'bg-[#1c1d1b] text-[#ecebe6]'
+                : 'bg-transparent text-[#8e8e88] hover:text-[#ecebe6]'}"
+            >
+              <ListTree class="h-3.5 w-3.5" />
+            </button>
+            <button
+              type="button"
+              data-testid="changes-view-mode-list-btn"
+              onclick={() => setNavMode("list")}
+              aria-pressed={navViewMode === "list"}
+              aria-label="Плоский список"
+              class="inline-flex h-7 w-7 items-center justify-center rounded-[5px] transition-colors cursor-pointer {navViewMode ===
+              'list'
+                ? 'bg-[#1c1d1b] text-[#ecebe6]'
+                : 'bg-transparent text-[#8e8e88] hover:text-[#ecebe6]'}"
+            >
               <List class="h-3.5 w-3.5" />
-            {/if}
-          </button>
+            </button>
+          </div>
         </div>
 
         <div class="min-h-0 flex-1 overflow-y-auto space-y-0.5 text-[13px] zavod-changes-scroll">
@@ -1017,7 +1091,7 @@
                 </button>
               {:else if row.file}
                 {@const file = row.file}
-                {@const selected = selectedFileKey === row.key}
+                {@const selected = effectiveSelectedFileKey === row.key}
                 <button
                   type="button"
                   aria-current={selected ? "true" : undefined}
@@ -1025,16 +1099,10 @@
                   style="padding-left: {row.depth * 12 + 12}px;"
                   class="zavod-tree-file flex w-full items-center gap-1.5 pr-2.5 text-left"
                 >
-                  <FileCode
-                    class="h-3.5 w-3.5 shrink-0 {selected
-                      ? 'text-[#4fd69c]'
-                      : file.status === 'deleted'
-                        ? 'text-[#e69a90]/75'
-                        : 'text-[#aaa9a2]'}"
-                  />
+                  {@render fileGlyph(file.path, file.status === "deleted")}
                   <span
                     class="min-w-0 flex-1 truncate {file.status === 'deleted'
-                      ? 'line-through text-[#e69a90]'
+                      ? 'line-through text-[#ff766e]'
                       : ''}"
                   >
                     {row.label}
@@ -1054,7 +1122,7 @@
           {:else}
             {#each visibleFiles as file (fileKeyFor(file))}
               {@const key = fileKeyFor(file)}
-              {@const selected = selectedFileKey === key}
+              {@const selected = effectiveSelectedFileKey === key}
               {@const parts = splitPathParts(file.path)}
               <button
                 type="button"
@@ -1062,21 +1130,17 @@
                 onclick={() => selectNavFile(file)}
                 class="zavod-tree-file flex w-full items-start gap-1.5 px-2.5 text-left"
               >
-                <FileCode
-                  class="mt-0.5 h-3.5 w-3.5 shrink-0 {selected
-                    ? 'text-[#4fd69c]'
-                    : 'text-[#aaa9a2]'}"
-                />
+                {@render fileGlyph(file.path, file.status === "deleted", "mt-0.5")}
                 <div class="min-w-0 flex-1">
                   <div
                     class="truncate {file.status === 'deleted'
-                      ? 'line-through text-[#e69a90]'
+                      ? 'line-through text-[#ff766e]'
                       : ''}"
                   >
                     {parts.name}
                   </div>
                   {#if parts.dir}
-                    <div class="truncate text-[11px] text-[#aaa9a2]">{parts.dir}</div>
+                    <div class="truncate text-[11px] text-[#8e8e88]">{parts.dir}</div>
                   {/if}
                 </div>
                 <span class="zavod-delta flex shrink-0 items-center gap-1">
@@ -1206,11 +1270,6 @@
     background: #30302d;
   }
 
-  .zavod-review-btn[aria-pressed="true"] {
-    background: #21382f;
-    color: #82dfb3;
-  }
-
   .zavod-delta {
     white-space: nowrap;
     font-family: var(--font-sans);
@@ -1220,11 +1279,11 @@
   }
 
   .zavod-delta-add {
-    color: #77d6a7;
+    color: #4fd69c;
   }
 
   .zavod-delta-del {
-    color: #e69a90;
+    color: #ff766e;
   }
 
   .zavod-changes-pair {
@@ -1303,8 +1362,9 @@
   }
 
   .zavod-tree-file[aria-current="true"] {
-    background: #282b27;
-    box-shadow: inset 2px 0 #4fd69c;
+    background: #192922;
+    color: #ecebe6;
+    box-shadow: inset 2px 0 0 #4fd69c;
   }
 
   .zavod-diff-card {

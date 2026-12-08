@@ -1,9 +1,9 @@
-Monochrome CSS-mask SVG marks adapted for the web UI from the repository design sources in `docs/design/executors/` (see `docs/design/executors/manifest.json` and `docs/design/executors/NOTICE`).
+Full-color brand marks (`*-color.svg`) and monochrome CSS-mask silhouettes (`codex.svg`, `agy.svg`, `claude.svg`, `pi.svg`) adapted for the web UI from the repository design sources in `docs/design/executors/` (see `docs/design/executors/manifest.json` and `docs/design/executors/NOTICE`).
 
 Sources, revisions, licenses, and adaptations:
-- `codex.svg`: adapted from Lobe Icons `codex-color.svg` (MIT License, Copyright (c) 2023 LobeHub, `LICENSE-lobe`, revision `5034719d101444e1e5931831bdc1a858c9111f8a`). Removed the white tile and gradient, converted to monochrome mask silhouette, and cut out the terminal prompt (`>_`) transparently via an SVG `<mask>`.
-- `agy.svg`: adapted from Lobe Icons `antigravity-color.svg` (MIT License, Copyright (c) 2023 LobeHub, `LICENSE-lobe`, revision `5034719d101444e1e5931831bdc1a858c9111f8a`). Extracted the canonical silhouette path as a monochrome mask without color blur filters.
-- `claude.svg`: adapted from Lobe Icons `claude-color.svg` (MIT License, Copyright (c) 2023 LobeHub, `LICENSE-lobe`, revision `5034719d101444e1e5931831bdc1a858c9111f8a`). Converted fill to monochrome mask silhouette.
-- `pi.svg`: adapted from SVGL `pi.svg` (MIT License, Copyright (c) 2022 Pablo Hdez, `LICENSE-svgl`, revision `88558885c311ff02a59017b3ba28569c796102bf`). Converted three-color fills to monochrome alpha levels (1, 0.72, 0.88) for CSS masking.
+- `codex-color.svg` / `codex.svg`: from Lobe Icons `codex-color.svg` (MIT License, Copyright (c) 2023 LobeHub, `LICENSE-lobe`, revision `5034719d101444e1e5931831bdc1a858c9111f8a`). `codex-color.svg` uses the adapted terminal gradient mark from `docs/design/executors/codex.svg`; `codex.svg` converts it to a monochrome mask silhouette with transparent `>_` cutout for status-tinted list items.
+- `agy-color.svg` / `agy.svg`: from Lobe Icons `antigravity-color.svg` (MIT License, Copyright (c) 2023 LobeHub, `LICENSE-lobe`, revision `5034719d101444e1e5931831bdc1a858c9111f8a`). `agy-color.svg` preserves the full-color mark; `agy.svg` extracts the silhouette path as a monochrome status mask.
+- `claude-color.svg` / `claude.svg`: from Lobe Icons `claude-color.svg` (MIT License, Copyright (c) 2023 LobeHub, `LICENSE-lobe`, revision `5034719d101444e1e5931831bdc1a858c9111f8a`). `claude-color.svg` preserves the full-color mark; `claude.svg` converts fill to a monochrome status mask.
+- `pi-color.svg` / `pi.svg`: from SVGL `pi.svg` (MIT License, Copyright (c) 2022 Pablo Hdez, `LICENSE-svgl`, revision `88558885c311ff02a59017b3ba28569c796102bf`). `pi-color.svg` preserves the three-color mark; `pi.svg` converts fills to monochrome alpha levels (1, 0.72, 0.88) for CSS masking.
 
 Brand marks and trademarks belong to their respective owners.

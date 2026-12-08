@@ -16,6 +16,7 @@
     collectChildOutcomes,
     resolveChildRunSummary,
   } from "../../lib/childVerdict.js";
+  import { computeConfirmedElapsedMs } from "../../lib/serverClock.js";
   import {
     formatCostUsd,
     projectSessionUsage,
@@ -178,12 +179,42 @@
   function workContextBarColor(band: ContextBand): string {
     switch (band) {
       case "normal":
-        return "bg-[#bdbeb8]";
+        return "bg-[#b4b2aa]";
       case "warning":
-        return "bg-[#e3a33b]";
+        return "bg-[#ffc658]";
       case "danger":
-        return "bg-[#e69a90]";
+        return "bg-[#ff766e]";
     }
+  }
+
+  function isBlockedPlanStatus(status: string): boolean {
+    return status === "blocked";
+  }
+
+  let nowMs = $state(Date.now());
+
+  $effect(() => {
+    if (!active || isStale || runningAgentSummaries.length === 0) return;
+    nowMs = Date.now();
+    const timer = setInterval(() => {
+      nowMs = Date.now();
+    }, 1000);
+    return () => clearInterval(timer);
+  });
+
+  function formatRunningAgentDuration(startedAt?: string): string | null {
+    const elapsedMs = computeConfirmedElapsedMs(
+      startedAt,
+      nowMs,
+      session.serverTimeOffsetMs,
+    );
+    if (elapsedMs === null || elapsedMs < 60_000) return null;
+    const totalSeconds = Math.floor(elapsedMs / 1000);
+    const hours = Math.floor(totalSeconds / 3600);
+    const minutes = Math.floor((totalSeconds % 3600) / 60);
+    const seconds = totalSeconds % 60;
+    if (hours > 0) return `${hours}h ${minutes}m`;
+    return `${minutes}m ${seconds}s`;
   }
 
   function focusPlanStep(index: number): void {
@@ -459,11 +490,13 @@
               onclick={() => focusPlanStep(entry.index)}
               class="zavod-rl-seg {entry.status === 'in_progress'
                 ? 'bg-[#4fd69c]'
-                : entry.status === 'completed'
-                  ? 'bg-[#bdbeb8]'
-                  : entry.status === 'cancelled'
-                    ? 'zavod-work-plan-cancelled'
-                    : 'bg-[rgba(240,236,224,0.13)]'}"
+                : isBlockedPlanStatus(entry.status)
+                  ? 'bg-[#ff766e]'
+                  : entry.status === 'completed'
+                    ? 'bg-[#bdbeb8]'
+                    : entry.status === 'cancelled'
+                      ? 'zavod-work-plan-cancelled'
+                      : 'bg-[rgba(240,236,224,0.13)]'}"
             ></button>
           {/each}
         </div>
@@ -486,6 +519,8 @@
                   <Check class="h-3.5 w-3.5 text-[#aaa9a2]" />
                 {:else if entry.status === "in_progress"}
                   <CircleDot class="h-3.5 w-3.5 text-[#4fd69c]" />
+                {:else if isBlockedPlanStatus(entry.status)}
+                  <AlertTriangle class="h-3.5 w-3.5 text-[#ff766e]" />
                 {:else if entry.status === "cancelled"}
                   <Minus class="h-3.5 w-3.5 text-[#73716a]" />
                 {:else}
@@ -824,6 +859,8 @@
 
         <div>
           {#each runningAgentSummaries as item (item.stream.id)}
+            {@const duration = formatRunningAgentDuration(item.stream.startedAt)}
+            {@const taskSnippet = item.turns[0]?.userMessages[0]?.text?.trim()}
             <button
               type="button"
               data-testid="work-running-agent-row"
@@ -833,22 +870,31 @@
             >
               <div class="flex items-center justify-between gap-2">
                 <span class="flex min-w-0 items-center gap-1.5">
-                  <span class="h-[7px] w-[7px] shrink-0 rounded-full bg-[#4fd69c]"></span>
-                  <strong class="truncate font-[550] text-[#ecebe6]">
+                  <strong class="truncate font-medium text-[#ecebe6]">
                     {item.stream.title || item.shortId}
                   </strong>
-                  <span class="shrink-0 font-mono text-[11px] text-[#aaa9a2]">
+                  <span class="shrink-0 rounded-[4px] bg-[#222320] px-1.5 py-[1px] font-mono text-[11px] text-[#b4b2aa]">
                     {item.shortId}
                   </span>
                 </span>
+                {#if duration}
+                  <span class="shrink-0 text-[12px] tabular-nums text-[#8e8e88]">
+                    {duration}
+                  </span>
+                {/if}
               </div>
-              {#if item.parentLabel}
-                <div class="zavod-sub-k mt-0.5 pl-[13px] truncate">
+              {#if item.parentLabel && item.parentLabel !== "основной поток"}
+                <div class="zavod-sub-k mt-0.5 truncate">
                   родитель: {item.parentLabel}
                 </div>
               {/if}
+              {#if taskSnippet}
+                <p class="mt-0.5 line-clamp-2 text-[12px] leading-[17px] text-[#9c9b95]">
+                  {taskSnippet}
+                </p>
+              {/if}
               {#if item.activeActionLabel}
-                <div class="mt-0.5 pl-[13px] truncate font-mono text-[12px] leading-[18px] text-[#4fd69c]">
+                <div class="mt-0.5 truncate font-mono text-[12px] leading-[18px] text-[#4fd69c]">
                   {item.activeActionLabel}
                 </div>
               {/if}
@@ -909,11 +955,11 @@
   }
 
   .zavod-rl-sec {
-    background: #1c1c1a;
-    border: 0;
-    border-radius: 11px;
-    padding: 12px 9px;
-    margin: 0 0 12px;
+    background: #161715;
+    border: 1px solid rgba(240, 236, 224, 0.06);
+    border-radius: 10px;
+    padding: 12px 11px;
+    margin: 0 0 10px;
   }
 
   .zavod-rl-sec-head {

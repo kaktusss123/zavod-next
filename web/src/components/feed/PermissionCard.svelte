@@ -104,6 +104,51 @@
         spec.actionDetails !== null,
     ),
   );
+  const scopeNoteText = $derived.by<string | null>(() => {
+    if (
+      spec.mode !== "verified_confirm" ||
+      spec.hasDiscrepancy ||
+      !quickOptions.some((o) => o.kind === "allow_once")
+    ) {
+      return null;
+    }
+    if (confirmOptions.length === 0) {
+      return spec.command
+        ? "Решение действует только для этой команды."
+        : "Решение действует только для этого действия.";
+    }
+    return spec.command
+      ? "«Разрешить один раз» действует только для этой команды; расширенные варианты требуют отдельного подтверждения."
+      : "«Разрешить один раз» действует только для этого действия; расширенные варианты требуют отдельного подтверждения.";
+  });
+  const metaSummary = $derived(spec.permissionMeta?.summary?.trim() || null);
+  const swapSummaryToHeading = $derived(
+    Boolean(
+      metaSummary &&
+        spec.description &&
+        spec.description.trim() === metaSummary,
+    ),
+  );
+  const displayTitle = $derived.by(() => {
+    if (swapSummaryToHeading) return spec.description!;
+    if (scopeNoteText && spec.title.trim() === scopeNoteText) {
+      if (spec.description) return spec.description;
+      return spec.command ? "Разрешить выполнение команды?" : "Разрешить действие?";
+    }
+    return spec.title;
+  });
+  const displayReasonBelow = $derived.by<string | null>(() => {
+    const candidate = swapSummaryToHeading
+      ? spec.title
+      : scopeNoteText && spec.title.trim() === scopeNoteText
+        ? null
+        : spec.description;
+    if (!candidate) return null;
+    const trimmed = candidate.trim();
+    if (!trimmed || trimmed === displayTitle.trim()) return null;
+    if (scopeNoteText && trimmed === scopeNoteText) return null;
+    return candidate;
+  });
 
   function triggerOption(opt: PermissionActionOption, event: MouseEvent): void {
     const resolved = opt.editableRejection
@@ -127,11 +172,7 @@
     data-testid={`permission-option-${opt.kind}`}
     data-permission-option={opt.key}
     aria-describedby={describedBy}
-    class="{opt.kind === 'allow_once'
-      ? '!border-[#ece9dc] !bg-[#ece9dc] !text-[#181816] hover:!bg-[#f7f4e9]'
-      : opt.tone === 'secondary'
-        ? '!border-[#413f37] !bg-[#24231f] !text-[#e5e4de] hover:!bg-[#37352e] hover:!text-white'
-        : ''} {opt.exactAnswerJson === undefined
+    class="!rounded-[8px] !border-[#3a3b37] !bg-[#222320] !px-3.5 !py-1.5 !font-normal !text-[#ecebe6] hover:!bg-[#2c2d29] hover:!text-white {opt.exactAnswerJson === undefined
       ? touchBtnClass
       : `${touchBtnClass} h-auto! min-h-8 max-w-full py-1.5 text-left whitespace-pre-wrap [overflow-wrap:anywhere]`}"
     disabled={!canWrite}
@@ -148,11 +189,11 @@
   data-testid="permission-dock"
   data-dialog-id={dialog.requestId}
   data-permission-mode={spec.mode}
-  class="permission-card mb-[7px] max-h-[38dvh] overflow-auto rounded-[15px] border border-[#625034] bg-[#1b1a16] px-[15px] py-[12px] text-[#e5e4de] transition-colors focus-within:border-[#b38e50] focus:outline-none"
+  class="permission-card mb-[7px] max-h-[38dvh] overflow-auto rounded-[14px] border border-[#594b2f] bg-[#10100f] p-4 text-[#ecebe6] transition-colors focus-within:border-[#8c7240] focus:outline-none"
 >
   <div class="flex flex-wrap items-start justify-between gap-2">
-    <h2 class="min-w-0 flex-1 text-[16px] font-semibold leading-snug text-[#ecebe6] whitespace-pre-wrap break-words [overflow-wrap:anywhere]">
-      {spec.title}
+    <h2 class="min-w-0 flex-1 text-[16px] font-normal leading-snug text-[#ecebe6] whitespace-pre-wrap break-words [overflow-wrap:anywhere]">
+      {displayTitle}
     </h2>
 
     <div class="flex shrink-0 flex-wrap items-center gap-1">
@@ -161,7 +202,7 @@
           type="button"
           data-testid="permission-remaining-btn"
           onclick={actions.onCollapseToGate}
-          class="inline-flex shrink-0 items-center gap-1 rounded-[7px] border border-[#625034] bg-[#24231f] px-2 py-0.5 text-xs font-medium tabular-nums text-[#e4bf82] hover:bg-[#37352e] cursor-pointer {touchBtnClass}"
+          class="inline-flex shrink-0 items-center gap-1 rounded-[7px] border border-[#594b2f] bg-[#1d1c18] px-2 py-0.5 text-xs font-medium tabular-nums text-[#e4bf82] hover:bg-[#2c2a22] cursor-pointer {touchBtnClass}"
         >
           Ещё {remainingCount}
         </button>
@@ -173,7 +214,7 @@
             data-testid="permission-mode-toggle-btn"
             aria-pressed={isJsonMode}
             onclick={actions.onToggleJsonMode}
-            class="shrink-0 rounded-[7px] border border-[#413f37] bg-[#24231f] px-2 py-0.5 font-mono text-xs text-[#c6c4ba] transition-colors hover:bg-[#37352e] hover:text-white cursor-pointer {touchBtnClass}"
+            class="shrink-0 rounded-[7px] px-1.5 py-0.5 font-mono text-xs text-text-muted transition-colors hover:bg-[#222320] hover:text-[#ecebe6] cursor-pointer {touchBtnClass}"
           >
             {isJsonMode ? "Форма" : "JSON"}
           </button>
@@ -183,7 +224,7 @@
             data-testid="permission-raw-view-btn"
             aria-expanded={showRawProposal}
             onclick={() => (showRawProposal = !showRawProposal)}
-            class="shrink-0 rounded-[7px] px-1.5 py-0.5 font-mono text-xs text-[#c6c4ba] transition-colors hover:bg-[#37352e] hover:text-white cursor-pointer {touchBtnClass}"
+            class="shrink-0 rounded-[7px] px-1.5 py-0.5 font-mono text-xs text-text-muted transition-colors hover:bg-[#222320] hover:text-[#ecebe6] cursor-pointer {touchBtnClass}"
           >
             JSON
           </button>
@@ -192,36 +233,36 @@
     </div>
   </div>
 
-  <div class="mt-2 space-y-1.5">
-    {#if spec.description}
-      <p
-        data-testid="permission-description"
-        class="text-[14px] leading-snug text-[#c6c4ba] whitespace-pre-wrap break-words [overflow-wrap:anywhere]"
-      >
-        {spec.description}
-      </p>
-    {/if}
-
+  <div class="mt-2 space-y-2">
     {#if spec.command}
       <pre
         data-testid="permission-command"
-        class="my-1.5 max-h-40 overflow-y-auto rounded-[8px] border border-[rgba(240,236,224,0.07)] bg-[#10100f] p-[9px] font-mono text-[13.5px] leading-snug text-[#ecebe6] whitespace-pre-wrap break-words [overflow-wrap:anywhere]"
+        class="m-0 max-h-40 overflow-y-auto bg-transparent p-0 font-mono text-[15px] leading-snug text-[#ecebe6] whitespace-pre-wrap break-words [overflow-wrap:anywhere]"
       >{spec.command}</pre>
     {/if}
 
     {#if spec.cwd}
       <p
         data-testid="permission-cwd"
-        class="text-[13px] leading-snug text-[#c6c4ba] break-words [overflow-wrap:anywhere]"
+        class="text-[15px] leading-snug text-[#ecebe6] break-words [overflow-wrap:anywhere]"
       >
-        Каталог · <span class="font-mono text-[#ecebe6] whitespace-pre-wrap">{spec.cwd}</span>
+        Каталог · <span class="whitespace-pre-wrap">{spec.cwd}</span>
+      </p>
+    {/if}
+
+    {#if displayReasonBelow}
+      <p
+        data-testid="permission-description"
+        class="text-[15px] leading-snug text-[#ecebe6] whitespace-pre-wrap break-words [overflow-wrap:anywhere]"
+      >
+        {displayReasonBelow}
       </p>
     {/if}
 
     {#if spec.actionDetails}
       <pre
         data-testid="permission-details"
-        class="max-h-40 overflow-y-auto rounded-[8px] border border-[rgba(240,236,224,0.07)] bg-[#10100f] p-[9px] font-mono text-xs leading-relaxed text-[#ecebe6] whitespace-pre-wrap break-words [overflow-wrap:anywhere]"
+        class="max-h-40 overflow-y-auto rounded-[8px] border border-[rgba(240,236,224,0.07)] bg-[#141413] p-[9px] font-mono text-xs leading-relaxed text-[#ecebe6] whitespace-pre-wrap break-words [overflow-wrap:anywhere]"
       >{formatJsonSafe(spec.actionDetails)}</pre>
     {/if}
 
@@ -234,7 +275,7 @@
     {#if spec.permissionsPayload}
       <pre
         data-testid="permission-requested-json"
-        class="max-h-36 overflow-y-auto rounded-[8px] border border-[rgba(240,236,224,0.07)] bg-[#10100f] p-[9px] font-mono text-xs leading-relaxed text-[#ecebe6] whitespace-pre-wrap break-words [overflow-wrap:anywhere]"
+        class="max-h-36 overflow-y-auto rounded-[8px] border border-[rgba(240,236,224,0.07)] bg-[#141413] p-[9px] font-mono text-xs leading-relaxed text-[#ecebe6] whitespace-pre-wrap break-words [overflow-wrap:anywhere]"
       >{formatJsonSafe(spec.permissionsPayload)}</pre>
     {/if}
 
@@ -256,20 +297,15 @@
       </p>
     {/if}
 
-    {#if spec.mode === "verified_confirm" && !spec.hasDiscrepancy && quickOptions.some((o) => o.kind === "allow_once")}
-      {#if confirmOptions.length === 0}
-        <p data-testid="permission-scope-note" class="text-[14px] leading-snug text-text-primary">
-          {spec.command
-            ? "Решение действует только для этой команды."
-            : "Решение действует только для этого действия."}
-        </p>
-      {:else}
-        <p data-testid="permission-scope-note" class="text-xs leading-snug text-text-secondary">
-          {spec.command
-            ? "«Разрешить один раз» действует только для этой команды; расширенные варианты требуют отдельного подтверждения."
-            : "«Разрешить один раз» действует только для этого действия; расширенные варианты требуют отдельного подтверждения."}
-        </p>
-      {/if}
+    {#if scopeNoteText}
+      <p
+        data-testid="permission-scope-note"
+        class={confirmOptions.length === 0
+          ? "text-[15px] leading-snug text-[#ecebe6]"
+          : "text-xs leading-snug text-text-secondary"}
+      >
+        {scopeNoteText}
+      </p>
     {/if}
 
     {#if showRawProposal && !spec.secretBlocked && !isJsonMode}

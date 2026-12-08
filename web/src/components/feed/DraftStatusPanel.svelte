@@ -1,11 +1,9 @@
 <script lang="ts">
   import type { NodeInfo } from "../../gen/client.js";
-  import type { FirstSendFile } from "../../lib/firstSendState.js";
   import { findContinuationBlocker } from "../../lib/firstSendTransitions.js";
   import type { FirstSendStore } from "../../stores/firstSend.svelte.js";
   import Button from "../ui/Button.svelte";
   import Icon from "../ui/Icon.svelte";
-  import DraftFilesList from "./DraftFilesList.svelte";
 
   interface Props {
     firstSend: FirstSendStore;
@@ -14,11 +12,9 @@
     nodesLoading?: boolean;
     nodesError?: string | null;
     validationError?: string | null;
-    isPhone?: boolean;
     onClearValidationError?: () => void;
     onContinue: () => void;
     onOpenSession: (nodeId: string, sessionId: string) => void;
-    onPreviewFile?: (item: FirstSendFile, index: number, triggerEl: HTMLElement | null) => void;
     onRetryNodes?: () => void;
   }
 
@@ -29,11 +25,9 @@
     nodesLoading = false,
     nodesError = null,
     validationError = null,
-    isPhone = false,
     onClearValidationError,
     onContinue,
     onOpenSession,
-    onPreviewFile,
     onRetryNodes,
   }: Props = $props();
 
@@ -336,8 +330,4 @@
       </button>
     {/if}
   </div>
-{/if}
-
-{#if visibleFiles.length > 0}
-  <DraftFilesList {firstSend} files={visibleFiles} {isPhone} {onPreviewFile} />
 {/if}
