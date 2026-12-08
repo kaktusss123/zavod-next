@@ -53,6 +53,7 @@
 
   const uid = $props.id();
   const listboxId = `${uid}-palette-listbox`;
+  const sessionsGroupHeadingId = `${uid}-palette-sessions-heading`;
   const filesGroupHeadingId = `${uid}-palette-files-heading`;
   const settingsGroupHeadingId = `${uid}-palette-settings-heading`;
 
@@ -92,34 +93,44 @@
     return { sessions, files, settings };
   });
 
-  const showStatusStrip = $derived(
-    Boolean(result.activeNodeFilterName) ||
-      result.offlineNodes.length > 0 ||
-      Boolean(result.wsDisconnected),
+  const showOfflineNotice = $derived(
+    result.offlineNodes.length > 0 || Boolean(result.wsDisconnected),
   );
 
   function optionId(index: number): string {
     return `${uid}-palette-opt-${index}`;
   }
 
-  function sessionTileClass(
+  function sessionSignalColor(
     item: Extract<PaletteItem, { kind: "session" }>,
-  ): string {
+  ): string | null {
     if (item.offline || item.archived) {
-      return "bg-white/[0.05] text-text-muted";
+      return null;
     }
     switch (item.tone) {
       case "running":
-        return "bg-[#14261f] text-[#4fd69c]";
+        return "var(--lamp-run, #4fd69c)";
       case "result":
-        return "bg-[#132030] text-[#73b7ff]";
+        return "var(--lamp-outcome, #94c7f2)";
       case "attention":
-        return "bg-[#292112] text-[#ffc658]";
+        return "var(--lamp-wait, #e3a33b)";
       case "error":
-        return "bg-[#2a1616] text-[#ff766e]";
+        return "var(--lamp-fault, #ef6b60)";
       case "calm":
-        return `bg-white/[0.06] ${getExecutorAccentClass(item.harness)}`;
+        return null;
     }
+  }
+
+  function sessionIconToneClass(
+    item: Extract<PaletteItem, { kind: "session" }>,
+  ): string {
+    if (item.offline || item.archived) {
+      return "palIconMutedL";
+    }
+    if (item.tone === "calm") {
+      return getExecutorAccentClass(item.harness);
+    }
+    return "";
   }
 
   function phraseAreaPrefix(area: SessionSearchArea): string {
@@ -195,7 +206,7 @@
 {#snippet highlighted(text: string)}
   {#each splitHighlightSegments(text, query) as segment, segIdx (segIdx)}
     {#if segment.match}
-      <mark class="rounded-[3px] bg-[#254436] px-0.5 text-[#d8f5e5]">{segment.text}</mark>
+      <mark class="palMarkL">{segment.text}</mark>
     {:else}
       {segment.text}
     {/if}
@@ -212,7 +223,7 @@
     <Dialog.Overlay
       data-testid="command-palette-backdrop"
       style="z-index: calc(var(--zavod-z-modal) + 9);"
-      class="fixed inset-0 bg-black/60 backdrop-blur-[2px]"
+      class="zavod-palette-backdrop"
     />
     <Dialog.Content
       aria-describedby={undefined}
@@ -228,13 +239,14 @@
           }
         : undefined}
       style="z-index: calc(var(--zavod-z-modal) + 10);"
-      class="fixed top-[min(12vh,88px)] left-1/2 flex max-h-[min(78dvh,580px)] w-[min(92vw,600px)] -translate-x-1/2 flex-col overflow-hidden rounded-2xl border border-white/10 bg-[#141413]/95 backdrop-blur-md shadow-2xl"
+      class="zavod-palette-dialog {isPhone ? 'is-phone' : ''}"
     >
       <Dialog.Title class="sr-only">Общий поиск и команды</Dialog.Title>
 
-      <!-- Clean borderless search header matching palette.png -->
-      <div class="flex items-center gap-2.5 border-b border-white/[0.07] px-4 py-3">
-        <Search class="h-4 w-4 shrink-0 text-text-muted" />
+      <header class="palHeadL">
+        <span class="palSearchIcoL" aria-hidden="true">
+          <Search size={16} />
+        </span>
         <input
           bind:this={inputEl}
           type="text"
@@ -252,70 +264,62 @@
           }}
           onkeydown={handleKeydown}
           placeholder="Найти разговор, файл или настройку..."
-          class="min-w-0 flex-1 bg-transparent py-0.5 text-[15px] leading-[22px] text-text-primary placeholder:text-text-faint focus:outline-none"
+          class="palInputL"
         />
-        {#if query}
+        {#if result.activeNodeFilterName}
           <button
             type="button"
-            data-testid="command-palette-clear-btn"
-            aria-label="Очистить запрос"
-            onclick={() => {
-              onQueryChange("");
-              onSelectedIndexChange(0);
-              inputEl?.focus();
-            }}
-            class="inline-flex items-center justify-center rounded-lg text-text-muted transition-colors hover:bg-white/[0.07] hover:text-text-primary cursor-pointer {isPhone
-              ? 'h-11 w-11'
-              : 'h-7 w-7 [@media(pointer:coarse)]:h-11 [@media(pointer:coarse)]:w-11'}"
+            data-testid="command-palette-remove-node-filter"
+            aria-label="Снять фильтр узла: {result.activeNodeFilterName}"
+            onclick={onClearNodeFilter}
+            class="scopeL"
           >
-            <Delete class="h-4 w-4" />
+            <span class="scopeIcoL" aria-hidden="true">
+              <Icon name="server" size={12} />
+            </span>
+            <span class="scopeNameL">{result.activeNodeFilterName}</span>
+            <span class="scopeX" aria-hidden="true">
+              <X size={11} />
+            </span>
           </button>
         {/if}
-        <Dialog.Close
-          aria-label="Закрыть палитру"
-          class="inline-flex items-center justify-center rounded-lg text-text-muted transition-colors hover:bg-white/[0.07] hover:text-text-primary cursor-pointer {isPhone
-            ? 'h-11 w-11'
-            : 'h-7 w-7 [@media(pointer:coarse)]:h-11 [@media(pointer:coarse)]:w-11'}"
-        >
-          <X class="h-4 w-4" />
-        </Dialog.Close>
-      </div>
-
-      <!-- Concise filter / offline indicator ONLY when active -->
-      {#if showStatusStrip}
-        <div
-          data-testid="command-palette-filters"
-          class="flex flex-wrap items-center gap-2 border-b border-white/[0.07] bg-white/[0.02] px-4 py-1.5 text-[11px]"
-        >
-          {#if result.activeNodeFilterName}
+        <div class="palHeadActionsL">
+          {#if query}
             <button
               type="button"
-              data-testid="command-palette-remove-node-filter"
-              onclick={onClearNodeFilter}
-              class="inline-flex items-center gap-1 rounded-full border border-[#2c4f3d] bg-[#14231c] px-2.5 py-0.5 text-[#9de0bf] transition-colors hover:border-[#3d6f56] cursor-pointer {isPhone
-                ? 'min-h-[44px] px-3'
-                : '[@media(pointer:coarse)]:min-h-[44px]'}"
+              data-testid="command-palette-clear-btn"
+              aria-label="Очистить запрос"
+              onclick={() => {
+                onQueryChange("");
+                onSelectedIndexChange(0);
+                inputEl?.focus();
+              }}
+              class="zavod-palette-icon-btn"
             >
-              <span>Узел: {result.activeNodeFilterName}</span>
-              <X class="h-3 w-3" />
+              <Delete size={15} />
             </button>
           {/if}
+          <Dialog.Close
+            aria-label="Закрыть палитру"
+            class="zavod-palette-icon-btn"
+          >
+            <X size={15} />
+          </Dialog.Close>
+        </div>
+      </header>
+
+      {#if showOfflineNotice}
+        <div data-testid="command-palette-filters" class="palNoticesL">
           {#if result.wsDisconnected}
-            <span
-              data-testid="command-palette-offline-indicator"
-              class="inline-flex items-center gap-1 text-status-warning"
-            >
-              <WifiOff class="h-3 w-3" />
-              Нет связи с сервером
-            </span>
+            <div data-testid="command-palette-offline-indicator" class="noticeL">
+              <WifiOff size={14} />
+              <span>Нет связи с сервером</span>
+            </div>
           {:else if result.offlineNodes.length > 0}
-            <span
-              data-testid="command-palette-offline-indicator"
-              class="inline-flex items-center gap-1 text-status-warning"
-            >
-              <WifiOff class="h-3 w-3" />
-              Недоступно узлов: {result.offlineNodes.length}
-            </span>
+            <div data-testid="command-palette-offline-indicator" class="noticeL">
+              <WifiOff size={14} />
+              <span>Недоступно узлов: {result.offlineNodes.length}</span>
+            </div>
           {/if}
         </div>
       {/if}
@@ -329,31 +333,43 @@
         onscroll={() => {
           if (listEl) onScrollTopChange?.(listEl.scrollTop);
         }}
-        class="min-h-0 flex-1 overflow-y-auto overscroll-contain p-2"
+        class="resultsL"
       >
         {#if result.items.length === 0}
-          <div
-            data-testid="command-palette-empty"
-            class="px-4 py-10 text-center text-[13px] text-text-muted"
-          >
+          <div data-testid="command-palette-empty" class="emptyL">
             Ничего не найдено
           </div>
         {:else}
-          <!-- Session results -->
           {#if groupedItems.sessions.length > 0}
-            <div role="group" aria-label="Разговоры" class="space-y-0.5">
+            <div role="group" aria-labelledby={sessionsGroupHeadingId}>
+              <div
+                id={sessionsGroupHeadingId}
+                role="presentation"
+                class="secHeadL"
+              >
+                {result.isEmptyQuery ? "Недавние" : "Сессии"}
+              </div>
               {#each groupedItems.sessions as entry (entry.item.id)}
                 {@const item = entry.item}
                 {@const idx = entry.index}
                 {@const active = idx === clampedIndex}
+                {@const signal = sessionSignalColor(item)}
+                {@const hasRightMeta =
+                  item.activityBars.kind === "active" ||
+                  item.activityBars.kind === "error" ||
+                  item.archived ||
+                  item.offline}
                 <div
                   role="presentation"
                   data-palette-index={idx}
                   data-palette-kind="session"
                   data-testid="command-palette-item"
-                  class="rounded-xl transition-colors {active
-                    ? 'bg-white/[0.06] ring-1 ring-inset ring-white/[0.09]'
-                    : 'hover:bg-white/[0.035]'}"
+                  data-old={item.offline || item.archived ? "true" : "false"}
+                  data-st={signal ? item.tone : "idle"}
+                  style:--signal={signal ?? undefined}
+                  class="rowL sessionZ {active ? 'activeL' : ''} {item.archived
+                    ? 'isArchL'
+                    : ''} {item.phraseJump ? 'hasJumpL' : ''}"
                 >
                   <button
                     type="button"
@@ -363,88 +379,84 @@
                     tabindex="-1"
                     onclick={() => onSelectItem(item)}
                     onmouseenter={() => onSelectedIndexChange(idx)}
-                    class="flex w-full items-start gap-3 px-3 py-2.5 text-left cursor-pointer {isPhone
-                      ? 'min-h-[44px]'
-                      : '[@media(pointer:coarse)]:min-h-[44px]'}"
+                    class="pickL"
                   >
-                    <span
-                      class="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-lg {sessionTileClass(
-                        item,
-                      )}"
-                    >
-                      <ExecutorIcon harness={item.harness} size={15} />
-                    </span>
+                    <div class="palMainL">
+                      <span class="palIconBoxL {sessionIconToneClass(item)}">
+                        <ExecutorIcon harness={item.harness} size={15} />
+                      </span>
 
-                    <div class="min-w-0 flex-1">
-                      <div class="flex items-center gap-2">
-                        <span class="min-w-0 truncate text-[14px] font-medium leading-[20px] text-text-primary">
-                          {@render highlighted(item.title)}
-                        </span>
-                        {#if item.archived}
-                          <span class="inline-flex shrink-0 items-center gap-1 rounded bg-white/[0.06] px-1.5 py-0.5 text-[10px] text-text-muted">
-                            <Icon name="archive" size={10} />
-                            Архив
+                      <div class="palBodyL">
+                        <div class="palTopL">
+                          <span class="palTitleL">
+                            {@render highlighted(item.title)}
                           </span>
-                        {/if}
-                        {#if item.offline}
-                          <span class="shrink-0 rounded bg-status-warning-soft px-1.5 py-0.5 text-[10px] text-status-warning">
-                            Офлайн
-                          </span>
-                        {/if}
-                      </div>
-
-                      <div class="mt-0.5 flex flex-wrap items-center gap-1.5 text-[12px] leading-[17px] text-text-muted">
-                        <Icon
-                          name={item.isLocalNode ? "laptop" : "server"}
-                          size={12}
-                          class="text-text-faint"
-                        />
-                        <span class="truncate">{@render highlighted(item.nodeLabel)}</span>
-                        {#if item.projectLabel}
-                          <span aria-hidden="true" class="text-text-faint">·</span>
-                          <span class="truncate">{@render highlighted(item.projectLabel)}</span>
-                        {/if}
-                        {#if item.disambiguator}
-                          <span aria-hidden="true" class="text-text-faint">·</span>
-                          <span class="truncate font-mono text-[11px] text-text-faint">
-                            {item.disambiguator}
-                          </span>
-                        {/if}
-                      </div>
-
-                      {#if shouldShowInlineMatchReason(item) && item.matchReason}
-                        <div class="mt-1 truncate text-[12px] leading-[17px] text-text-secondary">
-                          {@render highlighted(item.matchReason)}
+                          {#if hasRightMeta}
+                            <span class="palRightL">
+                              {#if item.activityBars.kind === "active"}
+                                <span
+                                  data-testid="palette-activity-bars"
+                                  aria-label={item.activityBars.label}
+                                  class="barsZ"
+                                >
+                                  {#each Array.from({ length: item.activityBars.count }, (_, barIdx) => barIdx) as barIdx (barIdx)}
+                                    <i></i>
+                                  {/each}
+                                </span>
+                              {:else if item.activityBars.kind === "error"}
+                                <span
+                                  data-testid="palette-activity-bars"
+                                  aria-label={item.activityBars.label}
+                                  class="barsZ"
+                                >
+                                  <i class="barFaultZ"></i>
+                                </span>
+                              {/if}
+                              {#if item.archived}
+                                <span class="palTagL">
+                                  <Icon name="archive" size={11} />
+                                  Архив
+                                </span>
+                              {/if}
+                              {#if item.offline}
+                                <span class="palTagL palTagWarnL">Офлайн</span>
+                              {/if}
+                            </span>
+                          {/if}
                         </div>
-                      {/if}
+
+                        <div class="palMetaL">
+                          <span class="nodeZ" aria-hidden="true">
+                            <Icon
+                              name={item.isLocalNode ? "laptop" : "server"}
+                              size={13}
+                            />
+                          </span>
+                          <span class="palIdL">
+                            {@render highlighted(item.nodeLabel)}{#if item.projectLabel} · {@render highlighted(item.projectLabel)}{/if}{#if item.disambiguator} · <span class="palDisambigL">{item.disambiguator}</span>{/if}
+                          </span>
+                        </div>
+                      </div>
                     </div>
 
-                    {#if item.activityBars.kind === "active"}
-                      <span
-                        data-testid="palette-activity-bars"
-                        aria-label={item.activityBars.label}
-                        class="mt-1.5 inline-flex shrink-0 items-center gap-[2.5px]"
-                      >
-                        {#each Array.from({ length: item.activityBars.count }, (_, barIdx) => barIdx) as barIdx (barIdx)}
-                          <span class="h-[11px] w-[2.5px] rounded-full bg-[#4fd69c]"></span>
-                        {/each}
-                      </span>
-                    {:else if item.activityBars.kind === "error"}
-                      <span
-                        data-testid="palette-activity-bars"
-                        aria-label={item.activityBars.label}
-                        class="mt-1.5 inline-flex shrink-0 items-center"
-                      >
-                        <span class="h-[11px] w-[2.5px] rounded-full bg-status-danger"></span>
-                      </span>
+                    {#if shouldShowInlineMatchReason(item) && item.matchReason}
+                      <div class="palHitL">
+                        <span class="palQuoteL">
+                          {@render highlighted(item.matchReason)}
+                        </span>
+                      </div>
                     {/if}
                   </button>
 
                   {#if item.phraseJump}
-                    <div class="flex items-center justify-between gap-3 pl-[52px] pr-3 pb-2.5">
-                      <div class="min-w-0 flex-1 border-l border-white/15 pl-3 text-[12px] leading-[17px] text-text-secondary line-clamp-2">
-                        <span class="text-text-muted">{phraseAreaPrefix(item.phraseJump.area)} · </span>
-                        {@render highlighted(item.phraseJump.snippet)}
+                    <div class="palHitRowL">
+                      <div class="palHitL">
+                        <span class="palKindL">
+                          {phraseAreaPrefix(item.phraseJump.area)}
+                        </span>
+                        <span class="palQuoteL">
+                          {@render highlighted(item.phraseJump.snippet)}
+                        </span>
                       </div>
                       <button
                         type="button"
@@ -453,9 +465,7 @@
                           event.stopPropagation();
                           onJumpToPhrase(item);
                         }}
-                        class="shrink-0 rounded-lg border border-[#2c4f3d] bg-[#14231c] px-3 py-1.5 text-xs font-medium text-[#9de0bf] transition-colors hover:border-[#3d6f56] hover:bg-[#192e24] cursor-pointer {isPhone
-                          ? 'min-h-[44px]'
-                          : '[@media(pointer:coarse)]:min-h-[44px]'}"
+                        class="jumpL"
                       >
                         К фразе
                       </button>
@@ -466,19 +476,14 @@
             </div>
           {/if}
 
-          <!-- File results -->
           {#if groupedItems.files.length > 0}
-            <div
-              role="group"
-              aria-labelledby={filesGroupHeadingId}
-              class="{groupedItems.sessions.length > 0
-                ? 'mt-2 border-t border-white/[0.07] pt-2'
-                : ''} space-y-0.5"
-            >
+            <div role="group" aria-labelledby={filesGroupHeadingId}>
               <div
                 id={filesGroupHeadingId}
                 role="presentation"
-                class="px-3 pb-1 text-[11px] font-normal text-text-muted"
+                class="secHeadL {groupedItems.sessions.length > 0
+                  ? 'settingsHeadL'
+                  : ''}"
               >
                 Файлы
               </div>
@@ -491,6 +496,7 @@
                   data-palette-index={idx}
                   data-palette-kind="file"
                   data-testid="command-palette-item"
+                  class="rowL optionL {active ? 'activeL' : ''}"
                 >
                   <button
                     type="button"
@@ -500,43 +506,35 @@
                     tabindex="-1"
                     onclick={() => onSelectItem(item)}
                     onmouseenter={() => onSelectedIndexChange(idx)}
-                    class="flex w-full items-center gap-3 rounded-xl px-3 py-2 text-left transition-colors cursor-pointer {active
-                      ? 'bg-white/[0.06] text-text-primary'
-                      : 'text-text-secondary hover:bg-white/[0.035] hover:text-text-primary'} {isPhone
-                      ? 'min-h-[44px]'
-                      : '[@media(pointer:coarse)]:min-h-[44px]'}"
+                    class="pickL"
                   >
-                    <Icon name="file-code" size={15} class="text-text-muted" />
-                    <div class="min-w-0 flex-1">
-                      <div class="truncate font-mono text-[13px] text-text-primary">
+                    <span class="palOptIconL" aria-hidden="true">
+                      <Icon name="file-code" size={15} />
+                    </span>
+                    <span class="palOptTextL">
+                      <span class="palFilePathL">
                         {@render highlighted(item.relativePath)}
-                      </div>
-                      <div class="truncate text-[11px] text-text-muted">
-                        {item.projectName}
-                        {#if item.oldPath && item.oldPath !== item.relativePath}
-                          <span class="font-mono"> ← {item.oldPath}</span>
-                        {/if}
-                      </div>
-                    </div>
+                      </span>
+                      <span class="palOptSepL"> · </span>
+                      <span class="palOptPreL">
+                        {item.projectName}{#if item.oldPath && item.oldPath !== item.relativePath} ← <span class="palFileOldL">{item.oldPath}</span>{/if}
+                      </span>
+                    </span>
                   </button>
                 </div>
               {/each}
             </div>
           {/if}
 
-          <!-- Settings section matching palette.png -->
           {#if groupedItems.settings.length > 0}
-            <div
-              role="group"
-              aria-labelledby={settingsGroupHeadingId}
-              class="{groupedItems.sessions.length > 0 || groupedItems.files.length > 0
-                ? 'mt-2 border-t border-white/[0.07] pt-2'
-                : ''} space-y-0.5"
-            >
+            <div role="group" aria-labelledby={settingsGroupHeadingId}>
               <div
                 id={settingsGroupHeadingId}
                 role="presentation"
-                class="px-3 pb-1 text-[11px] font-normal text-text-muted"
+                class="secHeadL {groupedItems.sessions.length > 0 ||
+                groupedItems.files.length > 0
+                  ? 'settingsHeadL'
+                  : ''}"
               >
                 Настройки
               </div>
@@ -549,6 +547,7 @@
                   data-palette-index={idx}
                   data-palette-kind="setting"
                   data-testid="command-palette-item"
+                  class="rowL optionL {active ? 'activeL' : ''}"
                 >
                   <button
                     type="button"
@@ -558,15 +557,15 @@
                     tabindex="-1"
                     onclick={() => onSelectItem(item)}
                     onmouseenter={() => onSelectedIndexChange(idx)}
-                    class="flex w-full items-center gap-3 rounded-xl px-3 py-2 text-left transition-colors cursor-pointer {active
-                      ? 'bg-white/[0.06] text-text-primary'
-                      : 'text-text-secondary hover:bg-white/[0.035] hover:text-text-primary'} {isPhone
-                      ? 'min-h-[44px]'
-                      : '[@media(pointer:coarse)]:min-h-[44px]'}"
+                    class="pickL"
                   >
-                    <Icon name={item.icon} size={15} class="text-text-muted" />
-                    <span class="min-w-0 flex-1 truncate text-[13px] leading-[20px] text-text-primary">
-                      {@render highlighted(item.label)}
+                    <span class="palOptIconL" aria-hidden="true">
+                      <Icon name={item.icon} size={15} />
+                    </span>
+                    <span class="palOptTextL">
+                      <span class="palOptValL">
+                        {@render highlighted(item.label)}
+                      </span>
                     </span>
                   </button>
                 </div>
@@ -578,3 +577,733 @@
     </Dialog.Content>
   </Dialog.Portal>
 </Dialog.Root>
+
+<style>
+  :global(.zavod-palette-backdrop) {
+    position: fixed;
+    inset: 0;
+    background: rgba(6, 7, 6, 0.56);
+    backdrop-filter: blur(2px);
+    -webkit-backdrop-filter: blur(2px);
+  }
+
+  :global(.zavod-palette-dialog) {
+    --pal-bg: #131513;
+    --pal-surface: #1a1d1a;
+    --pal-hover: rgba(255, 255, 255, 0.045);
+    --pal-active: rgba(255, 255, 255, 0.085);
+    --pal-ring: rgba(255, 255, 255, 0.09);
+    --pal-hair: rgba(255, 255, 255, 0.07);
+    --pal-text: #eceee9;
+    --pal-text-2: #bcc1ba;
+    --pal-text-3: #868c85;
+    --pal-text-4: #626861;
+    --pal-warn: #d9be94;
+    --good: var(--lamp-run, #4fd69c);
+    --bench: #131513;
+    position: fixed;
+    top: min(11vh, 92px);
+    left: 50%;
+    transform: translateX(-50%);
+    width: min(600px, calc(100vw - 32px));
+    max-width: none;
+    max-height: min(74dvh, 640px);
+    padding: 0;
+    display: flex;
+    flex-direction: column;
+    background: var(--pal-bg);
+    color: var(--pal-text);
+    border: 0;
+    border-radius: 14px;
+    box-shadow:
+      0 24px 64px rgba(0, 0, 0, 0.62),
+      0 4px 16px rgba(0, 0, 0, 0.35),
+      0 0 0 1px var(--pal-ring);
+    font: 400 14px/1.35 system-ui, -apple-system, sans-serif;
+    -webkit-font-smoothing: antialiased;
+    overflow: hidden;
+    color-scheme: dark;
+  }
+
+  :global(.zavod-palette-dialog *) {
+    box-sizing: border-box;
+  }
+
+  :global(.zavod-palette-dialog button),
+  :global(.zavod-palette-dialog input) {
+    font: inherit;
+    color: inherit;
+    border: 0;
+    background: transparent;
+  }
+
+  :global(.zavod-palette-dialog button) {
+    cursor: pointer;
+    border-radius: 8px;
+    transition:
+      background-color 110ms ease,
+      color 110ms ease,
+      border-color 110ms ease,
+      transform 100ms ease;
+  }
+
+  :global(.zavod-palette-dialog button:active) {
+    transform: scale(0.985);
+  }
+
+  :global(.zavod-palette-dialog :focus-visible) {
+    outline: 2px solid var(--good, #4fd69c);
+    outline-offset: -2px;
+  }
+
+  .palHeadL {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 6px 8px 6px 14px;
+    min-height: 50px;
+    border-bottom: 1px solid var(--pal-hair);
+    flex: none;
+    transition: border-color 140ms ease;
+  }
+
+  .palHeadL:focus-within {
+    border-bottom-color: color-mix(in srgb, var(--good, #4fd69c) 42%, transparent);
+  }
+
+  .palSearchIcoL {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 18px;
+    height: 18px;
+    color: var(--pal-text-4);
+    flex: none;
+    transition: color 140ms ease;
+  }
+
+  .palHeadL:focus-within .palSearchIcoL {
+    color: var(--pal-text-2);
+  }
+
+  .palSearchIcoL :global(svg) {
+    width: 16px;
+    height: 16px;
+    display: block;
+  }
+
+  .palInputL {
+    flex: 1;
+    min-width: 0;
+    height: 36px;
+    padding: 0;
+    background: transparent;
+    border: 0;
+    font: 400 14.5px/20px system-ui, -apple-system, sans-serif;
+    color: var(--pal-text);
+    caret-color: var(--good, #4fd69c);
+  }
+
+  .palInputL::placeholder {
+    color: var(--pal-text-4);
+  }
+
+  .palInputL:focus,
+  .palInputL:focus-visible {
+    outline: none;
+  }
+
+  .palInputL::-webkit-search-cancel-button {
+    display: none;
+  }
+
+  .palHeadActionsL {
+    display: flex;
+    align-items: center;
+    gap: 2px;
+    flex: none;
+  }
+
+  :global(.zavod-palette-icon-btn) {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 32px;
+    height: 32px;
+    padding: 0;
+    border-radius: 7px;
+    color: var(--pal-text-3);
+    flex: none;
+  }
+
+  :global(.zavod-palette-icon-btn:hover) {
+    background: var(--pal-hover);
+    color: var(--pal-text);
+  }
+
+  :global(.zavod-palette-icon-btn svg) {
+    width: 15px;
+    height: 15px;
+    display: block;
+  }
+
+  .scopeL {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    max-width: 176px;
+    height: 26px;
+    padding: 0 7px 0 8px;
+    border-radius: 6px;
+    background: rgba(255, 255, 255, 0.06);
+    box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.08);
+    color: var(--pal-text-2);
+    font-size: 12px;
+    line-height: 1;
+    flex: none;
+  }
+
+  .scopeL:hover {
+    background: rgba(255, 255, 255, 0.1);
+    color: var(--pal-text);
+  }
+
+  .scopeIcoL,
+  .scopeX {
+    display: inline-flex;
+    align-items: center;
+    flex: none;
+    color: var(--pal-text-3);
+  }
+
+  .scopeNameL {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .palNoticesL {
+    flex: none;
+    padding: 6px 6px 0;
+  }
+
+  .noticeL {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin: 0 4px 2px;
+    padding: 8px 10px;
+    border-radius: 8px;
+    font: 400 12.5px/17px system-ui, -apple-system, sans-serif;
+    color: var(--pal-warn);
+    background: rgba(217, 190, 148, 0.07);
+    box-shadow: inset 0 0 0 1px rgba(217, 190, 148, 0.16);
+  }
+
+  .noticeL :global(svg) {
+    width: 14px;
+    height: 14px;
+    flex: none;
+  }
+
+  .resultsL {
+    overflow: auto;
+    overscroll-behavior: contain;
+    padding: 6px 6px 8px;
+    min-height: 0;
+    flex: 1;
+    scrollbar-width: thin;
+    scrollbar-color: rgba(255, 255, 255, 0.14) transparent;
+  }
+
+  .secHeadL {
+    font: 500 11.5px/16px system-ui, -apple-system, sans-serif;
+    letter-spacing: 0.01em;
+    color: var(--pal-text-4);
+    margin: 0;
+    padding: 6px 10px 4px;
+    user-select: none;
+  }
+
+  .secHeadL.settingsHeadL {
+    border-top: 1px solid var(--pal-hair);
+    margin-top: 8px;
+    padding-top: 10px;
+  }
+
+  .rowL {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    margin: 2px 0;
+    padding: 0;
+    border: 0;
+    outline: none;
+    border-radius: 8px;
+    background: transparent;
+    box-shadow: none;
+    color: var(--pal-text);
+    min-height: 0;
+    transition: none;
+  }
+
+  .rowL:hover {
+    background: var(--pal-hover);
+  }
+
+  .rowL.activeL {
+    background: var(--pal-active);
+    box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.1);
+  }
+
+  .pickL {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    width: 100%;
+    min-width: 0;
+    text-align: left;
+    padding: 8px 10px;
+    border-radius: 8px;
+    background: transparent;
+  }
+
+  .pickL:hover {
+    background: transparent;
+  }
+
+  .pickL:active {
+    transform: none;
+  }
+
+  .rowL.hasJumpL .pickL {
+    padding-bottom: 6px;
+  }
+
+  .palMainL {
+    display: flex;
+    align-items: flex-start;
+    gap: 10px;
+    min-width: 0;
+    width: 100%;
+  }
+
+  .palIconBoxL {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 28px;
+    height: 28px;
+    border-radius: 7px;
+    margin-top: 2px;
+    flex: none;
+    background: rgba(255, 255, 255, 0.045);
+    box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.06);
+  }
+
+  .palIconMutedL {
+    color: var(--pal-text-3);
+  }
+
+  .rowL.sessionZ[data-old="false"]:not([data-st="idle"]) .palIconBoxL {
+    background: color-mix(in srgb, var(--signal, #868c85) 14%, transparent);
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--signal, #868c85) 22%, transparent);
+    color: var(--signal, #868c85);
+  }
+
+  .rowL.isArchL:not(.activeL):not(:hover) .palTitleL {
+    color: #c2c6bf;
+  }
+
+  .rowL.isArchL:not(.activeL):not(:hover) .palIconBoxL {
+    opacity: 0.75;
+  }
+
+  .palBodyL {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+
+  .palTopL {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 8px;
+    min-width: 0;
+  }
+
+  .palTitleL {
+    flex: 1;
+    min-width: 0;
+    font: 500 14px/19px system-ui, -apple-system, sans-serif;
+    letter-spacing: -0.005em;
+    color: var(--pal-text);
+    overflow-wrap: anywhere;
+  }
+
+  .palRightL {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    flex: none;
+    align-self: center;
+  }
+
+  .barsZ {
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    height: 14px;
+    flex: none;
+  }
+
+  .barsZ i {
+    display: block;
+    width: 2px;
+    height: 10px;
+    border-radius: 1px;
+    background: var(--good, #4fd69c);
+  }
+
+  .barsZ i.barFaultZ {
+    background: var(--lamp-fault, #ef6b60);
+  }
+
+  .palTagL {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    padding: 2px 6px;
+    border-radius: 5px;
+    font: 450 11px/14px system-ui, -apple-system, sans-serif;
+    font-variant-numeric: tabular-nums;
+    color: var(--pal-text-3);
+    background: rgba(255, 255, 255, 0.05);
+    white-space: nowrap;
+  }
+
+  .palTagL.palTagWarnL {
+    color: var(--pal-warn);
+    background: rgba(217, 190, 148, 0.11);
+  }
+
+  .palMetaL {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    min-width: 0;
+    font: 400 12px/16px system-ui, -apple-system, sans-serif;
+    font-variant-numeric: tabular-nums;
+    color: var(--pal-text-3);
+  }
+
+  .nodeZ {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 13px;
+    height: 13px;
+    color: var(--pal-text-4);
+    flex: none;
+  }
+
+  .palIdL {
+    flex: 1;
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+
+  .palDisambigL {
+    font-family: var(--font-mono);
+    font-size: 11px;
+    color: var(--pal-text-4);
+  }
+
+  .palHitL {
+    display: flex;
+    align-items: baseline;
+    gap: 6px;
+    min-width: 0;
+    padding: 2px 0 2px 9px;
+    border-left: 2px solid rgba(255, 255, 255, 0.14);
+    font: 400 12.5px/17px system-ui, -apple-system, sans-serif;
+    color: var(--pal-text-2);
+  }
+
+  .pickL > .palHitL {
+    margin-left: 38px;
+  }
+
+  .palKindL {
+    flex: none;
+    color: var(--pal-text-3);
+    font: 400 12px/17px system-ui;
+  }
+
+  .palQuoteL {
+    flex: 1;
+    min-width: 0;
+    overflow-wrap: anywhere;
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+  }
+
+  .palHitRowL {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 2px 10px 8px 48px;
+    min-width: 0;
+  }
+
+  .palHitRowL .palHitL {
+    flex: 1;
+    min-width: 0;
+  }
+
+  .jumpL {
+    flex: none;
+    padding: 5px 10px;
+    min-height: 28px;
+    border-radius: 6px;
+    font: 500 12px/16px system-ui, -apple-system, sans-serif;
+    color: #88e4ba;
+    background: rgba(79, 214, 156, 0.09);
+    box-shadow: inset 0 0 0 1px rgba(79, 214, 156, 0.22);
+    white-space: nowrap;
+  }
+
+  .jumpL:hover {
+    background: rgba(79, 214, 156, 0.17);
+    box-shadow: inset 0 0 0 1px rgba(79, 214, 156, 0.4);
+    color: #b0f4d4;
+  }
+
+  .rowL.optionL {
+    margin: 1px 0;
+  }
+
+  .rowL.optionL .pickL {
+    flex-direction: row;
+    align-items: center;
+    gap: 10px;
+    padding: 6px 10px;
+    min-height: 36px;
+  }
+
+  .palOptIconL {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 28px;
+    height: 24px;
+    color: var(--pal-text-4);
+    flex: none;
+  }
+
+  .rowL.optionL:hover .palOptIconL,
+  .rowL.optionL.activeL .palOptIconL {
+    color: var(--pal-text-2);
+  }
+
+  .palOptTextL {
+    flex: 1;
+    min-width: 0;
+    font: 400 13.5px/18px system-ui, -apple-system, sans-serif;
+    overflow-wrap: anywhere;
+  }
+
+  .palOptPreL {
+    color: var(--pal-text-3);
+  }
+
+  .palOptSepL {
+    color: var(--pal-text-4);
+  }
+
+  .palOptValL {
+    color: #dde0da;
+  }
+
+  .palFilePathL {
+    font-family: var(--font-mono);
+    font-size: 13px;
+    color: #dde0da;
+  }
+
+  .palFileOldL {
+    font-family: var(--font-mono);
+    font-size: 12px;
+  }
+
+  .palMarkL {
+    background: rgba(79, 214, 156, 0.24);
+    color: #ecfff5;
+    border-radius: 3px;
+    padding: 0 2px;
+  }
+
+  .emptyL {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 8px;
+    padding: 14px 12px;
+    color: var(--pal-text-3);
+    font: 400 13px/18px system-ui, -apple-system, sans-serif;
+  }
+
+  :global(.zavod-palette-dialog.is-phone) {
+    top: 8px;
+    width: calc(100vw - 16px);
+    max-height: calc(100dvh - 16px);
+    border-radius: 14px;
+  }
+
+  :global(.zavod-palette-dialog.is-phone) .palHeadL {
+    flex-wrap: wrap;
+    padding: 6px 6px 6px 12px;
+    gap: 6px;
+    min-height: 54px;
+  }
+
+  :global(.zavod-palette-dialog.is-phone) .palInputL {
+    font-size: 16px;
+    height: 42px;
+  }
+
+  :global(.zavod-palette-dialog.is-phone .zavod-palette-icon-btn) {
+    width: 44px;
+    height: 44px;
+  }
+
+  :global(.zavod-palette-dialog.is-phone) .scopeL {
+    order: 4;
+    max-width: 100%;
+    min-height: 44px;
+    padding: 0 10px;
+    margin: 0 0 4px;
+  }
+
+  :global(.zavod-palette-dialog.is-phone) .pickL {
+    padding: 10px;
+    min-height: 44px;
+  }
+
+  :global(.zavod-palette-dialog.is-phone) .rowL.optionL .pickL {
+    min-height: 44px;
+    padding: 8px 10px;
+  }
+
+  :global(.zavod-palette-dialog.is-phone) .palQuoteL {
+    -webkit-line-clamp: 3;
+    line-clamp: 3;
+  }
+
+  :global(.zavod-palette-dialog.is-phone) .palHitRowL {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 8px;
+    padding: 2px 10px 10px 48px;
+  }
+
+  :global(.zavod-palette-dialog.is-phone) .jumpL {
+    align-self: flex-start;
+    min-height: 44px;
+    padding: 8px 14px;
+    font-size: 13px;
+  }
+
+  @media (max-width: 650px) {
+    :global(.zavod-palette-dialog) {
+      top: 8px;
+      width: calc(100vw - 16px);
+      max-height: calc(100dvh - 16px);
+      border-radius: 14px;
+    }
+
+    .palHeadL {
+      flex-wrap: wrap;
+      padding: 6px 6px 6px 12px;
+      gap: 6px;
+      min-height: 54px;
+    }
+
+    .palInputL {
+      font-size: 16px;
+      height: 42px;
+    }
+
+    :global(.zavod-palette-icon-btn) {
+      width: 40px;
+      height: 44px;
+    }
+
+    .scopeL {
+      order: 4;
+      max-width: 100%;
+      min-height: 36px;
+      padding: 0 10px;
+      margin: 0 0 4px;
+    }
+
+    .pickL {
+      padding: 10px;
+    }
+
+    .rowL.optionL .pickL {
+      min-height: 44px;
+      padding: 8px 10px;
+    }
+
+    .palQuoteL {
+      -webkit-line-clamp: 3;
+      line-clamp: 3;
+    }
+
+    .palHitRowL {
+      flex-direction: column;
+      align-items: stretch;
+      gap: 8px;
+      padding: 2px 10px 10px 48px;
+    }
+
+    .jumpL {
+      align-self: flex-start;
+      min-height: 40px;
+      padding: 8px 14px;
+      font-size: 13px;
+    }
+  }
+
+  @media (pointer: coarse) {
+    :global(.zavod-palette-icon-btn) {
+      width: 44px;
+      height: 44px;
+    }
+
+    .scopeL,
+    .pickL,
+    .jumpL {
+      min-height: 44px;
+    }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    :global(.zavod-palette-dialog button),
+    .rowL,
+    .palHeadL,
+    .palSearchIcoL {
+      transition: none;
+    }
+
+    :global(.zavod-palette-dialog button:active) {
+      transform: none;
+    }
+  }
+</style>
