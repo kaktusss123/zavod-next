@@ -420,45 +420,95 @@ describe("Neon F2 & Sol F7 — uncertain trajectories and stale nodeEpoch lifecy
     }
   });
 
-  it("stops polling on stale-epoch 404 even when a prior accepted receipt was already observed", async () => {
-    vi.useFakeTimers();
-    let currentNode: NodeInfo = { ...node, nodeEpoch: "epoch-1" };
-    const intake = new CommandIntake(() => currentNode);
-    const { submit, lookup } = attachTransport(intake);
-    submit.mockResolvedValueOnce(receipt("accepted"));
+  it.each([404, 409] as const)(
+    "stops polling on stale-epoch %i even when a prior accepted receipt was already observed",
+    async (statusCode) => {
+      vi.useFakeTimers();
+      let currentNode: NodeInfo = { ...node, nodeEpoch: "epoch-1" };
+      const intake = new CommandIntake(() => currentNode);
+      const { submit, lookup } = attachTransport(intake);
+      submit.mockResolvedValueOnce(receipt("accepted"));
 
-    await intake.submit(node.nodeId, {
-      operation: "submit_input",
-      sessionId: "session-1",
-      body: { mode: "send", text: "hello" },
-    }, address.commandId);
+      await intake.submit(node.nodeId, {
+        operation: "submit_input",
+        sessionId: "session-1",
+        body: { mode: "send", text: "hello" },
+      }, address.commandId);
 
-    currentNode = { ...node, nodeEpoch: "epoch-2" };
-    lookup.mockRejectedValue(new StatusError(404, "not found in restored backup"));
+      const beforeSessionId = intake.notices[0]?.sessionId;
+      const beforeTargetLabel = intake.notices[0]?.targetLabel;
+      expect(beforeSessionId).toBe("session-1");
+      expect(beforeTargetLabel).toBeTruthy();
 
-    intake.start();
-    try {
-      await Promise.resolve();
-      await Promise.resolve();
-      expect(intake.notices[0]).toMatchObject({
-        status: "stale_epoch",
-        hadPriorReceipt: true,
-        canRepeat: false,
-        canCheck: false,
-        isFinalClose: true,
-      });
-      const callsBefore = lookup.mock.calls.length;
-      await vi.advanceTimersByTimeAsync(10_000);
-      expect(lookup).toHaveBeenCalledTimes(callsBefore);
-    } finally {
-      intake.destroy();
-    }
-  });
+      currentNode = { ...node, nodeEpoch: "epoch-2" };
+      lookup.mockRejectedValue(new StatusError(statusCode, "not found in current generation"));
 
-  it("treats old-hub 409 on GET as stale_epoch and stops polling", async () => {
+      intake.start();
+      try {
+        await Promise.resolve();
+        await Promise.resolve();
+        expect(intake.notices[0]).toMatchObject({
+          status: "stale_epoch",
+          operation: "submit_input",
+          sessionId: beforeSessionId,
+          targetLabel: beforeTargetLabel,
+          hadPriorReceipt: true,
+          canRepeat: false,
+          canCheck: false,
+          isFinalClose: true,
+        });
+
+        await intake.repeat(address);
+        expect(submit).toHaveBeenCalledTimes(1);
+
+        const callsBefore = lookup.mock.calls.length;
+        await vi.advanceTimersByTimeAsync(10_000);
+        intake.refresh();
+        await Promise.resolve();
+        expect(lookup).toHaveBeenCalledTimes(callsBefore);
+
+        // Known lost-invite receipt also keeps its receipt and narrow revoke right if reconcile sees 409.
+        if (statusCode === 409) {
+          submit.mockRejectedValueOnce(new Error("disconnected"));
+          lookup.mockResolvedValueOnce({
+            ...secondAddress,
+            nodeEpoch: "epoch-2",
+            operation: "create_peer_invite",
+            state: "applied",
+            replayed: true,
+            resultId: "invite-stale-1",
+          });
+          await expect(intake.submit(node.nodeId, {
+            operation: "create_peer_invite",
+            body: { name: "Work" },
+          }, secondAddress.commandId)).rejects.toThrow("disconnected");
+          await Promise.resolve();
+          await Promise.resolve();
+          const inviteAddr: IntakeAddress = { ...secondAddress, nodeEpoch: "epoch-2" };
+          expect(intake.notices.find((n) => n.address.commandId === secondAddress.commandId)?.lostInviteId).toBe("invite-stale-1");
+
+          lookup.mockRejectedValueOnce(new StatusError(409, "different node generation"));
+          await intake.reconcile(inviteAddr);
+          expect(intake.notices.find((n) => n.address.commandId === secondAddress.commandId)).toMatchObject({
+            status: "stale_epoch",
+            operation: "create_peer_invite",
+            hadPriorReceipt: true,
+            lostInviteId: "invite-stale-1",
+            canRepeat: false,
+            canCheck: false,
+            isFinalClose: true,
+          });
+        }
+      } finally {
+        intake.destroy();
+      }
+    },
+  );
+
+  it("treats stale-epoch 409 on GET without a prior receipt as stale_epoch and stops polling", async () => {
     vi.useFakeTimers();
     const intake = new CommandIntake(() => node);
-    const { lookup } = attachTransport(intake);
+    const { submit, lookup } = attachTransport(intake);
     window.localStorage.setItem(`zavod.command.v1.${JSON.stringify(Object.values(address))}`, "");
     lookup.mockRejectedValue(new StatusError(409, "different node generation"));
 
@@ -466,12 +516,21 @@ describe("Neon F2 & Sol F7 — uncertain trajectories and stale nodeEpoch lifecy
     try {
       await Promise.resolve();
       await Promise.resolve();
-      expect(intake.notices[0]?.status).toBe("stale_epoch");
-      expect(intake.notices[0]?.canCheck).toBe(false);
-      expect(intake.notices[0]?.canRepeat).toBe(false);
+      expect(intake.notices[0]).toMatchObject({
+        status: "stale_epoch",
+        hadPriorReceipt: false,
+        canCheck: false,
+        canRepeat: false,
+        isFinalClose: true,
+      });
+
+      await intake.repeat(address);
+      expect(submit).not.toHaveBeenCalled();
 
       const callsBefore = lookup.mock.calls.length;
       await vi.advanceTimersByTimeAsync(10_000);
+      intake.refresh();
+      await Promise.resolve();
       expect(lookup).toHaveBeenCalledTimes(callsBefore);
 
       intake.dismiss(address);

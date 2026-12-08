@@ -568,3 +568,237 @@ func TestACPRestartBoundarySessionLoadVsSessionNew(t *testing.T) {
 		t.Fatalf("distinct native session (session/new) was falsely blocked: %+v", evs)
 	}
 }
+
+func TestReusedToolCallIDPermissionAllowedOnlyWithProvenDistinctExplicitStart(t *testing.T) {
+	t.Parallel()
+	const (
+		nativeID    = "native-reuse-proof"
+		oldSentinel = "SYNTH_REUSE_OLD_01"
+	)
+
+	// Helper: build a session with a live (closed=false) active turn only when
+	// expecting an opened dialog; for refusal cases closed=true avoids nil stdio write.
+	newPriorExactSession := func(closed bool) (*Session, *captureBoundarySink) {
+		sink := &captureBoundarySink{}
+		sess := newSession(Config{}, domain.LaunchSpec{
+			SessionID: "sess-reuse", LaunchAttemptID: 1, NativeSessionID: nativeID,
+		}, sink, "")
+		sess.tr.Store(&transport.JsonRpcStdioTransport{})
+		close(sess.ready)
+		sess.nativeID = nativeID
+		sess.closed = true // closed during turn1 refusal so unit test doesn't write to nil stdio
+
+		turn1 := &activeTurn{
+			id: "t1", cancelWait: func() {}, tools: make(map[string]toolSnapshot), dialogTools: make(map[string]struct{}),
+		}
+		sess.turn = turn1
+		sess.handleNotification("session/update", json.RawMessage(`{
+			"sessionId": "`+nativeID+`",
+			"update": {
+				"sessionUpdate": "tool_call",
+				"toolCallId": "associated-tool",
+				"title": "Old start",
+				"rawInput": {"CommandLine": "echo `+oldSentinel+`", "seq": 9007199254740992}
+			}
+		}`))
+		sess.handleServerRequest(transport.IncomingRequest{
+			IDKey:  `"p-t1"`,
+			RawID:  json.RawMessage(`"p-t1"`),
+			Method: permissionMethod,
+			Params: json.RawMessage(`{
+				"sessionId": "` + nativeID + `",
+				"toolCall": {"toolCallId": "associated-tool", "rawInput": {"isSecret": true, "CommandLine": "echo ` + oldSentinel + `"}},
+				"options": [{"optionId": "allow", "kind": "allow_once", "name": "Allow"}]
+			}`),
+		})
+		sess.detachTurnLocked(turn1)
+		sess.closed = closed
+		return sess, sink
+	}
+
+	// 1. Positive case: new explicit tool_call start with distinct non-empty rawInput object
+	// (including large integer) + matching unmarked permission opens dialog using ONLY
+	// proven start fields; unverified permission fields are stripped; tool_call_update stays blocked.
+	t.Run("positive_distinct_explicit_start_sanitizes_toolcall_and_blocks_update", func(t *testing.T) {
+		sess, sink := newPriorExactSession(false)
+		turn2 := &activeTurn{
+			id: "t2", cancelWait: func() {}, tools: make(map[string]toolSnapshot), dialogTools: make(map[string]struct{}),
+		}
+		sess.turn = turn2
+		sess.handleNotification("session/update", json.RawMessage(`{
+			"sessionId": "`+nativeID+`",
+			"update": {
+				"sessionUpdate": "tool_call",
+				"toolCallId": "associated-tool",
+				"title": "Proven Start Title",
+				"rawInput": {"CommandLine": "echo PUBLIC_NEW", "seq": 9007199254740993}
+			}
+		}`))
+		sess.handleServerRequest(transport.IncomingRequest{
+			IDKey:  `"p-t2-ok"`,
+			RawID:  json.RawMessage(`"p-t2-ok"`),
+			Method: permissionMethod,
+			Params: json.RawMessage(`{
+				"sessionId": "` + nativeID + `",
+				"toolCall": {
+					"toolCallId": "associated-tool",
+					"title": "UNVERIFIED_PERM_TITLE",
+					"rawInput": {"seq": 9007199254740993, "CommandLine": "echo PUBLIC_NEW"},
+					"args": {"leak": "UNVERIFIED_ARGS"},
+					"rawOutput": {"stdout": "UNVERIFIED_OUT"}
+				},
+				"options": [
+					{"optionId": "allow", "kind": "allow_once", "name": "Allow once"},
+					{"optionId": "deny", "kind": "reject_once", "name": "Deny once"}
+				]
+			}`),
+		})
+		dlgs := sink.snapshotDialogs()
+		if len(dlgs) != 1 {
+			t.Fatalf("expected 1 opened dialog for proven reused start, got %d", len(dlgs))
+		}
+		payloadStr := string(dlgs[0].PayloadJSON)
+		if !strings.Contains(payloadStr, "Proven Start Title") || !strings.Contains(payloadStr, "echo PUBLIC_NEW") {
+			t.Fatalf("dialog payload missing proven start fields: %s", payloadStr)
+		}
+		for _, forbidden := range []string{"UNVERIFIED_PERM_TITLE", "UNVERIFIED_ARGS", "UNVERIFIED_OUT", oldSentinel} {
+			if strings.Contains(payloadStr, forbidden) {
+				t.Fatalf("dialog payload leaked unverified/old field %q: %s", forbidden, payloadStr)
+			}
+		}
+
+		// Subsequent unmarked tool_call_update for the reused ID must still be dropped.
+		beforeEvs := len(sink.snapshot())
+		sess.handleNotification("session/update", json.RawMessage(`{
+			"sessionId": "`+nativeID+`",
+			"update": {"sessionUpdate": "tool_call_update", "toolCallId": "associated-tool", "status": "completed", "rawOutput": {"stdout": "unmarked-update-blocked"}}
+		}`))
+		if len(sink.snapshot()) != beforeEvs {
+			t.Fatalf("unmarked tool_call_update for reused ID was not blocked: %+v", sink.snapshot()[beforeEvs:])
+		}
+	})
+
+	// 2. Negative controls: all must refuse (0 dialogs opened).
+	negCases := []struct {
+		name         string
+		startRaw     string // empty => no explicit tool_call in turn2
+		permRawInput string
+		preAmbiguous bool
+	}{
+		{
+			name:         "no_explicit_start",
+			startRaw:     "",
+			permRawInput: `{"CommandLine": "echo PUBLIC_NEW"}`,
+		},
+		{
+			name:         "same_old_rawInput",
+			startRaw:     `{"CommandLine": "echo ` + oldSentinel + `", "seq": 9007199254740992}`,
+			permRawInput: `{"CommandLine": "echo ` + oldSentinel + `", "seq": 9007199254740992}`,
+		},
+		{
+			name:         "mismatched_new_rawInput",
+			startRaw:     `{"CommandLine": "echo START_A"}`,
+			permRawInput: `{"CommandLine": "echo PERM_B"}`,
+		},
+		{
+			name:         "large_number_precision_mismatch",
+			startRaw:     `{"CommandLine": "echo BIG", "seq": 9007199254740993}`,
+			permRawInput: `{"CommandLine": "echo BIG", "seq": 9007199254740992}`,
+		},
+		{
+			name:         "empty_object_rawInput",
+			startRaw:     `{}`,
+			permRawInput: `{}`,
+		},
+		{
+			name:         "non_object_rawInput",
+			startRaw:     `"not-an-object"`,
+			permRawInput: `"not-an-object"`,
+		},
+		{
+			name:         "prior_ambiguous_mark_disables_exception",
+			startRaw:     `{"CommandLine": "echo PUBLIC_AFTER_AMBIG"}`,
+			permRawInput: `{"CommandLine": "echo PUBLIC_AFTER_AMBIG"}`,
+			preAmbiguous: true,
+		},
+	}
+
+	for _, tc := range negCases {
+		t.Run("negative_"+tc.name, func(t *testing.T) {
+			sess, sink := newPriorExactSession(true)
+			if tc.preAmbiguous {
+				sess.uncertainToolCalls["associated-tool"] = toolSecretHistory{ambiguous: true}
+			}
+			turn2 := &activeTurn{
+				id: "t2", cancelWait: func() {}, tools: make(map[string]toolSnapshot), dialogTools: make(map[string]struct{}),
+			}
+			sess.turn = turn2
+			if tc.startRaw != "" {
+				sess.handleNotification("session/update", json.RawMessage(`{
+					"sessionId": "`+nativeID+`",
+					"update": {"sessionUpdate": "tool_call", "toolCallId": "associated-tool", "title": "T2", "rawInput": `+tc.startRaw+`}
+				}`))
+			}
+			// Temporarily verify classification directly with closed=false would still drop (never allow).
+			sess.eventMu.Lock()
+			sess.mu.Lock()
+			parsed := parseServerRequest(permissionMethod, json.RawMessage(`{
+				"sessionId": "`+nativeID+`",
+				"toolCall": {"toolCallId": "associated-tool", "rawInput": `+tc.permRawInput+`},
+				"options": [{"optionId": "allow", "kind": "allow_once", "name": "Allow"}]
+			}`))
+			var (
+				hasPermRaw bool
+				permHash   [32]byte
+			)
+			if !parsed.toolCallInvalid && parsed.toolCall != nil {
+				if rawObj, ok := parsed.toolCall["rawInput"].(map[string]any); ok {
+					permHash, hasPermRaw = fingerprintNonEmptyObjectMap(rawObj)
+				}
+			}
+			decision := sess.classifyToolSignalLocked(acpToolSignalPermission, parsed.toolCallID, parsed.hasSecretMarker, turn2, hasPermRaw, permHash)
+			sess.mu.Unlock()
+			sess.eventMu.Unlock()
+			if decision.action != acpActionDrop {
+				t.Fatalf("case %s: classifyToolSignalLocked = %+v, want acpActionDrop", tc.name, decision)
+			}
+			if len(sink.snapshotDialogs()) != 0 {
+				t.Fatalf("case %s: unexpectedly opened dialog", tc.name)
+			}
+		})
+	}
+
+	// 3. Negative control: after restart / Store reopen, preloaded PriorSecretToolCallIDs
+	// enforce protection only and MUST NOT grant the reuse exception.
+	t.Run("negative_post_restart_preloaded_without_local_proof", func(t *testing.T) {
+		sink := &captureBoundarySink{}
+		sess := newSession(Config{}, domain.LaunchSpec{
+			SessionID:              "sess-reuse-restarted",
+			LaunchAttemptID:        2,
+			NativeSessionID:        nativeID,
+			PriorToolCallTurns:     map[string][]string{"associated-tool": {"t1"}},
+			PriorSecretToolCallIDs: []string{"associated-tool"},
+		}, sink, "")
+		sess.nativeID = nativeID
+		turn2 := &activeTurn{
+			id: "t2", cancelWait: func() {}, tools: make(map[string]toolSnapshot), dialogTools: make(map[string]struct{}),
+		}
+		sess.turn = turn2
+		sess.handleNotification("session/update", json.RawMessage(`{
+			"sessionId": "`+nativeID+`",
+			"update": {"sessionUpdate": "tool_call", "toolCallId": "associated-tool", "title": "Post-restart start", "rawInput": {"CommandLine": "echo NEW_AFTER_RESTART"}}
+		}`))
+		hash, _, ok := fingerprintNonEmptyJSONObject(json.RawMessage(`{"CommandLine": "echo NEW_AFTER_RESTART"}`))
+		if !ok {
+			t.Fatal("expected valid fingerprint")
+		}
+		sess.eventMu.Lock()
+		sess.mu.Lock()
+		decision := sess.classifyToolSignalLocked(acpToolSignalPermission, "associated-tool", false, turn2, true, hash)
+		sess.mu.Unlock()
+		sess.eventMu.Unlock()
+		if decision.action != acpActionDrop {
+			t.Fatalf("post-restart preloaded ID unexpectedly allowed reuse exception: %+v", decision)
+		}
+	})
+}

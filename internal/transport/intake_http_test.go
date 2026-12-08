@@ -59,7 +59,7 @@ func TestCommandIntakeReceiptsOnOwnerAndThroughHub(t *testing.T) {
 			if status, hdr, _ := httpGetWithHeaders(t, address); status != http.StatusNotFound || hdr.Get("Cache-Control") != "no-store" {
 				t.Fatalf("missing command: %d, %v", status, hdr)
 			}
-			if status, hdr, _ := httpGetWithHeaders(t, root+"old-epoch/"+key); status != http.StatusNotFound || hdr.Get("Cache-Control") != "no-store" {
+			if status, hdr, _ := httpGetWithHeaders(t, root+"old-epoch/"+key); status != http.StatusConflict || hdr.Get("Cache-Control") != "no-store" {
 				t.Fatalf("missing old-epoch command: %d, %v", status, hdr)
 			}
 			create := map[string]any{"operation": "create_session", "body": map[string]any{"harness": "codex", "title": "Original"}}
@@ -237,7 +237,7 @@ func TestCommandIntakeReceiptLookupSurvivesEpochChangeOnOwnerAndHub(t *testing.T
 		_ = eng.Shutdown(ctx)
 		_ = st.Close()
 
-		rotateEpoch(dir, "epoch-local")
+		nextEpoch := rotateEpoch(dir, "epoch-local")
 		st2, eng2 := openNode(dir, "epoch-local", "Local", domain.NodeRoleHub)
 		defer func() { _ = eng2.Shutdown(ctx); _ = st2.Close() }()
 		service, err := transport.NewServer(transport.Config{Engine: eng2, AuthStore: st2})
@@ -250,17 +250,27 @@ func TestCommandIntakeReceiptLookupSurvivesEpochChangeOnOwnerAndHub(t *testing.T
 
 		root := server.URL + "/api/nodes/" + meta.NodeID + "/commands/"
 		url := root + meta.NodeEpoch + "/" + key
-		replayed := readIntakeResponse(t, url, nil)
-		if !replayed.Replayed || replayed.NodeEpoch != meta.NodeEpoch || replayed.SessionId == nil || *replayed.SessionId != created.SessionID {
-			t.Fatalf("old-epoch GET receipt on owner: %+v", replayed)
+		status, hdr, raw := httpGetWithHeaders(t, url)
+		var replayed api.CommandIntakeReceipt
+		if status != http.StatusOK || hdr.Get("Cache-Control") != "no-store" || json.Unmarshal(raw, &replayed) != nil ||
+			!replayed.Replayed || replayed.NodeEpoch != meta.NodeEpoch || replayed.SessionId == nil || *replayed.SessionId != created.SessionID {
+			t.Fatalf("old-epoch GET receipt on owner: status=%d cache=%q receipt=%+v raw=%s", status, hdr.Get("Cache-Control"), replayed, raw)
 		}
 		create := map[string]any{"operation": "create_session", "body": map[string]any{"harness": "codex", "title": "Before Epoch"}}
 		if status, raw := httpJSON(t, http.MethodPost, url, nil, create); status != http.StatusConflict {
 			t.Fatalf("old-epoch POST on owner should fail with 409: %d %s", status, raw)
 		}
-		missingURL := root + meta.NodeEpoch + "/" + uuid.NewString()
-		if status, hdr, _ := httpGetWithHeaders(t, missingURL); status != http.StatusNotFound || hdr.Get("Cache-Control") != "no-store" {
-			t.Fatalf("missing old-epoch GET on owner should return 404: %d %v", status, hdr)
+		missingOldURL := root + meta.NodeEpoch + "/" + uuid.NewString()
+		if status, hdr, _ := httpGetWithHeaders(t, missingOldURL); status != http.StatusConflict || hdr.Get("Cache-Control") != "no-store" {
+			t.Fatalf("missing old-epoch GET on owner should return 409: %d %v", status, hdr)
+		}
+		fantasyURL := root + "fantasy-epoch/" + key
+		if status, hdr, _ := httpGetWithHeaders(t, fantasyURL); status != http.StatusConflict || hdr.Get("Cache-Control") != "no-store" {
+			t.Fatalf("fantasy-epoch GET on owner should return 409: %d %v", status, hdr)
+		}
+		missingCurrentURL := root + nextEpoch + "/" + key
+		if status, hdr, _ := httpGetWithHeaders(t, missingCurrentURL); status != http.StatusNotFound || hdr.Get("Cache-Control") != "no-store" {
+			t.Fatalf("missing current-epoch GET on owner should return 404: %d %v", status, hdr)
 		}
 	})
 
@@ -291,7 +301,7 @@ func TestCommandIntakeReceiptLookupSurvivesEpochChangeOnOwnerAndHub(t *testing.T
 		_ = eng.Shutdown(ctx)
 		_ = st.Close()
 
-		rotateEpoch(ownerDir, "epoch-owner")
+		nextEpoch := rotateEpoch(ownerDir, "epoch-owner")
 		st2, eng2 := openNode(ownerDir, "epoch-owner", "Owner", domain.NodeRoleNode)
 		defer func() { _ = eng2.Shutdown(ctx); _ = st2.Close() }()
 
@@ -313,17 +323,27 @@ func TestCommandIntakeReceiptLookupSurvivesEpochChangeOnOwnerAndHub(t *testing.T
 
 		root := server.URL + "/api/nodes/" + meta.NodeID + "/commands/"
 		url := root + meta.NodeEpoch + "/" + key
-		replayed := readIntakeResponse(t, url, nil)
-		if !replayed.Replayed || replayed.NodeEpoch != meta.NodeEpoch || replayed.SessionId == nil || *replayed.SessionId != created.SessionID {
-			t.Fatalf("old-epoch GET receipt through Hub: %+v", replayed)
+		status, hdr, raw := httpGetWithHeaders(t, url)
+		var replayed api.CommandIntakeReceipt
+		if status != http.StatusOK || hdr.Get("Cache-Control") != "no-store" || json.Unmarshal(raw, &replayed) != nil ||
+			!replayed.Replayed || replayed.NodeEpoch != meta.NodeEpoch || replayed.SessionId == nil || *replayed.SessionId != created.SessionID {
+			t.Fatalf("old-epoch GET receipt through Hub: status=%d cache=%q receipt=%+v raw=%s", status, hdr.Get("Cache-Control"), replayed, raw)
 		}
 		create := map[string]any{"operation": "create_session", "body": map[string]any{"harness": "codex", "title": "Remote Before Epoch"}}
 		if status, raw := httpJSON(t, http.MethodPost, url, nil, create); status != http.StatusConflict {
 			t.Fatalf("old-epoch POST through Hub should fail with 409: %d %s", status, raw)
 		}
-		missingURL := root + meta.NodeEpoch + "/" + uuid.NewString()
-		if status, hdr, _ := httpGetWithHeaders(t, missingURL); status != http.StatusNotFound || hdr.Get("Cache-Control") != "no-store" {
-			t.Fatalf("missing old-epoch GET through Hub should return 404: %d %v", status, hdr)
+		missingOldURL := root + meta.NodeEpoch + "/" + uuid.NewString()
+		if status, hdr, _ := httpGetWithHeaders(t, missingOldURL); status != http.StatusConflict || hdr.Get("Cache-Control") != "no-store" {
+			t.Fatalf("missing old-epoch GET through Hub should return 409: %d %v", status, hdr)
+		}
+		fantasyURL := root + "fantasy-epoch/" + key
+		if status, hdr, _ := httpGetWithHeaders(t, fantasyURL); status != http.StatusConflict || hdr.Get("Cache-Control") != "no-store" {
+			t.Fatalf("fantasy-epoch GET through Hub should return 409: %d %v", status, hdr)
+		}
+		missingCurrentURL := root + nextEpoch + "/" + key
+		if status, hdr, _ := httpGetWithHeaders(t, missingCurrentURL); status != http.StatusNotFound || hdr.Get("Cache-Control") != "no-store" {
+			t.Fatalf("missing current-epoch GET through Hub should return 404: %d %v", status, hdr)
 		}
 	})
 }

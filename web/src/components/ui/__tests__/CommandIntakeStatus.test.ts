@@ -216,48 +216,52 @@ describe("CommandIntakeStatus (Neon F3, F4, Sol F6, F7)", () => {
     }
   });
 
-  it("renders honest stale_epoch and terminal vs resolvable uncertain actions without repeat (Neon F2, Sol F7)", async () => {
-    const currentNode: NodeInfo = { ...node, nodeEpoch: "epoch-2" };
-    const intake = new CommandIntake(() => currentNode);
-    const submit = vi.fn().mockRejectedValueOnce(new Error("drop"));
-    const lookup = vi.fn().mockRejectedValueOnce({ status: 404 });
-    intake.configure({
-      submit,
-      lookup,
-      errorStatus: (err) => (typeof err === "object" && err && "status" in err ? Number(err.status) : 0),
-    });
+  it.each([404, 409] as const)(
+    "renders honest stale_epoch on GET %i without prior receipt and without repeat (Neon F2, Sol F7)",
+    async (statusCode) => {
+      const currentNode: NodeInfo = { ...node, nodeEpoch: "epoch-2" };
+      const intake = new CommandIntake(() => currentNode);
+      const submit = vi.fn().mockRejectedValueOnce(new Error("drop"));
+      const lookup = vi.fn().mockRejectedValueOnce({ status: statusCode });
+      intake.configure({
+        submit,
+        lookup,
+        errorStatus: (err) => (typeof err === "object" && err && "status" in err ? Number(err.status) : 0),
+      });
 
-    window.localStorage.setItem(`zavod.command.v1.${JSON.stringify(Object.values(addr1))}`, "");
-    intake.start();
-    await vi.waitFor(() => expect(intake.notices[0]?.status).toBe("stale_epoch"));
+      window.localStorage.setItem(`zavod.command.v1.${JSON.stringify(Object.values(addr1))}`, "");
+      intake.start();
+      await vi.waitFor(() => expect(intake.notices[0]?.status).toBe("stale_epoch"));
+      expect(intake.notices[0]?.hadPriorReceipt).toBe(false);
 
-    const component = mount(CommandIntakeStatus, {
-      target: host,
-      props: { intake, onOpenSession: vi.fn() },
-    });
-    try {
-      await flushAll();
-      (host.querySelector("button[aria-expanded]") as HTMLButtonElement).click();
-      await flushAll();
+      const component = mount(CommandIntakeStatus, {
+        target: host,
+        props: { intake, onOpenSession: vi.fn() },
+      });
+      try {
+        await flushAll();
+        (host.querySelector("button[aria-expanded]") as HTMLButtonElement).click();
+        await flushAll();
 
-      const text = host.textContent ?? "";
-      expect(text).toContain("Поколение владельца изменилось");
-      expect(text).toContain("не отменяет работу у владельца");
-      const buttons = Array.from(host.querySelectorAll("#command-intake-panel button")).map(
-        (b) => b.textContent?.trim(),
-      );
-      expect(buttons).toEqual(["Закрыть"]);
+        const text = host.textContent ?? "";
+        expect(text).toContain("Поколение владельца изменилось, квитанции по старому адресу нет.");
+        expect(text).toContain("не отменяет работу у владельца");
+        const buttons = Array.from(host.querySelectorAll("#command-intake-panel button")).map(
+          (b) => b.textContent?.trim(),
+        );
+        expect(buttons).toEqual(["Закрыть"]);
 
-      // Clicking Закрыть removes the notice and clears localStorage.
-      (host.querySelector("#command-intake-panel button") as HTMLButtonElement).click();
-      await flushAll();
-      expect(intake.notices).toEqual([]);
-      expect(window.localStorage.length).toBe(0);
-    } finally {
-      unmount(component);
-      intake.destroy();
-    }
-  });
+        // Clicking Закрыть removes the notice and clears localStorage.
+        (host.querySelector("#command-intake-panel button") as HTMLButtonElement).click();
+        await flushAll();
+        expect(intake.notices).toEqual([]);
+        expect(window.localStorage.length).toBe(0);
+      } finally {
+        unmount(component);
+        intake.destroy();
+      }
+    },
+  );
 
   it("revokes a recovered lost invite through real ShellStore + REST while GET /api/nodes is held and shell.snapshot inserted a placeholder (A5b Neon F4)", async () => {
     const ownerAddr: IntakeAddress = {

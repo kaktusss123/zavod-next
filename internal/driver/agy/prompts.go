@@ -389,7 +389,15 @@ func (s *Session) detachTurnLocked(turn *activeTurn) (domain.TurnEventPayload, [
 	for toolCallID, snap := range turn.tools {
 		s.recordCompletedToolTurnLocked(toolCallID, turn.id)
 		if snap.secret {
-			s.uncertainToolCalls[toolCallID] = struct{}{}
+			_, existed := s.uncertainToolCalls[toolCallID]
+			if !existed && len(s.completedToolTurns[toolCallID]) == 1 && snap.hasStartRawInput {
+				s.uncertainToolCalls[toolCallID] = toolSecretHistory{
+					hasExactPriorStart:  true,
+					exactPriorStartHash: snap.startRawInputHash,
+				}
+			} else {
+				s.uncertainToolCalls[toolCallID] = toolSecretHistory{ambiguous: true}
+			}
 		}
 	}
 	for toolCallID := range turn.dialogTools {

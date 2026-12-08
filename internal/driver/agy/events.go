@@ -76,9 +76,14 @@ type toolUpdate struct {
 }
 
 type toolSnapshot struct {
-	payload domain.ToolCallEventPayload
-	kind    string
-	secret  bool
+	payload           domain.ToolCallEventPayload
+	kind              string
+	secret            bool
+	hasStartRawInput  bool
+	startRawInputHash [32]byte
+	startTitle        string
+	startRawInputObj  map[string]any
+	startRawInputRaw  json.RawMessage
 }
 
 func (s *Session) handleNotification(method string, raw json.RawMessage) {
@@ -118,7 +123,7 @@ func (s *Session) handleNotification(method string, raw json.RawMessage) {
 				kind = acpToolSignalStart
 			}
 			s.mu.Lock()
-			decision := s.classifyToolSignalLocked(kind, update.ID, domain.HasSecretMarkerJSON(raw), nil)
+			decision := s.classifyToolSignalLocked(kind, update.ID, domain.HasSecretMarkerJSON(raw), nil, false, [32]byte{})
 			s.mu.Unlock()
 			switch decision.action {
 			case acpActionExactExisting:
@@ -169,7 +174,7 @@ func (s *Session) handleNotification(method string, raw json.RawMessage) {
 		}
 		tool := turn.tools[update.ID]
 		s.mu.Lock()
-		decision := s.classifyToolSignalLocked(kind, update.ID, domain.HasSecretMarkerJSON(raw), turn)
+		decision := s.classifyToolSignalLocked(kind, update.ID, domain.HasSecretMarkerJSON(raw), turn, false, [32]byte{})
 		s.mu.Unlock()
 		switch decision.action {
 		case acpActionDrop:
@@ -189,6 +194,21 @@ func (s *Session) handleNotification(method string, raw json.RawMessage) {
 			return
 		}
 		s.endThinking(ctx, turn)
+		if kind == acpToolSignalStart {
+			if hash, obj, ok := fingerprintNonEmptyJSONObject(update.RawInput); ok {
+				tool.hasStartRawInput = true
+				tool.startRawInputHash = hash
+				tool.startTitle = update.Title
+				tool.startRawInputObj = obj
+				tool.startRawInputRaw = append(json.RawMessage(nil), update.RawInput...)
+			} else {
+				tool.hasStartRawInput = false
+				tool.startRawInputHash = [32]byte{}
+				tool.startTitle = ""
+				tool.startRawInputObj = nil
+				tool.startRawInputRaw = nil
+			}
+		}
 		tool.apply(update.toolUpdate, update.Content)
 		var startChild func(linked bool)
 		if tool.payload.Category == domain.ToolCallCategorySubagent && tool.payload.ChildStreamID == "" {

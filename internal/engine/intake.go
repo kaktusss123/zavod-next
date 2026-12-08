@@ -80,8 +80,16 @@ func (e *Engine) GetCommandReceipt(ctx context.Context, address domain.IntakeAdd
 		return domain.IntakeReceipt{}, err
 	}
 	receipt, _, err := e.intakeReceipts.GetIntakeReceipt(ctx, address)
+	if err != nil {
+		if errors.Is(err, domain.ErrNotFound) {
+			if staleErr := e.validateIntakeAddress(ctx, address, true); staleErr != nil {
+				return domain.IntakeReceipt{}, staleErr
+			}
+		}
+		return domain.IntakeReceipt{}, err
+	}
 	receipt.Replayed = true
-	return receipt, err
+	return receipt, nil
 }
 
 func (e *Engine) AcceptCommand(ctx context.Context, submission domain.IntakeSubmission) (domain.IntakeReceipt, error) {

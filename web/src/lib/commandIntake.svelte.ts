@@ -299,7 +299,7 @@ export class CommandIntake {
       if (current.inflight) return;
 
       const status = this.transport.errorStatus(error);
-      // Older hubs before cross-epoch GET return 409 for a superseded nodeEpoch.
+      // A missing receipt on a superseded nodeEpoch returns 409 from the owner/hub.
       if (status === 409) {
         this.entries.set(key, { ...current, status: "stale_epoch", checkToken: undefined });
         return;
@@ -330,6 +330,7 @@ export class CommandIntake {
     if (
       !entry?.command ||
       entry.status === "sending" ||
+      entry.status === "stale_epoch" ||
       entry.receipt !== undefined ||
       this.isStaleEpoch(address)
     ) {

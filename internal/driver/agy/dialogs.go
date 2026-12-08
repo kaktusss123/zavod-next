@@ -113,7 +113,16 @@ func (s *Session) handleServerRequest(req transport.IncomingRequest) {
 	sessionID := s.nativeID
 	if s.sink != nil && parsed.matchesSession(sessionID) {
 		if req.Method == permissionMethod && parsed.toolCallID != "" {
-			decision := s.classifyToolSignalLocked(acpToolSignalPermission, parsed.toolCallID, parsed.hasSecretMarker, turn)
+			var (
+				hasPermRawInput  bool
+				permRawInputHash [32]byte
+			)
+			if !parsed.toolCallInvalid && parsed.toolCall != nil {
+				if rawObj, ok := parsed.toolCall["rawInput"].(map[string]any); ok {
+					permRawInputHash, hasPermRawInput = fingerprintNonEmptyObjectMap(rawObj)
+				}
+			}
+			decision := s.classifyToolSignalLocked(acpToolSignalPermission, parsed.toolCallID, parsed.hasSecretMarker, turn, hasPermRawInput, permRawInputHash)
 			switch decision.action {
 			case acpActionExactExisting:
 				existingMarkTurnID = decision.existingTurnID
@@ -130,8 +139,12 @@ func (s *Session) handleServerRequest(req transport.IncomingRequest) {
 				secretRefusal = true
 			case acpActionAllow:
 				if turn != nil && !closed && !turn.stopping {
+					effectiveParsed := parsed
+					if decision.reusedStartProof {
+						effectiveParsed = parsed.withProvenStartToolCall(turn.tools[parsed.toolCallID])
+					}
 					var ok bool
-					dialog, ok = buildPermissionDialog(pending, turn.id, parsed)
+					dialog, ok = buildPermissionDialog(pending, turn.id, effectiveParsed)
 					if ok {
 						s.dialogSeq++
 						pending.requestID = fmt.Sprintf("agy-%s-%d-%d", s.spec.SessionID, s.spec.LaunchAttemptID, s.dialogSeq)
@@ -378,7 +391,12 @@ func (s *Session) markToolCallSecretLocked(turn *activeTurn, toolCallID string) 
 	if turn == nil || s.turn != turn || toolCallID == "" || turn.tools[toolCallID].secret {
 		return nil
 	}
-	turn.tools[toolCallID] = toolSnapshot{secret: true}
+	prev := turn.tools[toolCallID]
+	turn.tools[toolCallID] = toolSnapshot{
+		secret:            true,
+		hasStartRawInput:  prev.hasStartRawInput,
+		startRawInputHash: prev.startRawInputHash,
+	}
 	return s.cancelToolDialogsLocked(turn, toolCallID)
 }
 
