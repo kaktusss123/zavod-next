@@ -51,6 +51,8 @@
   }: Props = $props();
 
   let triggerEl = $state<HTMLButtonElement | null>(null);
+  let modelSearchEl = $state<HTMLInputElement | null>(null);
+  let menuContentEl = $state<HTMLElement | null>(null);
   let skipCloseFocusRestore = false;
   let modelSearch = $state("");
   let trackedSearchHarness: string | null = null;
@@ -296,6 +298,7 @@
 
       <Popover.Portal>
         <Popover.Content
+          bind:ref={menuContentEl}
           side="top"
           align="end"
           sideOffset={8}
@@ -303,6 +306,14 @@
           avoidCollisions={true}
           sticky="always"
           updatePositionStrategy="always"
+          onOpenAutoFocus={(e) => {
+            e.preventDefault();
+            if (modelSearchEl) {
+              modelSearchEl.focus();
+            } else {
+              menuContentEl?.focus();
+            }
+          }}
           onCloseAutoFocus={(e) => {
             e.preventDefault();
             if (skipCloseFocusRestore) {
@@ -426,6 +437,7 @@
                   </div>
                 {:else}
                   <input
+                    bind:this={modelSearchEl}
                     type="search"
                     data-testid="composer-model-search"
                     placeholder="Поиск моделей"

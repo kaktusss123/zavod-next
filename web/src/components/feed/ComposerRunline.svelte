@@ -7,7 +7,15 @@
     const edge = edgeEl;
     const clock = clockEl;
     const canvas = canvasEl;
-    if (!edge || !clock || !canvas || typeof window === "undefined") return;
+    if (
+      !edge ||
+      !clock ||
+      !canvas ||
+      typeof window === "undefined" ||
+      (typeof navigator !== "undefined" && navigator.userAgent.includes("jsdom"))
+    ) {
+      return;
+    }
 
     const ctx = canvas.getContext("2d");
     if (!ctx) return;
