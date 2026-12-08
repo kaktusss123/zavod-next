@@ -12,9 +12,6 @@ import (
 	"github.com/kaktusss123/zavod-next/internal/gen/db"
 )
 
-// One failed append shares this budget across every unproven address.
-const secretReadLookupBudget = 2 * time.Millisecond
-
 type volatileSecretEntry struct {
 	key        secretToolCallKey
 	needsProof bool
@@ -63,56 +60,31 @@ func (s *Store) recordVolatileSecretKeys(sessionID string, keys []secretToolCall
 	}
 }
 
-func (s *Store) lookupExistingSecretAddressReadOnly(
-	ctx context.Context,
-	sessionID string,
-	key secretToolCallKey,
-) (existingSecretAddress, error) {
-	if s.readers == nil {
-		return existingSecretAddress{}, errors.New("reader pool unavailable")
-	}
-	var existing existingSecretAddress
-	err := s.withReaderTx(ctx, func(q *db.Queries) error {
-		var lookupErr error
-		existing, lookupErr = lookupExistingSecretAddressTx(ctx, q, sessionID, key.streamID, key.turnID, key.toolCallID)
-		return lookupErr
-	})
-	return existing, err
-}
-
 func (s *Store) recordFailedSecretMarks(
-	ctx context.Context,
 	sessionID string,
 	events []domain.NewStreamEvent,
-	provenInTx map[secretToolCallKey]bool,
 	absentInTx secretToolCallKey,
 ) {
 	var (
 		verified   []secretToolCallKey
 		unverified []secretToolCallKey
 	)
-	// This diagnostic read runs while the engine orders publication.
-	// Share a short budget and preserve unproven addresses for the normal
-	// reader projection and writer flush when readers are busy.
-	lookupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), secretReadLookupBudget)
-	defer cancel()
+	// A failed writer must leave the publication lock without waiting for
+	// a reader. Each projection proves any unconfirmed address in its own
+	// snapshot until a writer can settle it.
+	if absentInTx != (secretToolCallKey{}) {
+		s.setProvisionalSecretProof(sessionID, absentInTx, false)
+	}
 	for _, ne := range events {
 		key, ok := secretKeyFromEvent(sessionID, ne)
 		if !ok || key == absentInTx {
 			continue
 		}
-		if !ne.SecretMarkExistingOnly || provenInTx[key] {
+		if !ne.SecretMarkExistingOnly {
 			verified = append(verified, key)
 			continue
 		}
-		existing, lookupErr := s.lookupExistingSecretAddressReadOnly(lookupCtx, sessionID, key)
-		if lookupErr != nil {
-			unverified = append(unverified, key)
-			continue
-		}
-		if existing.found {
-			verified = append(verified, key)
-		}
+		unverified = append(unverified, key)
 	}
 	s.recordVolatileSecretKeys(sessionID, verified, false)
 	s.recordVolatileSecretKeys(sessionID, unverified, true)
@@ -169,40 +141,75 @@ func (s *Store) clearSessionVolatileSecrets(sessionID string) {
 	s.secretMu.Unlock()
 }
 
-func (s *Store) hasVolatileSecretToolCall(sessionID, streamID, turnID, toolCallID string) bool {
+func (s *Store) volatileSecretProof(sessionID, streamID, turnID, toolCallID string) (needsProof, tracked bool) {
 	if streamID == "" || turnID == "" || toolCallID == "" {
-		return false
+		return false, false
 	}
 	s.secretMu.Lock()
 	defer s.secretMu.Unlock()
-	_, ok := s.volatileSecrets[sessionID][secretToolCallKey{
-		streamID:   streamID,
-		turnID:     turnID,
-		toolCallID: toolCallID,
+	needsProof, tracked = s.volatileSecrets[sessionID][secretToolCallKey{
+		streamID: streamID, turnID: turnID, toolCallID: toolCallID,
 	}]
-	return ok
+	return needsProof, tracked
+}
+
+func (s *Store) setProvisionalSecretProof(sessionID string, key secretToolCallKey, exists bool) {
+	s.secretMu.Lock()
+	defer s.secretMu.Unlock()
+	set := s.volatileSecrets[sessionID]
+	if !set[key] {
+		return
+	}
+	if exists {
+		set[key] = false
+		return
+	}
+	delete(set, key)
+	if len(set) == 0 {
+		delete(s.volatileSecrets, sessionID)
+	}
+}
+
+func (s *Store) snapshotVolatileSecrets(sessionID string) []volatileSecretEntry {
+	s.secretMu.Lock()
+	defer s.secretMu.Unlock()
+	entries := s.volatileSecrets[sessionID]
+	snapshot := make([]volatileSecretEntry, 0, len(entries))
+	for key, needsProof := range entries {
+		snapshot = append(snapshot, volatileSecretEntry{key: key, needsProof: needsProof})
+	}
+	return snapshot
+}
+
+// Prove outstanding addresses before this transaction creates any new tool
+// call or permission dialog. The snapshot represents the committed state
+// before this transaction writes, so a later rollback cannot change the
+// proof. A failed closing mark applies only to an address already present.
+func (s *Store) proveVolatileSecretAddressesTx(ctx context.Context, q *db.Queries, sessionID string) error {
+	for _, entry := range s.snapshotVolatileSecrets(sessionID) {
+		if !entry.needsProof {
+			continue
+		}
+		key := entry.key
+		proof, err := lookupExistingSecretAddressTx(ctx, q, sessionID, key.streamID, key.turnID, key.toolCallID)
+		if err != nil {
+			return err
+		}
+		s.setProvisionalSecretProof(sessionID, key, proof.found)
+	}
+	return nil
 }
 
 // resolveVolatileSecretToolCallsTx overlays proven volatile keys onto the read
 // projection without mutating volatileSecrets: a pinned read snapshot may not
-// see later commits, so cleanup and final proof belong solely to writer flush.
+// see later commits. The writer proves or clears each provisional address.
 func (s *Store) resolveVolatileSecretToolCallsTx(
 	ctx context.Context,
 	q *db.Queries,
 	sessionID string,
 	set secretToolCallSet,
 ) (secretToolCallSet, bool, error) {
-	s.secretMu.Lock()
-	volatile := s.volatileSecrets[sessionID]
-	if len(volatile) == 0 {
-		s.secretMu.Unlock()
-		return set, false, nil
-	}
-	snapshot := make([]volatileSecretEntry, 0, len(volatile))
-	for k, needsProof := range volatile {
-		snapshot = append(snapshot, volatileSecretEntry{key: k, needsProof: needsProof})
-	}
-	s.secretMu.Unlock()
+	snapshot := s.snapshotVolatileSecrets(sessionID)
 
 	var hasVolatile bool
 	for _, entry := range snapshot {
@@ -237,7 +244,7 @@ func (s *Store) flushVolatileSecretsTx(
 	flushed := make([]secretToolCallKey, 0, len(keys))
 	var maxSeq int64
 	for _, k := range keys {
-		ev, _, err := s.applyExistingSecretMarkTx(ctx, q, sessionID, k.streamID, domain.NewStreamEvent{
+		ev, err := s.applyExistingSecretMarkTx(ctx, q, sessionID, k.streamID, domain.NewStreamEvent{
 			StreamID:               k.streamID,
 			TurnID:                 k.turnID,
 			Kind:                   domain.StreamEventKindToolCall,

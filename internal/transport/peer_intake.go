@@ -21,7 +21,7 @@ func (h *peerHandlers) AcceptPeerCommand(ctx context.Context, submission domain.
 	if !ok || h.intake == nil {
 		return domain.IntakeReceipt{}, nil, domain.ErrUnsupportedCapability
 	}
-	node, err := h.engine.NodeInfo(ctx)
+	node, err := h.intake.NodeMeta(ctx)
 	if err != nil {
 		return domain.IntakeReceipt{}, nil, err
 	}
@@ -206,7 +206,7 @@ func (s *Server) RecoverPeerCommands(ctx context.Context) error {
 	if mgr == nil {
 		return nil
 	}
-	info, err := h.engine.NodeInfo(ctx)
+	info, err := h.intake.NodeMeta(ctx)
 	if err != nil {
 		return err
 	}

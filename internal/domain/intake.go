@@ -142,6 +142,7 @@ type LocalIntakeService interface {
 }
 
 type PeerIntakeStore interface {
+	NodeMeta(context.Context) (NodeMeta, error)
 	PeerCommandFingerprint([]byte) (string, error)
 	CreatePeerInviteCommand(context.Context, string, string, time.Time, *IntakeIdentity) (PeerInvite, error)
 	RevokePeerInviteCommand(context.Context, string, *IntakeIdentity) error

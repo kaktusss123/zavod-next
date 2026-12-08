@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -27,6 +28,30 @@ var _ api.StrictServerInterface = (*stubTransportServer)(nil)
 
 func (s *stubTransportServer) ListNodes(context.Context, api.ListNodesRequestObject) (api.ListNodesResponseObject, error) {
 	return api.ListNodes200JSONResponse{LocalNodeId: "local", Nodes: []api.NodeInfo{}}, nil
+}
+
+func (s *stubTransportServer) AcceptCommand(_ context.Context, req api.AcceptCommandRequestObject) (api.AcceptCommandResponseObject, error) {
+	operation, err := req.Body.Discriminator()
+	if err != nil {
+		return nil, err
+	}
+	return api.AcceptCommand200JSONResponse{IntakeReceiptJSONResponse: api.IntakeReceiptJSONResponse{
+		NodeId: req.NodeId, NodeEpoch: req.NodeEpoch, CommandId: req.CommandId, Operation: operation, State: "applied",
+	}}, nil
+}
+
+func (s *stubTransportServer) GetCommandReceipt(_ context.Context, req api.GetCommandReceiptRequestObject) (api.GetCommandReceiptResponseObject, error) {
+	return api.GetCommandReceipt200JSONResponse{IntakeReceiptJSONResponse: api.IntakeReceiptJSONResponse{
+		NodeId: req.NodeId, NodeEpoch: req.NodeEpoch, CommandId: req.CommandId, Operation: "create_session", State: "applied", Replayed: true,
+	}}, nil
+}
+
+func (s *stubTransportServer) AcceptCommandUpload(_ context.Context, req api.AcceptCommandUploadRequestObject) (api.AcceptCommandUploadResponseObject, error) {
+	attachmentID := req.AttachmentId
+	return api.AcceptCommandUpload200JSONResponse{IntakeReceiptJSONResponse: api.IntakeReceiptJSONResponse{
+		NodeId: req.NodeId, NodeEpoch: req.NodeEpoch, CommandId: req.CommandId, Operation: "upload_attachment",
+		State: "accepted", SessionId: &req.Id, ResultId: &attachmentID,
+	}}, nil
 }
 
 func (s *stubTransportServer) ListKnownProjects(context.Context, api.ListKnownProjectsRequestObject) (api.ListKnownProjectsResponseObject, error) {
@@ -156,6 +181,46 @@ func (s *stubTransportServer) PutSessionUpload(context.Context, api.PutSessionUp
 
 func (s *stubTransportServer) InspectWorkspace(context.Context, api.InspectWorkspaceRequestObject) (api.InspectWorkspaceResponseObject, error) {
 	return api.InspectWorkspace200JSONResponse{Projects: []api.WorkspaceProjectStatus{}}, nil
+}
+
+func TestAddressedCommandRoutes(t *testing.T) {
+	const key = "0195a3b0-7c1d-7e2f-8a3b-4c5d6e7f8a9b"
+	const attachment = "0195a3b0-7c1e-7001-9abc-def012345678"
+	address := "/api/nodes/work/commands/epoch-1/" + key
+	handler := api.HandlerFromMux(api.NewStrictHandler(&stubTransportServer{}, nil), chi.NewRouter())
+
+	var file bytes.Buffer
+	form := multipart.NewWriter(&file)
+	if err := form.Close(); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		method, path, contentType, operation, state string
+		body                                        []byte
+		replayed                                    bool
+	}{
+		{http.MethodPost, address, "application/json", "create_session", "applied", []byte(`{"operation":"create_session","body":{"harness":"codex"}}`), false},
+		{http.MethodGet, address, "", "create_session", "applied", nil, true},
+		{http.MethodPut, address + "/uploads/session-1/" + attachment, form.FormDataContentType(), "upload_attachment", "accepted", file.Bytes(), false},
+	} {
+		req := httptest.NewRequest(tc.method, tc.path, bytes.NewReader(tc.body))
+		req.Header.Set("Content-Type", tc.contentType)
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+
+		var receipt api.CommandIntakeReceipt
+		if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &receipt) != nil {
+			t.Fatalf("%s %s returned %d: %s", tc.method, tc.path, rec.Code, rec.Body.String())
+		}
+		if receipt.NodeId != "work" || receipt.NodeEpoch != "epoch-1" || receipt.CommandId.String() != key ||
+			receipt.Operation != tc.operation || string(receipt.State) != tc.state || receipt.Replayed != tc.replayed {
+			t.Fatalf("%s %s returned %+v", tc.method, tc.path, receipt)
+		}
+		if tc.method == http.MethodPut && (receipt.SessionId == nil || *receipt.SessionId != "session-1" ||
+			receipt.ResultId == nil || *receipt.ResultId != attachment) {
+			t.Fatalf("upload target was not carried into the receipt: %+v", receipt)
+		}
+	}
 }
 
 func TestTransportStrictServerErrorSemantics(t *testing.T) {

@@ -355,8 +355,17 @@ func (s *Store) isDialogSecretTx(ctx context.Context, q *db.Queries, sessionID s
 	}
 	if turnID, toolCallID, ok := extractPermissionSchemaKey(d.SchemaJSON); ok {
 		streamID := resolveStreamID(sessionID, d.StreamID)
-		if s.hasVolatileSecretToolCall(sessionID, streamID, turnID, toolCallID) {
-			return secretRedactionExplicit, nil
+		if needsProof, tracked := s.volatileSecretProof(sessionID, streamID, turnID, toolCallID); tracked {
+			if !needsProof {
+				return secretRedactionExplicit, nil
+			}
+			proof, err := lookupExistingSecretAddressTx(ctx, q, sessionID, streamID, turnID, toolCallID)
+			if err != nil {
+				return secretRedactionNone, err
+			}
+			if proof.found {
+				return secretRedactionExplicit, nil
+			}
 		}
 		marked, err := q.HasSecretToolCall(ctx, db.HasSecretToolCallParams{
 			SessionID:  sessionID,
@@ -495,21 +504,21 @@ func (s *Store) applyExistingSecretMarkTx(
 	sessionID, streamID string,
 	ne domain.NewStreamEvent,
 	createdAt time.Time,
-) (*domain.StreamEvent, bool, error) {
+) (*domain.StreamEvent, error) {
 	if strings.TrimSpace(ne.SecretToolCallID) == "" || strings.TrimSpace(ne.TurnID) == "" {
-		return nil, false, nil
+		return nil, nil
 	}
 	existing, err := lookupExistingSecretAddressTx(ctx, q, sessionID, streamID, ne.TurnID, ne.SecretToolCallID)
 	if err != nil {
-		return nil, false, err
+		return nil, err
 	}
 	if !existing.found {
-		return nil, false, domain.ErrNotFound
+		return nil, domain.ErrNotFound
 	}
 	if existing.toolCall != nil {
 		safePayload, err := marshalRedactedToolCallPayload(*existing.toolCall, secretRedactionExplicit)
 		if err != nil {
-			return nil, true, err
+			return nil, err
 		}
 		committed, err := s.appendEventWithSecretMetaTx(
 			ctx, q, sessionID, streamID, ne.TurnID,
@@ -517,9 +526,9 @@ func (s *Store) applyExistingSecretMarkTx(
 			ne.SecretToolCallID, -1,
 		)
 		if err != nil {
-			return nil, true, err
+			return nil, err
 		}
-		return &committed, true, nil
+		return &committed, nil
 	}
 	if existing.dialog != nil {
 		redacted := redactDialog(*existing.dialog)
@@ -530,9 +539,9 @@ func (s *Store) applyExistingSecretMarkTx(
 			createdAt, ne.SecretToolCallID, -1,
 		)
 		if err != nil {
-			return nil, true, err
+			return nil, err
 		}
-		return &committed, true, nil
+		return &committed, nil
 	}
-	return nil, false, domain.ErrNotFound
+	return nil, domain.ErrNotFound
 }

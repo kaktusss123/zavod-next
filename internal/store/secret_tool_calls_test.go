@@ -40,6 +40,11 @@ func openV7LegacyDB(t *testing.T, ctx context.Context, path string) *sql.DB {
 	return writer
 }
 
+func (s *Store) hasVolatileSecretToolCall(sessionID, streamID, turnID, toolCallID string) bool {
+	_, tracked := s.volatileSecretProof(sessionID, streamID, turnID, toolCallID)
+	return tracked
+}
+
 func TestSecretToolCallsMigrationAndAssociatedRedaction(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -750,9 +755,8 @@ func TestSecretToolCallVolatileBarrierAndCursorForcedBaseline(t *testing.T) {
 		t.Fatalf("ReadEventsAfter after repeat secret mark = (%d, hasMore=%v, err=%v), want (1, false, nil)", len(evs), hasMore, err)
 	}
 
-	// Failed SQLite write for an absent SecretMarkExistingOnly address preserves the real
-	// context error while proving absence via the independent read pool so no unverified
-	// address is recorded in volatileSecrets.
+	// A writer that failed before address lookup keeps a provisional mark.
+	// It must not invalidate a cursor when the read snapshot proves absence.
 	cancelledCtx, cancel := context.WithCancel(ctx)
 	cancel()
 	if _, err := reopened.AppendEvents(cancelledCtx, sessionID, []domain.NewStreamEvent{{
@@ -761,10 +765,14 @@ func TestSecretToolCallVolatileBarrierAndCursorForcedBaseline(t *testing.T) {
 	}}); !errors.Is(err, context.Canceled) {
 		t.Fatalf("cancelled absent SecretMarkExistingOnly AppendEvents = %v, want context.Canceled", err)
 	}
-	if reopened.hasVolatileSecretToolCall(sessionID, rootStreamID(sessionID), "t-unverified", "tc-unverified") {
-		t.Fatal("proven-absent lookup unexpectedly recorded address in volatileSecrets")
+	needsProof, tracked := reopened.volatileSecretProof(sessionID, rootStreamID(sessionID), "t-unverified", "tc-unverified")
+	if !needsProof || !tracked {
+		t.Fatal("unavailable writer must retain only an unproven mark")
 	}
-	// Single-element negative control with live context returns ErrNotFound and records nothing.
+	if _, hasMore, err := reopened.ReadEventsAfter(ctx, sessionID, freshSeq, 100); err != nil || hasMore {
+		t.Fatalf("a provisional absent address invalidated the live cursor: hasMore=%v err=%v", hasMore, err)
+	}
+	// An explicit writer proof of absence clears the provisional address.
 	if _, err := reopened.AppendEvents(ctx, sessionID, []domain.NewStreamEvent{{
 		StreamID: "root", TurnID: "t-unverified", Kind: domain.StreamEventKindToolCall,
 		SecretToolCallID: "tc-unverified", SecretMarkExistingOnly: true,
@@ -1473,6 +1481,28 @@ func TestSecretMarkExistingOnlyDualFailureResolvesWithoutNeighborLeak(t *testing
 		t.Fatal("read snapshot must not mutate volatileSecrets before writer flush")
 	}
 
+	// A new ordinary event with the same address as an unproven closing mark
+	// must remain visible. The mark was only allowed to target existing data.
+	if _, err := s.AppendEvents(ctx, sessionID, []domain.NewStreamEvent{{
+		StreamID: "root", TurnID: "t-missing", Kind: domain.StreamEventKindToolCall,
+		PayloadJSON: toolPayload("new address remains visible", "{}"),
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	newSnap, err := s.ReadSessionSnapshot(ctx, sessionID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var sawNew bool
+	for _, event := range newSnap.Events {
+		if event.TurnID == "t-missing" && strings.Contains(string(event.PayloadJSON), "new address remains visible") {
+			sawNew = true
+		}
+	}
+	if !sawNew {
+		t.Fatal("an unproven closing mark redacted a later tool with the same address")
+	}
+
 	// Persistent write failure keeps runtime lease intact and projection fail-closed.
 	if _, err := s.writer.ExecContext(ctx, `
 		CREATE TRIGGER fail_dual_secret_flush
@@ -1494,7 +1524,7 @@ func TestSecretMarkExistingOnlyDualFailureResolvesWithoutNeighborLeak(t *testing
 		t.Fatalf("lease was released despite failed secret flush: leases=%+v err=%v", leases, err)
 	}
 
-	// After recovery, FinalizeRuntime flushes t1 durably without inventing a row for t-missing.
+	// After recovery FinalizeRuntime flushes t1 durably without appending a mark for t-missing.
 	if _, err := s.writer.ExecContext(ctx, `DROP TRIGGER fail_dual_secret_flush`); err != nil {
 		t.Fatal(err)
 	}
@@ -1507,7 +1537,7 @@ func TestSecretMarkExistingOnlyDualFailureResolvesWithoutNeighborLeak(t *testing
 		t.Fatal("absent address remained in volatileSecrets after writer flush")
 	}
 	var missingRows int
-	if err := s.readers.QueryRowContext(ctx, `SELECT COUNT(*) FROM stream_events WHERE session_id = ? AND turn_id = 't-missing'`, sessionID).Scan(&missingRows); err != nil {
+	if err := s.readers.QueryRowContext(ctx, `SELECT COUNT(*) FROM stream_events WHERE session_id = ? AND turn_id = 't-missing' AND secret_tool_call_id <> ''`, sessionID).Scan(&missingRows); err != nil {
 		t.Fatal(err)
 	}
 	if missingRows != 0 {
@@ -1577,15 +1607,22 @@ func TestSecretMarkBatchRetainsProvenMarkOnSiblingNotFound(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// First element is proven present in tx; second element fails with ErrNotFound and rolls back.
+	// The committed address and an address introduced in this batch both
+	// appear in its writer snapshot. When that batch rolls back, neither
+	// becomes a confirmed marker just because the writer saw it.
 	if _, err := s.AppendEvents(ctx, sessionID, []domain.NewStreamEvent{
+		{StreamID: "root", TurnID: "rolled-back", Kind: domain.StreamEventKindToolCall, PayloadJSON: toolRaw},
+		{StreamID: "root", TurnID: "rolled-back", Kind: domain.StreamEventKindToolCall, SecretToolCallID: "tc-existing", SecretMarkExistingOnly: true},
 		{StreamID: "root", TurnID: "t1", Kind: domain.StreamEventKindToolCall, SecretToolCallID: "tc-existing", SecretMarkExistingOnly: true},
 		{StreamID: "root", TurnID: "t-missing", Kind: domain.StreamEventKindToolCall, SecretToolCallID: "tc-missing", SecretMarkExistingOnly: true},
 	}); !errors.Is(err, domain.ErrNotFound) {
 		t.Fatalf("batch AppendEvents = %v, want ErrNotFound", err)
 	}
 	if !s.hasVolatileSecretToolCall(sessionID, rootStreamID(sessionID), "t1", "tc-existing") {
-		t.Fatal("proven mark for tc-existing was lost when sibling returned ErrNotFound")
+		t.Fatal("mark targeting a committed tool was lost when sibling returned ErrNotFound")
+	}
+	if needsProof, tracked := s.volatileSecretProof(sessionID, rootStreamID(sessionID), "rolled-back", "tc-existing"); !needsProof || !tracked {
+		t.Fatal("rolled-back data was treated as proof of a secret address")
 	}
 	if s.hasVolatileSecretToolCall(sessionID, rootStreamID(sessionID), "t-missing", "tc-missing") {
 		t.Fatal("absent sibling was unexpectedly recorded in volatileSecrets")

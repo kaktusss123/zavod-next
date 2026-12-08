@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -205,20 +206,26 @@ func (s *Store) AppendEvents(
 	out := make([]domain.StreamEvent, 0, len(events))
 	var (
 		sessionFound bool
-		provenInTx   map[secretToolCallKey]bool
 		absentInTx   secretToolCallKey
 		flushedKeys  []secretToolCallKey
 	)
 	err := s.withWriterTx(ctx, func(q *db.Queries) error {
 		out = out[:0]
 		sessionFound = false
-		provenInTx = nil
 		absentInTx = secretToolCallKey{}
 		flushedKeys = flushedKeys[:0]
 		if _, err := q.GetSessionActiveLaunch(ctx, sessionID); err != nil {
 			return mapSQLiteErr(err, "append events session lookup")
 		}
 		sessionFound = true
+
+		if slices.ContainsFunc(events, func(event domain.NewStreamEvent) bool {
+			return event.Kind == domain.StreamEventKindToolCall && !event.SecretMarkExistingOnly
+		}) {
+			if err := s.proveVolatileSecretAddressesTx(ctx, q, sessionID); err != nil {
+				return err
+			}
+		}
 
 		now := s.now()
 		for _, ne := range events {
@@ -233,13 +240,8 @@ func (s *Store) AppendEvents(
 					turnID:     ne.TurnID,
 					toolCallID: ne.SecretToolCallID,
 				}
-				ev, proven, err := s.applyExistingSecretMarkTx(ctx, q, sessionID, resolvedStream, ne, createdAt)
-				if proven {
-					if provenInTx == nil {
-						provenInTx = make(map[secretToolCallKey]bool, 1)
-					}
-					provenInTx[key] = true
-				} else if errors.Is(err, domain.ErrNotFound) {
+				ev, err := s.applyExistingSecretMarkTx(ctx, q, sessionID, resolvedStream, ne, createdAt)
+				if errors.Is(err, domain.ErrNotFound) {
 					absentInTx = key
 				}
 				if err != nil {
@@ -305,7 +307,7 @@ func (s *Store) AppendEvents(
 	})
 	if err != nil {
 		if !errors.Is(err, domain.ErrNotFound) || sessionFound {
-			s.recordFailedSecretMarks(ctx, sessionID, events, provenInTx, absentInTx)
+			s.recordFailedSecretMarks(sessionID, events, absentInTx)
 		}
 		return nil, err
 	}

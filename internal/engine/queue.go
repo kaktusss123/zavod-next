@@ -47,11 +47,12 @@ func (e *Engine) updateQueuedMessage(ctx context.Context, sessionID, msgID strin
 		msg domain.QueuedMessage
 		ev  domain.StreamEvent
 	)
-	if intake != nil {
+	switch {
+	case intake != nil:
 		msg, ev, err = e.store.(domain.IntakeStore).UpdateQueuedMessageCommand(ctx, sessionID, msgID, *expectedVersion, text, intake)
-	} else if expectedVersion != nil {
+	case expectedVersion != nil:
 		msg, ev, err = e.store.UpdateQueuedMessageVersion(ctx, sessionID, msgID, *expectedVersion, text)
-	} else {
+	default:
 		msg, ev, err = e.store.UpdateQueuedMessage(ctx, sessionID, msgID, text)
 	}
 	if err != nil {
@@ -89,11 +90,12 @@ func (e *Engine) deleteQueuedMessage(ctx context.Context, sessionID, msgID strin
 		ev  domain.StreamEvent
 		err error
 	)
-	if intake != nil {
+	switch {
+	case intake != nil:
 		ev, err = e.store.(domain.IntakeStore).DeleteQueuedMessageCommand(ctx, sessionID, msgID, *expectedVersion, intake)
-	} else if expectedVersion != nil {
+	case expectedVersion != nil:
 		ev, err = e.store.DeleteQueuedMessageVersion(ctx, sessionID, msgID, *expectedVersion)
-	} else {
+	default:
 		ev, err = e.store.DeleteQueuedMessage(ctx, sessionID, msgID)
 	}
 	if err != nil {

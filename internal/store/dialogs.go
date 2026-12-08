@@ -46,6 +46,11 @@ func (s *Store) OpenDialog(ctx context.Context, d domain.Dialog) (domain.StreamE
 		payloadStr := normalizeJSONObject(d.PayloadJSON)
 		d.SchemaJSON = json.RawMessage(schemaStr)
 		d.PayloadJSON = json.RawMessage(payloadStr)
+		if _, _, ok := extractPermissionSchemaKey(d.SchemaJSON); ok {
+			if err := s.proveVolatileSecretAddressesTx(ctx, q, d.SessionID); err != nil {
+				return err
+			}
+		}
 
 		var answerNull sql.NullString
 		if len(d.AnswerJSON) > 0 {

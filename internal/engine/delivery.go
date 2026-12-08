@@ -595,12 +595,6 @@ func (rt *sessionRuntime) releaseTurn(turnID string) {
 	}
 }
 
-func (e *Engine) isCurrentTurn(rt *sessionRuntime, launchID int64, stopGen uint64, turnID string) bool {
-	rt.mu.Lock()
-	defer rt.mu.Unlock()
-	return rt.isCurrentTurnLocked(launchID, stopGen, turnID) && !e.isShuttingDown()
-}
-
 func (e *Engine) markSessionRunningIfCurrent(ctx context.Context, rt *sessionRuntime, launchID int64, stopGen uint64, turnID string) {
 	e.commitPublishMu.Lock()
 	defer e.commitPublishMu.Unlock()
