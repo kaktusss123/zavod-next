@@ -47,11 +47,11 @@ func TestCLIHelpAndAuthLifecycle(t *testing.T) {
 	out := stdout.String()
 	sessionID := extractField(out, "Session ID:")
 	loginURL := extractField(out, "Login URL:")
-	if sessionID == "" || !strings.Contains(loginURL, "https://home.example:7420/api/auth/redeem?token=") {
+	if sessionID == "" || !strings.Contains(loginURL, "https://home.example:7420/#/auth/redeem?token=") {
 		t.Fatalf("unexpected auth link output:\n%s", out)
 	}
 
-	token := strings.TrimPrefix(loginURL, "https://home.example:7420/api/auth/redeem?token=")
+	token := strings.TrimPrefix(loginURL, "https://home.example:7420/#/auth/redeem?token=")
 	st, err := openStore(ctx, dataDir)
 	if err != nil {
 		t.Fatalf("openStore: %v", err)

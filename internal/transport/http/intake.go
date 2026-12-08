@@ -26,11 +26,30 @@ func (s *Server) AcceptCommand(ctx context.Context, req api.AcceptCommandRequest
 		return nil, domain.ErrBadRequest
 	}
 	address := domain.IntakeAddress{NodeID: req.NodeId, NodeEpoch: req.NodeEpoch, CommandID: req.CommandId.String()}
+	submission := domain.IntakeSubmission{Address: address, Request: raw}
+	operation, err := req.Body.Discriminator()
+	if err != nil {
+		return nil, domain.ErrBadRequest
+	}
+	switch domain.IntakeOperation(operation) {
+	case domain.IntakeInvite, domain.IntakeRevokeInvite, domain.IntakeConnect, domain.IntakeDisconnect:
+		if s.peerCommands == nil {
+			return nil, domain.ErrUnsupportedCapability
+		}
+		receipt, issue, err := s.peerCommands.AcceptPeerCommand(ctx, submission)
+		if err != nil {
+			return nil, err
+		}
+		out := intakeReceiptToAPI(receipt)
+		if issue != nil {
+			out.PeerInvite = &api.PeerInviteIssue{Id: issue.ID, Name: issue.Name, Token: issue.Token, ExpiresAt: issue.ExpiresAt}
+		}
+		return api.AcceptCommand200JSONResponse{IntakeReceiptJSONResponse: out}, nil
+	}
 	local, peers, err := s.intakeRoute(ctx, address)
 	if err != nil {
 		return nil, err
 	}
-	submission := domain.IntakeSubmission{Address: address, Request: raw}
 	var receipt domain.IntakeReceipt
 	if local != nil {
 		receipt, err = local.AcceptCommand(ctx, submission)

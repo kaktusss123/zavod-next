@@ -102,9 +102,12 @@ func NewServer(cfg Config) (*Server, error) {
 		Logger:         logger,
 	})
 
+	pHandlers := newPeerHandlers(cfg.Engine, authSvc, cfg.AuthStore != nil, peerHub, cfg.OutboundManager)
+	pHandlers.intake, _ = cfg.AuthStore.(domain.PeerIntakeStore)
 	restSrv, err := httpapi.NewServer(httpapi.ServerConfig{
 		Engine:         cfg.Engine,
 		Peers:          peerHub,
+		PeerCommands:   pHandlers,
 		MaxUploadBytes: cfg.MaxUploadBytes,
 	})
 	if err != nil {
@@ -123,7 +126,6 @@ func NewServer(cfg Config) (*Server, error) {
 	}
 
 	authHandlers := auth.NewHandlers(authSvc, localHubInfoFn)
-	pHandlers := newPeerHandlers(cfg.Engine, authSvc, cfg.AuthStore != nil, peerHub, cfg.OutboundManager)
 
 	r := chi.NewRouter()
 	r.Use(noStoreAPI)

@@ -334,6 +334,23 @@ func (h *Hub) DisconnectPeer(peerID string) {
 	}
 }
 
+// DisconnectPeerBinding closes only a tunnel authenticated by the revoked
+// credential, even if the same peer ID has already been paired again.
+func (h *Hub) DisconnectPeerBinding(peerID, bindingID string) {
+	h.mu.RLock()
+	current := h.peers[peerID]
+	var previous *peerConn
+	if current != nil {
+		previous = current.previous
+	}
+	h.mu.RUnlock()
+	for _, candidate := range []*peerConn{current, previous} {
+		if candidate != nil && !candidate.outbound && domain.PeerBindingID(auth.HashToken(candidate.cred)) == bindingID {
+			go candidate.closeWithReason(websocket.StatusPolicyViolation, "peer revoked", true)
+		}
+	}
+}
+
 // Close closes all active peer tunnels.
 func (h *Hub) Close() error {
 	h.mu.Lock()

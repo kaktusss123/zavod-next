@@ -97,6 +97,12 @@ func GenerateToken() (raw string, hash string, err error) {
 	return raw, HashToken(raw), nil
 }
 
+// IsGeneratedToken verifies the wire form of tokens issued by this service.
+func IsGeneratedToken(raw string) bool {
+	decoded, err := base64.RawURLEncoding.Strict().DecodeString(raw)
+	return err == nil && len(decoded) == tokenByteLen
+}
+
 // HashToken returns the SHA-256 hex digest of a raw secret token.
 func HashToken(raw string) string {
 	sum := sha256.Sum256([]byte(raw))
@@ -145,6 +151,10 @@ func (s *Service) RevokeAuthSession(ctx context.Context, sessionID string) error
 
 // CreatePeerInvite generates a one-time peer invite token and stores its SHA-256 hash.
 func (s *Service) CreatePeerInvite(ctx context.Context, name string, ttl time.Duration) (domain.PeerInvite, string, error) {
+	return s.CreatePeerInviteCommand(ctx, name, ttl, nil)
+}
+
+func (s *Service) CreatePeerInviteCommand(ctx context.Context, name string, ttl time.Duration, identity *domain.IntakeIdentity) (domain.PeerInvite, string, error) {
 	if s.store == nil {
 		return domain.PeerInvite{}, "", fmt.Errorf("%w: auth store not configured", domain.ErrBadRequest)
 	}
@@ -159,7 +169,14 @@ func (s *Service) CreatePeerInvite(ctx context.Context, name string, ttl time.Du
 	if err != nil {
 		return domain.PeerInvite{}, "", err
 	}
-	inv, err := s.store.CreatePeerInvite(ctx, name, hash, s.now().Add(ttl))
+	var inv domain.PeerInvite
+	if identity == nil {
+		inv, err = s.store.CreatePeerInvite(ctx, name, hash, s.now().Add(ttl))
+	} else if store, ok := s.store.(domain.PeerIntakeStore); ok {
+		inv, err = store.CreatePeerInviteCommand(ctx, name, hash, s.now().Add(ttl), identity)
+	} else {
+		err = domain.ErrUnsupportedCapability
+	}
 	if err != nil {
 		return domain.PeerInvite{}, "", err
 	}

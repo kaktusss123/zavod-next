@@ -62,6 +62,17 @@ func (q *Queries) GetActivePeerByCredentialHash(ctx context.Context, credentialH
 	return i, err
 }
 
+const getPeerCredentialHashByID = `-- name: GetPeerCredentialHashByID :one
+SELECT credential_hash FROM peers WHERE peer_id = ?
+`
+
+func (q *Queries) GetPeerCredentialHashByID(ctx context.Context, peerID string) (string, error) {
+	row := q.db.QueryRowContext(ctx, getPeerCredentialHashByID, peerID)
+	var credential_hash string
+	err := row.Scan(&credential_hash)
+	return credential_hash, err
+}
+
 const getPeerInviteByTokenHash = `-- name: GetPeerInviteByTokenHash :one
 SELECT id, name, token_hash, expires_at, created_at, consumed_at
 FROM peer_invites
@@ -215,6 +226,17 @@ func (q *Queries) PeerExists(ctx context.Context, peerID string) (int64, error) 
 	return exists_flag, err
 }
 
+const peerInviteExists = `-- name: PeerInviteExists :one
+SELECT count(*) FROM peer_invites WHERE id = ?
+`
+
+func (q *Queries) PeerInviteExists(ctx context.Context, id string) (int64, error) {
+	row := q.db.QueryRowContext(ctx, peerInviteExists, id)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const revokeAuthSessionByID = `-- name: RevokeAuthSessionByID :execrows
 UPDATE auth_sessions
 SET revoked_at = ?
@@ -247,6 +269,24 @@ type RevokePeerByIDParams struct {
 
 func (q *Queries) RevokePeerByID(ctx context.Context, arg RevokePeerByIDParams) (int64, error) {
 	result, err := q.db.ExecContext(ctx, revokePeerByID, arg.RevokedAt, arg.PeerID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
+const revokePeerInviteByID = `-- name: RevokePeerInviteByID :execrows
+UPDATE peer_invites SET consumed_at = ?
+WHERE id = ? AND consumed_at IS NULL
+`
+
+type RevokePeerInviteByIDParams struct {
+	ConsumedAt sql.NullString
+	ID         string
+}
+
+func (q *Queries) RevokePeerInviteByID(ctx context.Context, arg RevokePeerInviteByIDParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, revokePeerInviteByID, arg.ConsumedAt, arg.ID)
 	if err != nil {
 		return 0, err
 	}

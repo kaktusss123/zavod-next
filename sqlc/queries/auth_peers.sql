@@ -67,3 +67,13 @@ WHERE id = ? AND revoked_at IS NULL;
 SELECT CAST(
     CASE WHEN EXISTS (SELECT 1 FROM auth_sessions WHERE id = ?) THEN 1 ELSE 0 END
 AS INTEGER) AS exists_flag;
+
+-- name: GetPeerCredentialHashByID :one
+SELECT credential_hash FROM peers WHERE peer_id = ?;
+
+-- name: RevokePeerInviteByID :execrows
+UPDATE peer_invites SET consumed_at = ?
+WHERE id = ? AND consumed_at IS NULL;
+
+-- name: PeerInviteExists :one
+SELECT count(*) FROM peer_invites WHERE id = ?;

@@ -195,6 +195,50 @@ func (q *Queries) ListPendingCommandWork(ctx context.Context) ([]CommandIntake, 
 	return items, nil
 }
 
+const listPendingPeerCommands = `-- name: ListPendingPeerCommands :many
+SELECT command_id, node_id, node_epoch, operation, session_id, fingerprint, state, result_id, attempt_id, delivery_state, seq, target_deleted, reason, write_possible, created_at, fence FROM command_intake WHERE state = 'accepted' AND operation IN ('connect_peer', 'disconnect_peer')
+`
+
+func (q *Queries) ListPendingPeerCommands(ctx context.Context) ([]CommandIntake, error) {
+	rows, err := q.db.QueryContext(ctx, listPendingPeerCommands)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []CommandIntake{}
+	for rows.Next() {
+		var i CommandIntake
+		if err := rows.Scan(
+			&i.CommandID,
+			&i.NodeID,
+			&i.NodeEpoch,
+			&i.Operation,
+			&i.SessionID,
+			&i.Fingerprint,
+			&i.State,
+			&i.ResultID,
+			&i.AttemptID,
+			&i.DeliveryState,
+			&i.Seq,
+			&i.TargetDeleted,
+			&i.Reason,
+			&i.WritePossible,
+			&i.CreatedAt,
+			&i.Fence,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listRestoredIntakeQueues = `-- name: ListRestoredIntakeQueues :many
 SELECT DISTINCT q.session_id FROM queued_messages AS q
 JOIN sessions AS s ON s.id = q.session_id
@@ -286,7 +330,9 @@ const markCommandWritePossible = `-- name: MarkCommandWritePossible :execrows
 UPDATE command_intake
 SET write_possible = 1
 WHERE command_id = ? AND write_possible = 0 AND target_deleted = 0 AND state = 'accepted'
-  AND fence = (SELECT intake_fence FROM sessions WHERE id = command_intake.session_id AND deleted_at IS NULL)
+  AND (session_id = '' OR fence = (
+    SELECT intake_fence FROM sessions WHERE id = command_intake.session_id AND deleted_at IS NULL
+  ))
 `
 
 func (q *Queries) MarkCommandWritePossible(ctx context.Context, commandID string) (int64, error) {

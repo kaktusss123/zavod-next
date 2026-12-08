@@ -81,6 +81,36 @@ func (e CommandIntakeReceiptState) Valid() bool {
 	}
 }
 
+// Defines values for ConnectPeerCommandOperation.
+const (
+	ConnectPeerCommandOperationConnectPeer ConnectPeerCommandOperation = "connect_peer"
+)
+
+// Valid indicates whether the value is a known member of the ConnectPeerCommandOperation enum.
+func (e ConnectPeerCommandOperation) Valid() bool {
+	switch e {
+	case ConnectPeerCommandOperationConnectPeer:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for CreatePeerInviteCommandOperation.
+const (
+	CreatePeerInviteCommandOperationCreatePeerInvite CreatePeerInviteCommandOperation = "create_peer_invite"
+)
+
+// Valid indicates whether the value is a known member of the CreatePeerInviteCommandOperation enum.
+func (e CreatePeerInviteCommandOperation) Valid() bool {
+	switch e {
+	case CreatePeerInviteCommandOperationCreatePeerInvite:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for CreateSessionCommandOperation.
 const (
 	CreateSessionCommandOperationCreateSession CreateSessionCommandOperation = "create_session"
@@ -288,6 +318,39 @@ func (e DiffFileStatus) Valid() bool {
 	case DiffFileStatusRenamed:
 		return true
 	case DiffFileStatusUntracked:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for DisconnectPeerCommandOperation.
+const (
+	DisconnectPeerCommandOperationDisconnectPeer DisconnectPeerCommandOperation = "disconnect_peer"
+)
+
+// Valid indicates whether the value is a known member of the DisconnectPeerCommandOperation enum.
+func (e DisconnectPeerCommandOperation) Valid() bool {
+	switch e {
+	case DisconnectPeerCommandOperationDisconnectPeer:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for DisconnectPeerCommandBodyDirection.
+const (
+	DisconnectPeerCommandBodyDirectionInbound  DisconnectPeerCommandBodyDirection = "inbound"
+	DisconnectPeerCommandBodyDirectionOutbound DisconnectPeerCommandBodyDirection = "outbound"
+)
+
+// Valid indicates whether the value is a known member of the DisconnectPeerCommandBodyDirection enum.
+func (e DisconnectPeerCommandBodyDirection) Valid() bool {
+	switch e {
+	case DisconnectPeerCommandBodyDirectionInbound:
+		return true
+	case DisconnectPeerCommandBodyDirectionOutbound:
 		return true
 	default:
 		return false
@@ -729,6 +792,21 @@ func (e ResyncReason) Valid() bool {
 	case ResyncReasonNodeReconnected:
 		return true
 	case ResyncReasonSeqGap:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for RevokePeerInviteCommandOperation.
+const (
+	RevokePeerInviteCommandOperationRevokePeerInvite RevokePeerInviteCommandOperation = "revoke_peer_invite"
+)
+
+// Valid indicates whether the value is a known member of the RevokePeerInviteCommandOperation enum.
+func (e RevokePeerInviteCommandOperation) Valid() bool {
+	switch e {
+	case RevokePeerInviteCommandOperationRevokePeerInvite:
 		return true
 	default:
 		return false
@@ -1309,6 +1387,7 @@ type CommandIntakeReceipt struct {
 	NodeEpoch         string             `json:"nodeEpoch"`
 	NodeId            string             `json:"nodeId"`
 	Operation         string             `json:"operation"`
+	PeerInvite        *PeerInviteIssue   `json:"peerInvite,omitempty"`
 
 	// Reason Stable code. It does not include request data.
 	Reason   *string `json:"reason,omitempty"`
@@ -1328,6 +1407,39 @@ type CommandIntakeReceiptState string
 // CommandRequest A typed mutation. Resolve target and guard values only at its owning node.
 type CommandRequest struct {
 	union json.RawMessage
+}
+
+// ConnectPeerCommand defines model for ConnectPeerCommand.
+type ConnectPeerCommand struct {
+	Body      ConnectPeerCommandBody      `json:"body"`
+	Operation ConnectPeerCommandOperation `json:"operation"`
+}
+
+// ConnectPeerCommandOperation defines model for ConnectPeerCommand.Operation.
+type ConnectPeerCommandOperation string
+
+// ConnectPeerCommandBody defines model for ConnectPeerCommandBody.
+type ConnectPeerCommandBody struct {
+	HubUrl string  `json:"hubUrl"`
+	Name   *string `json:"name,omitempty"`
+
+	// Token One-time invitation. It is never returned by receipt lookup.
+	Token string `json:"token"`
+}
+
+// CreatePeerInviteCommand defines model for CreatePeerInviteCommand.
+type CreatePeerInviteCommand struct {
+	Body      CreatePeerInviteCommandBody      `json:"body"`
+	Operation CreatePeerInviteCommandOperation `json:"operation"`
+}
+
+// CreatePeerInviteCommandOperation defines model for CreatePeerInviteCommand.Operation.
+type CreatePeerInviteCommandOperation string
+
+// CreatePeerInviteCommandBody defines model for CreatePeerInviteCommandBody.
+type CreatePeerInviteCommandBody struct {
+	Name       string `json:"name"`
+	TtlSeconds *int64 `json:"ttlSeconds,omitempty"`
 }
 
 // CreateSessionCommand defines model for CreateSessionCommand.
@@ -1481,6 +1593,25 @@ type DiffFile struct {
 
 // DiffFileStatus defines model for DiffFileStatus.
 type DiffFileStatus string
+
+// DisconnectPeerCommand defines model for DisconnectPeerCommand.
+type DisconnectPeerCommand struct {
+	Body      DisconnectPeerCommandBody      `json:"body"`
+	Operation DisconnectPeerCommandOperation `json:"operation"`
+}
+
+// DisconnectPeerCommandOperation defines model for DisconnectPeerCommand.Operation.
+type DisconnectPeerCommandOperation string
+
+// DisconnectPeerCommandBody defines model for DisconnectPeerCommandBody.
+type DisconnectPeerCommandBody struct {
+	BindingId string                             `json:"bindingId"`
+	Direction DisconnectPeerCommandBodyDirection `json:"direction"`
+	PeerId    string                             `json:"peerId"`
+}
+
+// DisconnectPeerCommandBodyDirection defines model for DisconnectPeerCommandBody.Direction.
+type DisconnectPeerCommandBodyDirection string
 
 // EditCommandQueuedMessage defines model for EditCommandQueuedMessage.
 type EditCommandQueuedMessage struct {
@@ -1692,6 +1823,14 @@ type PatchSessionRequest struct {
 	Title          *string         `json:"title,omitempty"`
 }
 
+// PeerInviteIssue defines model for PeerInviteIssue.
+type PeerInviteIssue struct {
+	ExpiresAt time.Time `json:"expiresAt"`
+	Id        string    `json:"id"`
+	Name      string    `json:"name"`
+	Token     string    `json:"token"`
+}
+
 // PermissionDecisionOption Single `anyOf` branch for `properties.decision` pairing an exact answer `const` with `x-zavod-option` semantics.
 type PermissionDecisionOption struct {
 	// Const Exact decision value (string or arbitrary JSON object) expected in `answer.decision`.
@@ -1877,6 +2016,20 @@ type ResumeQueueGuardedRequest struct {
 
 // ResyncReason defines model for ResyncReason.
 type ResyncReason string
+
+// RevokePeerInviteCommand defines model for RevokePeerInviteCommand.
+type RevokePeerInviteCommand struct {
+	Body      RevokePeerInviteCommandBody      `json:"body"`
+	Operation RevokePeerInviteCommandOperation `json:"operation"`
+}
+
+// RevokePeerInviteCommandOperation defines model for RevokePeerInviteCommand.Operation.
+type RevokePeerInviteCommandOperation string
+
+// RevokePeerInviteCommandBody defines model for RevokePeerInviteCommandBody.
+type RevokePeerInviteCommandBody struct {
+	InviteId string `json:"inviteId"`
+}
 
 // RuntimeSettings Optional per-turn execution settings across process launch, wire transmission, and runtime observation. `observed` and `scope` are emitted only as a pair when both a non-empty observation and a valid scope are present.
 type RuntimeSettings struct {
@@ -2964,6 +3117,142 @@ func (t *CommandRequest) MergeDetachProjectCommand(v DetachProjectCommand) error
 	return err
 }
 
+// AsCreatePeerInviteCommand returns the union data inside the CommandRequest as a CreatePeerInviteCommand
+func (t CommandRequest) AsCreatePeerInviteCommand() (CreatePeerInviteCommand, error) {
+	var body CreatePeerInviteCommand
+	err := runtime.JSONUnmarshal(t.union, &body)
+	return body, err
+}
+
+// FromCreatePeerInviteCommand overwrites any union data inside the CommandRequest as the provided CreatePeerInviteCommand
+func (t *CommandRequest) FromCreatePeerInviteCommand(v CreatePeerInviteCommand) error {
+	b, err := runtime.JSONMarshal(v)
+	if err != nil {
+		return err
+	}
+	b, err = runtime.JSONMerge(b, []byte(`{"operation":"create_peer_invite"}`))
+	t.union = b
+	return err
+}
+
+// MergeCreatePeerInviteCommand performs a merge with any union data inside the CommandRequest, using the provided CreatePeerInviteCommand
+func (t *CommandRequest) MergeCreatePeerInviteCommand(v CreatePeerInviteCommand) error {
+	b, err := runtime.JSONMarshal(v)
+	if err != nil {
+		return err
+	}
+	b, err = runtime.JSONMerge(b, []byte(`{"operation":"create_peer_invite"}`))
+	if err != nil {
+		return err
+	}
+
+	merged, err := runtime.JSONMerge(t.union, b)
+	t.union = merged
+	return err
+}
+
+// AsRevokePeerInviteCommand returns the union data inside the CommandRequest as a RevokePeerInviteCommand
+func (t CommandRequest) AsRevokePeerInviteCommand() (RevokePeerInviteCommand, error) {
+	var body RevokePeerInviteCommand
+	err := runtime.JSONUnmarshal(t.union, &body)
+	return body, err
+}
+
+// FromRevokePeerInviteCommand overwrites any union data inside the CommandRequest as the provided RevokePeerInviteCommand
+func (t *CommandRequest) FromRevokePeerInviteCommand(v RevokePeerInviteCommand) error {
+	b, err := runtime.JSONMarshal(v)
+	if err != nil {
+		return err
+	}
+	b, err = runtime.JSONMerge(b, []byte(`{"operation":"revoke_peer_invite"}`))
+	t.union = b
+	return err
+}
+
+// MergeRevokePeerInviteCommand performs a merge with any union data inside the CommandRequest, using the provided RevokePeerInviteCommand
+func (t *CommandRequest) MergeRevokePeerInviteCommand(v RevokePeerInviteCommand) error {
+	b, err := runtime.JSONMarshal(v)
+	if err != nil {
+		return err
+	}
+	b, err = runtime.JSONMerge(b, []byte(`{"operation":"revoke_peer_invite"}`))
+	if err != nil {
+		return err
+	}
+
+	merged, err := runtime.JSONMerge(t.union, b)
+	t.union = merged
+	return err
+}
+
+// AsConnectPeerCommand returns the union data inside the CommandRequest as a ConnectPeerCommand
+func (t CommandRequest) AsConnectPeerCommand() (ConnectPeerCommand, error) {
+	var body ConnectPeerCommand
+	err := runtime.JSONUnmarshal(t.union, &body)
+	return body, err
+}
+
+// FromConnectPeerCommand overwrites any union data inside the CommandRequest as the provided ConnectPeerCommand
+func (t *CommandRequest) FromConnectPeerCommand(v ConnectPeerCommand) error {
+	b, err := runtime.JSONMarshal(v)
+	if err != nil {
+		return err
+	}
+	b, err = runtime.JSONMerge(b, []byte(`{"operation":"connect_peer"}`))
+	t.union = b
+	return err
+}
+
+// MergeConnectPeerCommand performs a merge with any union data inside the CommandRequest, using the provided ConnectPeerCommand
+func (t *CommandRequest) MergeConnectPeerCommand(v ConnectPeerCommand) error {
+	b, err := runtime.JSONMarshal(v)
+	if err != nil {
+		return err
+	}
+	b, err = runtime.JSONMerge(b, []byte(`{"operation":"connect_peer"}`))
+	if err != nil {
+		return err
+	}
+
+	merged, err := runtime.JSONMerge(t.union, b)
+	t.union = merged
+	return err
+}
+
+// AsDisconnectPeerCommand returns the union data inside the CommandRequest as a DisconnectPeerCommand
+func (t CommandRequest) AsDisconnectPeerCommand() (DisconnectPeerCommand, error) {
+	var body DisconnectPeerCommand
+	err := runtime.JSONUnmarshal(t.union, &body)
+	return body, err
+}
+
+// FromDisconnectPeerCommand overwrites any union data inside the CommandRequest as the provided DisconnectPeerCommand
+func (t *CommandRequest) FromDisconnectPeerCommand(v DisconnectPeerCommand) error {
+	b, err := runtime.JSONMarshal(v)
+	if err != nil {
+		return err
+	}
+	b, err = runtime.JSONMerge(b, []byte(`{"operation":"disconnect_peer"}`))
+	t.union = b
+	return err
+}
+
+// MergeDisconnectPeerCommand performs a merge with any union data inside the CommandRequest, using the provided DisconnectPeerCommand
+func (t *CommandRequest) MergeDisconnectPeerCommand(v DisconnectPeerCommand) error {
+	b, err := runtime.JSONMarshal(v)
+	if err != nil {
+		return err
+	}
+	b, err = runtime.JSONMerge(b, []byte(`{"operation":"disconnect_peer"}`))
+	if err != nil {
+		return err
+	}
+
+	merged, err := runtime.JSONMerge(t.union, b)
+	t.union = merged
+	return err
+}
+
 func (t CommandRequest) Discriminator() (string, error) {
 	var discriminator struct {
 		Discriminator string `json:"operation"`
@@ -2980,6 +3269,10 @@ func (t CommandRequest) ValueByDiscriminator() (any, error) {
 	switch discriminator {
 	case "attach_project":
 		return t.AsAttachProjectCommand()
+	case "connect_peer":
+		return t.AsConnectPeerCommand()
+	case "create_peer_invite":
+		return t.AsCreatePeerInviteCommand()
 	case "create_session":
 		return t.AsCreateSessionCommand()
 	case "delete_queued_message":
@@ -2988,6 +3281,8 @@ func (t CommandRequest) ValueByDiscriminator() (any, error) {
 		return t.AsDeleteSessionCommand()
 	case "detach_project":
 		return t.AsDetachProjectCommand()
+	case "disconnect_peer":
+		return t.AsDisconnectPeerCommand()
 	case "edit_queued_message":
 		return t.AsEditQueuedMessageCommand()
 	case "patch_session":
@@ -2998,6 +3293,8 @@ func (t CommandRequest) ValueByDiscriminator() (any, error) {
 		return t.AsRestartSessionCommand()
 	case "resume_queue":
 		return t.AsResumeQueueCommand()
+	case "revoke_peer_invite":
+		return t.AsRevokePeerInviteCommand()
 	case "steer_session":
 		return t.AsSteerSessionCommand()
 	case "stop_session":

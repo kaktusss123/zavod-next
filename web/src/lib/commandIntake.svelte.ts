@@ -36,6 +36,7 @@ export interface IntakeNotice {
   readonly address: IntakeAddress;
   readonly status: RecoveryStatus;
   readonly sessionId?: string;
+  readonly lostInviteId?: string;
   readonly canRepeat: boolean;
 }
 
@@ -95,6 +96,7 @@ export class CommandIntake {
       address: entry.address,
       status: entry.status,
       sessionId: entry.receipt?.sessionId,
+      lostInviteId: entry.receipt && isLostInvite(entry.receipt) ? entry.receipt.resultId : undefined,
       canRepeat: entry.command !== undefined && (entry.status === "missing" || entry.status === "unavailable"),
     }));
   }
@@ -170,6 +172,9 @@ export class CommandIntake {
       const receipt = this.checkReceipt(address, await this.transport.lookup(address), entry.command?.operation ?? entry.receipt?.operation);
       if (this.entries.get(key) === entry) {
         const waiting = this.awaiting.get(key);
+        // Only the original POST can deliver an invitation's one-time token.
+        // A lookup may finish recovery once that bounded wait has ended.
+        if (waiting && isLostInvite(receipt)) return;
         this.awaiting.delete(key);
         this.observe(address, receipt);
         waiting?.resolve(receipt);
@@ -198,6 +203,7 @@ export class CommandIntake {
     const key = keyOf(address);
     const entry = this.entries.get(key);
     if (entry?.status === "applied" || entry?.status === "failed") {
+      if (entry.receipt && isLostInvite(entry.receipt)) this.clearPersisted(address);
       this.entries.delete(key);
       this.hidden.delete(key);
     } else {
@@ -275,6 +281,11 @@ export class CommandIntake {
           this.entries.set(key, { ...entry, status: entry.status === "missing" ? "missing" : "unavailable", recovering: true });
         }
       }
+      if (frozen.operation === "create_peer_invite") {
+        if (this.awaiting.get(key) === waiter) this.awaiting.delete(key);
+        abort.abort();
+        void this.reconcile(address);
+      }
       throw error;
     } finally {
       clearTimeout(firstLookup);
@@ -285,10 +296,11 @@ export class CommandIntake {
 
   private observe(address: IntakeAddress, receipt: IntakeReceipt): void {
     const key = keyOf(address);
-    const recovering = this.entries.get(key)?.recovering;
+    const lostInvite = isLostInvite(receipt);
+    const recovering = this.entries.get(key)?.recovering || lostInvite;
     if (receipt.state === "applied" || receipt.state === "failed") {
       this.remember(address);
-      this.clearPersisted(address);
+      if (!lostInvite) this.clearPersisted(address);
       if ((receipt.state === "failed" || recovering) && !this.hidden.has(key)) {
         this.entries.set(key, { address, status: receipt.state, receipt });
       } else {
@@ -365,6 +377,10 @@ export class CommandIntake {
     if (event.newValue !== null) this.restoreAddress(event.key);
     this.refresh();
   };
+}
+
+function isLostInvite(receipt: IntakeReceipt): boolean {
+  return receipt.operation === "create_peer_invite" && receipt.state === "applied" && !receipt.peerInvite;
 }
 
 function createReceiptWaiter(): AwaitingReceipt {

@@ -89,6 +89,7 @@ type Store struct {
 	historyReaders    *sql.DB
 	historySpoolBytes atomic.Int64
 	clock             func() time.Time
+	intakeKeyPath     string
 
 	secretMu        sync.Mutex
 	volatileSecrets map[string]map[secretToolCallKey]bool // true = awaiting DB proof
@@ -135,8 +136,9 @@ func Open(ctx context.Context, path string, opts ...Option) (*Store, error) {
 	}
 
 	s := &Store{
-		writer: writerDB,
-		clock:  cfg.clock,
+		writer:        writerDB,
+		clock:         cfg.clock,
+		intakeKeyPath: path + ".intake-key",
 	}
 
 	if err := s.initNodeMeta(ctx, cfg.nodeID, cfg.nodeEpoch); err != nil {

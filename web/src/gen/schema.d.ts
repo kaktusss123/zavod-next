@@ -787,7 +787,39 @@ export interface components {
             addedAt: string;
         };
         /** @description A typed mutation. Resolve target and guard values only at its owning node. */
-        CommandRequest: components["schemas"]["CreateSessionCommand"] | components["schemas"]["PatchSessionCommand"] | components["schemas"]["DeleteSessionCommand"] | components["schemas"]["SubmitInputCommand"] | components["schemas"]["SteerSessionCommand"] | components["schemas"]["EditQueuedMessageCommand"] | components["schemas"]["DeleteQueuedMessageCommand"] | components["schemas"]["ResumeQueueCommand"] | components["schemas"]["StopSessionCommand"] | components["schemas"]["RestartSessionCommand"] | components["schemas"]["RespondDialogCommand"] | components["schemas"]["AttachProjectCommand"] | components["schemas"]["DetachProjectCommand"];
+        CommandRequest: components["schemas"]["CreateSessionCommand"] | components["schemas"]["PatchSessionCommand"] | components["schemas"]["DeleteSessionCommand"] | components["schemas"]["SubmitInputCommand"] | components["schemas"]["SteerSessionCommand"] | components["schemas"]["EditQueuedMessageCommand"] | components["schemas"]["DeleteQueuedMessageCommand"] | components["schemas"]["ResumeQueueCommand"] | components["schemas"]["StopSessionCommand"] | components["schemas"]["RestartSessionCommand"] | components["schemas"]["RespondDialogCommand"] | components["schemas"]["AttachProjectCommand"] | components["schemas"]["DetachProjectCommand"] | components["schemas"]["CreatePeerInviteCommand"] | components["schemas"]["RevokePeerInviteCommand"] | components["schemas"]["ConnectPeerCommand"] | components["schemas"]["DisconnectPeerCommand"];
+        CreatePeerInviteCommand: {
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            operation: "create_peer_invite";
+            body: components["schemas"]["CreatePeerInviteCommandBody"];
+        };
+        RevokePeerInviteCommand: {
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            operation: "revoke_peer_invite";
+            body: components["schemas"]["RevokePeerInviteCommandBody"];
+        };
+        ConnectPeerCommand: {
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            operation: "connect_peer";
+            body: components["schemas"]["ConnectPeerCommandBody"];
+        };
+        DisconnectPeerCommand: {
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            operation: "disconnect_peer";
+            body: components["schemas"]["DisconnectPeerCommandBody"];
+        };
         CreateSessionCommand: {
             /**
              * @description discriminator enum property added by openapi-typescript
@@ -915,6 +947,33 @@ export interface components {
         DetachCommandProject: {
             bindingId: string;
         };
+        CreatePeerInviteCommandBody: {
+            name: string;
+            /** Format: int64 */
+            ttlSeconds?: number;
+        };
+        RevokePeerInviteCommandBody: {
+            inviteId: string;
+        };
+        ConnectPeerCommandBody: {
+            hubUrl: string;
+            /** @description One-time invitation. It is never returned by receipt lookup. */
+            token: string;
+            name?: string;
+        };
+        DisconnectPeerCommandBody: {
+            peerId: string;
+            bindingId: string;
+            /** @enum {string} */
+            direction: "inbound" | "outbound";
+        };
+        PeerInviteIssue: {
+            id: string;
+            name: string;
+            token: string;
+            /** Format: date-time */
+            expiresAt: string;
+        };
         CommandIntakeReceipt: {
             nodeId: string;
             nodeEpoch: string;
@@ -934,6 +993,8 @@ export interface components {
             /** Format: int64 */
             seq?: number;
             targetDeleted?: boolean;
+            /** @description Returned once by the local invitation-creation response, never by receipt lookup or replay. */
+            peerInvite?: components["schemas"]["PeerInviteIssue"];
             /** @description Stable code. It does not include request data. */
             reason?: string;
         };

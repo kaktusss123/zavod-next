@@ -78,10 +78,9 @@ func runAuthLink(ctx context.Context, args []string, stdout, stderr io.Writer) e
 		return err
 	}
 
-	parsed.Path = strings.TrimRight(parsed.Path, "/") + "/api/auth/redeem"
-	q := parsed.Query()
-	q.Set("token", rawToken)
-	parsed.RawQuery = q.Encode()
+	parsed.Path = strings.TrimRight(parsed.Path, "/") + "/"
+	q := url.Values{"token": {rawToken}}
+	parsed.Fragment = "/auth/redeem?" + q.Encode()
 
 	_, _ = fmt.Fprintf(stdout, "Session ID: %s\n", sess.ID)
 	_, _ = fmt.Fprintf(stdout, "Label:      %s\n", sess.Label)

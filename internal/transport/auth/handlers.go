@@ -45,8 +45,9 @@ type redeemResponse struct {
 }
 
 // HandleRedeem validates an operator session token and sets the long-lived HttpOnly cookie.
-// Supports POST JSON {"token":"..."} and GET /api/auth/redeem?token=... (for `zavod auth link`).
+// Supports POST JSON {"token":"..."} and legacy GET /api/auth/redeem?token=... links.
 func (h *Handlers) HandleRedeem(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Referrer-Policy", "no-referrer")
 	var rawToken string
 	switch r.Method {
 	case http.MethodGet:

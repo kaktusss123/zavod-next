@@ -2,10 +2,24 @@
   import type { CommandIntake, IntakeNotice } from "../../lib/commandIntake.svelte.js";
   import Button from "./Button.svelte";
 
-  let { intake, onOpenSession }: {
+  let { intake, onOpenSession, revokeInvite }: {
     intake: CommandIntake;
     onOpenSession: (nodeId: string, sessionId: string) => void;
+    revokeInvite?: (inviteId: string) => Promise<void>;
   } = $props();
+
+  let revokeError = $state<string | null>(null);
+
+  async function revokeRecoveredInvite(notice: IntakeNotice): Promise<void> {
+    if (!notice.lostInviteId || !revokeInvite) return;
+    revokeError = null;
+    try {
+      await revokeInvite(notice.lostInviteId);
+      intake.dismiss(notice.address);
+    } catch {
+      revokeError = "Не удалось отозвать приглашение. Проверьте соединение и повторите.";
+    }
+  }
 
   const messages: Record<Exclude<IntakeNotice["status"], "sending">, string> = {
     accepted: "Владелец принял команду. Ждём результат.",
@@ -29,6 +43,7 @@
         <Button size="sm" variant="secondary" onclick={() => { intake.legacyWarning = false; }}>Закрыть</Button>
       </div>
     {/if}
+    {#if revokeError}<div role="alert">{revokeError}</div>{/if}
     {#each intake.notices as notice (JSON.stringify(notice.address))}
       {#if notice.status !== "sending"}
         <div class="entry" aria-live="polite">
@@ -51,6 +66,11 @@
               {@const target = notice.sessionId}
               <Button size="sm" variant="secondary" onclick={() => onOpenSession(notice.address.nodeId, target)}>
                 Открыть задачу
+              </Button>
+            {/if}
+            {#if notice.lostInviteId && revokeInvite}
+              <Button size="sm" variant="secondary" onclick={() => void revokeRecoveredInvite(notice)}>
+                Отозвать недоставленное приглашение
               </Button>
             {/if}
             <Button size="sm" variant="secondary" onclick={() => intake.dismiss(notice.address)}>

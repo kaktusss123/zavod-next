@@ -56,6 +56,7 @@ export interface PeerLocalNode {
 }
 
 export interface InboundPeerInfo {
+  bindingId?: string;
   peerId: string;
   name: string;
   online: boolean;
@@ -63,6 +64,7 @@ export interface InboundPeerInfo {
 }
 
 export interface OutboundPeerInfo {
+  bindingId?: string;
   id: string;
   peerId: string;
   hubNodeId: string;
@@ -247,10 +249,12 @@ export interface ZavodApi {
     name: string;
     ttlSeconds?: number;
   }): Promise<CreatePeerInviteResponse>;
+  revokePeerInvite?(inviteId: string): Promise<void>;
   connectPeer(body: ConnectPeerRequest): Promise<OutboundPeerInfo>;
   removePeer(
     peerId: string,
     direction?: "inbound" | "outbound",
+    bindingId?: string,
   ): Promise<{ ok: boolean }>;
 }
 
@@ -335,6 +339,7 @@ export function createZavodApi(
 ): ZavodApi {
   const normalizedBaseUrl = baseUrl.replace(/\/+$/, "");
   const getFetch = (): typeof fetch => fetchImpl ?? globalThis.fetch;
+  let localNodeId: string | undefined;
 
   async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
     const url = `${normalizedBaseUrl}${path}`;
@@ -379,7 +384,9 @@ export function createZavodApi(
       );
     },
     lookup(address) {
-      return requestJson<IntakeReceipt>(commandPath(address), { method: "GET", cache: "no-store" });
+      return requestJson<IntakeReceipt>(commandPath(address), {
+        method: "GET", cache: "no-store", signal: AbortSignal.timeout(3500),
+      });
     },
     errorStatus: (error) => error instanceof ApiError ? error.status : 0,
   });
@@ -420,7 +427,9 @@ export function createZavodApi(
   return {
     async listNodes() {
       try {
-        return unwrap(await client.GET("/api/nodes"));
+        const catalog = unwrap(await client.GET("/api/nodes"));
+        localNodeId = catalog.localNodeId;
+        return catalog;
       } catch (err) {
         throw wrapNetworkError(err);
       }
@@ -905,12 +914,18 @@ export function createZavodApi(
     },
 
     async listPeers() {
-      return requestJson<PeersListResponse>("/api/peers", {
-        method: "GET",
-      });
+      const peers = await requestJson<PeersListResponse>("/api/peers", { method: "GET" });
+      localNodeId = peers.localNode.nodeId;
+      return peers;
     },
 
     async createPeerInvite(body) {
+      const receipt = localNodeId && await intake?.submit(localNodeId, { operation: "create_peer_invite", body });
+      if (receipt) {
+        await applied(receipt);
+        if (receipt.peerInvite) return receipt.peerInvite;
+        throw new ApiError(502, "peer_outcome_uncertain", "Приглашение выдано. Утерянный секрет можно отозвать из квитанции.");
+      }
       return requestJson<CreatePeerInviteResponse>("/api/peer/invites", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -918,7 +933,21 @@ export function createZavodApi(
       });
     },
 
+    async revokePeerInvite(inviteId) {
+      const receipt = localNodeId && await intake?.submit(localNodeId, { operation: "revoke_peer_invite", body: { inviteId } });
+      if (!receipt) throw new ApiError(400, "bad_request", "Отзыв приглашения недоступен на этой машине.");
+      await applied(receipt);
+    },
+
     async connectPeer(body) {
+      const receipt = localNodeId && await intake?.submit(localNodeId, { operation: "connect_peer", body });
+      if (receipt) {
+        const current = await applied(receipt);
+        const peers = await requestJson<PeersListResponse>("/api/peers", { method: "GET" });
+        const saved = peers.outbound.find((entry) => entry.id === current.resultId);
+        if (!saved) throw new ApiError(409, "conflict", "Это подключение уже изменилось.");
+        return saved;
+      }
       return requestJson<OutboundPeerInfo>("/api/peers/connect", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -926,7 +955,17 @@ export function createZavodApi(
       });
     },
 
-    async removePeer(peerId, direction) {
+    async removePeer(peerId, direction, bindingId) {
+      if (localNodeId && intake?.supported(localNodeId)) {
+        if (!direction || !bindingId) throw new ApiError(409, "conflict", "Обновите список подключений.");
+        const receipt = await intake.submit(localNodeId, {
+          operation: "disconnect_peer", body: { peerId, direction, bindingId },
+        });
+        if (receipt) {
+          await applied(receipt);
+          return { ok: true };
+        }
+      }
       const query = direction ? `?direction=${encodeURIComponent(direction)}` : "";
       return requestJson<{ ok: boolean }>(
         `/api/peers/${encodeURIComponent(peerId)}${query}`,

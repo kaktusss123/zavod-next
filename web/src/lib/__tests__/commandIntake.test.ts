@@ -118,6 +118,42 @@ describe("addressed command recovery", () => {
     expect(window.localStorage.length).toBe(0);
   });
 
+  it("keeps the original POST available for the one-time invitation token", async () => {
+    const intake = new CommandIntake(() => node);
+    const { submit, lookup } = attachTransport(intake);
+    const invitation = { ...address, operation: "create_peer_invite", state: "applied", replayed: true, resultId: "invite-id" } as const;
+    let deliverPost!: (receipt: IntakeReceipt) => void;
+    submit.mockReturnValueOnce(new Promise((resolve) => { deliverPost = resolve; }));
+    lookup.mockResolvedValueOnce(invitation);
+
+    const pending = intake.submit(node.nodeId, {
+      operation: "create_peer_invite", body: { name: "Work" },
+    }, address.commandId);
+    await intake.reconcile(address);
+    expect(window.localStorage.length).toBe(1);
+    expect(intake.notices).toEqual([]);
+    deliverPost({
+      ...invitation, replayed: false,
+      peerInvite: { id: "invite-id", name: "Work", token: "one-time", expiresAt: "2026-12-08T12:30:00Z" },
+    });
+    await expect(pending).resolves.toMatchObject({ peerInvite: { token: "one-time" } });
+    expect(window.localStorage.length).toBe(0);
+  });
+
+  it("keeps a recovered lost invitation revocable across another reload", async () => {
+    const intake = new CommandIntake(() => node);
+    const { submit, lookup } = attachTransport(intake);
+    submit.mockRejectedValueOnce(new Error("disconnected"));
+    lookup.mockResolvedValue({ ...address, operation: "create_peer_invite", state: "applied", replayed: true, resultId: "invite-id" });
+    await expect(intake.submit(node.nodeId, {
+      operation: "create_peer_invite", body: { name: "Work" },
+    }, address.commandId)).rejects.toThrow("disconnected");
+    await vi.waitFor(() => expect(intake.notices[0]?.lostInviteId).toBe("invite-id"));
+    expect(window.localStorage.length).toBe(1);
+    intake.dismiss(address);
+    expect(window.localStorage.length).toBe(0);
+  });
+
   it("dismisses unresolved status in one tab without removing the durable ID", async () => {
     const intake = new CommandIntake(() => node);
     const { submit } = attachTransport(intake);

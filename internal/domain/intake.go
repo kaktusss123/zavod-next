@@ -2,6 +2,7 @@ package domain
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -31,6 +32,10 @@ const (
 	IntakeAttachProject IntakeOperation = "attach_project"
 	IntakeDetachProject IntakeOperation = "detach_project"
 	IntakeUpload        IntakeOperation = "upload_attachment"
+	IntakeInvite        IntakeOperation = "create_peer_invite"
+	IntakeRevokeInvite  IntakeOperation = "revoke_peer_invite"
+	IntakeConnect       IntakeOperation = "connect_peer"
+	IntakeDisconnect    IntakeOperation = "disconnect_peer"
 )
 
 type IntakeSubmission struct {
@@ -128,4 +133,36 @@ type IntakeUploadWorkspace interface {
 	PrepareIntakeUpload(context.Context, string, IntakeUploadRequest, []byte) error
 	ApplyIntakeUpload(context.Context, string, string, string) error
 	DiscardIntakeUpload(string, string) error
+}
+
+type LocalIntakeService interface {
+	AcceptLocalIntake(context.Context, IntakeIdentity, func() error) (IntakeReceipt, error)
+}
+
+type PeerIntakeStore interface {
+	PeerCommandFingerprint([]byte) (string, error)
+	CreatePeerInviteCommand(context.Context, string, string, time.Time, *IntakeIdentity) (PeerInvite, error)
+	RevokePeerInviteCommand(context.Context, string, *IntakeIdentity) error
+	RevokePeerBindingCommand(context.Context, string, string, *IntakeIdentity) error
+	BeginPeerIntake(context.Context, IntakeIdentity, string) error
+	PendingPeerIntake(context.Context) ([]PendingIntake, error)
+	MarkIntakeWritePossible(context.Context, IntakeAddress) (bool, error)
+	CompleteStandaloneIntake(context.Context, IntakeAddress, IntakeState, string) error
+}
+
+// PeerBindingID is a public generation identifier derived from the stored,
+// high-entropy credential digest. It is not a credential hash or a secret.
+func PeerBindingID(credentialHash string) string {
+	return fmt.Sprintf("%x", sha256.Sum256([]byte("peer-binding\x00"+credentialHash)))
+}
+
+type PeerInviteIssue struct {
+	ID        string
+	Name      string
+	Token     string
+	ExpiresAt time.Time
+}
+
+type PeerCommandService interface {
+	AcceptPeerCommand(context.Context, IntakeSubmission) (IntakeReceipt, *PeerInviteIssue, error)
 }

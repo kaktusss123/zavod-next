@@ -46,6 +46,7 @@ type ServerConfig struct {
 	Engine         domain.EngineService
 	Peers          PeerRouter
 	MaxUploadBytes int64
+	PeerCommands   domain.PeerCommandService
 }
 
 // Server implements api.StrictServerInterface over local EngineService and remote PeerRouter.
@@ -53,6 +54,7 @@ type Server struct {
 	engine         domain.EngineService
 	peers          PeerRouter
 	maxUploadBytes int64
+	peerCommands   domain.PeerCommandService
 }
 
 var _ api.StrictServerInterface = (*Server)(nil)
@@ -70,6 +72,7 @@ func NewServer(cfg ServerConfig) (*Server, error) {
 		engine:         cfg.Engine,
 		peers:          cfg.Peers,
 		maxUploadBytes: maxUpload,
+		peerCommands:   cfg.PeerCommands,
 	}, nil
 }
 

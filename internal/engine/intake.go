@@ -75,6 +75,10 @@ func (e *Engine) AcceptCommand(ctx context.Context, submission domain.IntakeSubm
 	})
 }
 
+func (e *Engine) AcceptLocalIntake(ctx context.Context, identity domain.IntakeIdentity, execute func() error) (domain.IntakeReceipt, error) {
+	return e.acceptIntake(ctx, identity, execute)
+}
+
 func (e *Engine) acceptIntake(ctx context.Context, identity domain.IntakeIdentity, execute func() error) (domain.IntakeReceipt, error) {
 	store, err := e.intakeStore(ctx, identity.Address)
 	if err != nil {

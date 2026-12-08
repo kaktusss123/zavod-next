@@ -34,7 +34,9 @@ SELECT intake_fence FROM sessions WHERE id = ? AND deleted_at IS NULL;
 UPDATE command_intake
 SET write_possible = 1
 WHERE command_id = ? AND write_possible = 0 AND target_deleted = 0 AND state = 'accepted'
-  AND fence = (SELECT intake_fence FROM sessions WHERE id = command_intake.session_id AND deleted_at IS NULL);
+  AND (session_id = '' OR fence = (
+    SELECT intake_fence FROM sessions WHERE id = command_intake.session_id AND deleted_at IS NULL
+  ));
 
 -- name: ListPendingCommandWork :many
 SELECT * FROM command_intake
@@ -76,3 +78,6 @@ WHERE q.state IN ('queued', 'paused') AND s.queue_paused = 0 AND s.deleted_at IS
 -- name: CompleteStandaloneIntake :execrows
 UPDATE command_intake SET state = sqlc.arg(next_state), reason = sqlc.arg(reason)
 WHERE command_id = sqlc.arg(command_key) AND state = 'accepted' AND attempt_id = '' AND target_deleted = 0;
+
+-- name: ListPendingPeerCommands :many
+SELECT * FROM command_intake WHERE state = 'accepted' AND operation IN ('connect_peer', 'disconnect_peer');

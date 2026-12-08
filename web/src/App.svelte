@@ -741,7 +741,7 @@
       bind:leftToggleEl={leftOpenBtn}
       bind:rightToggleEl={rightOpenBtn}
     />
-    <CommandIntakeStatus intake={app.intake} onOpenSession={handleSelectSession} />
+    <CommandIntakeStatus intake={app.intake} onOpenSession={handleSelectSession} revokeInvite={app.api.revokePeerInvite} />
 
     {#if !layout.leftOpen && app.archive.errorList.length > 0}
       <div class="zavod-column-track shrink-0 pt-2">

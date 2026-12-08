@@ -302,6 +302,14 @@ func serve(
 		return fmt.Errorf("start outbound peer manager: %w", err)
 	}
 
+	if err := srv.RecoverPeerCommands(runCtx); err != nil {
+		_ = ln.Close()
+		_ = outboundMgr.Close()
+		_ = srv.Close()
+		_ = eng.Shutdown(context.Background())
+		return fmt.Errorf("recover peer commands: %w", err)
+	}
+
 	info, _ := eng.NodeActivity(ctx)
 	_, _ = fmt.Fprintf(stdout, "zavod listening on http://%s (node=%s name=%s role=%s)\n",
 		ln.Addr().String(), info.NodeID, info.Name, opts.role)

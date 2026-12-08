@@ -1780,6 +1780,10 @@ components:
         - $ref: '#/components/schemas/RespondDialogCommand'
         - $ref: '#/components/schemas/AttachProjectCommand'
         - $ref: '#/components/schemas/DetachProjectCommand'
+        - $ref: '#/components/schemas/CreatePeerInviteCommand'
+        - $ref: '#/components/schemas/RevokePeerInviteCommand'
+        - $ref: '#/components/schemas/ConnectPeerCommand'
+        - $ref: '#/components/schemas/DisconnectPeerCommand'
       discriminator:
         propertyName: operation
         mapping:
@@ -1796,6 +1800,54 @@ components:
           respond_dialog: '#/components/schemas/RespondDialogCommand'
           attach_project: '#/components/schemas/AttachProjectCommand'
           detach_project: '#/components/schemas/DetachProjectCommand'
+          create_peer_invite: '#/components/schemas/CreatePeerInviteCommand'
+          revoke_peer_invite: '#/components/schemas/RevokePeerInviteCommand'
+          connect_peer: '#/components/schemas/ConnectPeerCommand'
+          disconnect_peer: '#/components/schemas/DisconnectPeerCommand'
+
+    CreatePeerInviteCommand:
+      type: object
+      additionalProperties: false
+      required: [operation, body]
+      properties:
+        operation:
+          type: string
+          enum: [create_peer_invite]
+        body:
+          $ref: '#/components/schemas/CreatePeerInviteCommandBody'
+
+    RevokePeerInviteCommand:
+      type: object
+      additionalProperties: false
+      required: [operation, body]
+      properties:
+        operation:
+          type: string
+          enum: [revoke_peer_invite]
+        body:
+          $ref: '#/components/schemas/RevokePeerInviteCommandBody'
+
+    ConnectPeerCommand:
+      type: object
+      additionalProperties: false
+      required: [operation, body]
+      properties:
+        operation:
+          type: string
+          enum: [connect_peer]
+        body:
+          $ref: '#/components/schemas/ConnectPeerCommandBody'
+
+    DisconnectPeerCommand:
+      type: object
+      additionalProperties: false
+      required: [operation, body]
+      properties:
+        operation:
+          type: string
+          enum: [disconnect_peer]
+        body:
+          $ref: '#/components/schemas/DisconnectPeerCommandBody'
 
     CreateSessionCommand:
       type: object
@@ -2000,6 +2052,61 @@ components:
         bindingId:
           type: string
           minLength: 1
+    CreatePeerInviteCommandBody:
+      type: object
+      required: [name]
+      properties:
+        name:
+          type: string
+          minLength: 1
+        ttlSeconds:
+          type: integer
+          format: int64
+          minimum: 0
+    RevokePeerInviteCommandBody:
+      type: object
+      required: [inviteId]
+      properties:
+        inviteId:
+          type: string
+          minLength: 1
+    ConnectPeerCommandBody:
+      type: object
+      required: [hubUrl, token]
+      properties:
+        hubUrl:
+          type: string
+        token:
+          type: string
+          description: One-time invitation. It is never returned by receipt lookup.
+        name:
+          type: string
+    DisconnectPeerCommandBody:
+      type: object
+      required: [peerId, bindingId, direction]
+      properties:
+        peerId:
+          type: string
+          minLength: 1
+        bindingId:
+          type: string
+          minLength: 1
+        direction:
+          type: string
+          enum: [inbound, outbound]
+    PeerInviteIssue:
+      type: object
+      required: [id, name, token, expiresAt]
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+        token:
+          type: string
+        expiresAt:
+          type: string
+          format: date-time
     CommandIntakeReceipt:
       type: object
       required: [nodeId, nodeEpoch, commandId, operation, state, replayed]
@@ -2035,6 +2142,9 @@ components:
           format: int64
         targetDeleted:
           type: boolean
+        peerInvite:
+          $ref: '#/components/schemas/PeerInviteIssue'
+          description: Returned once by the local invitation-creation response, never by receipt lookup or replay.
         reason:
           type: string
           description: Stable code. It does not include request data.

@@ -323,12 +323,13 @@
     key: string,
     peerId: string,
     direction: "inbound" | "outbound",
+    bindingId?: string,
   ): Promise<void> {
     if (removingKey) return;
     removingKey = key;
     removeError = null;
     try {
-      await api.removePeer(peerId, direction);
+      await api.removePeer(peerId, direction, ...bindingId ? [bindingId] : []);
       confirmRemoveKey = null;
       await loadPeers();
       onPeersChanged?.();
@@ -747,7 +748,7 @@
           {:else}
             <div class="space-y-2">
               {#each outboundPeers as peer (peer.id)}
-                {@const rowKey = `outbound:${peer.id}`}
+                {@const rowKey = `outbound:${peer.id}:${peer.bindingId ?? ""}`}
                 {@const busy = removingKey === rowKey}
                 <div
                   data-testid="peer-row-outbound"
@@ -788,7 +789,7 @@
                             size="xs"
                             disabled={busy}
                             onclick={() =>
-                              void handleRemovePeer(rowKey, peer.id, "outbound")}
+                              void handleRemovePeer(rowKey, peer.id, "outbound", peer.bindingId)}
                           >
                             {busy ? "..." : "Confirm"}
                           </Button>
@@ -820,7 +821,7 @@
               {/each}
 
               {#each inboundPeers as peer (peer.peerId)}
-                {@const rowKey = `inbound:${peer.peerId}`}
+                {@const rowKey = `inbound:${peer.peerId}:${peer.bindingId ?? ""}`}
                 {@const busy = removingKey === rowKey}
                 <div
                   data-testid="peer-row-inbound"
@@ -864,7 +865,7 @@
                             size="xs"
                             disabled={busy}
                             onclick={() =>
-                              void handleRemovePeer(rowKey, peer.peerId, "inbound")}
+                              void handleRemovePeer(rowKey, peer.peerId, "inbound", peer.bindingId)}
                           >
                             {busy ? "..." : "Confirm"}
                           </Button>
