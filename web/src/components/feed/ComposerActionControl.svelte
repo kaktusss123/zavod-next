@@ -579,7 +579,7 @@
             {:else if item.detail}
               <span
                 id={descriptionId}
-                class="mt-0.5 block text-[12px] leading-[16px] text-[#aaaaaa]"
+                class="mt-0.5 block text-[12px] leading-[16px] text-text-secondary"
               >
                 {item.detail}
               </span>

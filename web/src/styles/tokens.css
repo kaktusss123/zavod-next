@@ -1,12 +1,14 @@
 /*
  * ZAVOD Design Tokens (Tailwind CSS v4 @theme)
- * Aligned 1:1 with the approved interactive mockup (6.html :root + #style18).
+ * Core dark surface, typography, status signal, and diff palette.
  */
 
 :root {
   color-scheme: dark;
 
-  /* Core mockup tokens (6.html #base + #style18) */
+  /* Core dark palette and typography aliases */
+  --sans: var(--font-sans);
+  --mono: var(--font-mono);
   --floor: #0b0b0a;
   --bench: #111110;
   --plate: #181816;
@@ -85,7 +87,7 @@
   /* Keyboard focus ring */
   --zavod-focus-ring: var(--lamp-run);
 
-  /* Diff colors (6.html #wideK) */
+  /* Diff colors */
   --zavod-diff-add-bg: #173329;
   --zavod-diff-add-text: #a2e5bd;
   --zavod-diff-del-bg: #372120;

@@ -776,7 +776,7 @@
 {/snippet}
 
 <div class="zavod-wide-changes flex h-full min-h-0 flex-col bg-[#10100f] text-[#ecece7]">
-  <!-- Top 50px header matching #wideK .review -->
+  <!-- Top 50px review header -->
   <div class="flex h-[var(--zavod-header-height)] shrink-0 items-center justify-between gap-2 border-b border-[rgba(255,255,255,0.095)] bg-[#10100f] px-4">
     <div class="flex min-w-0 items-center gap-2">
       {#if onClose}
@@ -958,7 +958,7 @@
     </div>
   {/if}
 
-  <!-- Two-pane body (#wideBodyK .pair: minmax(275px, 36%) minmax(0, 1fr) on >=660px) -->
+  <!-- Two-pane body: minmax(275px, 36%) tree and diff reader on >=660px -->
   <div class="zavod-changes-pair {files.length > 0 ? 'has-tree' : ''}">
     {#if files.length > 0}
       <!-- Left file tree / flat list pane -->
@@ -1095,7 +1095,7 @@
       </aside>
     {/if}
 
-    <!-- Right continuous diff cards pane (#wideBodyK .reader) -->
+    <!-- Right continuous diff cards pane -->
     <div
       bind:this={listScrollEl}
       data-testid="changes-scroll-list"
@@ -1324,55 +1324,9 @@
     padding: 8px 10px;
   }
 
-  /* Exact #wideBodyK diff patch surface, hunk headers (.part), and lines (.ins / .out) */
   .zavod-diff-card > :global(div:nth-child(2)) {
     border-top: 1px solid rgba(255, 255, 255, 0.08);
     background: #10100f;
-  }
-
-  .zavod-diff-card :global([data-testid="changes-patch-pre"]) {
-    padding: 0 0 8px;
-    font-family: var(--font-mono);
-    font-size: 13px;
-    line-height: 21px;
-  }
-
-  .zavod-diff-card :global([data-testid="changes-patch-pre"] > [class*="bg-[#161614]"]) {
-    margin: 8px 0 0;
-    border: 0;
-    border-radius: 5px 5px 0 0;
-    background: #1c1c1a;
-    padding: 6px 10px;
-    font-family: var(--font-sans);
-    font-size: 12px;
-    line-height: 18px;
-    color: #aaa9a2;
-  }
-
-  .zavod-diff-card :global([data-testid="changes-patch-pre"] > [class*="bg-[#152c22]"]) {
-    background: #173329;
-    color: #a2e5bd;
-    padding-block: 1px;
-  }
-
-  .zavod-diff-card :global([data-testid="changes-patch-pre"] > [class*="bg-[#2e1718]"]) {
-    background: #372120;
-    color: #efaaa4;
-    padding-block: 1px;
-  }
-
-  .zavod-diff-card :global([data-testid="changes-patch-pre"] > [class*="bg-[#152c22]"] [class*="text-[#4fd69c]"]) {
-    color: #a2e5bd;
-  }
-
-  .zavod-diff-card :global([data-testid="changes-patch-pre"] > [class*="bg-[#2e1718]"] [class*="text-[#ff766e]"]) {
-    color: #efaaa4;
-  }
-
-  .zavod-diff-card :global([data-testid="changes-patch-pre"] > div > :is([data-old-line], [data-new-line])) {
-    opacity: 0.72;
-    font-size: 12px;
-    line-height: 21px;
   }
 
   .zavod-changes-scroll {

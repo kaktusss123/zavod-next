@@ -184,8 +184,7 @@
     background: rgba(240, 236, 224, 0.09);
     color: var(--chalk, #ecebe6);
     font-weight: 500;
-    outline: 1px solid var(--zavod-border-strong, rgba(240, 236, 224, 0.17));
-    outline-offset: -1px;
+    box-shadow: inset 0 0 0 1px var(--zavod-border-strong, rgba(240, 236, 224, 0.17));
   }
 
   @media (prefers-reduced-motion: reduce) {

@@ -567,4 +567,11 @@
     font-variant-numeric: tabular-nums;
     color: #aaa9a2;
   }
+
+  @media (prefers-reduced-motion: reduce) {
+    .zavod-strip-label,
+    .zavod-strip-label::after {
+      transition: none;
+    }
+  }
 </style>

@@ -365,7 +365,7 @@
       style="z-index: var(--zavod-z-modal);"
       class="zavod-file-viewer fixed inset-y-0 left-0 right-0 flex flex-col overflow-hidden bg-[#10100f] text-[#ecece7] shadow-[-18px_0_45px_rgba(0,0,0,0.4)] min-[961px]:left-[248px] min-[961px]:border-l min-[961px]:border-[#393937] min-[1148px]:left-[340px]"
     >
-      <!-- Top bar matching #wideK surface (desktop 50px) and phone stacked -->
+      <!-- Top bar: desktop 50px and stacked phone layout -->
       {#if isPhone}
         <div class="shrink-0 border-b border-[rgba(255,255,255,0.095)] bg-[#10100f] px-3 py-2 space-y-1.5">
           <div class="flex items-center justify-between gap-2">
@@ -618,7 +618,7 @@
         </div>
       {/if}
 
-      <!-- Search bar matching #wideK header surface -->
+      <!-- In-file search bar -->
       {#if searchOpen && file && !file.binary}
         <div
           data-testid="file-viewer-search-bar"
@@ -752,7 +752,7 @@
         </div>
       {/if}
 
-      <!-- Code view matching #wideK surface -->
+      <!-- Code view -->
       <div
         bind:this={scrollEl}
         onscroll={() => {

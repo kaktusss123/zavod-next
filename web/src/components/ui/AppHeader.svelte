@@ -280,7 +280,7 @@
         <div class="inline-flex min-w-0 max-w-full items-center px-[9px] py-[7px]">
           <h1
             data-testid="pending-session-title"
-            class="zavod-conv-title truncate"
+            class="zavod-conv-title font-semibold truncate"
           >
             {summary?.title?.trim() || "Сессия"}
           </h1>
@@ -349,7 +349,7 @@
           >
             <h1
               data-testid="new-session-title"
-              class="zavod-conv-title truncate"
+              class="zavod-conv-title font-semibold truncate"
             >
               {firstSend?.draft.title.trim() || "Новая сессия"}
             </h1>

@@ -1219,7 +1219,7 @@
             </div>
           </div>
 
-          <!-- Floating visible-time Undo toast matching #settingsM .stM.floatM.timedM -->
+          <!-- Floating visible-time Undo toast -->
           {#if undoEntry}
             <div
               role="status"
@@ -2182,7 +2182,7 @@
     }
   }
 
-  /* Desktop compact rules from 6.html (#settingsM ms.textContent) */
+  /* Desktop compact rules */
   @media (min-width: 801px) {
     :global(.zavod-settings-dialog) {
       max-width: 1280px;
@@ -2564,9 +2564,13 @@
   }
 
   @media (pointer: coarse) {
-    :global(.zavod-settings-icon-btn) {
+    :global(.zavod-settings-icon-btn),
+    :global(.zavod-settings-icon-btn.toastCloseM),
+    .clearFindM {
       width: 44px;
       height: 44px;
+      min-width: 44px;
+      min-height: 44px;
     }
 
     .txbM,
@@ -2577,8 +2581,16 @@
     }
   }
 
+  :global(.zavod-settings-dialog.is-phone) .clearFindM {
+    width: 44px;
+    height: 44px;
+    min-width: 44px;
+    min-height: 44px;
+  }
+
   @media (prefers-reduced-motion: reduce) {
-    .rowM {
+    .rowM,
+    .timedBarM {
       transition: none;
     }
   }

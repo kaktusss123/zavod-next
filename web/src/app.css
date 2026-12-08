@@ -97,7 +97,7 @@ body { font-size: 14px; }
   }
 }
 
-/* Mockup running composer border sweep (6.html #style18 + #base) */
+/* Running composer border sweep */
 @keyframes zavod-runline-sweep {
   0% {
     transform: translateX(-100%);
@@ -138,7 +138,7 @@ body { font-size: 14px; }
   animation: zavod-runline-sweep 2.4s var(--zavod-panel-ease) infinite;
 }
 
-/* Mockup action tick wave (6.html #late) */
+/* Action tick wave animation */
 @keyframes zavod-tick-wave {
   0%, 12%, 100% {
     opacity: 0.42;
