@@ -33,13 +33,14 @@ type NewStreamEvent struct {
 
 // StreamEvent is a committed, monotonically ordered session event.
 type StreamEvent struct {
-	Seq         int64
-	SessionID   string
-	StreamID    string
-	TurnID      string
-	Kind        StreamEventKind
-	PayloadJSON json.RawMessage
-	CreatedAt   time.Time
+	Seq                int64
+	SessionID          string
+	StreamID           string
+	TurnID             string
+	Kind               StreamEventKind
+	PayloadJSON        json.RawMessage
+	CreatedAt          time.Time
+	SecretMarkRecorded bool `json:"-"`
 }
 
 type ExecutionSettings struct {

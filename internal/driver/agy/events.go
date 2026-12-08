@@ -102,19 +102,35 @@ func (s *Session) handleNotification(method string, raw json.RawMessage) {
 	}
 	s.mu.Lock()
 	turn := s.turn
-	if turn == nil || params.SessionID != s.nativeID {
+	nativeID := s.nativeID
+	s.mu.Unlock()
+	if params.SessionID != nativeID {
+		return
+	}
+	if turn == nil {
 		// ACP replays earlier messages during session/load. This node already
 		// owns its durable event history and never appends the replay.
-		s.mu.Unlock()
+		// Between turns in the same launch, a late secret tool update for an ID
+		// observed in exactly one prior turn can still emit an existing-only mark.
+		if (update.Type == "tool_call" || update.Type == "tool_call_update") &&
+			update.ID != "" && domain.HasSecretMarkerJSON(raw) {
+			if prevTurnID := s.completedToolTurns[update.ID]; prevTurnID != "" {
+				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+				defer cancel()
+				s.emitExistingSecretMark(ctx, "root", prevTurnID, update.ID)
+			}
+		}
 		return
 	}
 	turnID := turn.id
-	s.mu.Unlock()
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	switch update.Type {
 	case "agent_message_chunk", "agent_thought_chunk":
+		if domain.HasSecretMarkerJSON(raw) {
+			return
+		}
 		text := blockText(update.Content)
 		if text == "" {
 			return
@@ -141,6 +157,17 @@ func (s *Session) handleNotification(method string, raw json.RawMessage) {
 			return
 		}
 		if domain.HasSecretMarkerJSON(raw) {
+			// ACP session/update carries no turnId. When an earlier completed turn
+			// in this launch already used the same toolCallId, a later
+			// tool_call_update cannot be proven to belong to the active turn
+			// rather than the prior turn (even after the active turn has seen
+			// the same ID). Drop the raw secret frame without assigning an
+			// irreversible exact mark to either turn.
+			if update.Type == "tool_call_update" {
+				if _, seenEarlier := s.completedToolTurns[update.ID]; seenEarlier {
+					return
+				}
+			}
 			s.mu.Lock()
 			secretDialogs := s.markToolCallSecretLocked(turn, update.ID)
 			s.mu.Unlock()
@@ -399,6 +426,19 @@ func (s *Session) emitSecretToolCall(ctx context.Context, streamID, turnID, tool
 		Kind:             domain.StreamEventKindToolCall,
 		PayloadJSON:      raw,
 		SecretToolCallID: toolCallID,
+	})
+}
+
+func (s *Session) emitExistingSecretMark(ctx context.Context, streamID, turnID, toolCallID string) {
+	if s.sink == nil {
+		return
+	}
+	_ = s.sink.OnEvent(ctx, domain.NewStreamEvent{
+		StreamID:               streamID,
+		TurnID:                 turnID,
+		Kind:                   domain.StreamEventKindToolCall,
+		SecretToolCallID:       toolCallID,
+		SecretMarkExistingOnly: true,
 	})
 }
 

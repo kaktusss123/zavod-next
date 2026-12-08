@@ -492,7 +492,11 @@ func (c *childJournal) message(ctx context.Context, role, text string) {
 func (c *childJournal) beginTurn(ctx context.Context) {
 	if c.turnID == "" {
 		c.turnSeq++
-		c.turnID = fmt.Sprintf("%s-turn-%d", c.streamID, c.turnSeq)
+		if c.session != nil && c.session.spec.LaunchAttemptID > 0 {
+			c.turnID = fmt.Sprintf("%s-launch-%d-turn-%d", c.streamID, c.session.spec.LaunchAttemptID, c.turnSeq)
+		} else {
+			c.turnID = fmt.Sprintf("%s-turn-%d", c.streamID, c.turnSeq)
+		}
 		c.turn(ctx, domain.TurnStatusStarted, "")
 	}
 }

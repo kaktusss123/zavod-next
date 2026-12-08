@@ -46,9 +46,38 @@ func (s *Store) OpenDialog(ctx context.Context, d domain.Dialog) (domain.StreamE
 		payloadStr := normalizeJSONObject(d.PayloadJSON)
 		d.SchemaJSON = json.RawMessage(schemaStr)
 		d.PayloadJSON = json.RawMessage(payloadStr)
-		if _, _, ok := extractPermissionSchemaKey(d.SchemaJSON); ok {
+		permTurnID, permToolCallID, hasPermKey := extractPermissionSchemaKey(d.SchemaJSON)
+		if hasPermKey {
 			if err := s.proveVolatileSecretAddressesTx(ctx, q, d.SessionID); err != nil {
 				return err
+			}
+		}
+
+		directSecret := hasDirectDialogSecretMarker(d.PayloadJSON, d.SchemaJSON, d.AnswerJSON)
+		var (
+			alreadyDurable bool
+			addrSecret     bool
+		)
+		if hasPermKey {
+			var checkErr error
+			alreadyDurable, addrSecret, checkErr = s.isToolCallAddressSecretTx(ctx, q, d.SessionID, d.StreamID, permTurnID, permToolCallID, nil)
+			if checkErr != nil {
+				return checkErr
+			}
+		}
+		var (
+			evTurnID    string
+			secretID    string
+			newlyMarked bool
+		)
+		if directSecret || addrSecret {
+			d = redactDialog(d)
+			schemaStr = string(d.SchemaJSON)
+			payloadStr = string(d.PayloadJSON)
+			if directSecret && hasPermKey && !alreadyDurable {
+				evTurnID = permTurnID
+				secretID = permToolCallID
+				newlyMarked = true
 			}
 		}
 
@@ -79,14 +108,15 @@ func (s *Store) OpenDialog(ctx context.Context, d domain.Dialog) (domain.StreamE
 		}
 
 		var evErr error
-		ev, evErr = s.appendEventTx(ctx, q, d.SessionID, d.StreamID, "", domain.StreamEventKindDialog, domain.DialogEventPayload{
+		ev, evErr = s.appendEventWithSecretMetaTx(ctx, q, d.SessionID, d.StreamID, evTurnID, domain.StreamEventKindDialog, domain.DialogEventPayload{
 			Kind:                domain.StreamEventKindDialog,
 			Dialog:              d,
 			RestoredFromArchive: restored,
-		}, now)
+		}, now, secretID, -1)
 		if evErr != nil {
 			return evErr
 		}
+		ev.SecretMarkRecorded = newlyMarked
 
 		if !restored {
 			return mapSQLiteErr(q.TouchSessionUpdatedAt(ctx, db.TouchSessionUpdatedAtParams{
@@ -168,8 +198,13 @@ func (s *Store) BeginDialogAnswer(
 
 		// Step 2: Atomic pending -> answering transition.
 		answerStr := string(bytes.TrimSpace(req.AnswerJSON))
+		answerSecret := domain.HasSecretMarkerJSON(req.AnswerJSON)
+		answerNull := sql.NullString{String: answerStr, Valid: true}
+		if existingRedaction.isRedacted() || answerSecret {
+			answerNull = sql.NullString{}
+		}
 		affected, err := q.MarkDialogAnswering(ctx, db.MarkDialogAnsweringParams{
-			AnswerJson: sql.NullString{String: answerStr, Valid: true},
+			AnswerJson: answerNull,
 			RequestID:  req.RequestID,
 			SessionID:  req.SessionID,
 		})
@@ -191,7 +226,7 @@ func (s *Store) BeginDialogAnswer(
 		if err != nil {
 			return err
 		}
-		if existingRedaction.isRedacted() || domain.HasSecretMarkerJSON(dlg.AnswerJSON) {
+		if existingRedaction.isRedacted() || answerSecret || domain.HasSecretMarkerJSON(dlg.AnswerJSON) {
 			dlg = redactDialog(dlg)
 		}
 

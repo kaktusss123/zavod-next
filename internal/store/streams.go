@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/kaktusss123/zavod-next/internal/domain"
@@ -43,13 +42,26 @@ func (s *Store) UpsertStream(ctx context.Context, st domain.Stream) (*domain.Str
 		if parentID != "" {
 			parentID = resolveStreamID(st.SessionID, parentID)
 		}
+		title := st.Title
+		if role == domain.StreamRoleSubagent && streamID != rootStreamID(st.SessionID) {
+			sanitized, err := s.sanitizeStreamForWriteTx(ctx, q, domain.Stream{
+				ID:        streamID,
+				SessionID: st.SessionID,
+				Role:      role,
+				Title:     title,
+			})
+			if err != nil {
+				return err
+			}
+			title = sanitized.Title
+		}
 		row, err := q.UpsertStream(ctx, db.UpsertStreamParams{
 			ID:               streamID,
 			SessionID:        st.SessionID,
 			ParentStreamID:   parentID,
 			ParentToolCallID: st.ParentToolCallID,
 			Role:             string(role),
-			Title:            st.Title,
+			Title:            title,
 			Harness:          st.Harness,
 			ModelID:          st.ModelID,
 			Status:           string(status),
@@ -220,13 +232,14 @@ func (s *Store) AppendEvents(
 		sessionFound = true
 
 		if slices.ContainsFunc(events, func(event domain.NewStreamEvent) bool {
-			return event.Kind == domain.StreamEventKindToolCall && !event.SecretMarkExistingOnly
+			return (event.Kind == domain.StreamEventKindToolCall || event.Kind == domain.StreamEventKindDialog) && !event.SecretMarkExistingOnly
 		}) {
 			if err := s.proveVolatileSecretAddressesTx(ctx, q, sessionID); err != nil {
 				return err
 			}
 		}
 
+		batchSecrets := collectBatchSecretKeys(sessionID, events)
 		now := s.now()
 		for _, ne := range events {
 			resolvedStream := resolveStreamID(sessionID, ne.StreamID)
@@ -259,14 +272,15 @@ func (s *Store) AppendEvents(
 			if skip {
 				continue
 			}
-			secretID := ""
-			if strings.TrimSpace(ne.SecretToolCallID) != "" && strings.TrimSpace(ne.TurnID) != "" {
-				secretID = ne.SecretToolCallID
-			}
-			ev, err := s.appendEventWithSecretMetaTx(ctx, q, sessionID, resolvedStream, ne.TurnID, ne.Kind, ne.PayloadJSON, createdAt, secretID, -1)
+			evTurnID, evPayload, secretID, newlyMarked, err := s.prepareEventForWriteTx(ctx, q, sessionID, resolvedStream, ne, batchSecrets)
 			if err != nil {
 				return err
 			}
+			ev, err := s.appendEventWithSecretMetaTx(ctx, q, sessionID, resolvedStream, evTurnID, ne.Kind, evPayload, createdAt, secretID, -1)
+			if err != nil {
+				return err
+			}
+			ev.SecretMarkRecorded = newlyMarked
 			out = append(out, ev)
 			lifecycle, err := s.applySubagentTurnTx(ctx, q, ev)
 			if err != nil {

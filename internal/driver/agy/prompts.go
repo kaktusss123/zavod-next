@@ -384,6 +384,13 @@ func (turn *activeTurn) recordOutcome(primary bool, outcome promptOutcome) {
 func (s *Session) detachTurnLocked(turn *activeTurn) (domain.TurnEventPayload, []*pendingDialog) {
 	s.turn = nil
 	turn.cancelWait()
+	for toolCallID := range turn.tools {
+		if prev, exists := s.completedToolTurns[toolCallID]; !exists {
+			s.completedToolTurns[toolCallID] = turn.id
+		} else if prev != turn.id {
+			s.completedToolTurns[toolCallID] = ""
+		}
+	}
 	payload := turn.result
 	if turn.stopping && turn.primaryWritten {
 		payload = domain.TurnEventPayload{Status: domain.TurnStatusInterrupted}

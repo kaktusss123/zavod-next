@@ -126,17 +126,55 @@ func TestSecretToolCallsMigrationAndAssociatedRedaction(t *testing.T) {
 	}
 
 	// Flagged dialog for (root, t1, tc-linked) with >1000-level nesting, escaped key, and sibling 1e400.
+	// Seed directly into v7 tables as a pre-migration-8 binary would have written them.
+	seedLegacyDialog := func(d domain.Dialog) int64 {
+		t.Helper()
+		var seq int64
+		if err := legacy.withWriterTx(ctx, func(q *db.Queries) error {
+			now := legacy.now()
+			stamp := formatTime(now)
+			d.StreamID = resolveStreamID(d.SessionID, d.StreamID)
+			d.State = domain.DialogStatePending
+			d.CreatedAt = now
+			if err := q.InsertDialog(ctx, db.InsertDialogParams{
+				RequestID:   d.RequestID,
+				SessionID:   d.SessionID,
+				StreamID:    d.StreamID,
+				Kind:        d.Kind,
+				SchemaJson:  normalizeJSONObject(d.SchemaJSON),
+				PayloadJson: normalizeJSONObject(d.PayloadJSON),
+				State:       string(d.State),
+				CreatedAt:   stamp,
+			}); err != nil {
+				return err
+			}
+			var err error
+			seq, err = q.IncrementLastSeq(ctx)
+			if err != nil {
+				return err
+			}
+			raw, err := json.Marshal(domain.DialogEventPayload{Kind: domain.StreamEventKindDialog, Dialog: d})
+			if err != nil {
+				return err
+			}
+			return q.InsertStreamEvent(ctx, db.InsertStreamEventParams{
+				Seq: seq, SessionID: d.SessionID, StreamID: d.StreamID, TurnID: "",
+				Kind: string(domain.StreamEventKindDialog), PayloadJson: string(raw), CreatedAt: stamp,
+			})
+		}); err != nil {
+			t.Fatalf("seedLegacyDialog %s: %v", d.RequestID, err)
+		}
+		return seq
+	}
+
 	deepMarker := strings.Repeat("[", 1100) + `{"\u0069s_secret":true,"v":"` + sentinel + `"}` + strings.Repeat("]", 1100)
-	flaggedEv, err := legacy.OpenDialog(ctx, domain.Dialog{
+	flaggedEv := domain.StreamEvent{Seq: seedLegacyDialog(domain.Dialog{
 		RequestID:   "dlg-flagged",
 		SessionID:   sessionID,
 		Kind:        "confirm",
 		SchemaJSON:  permSchema("t1", "tc-linked"),
 		PayloadJSON: json.RawMessage(`{"title":"Flagged ` + sentinel + `","big":1e400,"items":` + deepMarker + `,"availableDecisions":["approved","cancel"]}`),
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	})}
 
 	// Unmarked pending dialogs for same (root, t1, tc-linked), incomplete key, and tool-linked dialog.
 	for _, dlg := range []domain.Dialog{
@@ -162,9 +200,7 @@ func TestSecretToolCallsMigrationAndAssociatedRedaction(t *testing.T) {
 			PayloadJSON: json.RawMessage(`{"title":"Linked from tool ` + sentinel + `","availableDecisions":["approved","cancel"]}`),
 		},
 	} {
-		if _, err := legacy.OpenDialog(ctx, dlg); err != nil {
-			t.Fatalf("OpenDialog %s: %v", dlg.RequestID, err)
-		}
+		seedLegacyDialog(dlg)
 	}
 
 	// Seed an already-answered legacy dialog with its delivery attempt and receipt directly on v7.

@@ -447,6 +447,10 @@ func (b *EventBroker) InvalidateShell() {
 
 // PublishSessionEvent broadcasts a committed session StreamEvent without ever blocking on slow subscribers.
 func (b *EventBroker) PublishSessionEvent(ev domain.StreamEvent) {
+	if ev.SecretMarkRecorded {
+		b.InvalidateSession(ev.SessionID, domain.ResyncReasonSeqGap)
+		return
+	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
 

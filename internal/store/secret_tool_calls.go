@@ -112,14 +112,19 @@ func (st secretProjectionState) toolCallRedaction(
 	payload domain.ToolCallEventPayload,
 ) secretRedaction {
 	if st.keys.contains(streamID, turnID, payload.ToolCallID) ||
-		domain.HasSecretMarkerJSON([]byte(payload.RawArguments)) ||
-		domain.HasSecretMarkerJSON([]byte(payload.Output)) {
+		hasDirectToolCallSecretMarker(nil, payload) {
 		return secretRedactionExplicit
 	}
 	if st.isSeqUncertain(seq) {
 		return secretRedactionUncertain
 	}
 	return secretRedactionNone
+}
+
+func hasDirectToolCallSecretMarker(rawPayload json.RawMessage, payload domain.ToolCallEventPayload) bool {
+	return domain.HasSecretMarkerJSON([]byte(payload.RawArguments)) ||
+		domain.HasSecretMarkerJSON([]byte(payload.Output)) ||
+		domain.HasSecretMarkerJSON(rawPayload)
 }
 
 func (st secretProjectionState) sanitizeStream(stream domain.Stream) domain.Stream {
@@ -237,7 +242,7 @@ func (s *Store) loadSecretProjectionTx(
 		}
 	}
 	if includeChildStreams && (len(state.keys) > 0 || len(state.uncertainWindows) > 0) {
-		if err := populateSecretChildStreamsTx(ctx, q, sessionID, &state); err != nil {
+		if err := populateSecretChildStreamsTx(ctx, q, sessionID, &state, true); err != nil {
 			return secretProjectionState{}, err
 		}
 	}
@@ -278,13 +283,16 @@ func populateSecretChildStreamsTx(
 	q *db.Queries,
 	sessionID string,
 	state *secretProjectionState,
+	checkSubagentRows bool,
 ) error {
-	hasSubagents, err := q.HasSubagentStreams(ctx, sessionID)
-	if err != nil {
-		return fmt.Errorf("check subagent streams for session %q: %w", sessionID, err)
-	}
-	if hasSubagents == 0 {
-		return nil
+	if checkSubagentRows {
+		hasSubagents, err := q.HasSubagentStreams(ctx, sessionID)
+		if err != nil {
+			return fmt.Errorf("check subagent streams for session %q: %w", sessionID, err)
+		}
+		if hasSubagents == 0 {
+			return nil
+		}
 	}
 	markChild := func(streamID string, level secretRedaction) {
 		if streamID == "" || !level.isRedacted() {
@@ -339,14 +347,7 @@ func populateSecretChildStreamsTx(
 }
 
 func (s *Store) sanitizeStreamTx(ctx context.Context, q *db.Queries, stream domain.Stream) (domain.Stream, error) {
-	if stream.Role != domain.StreamRoleSubagent || stream.ID == rootStreamID(stream.SessionID) {
-		return stream, nil
-	}
-	secrets, err := s.loadSecretProjectionTx(ctx, q, stream.SessionID, true)
-	if err != nil {
-		return domain.Stream{}, err
-	}
-	return secrets.sanitizeStream(stream), nil
+	return s.sanitizeStreamWithCheckTx(ctx, q, stream, true)
 }
 
 func (s *Store) isDialogSecretTx(ctx context.Context, q *db.Queries, sessionID string, d domain.Dialog) (secretRedaction, error) {

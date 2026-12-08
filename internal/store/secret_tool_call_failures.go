@@ -28,10 +28,23 @@ func secretKeyFromEvent(sessionID string, ne domain.NewStreamEvent) (secretToolC
 	}, true
 }
 
+// eventSecretKey returns the exact tool-call address marked by ne, either via
+// explicit SecretToolCallID or a consistent structural secret marker in its payload.
+func eventSecretKey(sessionID string, ne domain.NewStreamEvent) (secretToolCallKey, bool) {
+	if k, ok := secretKeyFromEvent(sessionID, ne); ok {
+		return k, true
+	}
+	if ne.SecretMarkExistingOnly || !domain.MayContainSecretMarkerBytes(ne.PayloadJSON) {
+		return secretToolCallKey{}, false
+	}
+	info := inspectEventForSecret(sessionID, resolveStreamID(sessionID, ne.StreamID), ne)
+	return info.key, info.hasKey && info.directSecret
+}
+
 func extractSecretToolCallKeys(sessionID string, events []domain.NewStreamEvent) []secretToolCallKey {
 	var keys []secretToolCallKey
 	for _, ne := range events {
-		if k, ok := secretKeyFromEvent(sessionID, ne); ok {
+		if k, ok := eventSecretKey(sessionID, ne); ok {
 			keys = append(keys, k)
 		}
 	}
@@ -76,7 +89,7 @@ func (s *Store) recordFailedSecretMarks(
 		s.setProvisionalSecretProof(sessionID, absentInTx, false)
 	}
 	for _, ne := range events {
-		key, ok := secretKeyFromEvent(sessionID, ne)
+		key, ok := eventSecretKey(sessionID, ne)
 		if !ok || key == absentInTx {
 			continue
 		}

@@ -106,6 +106,9 @@ func (s *driverSink) OnEvent(ctx context.Context, event domain.NewStreamEvent) e
 		}
 		return err
 	}
+	invalidate := isSecretMark || slices.ContainsFunc(committed, func(ev domain.StreamEvent) bool {
+		return ev.SecretMarkRecorded
+	})
 	var shellSyncSeq int64
 	for _, ev := range committed {
 		if ev.Kind == domain.StreamEventKindStream {
@@ -115,11 +118,11 @@ func (s *driverSink) OnEvent(ctx context.Context, event domain.NewStreamEvent) e
 			}
 			shellSyncSeq = ev.Seq
 		}
-		if !isSecretMark {
+		if !invalidate {
 			s.engine.broker.PublishSessionEvent(ev)
 		}
 	}
-	if isSecretMark {
+	if invalidate {
 		// Force active and activating subscribers to reload the redacted projection
 		// instead of keeping pre-mark fields in their cached history or technical JSON.
 		s.engine.broker.InvalidateSession(s.sessionID, domain.ResyncReasonSeqGap)

@@ -29,9 +29,10 @@ type Session struct {
 	observedSeq uint64
 	closed      bool
 	closeErr    error
-	turn        *activeTurn
-	turnWG      sync.WaitGroup
-	dialogs     map[string]*pendingDialog
+	turn               *activeTurn
+	turnWG             sync.WaitGroup
+	completedToolTurns map[string]string // protected by eventMu; "" marks IDs seen in multiple turns
+	dialogs            map[string]*pendingDialog
 	dialogByRPC map[string]string
 	dialogSeq   uint64
 
@@ -47,7 +48,8 @@ func newSession(cfg Config, spec domain.LaunchSpec, sink domain.DriverEventSink,
 	journalCtx, journalCancel := context.WithCancel(context.Background())
 	return &Session{
 		cfg: cfg, spec: spec, sink: sink, ready: make(chan struct{}),
-		dialogs: make(map[string]*pendingDialog), dialogByRPC: make(map[string]string),
+		completedToolTurns: make(map[string]string),
+		dialogs:            make(map[string]*pendingDialog), dialogByRPC: make(map[string]string),
 		journalDir: journalDir, journalCtx: journalCtx, journalCancel: journalCancel,
 		journals: make(map[string]string), drained: make(chan struct{}),
 	}

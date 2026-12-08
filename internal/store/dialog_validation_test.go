@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/kaktusss123/zavod-next/internal/domain"
+	"github.com/kaktusss123/zavod-next/internal/gen/db"
 )
 
 func mustBuildPermissionDialog(t *testing.T, options []domain.PermissionDecisionOption) domain.Dialog {
@@ -496,25 +497,56 @@ func TestReadProjectionRedactsMarkedHistoricalRecordsWithoutMutatingDB(t *testin
 		t.Fatalf("CreateSession: %v", err)
 	}
 
-	for _, dlg := range []domain.Dialog{
-		{
+	// Seed dlg-secret directly as a historical pre-existing raw row so this test
+	// verifies read-side projection redacts old DB bytes without mutating them.
+	if err := s.withWriterTx(ctx, func(q *db.Queries) error {
+		now := s.now()
+		stamp := formatTime(now)
+		histDlg := domain.Dialog{
 			RequestID:   "dlg-secret",
 			SessionID:   sessionID,
+			StreamID:    rootStreamID(sessionID),
 			Kind:        "confirm",
 			SchemaJSON:  json.RawMessage(`{"type":"object","required":["decision"]}`),
 			PayloadJSON: json.RawMessage(`{"title":"Run ` + sentinel + `","big":1e400,"toolCall":{"rawInput":{"isSecret":true,"token":"` + sentinel + `"}}}`),
-		},
-		{
-			RequestID:   "dlg-normal",
-			SessionID:   sessionID,
-			Kind:        "confirm",
-			SchemaJSON:  json.RawMessage(`{"type":"object","required":["decision"],"properties":{"decision":{"enum":["accept","decline"]}}}`),
-			PayloadJSON: json.RawMessage(`{"title":"Normal confirm"}`),
-		},
-	} {
-		if _, err := s.OpenDialog(ctx, dlg); err != nil {
-			t.Fatalf("OpenDialog %s: %v", dlg.RequestID, err)
+			State:       domain.DialogStatePending,
+			CreatedAt:   now,
 		}
+		if err := q.InsertDialog(ctx, db.InsertDialogParams{
+			RequestID:   histDlg.RequestID,
+			SessionID:   histDlg.SessionID,
+			StreamID:    histDlg.StreamID,
+			Kind:        histDlg.Kind,
+			SchemaJson:  string(histDlg.SchemaJSON),
+			PayloadJson: string(histDlg.PayloadJSON),
+			State:       string(histDlg.State),
+			CreatedAt:   stamp,
+		}); err != nil {
+			return err
+		}
+		seq, err := q.IncrementLastSeq(ctx)
+		if err != nil {
+			return err
+		}
+		raw, err := json.Marshal(domain.DialogEventPayload{Kind: domain.StreamEventKindDialog, Dialog: histDlg})
+		if err != nil {
+			return err
+		}
+		return q.InsertStreamEvent(ctx, db.InsertStreamEventParams{
+			Seq: seq, SessionID: sessionID, StreamID: histDlg.StreamID, TurnID: "",
+			Kind: string(domain.StreamEventKindDialog), PayloadJson: string(raw), CreatedAt: stamp,
+		})
+	}); err != nil {
+		t.Fatalf("seed historical dlg-secret: %v", err)
+	}
+	if _, err := s.OpenDialog(ctx, domain.Dialog{
+		RequestID:   "dlg-normal",
+		SessionID:   sessionID,
+		Kind:        "confirm",
+		SchemaJSON:  json.RawMessage(`{"type":"object","required":["decision"],"properties":{"decision":{"enum":["accept","decline"]}}}`),
+		PayloadJSON: json.RawMessage(`{"title":"Normal confirm"}`),
+	}); err != nil {
+		t.Fatalf("OpenDialog dlg-normal: %v", err)
 	}
 
 	exitZero := 0
