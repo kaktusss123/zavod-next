@@ -12,7 +12,6 @@
     nodesLoading?: boolean;
     nodesError?: string | null;
     validationError?: string | null;
-    isPhone?: boolean;
     onClearValidationError?: () => void;
     onContinue: () => void;
     onOpenSession: (nodeId: string, sessionId: string) => void;

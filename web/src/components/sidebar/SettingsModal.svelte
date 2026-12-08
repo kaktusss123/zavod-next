@@ -4,6 +4,7 @@
   import type { NodeInfo, Session } from "../../gen/client.js";
   import { isTouchPhoneInput } from "../../lib/composerActions.js";
   import { restoreFocusWithoutTooltip } from "../../lib/focus.js";
+  import { pickDefaultPermissionMode } from "../../lib/permissionModes.js";
   import {
     SETTINGS_FIELDS,
     SETTINGS_SECTIONS,
@@ -1130,6 +1131,7 @@
                     </h3>
                     <div class="boxM">
                       {#each accessNode.capabilities as cap (cap.harness)}
+                        {@const safeDefaultMode = pickDefaultPermissionMode(cap)}
                         <div class="rowM">
                           <div class="txtM">
                             <div class="ttlM">
@@ -1143,8 +1145,12 @@
                             </div>
                           </div>
                           <div class="ctlM">
-                            <span class="valM monoM">
-                              {cap.permissionModes[0] ?? "Без запросов"}
+                            <span
+                              class="valM {safeDefaultMode ? 'monoM' : ''}"
+                            >
+                              {cap.permissionModes.length === 0
+                                ? "Политика среды"
+                                : (safeDefaultMode?.mode ?? "Выбор вручную")}
                             </span>
                           </div>
                         </div>

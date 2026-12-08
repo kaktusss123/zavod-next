@@ -605,11 +605,13 @@
   }
 
   @media (max-width: 620px) {
-    .model-picker-grid[data-has-depth="true"] {
+    .model-picker-grid[data-has-rail="true"][data-has-depth="true"],
+    .model-picker-grid[data-has-rail="false"][data-has-depth="true"] {
       grid-template-columns: minmax(0, 1.25fr) minmax(100px, 1fr);
     }
 
-    .model-picker-grid[data-has-depth="false"] {
+    .model-picker-grid[data-has-rail="true"][data-has-depth="false"],
+    .model-picker-grid[data-has-rail="false"][data-has-depth="false"] {
       grid-template-columns: minmax(0, 1fr);
     }
 
