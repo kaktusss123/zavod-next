@@ -85,6 +85,8 @@ type AuthPeerStore interface {
 	RevokePeer(ctx context.Context, peerID string) error
 
 	CreateAuthSession(ctx context.Context, label, tokenHash string) (AuthSession, error)
+	CreateAuthLink(ctx context.Context, label, pendingHash string, ttl time.Duration) (AuthSession, error)
+	RedeemAuthLink(ctx context.Context, sessionID, pendingHash, newTokenHash string) (*AuthSession, error)
 	TouchAuthSession(ctx context.Context, tokenHash string, at time.Time) (*AuthSession, error)
 	RevokeAuthSession(ctx context.Context, sessionID string) error
 }

@@ -15,37 +15,71 @@ import (
 
 var _ domain.IntakeService = (*Engine)(nil)
 
+// Narrow consumer-side intake ports bound once in New.
+type intakeReceiptReader interface {
+	GetIntakeReceipt(context.Context, domain.IntakeAddress) (domain.IntakeReceipt, string, error)
+}
+
+type intakeCommandStore interface {
+	AttachProjectCommand(context.Context, string, domain.ProjectRef, bool, *domain.IntakeIdentity) (domain.ProjectRef, domain.StreamEvent, error)
+	DetachProjectCommand(context.Context, string, string, bool, *domain.IntakeIdentity) (domain.StreamEvent, error)
+	DeleteSessionCommand(context.Context, string, *domain.IntakeIdentity) (domain.DeleteResult, error)
+	UpdateQueuedMessageCommand(context.Context, string, string, int64, string, *domain.IntakeIdentity) (domain.QueuedMessage, domain.StreamEvent, error)
+	DeleteQueuedMessageCommand(context.Context, string, string, int64, *domain.IntakeIdentity) (domain.StreamEvent, error)
+	RevokeLaunchCommand(context.Context, string, []string, bool, *domain.IntakeIdentity) ([]domain.StreamEvent, error)
+}
+
+type intakeUploadStore interface {
+	BeginIntakeUpload(context.Context, domain.IntakeIdentity, string, string) error
+	CompleteStandaloneIntake(context.Context, domain.IntakeAddress, domain.IntakeState, string) error
+}
+
+type intakeRecoveryStore interface {
+	MarkIntakeWritePossible(context.Context, domain.IntakeAddress) (bool, error)
+	PendingIntakeWork(context.Context) ([]domain.PendingIntake, error)
+	GetAcceptedInput(context.Context, string, string) (domain.AcceptedInput, error)
+	GetUnwrittenQueuedLease(context.Context, string) (*domain.QueuedDispatchLease, error)
+	ListRunnableIntakeQueues(context.Context) ([]string, error)
+	PauseRestoredIntakeQueues(context.Context) error
+	CompleteStandaloneIntake(context.Context, domain.IntakeAddress, domain.IntakeState, string) error
+}
+
 type intakeEnvelope struct {
 	Operation domain.IntakeOperation `json:"operation"`
 	SessionID string                 `json:"sessionId,omitempty"`
 	Body      json.RawMessage        `json:"body,omitempty"`
 }
 
-func (e *Engine) intakeStore(ctx context.Context, address domain.IntakeAddress) (domain.IntakeStore, error) {
+func (e *Engine) supportsIntake() bool {
+	return e.intakeReceipts != nil && e.intakeCommands != nil && e.intakeUploads != nil && e.intakeRecovery != nil
+}
+
+func (e *Engine) validateIntakeAddress(ctx context.Context, address domain.IntakeAddress, requireCurrentEpoch bool) error {
 	meta, err := e.nodeMeta(ctx)
 	if err != nil {
-		return nil, err
+		return err
 	}
-	if meta.NodeID != address.NodeID || meta.NodeEpoch != address.NodeEpoch {
-		return nil, fmt.Errorf("%w: command belongs to a different node generation", domain.ErrConflict)
+	if address.NodeEpoch == "" {
+		return fmt.Errorf("%w: nodeEpoch is required", domain.ErrBadRequest)
+	}
+	if meta.NodeID != address.NodeID || (requireCurrentEpoch && meta.NodeEpoch != address.NodeEpoch) {
+		return fmt.Errorf("%w: command belongs to a different node generation", domain.ErrConflict)
 	}
 	id, err := uuid.Parse(address.CommandID)
 	if err != nil || id == uuid.Nil || id.String() != address.CommandID {
-		return nil, fmt.Errorf("%w: commandId must be a nonzero canonical UUID", domain.ErrBadRequest)
+		return fmt.Errorf("%w: commandId must be a nonzero canonical UUID", domain.ErrBadRequest)
 	}
-	store, ok := e.store.(domain.IntakeStore)
-	if !ok {
-		return nil, domain.ErrUnsupportedCapability
+	if !e.supportsIntake() {
+		return domain.ErrUnsupportedCapability
 	}
-	return store, nil
+	return nil
 }
 
 func (e *Engine) GetCommandReceipt(ctx context.Context, address domain.IntakeAddress) (domain.IntakeReceipt, error) {
-	store, err := e.intakeStore(ctx, address)
-	if err != nil {
+	if err := e.validateIntakeAddress(ctx, address, false); err != nil {
 		return domain.IntakeReceipt{}, err
 	}
-	receipt, _, err := store.GetIntakeReceipt(ctx, address)
+	receipt, _, err := e.intakeReceipts.GetIntakeReceipt(ctx, address)
 	receipt.Replayed = true
 	return receipt, err
 }
@@ -80,8 +114,7 @@ func (e *Engine) AcceptLocalIntake(ctx context.Context, identity domain.IntakeId
 }
 
 func (e *Engine) acceptIntake(ctx context.Context, identity domain.IntakeIdentity, execute func() error) (domain.IntakeReceipt, error) {
-	store, err := e.intakeStore(ctx, identity.Address)
-	if err != nil {
+	if err := e.validateIntakeAddress(ctx, identity.Address, true); err != nil {
 		return domain.IntakeReceipt{}, err
 	}
 	// The empty session and the sentinel distinguish this owner-wide reservation
@@ -92,7 +125,7 @@ func (e *Engine) acceptIntake(ctx context.Context, identity domain.IntakeIdentit
 	}
 	defer release()
 
-	r, hash, err := store.GetIntakeReceipt(ctx, identity.Address)
+	r, hash, err := e.intakeReceipts.GetIntakeReceipt(ctx, identity.Address)
 	if err == nil {
 		if r.Operation != identity.Operation || hash != identity.Fingerprint {
 			return domain.IntakeReceipt{}, domain.IntakeConflict()
@@ -109,7 +142,7 @@ func (e *Engine) acceptIntake(ctx context.Context, identity domain.IntakeIdentit
 	// caller canceled. The database owns the decision about acceptance.
 	readCtx, cancel := newFinalizationContext()
 	defer cancel()
-	r, _, err = store.GetIntakeReceipt(readCtx, identity.Address)
+	r, _, err = e.intakeReceipts.GetIntakeReceipt(readCtx, identity.Address)
 	if err == nil {
 		return r, nil
 	}

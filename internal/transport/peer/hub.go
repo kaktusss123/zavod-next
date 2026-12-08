@@ -337,17 +337,42 @@ func (h *Hub) DisconnectPeer(peerID string) {
 // DisconnectPeerBinding closes only a tunnel authenticated by the revoked
 // credential, even if the same peer ID has already been paired again.
 func (h *Hub) DisconnectPeerBinding(peerID, bindingID string) {
-	h.mu.RLock()
+	h.revokeMu.Lock()
+	h.mu.Lock()
 	current := h.peers[peerID]
-	var previous *peerConn
+	var stopped []*peerConn
+	var offline *peerConn
 	if current != nil {
-		previous = current.previous
-	}
-	h.mu.RUnlock()
-	for _, candidate := range []*peerConn{current, previous} {
-		if candidate != nil && !candidate.outbound && domain.PeerBindingID(auth.HashToken(candidate.cred)) == bindingID {
-			go candidate.closeWithReason(websocket.StatusPolicyViolation, "peer revoked", true)
+		prev := current.previous
+		prevMatches := prev != nil && !prev.outbound && domain.PeerBindingID(auth.HashToken(prev.cred)) == bindingID
+		currMatches := !current.outbound && domain.PeerBindingID(auth.HashToken(current.cred)) == bindingID
+		if prevMatches {
+			current.previous = nil
+			if prev.stop() {
+				stopped = append(stopped, prev)
+			}
 		}
+		if currMatches {
+			if current.previous != nil && !current.previous.isClosed() {
+				h.peers[peerID] = current.previous
+				current.previous = nil
+			} else {
+				delete(h.peers, peerID)
+				offline = current
+			}
+			if current.stop() {
+				stopped = append(stopped, current)
+			}
+		}
+	}
+	h.mu.Unlock()
+	h.revokeMu.Unlock()
+
+	if offline != nil {
+		h.broadcastPeerEvent(offline, HubEvent{Type: HubEventPeerOffline, NodeID: peerID})
+	}
+	for _, tunnel := range stopped {
+		go tunnel.finishClose(websocket.StatusPolicyViolation, "peer revoked")
 	}
 }
 

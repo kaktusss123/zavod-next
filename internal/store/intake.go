@@ -11,8 +11,6 @@ import (
 	"github.com/kaktusss123/zavod-next/internal/gen/db"
 )
 
-var _ domain.IntakeStore = (*Store)(nil)
-
 func (s *Store) GetIntakeReceipt(ctx context.Context, address domain.IntakeAddress) (domain.IntakeReceipt, string, error) {
 	var receipt domain.IntakeReceipt
 	var fingerprint string

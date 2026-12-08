@@ -102,24 +102,6 @@ type AcceptedInput struct {
 	Attachments []AttachmentRef
 }
 
-type IntakeStore interface {
-	GetIntakeReceipt(context.Context, IntakeAddress) (IntakeReceipt, string, error)
-	MarkIntakeWritePossible(context.Context, IntakeAddress) (bool, error)
-	PendingIntakeWork(context.Context) ([]PendingIntake, error)
-	GetAcceptedInput(context.Context, string, string) (AcceptedInput, error)
-	GetUnwrittenQueuedLease(context.Context, string) (*QueuedDispatchLease, error)
-	ListRunnableIntakeQueues(context.Context) ([]string, error)
-	PauseRestoredIntakeQueues(context.Context) error
-	BeginIntakeUpload(context.Context, IntakeIdentity, string, string) error
-	CompleteStandaloneIntake(context.Context, IntakeAddress, IntakeState, string) error
-	AttachProjectCommand(context.Context, string, ProjectRef, bool, *IntakeIdentity) (ProjectRef, StreamEvent, error)
-	DetachProjectCommand(context.Context, string, string, bool, *IntakeIdentity) (StreamEvent, error)
-	DeleteSessionCommand(context.Context, string, *IntakeIdentity) (DeleteResult, error)
-	UpdateQueuedMessageCommand(context.Context, string, string, int64, string, *IntakeIdentity) (QueuedMessage, StreamEvent, error)
-	DeleteQueuedMessageCommand(context.Context, string, string, int64, *IntakeIdentity) (StreamEvent, error)
-	RevokeLaunchCommand(context.Context, string, []string, bool, *IntakeIdentity) ([]StreamEvent, error)
-}
-
 type IntakeService interface {
 	AcceptCommand(context.Context, IntakeSubmission) (IntakeReceipt, error)
 	GetCommandReceipt(context.Context, IntakeAddress) (IntakeReceipt, error)

@@ -289,9 +289,15 @@ func (pc *peerConn) pingLoop() {
 
 func (pc *peerConn) readLoop() error {
 	for {
+		if pc.isClosed() {
+			return domain.ErrNodeOffline
+		}
 		messageType, raw, err := pc.conn.Read(pc.ctx)
 		if err != nil {
 			return err
+		}
+		if pc.isClosed() {
+			return domain.ErrNodeOffline
 		}
 		if messageType == websocket.MessageBinary {
 			if pc.binaryFrames {
@@ -311,6 +317,9 @@ func (pc *peerConn) readLoop() error {
 }
 
 func (pc *peerConn) handleBinaryMessage(raw []byte) {
+	if pc.isClosed() {
+		return
+	}
 	header, data, err := decodeBinaryFrame(raw)
 	if err != nil {
 		return
@@ -552,7 +561,9 @@ func (pc *peerConn) closeWithReason(code websocket.StatusCode, reason string, em
 
 func (pc *peerConn) finishClose(code websocket.StatusCode, reason string) {
 	// Send the RFC 6455 Close frame before cancelling the reader's context.
-	_ = pc.conn.Close(code, reason)
+	if pc.conn != nil {
+		_ = pc.conn.Close(code, reason)
+	}
 	pc.cancel()
 }
 

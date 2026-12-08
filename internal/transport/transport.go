@@ -135,6 +135,7 @@ func NewServer(cfg Config) (*Server, error) {
 	r.Post("/api/peer/join", authHandlers.HandlePeerJoin)
 	r.Get("/api/auth/redeem", authHandlers.HandleRedeem)
 	r.Post("/api/auth/redeem", authHandlers.HandleRedeem)
+	r.Post("/api/auth/exchange", authHandlers.HandleExchange)
 	r.Post("/api/auth/logout", authHandlers.HandleLogout)
 	r.Get("/api/auth/status", authHandlers.HandleStatus)
 

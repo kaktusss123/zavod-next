@@ -20,8 +20,7 @@ func (e *Engine) AcceptCommandUpload(ctx context.Context, req domain.IntakeUploa
 	if !ok {
 		return domain.IntakeReceipt{}, domain.ErrUnsupportedCapability
 	}
-	store, err := e.intakeStore(ctx, req.Address)
-	if err != nil {
+	if err := e.validateIntakeAddress(ctx, req.Address, true); err != nil {
 		return domain.IntakeReceipt{}, err
 	}
 	if attachmentID, err := uuid.Parse(req.AttachmentID); err != nil || attachmentID == uuid.Nil || attachmentID.String() != req.AttachmentID {
@@ -57,22 +56,24 @@ func (e *Engine) AcceptCommandUpload(ctx context.Context, req domain.IntakeUploa
 			_ = work.DiscardIntakeUpload(session.WorkspaceDir, req.Address.CommandID)
 			return domain.ErrLaunchSuperseded
 		}
-		if err := store.BeginIntakeUpload(ctx, identity, session.ID, req.AttachmentID); err != nil {
+		if err := e.intakeUploads.BeginIntakeUpload(ctx, identity, session.ID, req.AttachmentID); err != nil {
 			_ = work.DiscardIntakeUpload(session.WorkspaceDir, req.Address.CommandID)
 			return err
 		}
-		e.scheduleIntakeUploadLocked(work, store, session.WorkspaceDir, req.Address, req.AttachmentID)
+		e.scheduleIntakeUploadLocked(work, session.WorkspaceDir, req.Address, req.AttachmentID)
 		return nil
 	})
 }
 
-func (e *Engine) scheduleIntakeUploadLocked(work domain.IntakeUploadWorkspace, store domain.IntakeStore, sessionDir string, address domain.IntakeAddress, attachmentID string) {
+func (e *Engine) scheduleIntakeUploadLocked(work domain.IntakeUploadWorkspace, sessionDir string, address domain.IntakeAddress, attachmentID string) {
 	e.startIntakeWorkLocked(func(ctx context.Context) {
 		state, reason := domain.IntakeApplied, ""
 		if err := work.ApplyIntakeUpload(ctx, sessionDir, address.CommandID, attachmentID); err != nil {
 			switch {
 			case errors.Is(err, domain.ErrConflict):
 				state, reason = domain.IntakeFailed, "attachment_conflict"
+			case errors.Is(err, domain.ErrForbidden):
+				state, reason = domain.IntakeFailed, "attachment_forbidden"
 			case errors.Is(err, domain.ErrNotFound):
 				state, reason = domain.IntakeFailed, "attachment_source_missing"
 			default:
@@ -86,7 +87,7 @@ func (e *Engine) scheduleIntakeUploadLocked(work domain.IntakeUploadWorkspace, s
 		}
 		saveCtx, cancel := newFinalizationContext()
 		defer cancel()
-		if err := store.CompleteStandaloneIntake(saveCtx, address, state, reason); err != nil {
+		if err := e.intakeUploads.CompleteStandaloneIntake(saveCtx, address, state, reason); err != nil {
 			e.cfg.Logger.Warn("complete attachment receipt", "commandId", address.CommandID, "err", err)
 			return
 		}
@@ -94,27 +95,27 @@ func (e *Engine) scheduleIntakeUploadLocked(work domain.IntakeUploadWorkspace, s
 	})
 }
 
-func (e *Engine) recoverIntakeUpload(ctx context.Context, store domain.IntakeStore, pending domain.PendingIntake) error {
+func (e *Engine) recoverIntakeUpload(ctx context.Context, pending domain.PendingIntake) error {
 	work, ok := e.workspace.(domain.IntakeUploadWorkspace)
 	if !ok {
-		return store.CompleteStandaloneIntake(ctx, pending.Address, domain.IntakeFailed, "workspace_unavailable")
+		return e.intakeUploads.CompleteStandaloneIntake(ctx, pending.Address, domain.IntakeFailed, "workspace_unavailable")
 	}
 	meta, err := e.nodeMeta(ctx)
 	if err != nil {
 		return err
 	}
 	if pending.Address.NodeID != meta.NodeID || pending.Address.NodeEpoch != meta.NodeEpoch {
-		return store.CompleteStandaloneIntake(ctx, pending.Address, domain.IntakeFailed, "target_superseded")
+		return e.intakeUploads.CompleteStandaloneIntake(ctx, pending.Address, domain.IntakeFailed, "target_superseded")
 	}
 	session, err := e.store.GetSession(ctx, pending.SessionID)
 	if errors.Is(err, domain.ErrNotFound) {
-		return store.CompleteStandaloneIntake(ctx, pending.Address, domain.IntakeFailed, "target_deleted")
+		return e.intakeUploads.CompleteStandaloneIntake(ctx, pending.Address, domain.IntakeFailed, "target_deleted")
 	}
 	if err != nil {
 		return fmt.Errorf("load accepted attachment session: %w", err)
 	}
 	e.commitPublishMu.Lock()
 	defer e.commitPublishMu.Unlock()
-	e.scheduleIntakeUploadLocked(work, store, session.WorkspaceDir, pending.Address, pending.ResultID)
+	e.scheduleIntakeUploadLocked(work, session.WorkspaceDir, pending.Address, pending.ResultID)
 	return nil
 }

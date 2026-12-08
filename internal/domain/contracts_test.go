@@ -154,6 +154,12 @@ func (*stubStore) RevokePeer(context.Context, string) error           { return n
 func (*stubStore) CreateAuthSession(context.Context, string, string) (domain.AuthSession, error) {
 	return domain.AuthSession{}, nil
 }
+func (*stubStore) CreateAuthLink(context.Context, string, string, time.Duration) (domain.AuthSession, error) {
+	return domain.AuthSession{}, nil
+}
+func (*stubStore) RedeemAuthLink(context.Context, string, string, string) (*domain.AuthSession, error) {
+	return nil, nil
+}
 func (*stubStore) TouchAuthSession(context.Context, string, time.Time) (*domain.AuthSession, error) {
 	return nil, nil
 }

@@ -49,7 +49,7 @@ func (e *Engine) updateQueuedMessage(ctx context.Context, sessionID, msgID strin
 	)
 	switch {
 	case intake != nil:
-		msg, ev, err = e.store.(domain.IntakeStore).UpdateQueuedMessageCommand(ctx, sessionID, msgID, *expectedVersion, text, intake)
+		msg, ev, err = e.intakeCommands.UpdateQueuedMessageCommand(ctx, sessionID, msgID, *expectedVersion, text, intake)
 	case expectedVersion != nil:
 		msg, ev, err = e.store.UpdateQueuedMessageVersion(ctx, sessionID, msgID, *expectedVersion, text)
 	default:
@@ -92,7 +92,7 @@ func (e *Engine) deleteQueuedMessage(ctx context.Context, sessionID, msgID strin
 	)
 	switch {
 	case intake != nil:
-		ev, err = e.store.(domain.IntakeStore).DeleteQueuedMessageCommand(ctx, sessionID, msgID, *expectedVersion, intake)
+		ev, err = e.intakeCommands.DeleteQueuedMessageCommand(ctx, sessionID, msgID, *expectedVersion, intake)
 	case expectedVersion != nil:
 		ev, err = e.store.DeleteQueuedMessageVersion(ctx, sessionID, msgID, *expectedVersion)
 	default:
@@ -345,10 +345,8 @@ func (e *Engine) claimQueuedForDispatch(
 
 	var lease *domain.QueuedDispatchLease
 	var err error
-	if recovering {
-		if intake, ok := e.store.(domain.IntakeStore); ok {
-			lease, err = intake.GetUnwrittenQueuedLease(ctx, rt.sessionID)
-		}
+	if recovering && e.intakeRecovery != nil {
+		lease, err = e.intakeRecovery.GetUnwrittenQueuedLease(ctx, rt.sessionID)
 	}
 	if lease == nil && err == nil {
 		lease, err = e.store.ClaimNextQueuedForDispatch(ctx, rt.sessionID)

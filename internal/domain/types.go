@@ -420,12 +420,13 @@ type PeerInvite struct {
 }
 
 type AuthSession struct {
-	ID         string
-	Label      string
-	TokenHash  string
-	CreatedAt  time.Time
-	LastUsedAt time.Time
-	RevokedAt  *time.Time
+	ID                string
+	Label             string
+	TokenHash         string
+	CreatedAt         time.Time
+	LastUsedAt        time.Time
+	RevokedAt         *time.Time
+	ExchangeExpiresAt *time.Time
 }
 
 type WorkspaceProjectStatus struct {

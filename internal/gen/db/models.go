@@ -9,12 +9,13 @@ import (
 )
 
 type AuthSession struct {
-	ID         string
-	Label      string
-	TokenHash  string
-	CreatedAt  string
-	LastUsedAt string
-	RevokedAt  sql.NullString
+	ID                  string
+	Label               string
+	TokenHash           string
+	CreatedAt           string
+	LastUsedAt          string
+	RevokedAt           sql.NullString
+	ExchangeExpiresAtNs sql.NullInt64
 }
 
 type CommandIntake struct {

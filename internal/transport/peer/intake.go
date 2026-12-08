@@ -40,7 +40,10 @@ func (h *Hub) commandRPC(ctx context.Context, address domain.IntakeAddress, meth
 	if !info.SupportsCommandIntake || (data != nil && !conn.binaryFrames) {
 		return receipt, domain.ErrUnsupportedCapability
 	}
-	if address.NodeEpoch != info.NodeEpoch {
+	if address.NodeEpoch == "" {
+		return receipt, fmt.Errorf("%w: nodeEpoch is required", domain.ErrBadRequest)
+	}
+	if method != methodGetCommandReceipt && address.NodeEpoch != info.NodeEpoch {
 		return receipt, fmt.Errorf("%w: command belongs to a different node generation", domain.ErrConflict)
 	}
 	if err := h.callStrictRPCOnPeer(ctx, conn, method, request, data, &receipt); err != nil {

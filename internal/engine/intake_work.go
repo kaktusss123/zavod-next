@@ -22,7 +22,7 @@ func (e *Engine) markIntakeWritePossible(ctx context.Context, identity *domain.I
 	if identity == nil {
 		return nil
 	}
-	marked, err := e.store.(domain.IntakeStore).MarkIntakeWritePossible(ctx, identity.Address)
+	marked, err := e.intakeRecovery.MarkIntakeWritePossible(ctx, identity.Address)
 	if err != nil {
 		return err
 	}
@@ -46,14 +46,13 @@ func (e *Engine) finishUnsentIntake(attemptID, reason string) {
 }
 
 func (e *Engine) recoverIntakeWork(ctx context.Context) error {
-	store, ok := e.store.(domain.IntakeStore)
-	if !ok {
+	if !e.supportsIntake() {
 		return nil
 	}
-	if err := store.PauseRestoredIntakeQueues(ctx); err != nil {
+	if err := e.intakeRecovery.PauseRestoredIntakeQueues(ctx); err != nil {
 		return err
 	}
-	pending, err := store.PendingIntakeWork(ctx)
+	pending, err := e.intakeRecovery.PendingIntakeWork(ctx)
 	if err != nil {
 		return err
 	}
@@ -66,21 +65,21 @@ func (e *Engine) recoverIntakeWork(ctx context.Context) error {
 		switch p.Operation {
 		case domain.IntakeInput:
 			if p.ResultID == "" {
-				e.recoverIntakeInput(ctx, store, p)
+				e.recoverIntakeInput(ctx, p)
 			} else if err := e.reconcileClaimedQueue(ctx, p); err != nil {
 				return err
 			}
 		case domain.IntakeUpload:
-			if err := e.recoverIntakeUpload(ctx, store, p); err != nil {
+			if err := e.recoverIntakeUpload(ctx, p); err != nil {
 				return err
 			}
 		case domain.IntakeRestart:
-			if err := e.recoverIntakeRestart(ctx, store, p); err != nil {
+			if err := e.recoverIntakeRestart(ctx, p); err != nil {
 				return err
 			}
 		}
 	}
-	queues, err := store.ListRunnableIntakeQueues(ctx)
+	queues, err := e.intakeRecovery.ListRunnableIntakeQueues(ctx)
 	if err != nil {
 		return err
 	}
@@ -90,13 +89,13 @@ func (e *Engine) recoverIntakeWork(ctx context.Context) error {
 	return nil
 }
 
-func (e *Engine) recoverIntakeInput(ctx context.Context, store domain.IntakeStore, p domain.PendingIntake) {
+func (e *Engine) recoverIntakeInput(ctx context.Context, p domain.PendingIntake) {
 	meta, err := e.nodeMeta(ctx)
 	if err != nil || meta.NodeID != p.Address.NodeID || meta.NodeEpoch != p.Address.NodeEpoch || !p.TargetCurrent || p.WritePossible {
 		e.finishUnsentIntake(p.AttemptID, "target_superseded")
 		return
 	}
-	input, err := store.GetAcceptedInput(ctx, p.SessionID, p.AttemptID)
+	input, err := e.intakeRecovery.GetAcceptedInput(ctx, p.SessionID, p.AttemptID)
 	if err != nil || input.TurnID == "" {
 		e.finishUnsentIntake(p.AttemptID, "input_unavailable")
 		return
@@ -139,16 +138,16 @@ func (e *Engine) recoverIntakeInput(ctx context.Context, store domain.IntakeStor
 	})
 }
 
-func (e *Engine) recoverIntakeRestart(ctx context.Context, store domain.IntakeStore, p domain.PendingIntake) error {
+func (e *Engine) recoverIntakeRestart(ctx context.Context, p domain.PendingIntake) error {
 	if p.WritePossible {
-		return store.CompleteStandaloneIntake(ctx, p.Address, domain.IntakeUncertain, "restart_may_have_started")
+		return e.intakeRecovery.CompleteStandaloneIntake(ctx, p.Address, domain.IntakeUncertain, "restart_may_have_started")
 	}
 	meta, err := e.nodeMeta(ctx)
 	if err != nil {
 		return err
 	}
 	if !p.TargetCurrent || meta.NodeID != p.Address.NodeID || meta.NodeEpoch != p.Address.NodeEpoch {
-		return store.CompleteStandaloneIntake(ctx, p.Address, domain.IntakeFailed, "target_superseded")
+		return e.intakeRecovery.CompleteStandaloneIntake(ctx, p.Address, domain.IntakeFailed, "target_superseded")
 	}
 	e.commitPublishMu.Lock()
 	defer e.commitPublishMu.Unlock()

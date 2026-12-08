@@ -232,7 +232,7 @@ func (e *Engine) deleteSession(ctx context.Context, sessionID string, intake *do
 	if intake == nil {
 		res, err = e.store.DeleteSession(ctx, sessionID)
 	} else {
-		res, err = e.store.(domain.IntakeStore).DeleteSessionCommand(ctx, sessionID, intake)
+		res, err = e.intakeCommands.DeleteSessionCommand(ctx, sessionID, intake)
 	}
 	if err != nil {
 		e.commitPublishMu.Unlock()

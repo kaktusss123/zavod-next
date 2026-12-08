@@ -40,7 +40,7 @@ func (e *Engine) attachProject(ctx context.Context, sessionID, rawPath string, i
 	if intake == nil {
 		attached, ev, err = e.store.AttachProject(ctx, sessionID, ref, preparing)
 	} else {
-		attached, ev, err = e.store.(domain.IntakeStore).AttachProjectCommand(ctx, sessionID, ref, preparing, intake)
+		attached, ev, err = e.intakeCommands.AttachProjectCommand(ctx, sessionID, ref, preparing, intake)
 	}
 	if err != nil {
 		e.commitPublishMu.Unlock()
@@ -75,7 +75,7 @@ func (e *Engine) detachProject(ctx context.Context, sessionID, projectName strin
 	if intake == nil {
 		ev, err = e.store.DetachProject(ctx, sessionID, projectName, preparing)
 	} else {
-		ev, err = e.store.(domain.IntakeStore).DetachProjectCommand(ctx, sessionID, projectName, preparing, intake)
+		ev, err = e.intakeCommands.DetachProjectCommand(ctx, sessionID, projectName, preparing, intake)
 	}
 	if err != nil {
 		e.commitPublishMu.Unlock()

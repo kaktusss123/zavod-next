@@ -69,7 +69,7 @@ func (e *Engine) scheduleIntakeRestartLocked(sessionID string, rt *sessionRuntim
 		}
 		finCtx, cancel := newFinalizationContext()
 		defer cancel()
-		if err := e.store.(domain.IntakeStore).CompleteStandaloneIntake(finCtx, intake.Address, state, reason); err != nil {
+		if err := e.intakeRecovery.CompleteStandaloneIntake(finCtx, intake.Address, state, reason); err != nil {
 			e.cfg.Logger.Warn("complete restart receipt", "commandId", intake.Address.CommandID, "err", err)
 		}
 	})

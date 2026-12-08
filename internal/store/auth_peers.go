@@ -232,14 +232,83 @@ func (s *Store) CreateAuthSession(ctx context.Context, label, tokenHash string) 
 
 	err := s.withWriterTx(ctx, func(q *db.Queries) error {
 		return mapSQLiteErr(q.InsertAuthSession(ctx, db.InsertAuthSessionParams{
-			ID:         sess.ID,
-			Label:      sess.Label,
-			TokenHash:  sess.TokenHash,
-			CreatedAt:  formatTime(sess.CreatedAt),
-			LastUsedAt: formatTime(sess.LastUsedAt),
+			ID:                  sess.ID,
+			Label:               sess.Label,
+			TokenHash:           sess.TokenHash,
+			CreatedAt:           formatTime(sess.CreatedAt),
+			LastUsedAt:          formatTime(sess.LastUsedAt),
+			ExchangeExpiresAtNs: sql.NullInt64{},
 		}), "insert auth session")
 	})
 	return sess, err
+}
+
+func (s *Store) CreateAuthLink(
+	ctx context.Context,
+	label, pendingHash string,
+	ttl time.Duration,
+) (domain.AuthSession, error) {
+	if pendingHash == "" || ttl <= 0 {
+		return domain.AuthSession{}, fmt.Errorf("%w: pending hash and positive ttl are required", domain.ErrBadRequest)
+	}
+	var sess domain.AuthSession
+	err := s.withWriterTx(ctx, func(q *db.Queries) error {
+		now := s.now()
+		exp := now.Add(ttl).UTC()
+		sess = domain.AuthSession{
+			ID:                uuid.NewString(),
+			Label:             label,
+			TokenHash:         pendingHash,
+			CreatedAt:         now,
+			LastUsedAt:        now,
+			ExchangeExpiresAt: &exp,
+		}
+		return mapSQLiteErr(q.InsertAuthSession(ctx, db.InsertAuthSessionParams{
+			ID:                  sess.ID,
+			Label:               sess.Label,
+			TokenHash:           sess.TokenHash,
+			CreatedAt:           formatTime(sess.CreatedAt),
+			LastUsedAt:          formatTime(sess.LastUsedAt),
+			ExchangeExpiresAtNs: sql.NullInt64{Int64: exp.UnixNano(), Valid: true},
+		}), "insert auth link")
+	})
+	return sess, err
+}
+
+func (s *Store) RedeemAuthLink(
+	ctx context.Context,
+	sessionID, pendingHash, newTokenHash string,
+) (*domain.AuthSession, error) {
+	if sessionID == "" || pendingHash == "" || newTokenHash == "" {
+		return nil, fmt.Errorf("redeem auth link: %w", domain.ErrUnauthorized)
+	}
+
+	var out *domain.AuthSession
+	err := s.withWriterTx(ctx, func(q *db.Queries) error {
+		// Sample Store server time inside the acquired writer transaction so a caller
+		// waiting on the SQLite writer lock cannot slip past the expiry boundary.
+		now := s.now()
+		row, err := q.RedeemAuthLink(ctx, db.RedeemAuthLinkParams{
+			TokenHash:           newTokenHash,
+			LastUsedAt:          formatTime(now),
+			ID:                  sessionID,
+			TokenHash_2:         pendingHash,
+			ExchangeExpiresAtNs: sql.NullInt64{Int64: now.UnixNano(), Valid: true},
+		})
+		if err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return fmt.Errorf("redeem auth link: %w", domain.ErrUnauthorized)
+			}
+			return fmt.Errorf("redeem auth link: %w", err)
+		}
+		sess, err := authSessionFromRow(row)
+		if err != nil {
+			return err
+		}
+		out = &sess
+		return nil
+	})
+	return out, err
 }
 
 func (s *Store) TouchAuthSession(
@@ -328,13 +397,19 @@ func authSessionFromRow(r db.AuthSession) (domain.AuthSession, error) {
 	if err != nil {
 		return domain.AuthSession{}, fmt.Errorf("parse auth_session revoked_at: %w", err)
 	}
+	var exchangeExpiresAt *time.Time
+	if r.ExchangeExpiresAtNs.Valid {
+		t := time.Unix(0, r.ExchangeExpiresAtNs.Int64).UTC()
+		exchangeExpiresAt = &t
+	}
 	return domain.AuthSession{
-		ID:         r.ID,
-		Label:      r.Label,
-		TokenHash:  r.TokenHash,
-		CreatedAt:  createdAt,
-		LastUsedAt: lastUsedAt,
-		RevokedAt:  revokedAt,
+		ID:                r.ID,
+		Label:             r.Label,
+		TokenHash:         r.TokenHash,
+		CreatedAt:         createdAt,
+		LastUsedAt:        lastUsedAt,
+		RevokedAt:         revokedAt,
+		ExchangeExpiresAt: exchangeExpiresAt,
 	}, nil
 }
 

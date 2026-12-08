@@ -82,9 +82,13 @@ func (rt *sessionRuntime) syncFromStoreLocked(sess domain.Session) {
 // Engine is the single owner of session runtime transitions, two-phase delivery,
 // non-blocking stop, queue dispatch, and post-commit event fan-out.
 type Engine struct {
-	cfg       Config
-	store     domain.Store
-	workspace domain.WorkspaceInspector
+	cfg            Config
+	store          domain.Store
+	intakeReceipts intakeReceiptReader
+	intakeCommands intakeCommandStore
+	intakeUploads  intakeUploadStore
+	intakeRecovery intakeRecoveryStore
+	workspace      domain.WorkspaceInspector
 	drivers   map[string]domain.HarnessDriver
 	killer    ProcessKiller
 	broker    *EventBroker
@@ -135,10 +139,19 @@ func New(cfg Config) (*Engine, error) {
 		drivers[key] = drv
 	}
 
+	intakeReceipts, _ := cfg.Store.(intakeReceiptReader)
+	intakeCommands, _ := cfg.Store.(intakeCommandStore)
+	intakeUploads, _ := cfg.Store.(intakeUploadStore)
+	intakeRecovery, _ := cfg.Store.(intakeRecoveryStore)
+
 	baseCtx, baseCancel := context.WithCancel(context.Background())
 	return &Engine{
 		cfg:             cfg,
 		store:           cfg.Store,
+		intakeReceipts:  intakeReceipts,
+		intakeCommands:  intakeCommands,
+		intakeUploads:   intakeUploads,
+		intakeRecovery:  intakeRecovery,
 		workspace:       cfg.Workspace,
 		drivers:         drivers,
 		killer:          cfg.ProcessKiller,
@@ -371,9 +384,8 @@ func (e *Engine) NodeInfo(ctx context.Context) (domain.NodeInfo, error) {
 		caps = append(caps, c)
 	}
 
-	_, supportsIntake := e.store.(domain.IntakeStore)
 	return domain.NodeInfo{
-		SupportsCommandIntake:     supportsIntake,
+		SupportsCommandIntake:     e.supportsIntake(),
 		NodeID:                    meta.NodeID,
 		Name:                      e.nodeName(meta),
 		Role:                      e.cfg.NodeRole,

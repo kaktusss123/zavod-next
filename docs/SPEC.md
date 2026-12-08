@@ -141,7 +141,7 @@
 - `command_receipts` — `command_id` (PK), `session_id`, `operation`, `target_id`, `body_hash`, `result_json`, `created_at`.
 - `delivery_attempts` — `attempt_id` (PK), `session_id` (FK CASCADE), `source_kind` (`input | queue | dialog`), `source_id`, `source_version`, `state` (`dispatching | delivered | not_sent | uncertain`), `error_code`, `created_at`, `finished_at`.
 - `peers` — `peer_id`, `name`, `role` (`hub | node`), `credential_hash`, `last_seen_at`, `revoked_at`.
-- `auth_sessions` — `token_hash`, `label`, `created_at`, `last_used_at`, `revoked_at`.
+- `auth_sessions` — `id`, `label`, `token_hash` (обычный SHA-256 hex для живой сессии либо `pending:<sha256>` до одноразового обмена), `created_at`, `last_used_at`, `revoked_at`, `exchange_expires_at_ns`.
 
 ---
 

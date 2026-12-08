@@ -64,7 +64,17 @@ func newLocalResponder(
 	}
 }
 
+func (s *localResponder) isStopped() bool {
+	s.subMu.Lock()
+	stopped := s.stopped
+	s.subMu.Unlock()
+	return stopped
+}
+
 func (s *localResponder) handleFrame(ctx context.Context, env Envelope, wg *sync.WaitGroup) bool {
+	if s.isStopped() {
+		return false
+	}
 	switch env.Type {
 	case FrameRPCRequest:
 		wg.Add(1)
@@ -100,6 +110,9 @@ func (s *localResponder) handleFrame(ctx context.Context, env Envelope, wg *sync
 }
 
 func (s *localResponder) handleBinaryRPC(ctx context.Context, env Envelope, uploadData []byte, wg *sync.WaitGroup) {
+	if s.isStopped() {
+		return
+	}
 	wg.Add(1)
 	go func(req Envelope, data []byte) {
 		defer wg.Done()
@@ -139,6 +152,9 @@ func (s *localResponder) writeFrame(ctx context.Context, gate <-chan struct{}, m
 }
 
 func (s *localResponder) handleRPC(ctx context.Context, req Envelope, uploadData []byte) {
+	if s.isStopped() {
+		return
+	}
 	result, err := s.dispatchRPC(ctx, req.Method, req.Payload, uploadData)
 	resp := Envelope{
 		Type: FrameRPCResponse,

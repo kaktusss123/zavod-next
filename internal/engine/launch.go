@@ -361,7 +361,7 @@ func (e *Engine) retireSessionProcess(ctx context.Context, sessionID string, res
 	if intake == nil {
 		events, err = e.store.RevokeLaunch(ctx, sessionID, dialogIDs, !restart)
 	} else {
-		events, err = e.store.(domain.IntakeStore).RevokeLaunchCommand(ctx, sessionID, dialogIDs, !restart, intake)
+		events, err = e.intakeCommands.RevokeLaunchCommand(ctx, sessionID, dialogIDs, !restart, intake)
 	}
 	if err != nil {
 		rt.lockWriteState()

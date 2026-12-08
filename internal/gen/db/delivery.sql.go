@@ -14,6 +14,30 @@ const canReplaceMissingNativeSession = `-- name: CanReplaceMissingNativeSession 
 WITH args AS (
     SELECT CAST(?1 AS TEXT) AS session_id,
            CAST(?2 AS TEXT) AS pre_write_attempt_id
+),
+allowed_pre_write AS (
+    SELECT a.attempt_id
+    FROM delivery_attempts a
+    JOIN args ON a.session_id = args.session_id AND a.attempt_id = args.pre_write_attempt_id
+    WHERE a.state = 'dispatching'
+      AND (
+          (
+              a.source_kind = 'queue'
+              AND NOT EXISTS (
+                  SELECT 1 FROM command_intake c
+                  WHERE c.attempt_id = a.attempt_id
+                    AND c.write_possible <> 0
+              )
+          )
+          OR (
+              a.source_kind = 'input'
+              AND EXISTS (
+                  SELECT 1 FROM command_intake c
+                  WHERE c.attempt_id = a.attempt_id
+                    AND c.write_possible = 0
+              )
+          )
+      )
 )
 SELECT
     EXISTS (
@@ -22,10 +46,10 @@ SELECT
         WHERE s.id = args.session_id
     )
     AND NOT EXISTS (
-        SELECT 1 FROM delivery_attempts
-        WHERE delivery_attempts.session_id = args.session_id
-          AND state <> 'not_sent'
-          AND NOT (attempt_id = args.pre_write_attempt_id AND source_kind = 'queue' AND state = 'dispatching')
+        SELECT 1 FROM delivery_attempts a
+        WHERE a.session_id = args.session_id
+          AND a.state <> 'not_sent'
+          AND a.attempt_id NOT IN (SELECT attempt_id FROM allowed_pre_write)
     )
     AND NOT EXISTS (
         SELECT 1 FROM stream_events e
@@ -35,7 +59,10 @@ SELECT
               SELECT 1 FROM delivery_attempts a
               WHERE a.session_id = e.session_id
                 AND a.attempt_id = json_extract(e.payload_json, '$.deliveryAttemptId')
-                AND (a.state = 'not_sent' OR a.attempt_id = args.pre_write_attempt_id)
+                AND (
+                    a.state = 'not_sent'
+                    OR a.attempt_id IN (SELECT attempt_id FROM allowed_pre_write)
+                )
           )
     ) AS can_replace
 FROM args

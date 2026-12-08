@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -47,19 +48,39 @@ func TestCLIHelpAndAuthLifecycle(t *testing.T) {
 	out := stdout.String()
 	sessionID := extractField(out, "Session ID:")
 	loginURL := extractField(out, "Login URL:")
-	if sessionID == "" || !strings.Contains(loginURL, "https://home.example:7420/#/auth/redeem?token=") {
+	if sessionID == "" || !strings.HasPrefix(loginURL, "https://home.example:7420/#/auth/redeem?") {
 		t.Fatalf("unexpected auth link output:\n%s", out)
 	}
+	if strings.Contains(loginURL, "token=") {
+		t.Fatalf("new auth link must not emit legacy token= parameter:\n%s", out)
+	}
+	fragQuery := strings.TrimPrefix(loginURL, "https://home.example:7420/#/auth/redeem?")
+	linkID, linkCode := extractQueryPair(t, fragQuery, "id", "code")
+	if linkID != sessionID || linkCode == "" {
+		t.Fatalf("unexpected link params: id=%q sessionID=%q codeLen=%d", linkID, sessionID, len(linkCode))
+	}
 
-	token := strings.TrimPrefix(loginURL, "https://home.example:7420/#/auth/redeem?token=")
 	st, err := openStore(ctx, dataDir)
 	if err != nil {
 		t.Fatalf("openStore: %v", err)
 	}
 	svc := auth.NewService(auth.Config{Store: st})
-	if sess, err := svc.VerifyAuthToken(ctx, token); err != nil || sess.ID != sessionID {
+	if _, err := svc.VerifyAuthToken(ctx, linkCode); err == nil {
 		_ = st.Close()
-		t.Fatalf("VerifyAuthToken before revoke: sess=%+v err=%v", sess, err)
+		t.Fatalf("exchange code must not pass VerifyAuthToken before redeem")
+	}
+	sess, cookieToken, err := svc.RedeemAuthLink(ctx, linkID, linkCode)
+	if err != nil || sess.ID != sessionID || cookieToken == "" || cookieToken == linkCode {
+		_ = st.Close()
+		t.Fatalf("RedeemAuthLink: sess=%+v cookieLen=%d err=%v", sess, len(cookieToken), err)
+	}
+	if _, err := svc.VerifyAuthToken(ctx, linkCode); err == nil {
+		_ = st.Close()
+		t.Fatalf("exchange code must not pass VerifyAuthToken after redeem")
+	}
+	if verified, err := svc.VerifyAuthToken(ctx, cookieToken); err != nil || verified.ID != sessionID {
+		_ = st.Close()
+		t.Fatalf("VerifyAuthToken(cookieToken) before revoke: sess=%+v err=%v", verified, err)
 	}
 	_ = st.Close()
 
@@ -73,10 +94,40 @@ func TestCLIHelpAndAuthLifecycle(t *testing.T) {
 	if err != nil {
 		t.Fatalf("reopen store: %v", err)
 	}
+	svc = auth.NewService(auth.Config{Store: st})
+	if _, err := svc.VerifyAuthToken(ctx, cookieToken); err == nil {
+		_ = st.Close()
+		t.Fatalf("expected revoked cookie token to fail verification")
+	}
+	if _, _, err := svc.RedeemAuthLink(ctx, linkID, linkCode); err == nil {
+		_ = st.Close()
+		t.Fatalf("expected replay after reopen and revoke to fail")
+	}
+	_ = st.Close()
+
+	// Second link revoked BEFORE redemption via CLI must fail RedeemAuthLink.
+	stdout.Reset()
+	stderr.Reset()
+	if err := run(ctx, []string{"auth", "link", "--data-dir", dataDir, "--label", "tablet", "--url", "https://home.example:7420"}, &stdout, &stderr); err != nil {
+		t.Fatalf("auth link #2: %v (stderr=%s)", err, stderr.String())
+	}
+	out2 := stdout.String()
+	sessionID2 := extractField(out2, "Session ID:")
+	loginURL2 := extractField(out2, "Login URL:")
+	linkID2, linkCode2 := extractQueryPair(t, strings.TrimPrefix(loginURL2, "https://home.example:7420/#/auth/redeem?"), "id", "code")
+	stdout.Reset()
+	stderr.Reset()
+	if err := run(ctx, []string{"auth", "revoke", "--data-dir", dataDir, sessionID2}, &stdout, &stderr); err != nil {
+		t.Fatalf("auth revoke #2 before redeem: %v (stderr=%s)", err, stderr.String())
+	}
+	st, err = openStore(ctx, dataDir)
+	if err != nil {
+		t.Fatalf("reopen store #2: %v", err)
+	}
 	defer func() { _ = st.Close() }()
 	svc = auth.NewService(auth.Config{Store: st})
-	if _, err := svc.VerifyAuthToken(ctx, token); err == nil {
-		t.Fatalf("expected revoked auth token to fail verification")
+	if _, _, err := svc.RedeemAuthLink(ctx, linkID2, linkCode2); err == nil {
+		t.Fatalf("expected pre-revoked link to fail RedeemAuthLink")
 	}
 }
 
@@ -824,4 +875,13 @@ func TestCLIPeerRevokeLocalErrorsWhenHubRunningWithoutReachableRuntimeInfo(t *te
 	if err := run(ctx, []string{"peer", "revoke", peer1ID, "--data-dir", hubDir}, &out, &errBuf); err != nil {
 		t.Fatalf("expected local peer revoke to succeed when Hub is stopped, got: %v", err)
 	}
+}
+
+func extractQueryPair(t *testing.T, rawQuery, k1, k2 string) (string, string) {
+	t.Helper()
+	vals, err := url.ParseQuery(rawQuery)
+	if err != nil {
+		t.Fatalf("parse query %q: %v", rawQuery, err)
+	}
+	return vals.Get(k1), vals.Get(k2)
 }

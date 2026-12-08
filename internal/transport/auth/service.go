@@ -15,10 +15,12 @@ import (
 )
 
 const (
-	DefaultCookieName   = "zavod_session"
-	DefaultCookieMaxAge = 365 * 24 * time.Hour
-	DefaultInviteTTL    = 15 * time.Minute
-	tokenByteLen        = 32
+	DefaultCookieName      = "zavod_session"
+	DefaultCookieMaxAge    = 365 * 24 * time.Hour
+	DefaultAuthLinkTTL     = 5 * time.Minute
+	DefaultInviteTTL       = 15 * time.Minute
+	tokenByteLen           = 32
+	pendingTokenHashPrefix = "pending:"
 )
 
 // Config configures the single-user authentication and peer pairing service.
@@ -107,6 +109,55 @@ func IsGeneratedToken(raw string) bool {
 func HashToken(raw string) string {
 	sum := sha256.Sum256([]byte(raw))
 	return hex.EncodeToString(sum[:])
+}
+
+// HashExchangeCode returns a reserved-prefix SHA-256 digest for a pending one-time login link.
+// Live session hashes are bare hex digests, so a pending hash can never satisfy normal Bearer,
+// cookie, or legacy /api/auth/redeem authentication.
+func HashExchangeCode(rawCode string) string {
+	return pendingTokenHashPrefix + HashToken(rawCode)
+}
+
+// CreateAuthLink creates a short-lived, one-time operator login link backed by an auth_sessions row.
+// The returned rawCode is only valid for POST /api/auth/exchange before expiry and revocation.
+func (s *Service) CreateAuthLink(ctx context.Context, label string, ttl time.Duration) (domain.AuthSession, string, error) {
+	if s.store == nil {
+		return domain.AuthSession{}, "", fmt.Errorf("%w: auth store not configured", domain.ErrBadRequest)
+	}
+	if ttl <= 0 {
+		ttl = DefaultAuthLinkTTL
+	}
+	rawCode, _, err := GenerateToken()
+	if err != nil {
+		return domain.AuthSession{}, "", err
+	}
+	sess, err := s.store.CreateAuthLink(ctx, strings.TrimSpace(label), HashExchangeCode(rawCode), ttl)
+	if err != nil {
+		return domain.AuthSession{}, "", err
+	}
+	return sess, rawCode, nil
+}
+
+// RedeemAuthLink atomically exchanges a one-time login link (sessionID + rawCode) for a new
+// independent operator session cookie secret on the same session ID.
+func (s *Service) RedeemAuthLink(ctx context.Context, sessionID, rawCode string) (*domain.AuthSession, string, error) {
+	sessionID = strings.TrimSpace(sessionID)
+	rawCode = strings.TrimSpace(rawCode)
+	if sessionID == "" || rawCode == "" || s.store == nil {
+		return nil, "", domain.ErrUnauthorized
+	}
+	rawCookieToken, cookieHash, err := GenerateToken()
+	if err != nil {
+		return nil, "", err
+	}
+	sess, err := s.store.RedeemAuthLink(ctx, sessionID, HashExchangeCode(rawCode), cookieHash)
+	if err != nil {
+		return nil, "", err
+	}
+	if sess == nil || sess.RevokedAt != nil {
+		return nil, "", domain.ErrUnauthorized
+	}
+	return sess, rawCookieToken, nil
 }
 
 // CreateAuthSession creates a new revocable operator auth session and returns its raw secret token once.

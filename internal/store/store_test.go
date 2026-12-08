@@ -762,3 +762,84 @@ func TestCanReplaceMissingNativeSessionOnlyWithKnownEmptyHistory(t *testing.T) {
 		})
 	}
 }
+
+func TestCanReplaceMissingNativeSessionAllowsPreWriteIntakeDirectInput(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	s := openTestStore(t)
+	meta, err := s.NodeMeta(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const sessionID = "intake-empty"
+	if _, err := s.CreateSession(ctx, domain.CreateSessionCmd{SessionID: sessionID, Harness: "codex"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := s.RecordOpenedNativeSession(ctx, sessionID, domain.SessionStatusIdle, "old-native"); err != nil {
+		t.Fatal(err)
+	}
+	addr := domain.IntakeAddress{NodeID: meta.NodeID, NodeEpoch: meta.NodeEpoch, CommandID: "01950000-0000-7000-8000-000000000001"}
+	lease, err := s.BeginDirectInput(ctx, domain.BeginDirectInputReq{
+		Intake:    &domain.IntakeIdentity{Address: addr, Operation: domain.IntakeInput, Fingerprint: "fp-1"},
+		SessionID: sessionID,
+		CommandID: addr.CommandID,
+		Mode:      domain.InputModeSend,
+		Text:      "hello",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Own pre-write dispatching attempt does not block replacing a missing empty native session.
+	if allowed, err := s.CanReplaceMissingNativeSession(ctx, sessionID, lease.Attempt.AttemptID); err != nil || !allowed {
+		t.Fatalf("pre-write own direct input attempt: allowed=%t err=%v, want true", allowed, err)
+	}
+	// Passing empty preWriteAttemptID still blocks.
+	if allowed, err := s.CanReplaceMissingNativeSession(ctx, sessionID, ""); err != nil || allowed {
+		t.Fatalf("empty preWriteAttemptID: allowed=%t err=%v, want false", allowed, err)
+	}
+	// After crossing the write-possible boundary, replacement must be blocked.
+	if marked, err := s.MarkIntakeWritePossible(ctx, addr); err != nil || !marked {
+		t.Fatalf("MarkIntakeWritePossible: marked=%t err=%v", marked, err)
+	}
+	if allowed, err := s.CanReplaceMissingNativeSession(ctx, sessionID, lease.Attempt.AttemptID); err != nil || allowed {
+		t.Fatalf("post-write-possible own direct input attempt: allowed=%t err=%v, want false", allowed, err)
+	}
+}
+
+func TestCanReplaceMissingNativeSessionBlockedByOtherHistoryWithPreWriteIntake(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	s := openTestStore(t)
+	meta, err := s.NodeMeta(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const sessionID = "intake-with-history"
+	if _, err := s.CreateSession(ctx, domain.CreateSessionCmd{SessionID: sessionID, Harness: "codex"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := s.RecordOpenedNativeSession(ctx, sessionID, domain.SessionStatusIdle, "old-native"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.AppendEvents(ctx, sessionID, []domain.NewStreamEvent{{
+		StreamID: "root", TurnID: "turn-1", Kind: domain.StreamEventKindMessage,
+		PayloadJSON: json.RawMessage(`{"kind":"message","role":"assistant","text":"existing reply"}`),
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	addr := domain.IntakeAddress{NodeID: meta.NodeID, NodeEpoch: meta.NodeEpoch, CommandID: "01950000-0000-7000-8000-000000000002"}
+	lease, err := s.BeginDirectInput(ctx, domain.BeginDirectInputReq{
+		Intake:    &domain.IntakeIdentity{Address: addr, Operation: domain.IntakeInput, Fingerprint: "fp-2"},
+		SessionID: sessionID,
+		CommandID: addr.CommandID,
+		Mode:      domain.InputModeSend,
+		Text:      "hello",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if allowed, err := s.CanReplaceMissingNativeSession(ctx, sessionID, lease.Attempt.AttemptID); err != nil || allowed {
+		t.Fatalf("with other actual history: allowed=%t err=%v, want false", allowed, err)
+	}
+}

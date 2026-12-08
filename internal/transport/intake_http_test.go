@@ -2,18 +2,23 @@ package transport_test
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
 
 	"github.com/kaktusss123/zavod-next/internal/domain"
+	"github.com/kaktusss123/zavod-next/internal/engine"
 	"github.com/kaktusss123/zavod-next/internal/gen/api"
+	"github.com/kaktusss123/zavod-next/internal/store"
 	"github.com/kaktusss123/zavod-next/internal/transport"
 	"github.com/kaktusss123/zavod-next/internal/transport/peer"
+	"github.com/kaktusss123/zavod-next/internal/workspace"
 )
 
 func TestCommandIntakeReceiptsOnOwnerAndThroughHub(t *testing.T) {
@@ -54,10 +59,13 @@ func TestCommandIntakeReceiptsOnOwnerAndThroughHub(t *testing.T) {
 			if status, hdr, _ := httpGetWithHeaders(t, address); status != http.StatusNotFound || hdr.Get("Cache-Control") != "no-store" {
 				t.Fatalf("missing command: %d, %v", status, hdr)
 			}
-			if status, hdr, _ := httpGetWithHeaders(t, root+"old-epoch/"+key); status != http.StatusConflict || hdr.Get("Cache-Control") != "no-store" {
-				t.Fatalf("stale generation: %d, %v", status, hdr)
+			if status, hdr, _ := httpGetWithHeaders(t, root+"old-epoch/"+key); status != http.StatusNotFound || hdr.Get("Cache-Control") != "no-store" {
+				t.Fatalf("missing old-epoch command: %d, %v", status, hdr)
 			}
 			create := map[string]any{"operation": "create_session", "body": map[string]any{"harness": "codex", "title": "Original"}}
+			if status, raw := httpJSON(t, http.MethodPost, root+"old-epoch/"+key, nil, create); status != http.StatusConflict {
+				t.Fatalf("stale generation POST: %d %s", status, raw)
+			}
 			result := readIntakeResponse(t, address, create)
 			if result.SessionId == nil || result.ResultId == nil || *result.SessionId != *result.ResultId || result.Replayed || result.State != "applied" {
 				t.Fatalf("creation receipt: %+v", result)
@@ -175,4 +183,147 @@ func readIntakeResponse(t *testing.T, address string, body any) api.CommandIntak
 		t.Fatalf("receipt: %d %s", status, raw)
 	}
 	return result
+}
+
+func TestCommandIntakeReceiptLookupSurvivesEpochChangeOnOwnerAndHub(t *testing.T) {
+	ctx := context.Background()
+	openNode := func(dir, nodeID, name string, role domain.NodeRole) (*store.Store, *engine.Engine) {
+		st, err := store.Open(ctx, filepath.Join(dir, nodeID+".db"), store.WithNodeID(nodeID))
+		if err != nil {
+			t.Fatal(err)
+		}
+		eng, err := engine.New(engine.Config{
+			Store: st, Workspace: workspace.New(dir), NodeName: name, NodeRole: role,
+			Drivers: map[string]domain.HarnessDriver{"codex": &fakeDriver{name: "codex"}},
+		})
+		if err != nil {
+			_ = st.Close()
+			t.Fatal(err)
+		}
+		if err := eng.Start(ctx); err != nil {
+			_ = st.Close()
+			t.Fatal(err)
+		}
+		return st, eng
+	}
+	rotateEpoch := func(dir, nodeID string) string {
+		rawDB, err := sql.Open("sqlite", filepath.Join(dir, nodeID+".db"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = rawDB.Close() }()
+		nextEpoch := uuid.NewString()
+		if _, err := rawDB.ExecContext(ctx, `UPDATE node_meta SET node_epoch = ? WHERE id = 1`, nextEpoch); err != nil {
+			t.Fatal(err)
+		}
+		return nextEpoch
+	}
+
+	// 1. Local owner epoch change.
+	t.Run("local_owner", func(t *testing.T) {
+		dir := t.TempDir()
+		st, eng := openNode(dir, "epoch-local", "Local", domain.NodeRoleHub)
+		meta, err := st.NodeMeta(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		key := uuid.NewString()
+		oldAddr := domain.IntakeAddress{NodeID: meta.NodeID, NodeEpoch: meta.NodeEpoch, CommandID: key}
+		createRaw, _ := json.Marshal(map[string]any{"operation": "create_session", "body": map[string]any{"harness": "codex", "title": "Before Epoch"}})
+		created, err := eng.AcceptCommand(ctx, domain.IntakeSubmission{Address: oldAddr, Request: createRaw})
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = eng.Shutdown(ctx)
+		_ = st.Close()
+
+		rotateEpoch(dir, "epoch-local")
+		st2, eng2 := openNode(dir, "epoch-local", "Local", domain.NodeRoleHub)
+		defer func() { _ = eng2.Shutdown(ctx); _ = st2.Close() }()
+		service, err := transport.NewServer(transport.Config{Engine: eng2, AuthStore: st2})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = service.Close() })
+		server := httptest.NewServer(service)
+		t.Cleanup(server.Close)
+
+		root := server.URL + "/api/nodes/" + meta.NodeID + "/commands/"
+		url := root + meta.NodeEpoch + "/" + key
+		replayed := readIntakeResponse(t, url, nil)
+		if !replayed.Replayed || replayed.NodeEpoch != meta.NodeEpoch || replayed.SessionId == nil || *replayed.SessionId != created.SessionID {
+			t.Fatalf("old-epoch GET receipt on owner: %+v", replayed)
+		}
+		create := map[string]any{"operation": "create_session", "body": map[string]any{"harness": "codex", "title": "Before Epoch"}}
+		if status, raw := httpJSON(t, http.MethodPost, url, nil, create); status != http.StatusConflict {
+			t.Fatalf("old-epoch POST on owner should fail with 409: %d %s", status, raw)
+		}
+		missingURL := root + meta.NodeEpoch + "/" + uuid.NewString()
+		if status, hdr, _ := httpGetWithHeaders(t, missingURL); status != http.StatusNotFound || hdr.Get("Cache-Control") != "no-store" {
+			t.Fatalf("missing old-epoch GET on owner should return 404: %d %v", status, hdr)
+		}
+	})
+
+	// 2. Remote owner behind Hub after epoch change.
+	t.Run("through_hub", func(t *testing.T) {
+		hub := newWorkspaceTestNode(t, "epoch-hub", "Hub", domain.NodeRoleHub)
+		service, err := transport.NewServer(transport.Config{Engine: hub.engine, AuthStore: hub.store})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = service.Close() })
+		server := httptest.NewServer(service)
+		t.Cleanup(server.Close)
+
+		ownerDir := t.TempDir()
+		st, eng := openNode(ownerDir, "epoch-owner", "Owner", domain.NodeRoleNode)
+		meta, err := st.NodeMeta(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		key := uuid.NewString()
+		oldAddr := domain.IntakeAddress{NodeID: meta.NodeID, NodeEpoch: meta.NodeEpoch, CommandID: key}
+		createRaw, _ := json.Marshal(map[string]any{"operation": "create_session", "body": map[string]any{"harness": "codex", "title": "Remote Before Epoch"}})
+		created, err := eng.AcceptCommand(ctx, domain.IntakeSubmission{Address: oldAddr, Request: createRaw})
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = eng.Shutdown(ctx)
+		_ = st.Close()
+
+		rotateEpoch(ownerDir, "epoch-owner")
+		st2, eng2 := openNode(ownerDir, "epoch-owner", "Owner", domain.NodeRoleNode)
+		defer func() { _ = eng2.Shutdown(ctx); _ = st2.Close() }()
+
+		cred := pairNodeViaHTTP(t, server.URL, "epoch-owner", "Owner")
+		client, err := peer.NewClient(peer.ClientConfig{HubURL: server.URL, Credential: cred, Engine: eng2})
+		if err != nil {
+			t.Fatal(err)
+		}
+		runCtx, cancel := context.WithCancel(context.Background())
+		done := make(chan struct{})
+		go func() { defer close(done); _ = client.Run(runCtx) }()
+		defer func() { cancel(); <-done }()
+		waitCtx, waitCancel := context.WithTimeout(runCtx, 5*time.Second)
+		defer waitCancel()
+		if err := client.WaitConnected(waitCtx); err != nil {
+			t.Fatal(err)
+		}
+		waitHubPeerOnline(t, service.PeerHub, "epoch-owner")
+
+		root := server.URL + "/api/nodes/" + meta.NodeID + "/commands/"
+		url := root + meta.NodeEpoch + "/" + key
+		replayed := readIntakeResponse(t, url, nil)
+		if !replayed.Replayed || replayed.NodeEpoch != meta.NodeEpoch || replayed.SessionId == nil || *replayed.SessionId != created.SessionID {
+			t.Fatalf("old-epoch GET receipt through Hub: %+v", replayed)
+		}
+		create := map[string]any{"operation": "create_session", "body": map[string]any{"harness": "codex", "title": "Remote Before Epoch"}}
+		if status, raw := httpJSON(t, http.MethodPost, url, nil, create); status != http.StatusConflict {
+			t.Fatalf("old-epoch POST through Hub should fail with 409: %d %s", status, raw)
+		}
+		missingURL := root + meta.NodeEpoch + "/" + uuid.NewString()
+		if status, hdr, _ := httpGetWithHeaders(t, missingURL); status != http.StatusNotFound || hdr.Get("Cache-Control") != "no-store" {
+			t.Fatalf("missing old-epoch GET through Hub should return 404: %d %v", status, hdr)
+		}
+	})
 }

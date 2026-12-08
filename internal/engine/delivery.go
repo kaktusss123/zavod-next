@@ -411,8 +411,12 @@ func (e *Engine) runDirectSend(ctx context.Context, work directSendWork) (domain
 	}()
 
 	if ds == nil {
+		preWriteAttemptID := ""
+		if cmd.Intake != nil {
+			preWriteAttemptID = work.attemptID
+		}
 		var err error
-		ds, launchID, err = e.ensureDriverSession(ctx, rt, work.session, stopGen, "")
+		ds, launchID, err = e.ensureDriverSession(ctx, rt, work.session, stopGen, preWriteAttemptID)
 		if err != nil {
 			e.finishUnsentIntake(work.attemptID, "launch_unavailable")
 			return domain.SubmitInputResult{}, err
